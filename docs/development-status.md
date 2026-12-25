@@ -110,7 +110,7 @@ The [1.6 review log](reviews/1.6.0.md) records each item as it closes.
 | Roadmap item | State | Evidence |
 |---|---|---|
 | 1.6.1 Filtered replies through the frameworks | Done | [ADR 0014](adr/0014-content-filters-through-frameworks.md). `conformance/adapters.py` runs [`filtered-reply.json`](../integrations/agents/filtered-reply.json) on all 10 hosts and requires each framework's reaction from the broken trace: Agent Framework (both languages and the Foundry host), LangGraph and Semantic Kernel are silent and end without a reply; the OpenAI Agents SDK raises, and its broken host refunds twice. Every fixed host hands off with the same record, and each broken reaction compares as `improved`. |
-| 1.6.2 Filtered prompts | Planned | |
+| 1.6.2 Filtered prompts | Done | `prompt_filter` in `FaultTransport` and `FaultHttpHandler`. Both adapter test suites answer three model paths with the status and body of [`conformance/prompt-filter.json`](../conformance/prompt-filter.json) without sending, and fail closed on embeddings. Through the real OpenAI SDK in each language, all four surfaces raise the bad-request error with code `content_filter`, with no retry. `conformance/adapters.py` runs [`filtered-prompt.json`](../integrations/agents/filtered-prompt.json) on all 10 hosts with one record per variant: every broken host refunds twice, every fixed host hands off. Exploring the streamed answer runs 21 candidates with 12 findings on the broken agent and 49 passing on the fixed one. |
 | 1.6.3 Exploring through the frameworks | Planned | |
 
 ## Open items

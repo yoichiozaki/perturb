@@ -48,10 +48,10 @@ async def _signal(context: FaultContext) -> Literal["continue", "fail"]:
             f"{context.fault.operation!r} must be the operation of a FaultTransport"
         )
     kind = context.fault.kind
-    if kind in _REWRITES and flight.api is None:
+    if kind in _MODEL_KINDS and flight.api is None:
         raise RuntimeError(
-            f"Fault kind {kind!r} rewrites a Chat Completions or Responses "
-            "result, and this request calls neither"
+            f"Fault kind {kind!r} answers a Chat Completions or Responses "
+            "request, and this request calls neither"
         )
     if kind == "cut" or kind in _REWRITES:
         flight.effect = kind
@@ -59,12 +59,20 @@ async def _signal(context: FaultContext) -> Literal["continue", "fail"]:
     return "fail"
 
 
-# Kinds that rewrite the real response of a model API.
+# Kinds that rewrite the real response of a model API, and all kinds that act
+# only on a model API request.
 _REWRITES = frozenset({"content_filter", "malformed_arguments", "truncate"})
+_MODEL_KINDS = _REWRITES | {"prompt_filter"}
 
 INTERVENTIONS: Mapping[str, Intervention] = {
     kind: _signal
-    for kind in ("rate_limit", "server_error", "overloaded", "cut", *sorted(_REWRITES))
+    for kind in (
+        "rate_limit",
+        "server_error",
+        "overloaded",
+        "cut",
+        *sorted(_MODEL_KINDS),
+    )
 }
 """Pass to ``run(interventions=...)`` to enable the custom HTTP fault kinds."""
 
@@ -72,7 +80,21 @@ INTERVENTIONS: Mapping[str, Intervention] = {
 # rewrites only where the request calls a model API. The status kinds are left
 # to the fail signal, which returns 500 at the same place.
 _OFFERS = frozenset({"cut"})
-_MODEL_OFFERS = _OFFERS | _REWRITES
+_MODEL_OFFERS = _OFFERS | _MODEL_KINDS
+
+# What Azure OpenAI answers a filtered prompt; conformance/prompt-filter.json pins
+# it for both languages.
+_PROMPT_FILTERED: Mapping[str, object] = {
+    "error": {
+        "message": "Perturb injected prompt_filter: the response was filtered due "
+        "to the prompt triggering Azure OpenAI's content management policy.",
+        "type": None,
+        "param": "prompt",
+        "code": "content_filter",
+        "status": 400,
+        "innererror": {"code": "ResponsibleAIPolicyViolation"},
+    }
+}
 
 
 RequestT = TypeVar("RequestT", contravariant=True)
@@ -111,6 +133,10 @@ class FaultTransport(Generic[Req, Resp]):
     ``content_filter``), streamed or not.
     For all three, a real error response passes unchanged; on any other
     request, or a body that is not the API's result, the arm ends as
+    Infrastructure Error. ``prompt_filter`` does not send the request and
+    answers a Chat Completions or Responses request as Azure OpenAI answers a
+    filtered prompt: 400, with error code ``content_filter`` and the inner error
+    ``ResponsibleAIPolicyViolation``; on any other request the arm ends as
     Infrastructure Error.
     With ``error_note``, a real response with status 400 or above, or a real
     transport exception, records that note; injected faults never do. Notes do
@@ -172,6 +198,10 @@ class FaultTransport(Generic[Req, Resp]):
                 raise lib.ReadTimeout(
                     "Perturb injected a read timeout", request=request
                 ) from None
+            if fault.kind == "prompt_filter":
+                return cast(
+                    Resp, lib.Response(400, json=_PROMPT_FILTERED, request=request)
+                )
             status = STATUS.get(fault.kind, 500)
             return cast(
                 Resp,

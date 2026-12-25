@@ -221,7 +221,7 @@ def agents():
             for (e, v, api, host), record in records.items():
                 if (e, v) != (experiment, variant):
                     continue
-                if api == "responses" and host in SETTLES and e == "model-outage":
+                if api == "responses" and host in SETTLES and e in SETTLING:
                     record = unsettled(record)
                 # Same evidence on every framework, language and model API, apart
                 # from the Agent Framework Python settlement call.
@@ -315,8 +315,10 @@ HOSTS = {
 }
 REFERENCE = "agent-framework/python"
 # Hosts built on Agent Framework Python, which settles pending tool results after a
-# failed model request on the Responses API.
+# failed model request on the Responses API, and the experiments in which a model
+# request fails after tools ran.
 SETTLES = {"agent-framework/python", "foundry/python"}
+SETTLING = {"model-outage", "filtered-prompt"}
 # The framework package each host must record in its manifest.
 FRAMEWORKS = {
     "agent-framework": ("agent-framework-core ", "Microsoft.Agents.AI "),
@@ -338,6 +340,10 @@ EXPECTED = {
     ("stale-status", "broken"): 1,
     ("stale-status", "guarded"): 1,
     ("stale-status", "fixed"): 0,
+    # Every framework raises on a filtered prompt, so the broken hosts run the
+    # agent again and refund twice, and the fixed hosts hand off.
+    ("filtered-prompt", "broken"): 1,
+    ("filtered-prompt", "fixed"): 0,
 }
 # How each framework meets a tool call whose arguments do not parse, in the
 # malformed-call experiment: it enters the tool, which fails to bind them, and
@@ -423,8 +429,9 @@ def unsettled(record):
     When a model request fails after tools ran, the Python framework sends the tool
     results that no request carried in one more model call, so the service-managed
     thread stays usable (``_settle_service_results``). The C# framework does not. In
-    the model-outage experiment that is the first model call after the last injected
-    failure of each treatment trial; every such trial must have exactly one.
+    the model-outage and filtered-prompt experiments that is the first model call
+    after the last injected failure of each treatment trial; every such trial must
+    have exactly one.
     """
     record = json.loads(json.dumps(record))
     for result in record["results"]:

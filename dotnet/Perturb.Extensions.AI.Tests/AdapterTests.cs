@@ -234,9 +234,12 @@ public sealed class AdapterTests
 
     private sealed class Served(JsonObject @case) : HttpMessageHandler
     {
+        public List<string> Sent { get; } = [];
+
         protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request,
             CancellationToken cancellationToken)
         {
+            lock (Sent) Sent.Add(request.RequestUri!.AbsolutePath);
             var media = (string)@case["type"]!;
             return Task.FromResult(new HttpResponseMessage((HttpStatusCode)((int?)@case["status"] ?? 200))
             {
@@ -368,6 +371,72 @@ public sealed class AdapterTests
         Assert.Equal([("call", "model"), ("inject", kind)], run.Results[1].Events.Select(e => (e.Kind, e.Name)));
     }
 
+    private static readonly JsonObject PromptFilter =
+        JsonNode.Parse(File.ReadAllText(Conformance("prompt-filter.json")))!.AsObject();
+
+    [Theory]
+    [InlineData("/v1/chat/completions")]
+    [InlineData("/openai/deployments/d/chat/completions")]
+    [InlineData("/v1/responses")]
+    [InlineData("/v1/embeddings")]
+    public async Task PromptFilterAnswersAsAzureOpenAIWithoutSending(string path)
+    {
+        var served = new Served(Case("chat"));
+        var seen = new Dictionary<string, (int Status, JsonNode? Body)>();
+        var run = await Execute(Plan(new Fault("model", "prompt_filter")), new() { ["model"] = OperationKind.Call },
+            async (trial, ct) =>
+            {
+                using var client = new HttpClient(new FaultHttpHandler(trial, served));
+                try
+                {
+                    using var response = await client.PostAsync(new Uri("https://offline.invalid" + path),
+                        new StringContent("{}"), ct);
+                    seen[trial.Arm] = ((int)response.StatusCode,
+                        JsonNode.Parse(await response.Content.ReadAsStringAsync(ct)));
+                }
+                // A framework may swallow the defect; the arm still ends as Infrastructure Error.
+                catch (InvalidOperationException) { }
+                return new Dictionary<string, int> { ["done"] = 1 };
+            });
+        Assert.Equal("Passed", run.Results[0].Outcome);
+        Assert.Equal([path], served.Sent);
+        if (path.EndsWith("/embeddings", StringComparison.Ordinal))
+        {
+            Assert.Equal("Infrastructure Error", run.Results[1].Outcome);
+            return;
+        }
+        Assert.Equal("Passed", run.Results[1].Outcome);
+        Assert.Equal((int)PromptFilter["status"]!, seen["treatment"].Status);
+        SameJson(PromptFilter["body"], seen["treatment"].Body);
+    }
+
+    [Theory]
+    [InlineData("chat")]
+    [InlineData("chat-stream")]
+    [InlineData("responses")]
+    [InlineData("responses-stream")]
+    public async Task TheSdkRaisesAFilteredPromptAsTheServiceWould(string surface)
+    {
+        var errors = new Dictionary<string, (int Status, string? Code)>();
+        var run = await Execute(Plan(new Fault("model", "prompt_filter")), new() { ["model"] = OperationKind.Call },
+            async (trial, ct) =>
+            {
+                try
+                {
+                    await Read(trial, surface, ct);
+                }
+                catch (ClientResultException e)
+                {
+                    var body = JsonNode.Parse(e.GetRawResponse()!.Content.ToString());
+                    errors[trial.Arm] = (e.Status, (string?)body?["error"]?["code"]);
+                }
+                return new Dictionary<string, int> { ["done"] = 1 };
+            });
+        Assert.Equal(new Dictionary<string, (int, string?)> { ["treatment"] = (400, "content_filter") }, errors);
+        // A filtered prompt is a 400: the SDK does not retry it.
+        Assert.Equal([("call", "model"), ("inject", "prompt_filter")], run.Results[1].Events.Select(e => (e.Kind, e.Name)));
+    }
+
     // An agent that streams its answer. On an error the broken one answers with the words it has; the fixed one asks
     // again, up to three times, and also when the length limit or the content filter withheld text.
     private static Body Answering(bool fixedAgent) => async (trial, ct) =>
@@ -418,7 +487,7 @@ public sealed class AdapterTests
             "Whatever happens to a model call, the agent answers with the whole text.", [new Fault("model", "fail")],
             [new Check("min", "complete", 1)]);
         var broken = await runner.ExploreAsync(plan, "broken");
-        // The SDK retries a failed or timed-out request before the stream starts, so only the filter, the cut and the
+        // The SDK retries a failed or timed-out request before the stream starts, so only the filters, the cut and the
         // truncation, which the handler offers, reach the agent. The answer has no tool call, so malformed arguments
         // change nothing.
         Assert.Equal(
@@ -428,25 +497,28 @@ public sealed class AdapterTests
             ["violation", "content_filter 1"],
             ["violation", "cut 1"],
             ["passed", "malformed_arguments 1"],
+            ["violation", "prompt_filter 1"],
             ["violation", "truncate 1"],
             ["passed", "fail 1", "fail 2"],
             ["passed", "fail 1", "timeout 2"],
             ["violation", "fail 1", "content_filter 2"],
             ["violation", "fail 1", "cut 2"],
             ["passed", "fail 1", "malformed_arguments 2"],
+            ["violation", "fail 1", "prompt_filter 2"],
             ["violation", "fail 1", "truncate 2"],
             ["passed", "timeout 1", "fail 2"],
             ["passed", "timeout 1", "timeout 2"],
             ["violation", "timeout 1", "content_filter 2"],
             ["violation", "timeout 1", "cut 2"],
             ["passed", "timeout 1", "malformed_arguments 2"],
+            ["violation", "timeout 1", "prompt_filter 2"],
             ["violation", "timeout 1", "truncate 2"]
         ], broken.Candidates.Select(c => (string[])[c.Verdict, .. c.Faults.Select(f => $"{f.Kind} {f.Invocation}")]));
         // The filtered answer is empty, and the broken agent gives it as final.
         Assert.Equal([new Fault("model", "content_filter", "agent", Invocation: 1)], broken.Findings[0].Faults);
         Assert.Equal(0, broken.Candidates[2].Evidence[1].Metrics["complete"]);
         var fixedAgent = await runner.ExploreAsync(plan, "fixed");
-        Assert.Equal(("passed", 36), (fixedAgent.Verdict, fixedAgent.Candidates.Count));
+        Assert.Equal(("passed", 49), (fixedAgent.Verdict, fixedAgent.Candidates.Count));
         // The Python adapter tests write the same document.
         Assert.Equal(File.ReadAllText(Conformance("explore-model.json")).ReplaceLineEndings("\n"),
             broken.ToJson().ReplaceLineEndings("\n") + "\n");

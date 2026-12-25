@@ -344,6 +344,70 @@ def test_the_sdk_reports_a_truncated_or_filtered_answer_as_the_service_would(
     ]
 
 
+PROMPT_FILTER = json.loads(
+    (ROOT / "conformance/prompt-filter.json").read_text(encoding="utf-8")
+)
+
+
+@pytest.mark.parametrize(
+    "path",
+    [
+        "/v1/chat/completions",
+        "/openai/deployments/d/chat/completions",
+        "/v1/responses",
+        "/v1/embeddings",
+    ],
+)
+def test_prompt_filter_answers_as_azure_openai_without_sending(path):
+    sent, seen = [], {}
+
+    def handler(request: httpx2.Request) -> httpx2.Response:
+        sent.append(request.url.path)
+        return httpx2.Response(200, json={})
+
+    async def scenario(session):
+        arm = "treatment" if session.treatment else "control"
+        transport = FaultTransport(session, httpx2.MockTransport(handler))
+        async with httpx2.AsyncClient(transport=transport) as client:
+            try:
+                response = await client.post(f"https://offline.invalid{path}", json={})
+            except Exception:  # noqa: BLE001 - a framework may swallow the defect
+                return {"done": 1}
+        seen[arm] = (response.status_code, response.json())
+        return {"done": 1}
+
+    plan = replace(PLAN, faults=(Fault("model", "prompt_filter"),))
+    control, treated = execute(plan, scenario, {"model": "call"}).results
+    assert (control.outcome, seen["control"], sent) == ("Passed", (200, {}), [path])
+    if path.endswith("/embeddings"):
+        assert treated.outcome == "Infrastructure Error"
+    else:
+        assert treated.outcome == "Passed"
+        assert seen["treatment"] == (PROMPT_FILTER["status"], PROMPT_FILTER["body"])
+
+
+@pytest.mark.parametrize("surface", list(SURFACES))
+def test_the_sdk_raises_a_filtered_prompt_as_the_service_would(surface):
+    errors = {}
+
+    async def scenario(session):
+        arm = "treatment" if session.treatment else "control"
+        try:
+            await read(sdk(session, served(CASES[surface])), surface)
+        except openai.APIStatusError as error:
+            errors[arm] = (type(error).__name__, error.status_code, error.code)
+        return {"done": 1}
+
+    plan = replace(PLAN, faults=(Fault("model", "prompt_filter"),))
+    _, treated = execute(plan, scenario, {"model": "call"}).results
+    assert errors == {"treatment": ("BadRequestError", 400, "content_filter")}
+    # A filtered prompt is a 400: the SDK does not retry it.
+    assert [(e.kind, e.name) for e in treated.events] == [
+        ("call", "model"),
+        ("inject", "prompt_filter"),
+    ]
+
+
 # Exploration of the streamed answer below; the .NET adapter tests compare theirs to it.
 EXPLORE_MODEL = ROOT / "conformance/explore-model.json"
 ANSWER = Experiment(
@@ -404,7 +468,7 @@ def test_exploration_cuts_filters_and_truncates_every_model_call_unasked():
 
     broken = search(False)
     # The SDK retries a failed or timed-out request before the stream starts, so
-    # only the filter, the cut and the truncation, which the transport offers,
+    # only the filters, the cut and the truncation, which the transport offers,
     # reach the agent. The answer has no tool call, so malformed arguments change
     # nothing.
     assert short(broken) == [
@@ -413,18 +477,21 @@ def test_exploration_cuts_filters_and_truncates_every_model_call_unasked():
         ["violation", "content_filter 1"],
         ["violation", "cut 1"],
         ["passed", "malformed_arguments 1"],
+        ["violation", "prompt_filter 1"],
         ["violation", "truncate 1"],
         ["passed", "fail 1", "fail 2"],
         ["passed", "fail 1", "timeout 2"],
         ["violation", "fail 1", "content_filter 2"],
         ["violation", "fail 1", "cut 2"],
         ["passed", "fail 1", "malformed_arguments 2"],
+        ["violation", "fail 1", "prompt_filter 2"],
         ["violation", "fail 1", "truncate 2"],
         ["passed", "timeout 1", "fail 2"],
         ["passed", "timeout 1", "timeout 2"],
         ["violation", "timeout 1", "content_filter 2"],
         ["violation", "timeout 1", "cut 2"],
         ["passed", "timeout 1", "malformed_arguments 2"],
+        ["violation", "timeout 1", "prompt_filter 2"],
         ["violation", "timeout 1", "truncate 2"],
     ]
     # The filtered answer is empty, and the broken agent gives it as final.
@@ -434,7 +501,7 @@ def test_exploration_cuts_filters_and_truncates_every_model_call_unasked():
     _, treatment = broken.candidates[2].evidence
     assert treatment.metrics == {"complete": 0}
     fixed = search(True)
-    assert (fixed.verdict, len(fixed.candidates)) == ("passed", 36)
+    assert (fixed.verdict, len(fixed.candidates)) == ("passed", 49)
     document = json.dumps(broken.document(), indent=2) + "\n"
     assert document == EXPLORE_MODEL.read_text(encoding="utf-8")
 

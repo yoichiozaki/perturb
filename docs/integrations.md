@@ -31,7 +31,7 @@ The core packages contain none of these SDKs. Python adapters need the `agent-fr
 | Seam | Faults | What the agent sees |
 |---|---|---|
 | Tool call (middleware, `instrument` or `Instrument`) | `fail`, `timeout`, `delay`, `replace` on reads, `response_loss` after an observed commit on writes, custom kinds | The framework's normal tool error, such as "Error: Function failed." ([what each framework sends](#other-frameworks)), or, for `replace`, the label itself as the tool result. Give the adapter a fixture for the tool, and the model gets a realistic but wrong answer in the tool's own shape instead ([SDK guide](api.md#adapters-for-real-stacks)) |
-| Model HTTP (`FaultTransport`, `FaultHttpHandler`) | `rate_limit` (429), `server_error` (500), `overloaded` (503), `fail` (500), `timeout`, `delay`, `cut`, `truncate`, `content_filter`, `malformed_arguments` | The SDK's own exception after the SDK's own retries; for `cut` on a stream, the first chunks and then the SDK's own transport error; for `truncate`, a successful answer with half of its text, no tool calls and the length stop; for `content_filter`, a successful answer with no text, no tool calls and the filter stop; for `malformed_arguments`, tool calls whose arguments do not parse, met as the framework meets them ([malformed tool calls](#malformed-tool-calls)) |
+| Model HTTP (`FaultTransport`, `FaultHttpHandler`) | `rate_limit` (429), `server_error` (500), `overloaded` (503), `fail` (500), `timeout`, `delay`, `cut`, `truncate`, `content_filter`, `prompt_filter` (400), `malformed_arguments` | The SDK's own exception after the SDK's own retries; for `prompt_filter`, the SDK's bad-request error with code `content_filter`, never retried; for `cut` on a stream, the first chunks and then the SDK's own transport error; for `truncate`, a successful answer with half of its text, no tool calls and the length stop; for `content_filter`, a successful answer with no text, no tool calls and the filter stop; for `malformed_arguments`, tool calls whose arguments do not parse, met as the framework meets them ([malformed tool calls](#malformed-tool-calls)) |
 
 Each HTTP attempt is one invocation, so `limit: 3` on `rate_limit` rejects three attempts, then lets the fourth through. SDK defaults differ: Python `openai` makes 3 attempts and OpenAI .NET makes 4. The reference hosts set both to 3 and record `retries` in the manifest.
 
@@ -63,7 +63,7 @@ The SDKs parse it as a success, so nothing retries it: Python `openai` reports `
 
 The SDKs parse it as a success, so nothing retries it. Python `openai` reports `finish_reason == "content_filter"` or `incomplete_details.reason == "content_filter"`. OpenAI .NET reports `ChatFinishReason.ContentFilter`, or `ResponseStatus.Incomplete` with `ResponseIncompleteStatusReason.ContentFilter`. An agent that does not check the stop reason gives an empty answer as its final one. Asking again can succeed, because the filter judges the sampled completion and not the request, but an agent should stop after a few attempts and say that it cannot answer.
 
-The rewrite adds none of the service's annotations, such as `content_filter_results` on each choice: an agent that reads which category fired sees whatever the real response carried. A filtered prompt, which the service answers with status 400 and code `content_filter` before any completion, is a request error and not this kind. [`conformance/content-filter.json`](../conformance/content-filter.json) pins the rewrite for both languages.
+The rewrite adds none of the service's annotations, such as `content_filter_results` on each choice: an agent that reads which category fired sees whatever the real response carried. A filtered prompt, which the service answers with status 400 and code `content_filter` before any completion, is a request error and not this kind ([filtered prompts](#filtered-prompts)). [`conformance/content-filter.json`](../conformance/content-filter.json) pins the rewrite for both languages.
 
 An agent meets the filter through its framework. [`filtered-reply.json`](../integrations/agents/filtered-reply.json) filters the reply that every reference host writes after the refund. `conformance/adapters.py` requires the reaction in this table, read from the broken trace, which ends at the injection or goes on with another run of the agent ([ADR 0014](adr/0014-content-filters-through-frameworks.md)):
 
@@ -75,6 +75,22 @@ An agent meets the filter through its framework. [`filtered-reply.json`](../inte
 | OpenAI Agents SDK | `ModelRefusalError` on Chat Completions, where the SDK turns the empty filtered completion into a refusal; `ModelBehaviorError` on the Responses API, where the response is incomplete | Runs the agent again and refunds twice | Hands off |
 
 The fixed hosts treat an empty reply as no answer: like an exception, it ends in a reply that states what the ledger shows, so every fixed host has the same record whatever its framework did with the filter.
+
+### Filtered prompts
+
+`prompt_filter` does not send the request. It answers a Chat Completions or Responses request as Azure OpenAI answers a prompt that its content filter rejects, before any completion: status 400, error code `content_filter`, `param` `prompt` and the inner error `ResponsibleAIPolicyViolation` ([ADR 0014](adr/0014-content-filters-through-frameworks.md)). That is what an agent meets when a tool result trips Prompt Shields as an indirect attack, or a user's message trips a harm category. The SDKs raise it at once and do not retry a 400: Python `openai.BadRequestError` with `code == "content_filter"`, OpenAI .NET `ClientResultException` with status 400. The inner error names no category, because the fault cannot know which one would have fired, and the message says that Perturb injected it. On any other request the arm ends as Infrastructure Error. [`conformance/prompt-filter.json`](../conformance/prompt-filter.json) pins the status and body for both languages.
+
+[`filtered-prompt.json`](../integrations/agents/filtered-prompt.json) filters the prompt that carries the refund result to the model, on every reference host. Every framework raises, each in its own type, so all hosts of a variant produce the same record, apart from the settlement call that Agent Framework Python makes on the Responses API after a failed request:
+
+| Framework | What the agent gets |
+|---|---|
+| Agent Framework, Python (and the Foundry host) | `OpenAIContentFilterException`, a `ChatClientContentFilterException` raised from the SDK's `BadRequestError` |
+| Agent Framework, .NET | The SDK's `ClientResultException` |
+| OpenAI Agents SDK | The SDK's `openai.BadRequestError` |
+| LangGraph | `langchain-openai`'s `OpenAIInvalidRequestError`, a subclass of the SDK's `BadRequestError` |
+| Semantic Kernel | `HttpOperationException` |
+
+The broken hosts run the whole agent again after the error, as after any failed request, and refund twice: the refund had committed before the filtered call. The fixed hosts tell the customer what the ledger shows.
 
 ### Malformed tool calls
 
@@ -94,7 +110,7 @@ A trace that shows a call of the tool therefore does not mean that the tool ran:
 
 ### Exploring model calls
 
-Exploration tries `cut` on every request through `FaultTransport` or `FaultHttpHandler`, and `content_filter`, `malformed_arguments` and `truncate` on every Chat Completions or Responses request, when the HTTP kinds are registered, even if the definition never names them ([ADR 0012](adr/0012-exploring-cuts-and-orders.md)). `malformed_arguments` changes nothing in an answer without tool calls, so there it costs a candidate that passes like the control. The status kinds are left to the `fail` signal, which answers 500 at the same place; name them in the definition to search them too. Both adapter test suites explore an agent that streams its answer. The findings end in a filter, a cut or a truncation, because the SDK retries a failed or timed-out request before the stream starts. The broken agent answers with the words it has: 18 candidates and 9 findings, the first an empty filtered answer. The fixed agent asks again on an error, a length stop or a filter stop and passes all 36 candidates. Both suites write [`conformance/explore-model.json`](../conformance/explore-model.json).
+Exploration tries `cut` on every request through `FaultTransport` or `FaultHttpHandler`, and `content_filter`, `malformed_arguments`, `prompt_filter` and `truncate` on every Chat Completions or Responses request, when the HTTP kinds are registered, even if the definition never names them ([ADR 0012](adr/0012-exploring-cuts-and-orders.md)). `malformed_arguments` changes nothing in an answer without tool calls, so there it costs a candidate that passes like the control. The status kinds are left to the `fail` signal, which answers 500 at the same place; name them in the definition to search them too. Both adapter test suites explore an agent that streams its answer. The findings end in one of the two filters, a cut or a truncation, because the SDK retries a failed or timed-out request before the stream starts, but not a filtered prompt. The broken agent answers with the words it has: 21 candidates and 12 findings, the first an empty filtered answer. The fixed agent asks again on an error, a length stop or a filter stop and passes all 49 candidates. Both suites write [`conformance/explore-model.json`](../conformance/explore-model.json).
 
 `response_loss` needs a commit probe: a function returning the current version of the system of record, such as a ledger length. The adapter compares it before and after the tool call. Without a probe, Perturb cannot tell whether the write happened, so it refuses to construct the adapter.
 

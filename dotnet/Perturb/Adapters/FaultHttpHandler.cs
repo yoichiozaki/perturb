@@ -25,7 +25,10 @@ namespace Perturb.Adapters;
 /// <c>content_filter</c> returns it as Azure OpenAI returns a completion its content filter withheld: no text, no tool
 /// calls, and the filter stop (<c>finish_reason</c> <c>content_filter</c>; <c>status</c> <c>incomplete</c> for
 /// <c>content_filter</c>), streamed or not. For all three, a real error response passes unchanged; on any other
-/// request, or a body that is not the API's result, the arm ends as Infrastructure Error. With
+/// request, or a body that is not the API's result, the arm ends as Infrastructure Error. <c>prompt_filter</c> does not
+/// send the request and answers a Chat Completions or Responses request as Azure OpenAI answers a filtered prompt: 400,
+/// with error code <c>content_filter</c> and the inner error <c>ResponsibleAIPolicyViolation</c>; on any other request
+/// the arm ends as Infrastructure Error. With
 /// <c>errorNote</c>, a real response with status 400 or above, or a real exception other than a cancellation,
 /// records that note; injected faults never do. A cancellation, including the <see cref="HttpClient"/> timeout, is
 /// not noted, because the handler cannot tell it from the caller's own. Notes do not affect rules or checks.
@@ -63,7 +66,12 @@ public sealed class FaultHttpHandler : DelegatingHandler
     private static readonly FrozenSet<string> Offers = FrozenSet.Create(StringComparer.Ordinal, "cut");
 
     private static readonly FrozenSet<string> ModelOffers =
-        FrozenSet.Create(StringComparer.Ordinal, ["cut", .. ModelResponses.Kinds]);
+        FrozenSet.Create(StringComparer.Ordinal, ["cut", PromptFilter, .. ModelResponses.Kinds]);
+
+    private const string PromptFilter = "prompt_filter";
+
+    // What Azure OpenAI answers a filtered prompt; conformance/prompt-filter.json pins it for both languages.
+    private const string PromptFiltered = """{"error":{"message":"Perturb injected prompt_filter: the response was filtered due to the prompt triggering Azure OpenAI's content management policy.","type":null,"param":"prompt","code":"content_filter","status":400,"innererror":{"code":"ResponsibleAIPolicyViolation"}}}""";
 
     /// <summary>Pass to the <see cref="Runner"/> to enable the custom HTTP fault kinds.</summary>
     public static IReadOnlyDictionary<string, FaultHandler> Faults { get; } = new Dictionary<string, FaultHandler>
@@ -75,6 +83,7 @@ public sealed class FaultHttpHandler : DelegatingHandler
         ["truncate"] = Signal,
         ["malformed_arguments"] = Signal,
         ["content_filter"] = Signal,
+        [PromptFilter] = Signal,
     };
 
     public FaultHttpHandler(Trial trial, HttpMessageHandler inner, string operation = "model", string agent = "agent",
@@ -126,6 +135,14 @@ public sealed class FaultHttpHandler : DelegatingHandler
             throw new TaskCanceledException("Perturb injected a request timeout.",
                 new TimeoutException("Perturb injected a request timeout."));
         }
+        catch (InjectedFault fault) when (fault.Kind == PromptFilter)
+        {
+            return new HttpResponseMessage(HttpStatusCode.BadRequest)
+            {
+                RequestMessage = request,
+                Content = new StringContent(PromptFiltered, Encoding.UTF8, "application/json"),
+            };
+        }
         catch (InjectedFault fault)
         {
             var status = Status.GetValueOrDefault(fault.Kind, HttpStatusCode.InternalServerError);
@@ -154,9 +171,9 @@ public sealed class FaultHttpHandler : DelegatingHandler
             throw new InvalidOperationException($"Fault kind '{context.Fault.Kind}' acts on an HTTP response, so " +
                 $"'{context.Fault.Operation}' must be the operation of a FaultHttpHandler.");
         var kind = context.Fault.Kind;
-        if (ModelResponses.Kinds.Contains(kind) && flight.Api is null)
-            throw new InvalidOperationException($"Fault kind '{kind}' rewrites a Chat Completions or Responses " +
-                "result, and this request calls neither.");
+        if ((ModelResponses.Kinds.Contains(kind) || kind == PromptFilter) && flight.Api is null)
+            throw new InvalidOperationException($"Fault kind '{kind}' answers a Chat Completions or Responses " +
+                "request, and this request calls neither.");
         if (kind != "cut" && !ModelResponses.Kinds.Contains(kind)) return ValueTask.FromResult(FaultEffect.Fail);
         flight.Effect = context.Fault.Kind;
         return ValueTask.FromResult(FaultEffect.Continue);
