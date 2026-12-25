@@ -5,7 +5,7 @@
 | Seam | Python | .NET | Faults it can inject |
 | --- | --- | --- | --- |
 | Tool invocation | `perturb.adapters.agent_framework.PerturbMiddleware` (Microsoft Agent Framework `FunctionMiddleware`); since roadmap item 1.1.1 also `perturb.adapters.tools.instrument`, which wraps async tool functions for frameworks that build tools from them, such as the OpenAI Agents SDK and LangGraph | `Perturb.Extensions.AI.PerturbTools.Instrument` (`DelegatingAIFunction`, used by any `FunctionInvokingChatClient`, including MAF `ChatClientAgent`, and by Semantic Kernel through `AsKernelFunction`) | `fail`, `timeout`, `delay`, `replace` (reads) and `response_loss` after an observed commit (writes) |
-| Model HTTP | `perturb.adapters.transport.FaultTransport` (httpx/httpx2 async transport, as used by the `openai` SDK) | `Perturb.Adapters.FaultHttpHandler` (`DelegatingHandler`, as used by OpenAI .NET via `HttpClientPipelineTransport`) | `rate_limit` 429, `server_error` 500, `overloaded` 503, `fail` 500, `timeout`, `delay` |
+| Model HTTP | `perturb.adapters.transport.FaultTransport` (httpx/httpx2 async transport, as used by the `openai` SDK) | `Perturb.Adapters.FaultHttpHandler` (`DelegatingHandler`, as used by OpenAI .NET via `HttpClientPipelineTransport`) | `rate_limit` 429, `server_error` 500, `overloaded` 503, `fail` 500, `timeout`, `delay`; since roadmap item 1.4.1 also `cut`, the real response with its body stopped halfway |
 
 ## Why these seams
 
@@ -29,6 +29,6 @@ The reference hosts set the .NET retry count to 2 so that one experiment file me
 
 ## Limits
 
-- Streaming responses are counted as one invocation at the HTTP layer. Perturb does not cut a stream mid-way.
+- Streaming responses are counted as one invocation at the HTTP layer. Since roadmap item 1.4.1, `cut` stops a response partway: the adapter reads the real body and returns its first half before a dropped connection, so it changes what the agent receives but not when ([stream cuts](../integrations.md#stream-cuts)).
 - An injected HTTP fault surfaces as the SDK's own exception. If that exception escapes the scenario, the arm is Infrastructure Error, not Failed (an uncaught `Injected` from a tool hook is Failed). Production code should catch errors at its own boundary and record a mark, as the reference hosts do.
 - The Responses API path was verified live only at 1.0.0, when the scripted offline model spoke Chat Completions only. Since roadmap item 1.1.2 a scripted Responses stand-in covers it offline ([integrations](../integrations.md#chat-completions-and-the-responses-api)).

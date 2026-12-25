@@ -83,6 +83,14 @@ The [1.3 review log](reviews/1.3.0.md) records each item as it closes.
 | 1.3.2 Exploration report | Done | `explore.html` from both CLIs and both writers. Both test suites check that the first trial showing each verdict becomes the evidence, with ordinal metrics, and that the report embeds the same document as `explore.json`; `conformance/compare.py` requires byte-identical `explore.html` for every exploration, and `conformance/install.py` finds the template in the built packages. The Python CSP test hashes the report's inline script and styles. Checked in a browser at 320 px and desktop width, light and dark. |
 | 1.3.3 Exploring agents that vary | Done | [ADR 0010](adr/0010-exploring-agents-that-vary.md). Both test suites explore a scripted model that takes another path in some trials (a finding that failed in 1 of 3 trials, two candidates whose fault missed, three varied calls left unexplored) and a control that fails once during the search, and compare their document with [`conformance/explore-varied.json`](../conformance/explore-varied.json), which `conformance/compare.py` validates against the schema. The explorations of the built-in agents are unchanged. |
 
+## 1.4 progress
+
+The [1.4 review log](reviews/1.4.0.md) records each item as it closes.
+
+| Roadmap item | State | Evidence |
+|---|---|---|
+| 1.4.1 Stream cuts | Done | `cut` in `FaultTransport` and `FaultHttpHandler`. The adapter tests drive the real OpenAI SDK in each language through a scripted server-sent event stream and a scripted completion: a cut stream yields one to three of its four chunks, in order, and then the SDK's own transport error with no retry; a cut completion is retried as a lost connection until the attempts run out, and a cut limited to the first attempt lets the retry succeed. `conformance/adapters.py` runs them against the hash-locked SDKs. |
+
 ## Open items
 
 Before publishing the packages:
@@ -93,7 +101,7 @@ Engineering work is planned in the [roadmap](../ROADMAP.md): live runs of the ne
 
 ## Resume here
 
-1. Read [AGENTS.md](../AGENTS.md), the [known limitations](known-limitations.md), the [1.0.0 reviews](reviews/1.0.0.md) and the review logs for [1.1](reviews/1.1.0.md), [1.2](reviews/1.2.0.md) and [1.3](reviews/1.3.0.md).
+1. Read [AGENTS.md](../AGENTS.md), the [known limitations](known-limitations.md), the [1.0.0 reviews](reviews/1.0.0.md) and the review logs for [1.1](reviews/1.1.0.md), [1.2](reviews/1.2.0.md), [1.3](reviews/1.3.0.md) and [1.4](reviews/1.4.0.md).
 2. Run `python scripts/qualify.py` from a virtual environment. Every gate must pass before a commit. If your pip configuration delays new releases (for example `uploaded-prior-to`), set `PIP_CONFIG_FILE` to the null device for the run: the locks pin exact artifacts by hash.
 3. For a live batch, commit first, then run `integrations/agents/live.py` once per deployment and regenerate the tables with `integrations/agents/table.py --write README.md docs/integrations.md`.
 4. Pick the next roadmap item and write its exit test first.

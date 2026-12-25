@@ -83,6 +83,8 @@ public sealed class AdapterTests
     [InlineData("overloaded", 4, 503)]
     [InlineData("timeout", 4, -1)]
     [InlineData("rate_limit", 1, 0)]
+    [InlineData("cut", 4, -2)]
+    [InlineData("cut", 1, 0)]
     public async Task TransportFaultsDriveNativeSdkErrorsAndRetries(string kind, int limit, int status)
     {
         Exception? seen = null;
@@ -105,8 +107,71 @@ public sealed class AdapterTests
                 Assert.All(Assert.IsType<AggregateException>(seen).InnerExceptions,
                     e => Assert.IsType<TaskCanceledException>(e));
                 break;
+            case -2:
+                // A cut body fails the SDK's read of a whole response: a lost connection, retried like one.
+                Assert.All(Assert.IsType<AggregateException>(seen).InnerExceptions,
+                    e => Assert.IsType<HttpIOException>(e));
+                break;
             default: Assert.Equal(status, Assert.IsType<ClientResultException>(seen).Status); break;
         }
+    }
+
+    private sealed class Streamed : HttpMessageHandler
+    {
+        public static readonly string[] Words = ["one ", "two ", "three ", "four"];
+
+        protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request,
+            CancellationToken cancellationToken)
+        {
+            var events = Words.Select(word => new JsonObject
+            {
+                ["id"] = "c",
+                ["object"] = "chat.completion.chunk",
+                ["created"] = 0,
+                ["model"] = "m",
+                ["choices"] = new JsonArray(new JsonObject
+                {
+                    ["index"] = 0,
+                    ["delta"] = new JsonObject { ["content"] = word },
+                    ["finish_reason"] = null,
+                }),
+            });
+            var body = string.Concat(events.Select(e => $"data: {e.ToJsonString()}\n\n")) + "data: [DONE]\n\n";
+            return Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK)
+            {
+                Content = new StringContent(body, Encoding.UTF8, "text/event-stream"),
+            });
+        }
+    }
+
+    [Fact]
+    public async Task ACutStreamYieldsItsFirstChunksThenTheTransportError()
+    {
+        var received = new Dictionary<string, List<string>>();
+        var errors = new Dictionary<string, Type>();
+        var run = await Execute(Plan(new Fault("model", "cut")), new() { ["model"] = OperationKind.Call },
+            async (trial, ct) =>
+            {
+                var arm = trial.Arm;
+                var words = received[arm] = [];
+                try
+                {
+                    await foreach (var update in Sdk(trial, new Streamed())
+                        .CompleteChatStreamingAsync([new UserChatMessage("x")], cancellationToken: ct))
+                        words.AddRange(update.ContentUpdate.Select(part => part.Text));
+                }
+                catch (Exception e) { errors[arm] = e.GetType(); }
+                return new Dictionary<string, int> { ["done"] = 1 };
+            });
+        Assert.Equal(Streamed.Words, received["control"]);
+        // The cut arrives mid-stream, after the SDK returned the stream, so nothing retries it: the agent has the
+        // first words and then the transport's own error.
+        var partial = received["treatment"];
+        Assert.InRange(partial.Count, 1, 3);
+        Assert.Equal(Streamed.Words.Take(partial.Count), partial);
+        Assert.Equal(new Dictionary<string, Type> { ["treatment"] = typeof(HttpIOException) }, errors);
+        Assert.Equal([("call", "model"), ("inject", "cut")], run.Results[1].Events.Select(e => (e.Kind, e.Name)));
+        Assert.All(run.Results, result => Assert.Equal("Passed", result.Outcome));
     }
 
     private static Func<JsonNode, JsonObject> ToolCall(string name, string arguments) => body =>

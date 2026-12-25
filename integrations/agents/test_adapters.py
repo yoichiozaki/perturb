@@ -79,6 +79,9 @@ def execute(plan, scenario, operations):
         ("overloaded", 3, openai.InternalServerError),
         ("timeout", 3, openai.APITimeoutError),
         ("rate_limit", 1, None),
+        # A cut body fails the SDK's read of a whole response: a lost connection.
+        ("cut", 3, openai.APIConnectionError),
+        ("cut", 1, None),
     ],
 )
 def test_transport_faults_drive_native_sdk_errors_and_retries(kind, limit, error):
@@ -103,6 +106,58 @@ def test_transport_faults_drive_native_sdk_errors_and_retries(kind, limit, error
     assert len(injections) == limit
     # The SDK makes three attempts by default; each attempt is one invocation.
     assert len(calls) == (3 if error else 2)
+
+
+def streamed(_: httpx2.Request) -> httpx2.Response:
+    """A streamed completion of four chunks, as server-sent events."""
+    events = [
+        {
+            "id": "c",
+            "object": "chat.completion.chunk",
+            "created": 0,
+            "model": "m",
+            "choices": [
+                {"index": 0, "delta": {"content": word}, "finish_reason": None}
+            ],
+        }
+        for word in ("one ", "two ", "three ", "four")
+    ]
+    body = "".join(f"data: {json.dumps(e)}\n\n" for e in events) + "data: [DONE]\n\n"
+    return httpx2.Response(
+        200, headers={"content-type": "text/event-stream"}, content=body.encode()
+    )
+
+
+def test_a_cut_stream_yields_its_first_chunks_then_the_transport_error():
+    received: dict[str, list[str]] = {}
+    errors: dict[str, type[BaseException]] = {}
+
+    async def scenario(session):
+        arm = "treatment" if session.treatment else "control"
+        words = received.setdefault(arm, [])
+        try:
+            stream = await sdk(session, streamed).chat.completions.create(
+                model="m", messages=[{"role": "user", "content": "x"}], stream=True
+            )
+            async for chunk in stream:
+                words.append(chunk.choices[0].delta.content or "")
+        except Exception as exc:  # noqa: BLE001 - record what the agent would see
+            errors[arm] = type(exc)
+        return {"done": 1}
+
+    plan = replace(PLAN, faults=(Fault("model", "cut"),))
+    control, treated = execute(plan, scenario, {"model": "call"}).results
+    assert received["control"] == ["one ", "two ", "three ", "four"]
+    # The cut arrives mid-stream, after the SDK returned the stream, so nothing
+    # retries it: the agent has the first words and then the SDK's own error.
+    assert 0 < len(received["treatment"]) < 4
+    assert received["treatment"] == received["control"][: len(received["treatment"])]
+    assert errors == {"treatment": openai.APIConnectionError}
+    assert [(e.kind, e.name) for e in treated.events] == [
+        ("call", "model"),
+        ("inject", "cut"),
+    ]
+    assert control.outcome == treated.outcome == "Passed"
 
 
 def test_transport_notes_real_provider_errors_but_not_injected_ones():

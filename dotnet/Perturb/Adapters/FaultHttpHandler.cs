@@ -13,10 +13,13 @@ namespace Perturb.Adapters;
 /// <c>timeout</c> throws <see cref="TaskCanceledException"/> with an inner <see cref="TimeoutException"/>, the
 /// shape <see cref="HttpClient"/> uses for its own timeout. <c>fail</c> and <c>server_error</c> return 500,
 /// <c>rate_limit</c> 429 and <c>overloaded</c> 503, each with <c>retry-after: 0</c>. <c>delay</c> waits and then
-/// sends the real request. With <c>errorNote</c>, a real response with status 400 or above, or a real exception
-/// other than a cancellation, records that note; injected faults never do. A cancellation, including the
-/// <see cref="HttpClient"/> timeout, is not noted, because the handler cannot tell it from the caller's own.
-/// Notes do not affect rules or checks.
+/// sends the real request. <c>cut</c> sends the real request and returns the real status and headers, but the body
+/// stops after the first half of its bytes with <see cref="HttpIOException"/>
+/// (<see cref="HttpRequestError.ResponseEnded"/>), as when a proxy drops the connection: a stream yields its first
+/// events and then fails, and a client that reads the whole body fails as on a lost connection. With
+/// <c>errorNote</c>, a real response with status 400 or above, or a real exception other than a cancellation,
+/// records that note; injected faults never do. A cancellation, including the <see cref="HttpClient"/> timeout, is
+/// not noted, because the handler cannot tell it from the caller's own. Notes do not affect rules or checks.
 /// </remarks>
 public sealed class FaultHttpHandler : DelegatingHandler
 {
@@ -33,8 +36,16 @@ public sealed class FaultHttpHandler : DelegatingHandler
     private readonly string agent;
     private readonly string? errorNote;
 
-    // The operation whose HTTP request is in flight in this async flow.
-    private static readonly AsyncLocal<string?> Sending = new();
+    // The request in flight in this async flow: its operation, and whether its fault cuts the response body. A fault
+    // handler marks the cut on this object.
+    private sealed class Flight(string operation)
+    {
+        public string Operation { get; } = operation;
+
+        public bool Cut { get; set; }
+    }
+
+    private static readonly AsyncLocal<Flight?> Sending = new();
 
     /// <summary>Pass to the <see cref="Runner"/> to enable the custom HTTP fault kinds.</summary>
     public static IReadOnlyDictionary<string, FaultHandler> Faults { get; } = new Dictionary<string, FaultHandler>
@@ -42,6 +53,7 @@ public sealed class FaultHttpHandler : DelegatingHandler
         ["rate_limit"] = Signal,
         ["server_error"] = Signal,
         ["overloaded"] = Signal,
+        ["cut"] = Signal,
     };
 
     public FaultHttpHandler(Trial trial, HttpMessageHandler inner, string operation = "model", string agent = "agent",
@@ -60,10 +72,11 @@ public sealed class FaultHttpHandler : DelegatingHandler
     protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request,
         CancellationToken cancellationToken)
     {
-        Sending.Value = operation;
+        var flight = new Flight(operation);
+        Sending.Value = flight;
         try
         {
-            return await trial.CallAsync(operation, async token =>
+            var response = await trial.CallAsync(operation, async token =>
             {
                 using var linked = CancellationTokenSource.CreateLinkedTokenSource(token, cancellationToken);
                 HttpResponseMessage response;
@@ -79,6 +92,7 @@ public sealed class FaultHttpHandler : DelegatingHandler
                 if (errorNote is not null && (int)response.StatusCode >= 400) trial.Note(errorNote, agent);
                 return response;
             }, agent).ConfigureAwait(false);
+            return flight.Cut ? await CutAsync(response, cancellationToken).ConfigureAwait(false) : response;
         }
         catch (InjectedFault fault) when (fault.Kind == "timeout")
         {
@@ -106,8 +120,77 @@ public sealed class FaultHttpHandler : DelegatingHandler
         }
     }
 
-    private static ValueTask<FaultEffect> Signal(FaultContext context, CancellationToken cancellationToken) =>
-        Sending.Value == context.Fault.Operation ? ValueTask.FromResult(FaultEffect.Fail)
-            : throw new InvalidOperationException($"Fault kind '{context.Fault.Kind}' produces an HTTP status, so " +
+    private static ValueTask<FaultEffect> Signal(FaultContext context, CancellationToken cancellationToken)
+    {
+        var flight = Sending.Value;
+        if (flight is null || flight.Operation != context.Fault.Operation)
+            throw new InvalidOperationException($"Fault kind '{context.Fault.Kind}' acts on an HTTP response, so " +
                 $"'{context.Fault.Operation}' must be the operation of a FaultHttpHandler.");
+        if (context.Fault.Kind != "cut") return ValueTask.FromResult(FaultEffect.Fail);
+        flight.Cut = true;
+        return ValueTask.FromResult(FaultEffect.Continue);
+    }
+
+    // The real response, whose body stops halfway with a dropped connection.
+    private static async Task<HttpResponseMessage> CutAsync(HttpResponseMessage response,
+        CancellationToken cancellationToken)
+    {
+        var real = response.Content;
+        var body = await real.ReadAsByteArrayAsync(cancellationToken).ConfigureAwait(false);
+        var content = new StreamContent(new CutStream(body.AsMemory(0, body.Length / 2)));
+        foreach (var header in real.Headers) content.Headers.TryAddWithoutValidation(header.Key, header.Value);
+        response.Content = content;
+        real.Dispose();
+        return response;
+    }
+
+    private sealed class CutStream(ReadOnlyMemory<byte> kept) : Stream
+    {
+        private int position;
+
+        public override bool CanRead => true;
+
+        public override bool CanSeek => false;
+
+        public override bool CanWrite => false;
+
+        public override long Length => throw new NotSupportedException();
+
+        public override long Position
+        {
+            get => throw new NotSupportedException();
+            set => throw new NotSupportedException();
+        }
+
+        public override int Read(byte[] buffer, int offset, int count) => Read(buffer.AsSpan(offset, count));
+
+        public override int Read(Span<byte> buffer)
+        {
+            if (buffer.IsEmpty) return 0;
+            if (position == kept.Length)
+                throw new HttpIOException(HttpRequestError.ResponseEnded,
+                    "Perturb cut the response body: the connection closed early.");
+            var count = Math.Min(buffer.Length, kept.Length - position);
+            kept.Span.Slice(position, count).CopyTo(buffer);
+            position += count;
+            return count;
+        }
+
+        public override ValueTask<int> ReadAsync(Memory<byte> buffer, CancellationToken cancellationToken = default)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            return ValueTask.FromResult(Read(buffer.Span));
+        }
+
+        public override Task<int> ReadAsync(byte[] buffer, int offset, int count, CancellationToken cancellationToken) =>
+            ReadAsync(buffer.AsMemory(offset, count), cancellationToken).AsTask();
+
+        public override void Flush() { }
+
+        public override long Seek(long offset, SeekOrigin origin) => throw new NotSupportedException();
+
+        public override void SetLength(long value) => throw new NotSupportedException();
+
+        public override void Write(byte[] buffer, int offset, int count) => throw new NotSupportedException();
+    }
 }

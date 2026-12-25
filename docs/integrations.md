@@ -31,9 +31,20 @@ The core packages contain none of these SDKs. Python adapters need the `agent-fr
 | Seam | Faults | What the agent sees |
 |---|---|---|
 | Tool call (middleware, `instrument` or `Instrument`) | `fail`, `timeout`, `delay`, `replace` on reads, `response_loss` after an observed commit on writes, custom kinds | The framework's normal tool error, such as "Error: Function failed." ([what each framework sends](#other-frameworks)), or, for `replace`, the label itself as the tool result. Give the adapter a fixture for the tool, and the model gets a realistic but wrong answer in the tool's own shape instead ([SDK guide](api.md#adapters-for-real-stacks)) |
-| Model HTTP (`FaultTransport`, `FaultHttpHandler`) | `rate_limit` (429), `server_error` (500), `overloaded` (503), `fail` (500), `timeout`, `delay` | The SDK's own exception after the SDK's own retries |
+| Model HTTP (`FaultTransport`, `FaultHttpHandler`) | `rate_limit` (429), `server_error` (500), `overloaded` (503), `fail` (500), `timeout`, `delay`, `cut` | The SDK's own exception after the SDK's own retries; for `cut` on a stream, the first chunks and then the SDK's own transport error |
 
-Each HTTP attempt is one invocation, so `limit: 3` on `rate_limit` rejects three attempts, then lets the fourth through. SDK defaults differ: Python `openai` makes 3 attempts and OpenAI .NET makes 4. The reference hosts set both to 3 and record `retries` in the manifest. A streamed response is a single invocation; Perturb does not cut a stream partway.
+Each HTTP attempt is one invocation, so `limit: 3` on `rate_limit` rejects three attempts, then lets the fourth through. SDK defaults differ: Python `openai` makes 3 attempts and OpenAI .NET makes 4. The reference hosts set both to 3 and record `retries` in the manifest.
+
+### Stream cuts
+
+`cut` sends the real request and returns the real status and headers, but the body stops after the first half of its bytes and the connection drops, as when a proxy or load balancer closes a streaming connection. It is still one invocation, so the trace shows the call and then `inject cut`. What the agent sees depends on how the SDK reads the body:
+
+| Request | Python `openai` | OpenAI .NET |
+|---|---|---|
+| Streamed (`stream=True`, `CompleteChatStreamingAsync`) | The first chunks, then `openai.APIConnectionError`. The SDK has already returned the stream, so nothing retries it. | The first updates, then `HttpIOException` (`ResponseEnded`). Nothing retries it. |
+| Not streamed | A lost connection: the SDK retries, and after its last attempt raises `openai.APIConnectionError` | A lost connection: the SDK retries, and after its last attempt throws an `AggregateException` of one `HttpIOException` per attempt |
+
+The cut point is half the body's bytes, so it can fall inside an event; SDKs drop the partial event. Perturb reads the whole real body before it returns the first half, so the first chunks arrive when the real response has finished, not as the provider sent them. A cut changes what an agent receives, not when it receives it.
 
 `response_loss` needs a commit probe: a function returning the current version of the system of record, such as a ledger length. The adapter compares it before and after the tool call. Without a probe, Perturb cannot tell whether the write happened, so it refuses to construct the adapter.
 

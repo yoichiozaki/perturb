@@ -23,21 +23,35 @@ STATUS: Mapping[str, int] = {
     "overloaded": 503,
 }
 
-# The operation whose HTTP request is in flight in this async context.
-_SENDING: ContextVar[str | None] = ContextVar("perturb_http_operation", default=None)
+
+# The request in flight in this async context: its operation, and whether its
+# fault cuts the response body. A fault handler marks the cut on this object.
+class _Flight:
+    __slots__ = ("cut", "operation")
+
+    def __init__(self, operation: str) -> None:
+        self.operation = operation
+        self.cut = False
+
+
+_SENDING: ContextVar[_Flight | None] = ContextVar("perturb_http_flight", default=None)
 
 
 async def _signal(context: FaultContext) -> Literal["continue", "fail"]:
-    if _SENDING.get() != context.fault.operation:
+    flight = _SENDING.get()
+    if flight is None or flight.operation != context.fault.operation:
         raise RuntimeError(
-            f"Fault kind {context.fault.kind!r} produces an HTTP status, so "
+            f"Fault kind {context.fault.kind!r} acts on an HTTP response, so "
             f"{context.fault.operation!r} must be the operation of a FaultTransport"
         )
+    if context.fault.kind == "cut":
+        flight.cut = True
+        return "continue"
     return "fail"
 
 
 INTERVENTIONS: Mapping[str, Intervention] = {
-    kind: _signal for kind in ("rate_limit", "server_error", "overloaded")
+    kind: _signal for kind in ("rate_limit", "server_error", "overloaded", "cut")
 }
 """Pass to ``run(interventions=...)`` to enable the custom HTTP fault kinds."""
 
@@ -60,6 +74,11 @@ class FaultTransport(Generic[Req, Resp]):
     ``timeout`` raises the library's ``ReadTimeout``. ``fail`` and
     ``server_error`` return 500, ``rate_limit`` 429 and ``overloaded`` 503, each
     with ``retry-after: 0``. ``delay`` waits and then sends the real request.
+    ``cut`` sends the real request and returns the real status and headers, but
+    the body stops after the first half of its bytes with the library's
+    ``RemoteProtocolError``, as when a proxy drops the connection: a stream
+    yields its first events and then fails, and a client that reads the whole
+    body fails as on a lost connection.
     With ``error_note``, a real response with status 400 or above, or a real
     transport exception, records that note; injected faults never do. Notes do
     not affect rules or checks, so a report can show the provider's own failures
@@ -98,19 +117,17 @@ class FaultTransport(Generic[Req, Resp]):
         return response
 
     async def handle_async_request(self, request: Req) -> Resp:
-        token = _SENDING.set(self._operation)
+        flight = _Flight(self._operation)
+        token = _SENDING.set(flight)
         try:
-            return await self._session.call(
+            response = await self._session.call(
                 self._operation,
                 lambda: self._send(request),
                 agent=self._agent,
             )
+            return await _cut(request, response) if flight.cut else response
         except Injected as fault:
-            # The request type belongs to the client library (httpx or httpx2),
-            # even when the inner transport is a wrapper defined elsewhere.
-            lib: Any = importlib.import_module(
-                type(request).__module__.partition(".")[0]
-            )
+            lib = _library(request)
             if fault.kind == "timeout":
                 raise lib.ReadTimeout(
                     "Perturb injected a read timeout", request=request
@@ -154,3 +171,38 @@ class FaultTransport(Generic[Req, Resp]):
 
     async def aclose(self) -> None:
         await self._inner.aclose()
+
+
+def _library(request: object) -> Any:
+    # The request type belongs to the client library (httpx or httpx2), even
+    # when the inner transport is a wrapper defined elsewhere.
+    return importlib.import_module(type(request).__module__.partition(".")[0])
+
+
+async def _cut(request: object, response: Resp) -> Resp:
+    """The real response, whose raw body stops halfway with a dropped connection."""
+    lib = _library(request)
+    real: Any = response
+    body = b"".join([chunk async for chunk in real.stream])
+    await real.aclose()
+    kept = body[: len(body) // 2]
+
+    class Cut(lib.AsyncByteStream):  # type: ignore[misc,name-defined]
+        async def __aiter__(self) -> Any:
+            if kept:
+                yield kept
+            raise lib.RemoteProtocolError(
+                "Perturb cut the response body: the connection closed early",
+                request=request,
+            )
+
+    return cast(
+        Resp,
+        lib.Response(
+            real.status_code,
+            headers=real.headers,
+            stream=Cut(),
+            request=request,
+            extensions=real.extensions,
+        ),
+    )
