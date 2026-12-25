@@ -373,12 +373,18 @@ def verify_explorations():
         c["treatments"]["missed"] for c in varied["candidates"]
     )
     # Both SDKs' adapter tests explore a streamed answer through the HTTP seam and
-    # must write this document: the cut that the transport offers is its finding.
-    cut = json.loads(Path("conformance/explore-cut.json").read_bytes())
-    explorer().validate(cut)
+    # must write this document: the cut and the truncation that the transport
+    # offers are its findings.
+    model = json.loads(Path("conformance/explore-model.json").read_bytes())
+    explorer().validate(model)
     assert [
-        cut["candidates"][n - 1]["faults"][-1]["kind"] for n in cut["findings"]
-    ] == ["cut"] * 3
+        model["candidates"][n - 1]["faults"][-1]["kind"] for n in model["findings"]
+    ] == ["cut", "truncate"] * 3
+    # Both SDKs' adapter tests rewrite these responses alike; every case says
+    # what it shows, and a null result is a defect.
+    truncate = json.loads(Path("conformance/truncate.json").read_bytes())
+    assert all(case["about"] for case in truncate["cases"])
+    assert sum(case["truncated"] is None for case in truncate["cases"]) == 2
     golden = json.loads(Path("conformance/explore.golden.json").read_bytes())
     safety = Path("experiments/explore/refund.json")
     orders = Path("experiments/explore/cart.json")

@@ -19,6 +19,6 @@ var http = new HttpClient(new FaultHttpHandler(trial, new HttpClientHandler()));
 - Register every tool name as a scenario operation (`Read`, `Write` or `Call`). An unregistered tool fails `Instrument`.
 - A `Write` tool needs a commit probe. Perturb records a commit only when the probed version changes during the call, which is what makes `response_loss` after commit observable.
 - An injected fault reaches the model as an ordinary tool error. A stopped arm sets `FunctionInvocationContext.Terminate` and the run ends `Aborted`.
-- Pass `FaultHttpHandler.Faults` to `Runner` to enable `rate_limit` (429), `server_error` (500), `overloaded` (503) and `cut`, which returns the real response with its body stopped halfway by an `HttpIOException`.
+- Pass `FaultHttpHandler.Faults` to `Runner` to enable `rate_limit` (429), `server_error` (500), `overloaded` (503), `cut`, which returns the real response with its body stopped halfway by an `HttpIOException`, and `truncate`, which returns a Chat Completions or Responses result as if it had hit the output limit.
 
 See `docs/integrations.md` in the repository for semantics and limits.

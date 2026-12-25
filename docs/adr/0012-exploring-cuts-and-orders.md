@@ -27,7 +27,7 @@ Neither can go on every call blindly. `defer` changes nothing outside a gather, 
 - Both adapter test suites explore an agent that streams its answer through the real OpenAI SDK. The HTTP kinds are registered, and the definition's only fault is a `fail` signal.
   - The broken agent answers with the words it has when the stream fails: 9 candidates and 3 findings, each ending in a `cut`. A failed or timed-out request is retried by the SDK before the stream starts, so those candidates pass.
   - The fixed agent asks again and passes all 12.
-  - Both suites must write [`conformance/explore-cut.json`](../../conformance/explore-cut.json) byte for byte.
+  - Both suites must write [`conformance/explore-model.json`](../../conformance/explore-model.json) byte for byte, then named `explore-cut.json`. Since 1.5.1 the adapters also offer `truncate` ([ADR 0013](0013-model-response-faults.md)), and the file holds that search.
 
 ## Limits
 

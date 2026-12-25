@@ -10,6 +10,7 @@ using Microsoft.Agents.AI;
 using Microsoft.Extensions.AI;
 using OpenAI;
 using OpenAI.Chat;
+using OpenAI.Responses;
 using Perturb.Adapters;
 using Xunit;
 
@@ -174,8 +175,190 @@ public sealed class AdapterTests
         Assert.All(run.Results, result => Assert.Equal("Passed", result.Outcome));
     }
 
+    // What truncate makes of each response; the Python adapter tests read the same file.
+    private static readonly JsonArray TruncateCases =
+        JsonNode.Parse(File.ReadAllText(Conformance("truncate.json")))!["cases"]!.AsArray();
+
+    public static TheoryData<string> TruncateCaseNames()
+    {
+        var names = new TheoryData<string>();
+        foreach (var name in TruncateCases.Select(c => (string)c!["name"]!)) names.Add(name);
+        return names;
+    }
+
+    private static JsonObject Case(string name) =>
+        TruncateCases.OfType<JsonObject>().Single(c => (string?)c["name"] == name);
+
+    private const string Stream = "text/event-stream";
+
+    private static string Encode(string media, JsonNode? body)
+    {
+        static string Value(JsonNode? node) =>
+            node is JsonValue value && value.TryGetValue<string>(out var text) ? text : node!.ToJsonString();
+        return media == Stream
+            ? string.Concat(body!.AsArray().Select(e =>
+                string.Concat(e!.AsObject().Select(field => $"{field.Key}: {Value(field.Value)}\n")) + "\n"))
+            : Value(body);
+    }
+
+    // A body as the fixture writes it: events, JSON or text.
+    private static JsonNode? Decode(string media, string content)
+    {
+        if (media == "application/json") return JsonNode.Parse(content);
+        if (media != Stream) return JsonValue.Create(content);
+        var events = new JsonArray();
+        foreach (var block in content.ReplaceLineEndings("\n").Split("\n\n"))
+        {
+            if (block.Trim().Length == 0) continue;
+            var e = new JsonObject();
+            List<string> data = [];
+            foreach (var line in block.Split('\n'))
+            {
+                var colon = line.IndexOf(':', StringComparison.Ordinal);
+                var field = colon < 0 ? line : line[..colon];
+                var value = colon < 0 ? "" : line[(colon + 1)..];
+                if (value.StartsWith(' ')) value = value[1..];
+                if (field == "data") data.Add(value);
+                else e[field] = value;
+            }
+            var joined = string.Join('\n', data);
+            try { e["data"] = JsonNode.Parse(joined); }
+            catch (JsonException) { e["data"] = joined; }
+            events.Add((JsonNode)e);
+        }
+        return events;
+    }
+
+    private sealed class Served(JsonObject @case) : HttpMessageHandler
+    {
+        protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request,
+            CancellationToken cancellationToken)
+        {
+            var media = (string)@case["type"]!;
+            return Task.FromResult(new HttpResponseMessage((HttpStatusCode)((int?)@case["status"] ?? 200))
+            {
+                Content = new StringContent(Encode(media, @case["body"]), Encoding.UTF8, media),
+            });
+        }
+    }
+
+    private static void SameJson(JsonNode? expected, JsonNode? actual) =>
+        Assert.True(JsonNode.DeepEquals(expected, actual), actual?.ToJsonString());
+
+    [Theory]
+    [MemberData(nameof(TruncateCaseNames))]
+    public async Task TruncateRewritesEachResponseAsTheConformanceFileSays(string name)
+    {
+        var @case = Case(name);
+        var media = (string)@case["type"]!;
+        var status = (int?)@case["status"] ?? 200;
+        var seen = new Dictionary<string, (int Status, JsonNode? Body)>();
+        var run = await Execute(Plan(new Fault("model", "truncate")), new() { ["model"] = OperationKind.Call },
+            async (trial, ct) =>
+            {
+                using var client = new HttpClient(new FaultHttpHandler(trial, new Served(@case)));
+                try
+                {
+                    using var response = await client.PostAsync(new Uri("https://offline.invalid" + (string)@case["path"]!),
+                        new StringContent("{}"), ct);
+                    seen[trial.Arm] = ((int)response.StatusCode, Decode(media, await response.Content.ReadAsStringAsync(ct)));
+                }
+                // A framework may swallow the defect; the arm still ends as Infrastructure Error.
+                catch (InvalidOperationException) { }
+                return new Dictionary<string, int> { ["done"] = 1 };
+            });
+        Assert.Equal("Passed", run.Results[0].Outcome);
+        Assert.Equal(status, seen["control"].Status);
+        SameJson(@case["body"], seen["control"].Body);
+        if (@case["truncated"] is null)
+        {
+            Assert.Equal("Infrastructure Error", run.Results[1].Outcome);
+            return;
+        }
+        Assert.Equal("Passed", run.Results[1].Outcome);
+        Assert.Equal(status, seen["treatment"].Status);
+        SameJson(@case["truncated"], seen["treatment"].Body);
+    }
+
+#pragma warning disable OPENAI001
+    private static string Stopped(ResponseResult response) => response.IncompleteStatusDetails is { } details
+        ? $"{response.Status} {details.Reason}"
+        : $"{response.Status}";
+
+    // What an agent reads through the SDK: the text, the stop and the tool calls.
+    private static async Task<(string Text, string Stop, int Calls)> Read(Trial trial, string surface,
+        CancellationToken ct)
+    {
+        var handler = new FaultHttpHandler(trial, new Served(Case(surface)));
+        if (surface.StartsWith("chat", StringComparison.Ordinal))
+        {
+            var client = new ChatClient("m", new ApiKeyCredential("offline"), new OpenAIClientOptions
+            {
+                Endpoint = new Uri("https://offline.invalid/v1/"),
+                Transport = new HttpClientPipelineTransport(new HttpClient(handler)),
+            });
+            if (surface == "chat")
+            {
+                ChatCompletion completion = await client.CompleteChatAsync([new UserChatMessage("x")], cancellationToken: ct);
+                return (string.Concat(completion.Content.Select(p => p.Text)), $"{completion.FinishReason}",
+                    completion.ToolCalls.Count);
+            }
+            List<string> words = [];
+            var (finish, calls) = ("", 0);
+            await foreach (var update in client.CompleteChatStreamingAsync([new UserChatMessage("x")], cancellationToken: ct))
+            {
+                words.AddRange(update.ContentUpdate.Select(p => p.Text));
+                if (update.FinishReason is { } reason) finish = $"{reason}";
+                calls += update.ToolCallUpdates.Count;
+            }
+            return (string.Concat(words), finish, calls);
+        }
+        var responses = new ResponsesClient(new ApiKeyCredential("offline"), new ResponsesClientOptions
+        {
+            Endpoint = new Uri("https://offline.invalid/v1/"),
+            Transport = new HttpClientPipelineTransport(new HttpClient(handler)),
+        });
+        ResponseResult? result = null;
+        if (surface == "responses") result = await responses.CreateResponseAsync("m", "x", cancellationToken: ct);
+        else
+        {
+            List<string> deltas = [];
+            await foreach (var update in await responses.CreateResponseStreamingAsync("m", "x", cancellationToken: ct))
+                switch (update)
+                {
+                    case StreamingResponseOutputTextDeltaUpdate delta: deltas.Add(delta.Delta); break;
+                    case StreamingResponseCompletedUpdate done: result = done.Response; break;
+                    case StreamingResponseIncompleteUpdate incomplete: result = incomplete.Response; break;
+                }
+            Assert.Equal(string.Concat(deltas), result!.GetOutputText());
+        }
+        return (result!.GetOutputText(), Stopped(result), result.OutputItems.OfType<FunctionCallResponseItem>().Count());
+    }
+#pragma warning restore OPENAI001
+
+    [Theory]
+    [InlineData("chat", "one two three four", "ToolCalls", 1, "one two t", "Length", 0)]
+    [InlineData("chat-stream", "one two three four", "ToolCalls", 1, "one two t", "Length", 0)]
+    [InlineData("responses", "one two three four", "Completed", 1, "one two t", "Incomplete max_output_tokens", 0)]
+    [InlineData("responses-stream", "one two three four", "Completed", 1, "one two t", "Incomplete max_output_tokens", 0)]
+    public async Task TheSdkReportsATruncatedAnswerAsTheLengthStop(string surface, string text, string stop, int calls,
+        string truncatedText, string truncatedStop, int truncatedCalls)
+    {
+        var seen = new Dictionary<string, (string, string, int)>();
+        var run = await Execute(Plan(new Fault("model", "truncate")), new() { ["model"] = OperationKind.Call },
+            async (trial, ct) =>
+            {
+                seen[trial.Arm] = await Read(trial, surface, ct);
+                return new Dictionary<string, int> { ["done"] = 1 };
+            });
+        Assert.Equal((text, stop, calls), seen["control"]);
+        Assert.Equal((truncatedText, truncatedStop, truncatedCalls), seen["treatment"]);
+        // A truncated answer is a successful response: the SDK does not retry it.
+        Assert.Equal([("call", "model"), ("inject", "truncate")], run.Results[1].Events.Select(e => (e.Kind, e.Name)));
+    }
+
     // An agent that streams its answer. On an error the broken one answers with the words it has; the fixed one asks
-    // again, up to three times.
+    // again, up to three times, and also when the answer stopped at the length limit.
     private static Body Answering(bool fixedAgent) => async (trial, ct) =>
     {
         var client = Sdk(trial, new Streamed());
@@ -184,14 +367,21 @@ public sealed class AdapterTests
         {
             if (attempt > 0) trial.Mark("retry");
             words = [];
+            OpenAI.Chat.ChatFinishReason? finish = null;
             try
             {
                 await foreach (var update in client.CompleteChatStreamingAsync([new UserChatMessage("x")],
                     cancellationToken: ct))
+                {
                     words.AddRange(update.ContentUpdate.Select(part => part.Text));
-                break;
+                    finish = update.FinishReason ?? finish;
+                }
             }
-            catch (Exception e) when (e is not ExperimentStoppedException && !ct.IsCancellationRequested) { }
+            catch (Exception e) when (e is not ExperimentStoppedException && !ct.IsCancellationRequested)
+            {
+                continue;
+            }
+            if (finish != OpenAI.Chat.ChatFinishReason.Length) break;
         }
         return new Dictionary<string, int> { ["complete"] = string.Concat(words) == "one two three four" ? 1 : 0 };
     };
@@ -207,7 +397,7 @@ public sealed class AdapterTests
     }
 
     [Fact]
-    public async Task ExplorationCutsEveryModelCallWithoutAHandWrittenCut()
+    public async Task ExplorationCutsAndTruncatesEveryModelCallUnasked()
     {
         var registry = new ScenarioRegistry();
         registry.Register("streamed", new Dictionary<string, OperationKind> { ["model"] = OperationKind.Call },
@@ -217,26 +407,29 @@ public sealed class AdapterTests
             "Whatever happens to a model call, the agent answers with the whole text.", [new Fault("model", "fail")],
             [new Check("min", "complete", 1)]);
         var broken = await runner.ExploreAsync(plan, "broken");
-        // The SDK retries a failed or timed-out request before the stream starts, so only the cut, which the handler
-        // offers, reaches the agent.
+        // The SDK retries a failed or timed-out request before the stream starts, so only the cut and the truncation,
+        // which the handler offers, reach the agent.
         Assert.Equal(
         [
             ["passed", "fail 1"],
             ["passed", "timeout 1"],
             ["violation", "cut 1"],
+            ["violation", "truncate 1"],
             ["passed", "fail 1", "fail 2"],
             ["passed", "fail 1", "timeout 2"],
             ["violation", "fail 1", "cut 2"],
+            ["violation", "fail 1", "truncate 2"],
             ["passed", "timeout 1", "fail 2"],
             ["passed", "timeout 1", "timeout 2"],
-            ["violation", "timeout 1", "cut 2"]
+            ["violation", "timeout 1", "cut 2"],
+            ["violation", "timeout 1", "truncate 2"]
         ], broken.Candidates.Select(c => (string[])[c.Verdict, .. c.Faults.Select(f => $"{f.Kind} {f.Invocation}")]));
         Assert.Equal([new Fault("model", "cut", "agent", Invocation: 1)], broken.Findings[0].Faults);
         Assert.Equal(0, broken.Candidates[2].Evidence[1].Metrics["complete"]);
         var fixedAgent = await runner.ExploreAsync(plan, "fixed");
-        Assert.Equal(("passed", 12), (fixedAgent.Verdict, fixedAgent.Candidates.Count));
+        Assert.Equal(("passed", 20), (fixedAgent.Verdict, fixedAgent.Candidates.Count));
         // The Python adapter tests write the same document.
-        Assert.Equal(File.ReadAllText(Conformance("explore-cut.json")).ReplaceLineEndings("\n"),
+        Assert.Equal(File.ReadAllText(Conformance("explore-model.json")).ReplaceLineEndings("\n"),
             broken.ToJson().ReplaceLineEndings("\n") + "\n");
     }
 

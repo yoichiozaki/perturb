@@ -217,6 +217,72 @@
       "faults": [
         {
           "operation": "model",
+          "kind": "truncate",
+          "agent": "agent",
+          "invocation": 1
+        }
+      ],
+      "verdict": "violation",
+      "treatments": {
+        "passed": 0,
+        "failed": 1,
+        "missed": 0
+      },
+      "issues": [
+        "check-1"
+      ],
+      "evidence": [
+        {
+          "trial": 1,
+          "arm": "control",
+          "outcome": "Passed",
+          "issues": [],
+          "metrics": {
+            "complete": 1
+          },
+          "events": [
+            {
+              "seq": 1,
+              "kind": "call",
+              "name": "model",
+              "agent": "agent",
+              "rule": 0
+            }
+          ]
+        },
+        {
+          "trial": 1,
+          "arm": "treatment",
+          "outcome": "Failed",
+          "issues": [
+            "check-1"
+          ],
+          "metrics": {
+            "complete": 0
+          },
+          "events": [
+            {
+              "seq": 1,
+              "kind": "call",
+              "name": "model",
+              "agent": "agent",
+              "rule": 0
+            },
+            {
+              "seq": 2,
+              "kind": "inject",
+              "name": "truncate",
+              "agent": "agent",
+              "rule": 1
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "faults": [
+        {
+          "operation": "model",
           "kind": "fail",
           "agent": "agent",
           "invocation": 1
@@ -481,6 +547,92 @@
       "faults": [
         {
           "operation": "model",
+          "kind": "fail",
+          "agent": "agent",
+          "invocation": 1
+        },
+        {
+          "operation": "model",
+          "kind": "truncate",
+          "agent": "agent",
+          "invocation": 2
+        }
+      ],
+      "verdict": "violation",
+      "treatments": {
+        "passed": 0,
+        "failed": 1,
+        "missed": 0
+      },
+      "issues": [
+        "check-1"
+      ],
+      "evidence": [
+        {
+          "trial": 1,
+          "arm": "control",
+          "outcome": "Passed",
+          "issues": [],
+          "metrics": {
+            "complete": 1
+          },
+          "events": [
+            {
+              "seq": 1,
+              "kind": "call",
+              "name": "model",
+              "agent": "agent",
+              "rule": 0
+            }
+          ]
+        },
+        {
+          "trial": 1,
+          "arm": "treatment",
+          "outcome": "Failed",
+          "issues": [
+            "check-1"
+          ],
+          "metrics": {
+            "complete": 0
+          },
+          "events": [
+            {
+              "seq": 1,
+              "kind": "call",
+              "name": "model",
+              "agent": "agent",
+              "rule": 0
+            },
+            {
+              "seq": 2,
+              "kind": "inject",
+              "name": "fail",
+              "agent": "agent",
+              "rule": 1
+            },
+            {
+              "seq": 3,
+              "kind": "call",
+              "name": "model",
+              "agent": "agent",
+              "rule": 0
+            },
+            {
+              "seq": 4,
+              "kind": "inject",
+              "name": "truncate",
+              "agent": "agent",
+              "rule": 2
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "faults": [
+        {
+          "operation": "model",
           "kind": "timeout",
           "agent": "agent",
           "invocation": 1
@@ -734,6 +886,92 @@
               "seq": 4,
               "kind": "inject",
               "name": "cut",
+              "agent": "agent",
+              "rule": 2
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "faults": [
+        {
+          "operation": "model",
+          "kind": "timeout",
+          "agent": "agent",
+          "invocation": 1
+        },
+        {
+          "operation": "model",
+          "kind": "truncate",
+          "agent": "agent",
+          "invocation": 2
+        }
+      ],
+      "verdict": "violation",
+      "treatments": {
+        "passed": 0,
+        "failed": 1,
+        "missed": 0
+      },
+      "issues": [
+        "check-1"
+      ],
+      "evidence": [
+        {
+          "trial": 1,
+          "arm": "control",
+          "outcome": "Passed",
+          "issues": [],
+          "metrics": {
+            "complete": 1
+          },
+          "events": [
+            {
+              "seq": 1,
+              "kind": "call",
+              "name": "model",
+              "agent": "agent",
+              "rule": 0
+            }
+          ]
+        },
+        {
+          "trial": 1,
+          "arm": "treatment",
+          "outcome": "Failed",
+          "issues": [
+            "check-1"
+          ],
+          "metrics": {
+            "complete": 0
+          },
+          "events": [
+            {
+              "seq": 1,
+              "kind": "call",
+              "name": "model",
+              "agent": "agent",
+              "rule": 0
+            },
+            {
+              "seq": 2,
+              "kind": "inject",
+              "name": "timeout",
+              "agent": "agent",
+              "rule": 1
+            },
+            {
+              "seq": 3,
+              "kind": "call",
+              "name": "model",
+              "agent": "agent",
+              "rule": 0
+            },
+            {
+              "seq": 4,
+              "kind": "inject",
+              "name": "truncate",
               "agent": "agent",
               "rule": 2
             }
@@ -744,8 +982,11 @@
   ],
   "findings": [
     3,
-    6,
-    9
+    4,
+    7,
+    8,
+    11,
+    12
   ],
   "varied": [],
   "design": {

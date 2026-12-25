@@ -31,7 +31,7 @@ The core packages contain none of these SDKs. Python adapters need the `agent-fr
 | Seam | Faults | What the agent sees |
 |---|---|---|
 | Tool call (middleware, `instrument` or `Instrument`) | `fail`, `timeout`, `delay`, `replace` on reads, `response_loss` after an observed commit on writes, custom kinds | The framework's normal tool error, such as "Error: Function failed." ([what each framework sends](#other-frameworks)), or, for `replace`, the label itself as the tool result. Give the adapter a fixture for the tool, and the model gets a realistic but wrong answer in the tool's own shape instead ([SDK guide](api.md#adapters-for-real-stacks)) |
-| Model HTTP (`FaultTransport`, `FaultHttpHandler`) | `rate_limit` (429), `server_error` (500), `overloaded` (503), `fail` (500), `timeout`, `delay`, `cut` | The SDK's own exception after the SDK's own retries; for `cut` on a stream, the first chunks and then the SDK's own transport error |
+| Model HTTP (`FaultTransport`, `FaultHttpHandler`) | `rate_limit` (429), `server_error` (500), `overloaded` (503), `fail` (500), `timeout`, `delay`, `cut`, `truncate` | The SDK's own exception after the SDK's own retries; for `cut` on a stream, the first chunks and then the SDK's own transport error; for `truncate`, a successful answer with half of its text, no tool calls and the length stop |
 
 Each HTTP attempt is one invocation, so `limit: 3` on `rate_limit` rejects three attempts, then lets the fourth through. SDK defaults differ: Python `openai` makes 3 attempts and OpenAI .NET makes 4. The reference hosts set both to 3 and record `retries` in the manifest.
 
@@ -46,7 +46,20 @@ Each HTTP attempt is one invocation, so `limit: 3` on `rate_limit` rejects three
 
 The cut point is half the body's bytes, so it can fall inside an event; SDKs drop the partial event. Perturb reads the whole real body before it returns the first half, so the first chunks arrive when the real response has finished, not as the provider sent them. A cut changes what an agent receives, not when it receives it.
 
-Exploration tries `cut` on every request through `FaultTransport` or `FaultHttpHandler` when the HTTP kinds are registered, even if the definition never names it ([ADR 0012](adr/0012-exploring-cuts-and-orders.md)). The status kinds are left to the `fail` signal, which answers 500 at the same place; name them in the definition to search them too. Both adapter test suites explore an agent that answers with the words it has when its stream fails: the only findings end in a cut, because the SDK retries a failed or timed-out request before the stream starts, and both write [`conformance/explore-cut.json`](../conformance/explore-cut.json).
+### Truncated responses
+
+`truncate` sends the real request and returns the real response to a Chat Completions or Responses request as if the model had hit its output limit, the most common way an answer comes back incomplete without an error. The response keeps the first half of its text, counted in Unicode code points, loses its tool calls, and states the API's length stop ([ADR 0013](adr/0013-model-response-faults.md)):
+
+| API | Not streamed | Streamed |
+|---|---|---|
+| Chat Completions (`…/chat/completions`) | Each choice keeps half of its `content`, loses `tool_calls`, and has `finish_reason: "length"` | Each choice keeps the first half of its content deltas, tool call deltas are dropped, and finish reasons become `length`; a stream that never states one gets a last chunk that does |
+| Responses (`…/responses`) | The output keeps half of its text across `output_text` parts and loses its `function_call` and `custom_tool_call` items; the response is `incomplete` with `incomplete_details.reason: "max_output_tokens"`, and so is each shortened message | Function call events are dropped and later output indices renumbered; text deltas and the `done` events keep the same half; `response.completed` becomes `response.incomplete` |
+
+The SDKs parse it as a success, so nothing retries it: Python `openai` reports `finish_reason == "length"` or `status == "incomplete"`, OpenAI .NET `ChatFinishReason.Length` or `ResponseStatus.Incomplete` with `ResponseIncompleteStatusReason.MaxOutputTokens`. An agent that does not check the stop reason takes half an answer for a whole one, or never runs the tool that the model was about to call. Usage counts stay as the provider sent them. A real error response passes unchanged. `truncate` on any other request, or on a successful body that is neither the API's JSON nor its event stream, is a host defect: the arm ends as Infrastructure Error, even if the framework swallows the exception. As with `cut`, Perturb reads the whole real body first. [`conformance/truncate.json`](../conformance/truncate.json) pins the rewrite: both adapter test suites serve its bodies and compare the results.
+
+### Exploring model calls
+
+Exploration tries `cut` on every request through `FaultTransport` or `FaultHttpHandler`, and `truncate` on every Chat Completions or Responses request, when the HTTP kinds are registered, even if the definition never names them ([ADR 0012](adr/0012-exploring-cuts-and-orders.md)). The status kinds are left to the `fail` signal, which answers 500 at the same place; name them in the definition to search them too. Both adapter test suites explore an agent that streams its answer. The findings end in a cut or a truncation, because the SDK retries a failed or timed-out request before the stream starts. The broken agent answers with the words it has: 6 findings. The fixed agent asks again on an error or a length stop and passes all 20 candidates. Both suites write [`conformance/explore-model.json`](../conformance/explore-model.json).
 
 `response_loss` needs a commit probe: a function returning the current version of the system of record, such as a ledger length. The adapter compares it before and after the tool call. Without a probe, Perturb cannot tell whether the write happened, so it refuses to construct the adapter.
 

@@ -161,8 +161,180 @@ def test_a_cut_stream_yields_its_first_chunks_then_the_transport_error():
     assert control.outcome == treated.outcome == "Passed"
 
 
+ROOT = Path(__file__).resolve().parents[2]
+# What truncate makes of each response; the .NET adapter tests read the same file.
+TRUNCATE = json.loads((ROOT / "conformance/truncate.json").read_text(encoding="utf-8"))[
+    "cases"
+]
+CASES = {case["name"]: case for case in TRUNCATE}
+STREAM = "text/event-stream"
+
+
+def encode(media: str, body: object) -> bytes:
+    if media == STREAM:
+        assert isinstance(body, list)
+        return "".join(
+            "".join(
+                f"{field}: {value if isinstance(value, str) else json.dumps(value)}\n"
+                for field, value in event.items()
+            )
+            + "\n"
+            for event in body
+        ).encode()
+    return (body if isinstance(body, str) else json.dumps(body)).encode()
+
+
+def decode(media: str, content: str) -> object:
+    """A body as the fixture writes it: events, JSON or text."""
+    if media == "application/json":
+        return json.loads(content)
+    if media != STREAM:
+        return content
+    events = []
+    for block in content.replace("\r\n", "\n").split("\n\n"):
+        if not block.strip():
+            continue
+        event: dict[str, object] = {}
+        data = []
+        for line in block.split("\n"):
+            field, _, value = line.partition(":")
+            value = value.removeprefix(" ")
+            if field == "data":
+                data.append(value)
+            else:
+                event[field] = value
+        joined = "\n".join(data)
+        try:
+            event["data"] = json.loads(joined)
+        except ValueError:
+            event["data"] = joined
+        events.append(event)
+    return events
+
+
+def served(case):
+    def handler(_: httpx2.Request) -> httpx2.Response:
+        return httpx2.Response(
+            case.get("status", 200),
+            headers={"content-type": case["type"]},
+            content=encode(case["type"], case["body"]),
+        )
+
+    return handler
+
+
+@pytest.mark.parametrize("case", TRUNCATE, ids=lambda case: case["name"])
+def test_truncate_rewrites_each_response_as_the_conformance_file_says(case):
+    seen = {}
+
+    async def scenario(session):
+        arm = "treatment" if session.treatment else "control"
+        transport = FaultTransport(session, httpx2.MockTransport(served(case)))
+        async with httpx2.AsyncClient(transport=transport) as client:
+            try:
+                response = await client.post(
+                    f"https://offline.invalid{case['path']}", json={}
+                )
+            except Exception:  # noqa: BLE001 - a framework may swallow the defect
+                return {"done": 1}
+        seen[arm] = (response.status_code, decode(case["type"], response.text))
+        return {"done": 1}
+
+    plan = replace(PLAN, faults=(Fault("model", "truncate"),))
+    control, treated = execute(plan, scenario, {"model": "call"}).results
+    status = case.get("status", 200)
+    assert (control.outcome, seen["control"]) == ("Passed", (status, case["body"]))
+    if case["truncated"] is None:
+        assert treated.outcome == "Infrastructure Error"
+    else:
+        assert (treated.outcome, seen["treatment"]) == (
+            "Passed",
+            (status, case["truncated"]),
+        )
+
+
+def stopped(response) -> str:
+    details = response.incomplete_details
+    return response.status if details is None else f"{response.status} {details.reason}"
+
+
+async def read(client: openai.AsyncOpenAI, surface: str) -> tuple[str, str, int]:
+    """What an agent reads through the SDK: the text, the stop and the tool calls."""
+    ask = [{"role": "user", "content": "x"}]
+    if surface == "chat":
+        completion = await client.chat.completions.create(model="m", messages=ask)
+        choice = completion.choices[0]
+        calls = choice.message.tool_calls or []
+        return choice.message.content or "", choice.finish_reason, len(calls)
+    if surface == "chat-stream":
+        chunks = await client.chat.completions.create(
+            model="m", messages=ask, stream=True
+        )
+        words, finish, calls = [], "", 0
+        async for chunk in chunks:
+            for choice in chunk.choices:
+                words.append(choice.delta.content or "")
+                finish = choice.finish_reason or finish
+                calls += len(choice.delta.tool_calls or [])
+        return "".join(words), finish, calls
+    if surface == "responses":
+        response = await client.responses.create(model="m", input="x")
+    else:
+        events = await client.responses.create(model="m", input="x", stream=True)
+        deltas = []
+        async for event in events:
+            if event.type == "response.output_text.delta":
+                deltas.append(event.delta)
+            elif event.type in ("response.completed", "response.incomplete"):
+                response = event.response
+        assert "".join(deltas) == response.output_text
+    calls = sum(item.type == "function_call" for item in response.output)
+    return response.output_text, stopped(response), calls
+
+
+@pytest.mark.parametrize(
+    ("surface", "control", "treatment"),
+    [
+        ("chat", ("one two three four", "tool_calls", 1), ("one two t", "length", 0)),
+        (
+            "chat-stream",
+            ("one two three four", "tool_calls", 1),
+            ("one two t", "length", 0),
+        ),
+        (
+            "responses",
+            ("one two three four", "completed", 1),
+            ("one two t", "incomplete max_output_tokens", 0),
+        ),
+        (
+            "responses-stream",
+            ("one two three four", "completed", 1),
+            ("one two t", "incomplete max_output_tokens", 0),
+        ),
+    ],
+)
+def test_the_sdk_reports_a_truncated_answer_as_the_length_stop(
+    surface, control, treatment
+):
+    seen = {}
+
+    async def scenario(session):
+        arm = "treatment" if session.treatment else "control"
+        seen[arm] = await read(sdk(session, served(CASES[surface])), surface)
+        return {"done": 1}
+
+    plan = replace(PLAN, faults=(Fault("model", "truncate"),))
+    _, treated = execute(plan, scenario, {"model": "call"}).results
+    assert seen == {"control": control, "treatment": treatment}
+    # A truncated answer is a successful response: the SDK does not retry it.
+    assert [(e.kind, e.name) for e in treated.events] == [
+        ("call", "model"),
+        ("inject", "truncate"),
+    ]
+
+
 # Exploration of the streamed answer below; the .NET adapter tests compare theirs to it.
-EXPLORE_CUT = Path(__file__).resolve().parents[2] / "conformance/explore-cut.json"
+EXPLORE_MODEL = ROOT / "conformance/explore-model.json"
 ANSWER = Experiment(
     "streamed-answer",
     "streamed",
@@ -174,7 +346,8 @@ ANSWER = Experiment(
 
 def answering(fixed: bool):
     """An agent that streams its answer. On an error the broken one answers
-    with the words it has; the fixed one asks again, up to three times."""
+    with the words it has; the fixed one asks again, up to three times, and
+    also when the answer stopped at the length limit."""
 
     async def scenario(session):
         client = sdk(session, streamed)
@@ -182,22 +355,24 @@ def answering(fixed: bool):
         for attempt in range(3 if fixed else 1):
             if attempt:
                 session.mark("retry")
-            words = []
+            words, finish = [], None
             try:
                 stream = await client.chat.completions.create(
                     model="m", messages=[{"role": "user", "content": "x"}], stream=True
                 )
                 async for chunk in stream:
                     words.append(chunk.choices[0].delta.content or "")
-                break
+                    finish = chunk.choices[0].finish_reason or finish
             except openai.APIError:
                 continue
+            if finish != "length":
+                break
         return {"complete": int("".join(words) == "one two three four")}
 
     return scenario
 
 
-def test_exploration_cuts_every_model_call_without_a_hand_written_cut():
+def test_exploration_cuts_and_truncates_every_model_call_unasked():
     def search(fixed: bool):
         return asyncio.run(
             explore(
@@ -218,17 +393,20 @@ def test_exploration_cuts_every_model_call_without_a_hand_written_cut():
 
     broken = search(False)
     # The SDK retries a failed or timed-out request before the stream starts, so
-    # only the cut, which the transport offers, reaches the agent.
+    # only the cut and the truncation, which the transport offers, reach the agent.
     assert short(broken) == [
         ["passed", "fail 1"],
         ["passed", "timeout 1"],
         ["violation", "cut 1"],
+        ["violation", "truncate 1"],
         ["passed", "fail 1", "fail 2"],
         ["passed", "fail 1", "timeout 2"],
         ["violation", "fail 1", "cut 2"],
+        ["violation", "fail 1", "truncate 2"],
         ["passed", "timeout 1", "fail 2"],
         ["passed", "timeout 1", "timeout 2"],
         ["violation", "timeout 1", "cut 2"],
+        ["violation", "timeout 1", "truncate 2"],
     ]
     assert broken.findings[0].faults == (
         Fault("model", "cut", agent="agent", invocation=1),
@@ -236,9 +414,9 @@ def test_exploration_cuts_every_model_call_without_a_hand_written_cut():
     _, treatment = broken.candidates[2].evidence
     assert treatment.metrics == {"complete": 0}
     fixed = search(True)
-    assert (fixed.verdict, len(fixed.candidates)) == ("passed", 12)
+    assert (fixed.verdict, len(fixed.candidates)) == ("passed", 20)
     document = json.dumps(broken.document(), indent=2) + "\n"
-    assert document == EXPLORE_CUT.read_text(encoding="utf-8")
+    assert document == EXPLORE_MODEL.read_text(encoding="utf-8")
 
 
 def test_transport_notes_real_provider_errors_but_not_injected_ones():

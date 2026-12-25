@@ -8,6 +8,7 @@ invocation of the operation.
 from __future__ import annotations
 
 import importlib
+import json
 from collections.abc import Mapping
 from contextvars import ContextVar
 from types import TracebackType
@@ -24,14 +25,16 @@ STATUS: Mapping[str, int] = {
 }
 
 
-# The request in flight in this async context: its operation, and whether its
-# fault cuts the response body. A fault handler marks the cut on this object.
+# The request in flight in this async context: its operation, the model API it
+# calls, if any, and the fault that rewrites its response (cut or truncate). A
+# fault handler marks that fault on this object.
 class _Flight:
-    __slots__ = ("cut", "operation")
+    __slots__ = ("api", "effect", "operation")
 
-    def __init__(self, operation: str) -> None:
+    def __init__(self, operation: str, api: str | None) -> None:
         self.operation = operation
-        self.cut = False
+        self.api = api
+        self.effect: str | None = None
 
 
 _SENDING: ContextVar[_Flight | None] = ContextVar("perturb_http_flight", default=None)
@@ -44,20 +47,28 @@ async def _signal(context: FaultContext) -> Literal["continue", "fail"]:
             f"Fault kind {context.fault.kind!r} acts on an HTTP response, so "
             f"{context.fault.operation!r} must be the operation of a FaultTransport"
         )
-    if context.fault.kind == "cut":
-        flight.cut = True
+    if context.fault.kind == "truncate" and flight.api is None:
+        raise RuntimeError(
+            "Fault kind 'truncate' rewrites a Chat Completions or Responses "
+            "result, and this request calls neither"
+        )
+    if context.fault.kind in ("cut", "truncate"):
+        flight.effect = context.fault.kind
         return "continue"
     return "fail"
 
 
 INTERVENTIONS: Mapping[str, Intervention] = {
-    kind: _signal for kind in ("rate_limit", "server_error", "overloaded", "cut")
+    kind: _signal
+    for kind in ("rate_limit", "server_error", "overloaded", "cut", "truncate")
 }
 """Pass to ``run(interventions=...)`` to enable the custom HTTP fault kinds."""
 
-# Exploration tries these kinds at every request of a FaultTransport. The status
-# kinds are left to the fail signal, which returns 500 at the same place.
+# Exploration tries these kinds at every request of a FaultTransport: truncate
+# only where the request calls a model API. The status kinds are left to the
+# fail signal, which returns 500 at the same place.
 _OFFERS = frozenset({"cut"})
+_MODEL_OFFERS = frozenset({"cut", "truncate"})
 
 
 RequestT = TypeVar("RequestT", contravariant=True)
@@ -83,6 +94,12 @@ class FaultTransport(Generic[Req, Resp]):
     ``RemoteProtocolError``, as when a proxy drops the connection: a stream
     yields its first events and then fails, and a client that reads the whole
     body fails as on a lost connection.
+    ``truncate`` returns the real response to a Chat Completions or Responses
+    request as if it had hit the output limit: the first half of its text, by
+    code points, no tool calls, and the length stop (``finish_reason``
+    ``length``; ``status`` ``incomplete`` for ``max_output_tokens``), streamed
+    or not. A real error response passes unchanged; on any other request, or a
+    body that is not the API's result, the arm ends as Infrastructure Error.
     With ``error_note``, a real response with status 400 or above, or a real
     transport exception, records that note; injected faults never do. Notes do
     not affect rules or checks, so a report can show the provider's own failures
@@ -121,7 +138,8 @@ class FaultTransport(Generic[Req, Resp]):
         return response
 
     async def handle_async_request(self, request: Req) -> Resp:
-        flight = _Flight(self._operation)
+        url = getattr(request, "url", None)
+        flight = _Flight(self._operation, _api(str(getattr(url, "path", ""))))
         token = _SENDING.set(flight)
         try:
             response = await self._session._dispatch(
@@ -129,9 +147,13 @@ class FaultTransport(Generic[Req, Resp]):
                 self._agent,
                 lambda: self._send(request),
                 "call",
-                offers=_OFFERS,
+                offers=_OFFERS if flight.api is None else _MODEL_OFFERS,
             )
-            return await _cut(request, response) if flight.cut else response
+            if flight.effect == "cut":
+                return await _cut(request, response)
+            if flight.effect == "truncate" and flight.api is not None:
+                return await self._truncate(request, response, flight.api)
+            return response
         except Injected as fault:
             lib = _library(request)
             if fault.kind == "timeout":
@@ -178,6 +200,39 @@ class FaultTransport(Generic[Req, Resp]):
     async def aclose(self) -> None:
         await self._inner.aclose()
 
+    async def _truncate(self, request: Req, response: Resp, api: str) -> Resp:
+        """The real response as if it had hit the output limit."""
+        real: Any = response
+        if not 200 <= real.status_code < 300:
+            return response
+        await real.aread()
+        await real.aclose()
+        try:
+            body = _shorten(api, real.headers.get("content-type", ""), real.content)
+        except ValueError as error:
+            raise self._session._fail(
+                RuntimeError(
+                    f"Fault kind 'truncate' cannot rewrite this response: {error}"
+                )
+            ) from None
+        # The body is decoded and has a new length.
+        headers = [
+            (name, value)
+            for name, value in real.headers.multi_items()
+            if name.lower()
+            not in ("content-length", "content-encoding", "transfer-encoding")
+        ]
+        return cast(
+            Resp,
+            _library(request).Response(
+                real.status_code,
+                headers=headers,
+                content=body,
+                request=request,
+                extensions=real.extensions,
+            ),
+        )
+
 
 def _library(request: object) -> Any:
     # The request type belongs to the client library (httpx or httpx2), even
@@ -212,3 +267,265 @@ async def _cut(request: object, response: Resp) -> Resp:
             extensions=real.extensions,
         ),
     )
+
+
+# What truncate makes of a model response: the real one as if it had hit the output
+# limit, with the first half of its text by code points, no tool calls, and the
+# API's length stop. conformance/truncate.json pins the rules for both languages.
+
+# Responses output items that ask the client to run a tool.
+_CALLS = frozenset({"function_call", "custom_tool_call"})
+_LENGTH = {"reason": "max_output_tokens"}
+
+
+def _api(path: str) -> str | None:
+    """The API whose results ``truncate`` rewrites, by request path, or None."""
+    if path.endswith("/chat/completions"):
+        return "chat"
+    if path.endswith("/responses"):
+        return "responses"
+    return None
+
+
+def _shorten(kind: str, media: str, body: bytes) -> bytes:
+    """The truncated body; ValueError if it is not a result of the API ``kind``."""
+    media = media.partition(";")[0].strip().lower()
+    if media == "application/json":
+        document = _object(json.loads(body))
+        rewritten = _completion(document) if kind == "chat" else _response(document)
+        return json.dumps(rewritten).encode()
+    if media == "text/event-stream":
+        blocks = [_Block(text) for text in _split(body.decode("utf-8"))]
+        if kind == "chat":
+            _chunks(blocks)
+        else:
+            _events(blocks)
+        return "".join(f"{block}\n\n" for block in blocks if block.kept).encode()
+    raise ValueError(f"a {media or 'untyped'} body is not a {kind} result")
+
+
+def _object(value: object) -> dict[str, Any]:
+    if not isinstance(value, dict):
+        raise ValueError("the body is not a JSON object")
+    return value
+
+
+def _half(texts: list[str]) -> int:
+    return sum(len(text) for text in texts) // 2
+
+
+def _completion(document: dict[str, Any]) -> dict[str, Any]:
+    choices = document.get("choices")
+    if not isinstance(choices, list):
+        raise ValueError("a Chat Completions result has choices")
+    for choice in choices:
+        message = _object(choice).get("message")
+        if isinstance(message, dict):
+            content = message.get("content")
+            if isinstance(content, str):
+                message["content"] = content[: _half([content])]
+            message.pop("tool_calls", None)
+            message.pop("function_call", None)
+        choice["finish_reason"] = "length"
+    return document
+
+
+def _response(document: dict[str, Any]) -> dict[str, Any]:
+    output = document.get("output")
+    if not isinstance(output, list):
+        raise ValueError("a Responses result has output")
+    items = [
+        _object(item) for item in output if _object(item).get("type") not in _CALLS
+    ]
+    parts = [
+        part for item in items if item.get("type") == "message" for part in _parts(item)
+    ]
+    budget = _half([part["text"] for part in parts])
+    for item in items:
+        shortened = False
+        for part in _parts(item) if item.get("type") == "message" else []:
+            kept = part["text"][:budget]
+            budget -= len(kept)
+            shortened |= kept != part["text"]
+            part["text"] = kept
+        if shortened:
+            item["status"] = "incomplete"
+    document["output"] = items
+    document["status"] = "incomplete"
+    document["incomplete_details"] = dict(_LENGTH)
+    return document
+
+
+def _parts(item: dict[str, Any]) -> list[dict[str, Any]]:
+    """The output text parts of a message item."""
+    content = item.get("content")
+    return [
+        part
+        for part in (content if isinstance(content, list) else [])
+        if isinstance(part, dict)
+        and part.get("type") == "output_text"
+        and isinstance(part.get("text"), str)
+    ]
+
+
+def _split(text: str) -> list[str]:
+    text = text.replace("\r\n", "\n").replace("\r", "\n")
+    return [block for block in text.split("\n\n") if block.strip("\n")]
+
+
+class _Block:
+    """One server-sent event: its lines, and its data as a JSON object if it is one."""
+
+    __slots__ = ("data", "kept", "lines", "type")
+
+    def __init__(self, text: str) -> None:
+        self.lines = text.strip("\n").split("\n")
+        self.kept = True
+        data = "\n".join(
+            line[5:].removeprefix(" ")
+            for line in self.lines
+            if line.startswith("data:")
+        )
+        try:
+            parsed = json.loads(data)
+        except ValueError:
+            parsed = None
+        self.data: dict[str, Any] | None = parsed if isinstance(parsed, dict) else None
+        self.type = None if self.data is None else self.data.get("type")
+
+    def __str__(self) -> str:
+        if self.data is None:
+            return "\n".join(self.lines)
+        lines: list[str] = []
+        for line in self.lines:
+            if line.startswith("data:"):
+                if not any(kept.startswith("data:") for kept in lines):
+                    lines.append(f"data: {json.dumps(self.data)}")
+            elif line.startswith("event:") and line[6:].strip() == self.type:
+                lines.append(f"event: {self.data.get('type')}")
+            else:
+                lines.append(line)
+        return "\n".join(lines)
+
+
+def _chunks(blocks: list[_Block]) -> None:
+    """Chat Completions chunks: half of each choice's deltas, then the length stop."""
+    texts: dict[object, list[str]] = {}
+    for block in blocks:
+        for choice in _choices(block):
+            content = _delta(choice).get("content")
+            if isinstance(content, str):
+                texts.setdefault(choice.get("index", 0), []).append(content)
+    budget = {index: _half(parts) for index, parts in texts.items()}
+    open_: dict[object, None] = {}
+    last: dict[str, Any] | None = None
+    for block in blocks:
+        for choice in _choices(block):
+            index = choice.get("index", 0)
+            open_.setdefault(index, None)
+            delta = _delta(choice)
+            content = delta.get("content")
+            if isinstance(content, str):
+                kept = content[: budget.get(index, 0)]
+                budget[index] = budget.get(index, 0) - len(kept)
+                delta["content"] = kept
+            delta.pop("tool_calls", None)
+            delta.pop("function_call", None)
+            if choice.get("finish_reason") is not None:
+                choice["finish_reason"] = "length"
+                open_.pop(index, None)
+            last = block.data
+    if not open_ or last is None:
+        return
+    final = {
+        key: value for key, value in last.items() if key not in ("choices", "usage")
+    }
+    final["choices"] = [
+        {"index": index, "delta": {}, "finish_reason": "length"} for index in open_
+    ]
+    stop = _Block(f"data: {json.dumps(final)}")
+    done = next(
+        (
+            i
+            for i, block in enumerate(blocks)
+            if block.data is None and "[DONE]" in str(block)
+        ),
+        len(blocks),
+    )
+    blocks.insert(done, stop)
+
+
+def _choices(block: _Block) -> list[dict[str, Any]]:
+    choices = None if block.data is None else block.data.get("choices")
+    return (
+        [c for c in choices if isinstance(c, dict)] if isinstance(choices, list) else []
+    )
+
+
+def _delta(choice: dict[str, Any]) -> dict[str, Any]:
+    delta = choice.get("delta")
+    return delta if isinstance(delta, dict) else {}
+
+
+def _events(blocks: list[_Block]) -> None:
+    """Responses events: no function calls, half of the text, then incomplete."""
+    dropped: set[int] = set()
+    for block in blocks:
+        data = block.data
+        if data is not None and block.type == "response.output_item.added":
+            item, index = data.get("item"), data.get("output_index")
+            if isinstance(item, dict) and item.get("type") in _CALLS:
+                if not isinstance(index, int):
+                    raise ValueError("a function call event has no output index")
+                dropped.add(index)
+    budget = _half(
+        [
+            block.data["delta"]
+            for block in blocks
+            if block.data is not None
+            and block.type == "response.output_text.delta"
+            and isinstance(block.data.get("delta"), str)
+        ]
+    )
+    kept: dict[tuple[object, object], str] = {}
+    for block in blocks:
+        data = block.data
+        if data is None:
+            continue
+        index = data.get("output_index")
+        if index in dropped:
+            block.kept = False
+            continue
+        if isinstance(index, int):
+            data["output_index"] = index - sum(1 for d in dropped if d < index)
+        key = (index, data.get("content_index"))
+        if block.type == "response.output_text.delta" and isinstance(
+            data.get("delta"), str
+        ):
+            delta = data["delta"][:budget]
+            budget -= len(delta)
+            data["delta"] = delta
+            kept[key] = kept.get(key, "") + delta
+        elif block.type == "response.output_text.done":
+            data["text"] = kept.get(key, "")
+        elif block.type == "response.content_part.done":
+            part = data.get("part")
+            if isinstance(part, dict) and part.get("type") == "output_text":
+                part["text"] = kept.get(key, "")
+        elif block.type == "response.output_item.done":
+            item = data.get("item")
+            if isinstance(item, dict) and item.get("type") == "message":
+                shortened = False
+                content = item.get("content")
+                for position, part in enumerate(
+                    content if isinstance(content, list) else []
+                ):
+                    if isinstance(part, dict) and part.get("type") == "output_text":
+                        text = kept.get((index, position), "")
+                        shortened |= text != part.get("text")
+                        part["text"] = text
+                if shortened:
+                    item["status"] = "incomplete"
+        elif block.type in ("response.completed", "response.incomplete"):
+            data["type"] = "response.incomplete"
+            data["response"] = _response(_object(data.get("response")))
