@@ -37,7 +37,7 @@ Perturb tells you how an agent behaved under faults you chose, in an environment
 | Hosted agents | On a hosted agent service, Perturb reaches only the client side: function tools that the client runs and the client's HTTP traffic. Tools that run inside the service and the service's own model calls are out of reach ([integrations](integrations.md#microsoft-foundry-agent-service)). |
 | Responses API | Covered offline by a scripted stand-in that stores responses and follows `previous_response_id`, and live by the 1.0.0 batch. Streaming, background responses and conversation objects are not covered offline. On this API Agent Framework Python makes one more model call than .NET after a failed model request; see [integrations](integrations.md#chat-completions-and-the-responses-api). |
 | OpenAI .NET | The keyless `ChatClient` and `ResponsesClient` constructors used by the reference host are marked evaluation-only (`OPENAI001`) in OpenAI 2.15. The Perturb packages do not use them. |
-| Protocols | MCP was tested in memory only. No Streamable HTTP, A2A, gRPC or proxy support. Operations derived from MCP tool annotations are as trustworthy as the server: a server that marks a writing tool read-only makes Perturb treat it as a read. |
+| Protocols | MCP was tested in memory only, including the reference refund hosts that take their tools from an MCP server. No Streamable HTTP, A2A, gRPC or proxy support. Operations derived from MCP tool annotations are as trustworthy as the server: a server that marks a writing tool read-only makes Perturb treat it as a read. |
 | Telemetry | Perturb does not export OpenTelemetry. The OpenTelemetry integration test shows only that a host can tag its own spans with the injected fault. |
 
 ## Data and operations

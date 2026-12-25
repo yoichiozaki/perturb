@@ -120,7 +120,7 @@ The [1.7 review log](reviews/1.7.0.md) records each item as it closes.
 | Roadmap item | State | Evidence |
 |---|---|---|
 | 1.7.1 Capabilities from annotations | Done | [ADR 0015](adr/0015-tools-over-mcp.md). Python `perturb.adapters.mcp.operations` and C# `McpTools.Operations` derive the operations of the 4 accepted lists of [`conformance/mcp-tools.json`](../conformance/mcp-tools.json) in order and refuse its 12 rejected lists, in both test suites. The real `mcp` 2.3.0 `ListToolsResult`, its tools and its wire JSON give the same operations. |
-| 1.7.2 The refund agent over MCP | Planned | |
+| 1.7.2 The refund agent over MCP | Done | `--tools mcp` on both Agent Framework hosts serves the refund tools from an in-memory MCP server through the framework's own client, with the operations from `tools/list`. `conformance/adapters.py` runs every experiment, the stop run and the exploration of `safety.json` on both MCP hosts and APIs, 14 hosts in all, with the records, reactions and findings of the function-tool hosts. The scripted models read an `isError` result, which the .NET client passes to the model as JSON, as a failed tool ([tools over MCP](integrations.md#tools-over-mcp)). |
 | 1.7.3 Tool errors over MCP | Planned | |
 
 ## Open items

@@ -12,7 +12,7 @@ Perturb connects to an agent at two seams: the **tool call**, where side effects
 | Azure OpenAI v1 endpoint with Microsoft Entra ID | Same transport | Same handler | **Live**, keyless (`AzureCliCredential`), deployments `gpt-5.4-nano` and `gpt-6-luna`. |
 | Microsoft.Extensions.AI `FunctionInvokingChatClient` | n/a | `trial.Instrument` | Offline, 10 adapter tests on `Microsoft.Extensions.AI` 11.0.1. |
 | Microsoft Agent Framework workflows | Explicit `session.read` inside an executor | Explicit `trial.ReadAsync` inside an executor | Offline, identical records in both languages ([`integrations/maf`](../integrations/maf)). |
-| Model Context Protocol tools | Explicit `session.call` around a client session; `perturb.adapters.mcp.operations` derives the operations from the tools' annotations | Explicit `trial.CallAsync`; `McpTools.Operations` derives the operations | Offline, in-memory transport. Python `mcp` 2.3.0, `ModelContextProtocol.Core` 2.4.1 ([`integrations/protocols`](../integrations/protocols)). The operations follow [`conformance/mcp-tools.json`](../conformance/mcp-tools.json) in both languages ([ADR 0015](adr/0015-tools-over-mcp.md)). |
+| Model Context Protocol tools | Explicit `session.call` around a client session, or `PerturbMiddleware` on an agent with Agent Framework's `MCPStreamableHTTPTool`; `perturb.adapters.mcp.operations` derives the operations from the tools' annotations | Explicit `trial.CallAsync`, or `trial.Instrument` on the `McpClientTool`s of `ListToolsAsync`; `McpTools.Operations` derives the operations | Offline, in-memory transport. Python `mcp` 2.3.0, `ModelContextProtocol.Core` 2.4.1 ([`integrations/protocols`](../integrations/protocols)). The operations follow [`conformance/mcp-tools.json`](../conformance/mcp-tools.json) in both languages ([ADR 0015](adr/0015-tools-over-mcp.md)). Both Agent Framework refund hosts run every reference experiment with their tools on an MCP server, with the records of the function tools ([tools over MCP](#tools-over-mcp)). |
 | OpenTelemetry | Tag the span of a faulted attempt | Same with `ActivitySource` | Offline, in-memory exporter. No collector. |
 | pytest | `perturb_report` fixture, `--perturb-out` | n/a | Tested, including the JUnit XML property. |
 | xUnit | n/a | Call the runner in a test | Pattern used by the .NET test projects; no dedicated package. |
@@ -69,7 +69,7 @@ An agent meets the filter through its framework. [`filtered-reply.json`](../inte
 
 | Framework | What the agent gets | Broken host | Fixed host |
 |---|---|---|---|
-| Agent Framework, Python and .NET (and the Foundry host) | An empty reply; nothing raises | Ends with one refund and no reply | Hands off |
+| Agent Framework, Python and .NET (and the Foundry and MCP hosts) | An empty reply; nothing raises | Ends with one refund and no reply | Hands off |
 | Semantic Kernel | An empty reply; nothing raises | Ends with one refund and no reply | Hands off |
 | LangGraph | An empty reply; nothing raises. `langchain-openai` raises `OpenAIRefusalError` only for structured output | Ends with one refund and no reply | Hands off |
 | OpenAI Agents SDK | `ModelRefusalError` on Chat Completions, where the SDK turns the empty filtered completion into a refusal; `ModelBehaviorError` on the Responses API, where the response is incomplete | Runs the agent again and refunds twice | Hands off |
@@ -84,8 +84,8 @@ The fixed hosts treat an empty reply as no answer: like an exception, it ends in
 
 | Framework | What the agent gets |
 |---|---|
-| Agent Framework, Python (and the Foundry host) | `OpenAIContentFilterException`, a `ChatClientContentFilterException` raised from the SDK's `BadRequestError` |
-| Agent Framework, .NET | The SDK's `ClientResultException` |
+| Agent Framework, Python (and the Foundry and Python MCP hosts) | `OpenAIContentFilterException`, a `ChatClientContentFilterException` raised from the SDK's `BadRequestError` |
+| Agent Framework, .NET (and the .NET MCP host) | The SDK's `ClientResultException` |
 | OpenAI Agents SDK | The SDK's `openai.BadRequestError` |
 | LangGraph | `langchain-openai`'s `OpenAIInvalidRequestError`, a subclass of the SDK's `BadRequestError` |
 | Semantic Kernel | `HttpOperationException` |
@@ -102,6 +102,8 @@ The SDKs return the arguments as the string the model wrote; it is the framework
 |---|---|---|---|
 | Agent Framework, Python (and the Foundry host) | The tool middleware runs, so the trace shows a call of the tool; parsing the arguments fails before the function, and the error goes back to the model | `Error: Argument parsing failed.` | Retries and passes |
 | Agent Framework, .NET | The instrumented function is entered, so the trace shows a call of the tool; binding the arguments fails, and the error goes back to the model | `Error: Function failed.`, the text of any tool exception | Retries and passes |
+| Agent Framework over MCP, Python | As with function tools: parsing fails before the client calls the server | `Error: Argument parsing failed.` | Retries and passes |
+| Agent Framework over MCP, .NET | The instrumented MCP tool is entered and sends the call; the server cannot bind the arguments and answers with `isError` | The server's whole `CallToolResult`, as JSON ([tools over MCP](#tools-over-mcp)) | Retries and passes |
 | OpenAI Agents SDK | The tool never runs; the error goes back to the model | `An error occurred while running the tool.` | Retries and passes |
 | Semantic Kernel | The tool never runs; the error goes back to the model | `Error: Function call processing failed. Correct yourself. Error: Function call arguments were invalid JSON.` | Retries and passes |
 | LangGraph | `langchain-openai` puts the call in `invalid_tool_calls`; `tools_condition` routes only `tool_calls`, so no tool runs, nothing goes back to the model, and the graph ends with the model's empty message | Nothing | Broken: no refund and no reply. Fixed: answers each invalid call with an error `ToolMessage` and passes |
@@ -123,11 +125,11 @@ Every [reference host](#reference-hosts) takes `--explore`, with `--depth` and `
 dotnet run --project integrations\agents -- integrations\agents\safety.json --variant broken --explore --depth 1 --out out\cs-explore
 ```
 
-[`safety.json`](../integrations/agents/safety.json) checks only that no arm refunds twice, in one trial, because the scripted model does not vary. `conformance/adapters.py` explores it at depth 1, in both variants, on all 10 framework, language and API hosts. Every host tries the same 26 single faults: `fail`, `timeout` and the five HTTP kinds at each of the three model requests, `fail` and `timeout` at `lookup_order`, and those two and `response_loss` at `issue_refund`, the write. Each exploration takes 6 to 8 s offline. The script requires these findings on the broken hosts; no fixed host has any:
+[`safety.json`](../integrations/agents/safety.json) checks only that no arm refunds twice, in one trial, because the scripted model does not vary. `conformance/adapters.py` explores it at depth 1, in both variants, on all 14 framework, language and API hosts. Every host tries the same 26 single faults: `fail`, `timeout` and the five HTTP kinds at each of the three model requests, `fail` and `timeout` at `lookup_order`, and those two and `response_loss` at `issue_refund`, the write. Each exploration takes 6 to 8 s offline. The script requires these findings on the broken hosts; no fixed host has any:
 
 | Framework | API | Findings on the broken host |
 |---|---|---|
-| Agent Framework, Python and .NET (and the Foundry host) | Chat Completions, Responses | `response_loss` on `issue_refund` #1; `prompt_filter` on model #3 |
+| Agent Framework, Python and .NET (and the Foundry and MCP hosts) | Chat Completions, Responses | `response_loss` on `issue_refund` #1; `prompt_filter` on model #3 |
 | LangGraph | Chat Completions, Responses | The same two |
 | Semantic Kernel | Chat Completions | The same two |
 | OpenAI Agents SDK | Chat Completions | The same two, and `content_filter` on model #3 |
@@ -169,6 +171,27 @@ For a live model, sign in with `az login`, set `PERTURB_AZURE_OPENAI_ENDPOINT` t
 ### Chat Completions and the Responses API
 
 On the Responses API both frameworks continue a turn with `previous_response_id`, so the service holds the conversation. When a model request fails after tools have run, Agent Framework Python sends one more request with `tool_choice: "none"` that carries the pending tool results, so that the service will accept later requests on that conversation. Agent Framework .NET does not send it. The trace shows the extra request as one more `model` call after the last injected failure, and its tokens count toward the arm. Offline, `conformance/adapters.py` checks that this call is the only difference between the Chat Completions and Responses records: exactly one per model-outage treatment, in Python only. The live records show the same thing: each of the 40 Python model-outage treatments on `gpt-6-luna` has one more model call after the last 429 than every C# treatment of the same variant, while on `gpt-5.4-nano`, through Chat Completions, the two languages make the same number of calls there.
+
+### Tools over MCP
+
+`--tools mcp` makes both Agent Framework hosts take the refund tools from a Model Context Protocol server instead of local functions ([ADR 0015](adr/0015-tools-over-mcp.md)). The host serves the same three functions from a server in its own process, annotated `readOnlyHint: true` except `issue_refund`, connects the framework's own MCP client to it over an in-memory transport, and registers the operations that `perturb.adapters.mcp.operations` or `McpTools.Operations` derives from `tools/list`, with the model as a `call`:
+
+- **Python**: `MCPServer.add_tool(function, annotations=ToolAnnotations(read_only_hint=...))`, an `mcp.Client(server)` that the host enters, and `MCPStreamableHTTPTool("refunds", mcp_client=client, load_prompts=False)` among the agent's tools. `PerturbMiddleware` sees a call of an MCP tool as it sees a function call. The client needs `mcp` and `tenacity`, which `requirements.lock` pins.
+- **.NET**: an `McpServer` over two `Pipe`s with `McpServerTool.Create(function, new() { Name = ..., ReadOnly = ... })`, and the `McpClientTool`s of `McpClient.ListToolsAsync`, which are `AIFunction`s, through `trial.Instrument` into `ChatClientAgent`.
+
+```powershell
+.\.venv-agents\Scripts\python integrations\agents\refund_agent.py integrations\agents\ack-loss.json --variant broken --tools mcp --out out\py-mcp
+dotnet run --project integrations\agents -- integrations\agents\ack-loss.json --variant broken --tools mcp --out out\cs-mcp
+```
+
+The faults stay on the client side, where the agent meets them: `fail` and `timeout` on a tool never reach the server, and `response_loss` drops the reply after the server has committed. `conformance/adapters.py` runs both MCP hosts on both APIs as hosts of their own. It requires the records, the reactions and the exploration findings of the function-tool hosts, and the same `tools` fingerprint in the manifest, which also names the MCP package. The trace does not tell the two apart, but the model reads different text:
+
+| What the server returns | Python, `mcp` 2.3.0 | .NET, `ModelContextProtocol.Core` 2.4.1 |
+|---|---|---|
+| A result | The server's structured output: `{"result": "rf-1"}` | The text content, serialized: `{"$type": "text", "text": "\"rf-1\""}` |
+| An error for a call whose arguments do not parse | Nothing: Agent Framework refuses the call before the server, and the model reads `Error: Argument parsing failed.` | A result with `isError`, which the client passes on whole: `{"content": [{"type": "text", "text": "An error occurred invoking 'issue_refund'."}], "isError": true, ...}` |
+
+The scripted models read a reply that starts with `Error` and a result with `"isError": true` as a failed tool. With the prefix alone, the .NET MCP host took the error result for a success and answered without a refund. Agent Framework Python raises on a result with `isError`, so its model reads an error message instead.
 
 ### Other frameworks
 

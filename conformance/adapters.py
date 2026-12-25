@@ -91,7 +91,8 @@ def agents():
     arguments do not parse in different ways, and each host must show its own. So is
     the broken variant of filtered-reply: frameworks pass a filtered reply on as an
     empty answer or as an exception. Every host also explores the safety definition,
-    and each framework must show its own findings.
+    and each framework must show its own findings. The hosts in MCP serve the tools
+    from an MCP server and must show the evidence of the function-tool hosts.
     """
     agents = ROOT / "integrations/agents"
     config = ["--config-file", ROOT / "python/pyproject.toml"]
@@ -100,11 +101,8 @@ def agents():
         """A stack's environment, with its hosts type-checked against the vendors."""
         base = ROOT / "integrations" / folder
         python = environment(base, scratch)
-        checks = [
-            [*config, "--strict", base / e]
-            for f, e, _ in HOSTS.values()
-            if f == folder and e.endswith(".py")
-        ]
+        scripts = [e for f, e, _ in HOSTS.values() if f == folder and e.endswith(".py")]
+        checks = [[*config, "--strict", base / e] for e in dict.fromkeys(scripts)]
         if folder == "agents":
             checks.insert(0, [*config, ROOT / "python/perturb"])
         # Concurrent mypy processes must not share a cache directory.
@@ -147,11 +145,19 @@ def agents():
             check=True,
         )
         commands = {
-            host: [venvs[folder], "-I", ROOT / "integrations" / folder / entry]
-            if entry.endswith(".py")
-            else [
-                "dotnet",
-                ROOT / "integrations" / folder / f"bin/Release/net10.0/{entry}.dll",
+            host: [
+                *(
+                    [venvs[folder], "-I", ROOT / "integrations" / folder / entry]
+                    if entry.endswith(".py")
+                    else [
+                        "dotnet",
+                        ROOT
+                        / "integrations"
+                        / folder
+                        / f"bin/Release/net10.0/{entry}.dll",
+                    ]
+                ),
+                *(["--tools", "mcp"] if host in MCP else []),
             ]
             for host, (folder, entry, _) in HOSTS.items()
         }
@@ -215,6 +221,8 @@ def agents():
             manifest = record.pop("manifest")
             assert manifest["perturb.sdk"] == host.split("/")[1], (host, manifest)
             assert manifest["framework"].startswith(FRAMEWORKS[host.split("/")[0]])
+            assert ("mcp" in manifest) == (host in MCP), (host, manifest)
+            served[key] = manifest["tools"]
             return record
 
         # The model-outage runs spend most of their time in SDK retry backoff, so
@@ -222,8 +230,14 @@ def agents():
         # the remaining workers.
         runs.sort(key=lambda key: (key[0] != "model-outage", key[0] != SAFETY))
         waiting = sum(key[0] == "model-outage" for key in runs)
+        served = {}
         with ThreadPoolExecutor(max_workers=waiting + 4) as pool:
             records = dict(zip(runs, pool.map(launch, runs), strict=True))
+        # The operations of the MCP hosts come from the server's annotations, and
+        # their fingerprint is the function-tool host's.
+        for (e, v, api, host), tools in served.items():
+            if host in MCP:
+                assert tools == served[e, v, api, MCP[host]], (e, v, api, host)
         before = {}
         for experiment, variant in EXPECTED:
             chat = records[experiment, variant, "chat", REFERENCE]
@@ -341,16 +355,25 @@ HOSTS = {
     # A Foundry prompt agent: the service owns the prompt and tool declarations,
     # and the client runs the function tools.
     "foundry/python": ("foundry", "refund_foundry.py", ("responses",)),
+    # The Agent Framework hosts with the tools on an in-memory MCP server.
+    "agent-framework-mcp/python": ("agents", "refund_agent.py", ("chat", "responses")),
+    "agent-framework-mcp/dotnet": ("agents", "RefundAgent", ("chat", "responses")),
 }
 REFERENCE = "agent-framework/python"
+# The hosts that serve the tools over MCP, and the function-tool host each mirrors.
+MCP = {
+    "agent-framework-mcp/python": "agent-framework/python",
+    "agent-framework-mcp/dotnet": "agent-framework/dotnet",
+}
 # Hosts built on Agent Framework Python, which settles pending tool results after a
 # failed model request on the Responses API, and the experiments in which a model
 # request fails after tools ran.
-SETTLES = {"agent-framework/python", "foundry/python"}
+SETTLES = {"agent-framework/python", "agent-framework-mcp/python", "foundry/python"}
 SETTLING = {"model-outage", "filtered-prompt"}
 # The framework package each host must record in its manifest.
 FRAMEWORKS = {
     "agent-framework": ("agent-framework-core ", "Microsoft.Agents.AI "),
+    "agent-framework-mcp": ("agent-framework-core ", "Microsoft.Agents.AI "),
     "openai-agents": "openai-agents ",
     "langgraph": "langgraph ",
     "semantic-kernel": "Microsoft.SemanticKernel ",
@@ -383,6 +406,8 @@ MALFORMED = "malformed-call"
 REACTIONS = {
     "agent-framework/python": "entered",
     "agent-framework/dotnet": "entered",
+    "agent-framework-mcp/python": "entered",
+    "agent-framework-mcp/dotnet": "entered",
     "foundry/python": "entered",
     "openai-agents/python": "refused",
     "semantic-kernel/dotnet": "refused",
@@ -401,6 +426,8 @@ FILTERED = "filtered-reply"
 FILTERS = {
     "agent-framework/python": "silent",
     "agent-framework/dotnet": "silent",
+    "agent-framework-mcp/python": "silent",
+    "agent-framework-mcp/dotnet": "silent",
     "foundry/python": "silent",
     "openai-agents/python": "raised",
     "semantic-kernel/dotnet": "silent",

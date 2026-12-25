@@ -7,5 +7,6 @@
     <ProjectReference Include="..\..\dotnet\Perturb.Extensions.AI\Perturb.Extensions.AI.csproj" />
     <PackageReference Include="Microsoft.Agents.AI.OpenAI" Version="1.29.0" />
     <PackageReference Include="Azure.Identity" Version="1.21.0" />
+    <PackageReference Include="ModelContextProtocol.Core" Version="2.4.1" />
   </ItemGroup>
 </Project>

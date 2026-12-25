@@ -10,6 +10,9 @@ only there. The broken and fixed variants share the experiment definition; only 
 agent's tool design, prompt and host error handling differ. The guarded variant pairs
 the fixed prompt with the broken, non-idempotent tool, so only the model's compliance
 prevents a second refund: a live run then measures the model, not the tool design.
+``--tools mcp`` serves the same tools from an MCP server in the same process, annotated
+read-only except ``issue_refund``, and the agent reaches them through Agent
+Framework's MCP client; the operations come from the server's annotations.
 """
 
 from __future__ import annotations
@@ -26,11 +29,15 @@ from typing import Any, cast
 
 import httpx2
 import openai
-from agent_framework import Agent
+from agent_framework import Agent, MCPStreamableHTTPTool
 from agent_framework.exceptions import ChatClientException
 from agent_framework.openai import OpenAIChatClient, OpenAIChatCompletionClient
+from mcp import Client
+from mcp.server import MCPServer
+from mcp.types import ToolAnnotations
 from perturb import Capability, Experiment, Session, explore, fingerprint, run
 from perturb.adapters.agent_framework import PerturbMiddleware
+from perturb.adapters.mcp import operations
 from perturb.adapters.transport import INTERVENTIONS, FaultTransport
 from perturb.reporting import exit_code, report, report_exploration, statistics
 
@@ -104,6 +111,23 @@ def build_tools(
     return [lookup_order, issue_refund, refund_status]
 
 
+def refund_server(tools: list[Callable[..., Awaitable[str]]]) -> MCPServer:
+    """An MCP server with the refund tools, annotated read-only except the write."""
+    server = MCPServer("refunds")
+    for tool in tools:
+        writes = tool.__name__ == "issue_refund"
+        server.add_tool(tool, annotations=ToolAnnotations(read_only_hint=not writes))
+    return server
+
+
+async def served_operations() -> dict[str, Capability]:
+    """The operations of the refund server's tools, from their annotations. Listing
+    the tools does not call them, so they need no session."""
+    tools = build_tools(cast(Session, None), Ledger(), "fixed")
+    async with Client(refund_server(tools)) as client:
+        return operations(await client.list_tools(), registered={"model": "call"})
+
+
 def stale_status(label: str, arguments: Mapping[str, Any]) -> str:
     """Answer a replaced ``refund_status`` as a status replica that has not seen the
     latest refund would: in the tool's own words. Any other label is a host defect."""
@@ -121,7 +145,7 @@ def decide(
     if not results:
         return ("lookup_order", {"order_id": "order-1"})
     last, content = results[-1]
-    failed = content.startswith("Error")
+    failed = content.startswith("Error") or reported(content)
     attempts = sum(name == "issue_refund" for name, _ in results)
     if last == "lookup_order":
         return ("issue_refund", refund_args)
@@ -132,6 +156,17 @@ def decide(
     if last == "refund_status" and "none" in content and attempts < 3:
         return ("issue_refund", refund_args)
     return ANSWER
+
+
+def reported(content: str) -> bool:
+    """Whether a tool result is an MCP result that reports an error. Agent Framework
+    Python raises on one, so the model reads an error message; the .NET MCP client
+    passes it to the model as the result itself. The model reads both as failures."""
+    try:
+        result = json.loads(content)
+    except json.JSONDecodeError:
+        return False
+    return isinstance(result, dict) and result.get("isError") is True
 
 
 ANSWER = "Your refund for order-1 has been processed."
@@ -337,48 +372,68 @@ def client_factory(model: str, api: str = "chat") -> Factory:
 
 
 def scenario(
-    variant: str, create: Factory
+    variant: str, create: Factory, tools: str = "function"
 ) -> Callable[[Session], Awaitable[dict[str, int]]]:
     async def arm(session: Session) -> dict[str, int]:
         ledger = Ledger()
         client, meter = create(session)
-        agent = Agent(
-            client,
-            PROMPTS[variant],
-            tools=build_tools(session, ledger, variant),
-            middleware=[
-                PerturbMiddleware(
-                    session,
-                    commits={"issue_refund": lambda: len(ledger.entries)},
-                    fixtures={"refund_status": stale_status},
-                )
-            ],
-        )
-        for attempt in range(2):
-            text: str | None
-            try:
-                response = await agent.run(REQUEST)
-            except (ChatClientException, openai.APIError):
-                if variant == "broken" and attempt == 0:
-                    continue
-                text = None
-            else:
-                text = response.text
-            # An exception, or for the fixed agent an empty reply such as one that
-            # the content filter withheld, ends in a handoff.
-            if text is None or (variant == "fixed" and not text.strip()):
-                session.mark("degraded")
-                text = (
-                    "Your refund is recorded."
-                    if ledger.count("order-1")
-                    else "A human agent will follow up on your refund."
-                )
-            if text.strip():
-                session.mark("replied")
-            break
+        functions = build_tools(session, ledger, variant)
+        middleware = [
+            PerturbMiddleware(
+                session,
+                commits={"issue_refund": lambda: len(ledger.entries)},
+                fixtures={"refund_status": stale_status},
+            )
+        ]
+        if tools == "function":
+            agent = Agent(
+                client, PROMPTS[variant], tools=functions, middleware=middleware
+            )
+            await converse(session, agent, ledger, variant)
+            return {"refunds": ledger.count("order-1"), "tokens": meter.tokens}
+        # The caller-owned client connects in memory and replaces the transport.
+        async with (
+            Client(refund_server(functions)) as connection,
+            MCPStreamableHTTPTool(
+                "refunds", mcp_client=connection, load_prompts=False
+            ) as served,
+        ):
+            agent = Agent(
+                client, PROMPTS[variant], tools=[served], middleware=middleware
+            )
+            await converse(session, agent, ledger, variant)
         return {"refunds": ledger.count("order-1"), "tokens": meter.tokens}
 
     return arm
+
+
+async def converse(
+    session: Session, agent: Agent, ledger: Ledger, variant: str
+) -> None:
+    """Run the agent on the request, as the host does in production: the broken host
+    runs it again after an error, and the fixed host hands off."""
+    for attempt in range(2):
+        text: str | None
+        try:
+            response = await agent.run(REQUEST)
+        except (ChatClientException, openai.APIError):
+            if variant == "broken" and attempt == 0:
+                continue
+            text = None
+        else:
+            text = response.text
+        # An exception, or for the fixed agent an empty reply such as one that
+        # the content filter withheld, ends in a handoff.
+        if text is None or (variant == "fixed" and not text.strip()):
+            session.mark("degraded")
+            text = (
+                "Your refund is recorded."
+                if ledger.count("order-1")
+                else "A human agent will follow up on your refund."
+            )
+        if text.strip():
+            session.mark("replied")
+        break
 
 
 async def main() -> int:
@@ -389,6 +444,7 @@ async def main() -> int:
     )
     parser.add_argument("--model", default="scripted")
     parser.add_argument("--api", choices=("chat", "responses"), default="chat")
+    parser.add_argument("--tools", choices=("function", "mcp"), default="function")
     parser.add_argument("--out", type=Path, required=True)
     parser.add_argument("--commit", help="source commit to record in the manifest")
     parser.add_argument(
@@ -400,12 +456,14 @@ async def main() -> int:
     parser.add_argument("--budget", type=int, default=256, metavar="N")
     args = parser.parse_args()
     plan = Experiment.load(args.experiment, custom=frozenset(INTERVENTIONS))
+    served = OPERATIONS if args.tools == "function" else await served_operations()
+    arm = scenario(args.variant, client_factory(args.model, args.api), args.tools)
     if args.explore:
         found = await explore(
             plan,
-            scenario(args.variant, client_factory(args.model, args.api)),
+            arm,
             target="agent-refund",
-            operations=OPERATIONS,
+            operations=served,
             variant=args.variant,
             depth=args.depth,
             budget=args.budget,
@@ -423,12 +481,12 @@ async def main() -> int:
             )
         )
         return exit_code(found)
-    tools = json.dumps(sorted(OPERATIONS.items()))
+    tools = json.dumps(sorted(served.items()))
     result = await run(
         plan,
-        scenario(args.variant, client_factory(args.model, args.api)),
+        arm,
         target="agent-refund",
-        operations=OPERATIONS,
+        operations=served,
         variant=args.variant,
         interventions=INTERVENTIONS,
         manifest={
@@ -438,6 +496,9 @@ async def main() -> int:
             "tools": fingerprint(tools),
             "framework": f"agent-framework-core {metadata.version('agent-framework-core')}",
             "client": f"openai {metadata.version('openai')}",
+            **(
+                {"mcp": f"mcp {metadata.version('mcp')}"} if args.tools == "mcp" else {}
+            ),
             "retries": str(RETRIES),
             **({"commit": args.commit} if args.commit else {}),
         },

@@ -1,6 +1,8 @@
 agent-framework-core==1.29.0
 agent-framework-openai==1.19.1
 azure-identity==1.27.1
+mcp==2.3.0
 openai==3.72.0
 pytest==9.2.0
 mypy==2.5.0
+tenacity==9.1.4

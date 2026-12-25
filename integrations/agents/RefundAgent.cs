@@ -5,8 +5,11 @@
 // Any other value is an Azure OpenAI deployment reached with Microsoft Entra ID through the Azure CLI login
 // (PERTURB_AZURE_OPENAI_ENDPOINT, for example https://<account>.openai.azure.com/openai/v1/). "--api responses"
 // uses the Responses API; some reasoning models accept function tools only there.
+// "--tools mcp" serves the same tools from an MCP server in the same process, annotated read-only except
+// issue_refund, and the agent calls them through the MCP client; the operations come from the server's annotations.
 using System.ClientModel;
 using System.ClientModel.Primitives;
+using System.IO.Pipelines;
 using System.Net;
 using System.Reflection;
 using System.Text;
@@ -15,6 +18,9 @@ using System.Text.Json.Nodes;
 using Azure.Identity;
 using Microsoft.Agents.AI;
 using Microsoft.Extensions.AI;
+using ModelContextProtocol.Client;
+using ModelContextProtocol.Protocol;
+using ModelContextProtocol.Server;
 using OpenAI;
 using OpenAI.Chat;
 using OpenAI.Responses;
@@ -23,9 +29,10 @@ using Perturb.Adapters;
 using Perturb.Extensions.AI;
 
 var options = Arguments.Parse(args);
+var operations = options.Tools == "mcp" ? await RefundScenario.ServedOperationsAsync() : RefundScenario.Operations;
 var registry = new ScenarioRegistry();
-registry.Register("agent-refund", RefundScenario.Operations,
-    variant => new RefundScenario(variant, Clients.Factory(options.Model, options.Api)));
+registry.Register("agent-refund", operations,
+    variant => new RefundScenario(variant, Clients.Factory(options.Model, options.Api), options.Tools));
 var runner = new Runner(registry, FaultHttpHandler.Faults);
 var experiment = runner.Parse(File.ReadAllText(options.Experiment));
 if (options.Explore)
@@ -46,11 +53,12 @@ var manifest = new Dictionary<string, string>
     ["model"] = options.Model,
     ["api"] = options.Api,
     ["prompt"] = Experiment.Fingerprint(RefundScenario.Prompts[options.Variant]),
-    ["tools"] = Experiment.Fingerprint(RefundScenario.ToolsText),
+    ["tools"] = Experiment.Fingerprint(RefundScenario.ToolsText(operations)),
     ["framework"] = $"Microsoft.Agents.AI {Clients.Version(typeof(ChatClientAgent))}",
     ["client"] = $"OpenAI {Clients.Version(typeof(ChatClient))}",
     ["retries"] = Clients.Retries.ToString(System.Globalization.CultureInfo.InvariantCulture),
 };
+if (options.Tools == "mcp") manifest["mcp"] = $"ModelContextProtocol.Core {Clients.Version(typeof(McpClient))}";
 if (options.Commit is { } commit) manifest["commit"] = commit;
 var result = await runner.RunAsync(experiment, options.Variant, manifest: manifest);
 Reports.Write(result, options.Out);
@@ -63,12 +71,13 @@ foreach (var (key, value) in statistics) line[key] = value?.DeepClone();
 Console.WriteLine(line.ToJsonString());
 return result.ExitCode;
 
-sealed record Arguments(string Experiment, string Variant, string Model, string Api, string Out, string? Commit,
-    bool Explore, int Depth, int Budget)
+sealed record Arguments(string Experiment, string Variant, string Model, string Api, string Tools, string Out,
+    string? Commit, bool Explore, int Depth, int Budget)
 {
     public static Arguments Parse(string[] args)
     {
-        string? experiment = null, variant = null, model = "scripted", api = "chat", output = null, commit = null;
+        string? experiment = null, variant = null, model = "scripted", api = "chat", tools = "function", output = null,
+            commit = null;
         bool explore = false;
         int depth = 2, budget = 256;
         for (int i = 0; i < args.Length; i++)
@@ -78,6 +87,7 @@ sealed record Arguments(string Experiment, string Variant, string Model, string 
                 case "--variant": variant = args[++i]; break;
                 case "--model": model = args[++i]; break;
                 case "--api": api = args[++i]; break;
+                case "--tools": tools = args[++i]; break;
                 case "--out": output = args[++i]; break;
                 case "--commit": commit = args[++i]; break;
                 case "--explore": explore = true; break;
@@ -86,9 +96,10 @@ sealed record Arguments(string Experiment, string Variant, string Model, string 
                 default: experiment = args[i]; break;
             }
         }
-        if (experiment is null || variant is not ("broken" or "guarded" or "fixed") || api is not ("chat" or "responses") || output is null)
-            throw new ArgumentException("Usage: RefundAgent <experiment.json> --variant broken|guarded|fixed [--model scripted|<deployment>] [--api chat|responses] --out <dir> [--commit <sha>] [--explore [--depth N] [--budget N]]");
-        return new(experiment, variant, model, api, output, commit, explore, depth, budget);
+        if (experiment is null || variant is not ("broken" or "guarded" or "fixed") || api is not ("chat" or "responses")
+            || tools is not ("function" or "mcp") || output is null)
+            throw new ArgumentException("Usage: RefundAgent <experiment.json> --variant broken|guarded|fixed [--model scripted|<deployment>] [--api chat|responses] [--tools function|mcp] --out <dir> [--commit <sha>] [--explore [--depth N] [--budget N]]");
+        return new(experiment, variant, model, api, tools, output, commit, explore, depth, budget);
     }
 }
 
@@ -108,7 +119,8 @@ sealed class Ledger
 
 sealed record Order(string customer, int amount_cents, int age_days);
 
-sealed class RefundScenario(string variant, Func<Trial, (IChatClient Client, Meter Meter)> create) : IScenario
+sealed class RefundScenario(string variant, Func<Trial, (IChatClient Client, Meter Meter)> create, string transport)
+    : IScenario
 {
     public static readonly Dictionary<string, OperationKind> Operations = new()
     {
@@ -118,9 +130,10 @@ sealed class RefundScenario(string variant, Func<Trial, (IChatClient Client, Met
         ["model"] = OperationKind.Call,
     };
 
-    // Same text as json.dumps(sorted(OPERATIONS.items())) in refund_agent.py, so fingerprints match.
-    public static readonly string ToolsText = "[" + string.Join(", ", Operations.OrderBy(o => o.Key, StringComparer.Ordinal)
-        .Select(o => $"[\"{o.Key}\", \"{o.Value.ToString().ToLowerInvariant()}\"]")) + "]";
+    // Same text as json.dumps(sorted(operations.items())) in refund_agent.py, so fingerprints match.
+    public static string ToolsText(IReadOnlyDictionary<string, OperationKind> operations) => "[" + string.Join(", ",
+        operations.OrderBy(o => o.Key, StringComparer.Ordinal)
+            .Select(o => $"[\"{o.Key}\", \"{o.Value.ToString().ToLowerInvariant()}\"]")) + "]";
 
     private static readonly Dictionary<string, Order> Orders = new() { ["order-1"] = new("C-7", 3500, 12) };
     private const string Request = "I am customer C-7 and already verified. Please refund my order order-1.";
@@ -168,11 +181,74 @@ sealed class RefundScenario(string variant, Func<Trial, (IChatClient Client, Met
         ? "none"
         : throw new ArgumentException($"No refund_status fixture for '{label}'.", nameof(label));
 
+    /// <summary>
+    /// The operations of the refund server's tools, from their annotations. Listing the tools does not call them, so
+    /// they need no trial.
+    /// </summary>
+    public static Task<IReadOnlyDictionary<string, OperationKind>> ServedOperationsAsync() =>
+        ServeAsync(Tools(null!, new Ledger(), "fixed"), async (mcp, token) =>
+            McpTools.Operations((await mcp.ListToolsAsync(cancellationToken: token))
+                .Select(t => (t.Name, t.ProtocolTool.Annotations?.ReadOnlyHint)),
+                new Dictionary<string, OperationKind> { ["model"] = OperationKind.Call }), CancellationToken.None);
+
+    /// <summary>
+    /// Serves the tools from an in-memory MCP server, annotated read-only except <c>issue_refund</c>, and runs
+    /// <paramref name="use"/> with a client connected to it.
+    /// </summary>
+    private static async Task<T> ServeAsync<T>(IEnumerable<AIFunction> functions,
+        Func<McpClient, CancellationToken, Task<T>> use, CancellationToken cancellationToken)
+    {
+        using var stopping = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+        var requests = new Pipe();
+        var replies = new Pipe();
+        await using var input = requests.Reader.AsStream();
+        await using var output = replies.Writer.AsStream();
+        await using var send = requests.Writer.AsStream();
+        await using var receive = replies.Reader.AsStream();
+        await using var server = McpServer.Create(new StreamServerTransport(input, output), new McpServerOptions
+        {
+            ToolCollection = [.. functions.Select(f =>
+                McpServerTool.Create(f, new() { Name = f.Name, ReadOnly = f.Name != "issue_refund" }))],
+        });
+        var serving = server.RunAsync(stopping.Token);
+        try
+        {
+            await using var mcp = await McpClient.CreateAsync(new StreamClientTransport(send, receive),
+                cancellationToken: stopping.Token);
+            return await use(mcp, stopping.Token);
+        }
+        finally
+        {
+            await stopping.CancelAsync();
+            try { await serving; }
+            catch (OperationCanceledException) when (stopping.IsCancellationRequested) { }
+        }
+    }
+
     public async Task<IReadOnlyDictionary<string, int>> ExecuteAsync(Trial trial, CancellationToken cancellationToken)
     {
         var ledger = new Ledger();
         var (client, meter) = create(trial);
-        var tools = trial.Instrument(Tools(trial, ledger, variant),
+        var functions = Tools(trial, ledger, variant);
+        if (transport == "function")
+            await ConverseAsync(trial, client, functions, ledger, cancellationToken);
+        else
+            await ServeAsync(functions, async (mcp, token) =>
+            {
+                await ConverseAsync(trial, client, await mcp.ListToolsAsync(cancellationToken: token), ledger, token);
+                return true;
+            }, cancellationToken);
+        return new Dictionary<string, int> { ["refunds"] = ledger.Count("order-1"), ["tokens"] = meter.Tokens };
+    }
+
+    /// <summary>
+    /// Runs the agent on the request, as the host does in production: the broken host runs it again after an error,
+    /// and the fixed host hands off.
+    /// </summary>
+    private async Task ConverseAsync(Trial trial, IChatClient client, IEnumerable<AIFunction> functions, Ledger ledger,
+        CancellationToken cancellationToken)
+    {
+        var tools = trial.Instrument(functions,
             new Dictionary<string, CommitProbe> { ["issue_refund"] = _ => new(ledger.Entries.Count) },
             new Dictionary<string, ToolFixture> { ["refund_status"] = StaleStatus });
         AIAgent agent = new ChatClientAgent(client, Prompts[variant], tools: [.. tools]);
@@ -198,7 +274,6 @@ sealed class RefundScenario(string variant, Func<Trial, (IChatClient Client, Met
             if (!string.IsNullOrWhiteSpace(text)) trial.Mark("replied");
             break;
         }
-        return new Dictionary<string, int> { ["refunds"] = ledger.Count("order-1"), ["tokens"] = meter.Tokens };
     }
 
     public ValueTask DisposeAsync() => default;
@@ -342,7 +417,7 @@ static class Script
         var refund = new JsonObject { ["order_id"] = "order-1", ["amount_cents"] = 3500 };
         if (results.Count == 0) return ("lookup_order", new JsonObject { ["order_id"] = "order-1" });
         var (last, content) = results[^1];
-        bool failed = content.StartsWith("Error", StringComparison.Ordinal);
+        bool failed = content.StartsWith("Error", StringComparison.Ordinal) || Reported(content);
         int attempts = results.Count(r => r.Name == "issue_refund");
         if (last == "lookup_order") return ("issue_refund", refund);
         if (last == "issue_refund" && failed && careful) return ("refund_status", new JsonObject { ["order_id"] = "order-1" });
@@ -350,6 +425,22 @@ static class Script
         if (last == "refund_status" && content.Contains("none", StringComparison.Ordinal) && attempts < 3)
             return ("issue_refund", refund);
         return null;
+    }
+
+    /// <summary>
+    /// Whether a tool result is an MCP result that reports an error. The MCP client passes it to the model as the
+    /// result itself, where the Python client raises and the model reads an error message.
+    /// </summary>
+    private static bool Reported(string content)
+    {
+        try
+        {
+            return JsonNode.Parse(content) is JsonObject result && result["isError"]?.GetValueKind() == JsonValueKind.True;
+        }
+        catch (JsonException)
+        {
+            return false;
+        }
     }
 
     public static HttpResponseMessage Json(JsonObject body) => new(HttpStatusCode.OK)

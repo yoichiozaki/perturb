@@ -24,6 +24,10 @@ The integration hosts, tests and benchmarks are not shipped in any package. They
 | Component | Version | License |
 | --- | --- | --- |
 | agent-framework-openai | 1.19.1 | MIT |
+| mcp, mcp-types (Python) | 2.3.0 | MIT |
+| tenacity | 9.1.4 | Apache-2.0 |
+| starlette, sse-starlette, uvicorn (with `mcp`) | 1.11.1, 4.0.1, 0.58.0 | BSD-3-Clause |
+| ModelContextProtocol.Core (.NET) | 2.4.1 | Apache-2.0 |
 | openai (Python) | 3.72.0 | Apache-2.0 |
 | azure-identity / azure-core (Python) | 1.27.1 / 1.41.0 | MIT |
 | pydantic | 2.14.4 | MIT |

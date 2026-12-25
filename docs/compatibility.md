@@ -35,7 +35,7 @@ Readers use case-sensitive keys and reject unknown fields. A new required field,
 
 1.6 adds the HTTP adapters' custom kind `prompt_filter`, enabled like the others ([ADR 0014](adr/0014-content-filters-through-frameworks.md)), and exploration offers it on Chat Completions and Responses requests, so an exploration through the HTTP adapters can run more candidates than with 1.5. The fixed variants of the reference hosts now hand off on an empty reply, and every reference host takes `--explore`. Python's `exit_code` also accepts an `Exploration`. Definitions and records are unchanged.
 
-1.7 adds Python's `perturb.adapters.mcp.operations` and C#'s `Perturb.Adapters.McpTools.Operations`, which derive operations from MCP tool annotations ([ADR 0015](adr/0015-tools-over-mcp.md)). Nothing else changes.
+1.7 adds Python's `perturb.adapters.mcp.operations` and C#'s `Perturb.Adapters.McpTools.Operations`, which derive operations from MCP tool annotations ([ADR 0015](adr/0015-tools-over-mcp.md)). Nothing else changes. The reference refund hosts, which are not shipped, now pin `mcp` 2.3.0 with `tenacity` 9.1.4 and `ModelContextProtocol.Core` 2.4.1 for `--tools mcp`.
 
 ## Migrating from 0.1.0
 
