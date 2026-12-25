@@ -28,6 +28,18 @@ public sealed record Run(string ApiVersion, string Name, string Target, string V
     [JsonInclude, JsonPropertyName("manifest"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     internal IReadOnlyDictionary<string, string>? Document => ApiVersion == Experiment.LegacyVersion ? null : Manifest;
 
+    /// <summary>
+    /// The run's result in one word, as run.json states it: <c>passed</c> when every planned arm passed,
+    /// <c>violation</c> when an arm is Failed (a check was violated or an injected signal went unhandled), and
+    /// <c>incomplete</c> when the run did not pass for any other reason. They match <see cref="ExitCode"/> 0, 1 and 3.
+    /// </summary>
+    [JsonIgnore]
+    public string Verdict => Passed ? "passed" : Results.Any(r => r.Outcome == "Failed") ? "violation" : "incomplete";
+
+    // Legacy records keep their original shape, which had no verdict.
+    [JsonInclude, JsonPropertyName("verdict"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    internal string? VerdictDocument => ApiVersion == Experiment.LegacyVersion ? null : Verdict;
+
     /// <summary>Runs with the same evidence are equal. Provenance differs by SDK and host, so the manifest is ignored.</summary>
     public bool Equals(Run? other) => ReferenceEquals(this, other) || other is not null
         && ApiVersion == other.ApiVersion && Name == other.Name && Target == other.Target && Variant == other.Variant
@@ -49,8 +61,9 @@ public sealed record Run(string ApiVersion, string Name, string Target, string V
     }
 
     // Deserialize only contract members; [JsonIgnore] alone accepts silently supplied verdicts.
+    // 1.0.0 wrote v1 records without the derived verdict, so it is optional for readers.
     internal sealed record Record(string ApiVersion, string Name, string Target, string Variant,
-        IReadOnlyList<Result> Results, JsonElement Design, JsonElement Manifest = default);
+        IReadOnlyList<Result> Results, JsonElement Design, JsonElement Manifest = default, JsonElement Verdict = default);
 
     [JsonIgnore]
     public bool Passed => Results.Count > 0 && Results.Count == 2 * Design.GetProperty("trials").GetInt32() &&
@@ -72,7 +85,7 @@ public sealed record Run(string ApiVersion, string Name, string Target, string V
 
     /// <summary>The CLI exit code: 0 passed, 1 an arm is Failed, 3 the run did not pass for another reason.</summary>
     [JsonIgnore]
-    public int ExitCode => Passed ? 0 : Results.Any(r => r.Outcome == "Failed") ? 1 : 3;
+    public int ExitCode => Verdict switch { "passed" => 0, "violation" => 1, _ => 3 };
 
     /// <summary>Throws <see cref="InvalidOperationException"/> listing every arm that did not pass and its cause.</summary>
     public void AssertPassed()
@@ -148,10 +161,14 @@ public sealed record Run(string ApiVersion, string Name, string Target, string V
         }
         if (arm == "treatment" || (arm != "ended" && trial != plan.Trials + 1))
             throw new FormatException("Incomplete trial record.");
-        return new(run.ApiVersion, run.Name, run.Target, run.Variant, run.Results, run.Design)
+        var parsed = new Run(run.ApiVersion, run.Name, run.Target, run.Variant, run.Results, run.Design)
         {
             Manifest = new ReadOnlyDictionary<string, string>(manifest)
         };
+        if (run.Verdict.ValueKind != JsonValueKind.Undefined && (legacy || run.Verdict.ValueKind != JsonValueKind.String
+            || run.Verdict.GetString() != parsed.Verdict))
+            throw new FormatException("The recorded verdict does not match the evidence.");
+        return parsed;
     }
 
     private static void ValidateRow(Result row, Experiment plan, bool legacy)

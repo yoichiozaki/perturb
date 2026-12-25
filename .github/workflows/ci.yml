@@ -2,9 +2,14 @@ name: Perturb qualification
 on:
   pull_request:
   push:
+    branches: [main]
   workflow_dispatch:
 permissions:
   contents: read
+# A newer push to the same pull request replaces its running checks; runs on main always finish.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 # The jobs run only when the repository variable PERTURB_HOSTED_CI is true, so forks and private copies
 # spend no runner minutes unless they opt in. Without it the jobs are skipped instead of failing.
 jobs:
@@ -12,8 +17,10 @@ jobs:
     if: vars.PERTURB_HOSTED_CI == 'true'
     strategy:
       fail-fast: false
+      # Pull requests run Windows and Linux. Pushes to main and manual runs add macOS, whose minutes cost
+      # the most, so every commit on main has a three-OS result.
       matrix:
-        os: [windows-latest, ubuntu-latest, macos-latest]
+        os: ${{ github.event_name == 'pull_request' && fromJSON('["windows-latest", "ubuntu-latest"]') || fromJSON('["windows-latest", "ubuntu-latest", "macos-latest"]') }}
     runs-on: ${{ matrix.os }}
     timeout-minutes: 45
     steps:
@@ -28,6 +35,8 @@ jobs:
           dotnet-version: '10.0.x'
       # Every gate lives in one script so local, WSL and hosted runs execute the same steps.
       - run: python scripts/qualify.py
+      - name: Package checksums
+        run: python -c "import hashlib, pathlib; [print(hashlib.sha256(p.read_bytes()).hexdigest(), p.name) for p in sorted(pathlib.Path('dist').iterdir())]"
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         if: always()
         with:

@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+### Added
+
+- `run.json` has a top-level `verdict`: `passed`, `violation` or `incomplete`, the CLI exit code 0, 1 or 3 as a word, so CI systems and dashboards can read the result without re-deriving it from the rows (roadmap 1.1.5, [ADR 0007](docs/adr/0007-verdict-field.md)). Both SDKs write it, `run.verdict` / `run.Verdict` return it, and both readers recompute it and reject a record whose verdict does not match its rows. Records written by 1.0.0 have no verdict and stay readable; re-emitting one adds it.
+- [`conformance/corpus/v1`](conformance/corpus/v1) freezes definitions and records written by 1.0.0, read by both test suites.
+- The hosted CI matrix runs on every push to `main` (Windows, Linux and macOS) and on pull requests (Windows and Linux), and prints package checksums.
+
 ### Changed
 
 - The HTML report follows the [Fluent 2 design system](https://fluent2.microsoft.design/). Its colors, corner radii and shadows are the values of the Fluent web light and dark themes, its text sizes follow the Fluent type ramp, and its tables, badges, message bars, drop-down lists and buttons follow the Fluent UI components. The icons are inline SVG, so the report still loads nothing from the network, and its Content Security Policy still blocks every outside resource.

@@ -21,6 +21,8 @@ The wire format has its own version, separate from the package version:
 
 Readers use case-sensitive keys and reject unknown fields. A new required field, a changed default or a changed event meaning needs a new contract version and migration fixtures. [ADR 0005](adr/0005-contract-v1.md) records what v1 added: a per-arm deadline, a provenance manifest, custom fault kinds and comparison statistics.
 
+1.1 adds one optional field to v1 records, `verdict`, which writers always emit and readers verify when present ([ADR 0007](adr/0007-verdict-field.md)). Readers from 1.1 on accept v1 records with or without it. A 1.0.0 reader rejects a record that has it; 1.0.0 was never published to a package registry, so this affects only builds made from this repository's first commit.
+
 ## Migrating from 0.1.0
 
 1. Old definitions run unchanged. A `v1alpha1` definition executes under v1 with the default 300,000 ms deadline and produces a v1 record. `perturb validate` marks it as legacy.
@@ -39,6 +41,8 @@ Records that 0.1.0 wrote with unnamed evaluators remain readable: their evaluato
 ## Compatibility corpus
 
 [`conformance/corpus/v1alpha1/`](../conformance/corpus/v1alpha1) freezes the six 0.1.0 definitions and the records both languages wrote from them. Both test suites read every record, check that writing it back reproduces the same JSON document, and check that each definition migrates to v1. Each future contract version adds its own frozen directory before release.
+
+[`conformance/corpus/v1/`](../conformance/corpus/v1) freezes records that the 1.0.0 CLIs and reference agents wrote, before the verdict field existed: the four scripted simulations in both variants, four edge cases (a call budget, a missed injection, a missing metric and a call window), the scripted model-outage agent with a custom fault kind, and a live record with `provider_error` notes. Both test suites read every one, check that writing it back reproduces the original document plus only the derived `verdict`, and check that verdict.
 
 ## Upgrade procedure
 

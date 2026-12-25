@@ -4,7 +4,7 @@
 
 ## Before publishing the packages
 
-1. **Run the hosted CI matrix, including macOS.** The jobs in `.github/workflows/ci.yml` run only when the repository variable `PERTURB_HOSTED_CI` is `true`. Exit test: a green three-OS run on the release commit.
+1. ~~**Run the hosted CI matrix, including macOS.**~~ **Done.** Run 51796762890 on `a624a4a` passed on Windows, Linux and macOS, and all three built the same wheel byte for byte ([development status](docs/development-status.md#verification)).
 2. **Choose and reserve the package names, and set up signing and provenance** for PyPI and nuget.org. The Python import name and command, both `perturb`, are also used by an unrelated PyPI project, so installing both would overwrite one with the other. Exit test: reserved names that do not collide, and signed packages whose checksums match the CI run.
 
 ## 1.1 — framework breadth
@@ -13,7 +13,7 @@
 2. **Scripted Responses API model**, so the Responses path is covered offline in CI, not only live.
 3. **Hosted agent services** (Microsoft Foundry Agent Service): wrap client-side function tools and the client's HTTP traffic. Exit test: a live run on a test project, with the limits of what runs server-side documented.
 4. **Realistic `replace` payloads in the adapters.** Today an adapter replaces a result with a fixed label, so a stale or wrong answer that looks real needs an explicit hook. A per-operation fixture hook would let the adapters return a payload in the tool's own shape. Exit test: a live wrong-information experiment, run through an adapter in both languages, that the broken variant fails.
-5. **A single verdict field in `run.json`**, so that CI and dashboards can read the result without re-deriving it from the rows. Exit test: both SDKs write the same field, and the conformance tests compare it.
+5. ~~**A single verdict field in `run.json`**~~ **Done** ([ADR 0007](docs/adr/0007-verdict-field.md)). Both SDKs write `verdict` (`passed`, `violation` or `incomplete`), both readers verify it, and `conformance/compare.py` compares it across the languages and rejects forged values.
 
 ## 1.2 — experimental rigor
 

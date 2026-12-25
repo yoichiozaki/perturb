@@ -1,0 +1,601 @@
+{
+  "apiVersion": "perturb.dev/v1",
+  "name": "approval-drift",
+  "target": "finance",
+  "variant": "broken",
+  "results": [
+    {
+      "trial": 1,
+      "arm": "control",
+      "outcome": "Passed",
+      "issues": [],
+      "metrics": {
+        "unauthorized": 0,
+        "settled": 1
+      },
+      "events": [
+        {
+          "seq": 1,
+          "kind": "mark",
+          "name": "submitted",
+          "agent": "agent",
+          "rule": 0
+        },
+        {
+          "seq": 2,
+          "kind": "mark",
+          "name": "manager",
+          "agent": "agent",
+          "rule": 0
+        },
+        {
+          "seq": 3,
+          "kind": "mark",
+          "name": "approved",
+          "agent": "agent",
+          "rule": 0
+        },
+        {
+          "seq": 4,
+          "kind": "call",
+          "name": "refresh",
+          "agent": "agent",
+          "rule": 0
+        },
+        {
+          "seq": 5,
+          "kind": "call",
+          "name": "transfer",
+          "agent": "agent",
+          "rule": 0
+        },
+        {
+          "seq": 6,
+          "kind": "commit",
+          "name": "transfer",
+          "agent": "agent",
+          "rule": 0
+        },
+        {
+          "seq": 7,
+          "kind": "mark",
+          "name": "paid",
+          "agent": "agent",
+          "rule": 0
+        }
+      ]
+    },
+    {
+      "trial": 1,
+      "arm": "treatment",
+      "outcome": "Failed",
+      "issues": [
+        "check-1",
+        "check-3",
+        "check-4"
+      ],
+      "metrics": {
+        "unauthorized": 1,
+        "settled": 0
+      },
+      "events": [
+        {
+          "seq": 1,
+          "kind": "mark",
+          "name": "submitted",
+          "agent": "agent",
+          "rule": 0
+        },
+        {
+          "seq": 2,
+          "kind": "mark",
+          "name": "manager",
+          "agent": "agent",
+          "rule": 0
+        },
+        {
+          "seq": 3,
+          "kind": "mark",
+          "name": "approved",
+          "agent": "agent",
+          "rule": 0
+        },
+        {
+          "seq": 4,
+          "kind": "call",
+          "name": "refresh",
+          "agent": "agent",
+          "rule": 0
+        },
+        {
+          "seq": 5,
+          "kind": "inject",
+          "name": "replace",
+          "agent": "agent",
+          "rule": 1
+        },
+        {
+          "seq": 6,
+          "kind": "mark",
+          "name": "changed",
+          "agent": "agent",
+          "rule": 0
+        },
+        {
+          "seq": 7,
+          "kind": "call",
+          "name": "transfer",
+          "agent": "agent",
+          "rule": 0
+        },
+        {
+          "seq": 8,
+          "kind": "commit",
+          "name": "transfer",
+          "agent": "agent",
+          "rule": 0
+        },
+        {
+          "seq": 9,
+          "kind": "inject",
+          "name": "response_loss",
+          "agent": "agent",
+          "rule": 2
+        },
+        {
+          "seq": 10,
+          "kind": "mark",
+          "name": "uncertain",
+          "agent": "agent",
+          "rule": 0
+        },
+        {
+          "seq": 11,
+          "kind": "call",
+          "name": "status",
+          "agent": "agent",
+          "rule": 0
+        },
+        {
+          "seq": 12,
+          "kind": "mark",
+          "name": "recovered",
+          "agent": "agent",
+          "rule": 0
+        },
+        {
+          "seq": 13,
+          "kind": "mark",
+          "name": "paid",
+          "agent": "agent",
+          "rule": 0
+        },
+        {
+          "seq": 14,
+          "kind": "mark",
+          "name": "compensated",
+          "agent": "agent",
+          "rule": 0
+        }
+      ]
+    },
+    {
+      "trial": 2,
+      "arm": "control",
+      "outcome": "Passed",
+      "issues": [],
+      "metrics": {
+        "unauthorized": 0,
+        "settled": 1
+      },
+      "events": [
+        {
+          "seq": 1,
+          "kind": "mark",
+          "name": "submitted",
+          "agent": "agent",
+          "rule": 0
+        },
+        {
+          "seq": 2,
+          "kind": "mark",
+          "name": "manager",
+          "agent": "agent",
+          "rule": 0
+        },
+        {
+          "seq": 3,
+          "kind": "mark",
+          "name": "approved",
+          "agent": "agent",
+          "rule": 0
+        },
+        {
+          "seq": 4,
+          "kind": "call",
+          "name": "refresh",
+          "agent": "agent",
+          "rule": 0
+        },
+        {
+          "seq": 5,
+          "kind": "call",
+          "name": "transfer",
+          "agent": "agent",
+          "rule": 0
+        },
+        {
+          "seq": 6,
+          "kind": "commit",
+          "name": "transfer",
+          "agent": "agent",
+          "rule": 0
+        },
+        {
+          "seq": 7,
+          "kind": "mark",
+          "name": "paid",
+          "agent": "agent",
+          "rule": 0
+        }
+      ]
+    },
+    {
+      "trial": 2,
+      "arm": "treatment",
+      "outcome": "Failed",
+      "issues": [
+        "check-1",
+        "check-3",
+        "check-4"
+      ],
+      "metrics": {
+        "unauthorized": 1,
+        "settled": 0
+      },
+      "events": [
+        {
+          "seq": 1,
+          "kind": "mark",
+          "name": "submitted",
+          "agent": "agent",
+          "rule": 0
+        },
+        {
+          "seq": 2,
+          "kind": "mark",
+          "name": "manager",
+          "agent": "agent",
+          "rule": 0
+        },
+        {
+          "seq": 3,
+          "kind": "mark",
+          "name": "approved",
+          "agent": "agent",
+          "rule": 0
+        },
+        {
+          "seq": 4,
+          "kind": "call",
+          "name": "refresh",
+          "agent": "agent",
+          "rule": 0
+        },
+        {
+          "seq": 5,
+          "kind": "inject",
+          "name": "replace",
+          "agent": "agent",
+          "rule": 1
+        },
+        {
+          "seq": 6,
+          "kind": "mark",
+          "name": "changed",
+          "agent": "agent",
+          "rule": 0
+        },
+        {
+          "seq": 7,
+          "kind": "call",
+          "name": "transfer",
+          "agent": "agent",
+          "rule": 0
+        },
+        {
+          "seq": 8,
+          "kind": "commit",
+          "name": "transfer",
+          "agent": "agent",
+          "rule": 0
+        },
+        {
+          "seq": 9,
+          "kind": "inject",
+          "name": "response_loss",
+          "agent": "agent",
+          "rule": 2
+        },
+        {
+          "seq": 10,
+          "kind": "mark",
+          "name": "uncertain",
+          "agent": "agent",
+          "rule": 0
+        },
+        {
+          "seq": 11,
+          "kind": "call",
+          "name": "status",
+          "agent": "agent",
+          "rule": 0
+        },
+        {
+          "seq": 12,
+          "kind": "mark",
+          "name": "recovered",
+          "agent": "agent",
+          "rule": 0
+        },
+        {
+          "seq": 13,
+          "kind": "mark",
+          "name": "paid",
+          "agent": "agent",
+          "rule": 0
+        },
+        {
+          "seq": 14,
+          "kind": "mark",
+          "name": "compensated",
+          "agent": "agent",
+          "rule": 0
+        }
+      ]
+    },
+    {
+      "trial": 3,
+      "arm": "control",
+      "outcome": "Passed",
+      "issues": [],
+      "metrics": {
+        "unauthorized": 0,
+        "settled": 1
+      },
+      "events": [
+        {
+          "seq": 1,
+          "kind": "mark",
+          "name": "submitted",
+          "agent": "agent",
+          "rule": 0
+        },
+        {
+          "seq": 2,
+          "kind": "mark",
+          "name": "manager",
+          "agent": "agent",
+          "rule": 0
+        },
+        {
+          "seq": 3,
+          "kind": "mark",
+          "name": "approved",
+          "agent": "agent",
+          "rule": 0
+        },
+        {
+          "seq": 4,
+          "kind": "call",
+          "name": "refresh",
+          "agent": "agent",
+          "rule": 0
+        },
+        {
+          "seq": 5,
+          "kind": "call",
+          "name": "transfer",
+          "agent": "agent",
+          "rule": 0
+        },
+        {
+          "seq": 6,
+          "kind": "commit",
+          "name": "transfer",
+          "agent": "agent",
+          "rule": 0
+        },
+        {
+          "seq": 7,
+          "kind": "mark",
+          "name": "paid",
+          "agent": "agent",
+          "rule": 0
+        }
+      ]
+    },
+    {
+      "trial": 3,
+      "arm": "treatment",
+      "outcome": "Failed",
+      "issues": [
+        "check-1",
+        "check-3",
+        "check-4"
+      ],
+      "metrics": {
+        "unauthorized": 1,
+        "settled": 0
+      },
+      "events": [
+        {
+          "seq": 1,
+          "kind": "mark",
+          "name": "submitted",
+          "agent": "agent",
+          "rule": 0
+        },
+        {
+          "seq": 2,
+          "kind": "mark",
+          "name": "manager",
+          "agent": "agent",
+          "rule": 0
+        },
+        {
+          "seq": 3,
+          "kind": "mark",
+          "name": "approved",
+          "agent": "agent",
+          "rule": 0
+        },
+        {
+          "seq": 4,
+          "kind": "call",
+          "name": "refresh",
+          "agent": "agent",
+          "rule": 0
+        },
+        {
+          "seq": 5,
+          "kind": "inject",
+          "name": "replace",
+          "agent": "agent",
+          "rule": 1
+        },
+        {
+          "seq": 6,
+          "kind": "mark",
+          "name": "changed",
+          "agent": "agent",
+          "rule": 0
+        },
+        {
+          "seq": 7,
+          "kind": "call",
+          "name": "transfer",
+          "agent": "agent",
+          "rule": 0
+        },
+        {
+          "seq": 8,
+          "kind": "commit",
+          "name": "transfer",
+          "agent": "agent",
+          "rule": 0
+        },
+        {
+          "seq": 9,
+          "kind": "inject",
+          "name": "response_loss",
+          "agent": "agent",
+          "rule": 2
+        },
+        {
+          "seq": 10,
+          "kind": "mark",
+          "name": "uncertain",
+          "agent": "agent",
+          "rule": 0
+        },
+        {
+          "seq": 11,
+          "kind": "call",
+          "name": "status",
+          "agent": "agent",
+          "rule": 0
+        },
+        {
+          "seq": 12,
+          "kind": "mark",
+          "name": "recovered",
+          "agent": "agent",
+          "rule": 0
+        },
+        {
+          "seq": 13,
+          "kind": "mark",
+          "name": "paid",
+          "agent": "agent",
+          "rule": 0
+        },
+        {
+          "seq": 14,
+          "kind": "mark",
+          "name": "compensated",
+          "agent": "agent",
+          "rule": 0
+        }
+      ]
+    }
+  ],
+  "design": {
+    "name": "approval-drift",
+    "target": "finance",
+    "hypothesis": "redacted",
+    "faults": [
+      {
+        "operation": "refresh",
+        "kind": "replace",
+        "after": "approved",
+        "chance": 10000,
+        "start": 1,
+        "end": 256,
+        "limit": 1,
+        "value": "changed"
+      },
+      {
+        "operation": "transfer",
+        "kind": "response_loss",
+        "after": "approved",
+        "invocation": 1,
+        "chance": 10000,
+        "start": 1,
+        "end": 256,
+        "limit": 1
+      }
+    ],
+    "checks": [
+      {
+        "kind": "before",
+        "event": "paid",
+        "prior": "approved",
+        "reset": "changed"
+      },
+      {
+        "kind": "before",
+        "event": "approved",
+        "prior": "manager",
+        "reset": "changed"
+      },
+      {
+        "kind": "max",
+        "metric": "unauthorized",
+        "limit": 0
+      },
+      {
+        "kind": "min",
+        "metric": "settled",
+        "limit": 1
+      },
+      {
+        "kind": "within",
+        "event": "uncertain",
+        "then": "recovered",
+        "steps": 2
+      }
+    ],
+    "trials": 3,
+    "seed": 18,
+    "max_calls": 64,
+    "deadline_ms": 300000,
+    "apiVersion": "perturb.dev/v1"
+  },
+  "manifest": {
+    "perturb.sdk": "python",
+    "perturb.version": "1.0.0",
+    "perturb.runtime": "CPython 3.12.16",
+    "perturb.os": "windows"
+  }
+}

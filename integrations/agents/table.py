@@ -26,7 +26,6 @@ ORDER = {
     ("model-outage", "broken"): 3,
     ("model-outage", "fixed"): 4,
 }
-VERDICT = {0: "passed", 1: "violation", 3: "incomplete"}
 
 
 def rows(results: Path) -> list[str]:
@@ -61,7 +60,7 @@ def rows(results: Path) -> list[str]:
                         variant,
                         "Python" if language == "python" else "C#",
                         model,
-                        f"{VERDICT[exit_code(run)]} ({exit_code(run)})",
+                        f"{run.verdict} ({exit_code(run)})",
                         f"{stats['failed']} of {stats['evaluated']}"
                         + (
                             f", {stats['excluded']} excluded"

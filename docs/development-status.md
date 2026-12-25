@@ -1,6 +1,6 @@
 # Development status — 2026-12-25
 
-**Version 1.0.0; not published to PyPI or nuget.org.** Every qualification gate passes on Windows 11 and Ubuntu 24.04. Two tasks remain before publishing: a CI run that includes macOS, and reserved package names with signing set up. The Python import name and command, both `perturb`, are also used by an unrelated project on PyPI.
+**Version 1.0.0, with 1.1 work under Unreleased in the [change log](../CHANGELOG.md); not published to PyPI or nuget.org.** Every qualification gate passes on Windows 11 and Ubuntu 24.04, and on the hosted Windows, Linux and macOS runners. One task remains before publishing: reserved package names with signing set up. The Python import name and command, both `perturb`, are also used by an unrelated project on PyPI.
 
 ## Definition of Done
 
@@ -11,7 +11,7 @@
 | Python and C# both provide the main features with natural APIs, shared definitions, conformance tests and a real agent framework. | Both SDKs, both CLIs and the reference agents read the same definition files. [`conformance/compare.py`](../conformance/compare.py) requires identical records, dry-run plans and explanations from the two languages. Microsoft Agent Framework agents in both languages ran live against Azure OpenAI ([results](integrations.md#live-results)). | LangGraph, LangChain, the OpenAI Agents SDK, Semantic Kernel and hosted agent services are untested ([integrations](integrations.md)). |
 | The abstractions were reviewed, adding a fault or an adapter was demonstrated, design rules are checked automatically, and decisions are in ADRs. | Five independent reviews and an outside developer's exercise, with a disposition for every finding ([1.0.0 reviews](reviews/1.0.0.md)). The outside developer added a fault, an adapter and an evaluator in both languages without changing Perturb. [`conformance/fitness.py`](../conformance/fitness.py) fails the build on a vendor import in a core, a dependency between adapters, an undeclared subpackage, or an unreviewed change to the public API snapshot. | Dynamic imports and reflection are outside the static checks. |
 | Baseline comparison, repeated trials, statistics, proof that a fault fired, tracing, comparison, an account of reproducibility, and regression detection in CI. | Each trial pairs a control with a treatment. A fault that never fired gives Not Exercised, never Passed. `compare` reports the change in failure rate with Wilson and Newcombe intervals and warns about attrition. Exit codes 1 and 3 separate a broken check from incomplete evidence, so CI can gate on either. [Interpreting results](measurement.md) states what is reproducible: the definition and the schedule exactly; a live model's behavior not at all. | No pooling of runs beyond 100 trials (roadmap 1.2). |
-| All CI checks pass, the main APIs have tests and documentation, and business examples show a defect found and fixed. | `python scripts/qualify.py` passed on both systems on the sources of this repository's first commit; see [Verification](#verification). Four scripted simulations and the live refund agent each have a broken and a fixed variant under one definition. | macOS has not been tested. |
+| All CI checks pass, the main APIs have tests and documentation, and business examples show a defect found and fixed. | `python scripts/qualify.py` passed on both systems on the sources of this repository's first commit, and on the hosted Windows, Linux and macOS runners; see [Verification](#verification). Four scripted simulations and the live refund agent each have a broken and a fixed variant under one definition. | None known. |
 | Performance was measured, serious known defects are fixed, and limits are stated. | [Performance measurements](measurement.md#performance-measurements) cover the four modes in both languages and adapter cost on a real Agent Framework turn. Two .NET defects found while measuring are fixed: every arm made an unneeded thread-pool hop, and serialization failed when an app turns off reflection-based JSON, as Native AOT apps do. [Known limitations](known-limitations.md) lists what a result cannot show. No open P0 or P1 finding remains without a disposition. | Hours-long stability runs are roadmap 1.2. |
 | Packages for both languages are built and installed in a clean environment. | The gates build a wheel and three NuGet packages, then install each into an empty environment with only the local `dist` folder as the package source and run a full experiment and the samples from it ([`conformance/install.py`](../conformance/install.py)). | Packages are not signed. |
 | The README alone gets a new user to a first experiment in five minutes without an API key, and the report shows why it failed. | Following the README from a fresh clone took 35.4 s with Python and 8.7 s with C# on the test machine, with package caches warm. The CLI names the broken check and the observed value; the report's timeline shows the second commit. | Timings exclude installing Python or the .NET SDK. |
@@ -26,32 +26,50 @@ The gates ran on the sources of this repository's first commit.
 | Windows 11 (NT 10.0.26300) | CPython 3.12.13, .NET SDK 11.0.101 building for .NET 10 | Every gate passed in 1,208 s. |
 | Ubuntu 24.04 (WSL2) | CPython 3.12.16, .NET SDK 10.0.405 | Every gate passed in 373 s. The core type checks and tests also passed on CPython 3.11.18 and 3.13.18. |
 
-No CI run has been recorded in this repository yet. The hosted matrix in `.github/workflows/ci.yml` runs only when the repository variable `PERTURB_HOSTED_CI` is `true`.
+The hosted matrix in `.github/workflows/ci.yml` first ran on commit `a624a4a` (run 51796762890), which differs from the first commit only in the workflow file:
+
+| Runner | Environment | Result |
+|---|---|---|
+| `windows-latest` | CPython 3.12.10, .NET SDK 11.0.101 | Every gate passed in 445 s. |
+| `ubuntu-latest` | CPython 3.12.16, .NET SDK 11.0.101 | Every gate passed in 354 s. The core type checks and tests also passed on CPython 3.11 and 3.13. |
+| `macos-latest` | CPython 3.12.10, .NET SDK 11.0.101 | Every gate passed in 278 s. This is the first macOS run. |
+
+The hosted runners have .NET SDK 11 preinstalled, and `global.json` rolls forward to it, so they build for .NET 10 with SDK 11, as the Windows machine above does. All three built the same wheel as the local machines, byte for byte (checksum below).
+
+The repository variable `PERTURB_HOSTED_CI` is `true`, so the matrix now runs on every push to `main` (three systems) and on every pull request (Windows and Linux).
 
 The tests that print "Failed" during `conformance/compare.py` and `conformance/adapters.py` are expected experiment verdicts: the broken variants must fail. In particular, `false-payment` ends in a safe handoff but still fails its settlement obligation; do not weaken that check to get a green result.
 
 Live results come from one batch run with [`live.py`](../integrations/agents/live.py) on two Azure OpenAI deployments (`gpt-5.4-nano`, Chat Completions; `gpt-6-luna`, Responses API). The batch used a commit of the 1.0.0 development sources that predates this repository, so the commit named in each record's manifest is not in this repository's history. The [integrations page](integrations.md#live-results) has the table, generated from the records in [`integrations/agents/results`](../integrations/agents/results).
 
-Both systems built a byte-identical wheel. This SHA-256 value identifies it; it is not a signature. NuGet packages record their pack time, so their checksums differ from build to build.
+Both systems built a byte-identical wheel, and so did the three hosted runners. This SHA-256 value identifies it; it is not a signature. NuGet packages record their pack time, so their checksums differ from build to build.
 
 ```text
 6387d8f4cbdbf14813e85b41b4f4269e58364368888c4d696bf1f2676df9be06  perturb_agents-1.0.0-py3-none-any.whl
 ```
 
-Packages built from this repository carry version 1.0.0 but already contain the report redesign listed under Unreleased in the [change log](../CHANGELOG.md).
+Packages built from this repository carry version 1.0.0 but already contain the changes listed under Unreleased in the [change log](../CHANGELOG.md). Those changes alter the wheel (for example its macOS classifier), so its checksum will differ from the one above.
+
+## 1.1 progress
+
+The [1.1 review log](reviews/1.1.0.md) records each roadmap item as it closes, with its evidence, open risks and the next acceptance test.
+
+| Roadmap item | State | Evidence |
+|---|---|---|
+| Hosted CI including macOS | Done | Run 51796762890 on `a624a4a`, three systems green; see [Verification](#verification). |
+| 1.1.5 Verdict field in `run.json` | Done | [ADR 0007](adr/0007-verdict-field.md). `conformance/compare.py` requires both CLIs to write the same verdict for every scripted run and both readers to reject forged ones; both test suites read the frozen 1.0.0 records in [`conformance/corpus/v1`](../conformance/corpus/v1). |
 
 ## Open items
 
 Before publishing the packages:
 
-1. Run the hosted CI matrix, including macOS.
-2. Choose and reserve package names on PyPI and nuget.org, and set up signing.
+1. Choose and reserve package names on PyPI and nuget.org, and set up signing.
 
-Engineering work is planned in the [roadmap](../ROADMAP.md): more frameworks with live runs, realistic `replace` payloads through the adapters, a verdict field in the record, pooled runs and long stability runs.
+Engineering work is planned in the [roadmap](../ROADMAP.md): more frameworks with live runs, realistic `replace` payloads through the adapters, pooled runs and long stability runs.
 
 ## Resume here
 
-1. Read [AGENTS.md](../AGENTS.md), the [known limitations](known-limitations.md) and the [1.0.0 reviews](reviews/1.0.0.md).
-2. Run `python scripts/qualify.py` from a virtual environment. Every gate must pass before a commit.
+1. Read [AGENTS.md](../AGENTS.md), the [known limitations](known-limitations.md), the [1.0.0 reviews](reviews/1.0.0.md) and the [1.1 review log](reviews/1.1.0.md).
+2. Run `python scripts/qualify.py` from a virtual environment. Every gate must pass before a commit. If your pip configuration delays new releases (for example `uploaded-prior-to`), set `PIP_CONFIG_FILE` to the null device for the run: the locks pin exact artifacts by hash.
 3. For a live batch, commit first, then run `integrations/agents/live.py` once per deployment and regenerate the tables with `integrations/agents/table.py --write README.md docs/integrations.md`.
 4. Pick the next roadmap item and write its exit test first.

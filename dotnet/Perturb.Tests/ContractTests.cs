@@ -78,14 +78,14 @@ public sealed class ContractTests
         Assert.True(error is FormatException or System.Text.Json.JsonException);
     }
 
-    internal static string Corpus(string kind)
+    internal static string Corpus(string kind, string version = "v1alpha1")
     {
         for (var directory = new DirectoryInfo(AppContext.BaseDirectory); directory != null; directory = directory.Parent)
         {
-            var corpus = Path.Combine(directory.FullName, "conformance", "corpus", "v1alpha1", kind);
+            var corpus = Path.Combine(directory.FullName, "conformance", "corpus", version, kind);
             if (Directory.Exists(corpus)) return corpus;
         }
-        throw new DirectoryNotFoundException("conformance/corpus/v1alpha1");
+        throw new DirectoryNotFoundException($"conformance/corpus/{version}");
     }
 
     public static TheoryData<string> LegacyRecords() =>
@@ -103,6 +103,70 @@ public sealed class ContractTests
         using var emitted = JsonDocument.Parse(run.ToJson());
         Assert.True(JsonElement.DeepEquals(original.RootElement, emitted.RootElement));
         Assert.False(emitted.RootElement.TryGetProperty("manifest", out _));
+        // The legacy contract has no verdict field.
+        var json = System.Text.Encoding.UTF8.GetString(bytes).TrimEnd();
+        var forged = json[..^1] + $",\"verdict\":\"{run.Verdict}\"}}";
+        Assert.Throws<FormatException>(() => Run.Parse(System.Text.Encoding.UTF8.GetBytes(forged)));
+    }
+
+    public static TheoryData<string> FirstReleaseRecords() =>
+        new(Directory.GetFiles(Corpus("records", "v1"), "*.json").Select(Path.GetFileName).Order()!);
+
+    [Theory]
+    [MemberData(nameof(FirstReleaseRecords))]
+    public void RecordsWrittenByTheFirstReleaseGainOnlyTheDerivedVerdict(string name)
+    {
+        var bytes = File.ReadAllBytes(Path.Combine(Corpus("records", "v1"), name));
+        var run = Run.Parse(bytes);
+        Assert.Equal(Experiment.Version, run.ApiVersion);
+        using var original = JsonDocument.Parse(bytes);
+        Assert.False(original.RootElement.TryGetProperty("verdict", out _));
+        var emitted = System.Text.Json.Nodes.JsonNode.Parse(run.ToJson())!.AsObject();
+        string verdict = emitted["verdict"]!.GetValue<string>();
+        emitted.Remove("verdict");
+        using var rest = JsonDocument.Parse(emitted.ToJsonString());
+        Assert.True(JsonElement.DeepEquals(original.RootElement, rest.RootElement));
+        // File names are language-scenario-variant; these scenarios end without a verdict on the agent.
+        string expected = name.Split('-')[1] is "limit" or "miss" or "missing" or "window" ? "incomplete"
+            : name.EndsWith("broken.json", StringComparison.Ordinal) ? "violation" : "passed";
+        Assert.Equal(expected, verdict);
+        Assert.Equal(expected, run.Verdict);
+        Assert.Equal(run, Run.Parse(System.Text.Encoding.UTF8.GetBytes(run.ToJson())));
+    }
+
+    [Fact]
+    public void FirstReleaseDefinitionsStillParseToTheSameDesign()
+    {
+        var files = Directory.GetFiles(Corpus("definitions", "v1"), "*.json");
+        Assert.Equal(8, files.Length);
+        var custom = new HashSet<string> { "rate_limit" };
+        foreach (var file in files)
+        {
+            var plan = Experiment.Parse(File.ReadAllBytes(file), custom);
+            var definition = plan.Definition();
+            Assert.Equal(Experiment.Version, definition.GetProperty("apiVersion").GetString());
+            Assert.True(JsonElement.DeepEquals(definition, Experiment.Parse(definition.GetRawText(), custom).Definition()));
+        }
+    }
+
+    [Theory]
+    [InlineData("fixed", "passed")]
+    [InlineData("broken", "violation")]
+    public async Task RecordStatesAVerdictThatReadersVerify(string variant, string verdict)
+    {
+        var runner = new Runner(ScenarioRegistry.BuiltIns());
+        var run = await runner.RunAsync(runner.Parse(Refund()), variant);
+        Assert.Equal(verdict, run.Verdict);
+        var document = System.Text.Json.Nodes.JsonNode.Parse(run.ToJson())!.AsObject();
+        Assert.Equal(verdict, document["verdict"]!.GetValue<string>());
+        foreach (var forged in new[] { "\"incomplete\"", "\"Passed\"", "null", "0", variant == "fixed" ? "\"violation\"" : "\"passed\"" })
+        {
+            document["verdict"] = System.Text.Json.Nodes.JsonNode.Parse(forged);
+            Assert.Throws<FormatException>(() => Run.Parse(System.Text.Encoding.UTF8.GetBytes(document.ToJsonString())));
+        }
+        // Records written by 1.0.0 have no verdict; readers derive it.
+        document.Remove("verdict");
+        Assert.Equal(verdict, Run.Parse(System.Text.Encoding.UTF8.GetBytes(document.ToJsonString())).Verdict);
     }
 
     [Fact]

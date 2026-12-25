@@ -370,11 +370,53 @@ def test_newcombe_interval_matches_published_example():
     sorted((ROOT / "conformance/corpus/v1alpha1/records").glob("*.json")),
     ids=lambda p: p.stem,
 )
-def test_previous_contract_records_remain_readable_and_unchanged(path):
+def test_previous_contract_records_remain_readable_and_unchanged(path, tmp_path):
     record = read_record(path)
     assert record.api_version == "perturb.dev/v1alpha1"
     original = json.loads(path.read_text(encoding="utf-8"))
     assert json.loads(json.dumps(record.document())) == original
+    # The legacy contract has no verdict field.
+    tampered = tmp_path / "run.json"
+    tampered.write_text(json.dumps({**original, "verdict": record.verdict}))
+    with pytest.raises(ValueError):
+        read_record(tampered)
+
+
+V1_CORPUS = sorted((ROOT / "conformance/corpus/v1/records").glob("*.json"))
+# Each 1.0.0 record's verdict, from its file name: language-scenario-variant.
+INCOMPLETE = {"limit", "miss", "missing", "window"}
+
+
+@pytest.mark.parametrize("path", V1_CORPUS, ids=lambda p: p.stem)
+def test_records_written_by_1_0_gain_only_the_derived_verdict(path, tmp_path):
+    record = read_record(path)
+    assert record.api_version == "perturb.dev/v1"
+    original = json.loads(path.read_text(encoding="utf-8"))
+    assert "verdict" not in original
+    emitted = json.loads(json.dumps(record.document()))
+    verdict = emitted.pop("verdict")
+    assert emitted == original
+    expected = (
+        "incomplete"
+        if path.stem.split("-")[1] in INCOMPLETE
+        else "violation"
+        if path.stem.endswith("broken")
+        else "passed"
+    )
+    assert verdict == record.verdict == expected
+    # The re-emitted record carries the verdict and reads back as the same run.
+    report(record, tmp_path)
+    assert read_record(tmp_path / "run.json") == record
+
+
+def test_first_release_definitions_still_parse_to_the_same_design():
+    paths = sorted((ROOT / "conformance/corpus/v1/definitions").glob("*.json"))
+    assert len(paths) == 8
+    for path in paths:
+        plan = Experiment.load(path, custom=frozenset({"rate_limit"}))
+        assert plan.definition()["apiVersion"] == "perturb.dev/v1"
+        again = Experiment.parse(plan.definition(), custom=frozenset({"rate_limit"}))
+        assert again == plan
 
 
 def test_previous_contract_definitions_migrate_with_explicit_deadline():
@@ -674,6 +716,45 @@ def test_exit_codes_and_junit_separate_violations_from_missing_evidence(tmp_path
     suite = ET.parse(tmp_path / "junit.xml").getroot()
     assert (suite.get("failures"), suite.get("errors")) == ("0", "1")
     assert suite.find("testcase/error").get("message") == "Not Exercised"
+
+
+def test_record_states_a_verdict_that_readers_verify(tmp_path):
+    async def violating(s):
+        return {"count": 2}
+
+    async def unexercised(s):
+        return {"count": 0}
+
+    async def exercised(s):
+        try:
+            await s.write("post", _committed)
+        except Injected:
+            s.mark("lost")
+        return {"count": 1}
+
+    for scenario, verdict in (
+        (violating, "violation"),
+        (unexercised, "incomplete"),
+        (exercised, "passed"),
+    ):
+        result = execute(scenario)
+        assert result.verdict == verdict == result.document()["verdict"]
+        report(result, tmp_path)
+        written = json.loads((tmp_path / "run.json").read_bytes())
+        assert written["verdict"] == verdict
+    path = tmp_path / "run.json"
+    for forged in ("violation", "incomplete", "Passed", None, 0):
+        path.write_text(json.dumps({**written, "verdict": forged}))
+        with pytest.raises(ValueError):
+            read_record(path)
+    # Records written by 1.0.0 have no verdict; readers derive it.
+    del written["verdict"]
+    path.write_text(json.dumps(written))
+    assert read_record(path).verdict == "passed"
+
+
+async def _committed():
+    return Receipt(1, True)
 
 
 def test_report_replaces_a_stale_comparison(tmp_path):
