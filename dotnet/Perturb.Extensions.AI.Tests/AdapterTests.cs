@@ -2,7 +2,10 @@ using System.ClientModel;
 using System.ClientModel.Primitives;
 using System.Net;
 using System.Text;
+using System.Text.Json;
 using System.Text.Json.Nodes;
+using System.Text.Json.Serialization;
+using System.Text.Json.Serialization.Metadata;
 using Microsoft.Agents.AI;
 using Microsoft.Extensions.AI;
 using OpenAI;
@@ -11,6 +14,9 @@ using Perturb.Adapters;
 using Xunit;
 
 namespace Perturb.Extensions.AI.Tests;
+
+[JsonSerializable(typeof(Dictionary<string, string>))]
+internal sealed partial class TestJson : JsonSerializerContext;
 
 /// <summary>Offline adapter tests through the real OpenAI .NET SDK and Microsoft Agent Framework.</summary>
 public sealed class AdapterTests
@@ -118,12 +124,73 @@ public sealed class AdapterTests
     };
 
     private static async Task<string> AgentRun(Trial trial, IEnumerable<AIFunction> tools,
-        Func<JsonNode, JsonObject> reply, IReadOnlyDictionary<string, CommitProbe>? commits = null)
+        Func<JsonNode, JsonObject> reply, IReadOnlyDictionary<string, CommitProbe>? commits = null,
+        IReadOnlyDictionary<string, ToolFixture>? fixtures = null)
     {
-        var instrumented = trial.Instrument(tools, commits);
+        var instrumented = fixtures is null ? trial.Instrument(tools, commits) : trial.Instrument(tools, commits, fixtures);
         AIAgent agent = new ChatClientAgent(Sdk(trial, new Scripted(reply)).AsIChatClient(), "Use tools.",
             tools: [.. instrumented]);
         return (await agent.RunAsync("go")).Text;
+    }
+
+    [Fact]
+    public async Task FixtureAnswersAReplacedReadInTheToolsOwnShape()
+    {
+        List<string> answers = [];
+        // Without reflection, as in an AOT app, the tool brings its own serializer options; the fixture's payload
+        // is serialized with them too.
+        var options = new JsonSerializerOptions
+        {
+            TypeInfoResolver = JsonTypeInfoResolver.Combine(TestJson.Default, AIJsonUtilities.DefaultOptions.TypeInfoResolver),
+        };
+        var search = AIFunctionFactory.Create((string query) => new Dictionary<string, string> { ["title"] = "policy-7" },
+            "search", "Search documents.", options);
+        var fixtures = new Dictionary<string, ToolFixture>
+        {
+            ["search"] = (label, arguments) => new Dictionary<string, string> { ["title"] = $"{label}-{arguments["query"]}" },
+        };
+        var run = await Execute(Plan(new Fault("search", "replace", Value: "empty")),
+            new() { ["search"] = OperationKind.Read, ["model"] = OperationKind.Call }, async (trial, ct) =>
+            {
+                answers.Add(await AgentRun(trial, [search], ToolCall("search", """{"query":"x"}"""), fixtures: fixtures));
+                return new Dictionary<string, int> { ["done"] = 1 };
+            });
+        // The tool's serializer shapes both results.
+        Assert.Equal(["""{"title":"policy-7"}""", """{"title":"empty-x"}"""],
+            answers.Select(a => JsonNode.Parse(a)!.ToJsonString()));
+        Assert.True(run.Passed);
+    }
+
+    [Fact]
+    public async Task FixturesNeedReadsAndAThrowingFixtureFailsClosed()
+    {
+        var search = AIFunctionFactory.Create((string query) => "policy-7", "search", "Search documents.");
+        var broken = new Dictionary<string, ToolFixture> { ["search"] = (label, _) => throw new KeyNotFoundException(label) };
+        var run = await Execute(Plan(new Fault("search", "replace", Value: "empty")),
+            new() { ["search"] = OperationKind.Read, ["model"] = OperationKind.Call }, async (trial, ct) =>
+            {
+                await AgentRun(trial, [search], ToolCall("search", """{"query":"x"}"""), fixtures: broken);
+                return new Dictionary<string, int> { ["done"] = 1 };
+            });
+        // The function loop turns the exception into a tool error; the latch still fails the arm.
+        Assert.Equal([("control", "Passed"), ("treatment", "Infrastructure Error")],
+            run.Results.Select(r => (r.Arm, r.Outcome)));
+        Assert.IsType<KeyNotFoundException>(run.Results[1].Error);
+
+        foreach (var operations in new Dictionary<string, OperationKind>[]
+            {
+                new() { ["model"] = OperationKind.Call },
+                new() { ["model"] = OperationKind.Call, ["search"] = OperationKind.Call },
+            })
+        {
+            var misplaced = await Execute(Plan(), operations, (trial, ct) =>
+            {
+                trial.Instrument([], null, broken);
+                return Task.FromResult<IReadOnlyDictionary<string, int>>(new Dictionary<string, int> { ["done"] = 1 });
+            });
+            Assert.Equal("Infrastructure Error", misplaced.Results[0].Outcome);
+            Assert.Contains("A fixture needs a Read operation", misplaced.Results[0].Error!.Message);
+        }
     }
 
     [Fact]

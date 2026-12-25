@@ -4,12 +4,14 @@ from __future__ import annotations
 
 import inspect
 from collections.abc import Awaitable, Callable, Mapping
+from typing import Any
 
-from agent_framework import FunctionInvocationContext, FunctionMiddleware
+from agent_framework import FunctionInvocationContext, FunctionMiddleware, FunctionTool
 
 from ..engine import Receipt, Session
 
 Probe = Callable[[], object]
+Fixture = Callable[[str, Mapping[str, Any]], object]
 
 
 class PerturbMiddleware(FunctionMiddleware):
@@ -21,6 +23,13 @@ class PerturbMiddleware(FunctionMiddleware):
     the system of record (for example a ledger length); a write commits only when
     that version changes during the call. An injected fault reaches the model as an
     ordinary tool error, the way the framework reports any failed tool.
+
+    A ``replace`` fault returns its label as the tool result, unless ``fixtures``
+    names the tool. A fixture receives the label and the call's arguments and
+    returns the wrong answer in the tool's own shape; the middleware parses it
+    with the tool's result parser, as it would parse a real return value, so the
+    model sees a realistic stale or wrong result. A fixture that raises is a host
+    defect: the arm ends as Infrastructure Error.
     """
 
     def __init__(
@@ -29,9 +38,11 @@ class PerturbMiddleware(FunctionMiddleware):
         *,
         commits: Mapping[str, Probe] | None = None,
         agent: str = "agent",
+        fixtures: Mapping[str, Fixture] | None = None,
     ):
         self._session = session
         self._commits = dict(commits or {})
+        self._fixtures = dict(fixtures or {})
         self._agent = agent
         missing = sorted(
             name
@@ -40,6 +51,11 @@ class PerturbMiddleware(FunctionMiddleware):
         )
         if missing:
             raise ValueError(f"Provide a commit probe for {', '.join(missing)}")
+        for name in sorted(self._fixtures):
+            kind = session.operations.get(name)
+            if kind != "read":
+                state = "is not registered" if kind is None else f"is a {kind}"
+                raise ValueError(f"A fixture needs a read operation; {name!r} {state}")
 
     async def process(
         self,
@@ -58,7 +74,21 @@ class PerturbMiddleware(FunctionMiddleware):
             # the arm fails closed even if the framework turns it into a tool error.
             context.result = await self._session.call(name, invoke, agent=self._agent)
         elif kind == "read":
-            context.result = await self._session.read(name, invoke, agent=self._agent)
+            fixture = self._fixtures.get(name)
+            if fixture is None:
+                context.result = await self._session.read(
+                    name, invoke, agent=self._agent
+                )
+            else:
+                tool = context.function
+                arguments = _arguments(context.arguments)
+
+                def replacement(label: str) -> object:
+                    return _parse(tool, fixture(label, arguments))
+
+                context.result = await self._session.read(
+                    name, invoke, agent=self._agent, replacement=replacement
+                )
         else:
             probe = self._commits[name]
 
@@ -75,3 +105,21 @@ async def _observe(probe: Probe) -> object:
     if inspect.isawaitable(value):
         return await value
     return value
+
+
+def _arguments(arguments: Any) -> Mapping[str, Any]:
+    # The framework passes a validated pydantic model or, before validation, the
+    # raw mapping.
+    if isinstance(arguments, Mapping):
+        return dict(arguments)
+    return dict(arguments.model_dump())
+
+
+def _parse(tool: FunctionTool, value: object) -> object:
+    """Shape a fixture's payload the way ``FunctionTool.invoke`` shapes a return value."""
+    parser = tool.result_parser
+    if parser is None:
+        return FunctionTool.parse_result(value)
+    if callable(parser):
+        return parser(value)
+    return value  # SKIP_PARSING: the framework passes raw values through.

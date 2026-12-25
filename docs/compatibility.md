@@ -65,4 +65,4 @@ The packages are MIT-licensed ([ADR 0004](adr/0004-license.md)).
 
 The wheel is reproducible: because every text file is checked out with LF line endings, the same commit gives a byte-identical wheel on Windows and Linux. NuGet packages record their pack time, so their checksums differ from build to build.
 
-Signing, provenance attestation and publication to PyPI or nuget.org are not set up yet. They need registry accounts and are listed in the [roadmap](../ROADMAP.md).
+Signing, provenance attestation and publication to PyPI or nuget.org are not set up yet. They need registry accounts and are listed in the [roadmap](../ROADMAP.md); [releasing](releasing.md) describes the plan.

@@ -25,6 +25,9 @@ ORDER = {
     ("ack-loss", "fixed"): 2,
     ("model-outage", "broken"): 3,
     ("model-outage", "fixed"): 4,
+    ("stale-status", "broken"): 5,
+    ("stale-status", "guarded"): 6,
+    ("stale-status", "fixed"): 7,
 }
 
 

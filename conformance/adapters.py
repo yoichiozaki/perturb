@@ -4,10 +4,11 @@ import json
 import os
 import subprocess
 import sys
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
-from perturb.reporting import read_record, report
+from perturb.reporting import exit_code, read_record, report
 
 ROOT = Path(__file__).resolve().parents[1]
 OUT = ROOT / "artifacts/integrations"
@@ -120,70 +121,87 @@ def agents():
             ["dotnet", "build", base, "--no-restore", "-c", "Release"], check=True
         )
         native = base / "bin/Release/net10.0/RefundAgent.dll"
-        experiments = ("ack-loss", "model-outage")
         hosts = {
             "python": [python, "-I", base / "refund_agent.py"],
             "dotnet": ["dotnet", native],
         }
+        runs = [
+            (experiment, variant, api, lang)
+            for experiment, variant in EXPECTED
+            for api in ("chat", "responses")
+            for lang in hosts
+        ]
+
+        def launch(key):
+            experiment, variant, api, lang = key
+            folder = OUT / "agents" / experiment / variant / api / lang
+            command = [
+                *hosts[lang],
+                base / f"{experiment}.json",
+                "--variant",
+                variant,
+                "--api",
+                api,
+                "--out",
+                folder,
+            ]
+            process = subprocess.run(command, stdout=subprocess.PIPE, timeout=300)
+            if process.returncode != EXPECTED[experiment, variant]:
+                raise RuntimeError(command, process.returncode, process.stdout)
+            record = json.loads((folder / "run.json").read_bytes())
+            assert record.pop("manifest")["perturb.sdk"] == lang
+            return record
+
         # The model-outage runs spend most of their time in SDK retry backoff, so
-        # every host run starts at once.
-        runs = {}
-        for experiment in experiments:
-            for variant in ("broken", "fixed"):
-                for api in ("chat", "responses"):
-                    for lang, host in hosts.items():
-                        folder = OUT / "agents" / experiment / variant / api / lang
-                        command = [
-                            *host,
-                            base / f"{experiment}.json",
-                            "--variant",
-                            variant,
-                            "--api",
-                            api,
-                            "--out",
-                            folder,
-                        ]
-                        log = Path(scratch) / "-".join((experiment, variant, api, lang))
-                        with log.open("wb") as stdout:
-                            process = subprocess.Popen(command, stdout=stdout)
-                        runs[experiment, variant, api, lang] = (command, process, log)
-        records = {}
-        for key, (command, process, log) in runs.items():
-            process.wait(timeout=300)
-            if process.returncode != int(key[1] == "broken"):
-                raise RuntimeError(command, process.returncode, log.read_bytes())
-            folder = command[-1]
-            records[key] = json.loads((folder / "run.json").read_bytes())
-            assert records[key].pop("manifest")["perturb.sdk"] == key[3]
-        for experiment in experiments:
-            before = None
-            for variant in ("broken", "fixed"):
-                chat = records[experiment, variant, "chat", "python"]
-                assert chat == records[experiment, variant, "chat", "dotnet"]
-                responses = records[experiment, variant, "responses", "python"]
-                if experiment == "model-outage":
-                    responses = unsettled(responses)
-                # The Responses path continues a service-managed thread and yields
-                # the same evidence as Chat Completions, apart from the settlement.
-                assert responses == chat, (experiment, variant)
-                assert records[experiment, variant, "responses", "dotnet"] == chat
-                output = OUT / "agents" / experiment / variant
-                run = read_record(output / "chat/python/run.json")
-                assert run.passed == (variant == "fixed"), (experiment, variant)
-                if before is not None:
-                    report(run, output, before)
-                    change = json.loads((output / "comparison.json").read_bytes())
-                    assert change["verdict"] == "improved", change
-                before = run
-                print(
-                    "agents",
-                    experiment,
-                    variant,
-                    run.results[-1].outcome,
-                    "identical SDK evidence on chat and responses",
-                )
+        # they start first and the short runs fill the remaining workers.
+        runs.sort(key=lambda key: key[0] != "model-outage")
+        with ThreadPoolExecutor(max_workers=8) as pool:
+            records = dict(zip(runs, pool.map(launch, runs), strict=True))
+        before = {}
+        for experiment, variant in EXPECTED:
+            chat = records[experiment, variant, "chat", "python"]
+            assert chat == records[experiment, variant, "chat", "dotnet"]
+            responses = records[experiment, variant, "responses", "python"]
+            if experiment == "model-outage":
+                responses = unsettled(responses)
+            # The Responses path continues a service-managed thread and yields
+            # the same evidence as Chat Completions, apart from the settlement.
+            assert responses == chat, (experiment, variant)
+            assert records[experiment, variant, "responses", "dotnet"] == chat
+            output = OUT / "agents" / experiment / variant
+            run = read_record(output / "chat/python/run.json")
+            assert exit_code(run) == EXPECTED[experiment, variant]
+            if variant == BASELINE.get(experiment, "broken"):
+                before[experiment] = run
+            elif variant == "fixed":
+                report(run, output, before[experiment])
+                change = json.loads((output / "comparison.json").read_bytes())
+                assert change["verdict"] == "improved", change
+            print(
+                "agents",
+                experiment,
+                variant,
+                run.verdict,
+                "identical SDK evidence on chat and responses",
+            )
 
 
+# Exit codes of the scripted model. The guarded variant relies on refund_status
+# alone, so the stale status that the hosts' fixture returns defeats it.
+EXPECTED = {
+    ("ack-loss", "broken"): 1,
+    ("ack-loss", "guarded"): 0,
+    ("ack-loss", "fixed"): 0,
+    ("model-outage", "broken"): 1,
+    ("model-outage", "fixed"): 0,
+    ("stale-status", "broken"): 1,
+    ("stale-status", "guarded"): 1,
+    ("stale-status", "fixed"): 0,
+}
+# The fixed run is compared with this variant. In stale-status the broken agent
+# never checks the status, so the replace rule misses and its failing treatments
+# are excluded from the rate; guarded exercises both faults.
+BASELINE = {"stale-status": "guarded"}
 SCRIPTED_TOKENS = 60
 
 

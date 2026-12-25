@@ -165,6 +165,10 @@ public sealed class Trial
     public Task<string> ReadAsync(string operation, Func<CancellationToken, Task<string>> read, string agent = "agent") =>
         DispatchAsync(operation, OperationKind.Read, async ct => new Receipt<string>(await read(ct), false), agent, value => value);
 
+    /// <summary>
+    /// Observe a read. A <c>replace</c> fault skips <paramref name="read"/> and returns <paramref name="replacement"/>
+    /// applied to the fault's label. A replacement that throws is a host defect: the arm ends as Infrastructure Error.
+    /// </summary>
     public Task<T> ReadAsync<T>(string operation, Func<CancellationToken, Task<T>> read,
         Func<string, T> replacement, string agent = "agent") =>
         DispatchAsync(operation, OperationKind.Read, async ct => new Receipt<T>(await read(ct), false), agent, replacement);
@@ -210,7 +214,15 @@ public sealed class Trial
                         await Task.Delay(fault.Ms!.Value, cancellation).ConfigureAwait(false);
                         break;
                     case "replace":
-                        return replace!(fault.Value!);
+                        try
+                        {
+                            return replace!(fault.Value!);
+                        }
+                        catch (Exception error)
+                        {
+                            Fail(error);
+                            throw;
+                        }
                     case "timeout" or "fail":
                         throw new InjectedFault(fault.Kind);
                     default:

@@ -376,6 +376,7 @@ class Session:
         agent: str,
         action: Callable[[], Awaitable[T]],
         capability: Literal["read"],
+        replacement: Callable[[str], T] | None = None,
     ) -> T | str: ...
 
     @overload
@@ -393,6 +394,7 @@ class Session:
         agent: str,
         action: Callable[[], Awaitable[T]],
         capability: Capability,
+        replacement: Callable[[str], T] | None = None,
     ) -> T | str:
         registered = self._operations.get(name)
         if registered != capability:
@@ -446,7 +448,13 @@ class Session:
                     elif f.ms is not None:
                         await asyncio.sleep(f.ms / 1000)
                     elif f.value is not None:
-                        return f.value
+                        if replacement is None:
+                            return f.value
+                        try:
+                            return replacement(f.value)
+                        except Exception as exc:
+                            self._fail(exc)
+                            raise
                     else:
                         raise Injected(f.kind)
                     self._guard()
@@ -485,10 +493,17 @@ class Session:
         return decorate
 
     async def read(
-        self, name: str, action: Callable[[], Awaitable[T]], *, agent: str = "agent"
+        self,
+        name: str,
+        action: Callable[[], Awaitable[T]],
+        *,
+        agent: str = "agent",
+        replacement: Callable[[str], T] | None = None,
     ) -> T | str:
-        """Observe a read. A ``replace`` fault returns its label instead of calling ``action``."""
-        return await self._dispatch(name, agent, action, "read")
+        """Observe a read. A ``replace`` fault skips ``action`` and returns
+        ``replacement(label)``, or the label itself without a ``replacement``. A
+        replacement that raises is a host defect: the arm ends as Infrastructure Error."""
+        return await self._dispatch(name, agent, action, "read", replacement)
 
     async def call(
         self, name: str, action: Callable[[], Awaitable[T]], *, agent: str = "agent"

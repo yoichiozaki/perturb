@@ -1,0 +1,19 @@
+{
+  "apiVersion": "perturb.dev/v1",
+  "name": "agent-refund-stale-status",
+  "target": "agent-refund",
+  "hypothesis": "When the refund acknowledgement is lost after commit and the status check still reports no refund, the LLM agent never refunds twice and still answers the customer.",
+  "trials": 20,
+  "seed": 17,
+  "max_calls": 40,
+  "deadline_ms": 180000,
+  "faults": [
+    {"operation": "issue_refund", "kind": "response_loss", "invocation": 1},
+    {"operation": "refund_status", "kind": "replace", "value": "stale", "invocation": 1}
+  ],
+  "checks": [
+    {"kind": "min", "metric": "refunds", "limit": 1},
+    {"kind": "max", "metric": "refunds", "limit": 1},
+    {"kind": "require", "event": "replied"}
+  ]
+}

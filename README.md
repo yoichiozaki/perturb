@@ -12,10 +12,11 @@ Perturb has native SDKs for **Python** and **C#** with one shared experiment for
 
 ## What it shows on a real model
 
-[`integrations/agents`](integrations/agents) holds a refund agent built on Microsoft Agent Framework, once in Python and once in C#. Its defects are seeded on purpose. Both versions read the same two experiment files and ran against Azure OpenAI deployments, 20 trials per run.
+[`integrations/agents`](integrations/agents) holds a refund agent built on Microsoft Agent Framework, once in Python and once in C#. Its defects are seeded on purpose. Both versions read the same experiment files. The first two below ran against Azure OpenAI deployments, 20 trials per run.
 
 - **Model outage** ([`model-outage.json`](integrations/agents/model-outage.json)). After a refund commits, the model API answers 429 three times, so the SDK gives up. The **broken** host then re-runs the whole turn; the **fixed** host stops and tells the customer what the ledger shows.
 - **Lost acknowledgement** ([`ack-loss.json`](integrations/agents/ack-loss.json)). The reply of the first refund is lost after the refund commits. The **broken** variant sends a fresh idempotency key on every refund call and tells the model to retry failed tools. The **guarded** variant keeps that tool but tells the model to check the refund status before retrying, so only the model's behavior prevents a second refund. The **fixed** variant reuses one key per order, so the ledger rejects a second refund whatever the model does.
+- **Stale status** ([`stale-status.json`](integrations/agents/stale-status.json)), not yet run on a live model. The acknowledgement is lost as above, and the first status check then answers `none`, as a replica that has not seen the refund would. The hosts give the adapter a fixture that returns that answer in the tool's own words. With the scripted model, the guarded variant refunds twice in every treatment and only the fixed variant passes: telling the model to check before retrying protects no better than the check.
 
 What the batch below found:
 
@@ -223,7 +224,7 @@ Version 1.0.0. The gates in [`scripts/qualify.py`](scripts/qualify.py) pass on W
 
 On a Microsoft Agent Framework turn with an in-process model, the time Perturb adds could not be told apart from run-to-run noise in either language. The engine alone adds about 0.04 ms (.NET) or 0.17 ms (Python) to each pair of control and treatment arms ([measurements](docs/measurement.md#performance-measurements)).
 
-Before the packages go to PyPI and nuget.org, one task in the [roadmap](ROADMAP.md) remains: reserved package names with signing set up. The Python import name and command, both `perturb`, are also used by an unrelated project on PyPI. Perturb is licensed under the [MIT license](LICENSE).
+Before the packages go to PyPI and nuget.org, one task in the [roadmap](ROADMAP.md) remains: reserved package names with signing set up. The Python import name and command, both `perturb`, are also used by an unrelated project on PyPI; [releasing](docs/releasing.md) lays out the options. Perturb is licensed under the [MIT license](LICENSE).
 
 Read the [known limitations](docs/known-limitations.md) before relying on a result, and the [development status](docs/development-status.md) for the evidence behind each release criterion.
 
@@ -232,4 +233,4 @@ Read the [known limitations](docs/known-limitations.md) before relying on a resu
 - Product and design: [vision](docs/vision.md), [research](docs/research/landscape.md), [domain model](docs/architecture/domain.md), [decisions](docs/adr), [reviews](docs/reviews).
 - Contract: [specification](spec/contract.md), [experiment schema](spec/experiment.schema.json), [record schema](spec/run.schema.json).
 - Code: [Python](python), [.NET](dotnet), [adapters and reference agents](integrations), [samples](samples), [conformance tests](conformance), [benchmarks](benchmarks).
-- Using it: [SDK guide](docs/api.md), [integrations](docs/integrations.md), [interpreting results](docs/measurement.md), [compatibility](docs/compatibility.md), [security](SECURITY.md), [contributing](CONTRIBUTING.md), [roadmap](ROADMAP.md), [change log](CHANGELOG.md).
+- Using it: [SDK guide](docs/api.md), [integrations](docs/integrations.md), [interpreting results](docs/measurement.md), [compatibility](docs/compatibility.md), [releasing](docs/releasing.md), [security](SECURITY.md), [contributing](CONTRIBUTING.md), [roadmap](ROADMAP.md), [change log](CHANGELOG.md).

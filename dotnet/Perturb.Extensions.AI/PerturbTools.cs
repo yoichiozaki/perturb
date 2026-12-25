@@ -6,6 +6,12 @@ namespace Perturb.Extensions.AI;
 /// <summary>Reads the current version of a system of record, for example a ledger length or row version.</summary>
 public delegate ValueTask<object?> CommitProbe(CancellationToken cancellationToken);
 
+/// <summary>
+/// Builds the wrong answer a <c>Read</c> tool returns under a <c>replace</c> fault, in the tool's own shape, from the
+/// fault's label and the call's arguments.
+/// </summary>
+public delegate object? ToolFixture(string label, AIFunctionArguments arguments);
+
 /// <summary>Routes Microsoft.Extensions.AI tool invocations through a Perturb <see cref="Trial"/>.</summary>
 public static class PerturbTools
 {
@@ -17,7 +23,36 @@ public static class PerturbTools
     /// <see cref="FunctionInvokingChatClient"/> reports any failed tool. A stopped arm terminates the function loop.
     /// </summary>
     public static IReadOnlyList<AIFunction> Instrument(this Trial trial, IEnumerable<AIFunction> tools,
-        IReadOnlyDictionary<string, CommitProbe>? commits = null, string agent = "agent")
+        IReadOnlyDictionary<string, CommitProbe>? commits = null, string agent = "agent") =>
+        Wrap(trial, tools, commits, new Dictionary<string, ToolFixture>(), agent);
+
+    /// <summary>
+    /// Wrap each tool as the overload without fixtures does, except that a <c>replace</c> fault on a tool named in
+    /// <paramref name="fixtures"/> returns the fixture's payload instead of the fault's label. The payload is
+    /// serialized with the tool's own <see cref="AIFunction.JsonSerializerOptions"/>, as a real result is, so the model
+    /// sees a realistic stale or wrong answer; its type must be one those options can serialize, such as the type the
+    /// tool returns. Every fixture must name a <c>Read</c> operation. A fixture that throws, or a payload the options
+    /// cannot serialize, is a host defect: the arm ends as Infrastructure Error.
+    /// </summary>
+    public static IReadOnlyList<AIFunction> Instrument(this Trial trial, IEnumerable<AIFunction> tools,
+        IReadOnlyDictionary<string, CommitProbe>? commits, IReadOnlyDictionary<string, ToolFixture> fixtures,
+        string agent = "agent")
+    {
+        ArgumentNullException.ThrowIfNull(trial);
+        ArgumentNullException.ThrowIfNull(fixtures);
+        foreach (var name in fixtures.Keys.Order(StringComparer.Ordinal))
+        {
+            if (!trial.Operations.TryGetValue(name, out var kind))
+                throw new ArgumentException($"A fixture needs a Read operation; '{name}' is not registered.", nameof(fixtures));
+            if (kind != OperationKind.Read)
+                throw new ArgumentException($"A fixture needs a Read operation; '{name}' is a {kind}.", nameof(fixtures));
+        }
+        return Wrap(trial, tools, commits, fixtures, agent);
+    }
+
+    private static AIFunction[] Wrap(Trial trial, IEnumerable<AIFunction> tools,
+        IReadOnlyDictionary<string, CommitProbe>? commits, IReadOnlyDictionary<string, ToolFixture> fixtures,
+        string agent)
     {
         ArgumentNullException.ThrowIfNull(trial);
         ArgumentNullException.ThrowIfNull(tools);
@@ -30,12 +65,13 @@ public static class PerturbTools
         {
             if (!trial.Operations.TryGetValue(tool.Name, out var kind))
                 throw new ArgumentException($"Register tool '{tool.Name}' with the Perturb scenario.", nameof(tools));
-            return (AIFunction)new PerturbFunction(trial, tool, kind, commits.GetValueOrDefault(tool.Name), agent);
+            return (AIFunction)new PerturbFunction(trial, tool, kind, commits.GetValueOrDefault(tool.Name),
+                fixtures.GetValueOrDefault(tool.Name), agent);
         }).ToArray();
     }
 
     private sealed class PerturbFunction(Trial trial, AIFunction inner, OperationKind kind, CommitProbe? probe,
-        string agent) : DelegatingAIFunction(inner)
+        ToolFixture? fixture, string agent) : DelegatingAIFunction(inner)
     {
         protected override async ValueTask<object?> InvokeCoreAsync(AIFunctionArguments arguments,
             CancellationToken cancellationToken)
@@ -64,9 +100,14 @@ public static class PerturbTools
                 return await base.InvokeCoreAsync(arguments, linked.Token).ConfigureAwait(false);
             }
 
-            // Shape the label like a serialized function result, as AIFunctionFactory returns.
-            object? Replacement(string label) =>
-                JsonSerializer.SerializeToElement(label, JsonSerializerOptions.GetTypeInfo(typeof(string)));
+            // Shape the payload like a serialized function result, as AIFunctionFactory returns.
+            object? Replacement(string label)
+            {
+                object? value = fixture is null ? label : fixture(label, arguments);
+                return value is null
+                    ? null
+                    : JsonSerializer.SerializeToElement(value, JsonSerializerOptions.GetTypeInfo(value.GetType()));
+            }
 
             async Task<Receipt<object?>> Write(CancellationToken token)
             {

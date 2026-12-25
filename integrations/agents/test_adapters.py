@@ -194,9 +194,9 @@ def tool_calls(name: str, arguments: dict[str, object]):
     return handler
 
 
-def agent_run(session, tools, handler, *, commits=None):
+def agent_run(session, tools, handler, *, commits=None, fixtures=None):
     client = OpenAIChatCompletionClient("m", async_client=sdk(session, handler))
-    middleware = PerturbMiddleware(session, commits=commits)
+    middleware = PerturbMiddleware(session, commits=commits, fixtures=fixtures)
     return Agent(client, "Use tools.", tools=tools, middleware=[middleware]).run("go")
 
 
@@ -218,6 +218,73 @@ def test_middleware_replaces_reads_and_reports_the_label_to_the_model():
     result = execute(plan, scenario, {"search": "read", "model": "call"})
     assert answers == ["policy-7", "empty"]
     assert result.passed
+
+
+def test_fixture_answers_a_replaced_read_in_the_tools_own_shape():
+    answers: list[str] = []
+
+    async def search(query: str) -> dict[str, str]:
+        """Search documents."""
+        return {"title": "policy-7"}
+
+    def stale(label, arguments):
+        return {"title": f"{label}-{arguments['query']}"}
+
+    async def scenario(session):
+        response = await agent_run(
+            session,
+            [search],
+            tool_calls("search", {"query": "x"}),
+            fixtures={"search": stale},
+        )
+        answers.append(response.text)
+        return {"done": 1}
+
+    plan = replace(PLAN, faults=(Fault("search", "replace", value="empty"),))
+    result = execute(plan, scenario, {"search": "read", "model": "call"})
+    # The framework serializes both through the tool's result parser.
+    assert [json.loads(a) for a in answers] == [
+        {"title": "policy-7"},
+        {"title": "empty-x"},
+    ]
+    assert result.passed
+
+
+def test_fixtures_need_reads_and_a_raising_fixture_fails_closed():
+    async def search(query: str) -> str:
+        """Search documents."""
+        return "policy-7"
+
+    def broken(label, arguments):
+        raise LookupError(label)
+
+    async def scenario(session):
+        await agent_run(
+            session,
+            [search],
+            tool_calls("search", {"query": "x"}),
+            fixtures={"search": broken},
+        )
+        return {"done": 1}
+
+    plan = replace(PLAN, faults=(Fault("search", "replace", value="empty"),))
+    rows = execute(plan, scenario, {"search": "read", "model": "call"}).results
+    # The framework turns the exception into a tool error; the latch still fails the arm.
+    assert [(r.arm, r.outcome) for r in rows] == [
+        ("control", "Passed"),
+        ("treatment", "Infrastructure Error"),
+    ]
+    assert isinstance(rows[1].error, LookupError)
+
+    for operations in ({"model": "call"}, {"model": "call", "search": "call"}):
+
+        async def misplaced(session):
+            PerturbMiddleware(session, fixtures={"search": broken})
+            return {"done": 1}
+
+        row = execute(PLAN, misplaced, operations).results[0]
+        assert row.outcome == "Infrastructure Error"
+        assert "A fixture needs a read operation" in str(row.error)
 
 
 def test_middleware_observes_commit_and_loses_the_reply():

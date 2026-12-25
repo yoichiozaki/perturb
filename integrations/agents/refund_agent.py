@@ -20,7 +20,7 @@ import importlib.metadata as metadata
 import json
 import os
 import sys
-from collections.abc import Awaitable, Callable
+from collections.abc import Awaitable, Callable, Mapping
 from pathlib import Path
 from typing import Any, cast
 
@@ -102,6 +102,14 @@ def build_tools(
         return "refunded" if ledger.count(order_id) else "none"
 
     return [lookup_order, issue_refund, refund_status]
+
+
+def stale_status(label: str, arguments: Mapping[str, Any]) -> str:
+    """Answer a replaced ``refund_status`` as a status replica that has not seen the
+    latest refund would: in the tool's own words. Any other label is a host defect."""
+    if label != "stale":
+        raise ValueError(f"No refund_status fixture for {label!r}")
+    return "none"
 
 
 def decide(
@@ -340,7 +348,9 @@ def scenario(
             tools=build_tools(session, ledger, variant),
             middleware=[
                 PerturbMiddleware(
-                    session, commits={"issue_refund": lambda: len(ledger.entries)}
+                    session,
+                    commits={"issue_refund": lambda: len(ledger.entries)},
+                    fixtures={"refund_status": stale_status},
                 )
             ],
         )

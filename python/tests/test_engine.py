@@ -96,6 +96,37 @@ def test_nested_and_unjoined_work_fails_closed():
         assert execute(scenario).results[0].outcome == "Infrastructure Error"
 
 
+def test_replacement_builds_the_result_and_a_raising_one_fails_closed():
+    plan = replace(PLAN, faults=(Fault("get", "replace", value="alternate"),))
+    seen: list[int] = []
+
+    async def read():
+        return 1
+
+    async def scenario(s):
+        seen.append(await s.read("get", read, replacement=len))
+        return {"count": 0}
+
+    assert execute(scenario, plan).passed and seen == [1, 9]
+
+    def broken(label):
+        raise LookupError(label)
+
+    async def swallowing(s):
+        try:
+            await s.read("get", read, replacement=broken)
+        except LookupError:
+            pass
+        return {"count": 0}
+
+    rows = execute(swallowing, plan).results
+    assert [(r.arm, r.outcome) for r in rows] == [
+        ("control", "Passed"),
+        ("treatment", "Infrastructure Error"),
+    ]
+    assert isinstance(rows[1].error, LookupError)
+
+
 def test_joined_tasks_and_parallel_runs_are_independent():
     async def scenario(s):
         ledger = []

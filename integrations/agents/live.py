@@ -37,6 +37,9 @@ BATCH = (
     ("ack-loss", "fixed"),
     ("model-outage", "broken"),
     ("model-outage", "fixed"),
+    ("stale-status", "broken"),
+    ("stale-status", "guarded"),
+    ("stale-status", "fixed"),
 )
 
 

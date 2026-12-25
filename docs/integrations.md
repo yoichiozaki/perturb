@@ -27,7 +27,7 @@ The core packages contain none of these SDKs. Python adapters need the `agent-fr
 
 | Seam | Faults | What the agent sees |
 |---|---|---|
-| Tool call (middleware or `Instrument`) | `fail`, `timeout`, `delay`, `replace` on reads, `response_loss` after an observed commit on writes, custom kinds | The framework's normal tool error, such as "Error: Function failed.", or the replacement label itself as the tool result. For a realistic but wrong payload, map the label in your own tool code (see [known limitations](known-limitations.md)) |
+| Tool call (middleware or `Instrument`) | `fail`, `timeout`, `delay`, `replace` on reads, `response_loss` after an observed commit on writes, custom kinds | The framework's normal tool error, such as "Error: Function failed.", or, for `replace`, the label itself as the tool result. Give the adapter a fixture for the tool, and the model gets a realistic but wrong answer in the tool's own shape instead ([SDK guide](api.md#adapters-for-real-stacks)) |
 | Model HTTP (`FaultTransport`, `FaultHttpHandler`) | `rate_limit` (429), `server_error` (500), `overloaded` (503), `fail` (500), `timeout`, `delay` | The SDK's own exception after the SDK's own retries |
 
 Each HTTP attempt is one invocation, so `limit: 3` on `rate_limit` rejects three attempts, then lets the fourth through. SDK defaults differ: Python `openai` makes 3 attempts and OpenAI .NET makes 4. The reference hosts set both to 3 and record `retries` in the manifest. A streamed response is a single invocation; Perturb does not cut a stream partway.
@@ -39,7 +39,8 @@ Each HTTP attempt is one invocation, so `limit: 3` on `rate_limit` rejects three
 [`integrations/agents`](../integrations/agents) holds a refund agent written twice, once per language, on Microsoft Agent Framework. Both read the same experiment files:
 
 - [`ack-loss.json`](../integrations/agents/ack-loss.json) loses the reply of the first `issue_refund` after it commits;
-- [`model-outage.json`](../integrations/agents/model-outage.json) rate-limits the model three times once a refund has committed.
+- [`model-outage.json`](../integrations/agents/model-outage.json) rate-limits the model three times once a refund has committed;
+- [`stale-status.json`](../integrations/agents/stale-status.json) loses the reply of the first `issue_refund` and replaces the first `refund_status` with the label `stale`. Each host gives its adapter a fixture that turns `stale` into `none`, the answer a status replica that has not seen the refund would give, so the model reads a plausible answer instead of the label. Without the fixture, the scripted guarded variant reads `stale`, does not refund again and passes. The broken variant never calls `refund_status`, so the `replace` rule misses (`miss-2`): its treatments refund twice and fail, but they are excluded from the failure rate, because a fault that did not fire is no evidence. Compare the fixed run with the guarded one, which exercises both faults.
 
 Every arm must refund exactly once and reply to the customer. The defects are seeded on purpose, and the variants differ only in the agent's tool design, prompt and host error handling:
 

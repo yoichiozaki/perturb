@@ -141,12 +141,21 @@ sealed class RefundScenario(string variant, Func<Trial, (IChatClient Client, Met
             "refund_status", "Return 'refunded' if the order already has a refund, otherwise 'none'."),
     ];
 
+    /// <summary>
+    /// Answers a replaced <c>refund_status</c> as a status replica that has not seen the latest refund would: in the
+    /// tool's own words. Any other label is a host defect.
+    /// </summary>
+    private static object? StaleStatus(string label, AIFunctionArguments arguments) => label == "stale"
+        ? "none"
+        : throw new ArgumentException($"No refund_status fixture for '{label}'.", nameof(label));
+
     public async Task<IReadOnlyDictionary<string, int>> ExecuteAsync(Trial trial, CancellationToken cancellationToken)
     {
         var ledger = new Ledger();
         var (client, meter) = create(trial);
         var tools = trial.Instrument(Tools(trial, ledger, variant),
-            new Dictionary<string, CommitProbe> { ["issue_refund"] = _ => new(ledger.Entries.Count) });
+            new Dictionary<string, CommitProbe> { ["issue_refund"] = _ => new(ledger.Entries.Count) },
+            new Dictionary<string, ToolFixture> { ["refund_status"] = StaleStatus });
         AIAgent agent = new ChatClientAgent(client, Prompts[variant], tools: [.. tools]);
         for (int attempt = 0; attempt < 2; attempt++)
         {

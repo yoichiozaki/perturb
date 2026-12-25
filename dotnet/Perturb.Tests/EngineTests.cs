@@ -204,6 +204,25 @@ public sealed class EngineTests
     }
 
     [Fact]
+    public async Task ReplacementBuildsTheResultAndAThrowingOneFailsClosed()
+    {
+        List<int> seen = [];
+        var runner = new Runner(Registry(async t =>
+            seen.Add(await t.ReadAsync("read", _ => Task.FromResult(1), label => label.Length))));
+        Assert.True((await runner.RunAsync(runner.Parse(Plan()))).Passed);
+        Assert.Equal([1, 9], seen);
+
+        var swallowing = new Runner(Registry(async t =>
+        {
+            try { await t.ReadAsync<int>("read", _ => Task.FromResult(1), label => throw new KeyNotFoundException(label)); }
+            catch (KeyNotFoundException) { }
+        }));
+        var rows = (await swallowing.RunAsync(swallowing.Parse(Plan()))).Results;
+        Assert.Equal([("control", "Passed"), ("treatment", "Infrastructure Error")], rows.Select(r => (r.Arm, r.Outcome)));
+        Assert.IsType<KeyNotFoundException>(rows[1].Error);
+    }
+
+    [Fact]
     public async Task DelayRechecksStopBeforeCallingHost()
     {
         int calls = 0;
