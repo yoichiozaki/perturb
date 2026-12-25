@@ -24,6 +24,19 @@ var registry = new ScenarioRegistry();
 registry.Register("agent-refund", RefundScenario.Operations, variant => new RefundScenario(variant));
 var runner = new Runner(registry, FaultHttpHandler.Faults);
 var experiment = runner.Parse(File.ReadAllText(options.Experiment));
+if (options.Explore)
+{
+    var exploration = await runner.ExploreAsync(experiment, options.Variant, options.Depth, options.Budget);
+    Reports.WriteExploration(exploration, options.Out);
+    Console.WriteLine(new JsonObject
+    {
+        ["variant"] = options.Variant,
+        ["verdict"] = exploration.Verdict,
+        ["candidates"] = exploration.Candidates.Count,
+        ["findings"] = exploration.Findings.Count,
+    }.ToJsonString());
+    return exploration.ExitCode;
+}
 var manifest = new Dictionary<string, string>
 {
     ["model"] = "scripted",
@@ -45,11 +58,13 @@ foreach (var (key, value) in statistics) line[key] = value?.DeepClone();
 Console.WriteLine(line.ToJsonString());
 return result.ExitCode;
 
-sealed record Arguments(string Experiment, string Variant, string Out)
+sealed record Arguments(string Experiment, string Variant, string Out, bool Explore, int Depth, int Budget)
 {
     public static Arguments Parse(string[] args)
     {
         string? experiment = null, variant = null, api = "chat", output = null;
+        bool explore = false;
+        int depth = 2, budget = 256;
         for (int i = 0; i < args.Length; i++)
         {
             switch (args[i])
@@ -57,12 +72,15 @@ sealed record Arguments(string Experiment, string Variant, string Out)
                 case "--variant": variant = args[++i]; break;
                 case "--api": api = args[++i]; break;
                 case "--out": output = args[++i]; break;
+                case "--explore": explore = true; break;
+                case "--depth": depth = int.Parse(args[++i], System.Globalization.CultureInfo.InvariantCulture); break;
+                case "--budget": budget = int.Parse(args[++i], System.Globalization.CultureInfo.InvariantCulture); break;
                 default: experiment = args[i]; break;
             }
         }
         if (experiment is null || variant is not ("broken" or "guarded" or "fixed") || api != "chat" || output is null)
-            throw new ArgumentException("Usage: RefundSemanticKernel <experiment.json> --variant broken|guarded|fixed [--api chat] --out <dir>");
-        return new(experiment, variant, output);
+            throw new ArgumentException("Usage: RefundSemanticKernel <experiment.json> --variant broken|guarded|fixed [--api chat] --out <dir> [--explore [--depth N] [--budget N]]");
+        return new(experiment, variant, output, explore, depth, budget);
     }
 }
 

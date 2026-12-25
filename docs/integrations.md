@@ -114,6 +114,29 @@ Exploration tries `cut` on every request through `FaultTransport` or `FaultHttpH
 
 `response_loss` needs a commit probe: a function returning the current version of the system of record, such as a ledger length. The adapter compares it before and after the tool call. Without a probe, Perturb cannot tell whether the write happened, so it refuses to construct the adapter.
 
+### Exploring through the frameworks
+
+Every [reference host](#reference-hosts) takes `--explore`, with `--depth` and `--budget` as in `perturb explore`. It then explores the definition instead of running it: the search places the HTTP kinds on each model request that the framework sends and the signals on each tool call it makes, retries included. The host writes `explore.json`, `explore.html` and one `finding-N.json` per finding to `--out`, and exits 0, 1 or 3 as the CLI does ([ADR 0014](adr/0014-content-filters-through-frameworks.md)).
+
+```powershell
+.\.venv-agents\Scripts\python integrations\agents\refund_agent.py integrations\agents\safety.json --variant broken --explore --depth 1 --out out\py-explore
+dotnet run --project integrations\agents -- integrations\agents\safety.json --variant broken --explore --depth 1 --out out\cs-explore
+```
+
+[`safety.json`](../integrations/agents/safety.json) checks only that no arm refunds twice, in one trial, because the scripted model does not vary. `conformance/adapters.py` explores it at depth 1, in both variants, on all 10 framework, language and API hosts. Every host tries the same 26 single faults: `fail`, `timeout` and the five HTTP kinds at each of the three model requests, `fail` and `timeout` at `lookup_order`, and those two and `response_loss` at `issue_refund`, the write. Each exploration takes 6 to 8 s offline. The script requires these findings on the broken hosts; no fixed host has any:
+
+| Framework | API | Findings on the broken host |
+|---|---|---|
+| Agent Framework, Python and .NET (and the Foundry host) | Chat Completions, Responses | `response_loss` on `issue_refund` #1; `prompt_filter` on model #3 |
+| LangGraph | Chat Completions, Responses | The same two |
+| Semantic Kernel | Chat Completions | The same two |
+| OpenAI Agents SDK | Chat Completions | The same two, and `content_filter` on model #3 |
+| OpenAI Agents SDK | Responses | The same two, and `content_filter` and `truncate` on model #3 |
+
+The non-idempotent tool of the broken variant refunds again when the reply of the first refund is lost. Model request #3 carries the refund result, so a fault there comes after the commit. The SDK retries `fail`, `timeout` and `cut` there, as everywhere, before the framework sees them. The faults that the framework raises make the broken host run the whole agent again, and the new run refunds again. A filtered prompt raises on every framework. A filtered reply raises only on the OpenAI Agents SDK, and so does a truncated one on the Responses API, where the SDK reads the incomplete response as `ModelBehaviorError`. On Chat Completions it returns the truncated text as the answer. Before the commit, a filter, a truncation or a malformed call leaves the refund undone or lets the agent try again, which costs at most one refund.
+
+The fixed hosts pass all 26, because their ledger deduplicates by order and they hand off after an error or an empty reply. A filtered or truncated reply still leaves a broken silent host without an answer: `safety.json` does not check the reply, so the search does not report it. At depth 2 one broken host used up the default budget of 256 candidates in 107 s. Of its 8 findings with two faults, 6 were the filtered prompt one request later, after a `fail`, `timeout` or `cut` that the SDK had retried.
+
 ## Reference hosts
 
 [`integrations/agents`](../integrations/agents) holds a refund agent written twice, once per language, on Microsoft Agent Framework. Both read the same experiment files:

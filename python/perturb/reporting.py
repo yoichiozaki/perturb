@@ -667,8 +667,9 @@ def explain(row: Trial, design: Experiment) -> str:
     return " ".join(parts)
 
 
-def exit_code(run: Run) -> int:
-    """0 passed, 1 a check was violated, 3 evidence is incomplete (2 is bad input)."""
+def exit_code(run: Run | Exploration) -> int:
+    """0 passed, 1 a check was violated, 3 evidence is incomplete (2 is bad input),
+    for a run or an exploration."""
     return {"passed": 0, "violation": 1, "incomplete": 3}[run.verdict]
 
 

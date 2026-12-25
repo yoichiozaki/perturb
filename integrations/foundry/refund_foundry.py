@@ -39,10 +39,10 @@ from azure.ai.projects.aio import AIProjectClient
 from azure.ai.projects.models import FunctionTool, PromptAgentDefinition
 from azure.core.credentials import AccessToken
 from azure.core.credentials_async import AsyncTokenCredential
-from perturb import Capability, Experiment, Session, fingerprint, run
+from perturb import Capability, Experiment, Session, explore, fingerprint, run
 from perturb.adapters.agent_framework import PerturbMiddleware
 from perturb.adapters.transport import INTERVENTIONS, FaultTransport
-from perturb.reporting import exit_code, report, statistics
+from perturb.reporting import exit_code, report, report_exploration, statistics
 
 OPERATIONS: dict[str, Capability] = {
     "lookup_order": "read",
@@ -445,6 +445,13 @@ async def main() -> int:
     parser.add_argument("--api", choices=("responses",), default="responses")
     parser.add_argument("--out", type=Path)
     parser.add_argument("--provision", metavar="DEPLOYMENT")
+    parser.add_argument(
+        "--explore",
+        action="store_true",
+        help="search the faults the definition allows instead of running it",
+    )
+    parser.add_argument("--depth", type=int, default=2, metavar="N")
+    parser.add_argument("--budget", type=int, default=256, metavar="N")
     args = parser.parse_args()
     if args.provision:
         if args.project == "scripted":
@@ -456,6 +463,29 @@ async def main() -> int:
     # FoundryAgent warns on every turn that the local tools are not sent; by design.
     logging.getLogger("agent_framework.foundry").setLevel(logging.ERROR)
     plan = Experiment.load(args.experiment, custom=frozenset(INTERVENTIONS))
+    if args.explore:
+        found = await explore(
+            plan,
+            scenario(args.variant, project_factory(args.project)),
+            target="agent-refund",
+            operations=OPERATIONS,
+            variant=args.variant,
+            depth=args.depth,
+            budget=args.budget,
+            interventions=INTERVENTIONS,
+        )
+        report_exploration(found, args.out)
+        print(
+            json.dumps(
+                {
+                    "variant": args.variant,
+                    "verdict": found.verdict,
+                    "candidates": len(found.candidates),
+                    "findings": len(found.findings),
+                }
+            )
+        )
+        return exit_code(found)
     result = await run(
         plan,
         scenario(args.variant, project_factory(args.project)),

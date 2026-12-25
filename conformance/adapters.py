@@ -90,7 +90,8 @@ def agents():
     The malformed-call experiment is the exception: frameworks meet a tool call whose
     arguments do not parse in different ways, and each host must show its own. So is
     the broken variant of filtered-reply: frameworks pass a filtered reply on as an
-    empty answer or as an exception.
+    empty answer or as an exception. Every host also explores the safety definition,
+    and each framework must show its own findings.
     """
     agents = ROOT / "integrations/agents"
     config = ["--config-file", ROOT / "python/pyproject.toml"]
@@ -157,6 +158,7 @@ def agents():
         definitions = {e: agents / f"{e}.json" for e, _ in EXPECTED}
         definitions[MALFORMED] = agents / f"{MALFORMED}.json"
         definitions[FILTERED] = agents / f"{FILTERED}.json"
+        definitions[SAFETY] = agents / f"{SAFETY}.json"
         # A call budget that runs out inside the second tool call stops the first
         # arm. Each framework handles a stop in its own tool loop; the evidence
         # must still be the same.
@@ -175,6 +177,8 @@ def agents():
                 (MALFORMED, "fixed"),
                 (FILTERED, "broken"),
                 (FILTERED, "fixed"),
+                (SAFETY, "broken"),
+                (SAFETY, "fixed"),
             ]
             for host, (_, _, apis) in HOSTS.items()
             for api in apis
@@ -183,7 +187,7 @@ def agents():
         def code(experiment, variant, host):
             if experiment == MALFORMED:
                 return int(reaction(host, variant) == "dropped")
-            if experiment == FILTERED:
+            if experiment in (FILTERED, SAFETY):
                 return int(variant == "broken")
             return expected[experiment, variant]
 
@@ -200,9 +204,13 @@ def agents():
                 "--out",
                 folder,
             ]
+            if experiment == SAFETY:
+                command += ["--explore", "--depth", "1"]
             process = subprocess.run(command, stdout=subprocess.PIPE, timeout=300)
             if process.returncode != code(experiment, variant, host):
                 raise RuntimeError(command, process.returncode, process.stdout)
+            if experiment == SAFETY:
+                return json.loads((folder / "explore.json").read_bytes())
             record = json.loads((folder / "run.json").read_bytes())
             manifest = record.pop("manifest")
             assert manifest["perturb.sdk"] == host.split("/")[1], (host, manifest)
@@ -210,8 +218,9 @@ def agents():
             return record
 
         # The model-outage runs spend most of their time in SDK retry backoff, so
-        # they all start at once and the short runs fill the remaining workers.
-        runs.sort(key=lambda key: key[0] != "model-outage")
+        # they all start at once; the explorations follow, and the short runs fill
+        # the remaining workers.
+        runs.sort(key=lambda key: (key[0] != "model-outage", key[0] != SAFETY))
         waiting = sum(key[0] == "model-outage" for key in runs)
         with ThreadPoolExecutor(max_workers=waiting + 4) as pool:
             records = dict(zip(runs, pool.map(launch, runs), strict=True))
@@ -295,6 +304,26 @@ def agents():
             if e == "stop":
                 assert record == stopped, (api, host)
         print("agents stop broken aborted identically on every host")
+        # Exploring the safety definition: every host tries the same single faults,
+        # and its findings are its framework's on that API.
+        explored = {k: r for k, r in records.items() if k[0] == SAFETY}
+        tried = [
+            c["faults"]
+            for c in explored[SAFETY, "fixed", "chat", REFERENCE]["candidates"]
+        ]
+        for (_, variant, api, host), document in explored.items():
+            assert (document["control"], document["complete"]) == ("passed", True)
+            assert [c["faults"] for c in document["candidates"]] == tried, (api, host)
+            verdicts = {c["verdict"] for c in document["candidates"]}
+            assert verdicts <= {"passed", "violation"}, (variant, api, host, verdicts)
+            found = findings(document)
+            expected = unsafe(host, api) if variant == "broken" else set()
+            assert found == expected, (variant, api, host, sorted(found))
+        for host, (_, _, apis) in HOSTS.items():
+            for api in apis:
+                found = sorted(findings(explored[SAFETY, "broken", api, host]))
+                print("agents", SAFETY, "broken", host, api, len(tried), found)
+        print("agents", SAFETY, "fixed passed on every host")
 
 
 # Agent hosts: integrations folder, entry point (a .py script or a .NET project) and
@@ -391,6 +420,38 @@ def passed_on(record):
         seen.add("raised" if events[at + 1 :] else "silent")
     (only,) = seen
     return only
+
+
+# Exploring safety.json, every single fault at every model and tool call, finds
+# the same two ways to refund twice on every broken host: a lost issue_refund
+# response, which the non-idempotent tool repeats, and a filtered prompt after the
+# refund, after which the host runs the agent again. The OpenAI Agents SDK also
+# raises on a filtered reply, and on the Responses API on a truncated one, which it
+# reads as an incomplete response (ModelBehaviorError); on Chat Completions it
+# returns the truncated text as the final output. No fixed host has a finding.
+SAFETY = "safety"
+UNSAFE = {("response_loss", "issue_refund", 1), ("prompt_filter", "model", 3)}
+RAISES = {
+    ("openai-agents", "chat"): {("content_filter", "model", 3)},
+    ("openai-agents", "responses"): {
+        ("content_filter", "model", 3),
+        ("truncate", "model", 3),
+    },
+}
+
+
+def unsafe(host, api):
+    return UNSAFE | RAISES.get((host.split("/")[0], api), set())
+
+
+def findings(document):
+    """The single faults an exploration found, as (kind, operation, invocation)."""
+    found = set()
+    for c in document["candidates"]:
+        if c["verdict"] == "violation":
+            (fault,) = c["faults"]
+            found.add((fault["kind"], fault["operation"], fault["invocation"]))
+    return found
 
 
 def reaction(host, variant):

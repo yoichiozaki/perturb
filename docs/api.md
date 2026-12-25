@@ -52,7 +52,7 @@ asyncio.run(main())
 
 `Experiment(name, target, hypothesis, faults, checks, trials=1, seed=0, max_calls=64, deadline_ms=300000)` builds a plan in code from frozen `Fault` and `Check` records; pass tuples. `definition()` returns the JSON form, and `validate(target, operations)` checks a plan without running it.
 
-`assert_passed()` lists every arm that did not pass, with its issues. For an Infrastructure Error or an unhandled fault, it also names the exception, which each row keeps in memory as `Trial.error`. Records never contain it, because exception text can contain customer data. `perturb.reporting.read_record(path)` loads and verifies a `run.json`, and `exit_code(run)` returns the CLI's exit code for a run.
+`assert_passed()` lists every arm that did not pass, with its issues. For an Infrastructure Error or an unhandled fault, it also names the exception, which each row keeps in memory as `Trial.error`. Records never contain it, because exception text can contain customer data. `perturb.reporting.read_record(path)` loads and verifies a `run.json`, and `exit_code(run)` returns the CLI's exit code for a run or an exploration.
 
 ### Write a scenario
 
@@ -284,7 +284,7 @@ The CLIs stop cooperatively on the first Ctrl+C, or when the file given by `--st
 
 ## Exit codes and CI
 
-Both CLIs return the same codes, and `exit_code(run)` / `run.ExitCode` compute them for SDK runs:
+Both CLIs return the same codes, and `exit_code(run)` / `run.ExitCode` compute them for SDK runs, as `exit_code(exploration)` / `exploration.ExitCode` do for explorations:
 
 | Code | Meaning |
 |---|---|

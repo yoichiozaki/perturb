@@ -33,7 +33,7 @@ Readers use case-sensitive keys and reject unknown fields. A new required field,
 
 1.5 adds the HTTP adapters' custom kinds `truncate`, `malformed_arguments` and `content_filter`, enabled like `cut` ([ADR 0013](adr/0013-model-response-faults.md)). Definitions, records and `explore.json` keep their shape, and nothing in the public API changed signature. Exploration offers all three on Chat Completions and Responses requests, so a definition explored through the HTTP adapters with 1.5 can run more candidates and report more findings than with 1.4. `conformance/explore-cut.json` is now `conformance/explore-model.json`.
 
-1.6 adds the HTTP adapters' custom kind `prompt_filter`, enabled like the others ([ADR 0014](adr/0014-content-filters-through-frameworks.md)), and exploration offers it on Chat Completions and Responses requests, so an exploration through the HTTP adapters can run more candidates than with 1.5. The fixed variants of the reference hosts now hand off on an empty reply. Definitions, records and the public API are unchanged.
+1.6 adds the HTTP adapters' custom kind `prompt_filter`, enabled like the others ([ADR 0014](adr/0014-content-filters-through-frameworks.md)), and exploration offers it on Chat Completions and Responses requests, so an exploration through the HTTP adapters can run more candidates than with 1.5. The fixed variants of the reference hosts now hand off on an empty reply, and every reference host takes `--explore`. Python's `exit_code` also accepts an `Exploration`. Definitions and records are unchanged.
 
 ## Migrating from 0.1.0
 

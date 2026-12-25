@@ -15,7 +15,7 @@ from perturb import (
     explore,
     run,
 )
-from perturb.reporting import report_exploration
+from perturb.reporting import exit_code, report_exploration
 from perturb.scenarios import builtin
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -339,9 +339,9 @@ def test_a_custom_fault_is_explored_on_its_own_operation():
 def test_the_budget_bounds_the_runs_and_leaves_the_search_incomplete():
     short_budget = search(SAFETY, "broken", budget=4)
     assert (len(short_budget.candidates), short_budget.complete) == (4, False)
-    assert short_budget.verdict == "incomplete"
+    assert (short_budget.verdict, exit_code(short_budget)) == ("incomplete", 3)
     found = search(SAFETY, "broken", budget=5)
-    assert (found.verdict, found.complete) == ("violation", False)
+    assert (found.verdict, found.complete, exit_code(found)) == ("violation", False, 1)
 
 
 def test_a_failing_control_ends_the_search_before_any_fault():

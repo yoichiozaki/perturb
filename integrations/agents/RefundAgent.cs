@@ -28,6 +28,19 @@ registry.Register("agent-refund", RefundScenario.Operations,
     variant => new RefundScenario(variant, Clients.Factory(options.Model, options.Api)));
 var runner = new Runner(registry, FaultHttpHandler.Faults);
 var experiment = runner.Parse(File.ReadAllText(options.Experiment));
+if (options.Explore)
+{
+    var exploration = await runner.ExploreAsync(experiment, options.Variant, options.Depth, options.Budget);
+    Reports.WriteExploration(exploration, options.Out);
+    Console.WriteLine(new JsonObject
+    {
+        ["variant"] = options.Variant,
+        ["verdict"] = exploration.Verdict,
+        ["candidates"] = exploration.Candidates.Count,
+        ["findings"] = exploration.Findings.Count,
+    }.ToJsonString());
+    return exploration.ExitCode;
+}
 var manifest = new Dictionary<string, string>
 {
     ["model"] = options.Model,
@@ -50,11 +63,14 @@ foreach (var (key, value) in statistics) line[key] = value?.DeepClone();
 Console.WriteLine(line.ToJsonString());
 return result.ExitCode;
 
-sealed record Arguments(string Experiment, string Variant, string Model, string Api, string Out, string? Commit)
+sealed record Arguments(string Experiment, string Variant, string Model, string Api, string Out, string? Commit,
+    bool Explore, int Depth, int Budget)
 {
     public static Arguments Parse(string[] args)
     {
         string? experiment = null, variant = null, model = "scripted", api = "chat", output = null, commit = null;
+        bool explore = false;
+        int depth = 2, budget = 256;
         for (int i = 0; i < args.Length; i++)
         {
             switch (args[i])
@@ -64,12 +80,15 @@ sealed record Arguments(string Experiment, string Variant, string Model, string 
                 case "--api": api = args[++i]; break;
                 case "--out": output = args[++i]; break;
                 case "--commit": commit = args[++i]; break;
+                case "--explore": explore = true; break;
+                case "--depth": depth = int.Parse(args[++i], System.Globalization.CultureInfo.InvariantCulture); break;
+                case "--budget": budget = int.Parse(args[++i], System.Globalization.CultureInfo.InvariantCulture); break;
                 default: experiment = args[i]; break;
             }
         }
         if (experiment is null || variant is not ("broken" or "guarded" or "fixed") || api is not ("chat" or "responses") || output is null)
-            throw new ArgumentException("Usage: RefundAgent <experiment.json> --variant broken|guarded|fixed [--model scripted|<deployment>] [--api chat|responses] --out <dir> [--commit <sha>]");
-        return new(experiment, variant, model, api, output, commit);
+            throw new ArgumentException("Usage: RefundAgent <experiment.json> --variant broken|guarded|fixed [--model scripted|<deployment>] [--api chat|responses] --out <dir> [--commit <sha>] [--explore [--depth N] [--budget N]]");
+        return new(experiment, variant, model, api, output, commit, explore, depth, budget);
     }
 }
 
