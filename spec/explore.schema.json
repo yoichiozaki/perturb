@@ -1,0 +1,40 @@
+{
+  "$schema":"https://json-schema.org/draft/2020-12/schema",
+  "title":"Perturb exploration (explore.json)",
+  "type":"object","additionalProperties":false,
+  "required":["apiVersion","name","target","variant","depth","budget","control","complete","verdict","candidates","findings","design"],
+  "properties":{
+    "apiVersion":{"const":"perturb.dev/v1"},
+    "name":{"$ref":"#/$defs/label"},"target":{"$ref":"#/$defs/label"},"variant":{"$ref":"#/$defs/label"},
+    "depth":{"type":"integer","minimum":1,"maximum":16,"description":"The most faults one candidate combines."},
+    "budget":{"type":"integer","minimum":1,"maximum":10000,"description":"The most candidates the search runs."},
+    "control":{"$ref":"#/$defs/verdict","description":"The verdict of the definition's control arms; candidates run only when it is passed."},
+    "complete":{"type":"boolean","description":"False when the budget or a stop ended the search before every candidate up to depth faults ran."},
+    "verdict":{"$ref":"#/$defs/verdict","description":"The control's verdict unless it passed; else violation (a finding, exit 1), incomplete (exit 3) or passed (exit 0)."},
+    "candidates":{"type":"array","maxItems":10000,"items":{
+      "type":"object","additionalProperties":false,"required":["faults","verdict","issues"],
+      "properties":{
+        "faults":{"type":"array","minItems":1,"maxItems":16,"items":{"$ref":"#/$defs/fault"}},
+        "verdict":{"$ref":"#/$defs/verdict"},
+        "issues":{"type":"array","items":{"type":"string","pattern":"^((check|missing|miss)-[1-9][0-9]*|unhandled|aborted|deadline|infrastructure)$"},
+          "description":"The issues of the candidate's arms that did not pass, first occurrence first."}
+      }
+    }},
+    "findings":{"type":"array","items":{"type":"integer","minimum":1},"description":"1-based numbers of the violating candidates; finding-N.json reproduces the N-th."},
+    "design":{"$ref":"experiment.schema.json","properties":{"hypothesis":{"const":"redacted"}}}
+  },
+  "$defs":{
+    "label":{"type":"string","pattern":"^[A-Za-z][A-Za-z0-9_.-]{0,63}$"},
+    "verdict":{"enum":["passed","violation","incomplete"]},
+    "fault":{
+      "type":"object","additionalProperties":false,"required":["operation","kind","agent","invocation"],
+      "description":"An exact fault: its effect at one call, the invocation-th of operation by agent. Unlisted fields take their definition defaults.",
+      "properties":{
+        "operation":{"$ref":"#/$defs/label"},"kind":{"$ref":"#/$defs/label"},"agent":{"$ref":"#/$defs/label"},
+        "invocation":{"type":"integer","minimum":1,"maximum":256},
+        "ms":{"type":"integer","minimum":1,"maximum":60000},
+        "value":{"$ref":"#/$defs/label"}
+      }
+    }
+  }
+}

@@ -290,6 +290,34 @@ perturb pool after\1\run.json after\2\run.json --before before\1\run.json before
 
 `pool.json` gives the number of runs, their seeds and verdicts, the worst verdict, the summed treatment statistics with one Wilson interval, and warnings; with `--before`, `comparison.json` compares the two pools, pairing treatments by seed and trial. The records of a pool must share the executable definition apart from the seed, the variant, and the manifest entries that the host wrote, so record the model, prompt and commit there. The exit code is the worst record's. In code: Python `pool(runs)`, `comparison(before_runs, after_runs)` and `report_pool(after_runs, directory, before_runs)` in `perturb.reporting`; C# `Pool.Compute(runs)`, `Comparison.Compute(beforeRuns, afterRuns)` and `Reports.WritePool(afterRuns, directory, beforeRuns)`. A pool's interval holds only if the runs are independent samples of one system; [pooling runs](measurement.md#pooling-runs) lists what that requires.
 
+## Explore faults
+
+A definition tests the faults you planned. Exploration tests the faults at every call the agent makes, alone and in combination, against the definition's checks ([ADR 0009](adr/0009-fault-exploration.md)):
+
+```powershell
+perturb explore experiments\explore\refund.json --variant broken --depth 2 --budget 256 --out found
+```
+
+```python
+from perturb import explore
+from perturb.reporting import report_exploration
+
+found = await explore(plan, scenario, target="refund", operations=ops, depth=2, budget=256)
+report_exploration(found, Path("found"))
+```
+
+```csharp
+var found = await runner.ExploreAsync(plan, "fixed", depth: 2, budget: 256);
+Reports.WriteExploration(found, "found");
+```
+
+1. Explore runs the definition once. Its control arms must pass; their trace lists the calls. A call is the k-th invocation of an operation by an agent.
+2. Each candidate is the definition with its faults replaced by exact faults (`operation`, `agent`, `invocation`, and `ms` or `value`), with the same checks, trials, seed and limits. `fail`, `timeout` and `response_loss` go on every call they can affect: `response_loss` only on a write that committed. Every other fault of the definition, such as a `replace` value or a `delay`, goes on every call of its own operation (and agent, if it names one), because a replace value is a value of that read's type. So a definition's faults double as the vocabulary of the search: add a `replace` fault for each value worth trying.
+3. Candidates run breadth first, calls in trace order and effects in that order. A candidate that passes, with fewer than `depth` faults (1 to 16, default 2), is extended by the calls its own treatment made after its last fault. A candidate that contains an earlier finding never runs, so every finding is minimal. At most `budget` candidates run (1 to 10,000, default 256).
+4. `explore.json` lists each candidate's faults, verdict and issues, the numbers of the findings, `complete` and the overall `verdict`. `finding-N.json` is a definition that reproduces the N-th finding: commit it as a regression test, and it passes once the agent handles that fault. Writing an exploration replaces its files whole, removes finding files of an earlier exploration, and refuses a folder that holds `run.json` or `pool.json`.
+
+The exit code is 1 when there is a finding (or the control has a Failed arm), 3 when the control or a candidate is incomplete or the budget or a stop ended the search first, and 0 otherwise. `exploration.verdict` / `Exploration.Verdict` give the same word. Check safety rules, such as "at most one refund", rather than liveness rules such as "a refund happens", which fail under every fault that rightly ends in a handoff. Exploration assumes that the agent makes the same calls when given the same faults; [known limitations](known-limitations.md) explains what a model that varies does to it.
+
 ## Add a custom fault
 
 1. Bind the fault to an exact operation, with the weakest capability that works.
@@ -299,7 +327,7 @@ perturb pool after\1\run.json after\2\run.json --before before\1\run.json before
 3. The handler receives a `FaultContext`: the `Fault`, the trial number, the 1-based `rule` index in the definition, `call` (the arm's global call number, counting every operation) and the agent. It runs inside the operation call, so in Python a `ContextVar` set by the scenario is visible to it. `fail` raises `Injected` at the operation; `continue` runs the real operation after the handler's side effect.
 4. A recorded custom injection proves that the handler ran, not that it changed anything. Pair it with a check that observes the effect.
 
-Custom kinds need `apiVersion` `perturb.dev/v1`. The CLIs reject them in `run`, because they cannot load your code; `validate` reports the unknown kind, and `replay`, `report`, `compare` and `pool` accept records that contain them. The JSON Schema accepts any label as a kind and cannot check that a host registers it.
+Custom kinds need `apiVersion` `perturb.dev/v1`. The CLIs reject them in `run` and `explore`, because they cannot load your code; `validate` reports the unknown kind, and `replay`, `report`, `compare` and `pool` accept records that contain them. `explore()` and `ExploreAsync` in the SDKs take the same handlers as a run and place a custom fault on every call of its operation. The JSON Schema accepts any label as a kind and cannot check that a host registers it.
 
 ## Add an evaluator
 

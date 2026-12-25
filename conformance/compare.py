@@ -316,6 +316,95 @@ def verify_pools():
     )
 
 
+def explore_both(path, variant, *options):
+    """Explore in both CLIs; the outputs must match byte for byte. Returns the
+    exploration document and the output folder of each CLI."""
+    validator = Draft202012Validator(
+        json.loads(Path("spec/explore.schema.json").read_bytes()),
+        registry=Registry().with_resource(
+            "experiment.schema.json", Resource.from_contents(PLAN)
+        ),
+    )
+    outputs, folders = [], []
+    for name, cli in (("python", PY), ("dotnet", CS)):
+        folder = OUT / "explore" / name / f"{path.parent.name}-{path.stem}" / variant
+        folder = folder / "-".join(options) if options else folder
+        for stale in folder.glob("*.json"):
+            stale.unlink()
+        result = subprocess.run(
+            [*cli, "explore", path, "--variant", variant, "--out", folder, *options],
+            capture_output=True,
+            timeout=120,
+        )
+        document = json.loads((folder / "explore.json").read_bytes())
+        validator.validate(document)
+        verdict = VERDICT[result.returncode]
+        assert verdict == document["verdict"], (path, variant, result)
+        # The last line is the folder, which differs.
+        lines = result.stdout.decode("utf-8").splitlines()[:-1]
+        outputs.append((lines, {p.name: p.read_bytes() for p in folder.glob("*.json")}))
+        folders.append(folder)
+    assert outputs[0] == outputs[1], (path, variant, options)
+    return document, folders
+
+
+def verify_explorations():
+    """Both CLIs explore the same candidates and write byte-identical files, and a
+    finding reproduces on its own."""
+    Draft202012Validator.check_schema(
+        json.loads(Path("spec/explore.schema.json").read_bytes())
+    )
+    golden = json.loads(Path("conformance/explore.golden.json").read_bytes())
+    safety = Path("experiments/explore/refund.json")
+    paths = [safety, *sorted(Path("experiments").glob("*.json"))]
+    findings = 0
+    for path in paths:
+        for variant in ("broken", "fixed"):
+            document, folders = explore_both(path, variant)
+            findings += len(document["findings"])
+            if path == safety:
+                assert [
+                    [
+                        c["verdict"],
+                        *(
+                            f"{f['kind']} {f['operation']} {f['invocation']}"
+                            for f in c["faults"]
+                        ),
+                    ]
+                    for c in document["candidates"]
+                ] == golden[variant]
+                if variant == "broken":
+                    finding = folders[0] / "finding-1.json"
+    # The finding rediscovers the hand-written experiment: it fails the broken agent
+    # and the reconciling agent passes it, in both languages.
+    for cli in (PY, CS):
+        for variant, expected in (("broken", 1), ("fixed", 0)):
+            with TemporaryDirectory() as directory:
+                invoke(
+                    cli,
+                    "run",
+                    finding,
+                    "--variant",
+                    variant,
+                    "--out",
+                    directory,
+                    expected=expected,
+                )
+        invoke(cli, "explore", safety, "--depth", "0", expected=2)
+        invoke(cli, "explore", safety, "--budget", "10001", expected=2)
+    short, _ = explore_both(safety, "broken", "--budget", "4")
+    assert (short["verdict"], short["complete"], len(short["candidates"])) == (
+        "incomplete",
+        False,
+        4,
+    )
+    print(
+        f"Explored {len(paths)} definitions x 2 variants in both CLIs: identical "
+        f"candidates and files, {findings} findings; finding-1 reproduces; a budget "
+        "of 4 leaves the search incomplete in both"
+    )
+
+
 def main():
     Draft202012Validator.check_schema(PLAN)
     Draft202012Validator.check_schema(SCHEMA)
@@ -348,6 +437,7 @@ def main():
     reject_impossible_records()
     verify_mixed_statistics()
     verify_pools()
+    verify_explorations()
     verify_cli_text()
     verify_fallbacks()
     source = json.loads(Path("experiments/refund.json").read_bytes())

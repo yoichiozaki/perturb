@@ -65,6 +65,40 @@ public static class Reports
         return pool;
     }
 
+    /// <summary>
+    /// Writes explore.json and finding-N.json, one minimal definition that reproduces each finding. Each file is replaced
+    /// whole and finding files of an earlier exploration are removed. A directory that holds a run record or a pool is
+    /// refused rather than mixed.
+    /// </summary>
+    /// <exception cref="ArgumentException">The directory holds run.json or pool.json.</exception>
+    public static void WriteExploration(Exploration exploration, string directory)
+    {
+        ArgumentNullException.ThrowIfNull(exploration);
+        ArgumentException.ThrowIfNullOrEmpty(directory);
+        foreach (var evidence in new[] { "run.json", "pool.json" })
+            if (File.Exists(Path.Combine(directory, evidence)))
+                throw new ArgumentException($"{directory} holds {evidence}; write the exploration to another folder.",
+                    nameof(directory));
+        var outputs = exploration.Findings.Select((finding, i) => ($"finding-{i + 1}.json", Indented(finding.Definition())))
+            .ToList();
+        outputs.Add(("explore.json", exploration.ToJson()));
+        if (Directory.Exists(directory))
+            foreach (var stale in Directory.GetFiles(directory, "finding-*.json"))
+            {
+                string name = Path.GetFileName(stale);
+                if (name.Length > 13 && name[8..^5].All(char.IsAsciiDigit) && !outputs.Any(o => o.Item1 == name))
+                    File.Delete(stale);
+            }
+        Publish(directory, outputs);
+    }
+
+    private static string Indented(JsonElement element)
+    {
+        using var buffer = new MemoryStream();
+        using (var writer = new Utf8JsonWriter(buffer, new JsonWriterOptions { Indented = true })) element.WriteTo(writer);
+        return System.Text.Encoding.UTF8.GetString(buffer.ToArray());
+    }
+
     // Stage every file, remove a comparison or pool this set lacks, then replace each file whole.
     private static void Publish(string directory, List<(string Name, string Content)> outputs)
     {

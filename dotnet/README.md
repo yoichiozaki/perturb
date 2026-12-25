@@ -18,6 +18,7 @@ perturb report after\run.json --out review
 perturb compare before\run.json after\run.json --out comparison
 perturb run experiments\refund.json --seed 7 --out after7
 perturb pool after\run.json after7\run.json --out pooled
+perturb explore experiments\refund.json --variant broken --depth 2 --out found
 ```
 
 The broken run deliberately exits 1: a lost acknowledgment caused two ledger entries.
@@ -30,7 +31,13 @@ Reports contain `run.json`, `junit.xml`, `stats.json` and a standalone `report.h
 directory is `perturb-out`. `pool` combines records of one definition that differ only in
 their seed (`run --seed N`) into `pool.json`, so more than 100 trials can bound a rare
 failure; with `--before`, it also compares two pools. Its default output directory is
-`perturb-pool`, and it exits with the worst record's status.
+`perturb-pool`, and it exits with the worst record's status. `explore` puts `fail`,
+`timeout` and `response_loss` on every call the agent makes, and the definition's other
+faults on every call of their operation, alone and up to `--depth` at a time (default 2,
+at most `--budget` runs, default 256). It writes `explore.json` and, for each minimal
+fault set that breaks a check, `finding-N.json`, a definition that reproduces it; it
+exits 1 when it finds one and 3 when the budget ends the search first. Its default output
+directory is `perturb-explore`.
 
 Runs follow the `perturb.dev/v1` contract. Each arm is aborted with the issue `deadline`
 when it exceeds `deadline_ms` (default 300000). Repeat `--manifest KEY=VALUE` to record
@@ -57,8 +64,10 @@ Console.WriteLine(Statistics.Compute(run).ToJson());
 run.AssertPassed();
 ```
 
-`Comparison.Compute(before, after)` returns the same comparison as `perturb compare`, and
-`Pool.Compute(runs)` and `Reports.WritePool(after, directory, before)` the same pool as `perturb pool`.
+`Comparison.Compute(before, after)` returns the same comparison as `perturb compare`,
+`Pool.Compute(runs)` and `Reports.WritePool(after, directory, before)` the same pool as `perturb pool`, and
+`runner.ExploreAsync(plan, variant, depth, budget)` and `Reports.WriteExploration(exploration, directory)` the same
+search as `perturb explore`.
 `Experiment.Fingerprint(content)` returns a short SHA-256 label for a prompt or model
 configuration to record in the manifest instead of the content itself.
 

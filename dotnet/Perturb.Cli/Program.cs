@@ -9,7 +9,8 @@ Console.CancelKeyPress += (_, e) =>
 {
     // First Ctrl+C during a run: stop cooperatively and keep the evidence. Otherwise, or on the second press, cancel.
     e.Cancel = true;
-    if (Interlocked.Increment(ref presses) == 1 && args is ["run", ..] && !args.Contains("--dry-run"))
+    if (Interlocked.Increment(ref presses) == 1
+        && (args is ["run", ..] && !args.Contains("--dry-run") || args is ["explore", ..]))
         Console.Error.WriteLine("perturb: stopping at the next operation; press Ctrl+C again to cancel");
     else cancellation.Cancel();
 };
@@ -30,12 +31,15 @@ namespace Perturb.Cli
             perturb report <run.json> [--out directory]
             perturb compare <before.json> <after.json> [--out directory]
             perturb pool <run.json>... [--before <run.json>...] [--out directory]
+            perturb explore <file> [--variant broken|fixed] [--depth N] [--budget N] [--out directory]
 
             --dry-run    validate and print the resolved injection plan without running
             --stop-file  stop at the next operation once this file exists (the record ends with an Aborted arm)
             --manifest   provenance label such as model=gpt-5.4-nano; never a secret
             --seed       use seed N (0 to 1000000) instead of the definition's, for example to pool several runs
             --before     records of the earlier variant to compare the pool with (pool writes to perturb-pool)
+            --depth      explore at most N faults per candidate (1 to 16, default 2)
+            --budget     run at most N candidates (1 to 10000, default 256); explore writes to perturb-explore
 
             Exit codes: 0 passed, 1 a check was violated, 2 invalid input, 3 evidence incomplete.
             """;
@@ -87,6 +91,7 @@ namespace Perturb.Cli
                     return run.ExitCode;
                 }
                 if (args is ["pool", ..]) return PoolRecords(args);
+                if (args is ["explore", ..]) return await ExploreAsync(args, token, stopRequested);
                 return await GenerateAsync(args, token, stopRequested);
             }
             catch (OperationCanceledException)
@@ -186,6 +191,63 @@ namespace Perturb.Cli
             Console.WriteLine(Path.Combine(directory, "report.html"));
             return after.ExitCode;
         }
+
+        private static async Task<int> ExploreAsync(string[] args, CancellationToken token, Func<bool>? stopRequested)
+        {
+            if (args is not ["explore", _, ..]) throw new UsageException();
+            string directory = "perturb-explore", variant = "fixed";
+            int depth = 2, budget = 256;
+            HashSet<string> options = [];
+            for (int i = 2; i < args.Length; ++i)
+            {
+                string option = args[i];
+                if (!options.Add(option) || ++i >= args.Length || args[i].StartsWith("--", StringComparison.Ordinal))
+                    throw new UsageException();
+                switch (option)
+                {
+                    case "--out": directory = args[i]; break;
+                    case "--variant" when args[i] is "broken" or "fixed": variant = args[i]; break;
+                    case "--depth" when int.TryParse(args[i], NumberStyles.AllowLeadingSign, CultureInfo.InvariantCulture, out int d):
+                        depth = d;
+                        break;
+                    case "--budget" when int.TryParse(args[i], NumberStyles.AllowLeadingSign, CultureInfo.InvariantCulture, out int b):
+                        budget = b;
+                        break;
+                    default: throw new UsageException();
+                }
+            }
+            var runner = new Runner(ScenarioRegistry.BuiltIns(), stop: () => stopRequested?.Invoke() == true);
+            var exploration = await runner.ExploreAsync(LoadExperiment(args[1], runner), variant, depth, budget, token);
+            Reports.WriteExploration(exploration, directory);
+            foreach (var line in Findings(exploration)) Console.WriteLine(line);
+            Console.WriteLine(Path.Combine(directory, "explore.json"));
+            return exploration.ExitCode;
+        }
+
+        /// <summary>The exploration in a few lines: its verdict, then each finding's faults.</summary>
+        internal static IEnumerable<string> Findings(Exploration found)
+        {
+            string head = $"{found.Design.Name} {found.Variant}";
+            if (found.Control != "passed")
+            {
+                yield return $"{head} control {found.Control}: the control must pass to explore";
+                yield break;
+            }
+            int count = found.Candidates.Count;
+            int[] numbers = [.. Enumerable.Range(1, count).Where(n => found.Candidates[n - 1].Verdict == "violation")];
+            yield return $"{head} explored {count} candidate{(count != 1 ? "s" : "")} of up to {found.Depth} " +
+                $"fault{(found.Depth != 1 ? "s" : "")}: {found.Verdict}, {numbers.Length} finding{(numbers.Length != 1 ? "s" : "")}" +
+                (found.Complete ? "" : "; the budget or a stop ended the search");
+            int k = 0;
+            foreach (int number in numbers)
+            {
+                var c = found.Candidates[number - 1];
+                yield return $"  finding-{++k}.json: {string.Join(" then ", c.Faults.Select(FaultText))}: {string.Join(' ', c.Issues)}";
+            }
+        }
+
+        private static string FaultText(Fault f) =>
+            $"{f.Kind}{(f.Ms is { } ms ? $" {ms} ms" : f.Value is { } value ? $" {value}" : "")} on {f.Operation} #{f.Invocation} by {f.Agent}";
 
         private static int PoolRecords(string[] args)
         {

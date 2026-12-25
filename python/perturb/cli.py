@@ -3,12 +3,15 @@ import asyncio
 import json
 import signal
 import sys
+from collections.abc import Callable, Coroutine
 from dataclasses import replace
 from importlib.resources import files
 from pathlib import Path
+from typing import Any, TypeVar
 
 from .engine import run
-from .model import LEGACY, Experiment, decode, integer
+from .exploration import Exploration, explore
+from .model import LEGACY, Experiment, Fault, decode, integer
 from .reporting import (
     comparison,
     exit_code,
@@ -16,10 +19,14 @@ from .reporting import (
     pool,
     read_record,
     report,
+    report_exploration,
     report_pool,
     statistics,
 )
 from .scenarios import builtin
+
+T = TypeVar("T")
+EXIT = {"passed": 0, "violation": 1, "incomplete": 3}
 
 
 def main() -> int:
@@ -88,8 +95,49 @@ def main() -> int:
         help="records of the earlier variant to compare the pool with",
     )
     pooling.add_argument("--out", type=Path, default=Path("perturb-pool"))
+    exploring = commands.add_parser(
+        "explore",
+        help="search the faults a definition allows for minimal sets that violate it",
+    )
+    exploring.add_argument("path", type=Path)
+    exploring.add_argument("--variant", choices=("fixed", "broken"), default="fixed")
+    exploring.add_argument(
+        "--depth",
+        type=int,
+        default=2,
+        metavar="N",
+        help="at most N faults per candidate (1 to 16)",
+    )
+    exploring.add_argument(
+        "--budget",
+        type=int,
+        default=256,
+        metavar="N",
+        help="run at most N candidates (1 to 10000)",
+    )
+    exploring.add_argument("--out", type=Path, default=Path("perturb-explore"))
     args = parser.parse_args()
     try:
+        if args.command == "explore":
+            plan = Experiment.load(args.path)
+            workload, ops = builtin(plan.target, args.variant)
+            found = _cooperatively(
+                lambda stop: explore(
+                    plan,
+                    workload,
+                    target=plan.target,
+                    operations=ops,
+                    variant=args.variant,
+                    depth=args.depth,
+                    budget=args.budget,
+                    stop=stop,
+                )
+            )
+            report_exploration(found, args.out)
+            for line in _findings(found):
+                print(line)
+            print(args.out / "explore.json")
+            return EXIT[found.verdict]
         if args.command == "pool":
             after = [read_record(path) for path in args.paths]
             earlier = [read_record(path) for path in args.before or ()]
@@ -105,7 +153,7 @@ def main() -> int:
                 json.dumps(summary["statistics"]),
             )
             print(args.out / "pool.json")
-            return {"passed": 0, "violation": 1, "incomplete": 3}[summary["verdict"]]
+            return EXIT[summary["verdict"]]
         if args.command == "init":
             path = Path("experiments/refund.json")
             path.parent.mkdir(exist_ok=True)
@@ -139,33 +187,18 @@ def main() -> int:
                 for line in _plan(plan):
                     print(line)
                 return 0
-            stopping = False
-
-            def interrupt(signum: int, frame: object) -> None:
-                # First Ctrl+C: stop cooperatively and keep the evidence; second: exit.
-                nonlocal stopping
-                stopping = True
-                signal.signal(signal.SIGINT, signal.default_int_handler)
-                print("perturb: stopping at the next operation", file=sys.stderr)
-
-            def stop() -> bool:
-                return stopping or bool(args.stop_file and args.stop_file.exists())
-
-            previous = signal.signal(signal.SIGINT, interrupt)
-            try:
-                result = asyncio.run(
-                    run(
-                        plan,
-                        workload,
-                        target=plan.target,
-                        operations=ops,
-                        variant=args.variant,
-                        stop=stop,
-                        manifest=dict(_pair(item) for item in args.manifest),
-                    )
-                )
-            finally:
-                signal.signal(signal.SIGINT, previous)
+            result = _cooperatively(
+                lambda stop: run(
+                    plan,
+                    workload,
+                    target=plan.target,
+                    operations=ops,
+                    variant=args.variant,
+                    stop=stop,
+                    manifest=dict(_pair(item) for item in args.manifest),
+                ),
+                args.stop_file,
+            )
         else:
             result = read_record(args.path)
             if args.command == "replay":
@@ -197,6 +230,55 @@ def main() -> int:
     except KeyboardInterrupt:
         print("perturb: cancelled; no record written", file=sys.stderr)
         return 3
+
+
+def _cooperatively(
+    work: Callable[[Callable[[], bool]], Coroutine[Any, Any, T]],
+    stop_file: Path | None = None,
+) -> T:
+    """Run ``work`` with a stop predicate: the first Ctrl+C stops cooperatively
+    and keeps the evidence; the second exits."""
+    stopping = False
+
+    def interrupt(signum: int, frame: object) -> None:
+        nonlocal stopping
+        stopping = True
+        signal.signal(signal.SIGINT, signal.default_int_handler)
+        print("perturb: stopping at the next operation", file=sys.stderr)
+
+    def stop() -> bool:
+        return stopping or bool(stop_file and stop_file.exists())
+
+    previous = signal.signal(signal.SIGINT, interrupt)
+    try:
+        return asyncio.run(work(stop))
+    finally:
+        signal.signal(signal.SIGINT, previous)
+
+
+def _findings(found: Exploration) -> list[str]:
+    """The exploration in a few lines: its verdict, then each finding's faults."""
+    head = f"{found.design.name} {found.variant}"
+    if found.control != "passed":
+        return [f"{head} control {found.control}: the control must pass to explore"]
+    count = len(found.candidates)
+    numbers = [n for n, c in enumerate(found.candidates, 1) if c.verdict == "violation"]
+    lines = [
+        f"{head} explored {count} candidate{'s' * (count != 1)} of up to "
+        f"{found.depth} fault{'s' * (found.depth != 1)}: {found.verdict}, "
+        f"{len(numbers)} finding{'s' * (len(numbers) != 1)}"
+        + ("" if found.complete else "; the budget or a stop ended the search")
+    ]
+    for n, number in enumerate(numbers, 1):
+        c = found.candidates[number - 1]
+        faults = " then ".join(_fault(f) for f in c.faults)
+        lines.append(f"  finding-{n}.json: {faults}: {' '.join(c.issues)}")
+    return lines
+
+
+def _fault(f: Fault) -> str:
+    effect = f" {f.ms} ms" if f.ms else f" {f.value}" if f.value else ""
+    return f"{f.kind}{effect} on {f.operation} #{f.invocation} by {f.agent}"
 
 
 def _plan(plan: Experiment) -> list[str]:

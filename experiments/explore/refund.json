@@ -1,0 +1,10 @@
+{
+  "apiVersion": "perturb.dev/v1",
+  "name": "refund-duplicates",
+  "target": "refund",
+  "hypothesis": "Whatever fails at a boundary, a customer is refunded at most once.",
+  "trials": 1,
+  "seed": 42,
+  "faults": [{"kind":"response_loss","operation":"issue_refund"}],
+  "checks": [{"kind":"max","metric":"refunds","limit":1}]
+}

@@ -1,0 +1,34 @@
+{
+  "broken": [
+    ["passed", "fail lookup 1"],
+    ["passed", "timeout lookup 1"],
+    ["passed", "fail issue_refund 1"],
+    ["passed", "timeout issue_refund 1"],
+    ["violation", "response_loss issue_refund 1"],
+    ["passed", "fail issue_refund 1", "fail issue_refund 2"],
+    ["passed", "fail issue_refund 1", "timeout issue_refund 2"],
+    ["passed", "fail issue_refund 1", "response_loss issue_refund 2"],
+    ["passed", "timeout issue_refund 1", "fail issue_refund 2"],
+    ["passed", "timeout issue_refund 1", "timeout issue_refund 2"],
+    ["passed", "timeout issue_refund 1", "response_loss issue_refund 2"]
+  ],
+  "fixed": [
+    ["passed", "fail lookup 1"],
+    ["passed", "timeout lookup 1"],
+    ["passed", "fail issue_refund 1"],
+    ["passed", "timeout issue_refund 1"],
+    ["passed", "response_loss issue_refund 1"],
+    ["passed", "fail issue_refund 1", "fail status 1"],
+    ["passed", "fail issue_refund 1", "timeout status 1"],
+    ["passed", "fail issue_refund 1", "fail issue_refund 2"],
+    ["passed", "fail issue_refund 1", "timeout issue_refund 2"],
+    ["passed", "fail issue_refund 1", "response_loss issue_refund 2"],
+    ["passed", "timeout issue_refund 1", "fail status 1"],
+    ["passed", "timeout issue_refund 1", "timeout status 1"],
+    ["passed", "timeout issue_refund 1", "fail issue_refund 2"],
+    ["passed", "timeout issue_refund 1", "timeout issue_refund 2"],
+    ["passed", "timeout issue_refund 1", "response_loss issue_refund 2"],
+    ["passed", "response_loss issue_refund 1", "fail status 1"],
+    ["passed", "response_loss issue_refund 1", "timeout status 1"]
+  ]
+}

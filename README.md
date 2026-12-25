@@ -136,6 +136,25 @@ Exit codes:
 
 A definition has at most 100 trials. To bound rarer failures, run it several times with different seeds (`--seed N`) and combine the records with `perturb pool`. `compare` also pairs the trials two runs share, which can detect a change that the rates alone cannot. [Interpreting results](docs/measurement.md#pooling-runs) states what both assume.
 
+## Search for the faults you did not plan
+
+A definition tests the faults you thought of. `perturb explore` tries the rest: it runs the definition once, lists every call the agent made, and runs one candidate per call and fault, then pairs of faults, against the definition's checks. A candidate that breaks a check is a finding, written out as a definition that reproduces it. [`experiments/explore/refund.json`](experiments/explore/refund.json) states only the safety rule, at most one refund:
+
+```powershell
+& $cli explore experiments\explore\refund.json --variant broken   # exits 1
+& $cli run perturb-explore\finding-1.json --variant fixed          # exits 0: the fix holds
+```
+
+```text
+refund-duplicates broken explored 11 candidates of up to 2 faults: violation, 1 finding
+  finding-1.json: response_loss on issue_refund #1 by agent: check-1
+perturb-explore\explore.json
+```
+
+The search rediscovers the hand-written experiment, a lost reply after the first refund, and finds nothing else: failing or timing out the lookup, the first refund or the retry never refunds twice. The fixed agent passes all 17 candidates, including the pairs. Both CLIs explore the same candidates in the same order and write the same files byte for byte.
+
+`fail`, `timeout` and `response_loss` go on every call they can affect; every other fault in the definition, such as a `replace` value, keeps its own operation. Supersets of a finding never run, so each finding is minimal; `--depth` (default 2) bounds the faults per candidate and `--budget` (default 256) the runs. Explore with safety rules: liveness rules such as "a refund happens" fail under every fault that rightly ends in a handoff, so [`experiments/refund.json`](experiments/refund.json) explored as is reports 14 findings on the fixed agent. The [SDK guide](docs/api.md#explore-faults) covers the API and the rules.
+
 ## Put your own agent under test
 
 This complete example puts a small agent under the same experiment. Only the core package is needed. A ledger stands in for the payment system; your scenario would call your real agent and read your system of record.
@@ -233,6 +252,6 @@ Read the [known limitations](docs/known-limitations.md) before relying on a resu
 ## Project map
 
 - Product and design: [vision](docs/vision.md), [research](docs/research/landscape.md), [domain model](docs/architecture/domain.md), [decisions](docs/adr), [reviews](docs/reviews).
-- Contract: [specification](spec/contract.md), [experiment schema](spec/experiment.schema.json), [record schema](spec/run.schema.json).
+- Contract: [specification](spec/contract.md), [experiment schema](spec/experiment.schema.json), [record schema](spec/run.schema.json), [exploration schema](spec/explore.schema.json).
 - Code: [Python](python), [.NET](dotnet), [adapters and reference agents](integrations), [samples](samples), [conformance tests](conformance), [benchmarks](benchmarks).
 - Using it: [SDK guide](docs/api.md), [integrations](docs/integrations.md), [interpreting results](docs/measurement.md), [compatibility](docs/compatibility.md), [releasing](docs/releasing.md), [security](SECURITY.md), [contributing](CONTRIBUTING.md), [roadmap](ROADMAP.md), [change log](CHANGELOG.md).

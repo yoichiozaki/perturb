@@ -16,6 +16,7 @@ Perturb tells you how an agent behaved under faults you chose, in an environment
 | What checks measure | A check sees only the metric or event it names. The reference agents' checks count refunds in the ledger and require a `replied` mark; they do not judge whether the reply told the customer the truth, or whether the agent should have asked a human. | Add a check for every obligation a release decision rests on, such as a handoff mark, or an evaluator that reads the reply. |
 | Replay | `perturb replay` re-reads a record; it does not re-run the agent. It cannot reproduce model output, so it cannot confirm a fix. | Re-run the experiment for a release decision. |
 | Statistics | Intervals assume independent trials. Shared caches, rate limits or conversation state across trials break that assumption, and a varied trace does not show that it holds. The failure rate counts only evaluable treatments: a failed control skips its treatment, and a treatment the fault never reached, or that ended without evidence, is excluded. A lower rate after a change can therefore hide lost trials. Comparisons need identical definitions. The paired analysis in `comparison.json` assumes independent pairs, and it says more than the unpaired interval only when trial `i` runs the same task on both sides. | Isolate state per arm, compare only runs of the same definition, and read the planned, suppressed and excluded counts and the `attrition` warning next to the rate. |
+| Exploration | `perturb explore` tries only the effects it is given: the three signals, and each fault of the definition on its own operation. It cannot invent a `replace` value or a custom fault, and it never varies `chance`, `after` or timing. It assumes the agent makes the same calls under the same faults: with a live model, a fault can miss the call it was placed on, which makes the candidate incomplete, and a finding's verdict is one sample. Liveness checks fail under every fault that ends in a handoff. A depth of 2 does not cover failures that need three faults, and the budget can end the search first. | Explore with safety checks and a scripted or recorded model, add a `replace` fault for each value worth trying, raise `--depth` for agents with fallbacks, and treat an incomplete search as unfinished. Run each finding as an experiment with several trials before calling it a rate. |
 
 ## Execution model
 
@@ -43,7 +44,7 @@ Perturb tells you how an agent behaved under faults you chose, in an environment
 | Area | Limit | What to do |
 |---|---|---|
 | Sensitive data | Records hold labels, metrics and manifest values verbatim. There is no encryption, access control or automatic deletion. | Keep labels free of personal data and secrets, and store records as restricted test evidence. See [SECURITY.md](../SECURITY.md). |
-| Custom code | Custom faults, evaluators and scenarios cannot be expressed in JSON, so the CLIs cannot run them. | Run them through the SDKs. |
+| Custom code | Custom faults, evaluators and scenarios cannot be expressed in JSON, so the CLIs cannot run or explore them. | Run and explore them through the SDKs. |
 
 ## Distribution
 

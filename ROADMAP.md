@@ -21,6 +21,14 @@
 2. ~~**Paired analysis** for broken-versus-fixed comparisons on the same tasks, alongside the current Newcombe interval.~~ **Done** ([ADR 0008](docs/adr/0008-pooled-and-paired-statistics.md)). `comparison.json` has a `paired` object with discordant counts, Newcombe's method 10 interval and an exact McNemar p-value, for single runs and pools. Both test suites check rows of the paper's Table III; the report shows the paired line.
 3. **Long-running stability**: hours-long runs with memory and latency budgets, and large-report limits. **Tooling and limits done; the hours-long run is pending.** [`conformance/soak.py`](conformance/soak.py) holds both SDKs to memory, latency and leak budgets in long-lived processes, and `scripts/qualify.py` runs it for 40 s. [`conformance/limits.py`](conformance/limits.py) shows that the largest record a run can produce (75.7 MiB) round-trips between the SDKs; making that true needed a 256-metric bound per arm and compact Python records ([the largest record](docs/measurement.md#the-largest-record)).
 
+## 1.3 — discovery
+
+A definition tests the faults its author planned. 1.3 searches for the ones nobody planned and turns each into a regression test.
+
+1. ~~**Fault-space exploration**: run every fault the definition's effects allow at every call the agent makes, alone and in combination, and report minimal failing sets as reproducing definitions.~~ **Done** ([ADR 0009](docs/adr/0009-fault-exploration.md)). `perturb explore` in both CLIs, Python `explore()` and C# `Runner.ExploreAsync`, breadth first with pruning of supersets, a depth and a budget. From the safety-only [`experiments/explore/refund.json`](experiments/explore/refund.json) it rediscovers the lost-acknowledgement defect as its only finding in 11 candidates, and the fixed agent passes all 17. `conformance/compare.py` requires both CLIs to write identical files.
+2. **An exploration report**: an HTML view of the search, so a reviewer sees which calls and faults were tried, which passed and why each finding fails, without reading `explore.json`. Exit test: a report written by both CLIs from the same exploration, with every candidate and finding linked to its trace, that opens offline under the existing Content Security Policy.
+3. **Exploring agents that vary**: with a live or sampled model, a candidate's verdict is one sample and its calls can change between trials. Exit test: a scripted model that takes another path in some trials, where exploration reports the finding with its observed rate, marks candidates whose fault missed instead of counting them, and does not extend a call that only some trials made.
+
 ## Not planned
 
 - A shared native core (Rust or similar) with bindings. Revisit only if the two implementations drift in ways the conformance tests cannot catch, or if measured overhead matters ([ADR 0001](docs/adr/0001-runtime.md)).

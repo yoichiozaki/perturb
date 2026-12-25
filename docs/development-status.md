@@ -6,7 +6,7 @@
 
 | Criterion | Evidence | Gaps |
 |---|---|---|
-| A language-neutral experiment contract, domain model and runtime semantics are documented. | The [contract](../spec/contract.md) defines how calls are counted (including retries), the order in which faults apply, state under concurrency, timeout versus cancellation, the start and end of a run, evaluator errors and missing evidence. Two JSON Schemas, the [domain model](architecture/domain.md) and eight [ADRs](adr) record the design and why it was chosen. | None known. |
+| A language-neutral experiment contract, domain model and runtime semantics are documented. | The [contract](../spec/contract.md) defines how calls are counted (including retries), the order in which faults apply, state under concurrency, timeout versus cancellation, the start and end of a run, evaluator errors and missing evidence. Three JSON Schemas, the [domain model](architecture/domain.md) and nine [ADRs](adr) record the design and why it was chosen. | None known. |
 | Multiple faults, state- and event-dependent injection, business and temporal rules, and isolation between experiments are verified. | Faults combine operation, agent, mark, invocation, call window, chance and limit without one class per combination ([composition examples](architecture/domain.md#composition-examples)). Checks cover metric limits, required events, ordering with reset, and bounded response (`within`). Tests in both languages cover entry snapshots, rule order, concurrent independent runs, managed children and cancellation. | One arm runs one operation at a time; races inside an arm are out of scope ([known limitations](known-limitations.md)). |
 | Python and C# both provide the main features with natural APIs, shared definitions, conformance tests and a real agent framework. | Both SDKs, both CLIs and the reference agents read the same definition files. [`conformance/compare.py`](../conformance/compare.py) requires identical records, dry-run plans and explanations from the two languages. Microsoft Agent Framework agents in both languages ran live against Azure OpenAI ([results](integrations.md#live-results)). | LangGraph, the OpenAI Agents SDK, Semantic Kernel and Microsoft Foundry prompt agents are tested offline only; LangChain agents outside LangGraph and other hosted agent runtimes are untested ([integrations](integrations.md#other-frameworks)). |
 | The abstractions were reviewed, adding a fault or an adapter was demonstrated, design rules are checked automatically, and decisions are in ADRs. | Five independent reviews and an outside developer's exercise, with a disposition for every finding ([1.0.0 reviews](reviews/1.0.0.md)). The outside developer added a fault, an adapter and an evaluator in both languages without changing Perturb. [`conformance/fitness.py`](../conformance/fitness.py) fails the build on a vendor import in a core, a dependency between adapters, an undeclared subpackage, or an unreviewed change to the public API snapshot. | Dynamic imports and reflection are outside the static checks. |
@@ -73,17 +73,27 @@ The [1.2 review log](reviews/1.2.0.md) records each item as it closes.
 | 1.2.2 Paired analysis | Done | [ADR 0008](adr/0008-pooled-and-paired-statistics.md). The Python tests reproduce Newcombe's (1998) Table III for method 10 (17 of 18 rows; the 18th is a typo in the paper), the C# tests 8 of those rows, and both the exact McNemar p-value; the conformance pools pair 80 trials by seed. |
 | 1.2.3 Long-running stability | Tooling done; hours-long run pending | `conformance/soak.py` (memory, latency and leak budgets; 40 s in every qualification run, ten minutes in calibration) and `conformance/limits.py` (the largest record round-trips between the SDKs); see [long runs](measurement.md#long-runs) and [the largest record](measurement.md#the-largest-record). |
 
+## 1.3 progress
+
+The [1.3 review log](reviews/1.3.0.md) records each item as it closes.
+
+| Roadmap item | State | Evidence |
+|---|---|---|
+| 1.3.1 Fault-space exploration | Done | [ADR 0009](adr/0009-fault-exploration.md). `perturb explore`, Python `explore()` and C# `Runner.ExploreAsync`. Both test suites cover depth, minimality, where each effect goes, custom faults, a failing control, the bounds and the writer; `conformance/compare.py` explores five definitions in both variants with both CLIs, requires byte-identical `explore.json` and finding files, matches the refund search to [`conformance/explore.golden.json`](../conformance/explore.golden.json), and runs the finding against both agents. |
+| 1.3.2 Exploration report | Planned | |
+| 1.3.3 Exploring agents that vary | Planned | |
+
 ## Open items
 
 Before publishing the packages:
 
 1. Choose and reserve package names on PyPI and nuget.org, and set up signing. [Releasing](releasing.md) records the name survey of 2026-12-25, the import-name decision the owner has to make, and the publishing checklist.
 
-Engineering work is planned in the [roadmap](../ROADMAP.md): live runs of the new frameworks, of Foundry prompt agents and of realistic `replace` payloads, and long stability runs.
+Engineering work is planned in the [roadmap](../ROADMAP.md): live runs of the new frameworks, of Foundry prompt agents and of realistic `replace` payloads, long stability runs, an exploration report and exploration of agents that vary.
 
 ## Resume here
 
-1. Read [AGENTS.md](../AGENTS.md), the [known limitations](known-limitations.md), the [1.0.0 reviews](reviews/1.0.0.md) and the review logs for [1.1](reviews/1.1.0.md) and [1.2](reviews/1.2.0.md).
+1. Read [AGENTS.md](../AGENTS.md), the [known limitations](known-limitations.md), the [1.0.0 reviews](reviews/1.0.0.md) and the review logs for [1.1](reviews/1.1.0.md), [1.2](reviews/1.2.0.md) and [1.3](reviews/1.3.0.md).
 2. Run `python scripts/qualify.py` from a virtual environment. Every gate must pass before a commit. If your pip configuration delays new releases (for example `uploaded-prior-to`), set `PIP_CONFIG_FILE` to the null device for the run: the locks pin exact artifacts by hash.
 3. For a live batch, commit first, then run `integrations/agents/live.py` once per deployment and regenerate the tables with `integrations/agents/table.py --write README.md docs/integrations.md`.
 4. Pick the next roadmap item and write its exit test first.
