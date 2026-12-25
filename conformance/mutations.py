@@ -74,7 +74,11 @@ def check_dotnet():
             root / "dotnet",
             ignore=shutil.ignore_patterns("bin", "obj", "TestResults"),
         )
-        for resource in ("experiments/refund.json", "python/perturb/report.html"):
+        for resource in (
+            "experiments/refund.json",
+            "python/perturb/report.html",
+            "python/perturb/explore.html",
+        ):
             (root / resource).parent.mkdir(parents=True, exist_ok=True)
             shutil.copyfile(ROOT / resource, root / resource)
         tests = root / "dotnet/Perturb.Tests"
