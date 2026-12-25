@@ -327,6 +327,16 @@ public sealed class Trial
     public Task<T> WriteAsync<T>(string operation, Func<CancellationToken, Task<Receipt<T>>> write, string agent = "agent") =>
         DispatchAsync(operation, OperationKind.Write, write, agent);
 
+    // A read or a write whose adapter can apply the custom fault kinds in offers, for exploration to try there.
+    internal Task<T> ReadAsync<T>(string operation, Func<CancellationToken, Task<T>> read, Func<string, T> replacement,
+        string agent, IReadOnlySet<string> offers) =>
+        DispatchAsync(operation, OperationKind.Read, async ct => new Receipt<T>(await read(ct), false), agent, replacement,
+            offers);
+
+    internal Task<T> WriteAsync<T>(string operation, Func<CancellationToken, Task<Receipt<T>>> write, string agent,
+        IReadOnlySet<string> offers) =>
+        DispatchAsync(operation, OperationKind.Write, write, agent, offers: offers);
+
     private async Task<T> DispatchAsync<T>(string operation, OperationKind kind, Func<CancellationToken, Task<Receipt<T>>> invoke,
         string agent, Func<string, T>? replace = null, IReadOnlySet<string>? offers = null)
     {

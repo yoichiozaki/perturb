@@ -1,0 +1,255 @@
+using System.Collections.Frozen;
+using System.Net;
+using System.Text;
+using System.Text.Json;
+using System.Text.Json.Nodes;
+
+namespace Perturb.Adapters;
+
+/// <summary>
+/// Faults on the HTTP traffic of a Model Context Protocol client that reaches its server over Streamable HTTP: every
+/// <c>tools/call</c> request the client sends becomes an invocation of the tool's operation, so the client's own
+/// transport, session and error handling run. It is the C# counterpart of Python's
+/// <c>perturb.adapters.mcp.WireTransport</c> and needs no MCP package.
+/// </summary>
+/// <remarks>
+/// The operation is the tool's name, registered as the tool adapters require: from <see cref="McpTools.Operations(JsonElement, IReadOnlyDictionary{string, OperationKind}?)"/>,
+/// with a commit probe for every <see cref="OperationKind.Write"/> and fixtures only for reads. A call to an
+/// unregistered tool, or in a JSON-RPC batch, ends the arm as Infrastructure Error. Every other request, response and
+/// stream passes unobserved. A tool call's response is read whole before it is returned, so a write's commit probe runs
+/// after the server has answered. <c>fail</c>, and any custom kind that fails, does not send the request and answers
+/// 500, as a failing server or gateway does. <c>timeout</c> does not send it and throws
+/// <see cref="TaskCanceledException"/> with an inner <see cref="TimeoutException"/>, the shape
+/// <see cref="HttpClient"/> uses for its own timeout. <c>response_loss</c> sends it and, after the write commits, throws
+/// <see cref="HttpRequestException"/> with <see cref="HttpRequestError.ResponseEnded"/>, as when the connection drops
+/// before the response. <c>delay</c> waits and then sends it. <c>replace</c> does not send it and answers with a tool
+/// result: a fixture's answer that is a <see cref="JsonObject"/> is the <c>CallToolResult</c> itself, in the server's
+/// own shape, including any structured content its output schema requires; any other answer, or the fault's label
+/// without a fixture, is its single text content, a string as it is and other values as compact JSON; under protocol version 2026-07-28
+/// or later the result also states <c>resultType: complete</c>. <c>session_lost</c>, enabled by <see cref="Faults"/>,
+/// sends the request, so the server runs the call, and answers 404, as a server answers a session it no longer knows:
+/// a client of the session-based protocol reads that its session ended.
+/// </remarks>
+public sealed class McpWireHandler : DelegatingHandler
+{
+    private const string SessionLost = "session_lost";
+
+    // The first protocol version whose results state their type.
+    private const string ResultTypes = "2026-07-28";
+
+    private static readonly FrozenSet<string> Offers = FrozenSet.Create(StringComparer.Ordinal, SessionLost);
+
+    // The tool call in flight in this async flow. The session_lost handler marks it, and the handler answers it after
+    // the server has run it.
+    private sealed class Call(string operation)
+    {
+        public string Operation { get; } = operation;
+
+        public bool Lost { get; set; }
+    }
+
+    private static readonly AsyncLocal<Call?> Calling = new();
+
+    /// <summary>Pass to the <see cref="Runner"/>, with any others, to enable <c>session_lost</c>.</summary>
+    public static IReadOnlyDictionary<string, FaultHandler> Faults { get; } = new Dictionary<string, FaultHandler>
+    {
+        [SessionLost] = Lose,
+    };
+
+    private readonly Trial trial;
+    private readonly IReadOnlyDictionary<string, Func<CancellationToken, ValueTask<object?>>> commits;
+    private readonly IReadOnlyDictionary<string, Func<string, JsonElement, JsonNode?>> fixtures;
+    private readonly string agent;
+
+    /// <summary>
+    /// Observe the tool calls that pass to <paramref name="inner"/>. A commit probe returns the current version of the
+    /// system of record; a write commits only when that version changes during the call. A fixture answers a replaced
+    /// read for the fault's label and the call's arguments.
+    /// </summary>
+    /// <exception cref="ArgumentException">A registered write has no commit probe, or a fixture names an operation
+    /// that is not a read.</exception>
+    public McpWireHandler(Trial trial, HttpMessageHandler inner,
+        IReadOnlyDictionary<string, Func<CancellationToken, ValueTask<object?>>>? commits = null,
+        IReadOnlyDictionary<string, Func<string, JsonElement, JsonNode?>>? fixtures = null, string agent = "agent")
+        : base(inner)
+    {
+        ArgumentNullException.ThrowIfNull(trial);
+        commits ??= new Dictionary<string, Func<CancellationToken, ValueTask<object?>>>();
+        fixtures ??= new Dictionary<string, Func<string, JsonElement, JsonNode?>>();
+        var missing = trial.Operations.Where(o => o.Value == OperationKind.Write && !commits.ContainsKey(o.Key))
+            .Select(o => o.Key).Order(StringComparer.Ordinal).ToArray();
+        if (missing.Length > 0)
+            throw new ArgumentException($"Provide a commit probe for {string.Join(", ", missing)}.", nameof(commits));
+        foreach (var name in fixtures.Keys.Order(StringComparer.Ordinal))
+        {
+            if (!trial.Operations.TryGetValue(name, out var kind))
+                throw new ArgumentException($"A fixture needs a Read operation; '{name}' is not registered.", nameof(fixtures));
+            if (kind != OperationKind.Read)
+                throw new ArgumentException($"A fixture needs a Read operation; '{name}' is a {kind}.", nameof(fixtures));
+        }
+        this.trial = trial;
+        this.commits = commits;
+        this.fixtures = fixtures;
+        this.agent = Experiment.ValidateLabel(agent);
+    }
+
+    protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request,
+        CancellationToken cancellationToken)
+    {
+        var call = await ToolCallAsync(request, cancellationToken).ConfigureAwait(false);
+        if (call is null) return await base.SendAsync(request, cancellationToken).ConfigureAwait(false);
+        var (id, name, arguments, batch) = call.Value;
+        if (batch) throw trial.Fail(new InvalidOperationException("A JSON-RPC batch that calls a tool is not supported."));
+        if (!trial.Operations.TryGetValue(name, out var kind))
+            throw trial.Fail(new InvalidOperationException($"Register MCP tool '{name}' with the Perturb scenario."));
+        var flight = new Call(name);
+        Calling.Value = flight;
+        HttpResponseMessage response;
+        try
+        {
+            response = await DispatchAsync(request, id, name, kind, arguments, cancellationToken).ConfigureAwait(false);
+        }
+        catch (InjectedFault fault) when (fault.Kind == "timeout")
+        {
+            throw new TaskCanceledException("Perturb injected a request timeout.",
+                new TimeoutException("Perturb injected a request timeout."));
+        }
+        catch (InjectedFault fault) when (fault.Kind == "response_loss")
+        {
+            throw new HttpRequestException(HttpRequestError.ResponseEnded,
+                "Perturb injected response_loss: the connection closed before the response.");
+        }
+        catch (InjectedFault fault)
+        {
+            return new HttpResponseMessage(HttpStatusCode.InternalServerError)
+            {
+                RequestMessage = request,
+                Content = new StringContent($"Perturb injected {fault.Kind}", Encoding.UTF8, "text/plain"),
+            };
+        }
+        finally
+        {
+            Calling.Value = null;
+        }
+        if (!flight.Lost) return response;
+        response.Dispose();
+        return new HttpResponseMessage(HttpStatusCode.NotFound) { RequestMessage = request };
+    }
+
+    private Task<HttpResponseMessage> DispatchAsync(HttpRequestMessage request, JsonElement id, string name,
+        OperationKind kind, JsonElement arguments, CancellationToken cancellationToken)
+    {
+        async Task<HttpResponseMessage> Send(CancellationToken token)
+        {
+            using var linked = CancellationTokenSource.CreateLinkedTokenSource(token, cancellationToken);
+            var response = await base.SendAsync(request, linked.Token).ConfigureAwait(false);
+            try
+            {
+                await response.Content.LoadIntoBufferAsync(linked.Token).ConfigureAwait(false);
+            }
+            catch
+            {
+                response.Dispose();
+                throw;
+            }
+            return response;
+        }
+
+        switch (kind)
+        {
+            case OperationKind.Write:
+                var probe = commits[name];
+                return trial.WriteAsync(name, async token =>
+                {
+                    var before = await probe(token).ConfigureAwait(false);
+                    var response = await Send(token).ConfigureAwait(false);
+                    var after = await probe(token).ConfigureAwait(false);
+                    return new Receipt<HttpResponseMessage>(response, !Equals(before, after));
+                }, agent, Offers);
+            case OperationKind.Read:
+                var fixture = fixtures.GetValueOrDefault(name);
+                return trial.ReadAsync(name, Send, label => Answer(request, id,
+                    fixture is null ? JsonValue.Create(label) : fixture(label, arguments)), agent, Offers);
+            default:
+                return trial.CallAsync(name, Send, agent, Offers);
+        }
+    }
+
+    private static ValueTask<FaultEffect> Lose(FaultContext context, CancellationToken cancellationToken)
+    {
+        var call = Calling.Value;
+        if (call is null || call.Operation != context.Fault.Operation)
+            throw new InvalidOperationException("Fault kind 'session_lost' acts on an MCP tool call over HTTP, so " +
+                $"'{context.Fault.Operation}' must be a tool called through a McpWireHandler.");
+        call.Lost = true;
+        return ValueTask.FromResult(FaultEffect.Continue);
+    }
+
+    // The id, tool name and arguments of a tools/call request, or null; Batch marks a batch that calls a tool.
+    private static async Task<(JsonElement Id, string Name, JsonElement Arguments, bool Batch)?> ToolCallAsync(
+        HttpRequestMessage request, CancellationToken cancellationToken)
+    {
+        if (request.Method != HttpMethod.Post || request.Content is null) return null;
+        var body = await request.Content.ReadAsByteArrayAsync(cancellationToken).ConfigureAwait(false);
+        JsonElement message;
+        try
+        {
+            using var document = JsonDocument.Parse(body);
+            message = document.RootElement.Clone();
+        }
+        catch (JsonException)
+        {
+            return null;
+        }
+        if (message.ValueKind == JsonValueKind.Array)
+        {
+            foreach (var item in message.EnumerateArray())
+                if (IsToolCall(item)) return (default, "", default, true);
+            return null;
+        }
+        if (!IsToolCall(message) || !message.TryGetProperty("id", out var id)) return null;
+        if (!message.TryGetProperty("params", out var parameters) || parameters.ValueKind != JsonValueKind.Object ||
+            !parameters.TryGetProperty("name", out var name) || name.ValueKind != JsonValueKind.String)
+            return null;
+        var arguments = parameters.TryGetProperty("arguments", out var given) && given.ValueKind == JsonValueKind.Object
+            ? given
+            : EmptyObject;
+        return (id, name.GetString()!, arguments, false);
+    }
+
+    private static readonly JsonElement EmptyObject = JsonDocument.Parse("{}").RootElement.Clone();
+
+    private static bool IsToolCall(JsonElement message) =>
+        message.ValueKind == JsonValueKind.Object && message.TryGetProperty("method", out var method) &&
+        method.ValueKind == JsonValueKind.String && method.GetString() == "tools/call";
+
+    private static HttpResponseMessage Answer(HttpRequestMessage request, JsonElement id, JsonNode? answer)
+    {
+        var result = answer is JsonObject node
+            ? (JsonObject)node.DeepClone()
+            : new JsonObject
+            {
+                ["content"] = new JsonArray(new JsonObject
+                {
+                    ["type"] = "text",
+                    ["text"] = answer is JsonValue value && value.TryGetValue<string>(out var text)
+                        ? text
+                        : answer?.ToJsonString() ?? "null",
+                }),
+            };
+        if (request.Headers.TryGetValues("MCP-Protocol-Version", out var versions) &&
+            string.CompareOrdinal(versions.FirstOrDefault(), ResultTypes) >= 0 && !result.ContainsKey("resultType"))
+            result["resultType"] = "complete";
+        var reply = new JsonObject
+        {
+            ["jsonrpc"] = "2.0",
+            ["id"] = JsonNode.Parse(id.GetRawText()),
+            ["result"] = result,
+        };
+        return new HttpResponseMessage(HttpStatusCode.OK)
+        {
+            RequestMessage = request,
+            Content = new StringContent(reply.ToJsonString(), Encoding.UTF8, "application/json"),
+        };
+    }
+}

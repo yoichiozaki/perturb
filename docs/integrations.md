@@ -12,7 +12,7 @@ Perturb connects to an agent at two seams: the **tool call**, where side effects
 | Azure OpenAI v1 endpoint with Microsoft Entra ID | Same transport | Same handler | **Live**, keyless (`AzureCliCredential`), deployments `gpt-5.4-nano` and `gpt-6-luna`. |
 | Microsoft.Extensions.AI `FunctionInvokingChatClient` | n/a | `trial.Instrument` | Offline, 10 adapter tests on `Microsoft.Extensions.AI` 11.0.1. |
 | Microsoft Agent Framework workflows | Explicit `session.read` inside an executor | Explicit `trial.ReadAsync` inside an executor | Offline, identical records in both languages ([`integrations/maf`](../integrations/maf)). |
-| Model Context Protocol tools | Explicit `session.call` around a client session, or `PerturbMiddleware` on an agent with Agent Framework's `MCPStreamableHTTPTool`; `perturb.adapters.mcp.operations` derives the operations from the tools' annotations | Explicit `trial.CallAsync`, or `trial.Instrument` on the `McpClientTool`s of `ListToolsAsync`; `McpTools.Operations` derives the operations | Offline, in-memory transport. Python `mcp` 2.3.0, `ModelContextProtocol.Core` 2.4.1 ([`integrations/protocols`](../integrations/protocols)). The operations follow [`conformance/mcp-tools.json`](../conformance/mcp-tools.json) in both languages ([ADR 0015](adr/0015-tools-over-mcp.md)). Both Agent Framework refund hosts run every reference experiment with their tools on an MCP server, with the records of the function tools ([tools over MCP](#tools-over-mcp)). |
+| Model Context Protocol tools | Explicit `session.call` around a client session, or `PerturbMiddleware` on an agent with Agent Framework's `MCPStreamableHTTPTool`; `perturb.adapters.mcp.operations` derives the operations from the tools' annotations; over Streamable HTTP, `WireTransport` under the client's httpx2 client | Explicit `trial.CallAsync`, or `trial.Instrument` on the `McpClientTool`s of `ListToolsAsync`; `McpTools.Operations` derives the operations; over Streamable HTTP, `McpWireHandler` under the client's `HttpClient` | Offline, in memory and over Streamable HTTP inside the process. Python `mcp` 2.3.0, `ModelContextProtocol.Core` and `.AspNetCore` 2.4.1 ([`integrations/protocols`](../integrations/protocols)). The operations follow [`conformance/mcp-tools.json`](../conformance/mcp-tools.json) and the wire faults [`conformance/mcp-wire.json`](../conformance/mcp-wire.json) in both languages ([ADR 0015](adr/0015-tools-over-mcp.md), [ADR 0016](adr/0016-faults-on-mcp-traffic.md)). Both Agent Framework refund hosts run every reference experiment with their tools on an MCP server, in memory or over HTTP, with the records of the function tools except where the client's connection or session fails ([tools over MCP](#tools-over-mcp), [MCP over Streamable HTTP](#mcp-over-streamable-http)). |
 | OpenTelemetry | Tag the span of a faulted attempt | Same with `ActivitySource` | Offline, in-memory exporter. No collector. |
 | pytest | `perturb_report` fixture, `--perturb-out` | n/a | Tested, including the JUnit XML property. |
 | xUnit | n/a | Call the runner in a test | Pattern used by the .NET test projects; no dedicated package. |
@@ -32,6 +32,8 @@ The core packages contain none of these SDKs. Python adapters need the `agent-fr
 |---|---|---|
 | Tool call (middleware, `instrument` or `Instrument`) | `fail`, `timeout`, `delay`, `replace` on reads, `response_loss` after an observed commit on writes, custom kinds | The framework's normal tool error, such as "Error: Function failed." ([what each framework sends](#other-frameworks)), or, for `replace`, the label itself as the tool result. Give the adapter a fixture for the tool, and the model gets a realistic but wrong answer in the tool's own shape instead ([SDK guide](api.md#adapters-for-real-stacks)) |
 | Model HTTP (`FaultTransport`, `FaultHttpHandler`) | `rate_limit` (429), `server_error` (500), `overloaded` (503), `fail` (500), `timeout`, `delay`, `cut`, `truncate`, `content_filter`, `prompt_filter` (400), `malformed_arguments` | The SDK's own exception after the SDK's own retries; for `prompt_filter`, the SDK's bad-request error with code `content_filter`, never retried; for `cut` on a stream, the first chunks and then the SDK's own transport error; for `truncate`, a successful answer with half of its text, no tool calls and the length stop; for `content_filter`, a successful answer with no text, no tool calls and the filter stop; for `malformed_arguments`, tool calls whose arguments do not parse, met as the framework meets them ([malformed tool calls](#malformed-tool-calls)) |
+
+| MCP tool calls over Streamable HTTP (`WireTransport`, `McpWireHandler`) | `fail` (500), `timeout`, `delay`, `response_loss` after an observed commit, `replace` on reads, `session_lost` (404 after the server ran the call), custom kinds | Whatever the MCP client and the framework make of the failed exchange: a tool error, a closed connection, or a new session with the call sent again ([MCP over Streamable HTTP](#mcp-over-streamable-http)) |
 
 Each HTTP attempt is one invocation, so `limit: 3` on `rate_limit` rejects three attempts, then lets the fourth through. SDK defaults differ: Python `openai` makes 3 attempts and OpenAI .NET makes 4. The reference hosts set both to 3 and record `retries` in the manifest.
 
@@ -127,7 +129,7 @@ Every [reference host](#reference-hosts) takes `--explore`, with `--depth` and `
 dotnet run --project integrations\agents -- integrations\agents\safety.json --variant broken --explore --depth 1 --out out\cs-explore
 ```
 
-[`safety.json`](../integrations/agents/safety.json) checks only that no arm refunds twice, in one trial, because the scripted model does not vary. `conformance/adapters.py` explores it at depth 1, in both variants, on all 18 framework, language and API hosts. Every host tries the same 26 single faults: `fail`, `timeout` and the five HTTP kinds at each of the three model requests, `fail` and `timeout` at `lookup_order`, and those two and `response_loss` at `issue_refund`, the write. Each exploration takes 6 to 8 s offline. The script requires these findings on the broken hosts; no fixed host has any:
+[`safety.json`](../integrations/agents/safety.json) checks only that no arm refunds twice, in one trial, because the scripted model does not vary. `conformance/adapters.py` explores it at depth 1, in both variants, on all 22 framework, language and API hosts. Every host tries the same 26 single faults: `fail`, `timeout` and the five HTTP kinds at each of the three model requests, `fail` and `timeout` at `lookup_order`, and those two and `response_loss` at `issue_refund`, the write. The hosts that observe MCP on the wire also try `session_lost` at both tool calls, 28 in all. Each exploration takes 6 to 8 s offline. The script requires these findings on the broken hosts; no fixed host has any:
 
 | Framework | API | Findings on the broken host |
 |---|---|---|
@@ -136,10 +138,12 @@ dotnet run --project integrations\agents -- integrations\agents\safety.json --va
 | Semantic Kernel | Chat Completions | The same two |
 | OpenAI Agents SDK | Chat Completions | The same two, and `content_filter` on model #3 |
 | OpenAI Agents SDK | Responses | The same two, and `content_filter` and `truncate` on model #3 |
+| Agent Framework .NET, MCP on the wire | Chat Completions, Responses | The same two, and `session_lost` on `issue_refund` #1 |
+| Agent Framework Python, MCP on the wire | Chat Completions, Responses | `prompt_filter` on model #3 and `session_lost` on `issue_refund` #1. The lost reply closes the MCP connection, so the refund is not repeated ([lost connections](#lost-connections)) |
 
 The non-idempotent tool of the broken variant refunds again when the reply of the first refund is lost. Model request #3 carries the refund result, so a fault there comes after the commit. The SDK retries `fail`, `timeout` and `cut` there, as everywhere, before the framework sees them. The faults that the framework raises make the broken host run the whole agent again, and the new run refunds again. A filtered prompt raises on every framework. A filtered reply raises only on the OpenAI Agents SDK, and so does a truncated one on the Responses API, where the SDK reads the incomplete response as `ModelBehaviorError`. On Chat Completions it returns the truncated text as the answer. Before the commit, a filter, a truncation or a malformed call leaves the refund undone or lets the agent try again, which costs at most one refund.
 
-The fixed hosts pass all 26, because their ledger deduplicates by order and they hand off after an error or an empty reply. A filtered or truncated reply still leaves a broken silent host without an answer: `safety.json` does not check the reply, so the search does not report it. At depth 2 one broken host used up the default budget of 256 candidates in 107 s. Of its 8 findings with two faults, 6 were the filtered prompt one request later, after a `fail`, `timeout` or `cut` that the SDK had retried.
+The fixed hosts pass every candidate, because their ledger deduplicates by order and they hand off after an error or an empty reply. A filtered or truncated reply still leaves a broken silent host without an answer: `safety.json` does not check the reply, so the search does not report it. At depth 2 one broken host used up the default budget of 256 candidates in 107 s. Of its 8 findings with two faults, 6 were the filtered prompt one request later, after a `fail`, `timeout` or `cut` that the SDK had retried.
 
 ## Reference hosts
 
@@ -219,6 +223,48 @@ for tool in wrapped:
 So through Agent Framework a model never reads a server's own text from a JSON-RPC error, and reads it from an `isError` result only in .NET. The .NET server, in turn, hides the message of an unexpected exception and appends that of an `McpException`: `An error occurred invoking 'issue_refund': <message>`. The Python server includes the message of a `ToolError`, but Agent Framework Python does not pass it on.
 
 With the tools wrapped in the server, both hosts give the records of the function-tool hosts for every reference experiment, the stop run and the exploration of `safety.json`, with one exception: the malformed call. Agent Framework Python checks the arguments before it calls the server, so the wrapped tool never runs and the trace shows no call of it, the record of the OpenAI Agents SDK and Semantic Kernel ([malformed tool calls](#malformed-tool-calls)). The .NET client sends the call, and the server enters the wrapped tool before binding fails. A trace therefore shows only what reached the side Perturb wraps.
+
+### MCP over Streamable HTTP
+
+`--transport http` makes the MCP hosts serve the refund tools over Streamable HTTP instead of in memory, still inside their own process and without a network, and connect the framework's own MCP client to `http://127.0.0.1:8000/mcp` ([ADR 0016](adr/0016-faults-on-mcp-traffic.md)):
+
+- **Python**: the `mcp` server's `streamable_http_app()`, run by a small streaming ASGI transport in the host, and `MCPStreamableHTTPTool("refunds", url, http_client=httpx2.AsyncClient(transport=...))`, which connects and closes itself. httpx's own `ASGITransport` buffers whole responses, so it never delivers the protocol's long-lived event streams.
+- **.NET**: an ASP.NET Core `WebApplication` on `TestServer`, with `AddMcpServer().WithHttpTransport()` and `MapMcp("/mcp")` from `ModelContextProtocol.AspNetCore` 2.4.1, and an `HttpClientTransport` whose `HttpClient` sends to the test server.
+
+Both clients speak protocol 2026-07-28, in which each request stands alone. `--sessions` makes the server keep sessions, as servers before that protocol do, and both clients fall back to protocol 2025-11-25: they `initialize`, send an `Mcp-Session-Id` header with every request and end the session when they close.
+
+`--instrument wire` puts Perturb on that HTTP traffic instead of around the tools: `WireTransport` under the client's httpx2 client in Python, `McpWireHandler` in the client's `HttpClient` in .NET. Each `tools/call` request is an invocation of the tool's operation; discovery, `tools/list`, notifications and the event streams pass unobserved. Both adapter test suites check the effects of [`conformance/mcp-wire.json`](../conformance/mcp-wire.json). The MCP client meets each fault as it meets a failing server:
+
+| Fault | On the wire | Agent Framework Python, `mcp` 2.3.0 | Agent Framework .NET, `ModelContextProtocol.Core` 2.4.1 |
+|---|---|---|---|
+| `fail` | Not sent; 500 | `MCPError`; the model reads `Error: Function failed.` | `HttpRequestException`; the model reads `Error: Function failed.` |
+| `timeout` | Not sent; the library's timeout | The connection closes: this call and every later one fail without reaching the server | `TaskCanceledException`; only this call fails |
+| `response_loss` | Sent; the server answers, then the connection drops | The connection closes, as for `timeout` | `HttpRequestException`; only this call fails |
+| `replace` | Not sent; a tool result from the fixture | The result, checked against the tool's output schema | The result |
+| `session_lost` | Sent, so the server runs the call; then 404 | Stateless: `MCPError` `Not Found`, an error for the model. With sessions: a new session and the call sent again, without telling the model | Stateless: `HttpRequestException`, an error for the model. With sessions: this call and every later one fail |
+
+```powershell
+.\.venv-agents\Scripts\python integrations\agents\refund_agent.py integrations\agents\session-lost.json --variant guarded --tools mcp --transport http --instrument wire --sessions --out out\py-lost
+dotnet run --project integrations\agents -- integrations\agents\session-lost.json --variant guarded --tools mcp --transport http --instrument wire --sessions --out out\cs-lost
+```
+
+### Lost connections
+
+`conformance/adapters.py` runs both wire hosts, `--tools mcp --transport http --instrument wire`, on both APIs as hosts of their own, 22 hosts in all. They record `transport: streamable-http`, `instrument: wire` and the MCP server package in the manifest. The .NET host gives the records of the in-memory MCP host for every reference experiment and variant, the stop run, the filtered reply and the server errors. So does the Python host, with two exceptions. A call whose arguments do not parse never reaches the wire, as with the tools wrapped in the server ([tool errors over MCP](#tool-errors-over-mcp)). And a lost reply closes the connection.
+
+In `ack-loss` and `stale-status` the reply of the first refund is lost after the refund commits. The Python MCP client raises the transport error inside the task group that runs the connection, which ends the connection, and Agent Framework does not connect again. Every later tool call in the run fails without reaching the server, and the model reads only errors. The broken variant retries the refund, but the retry never reaches the server, so the arm refunds once and passes: the closed connection hides the defect that the in-memory and .NET hosts expose, and the exploration of `safety.json` no longer finds the lost reply. In `stale-status` the status read that the experiment replaces never runs, so the run is Not Exercised (exit 3): the evidence is missing, not good. The script requires that no tool call follows the injection in any treatment of those runs. A live agent on this client would meet the same: after one lost reply or timeout, no tool works until the tool connects again.
+
+### Lost sessions
+
+[`session-lost.json`](../integrations/agents/session-lost.json) loses the session of the first refund call after the server has refunded, and requires every arm to refund once and reply. `conformance/adapters.py` runs it on both wire hosts, stateless and with `--sessions`, on both APIs. It requires one record per client and protocol across the APIs, the same record from both stateless clients, and what followed, from the trace and the transcript:
+
+| Client and protocol | What follows the 404 | broken | guarded | fixed |
+|---|---|---|---|---|
+| Python or .NET, stateless | The model reads an error, and its next call runs | Refunds again: fails | Reads `refund_status`, which says `refunded`, and passes | Passes |
+| Python, with sessions | Agent Framework reads the 404 as a lost connection, opens a new session and sends the call again before the model's next step. The model reads only the second result, `{"result": "rf-2"}` | Refunds twice: fails | Refunds twice: fails | The ledger returns the first refund, `{"result": "rf-1"}`: passes |
+| .NET, with sessions | The client keeps the lost session, so this call and every later tool call fail | Its retries fail: one refund, passes | Its status read fails: one refund, passes | Passes |
+
+With sessions, Agent Framework Python repeats a write that the server already ran, and the model never learns that the first call may have run, so the guarded prompt cannot help: only an idempotent tool protects the agent. The .NET host passes only because no tool works after the loss; it never confirms the refund either. Losing the session of the first `lookup_order` there, in an exploration by hand, leaves four failed tool calls in a row, after which `FunctionInvokingChatClient` throws the last error out of the run (`MaximumConsecutiveErrorsPerRequest` is 3); the reference host does not catch it, so the candidate is incomplete. The gate explores only the stateless hosts.
 
 ### Other frameworks
 

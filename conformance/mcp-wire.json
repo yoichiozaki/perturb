@@ -1,0 +1,355 @@
+{
+  "about": "How perturb.adapters.mcp.WireTransport and McpWireHandler meet one HTTP request of an MCP Streamable HTTP client. Each case sends 'request' (a JSON-RPC body, with the MCP-Protocol-Version header when 'version' is given) through the adapter to a server that answers every tools/call with the 'served' result, every other request with an empty result, and counts each issue_refund call in the ledger that the write's commit probe reads. The scenario registers 'operations', injects 'fault', and passes 'fixture', when given, as lookup_order's fixture: it answers that value for any label. Both test suites check whether the server received the request ('sent'), what the client got ('status' and the JSON-RPC 'result', or 'error': timeout or response_ended), and the outcome and events of the last arm that ran: the treatment, or the control when it failed closed.",
+  "operations": {
+    "lookup_order": "read",
+    "issue_refund": "write",
+    "notify": "call"
+  },
+  "served": {
+    "content": [
+      {
+        "type": "text",
+        "text": "served"
+      }
+    ]
+  },
+  "cases": [
+    {
+      "about": "fail does not send the call and answers 500, as a failing server or gateway does.",
+      "request": {
+        "jsonrpc": "2.0",
+        "id": 7,
+        "method": "tools/call",
+        "params": {
+          "name": "issue_refund",
+          "arguments": {
+            "order": "order-1"
+          }
+        }
+      },
+      "fault": {
+        "operation": "issue_refund",
+        "kind": "fail"
+      },
+      "sent": false,
+      "status": 500,
+      "outcome": "Passed",
+      "events": [
+        ["call", "issue_refund"],
+        ["inject", "fail"]
+      ]
+    },
+    {
+      "about": "timeout does not send the call and raises the HTTP library's own timeout.",
+      "request": {
+        "jsonrpc": "2.0",
+        "id": 7,
+        "method": "tools/call",
+        "params": {
+          "name": "lookup_order",
+          "arguments": {
+            "order": "order-1"
+          }
+        }
+      },
+      "fault": {
+        "operation": "lookup_order",
+        "kind": "timeout"
+      },
+      "sent": false,
+      "error": "timeout",
+      "outcome": "Passed",
+      "events": [
+        ["call", "lookup_order"],
+        ["inject", "timeout"]
+      ]
+    },
+    {
+      "about": "response_loss sends the call, reads the server's whole answer, sees the write commit, and then raises the HTTP library's error for a response that ended early.",
+      "request": {
+        "jsonrpc": "2.0",
+        "id": 7,
+        "method": "tools/call",
+        "params": {
+          "name": "issue_refund",
+          "arguments": {
+            "order": "order-1"
+          }
+        }
+      },
+      "fault": {
+        "operation": "issue_refund",
+        "kind": "response_loss"
+      },
+      "sent": true,
+      "error": "response_ended",
+      "outcome": "Passed",
+      "events": [
+        ["call", "issue_refund"],
+        ["commit", "issue_refund"],
+        ["inject", "response_loss"]
+      ]
+    },
+    {
+      "about": "session_lost sends the call, so the server runs it and the write commits, and answers 404, as a server answers a session it no longer knows.",
+      "request": {
+        "jsonrpc": "2.0",
+        "id": 7,
+        "method": "tools/call",
+        "params": {
+          "name": "issue_refund",
+          "arguments": {
+            "order": "order-1"
+          }
+        }
+      },
+      "fault": {
+        "operation": "issue_refund",
+        "kind": "session_lost"
+      },
+      "sent": true,
+      "status": 404,
+      "outcome": "Passed",
+      "events": [
+        ["call", "issue_refund"],
+        ["inject", "session_lost"],
+        ["commit", "issue_refund"]
+      ]
+    },
+    {
+      "about": "session_lost acts on a read and a plain call too.",
+      "request": {
+        "jsonrpc": "2.0",
+        "id": 7,
+        "method": "tools/call",
+        "params": {
+          "name": "notify"
+        }
+      },
+      "fault": {
+        "operation": "notify",
+        "kind": "session_lost"
+      },
+      "sent": true,
+      "status": 404,
+      "outcome": "Passed",
+      "events": [
+        ["call", "notify"],
+        ["inject", "session_lost"]
+      ]
+    },
+    {
+      "about": "replace without a fixture answers the label as the result's single text content, without sending the call; protocol 2026-07-28 and later also state the result's type.",
+      "request": {
+        "jsonrpc": "2.0",
+        "id": 7,
+        "method": "tools/call",
+        "params": {
+          "name": "lookup_order",
+          "arguments": {
+            "order": "order-1"
+          }
+        }
+      },
+      "version": "2026-07-28",
+      "fault": {
+        "operation": "lookup_order",
+        "kind": "replace",
+        "value": "stale"
+      },
+      "sent": false,
+      "status": 200,
+      "result": {
+        "content": [
+          {
+            "type": "text",
+            "text": "stale"
+          }
+        ],
+        "resultType": "complete"
+      },
+      "outcome": "Passed",
+      "events": [
+        ["call", "lookup_order"],
+        ["inject", "replace"]
+      ]
+    },
+    {
+      "about": "A fixture's object answer is the CallToolResult itself, with any structured content; the session-based protocol states no result type.",
+      "request": {
+        "jsonrpc": "2.0",
+        "id": "call-7",
+        "method": "tools/call",
+        "params": {
+          "name": "lookup_order",
+          "arguments": {
+            "order": "order-1"
+          }
+        }
+      },
+      "version": "2025-11-25",
+      "fault": {
+        "operation": "lookup_order",
+        "kind": "replace",
+        "value": "stale"
+      },
+      "fixture": {
+        "content": [
+          {
+            "type": "text",
+            "text": "{\"status\":\"none\"}"
+          }
+        ],
+        "structuredContent": {
+          "status": "none"
+        }
+      },
+      "sent": false,
+      "status": 200,
+      "result": {
+        "content": [
+          {
+            "type": "text",
+            "text": "{\"status\":\"none\"}"
+          }
+        ],
+        "structuredContent": {
+          "status": "none"
+        }
+      },
+      "outcome": "Passed",
+      "events": [
+        ["call", "lookup_order"],
+        ["inject", "replace"]
+      ]
+    },
+    {
+      "about": "Any other fixture answer becomes the single text content, as compact JSON.",
+      "request": {
+        "jsonrpc": "2.0",
+        "id": 7,
+        "method": "tools/call",
+        "params": {
+          "name": "lookup_order",
+          "arguments": {
+            "order": "order-1"
+          }
+        }
+      },
+      "version": "2026-07-28",
+      "fault": {
+        "operation": "lookup_order",
+        "kind": "replace",
+        "value": "stale"
+      },
+      "fixture": [
+        1,
+        "none"
+      ],
+      "sent": false,
+      "status": 200,
+      "result": {
+        "content": [
+          {
+            "type": "text",
+            "text": "[1,\"none\"]"
+          }
+        ],
+        "resultType": "complete"
+      },
+      "outcome": "Passed",
+      "events": [
+        ["call", "lookup_order"],
+        ["inject", "replace"]
+      ]
+    },
+    {
+      "about": "A tool call that no fault targets runs as an invocation, and a write commits.",
+      "request": {
+        "jsonrpc": "2.0",
+        "id": 7,
+        "method": "tools/call",
+        "params": {
+          "name": "issue_refund",
+          "arguments": {
+            "order": "order-1"
+          }
+        }
+      },
+      "fault": {
+        "operation": "lookup_order",
+        "kind": "fail"
+      },
+      "sent": true,
+      "status": 200,
+      "result": {
+        "content": [
+          {
+            "type": "text",
+            "text": "served"
+          }
+        ]
+      },
+      "outcome": "Not Exercised",
+      "events": [
+        ["call", "issue_refund"],
+        ["commit", "issue_refund"]
+      ]
+    },
+    {
+      "about": "Every other request passes unobserved.",
+      "request": {
+        "jsonrpc": "2.0",
+        "id": 7,
+        "method": "tools/list"
+      },
+      "fault": {
+        "operation": "issue_refund",
+        "kind": "fail"
+      },
+      "sent": true,
+      "status": 200,
+      "result": {},
+      "outcome": "Not Exercised",
+      "events": []
+    },
+    {
+      "about": "A call to a tool the scenario did not register fails closed, without sending it.",
+      "request": {
+        "jsonrpc": "2.0",
+        "id": 7,
+        "method": "tools/call",
+        "params": {
+          "name": "drop_orders"
+        }
+      },
+      "fault": {
+        "operation": "issue_refund",
+        "kind": "fail"
+      },
+      "sent": false,
+      "outcome": "Infrastructure Error",
+      "events": []
+    },
+    {
+      "about": "A JSON-RPC batch that calls a tool fails closed, without sending it.",
+      "request": [
+        {
+          "jsonrpc": "2.0",
+          "id": 7,
+          "method": "tools/call",
+          "params": {
+            "name": "issue_refund"
+          }
+        }
+      ],
+      "fault": {
+        "operation": "issue_refund",
+        "kind": "fail"
+      },
+      "sent": false,
+      "outcome": "Infrastructure Error",
+      "events": []
+    }
+  ]
+}

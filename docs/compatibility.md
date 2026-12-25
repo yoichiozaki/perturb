@@ -37,6 +37,8 @@ Readers use case-sensitive keys and reject unknown fields. A new required field,
 
 1.7 adds Python's `perturb.adapters.mcp.operations` and C#'s `Perturb.Adapters.McpTools.Operations`, which derive operations from MCP tool annotations ([ADR 0015](adr/0015-tools-over-mcp.md)). Nothing else changes. The reference refund hosts, which are not shipped, now pin `mcp` 2.3.0 with `tenacity` 9.1.4 and `ModelContextProtocol.Core` 2.4.1 for `--tools mcp`.
 
+1.8 adds Python's `perturb.adapters.mcp.WireTransport` and C#'s `Perturb.Adapters.McpWireHandler`, which fail the tool calls of an MCP client on its Streamable HTTP traffic, and their custom kind `session_lost`, enabled with `perturb.adapters.mcp.INTERVENTIONS` or `McpWireHandler.Faults` ([ADR 0016](adr/0016-faults-on-mcp-traffic.md)). Exploration offers `session_lost` on every tool call through them, so an exploration of an agent on the wire runs more candidates than one that wraps its tools. Definitions, records and `explore.json` keep their shape, and nothing existing changed signature. The reference .NET refund host, which is not shipped, now also pins `ModelContextProtocol.AspNetCore` 2.4.1 and `Microsoft.AspNetCore.TestHost` 10.0.16 and references the ASP.NET Core shared framework for `--transport http`.
+
 ## Migrating from 0.1.0
 
 1. Old definitions run unchanged. A `v1alpha1` definition executes under v1 with the default 300,000 ms deadline and produces a v1 record. `perturb validate` marks it as legacy.

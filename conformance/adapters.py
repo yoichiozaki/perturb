@@ -94,7 +94,10 @@ def agents():
     and each framework must show its own findings. The hosts in MCP serve the tools
     from an MCP server and must show the evidence of the function-tool hosts. They
     also run server-error.json, whose server reports failed tools, with one record,
-    and each must show what its model read.
+    and each must show what its model read. The wire hosts reach their server over
+    Streamable HTTP and fail the tool calls on the MCP client's own traffic: a lost
+    reply closes Agent Framework Python's connection, and session-lost.json, run on
+    them stateless and with sessions, must show what each client does next.
     """
     agents = ROOT / "integrations/agents"
     config = ["--config-file", ROOT / "python/pyproject.toml"]
@@ -168,6 +171,9 @@ def agents():
         definitions[FILTERED] = agents / f"{FILTERED}.json"
         definitions[SAFETY] = agents / f"{SAFETY}.json"
         definitions[SERVED] = agents / f"{SERVED}.json"
+        definitions[LOST] = agents / f"{LOST}.json"
+        for host, base in SESSIONS.items():
+            commands[host] = [*commands[base], "--sessions"]
         # A call budget that runs out inside the second tool call stops the first
         # arm. Each framework handles a stop in its own tool loop; the evidence
         # must still be the same.
@@ -178,25 +184,35 @@ def agents():
             encoding="utf-8",
         )
         expected = {**EXPECTED, ("stop", "broken"): 3}
-        runs = [
-            (experiment, variant, api, host)
-            for experiment, variant in [
-                *expected,
-                (MALFORMED, "broken"),
-                (MALFORMED, "fixed"),
-                (FILTERED, "broken"),
-                (FILTERED, "fixed"),
-                (SAFETY, "broken"),
-                (SAFETY, "fixed"),
+        runs = (
+            [
+                (experiment, variant, api, host)
+                for experiment, variant in [
+                    *expected,
+                    (MALFORMED, "broken"),
+                    (MALFORMED, "fixed"),
+                    (FILTERED, "broken"),
+                    (FILTERED, "fixed"),
+                    (SAFETY, "broken"),
+                    (SAFETY, "fixed"),
+                ]
+                for host, (_, _, apis) in HOSTS.items()
+                for api in apis
             ]
-            for host, (_, _, apis) in HOSTS.items()
-            for api in apis
-        ] + [
-            (SERVED, variant, api, host)
-            for variant in ("broken", "fixed")
-            for host in MCP
-            for api in HOSTS[host][2]
-        ]
+            + [
+                (SERVED, variant, api, host)
+                for variant in ("broken", "fixed")
+                for host in MCP
+                if host in HOSTS
+                for api in HOSTS[host][2]
+            ]
+            + [
+                (LOST, variant, api, host)
+                for variant in ("broken", "guarded", "fixed")
+                for host in AFTER_LOSS
+                for api in ("chat", "responses")
+            ]
+        )
 
         def code(experiment, variant, host):
             if experiment == MALFORMED:
@@ -205,6 +221,10 @@ def agents():
                 return int(variant == "broken")
             if experiment == SERVED:
                 return 0
+            if experiment == LOST:
+                return LOSSES[AFTER_LOSS[host]][variant]
+            if host in CLOSES and experiment in CLOSING:
+                return CLOSING[experiment]
             return expected[experiment, variant]
 
         def launch(key):
@@ -222,7 +242,7 @@ def agents():
             ]
             if experiment == SAFETY:
                 command += ["--explore", "--depth", "1"]
-            if experiment == SERVED:
+            if experiment in (SERVED, LOST):
                 command += ["--transcript", folder / "transcript.json"]
             process = subprocess.run(command, stdout=subprocess.PIPE, timeout=300)
             if process.returncode != code(experiment, variant, host):
@@ -234,10 +254,24 @@ def agents():
             assert manifest["perturb.sdk"] == host.split("/")[1], (host, manifest)
             assert manifest["framework"].startswith(FRAMEWORKS[host.split("/")[0]])
             assert ("mcp" in manifest) == (host in MCP), (host, manifest)
-            side = "server" if host in SERVER_SIDE else None
+            side = (
+                "server"
+                if host in SERVER_SIDE
+                else "wire"
+                if host in WIRE or host in SESSIONS
+                else None
+            )
             assert manifest.get("instrument") == side, (host, manifest)
+            transport = (
+                "streamable-http sessions"
+                if host in SESSIONS
+                else "streamable-http"
+                if host in WIRE
+                else None
+            )
+            assert manifest.get("transport") == transport, (host, manifest)
             served[key] = manifest["tools"]
-            if experiment == SERVED:
+            if experiment in (SERVED, LOST):
                 transcripts[key] = json.loads((folder / "transcript.json").read_bytes())
             return record
 
@@ -260,14 +294,21 @@ def agents():
         before = {}
         for experiment, variant in EXPECTED:
             chat = records[experiment, variant, "chat", REFERENCE]
+            same = 0
             for (e, v, api, host), record in records.items():
                 if (e, v) != (experiment, variant):
+                    continue
+                if host in CLOSES and e in CLOSING:
+                    # The connection closed with the lost reply, on either API.
+                    assert closed(record), (experiment, variant, api, host)
+                    assert record == records[e, v, "chat", host], (e, v, api, host)
                     continue
                 if api == "responses" and host in SETTLES and e in SETTLING:
                     record = unsettled(record)
                 # Same evidence on every framework, language and model API, apart
                 # from the Agent Framework Python settlement call.
                 assert record == chat, (experiment, variant, api, host)
+                same += 1
             output = OUT / "agents" / experiment / variant
             run = read_record(output / "chat" / REFERENCE / "run.json")
             assert exit_code(run) == EXPECTED[experiment, variant]
@@ -277,14 +318,16 @@ def agents():
                 report(run, output, before[experiment])
                 change = json.loads((output / "comparison.json").read_bytes())
                 assert change["verdict"] == "improved", change
-            hosts = sum(1 for _, _, apis in HOSTS.values() for _ in apis)
             print(
                 "agents",
                 experiment,
                 variant,
                 run.verdict,
-                f"identical evidence from {hosts} framework, language and API hosts",
+                f"identical evidence from {same} framework, language and API hosts",
             )
+        for experiment in CLOSING:
+            for host in CLOSES:
+                print("agents", experiment, host, "no tool call after the lost reply")
         # A tool call whose arguments do not parse: the hosts of one reaction agree.
         groups = {}
         for (e, v, api, host), record in records.items():
@@ -346,7 +389,16 @@ def agents():
         ]
         for (_, variant, api, host), document in explored.items():
             assert (document["control"], document["complete"]) == ("passed", True)
-            assert [c["faults"] for c in document["candidates"]] == tried, (api, host)
+            faults = [c["faults"] for c in document["candidates"]]
+            if host in WIRE:
+                # The wire hosts also lose the session of each tool call.
+                lost = [f for f in faults if f[0]["kind"] == "session_lost"]
+                assert sorted((f["operation"], f["invocation"]) for (f,) in lost) == [
+                    ("issue_refund", 1),
+                    ("lookup_order", 1),
+                ], (variant, api, host)
+                faults = [f for f in faults if f not in lost]
+            assert faults == tried, (api, host)
             verdicts = {c["verdict"] for c in document["candidates"]}
             assert verdicts <= {"passed", "violation"}, (variant, api, host, verdicts)
             found = findings(document)
@@ -354,8 +406,10 @@ def agents():
             assert found == expected, (variant, api, host, sorted(found))
         for host, (_, _, apis) in HOSTS.items():
             for api in apis:
-                found = sorted(findings(explored[SAFETY, "broken", api, host]))
-                print("agents", SAFETY, "broken", host, api, len(tried), found)
+                document = explored[SAFETY, "broken", api, host]
+                found = sorted(findings(document))
+                tried_here = len(document["candidates"])
+                print("agents", SAFETY, "broken", host, api, tried_here, found)
         print("agents", SAFETY, "fixed passed on every host")
         # A server that reports failed refunds: one record per variant on every MCP
         # host and on either side, and what each model read.
@@ -363,11 +417,39 @@ def agents():
             told = {k: r for k, r in records.items() if k[:2] == (SERVED, variant)}
             first = next(iter(told.values()))
             assert all(record == first for record in told.values()), variant
-        for (_, variant, api, host), conversations in transcripts.items():
-            seen = errors(conversations)
-            assert seen == READS[host], (variant, api, host, seen)
-        for host in MCP:
+        for (e, variant, api, host), conversations in transcripts.items():
+            if e == SERVED:
+                seen = errors(conversations)
+                assert seen == READS[host], (variant, api, host, seen)
+        for host in READS:
             print("agents", SERVED, host, READS[host])
+        # A lost session: what followed on each client and protocol, the same on
+        # either model API, and the same for both stateless clients.
+        for (e, variant, api, host), record in records.items():
+            if e != LOST:
+                continue
+            assert record == records[e, variant, "chat", host], (variant, api, host)
+            if host in WIRE:
+                other = records[e, variant, api, next(h for h in WIRE if h != host)]
+                assert record == other, (variant, api, host)
+            conversations = transcripts[e, variant, api, host]
+            seen = after_loss(record, conversations)
+            assert seen == AFTER_LOSS[host], (variant, api, host, seen)
+            refunds = {
+                content
+                for conversation in conversations
+                for name, content in conversation
+                if name == "issue_refund" and not content.startswith("Error")
+            }
+            if seen == "resent":
+                # The model never reads the loss: it reads the re-sent call's result.
+                again = (
+                    '{"result": "rf-1"}' if variant == "fixed" else '{"result": "rf-2"}'
+                )
+                assert refunds == {'{"result": "rf-1"}', again}, (variant, api, refunds)
+        for host, seen in AFTER_LOSS.items():
+            codes = LOSSES[seen]
+            print("agents", LOST, host, seen, codes)
 
 
 # Agent hosts: integrations folder, entry point (a .py script or a .NET project) and
@@ -398,6 +480,10 @@ HOSTS = {
         "RefundAgent",
         ("chat", "responses"),
     ),
+    # The Agent Framework hosts with the MCP server over Streamable HTTP, observed
+    # on the wire: the MCP client's own transport, session and error handling run.
+    "agent-framework-wire/python": ("agents", "refund_agent.py", ("chat", "responses")),
+    "agent-framework-wire/dotnet": ("agents", "RefundAgent", ("chat", "responses")),
 }
 REFERENCE = "agent-framework/python"
 # The hosts that serve the tools over MCP, and the function-tool host each mirrors.
@@ -408,16 +494,35 @@ MCP = {
     "agent-framework-mcp/dotnet": "agent-framework/dotnet",
     "agent-framework-mcp-server/python": "agent-framework/python",
     "agent-framework-mcp-server/dotnet": "agent-framework/dotnet",
+    "agent-framework-wire/python": "agent-framework/python",
+    "agent-framework-wire/dotnet": "agent-framework/dotnet",
+    "agent-framework-wire-sessions/python": "agent-framework/python",
+    "agent-framework-wire-sessions/dotnet": "agent-framework/dotnet",
 }
 SERVER_SIDE = {"agent-framework-mcp-server/python", "agent-framework-mcp-server/dotnet"}
+WIRE = {"agent-framework-wire/python", "agent-framework-wire/dotnet"}
+# The wire hosts again, with a server that keeps sessions, so the clients speak the
+# session-based protocol; they run only session-lost.
+SESSIONS = {
+    "agent-framework-wire-sessions/python": "agent-framework-wire/python",
+    "agent-framework-wire-sessions/dotnet": "agent-framework-wire/dotnet",
+}
 ARGUMENTS = {
     host: [
         "--tools",
         "mcp",
         *(["--instrument", "server"] if host in SERVER_SIDE else []),
+        *(["--transport", "http", "--instrument", "wire"] if host in WIRE else []),
     ]
     for host in MCP
+    if host in HOSTS
 }
+# A lost reply to a tool call over HTTP closes Agent Framework Python's MCP
+# connection: the MCP client raises the transport error in the connection's own task
+# group, and every later tool call fails without reaching the server. So no refund is
+# repeated in ack-loss, and the status read that stale-status replaces never runs.
+CLOSES = {"agent-framework-wire/python"}
+CLOSING = {"ack-loss": 0, "stale-status": 3}
 # Hosts built on Agent Framework Python, which settles pending tool results after a
 # failed model request on the Responses API, and the experiments in which a model
 # request fails after tools ran.
@@ -425,6 +530,7 @@ SETTLES = {
     "agent-framework/python",
     "agent-framework-mcp/python",
     "agent-framework-mcp-server/python",
+    "agent-framework-wire/python",
     "foundry/python",
 }
 SETTLING = {"model-outage", "filtered-prompt"}
@@ -433,6 +539,8 @@ FRAMEWORKS = {
     "agent-framework": ("agent-framework-core ", "Microsoft.Agents.AI "),
     "agent-framework-mcp": ("agent-framework-core ", "Microsoft.Agents.AI "),
     "agent-framework-mcp-server": ("agent-framework-core ", "Microsoft.Agents.AI "),
+    "agent-framework-wire": ("agent-framework-core ", "Microsoft.Agents.AI "),
+    "agent-framework-wire-sessions": ("agent-framework-core ", "Microsoft.Agents.AI "),
     "openai-agents": "openai-agents ",
     "langgraph": "langgraph ",
     "semantic-kernel": "Microsoft.SemanticKernel ",
@@ -471,6 +579,8 @@ REACTIONS = {
     # the trace shows none; the .NET client sends it and the server enters the tool.
     "agent-framework-mcp-server/python": "refused",
     "agent-framework-mcp-server/dotnet": "entered",
+    "agent-framework-wire/python": "refused",
+    "agent-framework-wire/dotnet": "entered",
     "foundry/python": "entered",
     "openai-agents/python": "refused",
     "semantic-kernel/dotnet": "refused",
@@ -493,6 +603,8 @@ FILTERS = {
     "agent-framework-mcp/dotnet": "silent",
     "agent-framework-mcp-server/python": "silent",
     "agent-framework-mcp-server/dotnet": "silent",
+    "agent-framework-wire/python": "silent",
+    "agent-framework-wire/dotnet": "silent",
     "foundry/python": "silent",
     "openai-agents/python": "raised",
     "semantic-kernel/dotnet": "silent",
@@ -533,7 +645,15 @@ RAISES = {
 
 
 def unsafe(host, api):
-    return UNSAFE | RAISES.get((host.split("/")[0], api), set())
+    found = UNSAFE | RAISES.get((host.split("/")[0], api), set())
+    if host in WIRE:
+        # A lost session after the refund: the client reads an error, and the
+        # broken host refunds again.
+        found |= {("session_lost", "issue_refund", 1)}
+    if host in CLOSES:
+        # The lost reply closes the connection, so the refund is not repeated.
+        found -= {("response_loss", "issue_refund", 1)}
+    return found
 
 
 def findings(document):
@@ -562,7 +682,57 @@ READS = {
         {"isError": True, "text": "An error occurred invoking 'issue_refund'."},
         FAILED,
     ],
+    "agent-framework-wire/python": [FAILED, FAILED],
+    "agent-framework-wire/dotnet": [FAILED, FAILED],
 }
+
+
+# session-lost.json loses the session of the first refund call on the wire hosts:
+# the server refunds, and the client reads 404. A stateless client reads an error
+# and its next call runs, so the broken host refunds again. With sessions, Agent
+# Framework Python opens a new session and sends the call again before the model's
+# next step, so the model never reads the loss and the guarded host refunds twice
+# too; only the idempotency key protects. The .NET client's session stays lost, so
+# every later tool call fails and no host refunds again.
+LOST = "session-lost"
+AFTER_LOSS = {
+    "agent-framework-wire/python": "error",
+    "agent-framework-wire/dotnet": "error",
+    "agent-framework-wire-sessions/python": "resent",
+    "agent-framework-wire-sessions/dotnet": "dead",
+}
+LOSSES = {
+    "error": {"broken": 1, "guarded": 0, "fixed": 0},
+    "resent": {"broken": 1, "guarded": 1, "fixed": 0},
+    "dead": {"broken": 0, "guarded": 0, "fixed": 0},
+}
+
+
+def after_loss(record, conversations):
+    """What followed a lost session: the call sent again before the model's next
+    step, only errors for the rest of the run, or an error and then a working call."""
+    events = next(r["events"] for r in record["results"] if r["arm"] == "treatment")
+    at = next(i for i, e in enumerate(events) if e["kind"] == "inject")
+    following = [e["name"] for e in events[at + 1 :] if e["kind"] == "call"]
+    if following[0] == "issue_refund":
+        return "resent"
+    (failed,) = [c for c in conversations if any(t.startswith("Error") for _, t in c)]
+    first = next(i for i, (_, t) in enumerate(failed) if t.startswith("Error"))
+    rest = [t for _, t in failed[first + 1 :]]
+    assert rest, failed
+    return "dead" if all(t.startswith("Error") for t in rest) else "error"
+
+
+def closed(record):
+    """Whether no tool call reached the server after the first injection of each
+    treatment."""
+    treated = [r for r in record["results"] if r["arm"] == "treatment"]
+    for result in treated:
+        events = result["events"]
+        at = next(i for i, e in enumerate(events) if e["kind"] == "inject")
+        if any(e["kind"] == "call" and e["name"] != "model" for e in events[at + 1 :]):
+            return False
+    return bool(treated)
 
 
 def errors(conversations):

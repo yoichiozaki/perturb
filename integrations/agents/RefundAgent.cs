@@ -9,7 +9,11 @@
 // issue_refund, and the agent calls them through the MCP client; the operations come from the server's annotations.
 // With "--instrument server" Perturb wraps the server's tools instead of the client's, so a fault fails inside the
 // server, which reports it to the client: as a result with isError, or, for the host's rpc_error kind, as a JSON-RPC
-// error. "--transcript <file>" writes the tool results the scripted model read.
+// error. "--transport http" serves the tools over Streamable HTTP in the same process, through ASP.NET Core's test
+// server, with no socket, and "--sessions" serves the session-based protocol that servers before 2026-07-28 speak.
+// With "--instrument wire" Perturb observes the tool calls on that HTTP traffic instead of wrapping any tool, so the
+// MCP client's own transport, session and error handling meet the faults. "--transcript <file>" writes the tool
+// results the scripted model read.
 using System.ClientModel;
 using System.ClientModel.Primitives;
 using System.IO.Pipelines;
@@ -20,6 +24,11 @@ using System.Text.Json;
 using System.Text.Json.Nodes;
 using Azure.Identity;
 using Microsoft.Agents.AI;
+using Microsoft.AspNetCore.Builder;
+using Microsoft.AspNetCore.Hosting;
+using Microsoft.AspNetCore.TestHost;
+using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.AI;
 using ModelContextProtocol;
 using ModelContextProtocol.Client;
@@ -37,12 +46,13 @@ var operations = options.Tools == "mcp" ? await RefundScenario.ServedOperationsA
 var registry = new ScenarioRegistry();
 registry.Register("agent-refund", operations,
     variant => new RefundScenario(variant, Clients.Factory(options.Model, options.Api), options.Tools,
-        options.Instrument));
-// The HTTP kinds, and the kind that answers a server tool call with a JSON-RPC error.
+        options.Instrument, options.Transport, options.Sessions));
+// The HTTP kinds, the MCP wire kind, and the kind that answers a server tool call with a JSON-RPC error.
 var faults = new Dictionary<string, FaultHandler>(FaultHttpHandler.Faults)
 {
     ["rpc_error"] = (_, _) => ValueTask.FromResult(FaultEffect.Fail),
 };
+foreach (var (kind, handler) in McpWireHandler.Faults) faults[kind] = handler;
 var runner = new Runner(registry, faults);
 var experiment = runner.Parse(File.ReadAllText(options.Experiment));
 if (options.Explore)
@@ -69,7 +79,12 @@ var manifest = new Dictionary<string, string>
     ["retries"] = Clients.Retries.ToString(System.Globalization.CultureInfo.InvariantCulture),
 };
 if (options.Tools == "mcp") manifest["mcp"] = $"ModelContextProtocol.Core {Clients.Version(typeof(McpClient))}";
-if (options.Instrument == "server") manifest["instrument"] = "server";
+if (options.Instrument != "client") manifest["instrument"] = options.Instrument;
+if (options.Transport == "http")
+{
+    manifest["transport"] = options.Sessions ? "streamable-http sessions" : "streamable-http";
+    manifest["mcp.server"] = $"ModelContextProtocol.AspNetCore {Clients.Version(typeof(HttpMcpServerBuilderExtensions))}";
+}
 if (options.Commit is { } commit) manifest["commit"] = commit;
 var result = await runner.RunAsync(experiment, options.Variant, manifest: manifest);
 Reports.Write(result, options.Out);
@@ -87,13 +102,14 @@ Console.WriteLine(line.ToJsonString());
 return result.ExitCode;
 
 sealed record Arguments(string Experiment, string Variant, string Model, string Api, string Tools,
-    string Instrument, string Out, string? Transcript, string? Commit, bool Explore, int Depth, int Budget)
+    string Instrument, string Transport, bool Sessions, string Out, string? Transcript, string? Commit, bool Explore,
+    int Depth, int Budget)
 {
     public static Arguments Parse(string[] args)
     {
         string? experiment = null, variant = null, model = "scripted", api = "chat", tools = "function",
-            instrument = "client", output = null, transcript = null, commit = null;
-        bool explore = false;
+            instrument = "client", transport = "memory", output = null, transcript = null, commit = null;
+        bool explore = false, sessions = false;
         int depth = 2, budget = 256;
         for (int i = 0; i < args.Length; i++)
         {
@@ -104,6 +120,8 @@ sealed record Arguments(string Experiment, string Variant, string Model, string 
                 case "--api": api = args[++i]; break;
                 case "--tools": tools = args[++i]; break;
                 case "--instrument": instrument = args[++i]; break;
+                case "--transport": transport = args[++i]; break;
+                case "--sessions": sessions = true; break;
                 case "--out": output = args[++i]; break;
                 case "--transcript": transcript = args[++i]; break;
                 case "--commit": commit = args[++i]; break;
@@ -114,11 +132,13 @@ sealed record Arguments(string Experiment, string Variant, string Model, string 
             }
         }
         if (experiment is null || variant is not ("broken" or "guarded" or "fixed") || api is not ("chat" or "responses")
-            || tools is not ("function" or "mcp") || instrument is not ("client" or "server")
-            || (instrument == "server" && tools != "mcp") || output is null)
-            throw new ArgumentException("Usage: RefundAgent <experiment.json> --variant broken|guarded|fixed [--model scripted|<deployment>] [--api chat|responses] [--tools function|mcp [--instrument client|server]] --out <dir> [--transcript <file>] [--commit <sha>] [--explore [--depth N] [--budget N]]");
-        return new(experiment, variant, model, api, tools, instrument, output, transcript, commit, explore, depth,
-            budget);
+            || tools is not ("function" or "mcp") || instrument is not ("client" or "server" or "wire")
+            || transport is not ("memory" or "http") || (instrument == "server" && tools != "mcp")
+            || (transport == "http" && tools != "mcp") || (instrument == "wire" && transport != "http")
+            || (sessions && transport != "http") || output is null)
+            throw new ArgumentException("Usage: RefundAgent <experiment.json> --variant broken|guarded|fixed [--model scripted|<deployment>] [--api chat|responses] [--tools function|mcp [--transport memory|http [--sessions]] [--instrument client|server|wire]] --out <dir> [--transcript <file>] [--commit <sha>] [--explore [--depth N] [--budget N]]");
+        return new(experiment, variant, model, api, tools, instrument, transport, sessions, output, transcript, commit,
+            explore, depth, budget);
     }
 }
 
@@ -138,8 +158,8 @@ sealed class Ledger
 
 sealed record Order(string customer, int amount_cents, int age_days);
 
-sealed class RefundScenario(string variant, Func<Trial, (IChatClient Client, Meter Meter)> create, string transport,
-    string instrument) : IScenario
+sealed class RefundScenario(string variant, Func<Trial, (IChatClient Client, Meter Meter)> create, string tools,
+    string instrument, string transport = "memory", bool sessions = false) : IScenario
 {
     public static readonly Dictionary<string, OperationKind> Operations = new()
     {
@@ -201,6 +221,16 @@ sealed class RefundScenario(string variant, Func<Trial, (IChatClient Client, Met
         : throw new ArgumentException($"No refund_status fixture for '{label}'.", nameof(label));
 
     /// <summary>
+    /// The same answer on the wire: the result the server sends for it, whose text is the tool's return value as JSON.
+    /// </summary>
+    private static JsonNode? ServedStatus(string label, JsonElement arguments) => label == "stale"
+        ? new JsonObject
+        {
+            ["content"] = new JsonArray(new JsonObject { ["type"] = "text", ["text"] = JsonValue.Create("none").ToJsonString() }),
+        }
+        : throw new ArgumentException($"No refund_status fixture for '{label}'.", nameof(label));
+
+    /// <summary>
     /// The operations of the refund server's tools, from their annotations. Listing the tools does not call them, so
     /// they need no trial.
     /// </summary>
@@ -244,30 +274,77 @@ sealed class RefundScenario(string variant, Func<Trial, (IChatClient Client, Met
         }
     }
 
+    /// <summary>
+    /// Serves the tools over Streamable HTTP from ASP.NET Core's test server in this process, with no socket, and runs
+    /// <paramref name="use"/> with a client connected through <paramref name="wrap"/> of the server's handler. With
+    /// <paramref name="sessions"/> the server keeps sessions, so it speaks the protocol before 2026-07-28.
+    /// </summary>
+    private static async Task<T> ServeHttpAsync<T>(IEnumerable<AIFunction> functions, bool sessions,
+        Func<HttpMessageHandler, HttpMessageHandler> wrap, Func<McpClient, CancellationToken, Task<T>> use,
+        CancellationToken cancellationToken)
+    {
+        var builder = WebApplication.CreateSlimBuilder();
+        builder.Logging.ClearProviders();
+        builder.WebHost.UseTestServer();
+        builder.Services.AddMcpServer()
+            .WithHttpTransport(o => o.Stateless = !sessions)
+            .WithTools([.. functions.Select(f =>
+                McpServerTool.Create(f, new() { Name = f.Name, ReadOnly = f.Name != "issue_refund" }))]);
+        await using var app = builder.Build();
+        app.MapMcp("/mcp");
+        await app.StartAsync(cancellationToken);
+        try
+        {
+            var server = app.GetTestServer();
+            using var http = new HttpClient(wrap(server.CreateHandler()));
+            await using var mcp = await McpClient.CreateAsync(new HttpClientTransport(new()
+            {
+                Endpoint = new Uri(server.BaseAddress, "mcp"),
+                TransportMode = HttpTransportMode.StreamableHttp,
+            }, http), cancellationToken: cancellationToken);
+            return await use(mcp, cancellationToken);
+        }
+        finally
+        {
+            await app.StopAsync(CancellationToken.None);
+        }
+    }
+
     public async Task<IReadOnlyDictionary<string, int>> ExecuteAsync(Trial trial, CancellationToken cancellationToken)
     {
         var ledger = new Ledger();
         var (client, meter) = create(trial);
+        Dictionary<string, CommitProbe> commits = new() { ["issue_refund"] = _ => new(ledger.Entries.Count) };
         IReadOnlyList<AIFunction> Instrumented(IEnumerable<AIFunction> functions) => trial.Instrument(functions,
-            new Dictionary<string, CommitProbe> { ["issue_refund"] = _ => new(ledger.Entries.Count) },
-            new Dictionary<string, ToolFixture> { ["refund_status"] = StaleStatus });
+            commits, new Dictionary<string, ToolFixture> { ["refund_status"] = StaleStatus });
         var functions = Tools(trial, ledger, variant);
-        if (transport == "function")
+        if (tools == "function")
+        {
             await ConverseAsync(trial, client, Instrumented(functions), ledger, cancellationToken);
-        else if (instrument == "client")
-            await ServeAsync(functions, async (mcp, token) =>
-            {
-                await ConverseAsync(trial, client, Instrumented(await mcp.ListToolsAsync(cancellationToken: token)),
-                    ledger, token);
-                return true;
-            }, cancellationToken);
+            return new Dictionary<string, int> { ["refunds"] = ledger.Count("order-1"), ["tokens"] = meter.Tokens };
+        }
+        // The server runs the instrumented tools when Perturb wraps them there, and the client's are then plain, as
+        // they are when Perturb observes the wire.
+        IEnumerable<AIFunction> served = instrument == "server"
+            ? Instrumented(functions).Select(f => new Answering(f))
+            : functions;
+        async Task<bool> Use(McpClient mcp, CancellationToken token)
+        {
+            IEnumerable<AIFunction> listed = await mcp.ListToolsAsync(cancellationToken: token);
+            await ConverseAsync(trial, client, instrument == "client" ? Instrumented(listed) : listed, ledger, token);
+            return true;
+        }
+        if (transport == "memory")
+            await ServeAsync(served, Use, cancellationToken);
         else
-            // The server runs the instrumented tools, and the client's are plain.
-            await ServeAsync(Instrumented(functions).Select(f => new Answering(f)), async (mcp, token) =>
-            {
-                await ConverseAsync(trial, client, await mcp.ListToolsAsync(cancellationToken: token), ledger, token);
-                return true;
-            }, cancellationToken);
+            await ServeHttpAsync(served, sessions, inner => instrument == "wire"
+                ? new McpWireHandler(trial, inner,
+                    new Dictionary<string, Func<CancellationToken, ValueTask<object?>>>
+                    {
+                        ["issue_refund"] = _ => new(ledger.Entries.Count),
+                    },
+                    new Dictionary<string, Func<string, JsonElement, JsonNode?>> { ["refund_status"] = ServedStatus })
+                : inner, Use, cancellationToken);
         return new Dictionary<string, int> { ["refunds"] = ledger.Count("order-1"), ["tokens"] = meter.Tokens };
     }
 

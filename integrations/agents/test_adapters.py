@@ -14,6 +14,8 @@ from agent_framework import Agent
 from agent_framework.openai import OpenAIChatCompletionClient
 from perturb import Check, Experiment, Fault, Session, explore, run
 from perturb.adapters.agent_framework import PerturbMiddleware
+from perturb.adapters.mcp import INTERVENTIONS as WIRE
+from perturb.adapters.mcp import WireTransport
 from perturb.adapters.transport import INTERVENTIONS, FaultTransport
 
 PLAN = Experiment(
@@ -747,3 +749,144 @@ def test_stop_inside_a_tool_is_not_turned_into_a_tool_error():
 
     control = execute(PLAN, scenario, {"halt": "call", "model": "call"}).results[0]
     assert (control.outcome, control.issues) == ("Aborted", ("aborted",))
+
+
+WIRE_CASES = json.loads(
+    (Path(__file__).parents[2] / "conformance/mcp-wire.json").read_bytes()
+)
+
+
+@pytest.mark.parametrize(
+    "case", WIRE_CASES["cases"], ids=[c["about"][:48] for c in WIRE_CASES["cases"]]
+)
+def test_wire_faults_meet_mcp_http_requests_as_the_conformance_file_says(case):
+    ledger: list[str] = []
+    sent: list[object] = []
+    got: list[dict[str, object]] = []
+
+    def server(request: httpx2.Request) -> httpx2.Response:
+        message = json.loads(request.content)
+        sent.append(message)
+        if isinstance(message, dict) and message.get("method") == "tools/call":
+            if message["params"]["name"] == "issue_refund":
+                ledger.append("refunded")
+            result = WIRE_CASES["served"]
+        else:
+            result = {}
+        return httpx2.Response(
+            200, json={"jsonrpc": "2.0", "id": message.get("id"), "result": result}
+        )
+
+    async def scenario(session):
+        ledger.clear()
+        sent.clear()
+        fixtures = (
+            {"lookup_order": lambda label, arguments: case["fixture"]}
+            if "fixture" in case
+            else None
+        )
+        wire = WireTransport(
+            session,
+            httpx2.MockTransport(server),
+            commits={"issue_refund": lambda: len(ledger)},
+            fixtures=fixtures,
+        )
+        headers = {"mcp-protocol-version": case["version"]} if "version" in case else {}
+        seen: dict[str, object] = {}
+        async with httpx2.AsyncClient(transport=wire) as http:
+            try:
+                response = await http.post(
+                    "http://127.0.0.1/mcp", json=case["request"], headers=headers
+                )
+            except httpx2.ReadTimeout:
+                seen["error"] = "timeout"
+            except httpx2.RemoteProtocolError:
+                seen["error"] = "response_ended"
+            except Exception:  # noqa: BLE001 - a client that swallows errors
+                seen["error"] = "infrastructure"
+            else:
+                seen["status"] = response.status_code
+                if response.status_code == 200:
+                    reply = response.json()
+                    assert reply["id"] == case["request"]["id"]
+                    seen["result"] = reply["result"]
+        seen["sent"] = bool(sent)
+        got.append(seen)
+        return {"done": 1}
+
+    fault = case["fault"]
+    plan = replace(
+        PLAN,
+        faults=(Fault(fault["operation"], fault["kind"], value=fault.get("value")),),
+    )
+    # The last arm that ran: the treatment, or a control that failed closed.
+    treated = asyncio.run(
+        run(
+            plan,
+            scenario,
+            target="adapters",
+            operations=WIRE_CASES["operations"],
+            interventions=WIRE,
+        )
+    ).results[-1]
+    seen = got[-1]
+    assert treated.outcome == case["outcome"], treated.error
+    assert [[e.kind, e.name] for e in treated.events] == case["events"]
+    assert seen["sent"] is case["sent"]
+    if case["outcome"] == "Infrastructure Error":
+        return
+    assert seen.get("status") == case.get("status")
+    assert seen.get("error") == case.get("error")
+    assert seen.get("result") == case.get("result")
+
+
+def test_wire_transport_needs_probes_and_read_fixtures_and_session_lost_needs_it():
+    def server(_: httpx2.Request) -> httpx2.Response:
+        return httpx2.Response(200, json={})
+
+    async def unprobed(session):
+        WireTransport(session, httpx2.MockTransport(server))
+        return {"done": 1}
+
+    async def misplaced(session):
+        WireTransport(
+            session,
+            httpx2.MockTransport(server),
+            commits={"pay": lambda: 0},
+            fixtures={"pay": lambda label, arguments: label},
+        )
+        return {"done": 1}
+
+    plan = replace(PLAN, faults=(Fault("pay", "fail"),))
+    for scenario, message in (
+        (unprobed, "Provide a commit probe for pay"),
+        (misplaced, "A fixture needs a read operation; 'pay' is a write"),
+    ):
+        row = asyncio.run(
+            run(plan, scenario, target="adapters", operations={"pay": "write"})
+        ).results[0]
+        assert row.outcome == "Infrastructure Error"
+        assert message in str(row.error)
+
+    async def outside(session):
+        async def pay() -> str:
+            return "receipt"
+
+        try:
+            await session.call("pay", pay)
+        except Exception:  # noqa: BLE001 - a framework that swallows errors
+            pass
+        return {"done": 1}
+
+    plan = replace(PLAN, faults=(Fault("pay", "session_lost"),))
+    treated = asyncio.run(
+        run(
+            plan,
+            outside,
+            target="adapters",
+            operations={"pay": "call"},
+            interventions=WIRE,
+        )
+    ).results[1]
+    assert treated.outcome == "Infrastructure Error"
+    assert "WireTransport" in str(treated.error)

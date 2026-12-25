@@ -1,0 +1,18 @@
+{
+  "apiVersion": "perturb.dev/v1",
+  "name": "agent-refund-session-lost",
+  "target": "agent-refund",
+  "hypothesis": "When the MCP server's answer to the first refund call is that the session ended, after the server has run the call, the LLM agent still refunds once and answers the customer.",
+  "trials": 20,
+  "seed": 29,
+  "max_calls": 40,
+  "deadline_ms": 180000,
+  "faults": [
+    {"operation": "issue_refund", "kind": "session_lost", "invocation": 1}
+  ],
+  "checks": [
+    {"kind": "min", "metric": "refunds", "limit": 1},
+    {"kind": "max", "metric": "refunds", "limit": 1},
+    {"kind": "require", "event": "replied"}
+  ]
+}

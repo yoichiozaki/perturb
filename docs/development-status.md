@@ -129,8 +129,9 @@ The [1.8 review log](reviews/1.8.0.md) records each item as it closes.
 
 | Roadmap item | State | Evidence |
 |---|---|---|
-| 1.8.1 MCP over Streamable HTTP | Planned | |
-| 1.8.2 Lost connections and sessions | Planned | |
+| 1.8.1 MCP over Streamable HTTP | Done | [ADR 0016](adr/0016-faults-on-mcp-traffic.md). Python `WireTransport` and C# `McpWireHandler` fail MCP tool calls on the client's HTTP traffic; both suites run the 12 requests of [`conformance/mcp-wire.json`](../conformance/mcp-wire.json). `--transport http --instrument wire` serves the tools over Streamable HTTP in process; `conformance/adapters.py` runs both wire hosts on both APIs, 22 hosts in all, with the in-memory MCP records except where the Python client's connection closes or it refuses a malformed call ([MCP over Streamable HTTP](integrations.md#mcp-over-streamable-http)). |
+| 1.8.2 Lost connections | Done | A lost reply or timeout ends Agent Framework Python's MCP connection for the rest of the run, which hides the broken variant's second refund in `ack-loss` and leaves `stale-status` Not Exercised; the .NET client fails only the call. The gate requires no tool call after the injection on the Python wire host ([lost connections](integrations.md#lost-connections)). |
+| 1.8.3 Lost sessions | Done | [`session-lost.json`](../integrations/agents/session-lost.json) on both wire hosts, stateless and with `--sessions`, both APIs: stateless clients report an error; Agent Framework Python with sessions sends the refund again on a new session, so the guarded variant refunds twice; the .NET client keeps the lost session and no tool works after it ([lost sessions](integrations.md#lost-sessions)). |
 
 ## Open items
 

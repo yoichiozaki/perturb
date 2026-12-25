@@ -16,7 +16,12 @@ Framework's MCP client; the operations come from the server's annotations. With
 ``--instrument server`` Perturb wraps the server's tools instead of the client's, so a
 fault fails inside the server, which reports it to the client: as a result with
 ``isError``, or, for the host's ``rpc_error`` kind, as a JSON-RPC error.
-``--transcript FILE`` writes the tool results the scripted model read.
+``--transport http`` serves the tools over Streamable HTTP in the same process, with
+no socket, and Agent Framework opens and owns the connection; ``--sessions`` serves
+the session-based protocol that servers before 2026-07-28 speak. With
+``--instrument wire`` Perturb observes the tool calls on that HTTP traffic instead of
+wrapping any tool, so the MCP client's own transport, session and error handling meet
+the faults. ``--transcript FILE`` writes the tool results the scripted model read.
 """
 
 from __future__ import annotations
@@ -29,7 +34,7 @@ import json
 import logging
 import os
 import sys
-from collections.abc import Awaitable, Callable, Mapping
+from collections.abc import AsyncIterator, Awaitable, Callable, Mapping
 from pathlib import Path
 from typing import Any, Literal, cast
 
@@ -52,7 +57,8 @@ from perturb import (
     run,
 )
 from perturb.adapters.agent_framework import PerturbMiddleware
-from perturb.adapters.mcp import operations
+from perturb.adapters.mcp import INTERVENTIONS as WIRE
+from perturb.adapters.mcp import WireTransport, operations
 from perturb.adapters.tools import instrument
 from perturb.adapters.transport import INTERVENTIONS, FaultTransport
 from perturb.reporting import exit_code, report, report_exploration, statistics
@@ -142,8 +148,9 @@ async def rpc_error(context: FaultContext) -> Literal["continue", "fail"]:
     return "fail"
 
 
-# The HTTP kinds, and the kind that answers a server tool call with a JSON-RPC error.
-KINDS = {**INTERVENTIONS, "rpc_error": rpc_error}
+# The HTTP kinds, the MCP wire kind, and the kind that answers a server tool call with
+# a JSON-RPC error.
+KINDS = {**INTERVENTIONS, **WIRE, "rpc_error": rpc_error}
 
 
 def answering(tool: Callable[..., Awaitable[str]]) -> Callable[..., Awaitable[str]]:
@@ -177,6 +184,130 @@ def stale_status(label: str, arguments: Mapping[str, Any]) -> str:
     if label != "stale":
         raise ValueError(f"No refund_status fixture for {label!r}")
     return "none"
+
+
+def served_status(label: str, arguments: Mapping[str, Any]) -> dict[str, Any]:
+    """The same answer on the wire: the result the server sends for it, with the
+    structured content that the tool's output schema requires."""
+    answer = stale_status(label, arguments)
+    return {
+        "content": [{"type": "text", "text": answer}],
+        "structuredContent": {"result": answer},
+    }
+
+
+# The server's address. Nothing listens there: Serving hands each request to the app.
+URL = "http://127.0.0.1:8000/mcp"
+
+
+class Serving(httpx2.AsyncBaseTransport):
+    """Serve an ASGI app in this process, with each response streamed as the app
+    sends it. httpx2's ``ASGITransport`` returns a response only when the app has
+    finished, so it cannot carry the event streams of Streamable HTTP."""
+
+    def __init__(self, app: Any) -> None:
+        self._app = app
+        self._tasks: set[asyncio.Task[None]] = set()
+
+    async def handle_async_request(self, request: httpx2.Request) -> httpx2.Response:
+        body = await request.aread()
+        url = request.url
+        scope = {
+            "type": "http",
+            "asgi": {"version": "3.0"},
+            "http_version": "1.1",
+            "method": request.method,
+            "scheme": url.scheme,
+            "path": url.path,
+            "raw_path": url.raw_path.split(b"?")[0],
+            "query_string": url.query,
+            "root_path": "",
+            "headers": [(k.lower(), v) for k, v in request.headers.raw],
+            "server": (url.host, url.port or 80),
+            "client": ("127.0.0.1", 50000),
+        }
+        head: asyncio.Future[tuple[int, list[tuple[bytes, bytes]]]] = (
+            asyncio.get_running_loop().create_future()
+        )
+        chunks: asyncio.Queue[bytes | None] = asyncio.Queue()
+        closed = asyncio.Event()
+        received = False
+
+        async def receive() -> dict[str, Any]:
+            nonlocal received
+            if not received:
+                received = True
+                return {"type": "http.request", "body": body, "more_body": False}
+            await closed.wait()
+            return {"type": "http.disconnect"}
+
+        async def send(message: Mapping[str, Any]) -> None:
+            if message["type"] == "http.response.start" and not head.done():
+                head.set_result((message["status"], list(message.get("headers", []))))
+            elif message["type"] == "http.response.body":
+                if message.get("body"):
+                    chunks.put_nowait(message["body"])
+                if not message.get("more_body", False):
+                    chunks.put_nowait(None)
+
+        async def serve() -> None:
+            try:
+                await self._app(scope, receive, send)
+            finally:
+                chunks.put_nowait(None)
+                if not head.done():
+                    head.set_exception(RuntimeError("The app sent no response"))
+
+        task = asyncio.create_task(serve())
+        self._tasks.add(task)
+        task.add_done_callback(self._tasks.discard)
+        status, headers = await head
+        return httpx2.Response(
+            status, headers=headers, stream=Streamed(chunks, closed), request=request
+        )
+
+    async def aclose(self) -> None:
+        for task in list(self._tasks):
+            task.cancel()
+        await asyncio.gather(*self._tasks, return_exceptions=True)
+
+
+class Streamed(httpx2.AsyncByteStream):
+    """A response body as the app sends it; closing it disconnects the request."""
+
+    def __init__(self, chunks: asyncio.Queue[bytes | None], closed: asyncio.Event):
+        self._chunks = chunks
+        self._closed = closed
+
+    async def __aiter__(self) -> AsyncIterator[bytes]:
+        while (chunk := await self._chunks.get()) is not None:
+            yield chunk
+
+    async def aclose(self) -> None:
+        self._closed.set()
+
+
+class Sessions(httpx2.AsyncBaseTransport):
+    """A server of the session-based protocol: it does not know ``server/discover``,
+    so the client falls back to the ``initialize`` handshake and a session."""
+
+    def __init__(self, inner: httpx2.AsyncBaseTransport) -> None:
+        self._inner = inner
+
+    async def handle_async_request(self, request: httpx2.Request) -> httpx2.Response:
+        if request.method == "POST":
+            message = json.loads(await request.aread())
+            if isinstance(message, dict) and message.get("method") == "server/discover":
+                error = {"code": -32601, "message": "Method not found"}
+                return httpx2.Response(
+                    200,
+                    json={"jsonrpc": "2.0", "id": message.get("id"), "error": error},
+                    request=request,
+                )
+        return await self._inner.handle_async_request(request)
+
+    async def aclose(self) -> None:
+        await self._inner.aclose()
 
 
 def decide(
@@ -430,7 +561,12 @@ def client_factory(model: str, api: str = "chat") -> Factory:
 
 
 def scenario(
-    variant: str, create: Factory, tools: str = "function", at: str = "client"
+    variant: str,
+    create: Factory,
+    tools: str = "function",
+    at: str = "client",
+    transport: str = "memory",
+    sessions: bool = False,
 ) -> Callable[[Session], Awaitable[dict[str, int]]]:
     async def arm(session: Session) -> dict[str, int]:
         ledger = Ledger()
@@ -446,23 +582,56 @@ def scenario(
             wrapped = instrument(session, functions, commits=commits, fixtures=fixtures)
             functions = [answering(tool) for tool in wrapped]
             middleware = []
+        if at == "wire":
+            # Perturb observes the HTTP traffic, and no tool is wrapped.
+            middleware = []
         if tools == "function":
             agent = Agent(
                 client, PROMPTS[variant], tools=functions, middleware=middleware
             )
             await converse(session, agent, ledger, variant)
             return {"refunds": ledger.count("order-1"), "tokens": meter.tokens}
-        # The caller-owned client connects in memory and replaces the transport.
-        async with (
-            Client(refund_server(functions)) as connection,
-            MCPStreamableHTTPTool(
-                "refunds", mcp_client=connection, load_prompts=False
-            ) as served,
-        ):
-            agent = Agent(
-                client, PROMPTS[variant], tools=[served], middleware=middleware
-            )
-            await converse(session, agent, ledger, variant)
+        if transport == "memory":
+            # The caller-owned client connects in memory and replaces the transport.
+            async with (
+                Client(refund_server(functions)) as connection,
+                MCPStreamableHTTPTool(
+                    "refunds", mcp_client=connection, load_prompts=False
+                ) as served,
+            ):
+                agent = Agent(
+                    client, PROMPTS[variant], tools=[served], middleware=middleware
+                )
+                await converse(session, agent, ledger, variant)
+            return {"refunds": ledger.count("order-1"), "tokens": meter.tokens}
+        # Agent Framework opens and owns the connection, over the given HTTP client.
+        server = refund_server(functions)
+        app = server.streamable_http_app()
+        async with server.session_manager.run():
+            wire: httpx2.AsyncBaseTransport = Serving(app)
+            if sessions:
+                wire = Sessions(wire)
+            if at == "wire":
+                # WireTransport is structurally an async transport for httpx2.
+                wire = cast(
+                    httpx2.AsyncBaseTransport,
+                    WireTransport(
+                        session,
+                        wire,
+                        commits=commits,
+                        fixtures={"refund_status": served_status},
+                    ),
+                )
+            async with (
+                httpx2.AsyncClient(transport=wire, timeout=60) as http,
+                MCPStreamableHTTPTool(
+                    "refunds", URL, http_client=http, load_prompts=False
+                ) as served,
+            ):
+                agent = Agent(
+                    client, PROMPTS[variant], tools=[served], middleware=middleware
+                )
+                await converse(session, agent, ledger, variant)
         return {"refunds": ledger.count("order-1"), "tokens": meter.tokens}
 
     return arm
@@ -508,9 +677,16 @@ async def main() -> int:
     parser.add_argument("--tools", choices=("function", "mcp"), default="function")
     parser.add_argument(
         "--instrument",
-        choices=("client", "server"),
+        choices=("client", "server", "wire"),
         default="client",
-        help="wrap the tools the agent calls, or those the MCP server runs",
+        help="wrap the tools the agent calls or those the MCP server runs, or "
+        "observe the tool calls on the HTTP traffic",
+    )
+    parser.add_argument("--transport", choices=("memory", "http"), default="memory")
+    parser.add_argument(
+        "--sessions",
+        action="store_true",
+        help="serve the session-based protocol of servers before 2026-07-28",
     )
     parser.add_argument("--transcript", type=Path, metavar="FILE")
     parser.add_argument("--out", type=Path, required=True)
@@ -525,6 +701,12 @@ async def main() -> int:
     args = parser.parse_args()
     if args.instrument == "server" and args.tools != "mcp":
         parser.error("--instrument server needs --tools mcp")
+    if args.transport == "http" and args.tools != "mcp":
+        parser.error("--transport http needs --tools mcp")
+    if args.instrument == "wire" and args.transport != "http":
+        parser.error("--instrument wire needs --transport http")
+    if args.sessions and args.transport != "http":
+        parser.error("--sessions needs --transport http")
     if args.instrument == "server":
         # The server logs every failure of a tool with its traceback, injected
         # failures included; the trace records them.
@@ -536,6 +718,8 @@ async def main() -> int:
         client_factory(args.model, args.api),
         args.tools,
         args.instrument,
+        args.transport,
+        args.sessions,
     )
     if args.explore:
         found = await explore(
@@ -578,7 +762,17 @@ async def main() -> int:
             **(
                 {"mcp": f"mcp {metadata.version('mcp')}"} if args.tools == "mcp" else {}
             ),
-            **({"instrument": "server"} if args.instrument == "server" else {}),
+            **({"instrument": args.instrument} if args.instrument != "client" else {}),
+            **(
+                {
+                    "transport": "streamable-http sessions"
+                    if args.sessions
+                    else "streamable-http",
+                    "mcp.server": f"mcp {metadata.version('mcp')}",
+                }
+                if args.transport == "http"
+                else {}
+            ),
             "retries": str(RETRIES),
             **({"commit": args.commit} if args.commit else {}),
         },
