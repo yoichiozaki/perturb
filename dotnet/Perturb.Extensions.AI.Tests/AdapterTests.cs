@@ -176,7 +176,7 @@ public sealed class AdapterTests
     }
 
     // What each rewriting fault makes of a response; the Python adapter tests read the same files.
-    private static readonly JsonObject[] Rewrites = new[] { "truncate.json", "malformed-arguments.json" }
+    private static readonly JsonObject[] Rewrites = new[] { "truncate.json", "content-filter.json", "malformed-arguments.json" }
         .Select(name => JsonNode.Parse(File.ReadAllText(Conformance(name)))!.AsObject()).ToArray();
 
     public static TheoryData<string, string> RewriteCases()
@@ -340,28 +340,36 @@ public sealed class AdapterTests
 #pragma warning restore OPENAI001
 
     [Theory]
-    [InlineData("chat", "one two three four", "ToolCalls", 1, "one two t", "Length", 0)]
-    [InlineData("chat-stream", "one two three four", "ToolCalls", 1, "one two t", "Length", 0)]
-    [InlineData("responses", "one two three four", "Completed", 1, "one two t", "Incomplete max_output_tokens", 0)]
-    [InlineData("responses-stream", "one two three four", "Completed", 1, "one two t", "Incomplete max_output_tokens", 0)]
-    public async Task TheSdkReportsATruncatedAnswerAsTheLengthStop(string surface, string text, string stop, int calls,
-        string truncatedText, string truncatedStop, int truncatedCalls)
+    [InlineData("truncate", "chat", "one two three four", "ToolCalls", 1, "one two t", "Length", 0)]
+    [InlineData("truncate", "chat-stream", "one two three four", "ToolCalls", 1, "one two t", "Length", 0)]
+    [InlineData("truncate", "responses", "one two three four", "Completed", 1, "one two t",
+        "Incomplete max_output_tokens", 0)]
+    [InlineData("truncate", "responses-stream", "one two three four", "Completed", 1, "one two t",
+        "Incomplete max_output_tokens", 0)]
+    [InlineData("content_filter", "chat", "one two three four", "ToolCalls", 1, "", "ContentFilter", 0)]
+    [InlineData("content_filter", "chat-stream", "one two three four", "ToolCalls", 1, "", "ContentFilter", 0)]
+    [InlineData("content_filter", "responses", "one two three four", "Completed", 1, "", "Incomplete content_filter",
+        0)]
+    [InlineData("content_filter", "responses-stream", "one two three four", "Completed", 1, "",
+        "Incomplete content_filter", 0)]
+    public async Task TheSdkReportsATruncatedOrFilteredAnswerAsTheServiceWould(string kind, string surface, string text,
+        string stop, int calls, string treatedText, string treatedStop, int treatedCalls)
     {
         var seen = new Dictionary<string, (string, string, int)>();
-        var run = await Execute(Plan(new Fault("model", "truncate")), new() { ["model"] = OperationKind.Call },
+        var run = await Execute(Plan(new Fault("model", kind)), new() { ["model"] = OperationKind.Call },
             async (trial, ct) =>
             {
                 seen[trial.Arm] = await Read(trial, surface, ct);
                 return new Dictionary<string, int> { ["done"] = 1 };
             });
         Assert.Equal((text, stop, calls), seen["control"]);
-        Assert.Equal((truncatedText, truncatedStop, truncatedCalls), seen["treatment"]);
-        // A truncated answer is a successful response: the SDK does not retry it.
-        Assert.Equal([("call", "model"), ("inject", "truncate")], run.Results[1].Events.Select(e => (e.Kind, e.Name)));
+        Assert.Equal((treatedText, treatedStop, treatedCalls), seen["treatment"]);
+        // A truncated or filtered answer is a successful response: the SDK does not retry it.
+        Assert.Equal([("call", "model"), ("inject", kind)], run.Results[1].Events.Select(e => (e.Kind, e.Name)));
     }
 
     // An agent that streams its answer. On an error the broken one answers with the words it has; the fixed one asks
-    // again, up to three times, and also when the answer stopped at the length limit.
+    // again, up to three times, and also when the length limit or the content filter withheld text.
     private static Body Answering(bool fixedAgent) => async (trial, ct) =>
     {
         var client = Sdk(trial, new Streamed());
@@ -384,7 +392,7 @@ public sealed class AdapterTests
             {
                 continue;
             }
-            if (finish != OpenAI.Chat.ChatFinishReason.Length) break;
+            if (finish is not (OpenAI.Chat.ChatFinishReason.Length or OpenAI.Chat.ChatFinishReason.ContentFilter)) break;
         }
         return new Dictionary<string, int> { ["complete"] = string.Concat(words) == "one two three four" ? 1 : 0 };
     };
@@ -400,7 +408,7 @@ public sealed class AdapterTests
     }
 
     [Fact]
-    public async Task ExplorationCutsAndTruncatesEveryModelCallUnasked()
+    public async Task ExplorationCutsFiltersAndTruncatesEveryModelCallUnasked()
     {
         var registry = new ScenarioRegistry();
         registry.Register("streamed", new Dictionary<string, OperationKind> { ["model"] = OperationKind.Call },
@@ -410,30 +418,35 @@ public sealed class AdapterTests
             "Whatever happens to a model call, the agent answers with the whole text.", [new Fault("model", "fail")],
             [new Check("min", "complete", 1)]);
         var broken = await runner.ExploreAsync(plan, "broken");
-        // The SDK retries a failed or timed-out request before the stream starts, so only the cut and the truncation,
-        // which the handler offers, reach the agent. The answer has no tool call, so malformed arguments change nothing.
+        // The SDK retries a failed or timed-out request before the stream starts, so only the filter, the cut and the
+        // truncation, which the handler offers, reach the agent. The answer has no tool call, so malformed arguments
+        // change nothing.
         Assert.Equal(
         [
             ["passed", "fail 1"],
             ["passed", "timeout 1"],
+            ["violation", "content_filter 1"],
             ["violation", "cut 1"],
             ["passed", "malformed_arguments 1"],
             ["violation", "truncate 1"],
             ["passed", "fail 1", "fail 2"],
             ["passed", "fail 1", "timeout 2"],
+            ["violation", "fail 1", "content_filter 2"],
             ["violation", "fail 1", "cut 2"],
             ["passed", "fail 1", "malformed_arguments 2"],
             ["violation", "fail 1", "truncate 2"],
             ["passed", "timeout 1", "fail 2"],
             ["passed", "timeout 1", "timeout 2"],
+            ["violation", "timeout 1", "content_filter 2"],
             ["violation", "timeout 1", "cut 2"],
             ["passed", "timeout 1", "malformed_arguments 2"],
             ["violation", "timeout 1", "truncate 2"]
         ], broken.Candidates.Select(c => (string[])[c.Verdict, .. c.Faults.Select(f => $"{f.Kind} {f.Invocation}")]));
-        Assert.Equal([new Fault("model", "cut", "agent", Invocation: 1)], broken.Findings[0].Faults);
+        // The filtered answer is empty, and the broken agent gives it as final.
+        Assert.Equal([new Fault("model", "content_filter", "agent", Invocation: 1)], broken.Findings[0].Faults);
         Assert.Equal(0, broken.Candidates[2].Evidence[1].Metrics["complete"]);
         var fixedAgent = await runner.ExploreAsync(plan, "fixed");
-        Assert.Equal(("passed", 25), (fixedAgent.Verdict, fixedAgent.Candidates.Count));
+        Assert.Equal(("passed", 36), (fixedAgent.Verdict, fixedAgent.Candidates.Count));
         // The Python adapter tests write the same document.
         Assert.Equal(File.ReadAllText(Conformance("explore-model.json")).ReplaceLineEndings("\n"),
             broken.ToJson().ReplaceLineEndings("\n") + "\n");

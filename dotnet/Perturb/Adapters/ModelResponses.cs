@@ -6,18 +6,29 @@ using System.Text.Json.Nodes;
 namespace Perturb.Adapters;
 
 // What the rewriting HTTP faults make of a model response. truncate: the real one as if it had hit the output limit,
-// with the first half of its text by code points, no tool calls, and the API's length stop. malformed_arguments: the
-// real one with the first half of each tool call's arguments. conformance/truncate.json and
-// conformance/malformed-arguments.json pin the rules for both languages.
+// with the first half of its text by code points, no tool calls, and the API's length stop. content_filter: the same
+// with no text and the filter stop. malformed_arguments: the real one with the first half of each tool call's
+// arguments. conformance/truncate.json, conformance/content-filter.json and conformance/malformed-arguments.json pin
+// the rules for both languages.
 internal static class ModelResponses
 {
     /// <summary>Kinds that rewrite the real response of a model API.</summary>
     public static readonly FrozenSet<string> Kinds =
-        FrozenSet.Create(StringComparer.Ordinal, "malformed_arguments", "truncate");
+        FrozenSet.Create(StringComparer.Ordinal, "content_filter", "malformed_arguments", "truncate");
 
     public const string Chat = "chat";
 
     public const string Responses = "responses";
+
+    // How a rewriting kind ends the answer: the Chat Completions finish reason, the Responses incomplete reason, and
+    // how many code points of the text it keeps.
+    private sealed record Stop(string Finish, string Reason, Func<IEnumerable<string>, int> Keep);
+
+    private static readonly FrozenDictionary<string, Stop> Stops = new Dictionary<string, Stop>
+    {
+        ["content_filter"] = new("content_filter", "content_filter", _ => 0),
+        ["truncate"] = new("length", "max_output_tokens", Half),
+    }.ToFrozenDictionary(StringComparer.Ordinal);
 
     // Responses output items that ask the client to run a tool.
     private static readonly FrozenSet<string> Calls =
@@ -37,30 +48,30 @@ internal static class ModelResponses
     public static byte[] Rewrite(string fault, string api, string? mediaType, byte[] body)
     {
         var media = (mediaType ?? "").Trim().ToLowerInvariant();
-        var truncate = fault == "truncate";
+        var stop = Stops.GetValueOrDefault(fault);
         try
         {
             if (media == "application/json")
             {
                 var document = Object(JsonNode.Parse(body));
-                var rewritten = (api == Chat, truncate) switch
+                var rewritten = (api == Chat, stop) switch
                 {
-                    (true, true) => Completion(document),
-                    (true, false) => MalformedCompletion(document),
-                    (false, true) => Response(document),
-                    (false, false) => MalformedResponse(document),
+                    (true, { } s) => Completion(document, s),
+                    (true, null) => MalformedCompletion(document),
+                    (false, { } s) => Response(document, s),
+                    (false, null) => MalformedResponse(document),
                 };
                 return Encoding.UTF8.GetBytes(rewritten.ToJsonString());
             }
             if (media == "text/event-stream")
             {
                 var blocks = Split(Encoding.UTF8.GetString(body)).Select(text => new Block(text)).ToList();
-                Action<List<Block>> rewrite = (api == Chat, truncate) switch
+                Action<List<Block>> rewrite = (api == Chat, stop) switch
                 {
-                    (true, true) => Chunks,
-                    (true, false) => MalformedChunks,
-                    (false, true) => Events,
-                    (false, false) => MalformedEvents,
+                    (true, { } s) => b => Chunks(b, s),
+                    (true, null) => MalformedChunks,
+                    (false, { } s) => b => Events(b, s),
+                    (false, null) => MalformedEvents,
                 };
                 rewrite(blocks);
                 return Encoding.UTF8.GetBytes(string.Concat(blocks.Where(b => b.Kept).Select(b => b + "\n\n")));
@@ -100,7 +111,7 @@ internal static class ModelResponses
     private static string? Text(JsonNode? node) =>
         node is JsonValue value && value.TryGetValue<string>(out var text) ? text : null;
 
-    private static JsonObject Completion(JsonObject document)
+    private static JsonObject Completion(JsonObject document, Stop stop)
     {
         if (document["choices"] is not JsonArray choices)
             throw new FormatException("a Chat Completions result has choices");
@@ -109,21 +120,21 @@ internal static class ModelResponses
             var choice = Object(node);
             if (choice["message"] is JsonObject message)
             {
-                if (Text(message["content"]) is { } content) message["content"] = Prefix(content, Half([content]));
+                if (Text(message["content"]) is { } content) message["content"] = Prefix(content, stop.Keep([content]));
                 message.Remove("tool_calls");
                 message.Remove("function_call");
             }
-            choice["finish_reason"] = "length";
+            choice["finish_reason"] = stop.Finish;
         }
         return document;
     }
 
-    private static JsonObject Response(JsonObject document)
+    private static JsonObject Response(JsonObject document, Stop stop)
     {
         if (document["output"] is not JsonArray output) throw new FormatException("a Responses result has output");
         var items = output.Select(Object).Where(item => Text(item["type"]) is not { } type || !Calls.Contains(type))
             .ToList();
-        var budget = Half(items.Where(IsMessage).SelectMany(Parts).Select(part => Text(part["text"])!));
+        var budget = stop.Keep(items.Where(IsMessage).SelectMany(Parts).Select(part => Text(part["text"])!));
         foreach (var item in items.Where(IsMessage))
         {
             var shortened = false;
@@ -140,7 +151,7 @@ internal static class ModelResponses
         output.Clear();
         foreach (var item in items) output.Add((JsonNode)item);
         document["status"] = "incomplete";
-        document["incomplete_details"] = new JsonObject { ["reason"] = "max_output_tokens" };
+        document["incomplete_details"] = new JsonObject { ["reason"] = stop.Reason };
         return document;
     }
 
@@ -210,8 +221,8 @@ internal static class ModelResponses
     // A choice's index as written, so that 0 and an absent index are one choice, as in Python.
     private static string Index(JsonObject choice) => choice["index"]?.ToJsonString() ?? "0";
 
-    // Chat Completions chunks: half of each choice's deltas, then the length stop.
-    private static void Chunks(List<Block> blocks)
+    // Chat Completions chunks: the kept part of each choice's deltas, then the stop.
+    private static void Chunks(List<Block> blocks, Stop stop)
     {
         Dictionary<string, List<string>> texts = [];
         foreach (var choice in blocks.SelectMany(Choices))
@@ -221,7 +232,7 @@ internal static class ModelResponses
                 if (!texts.TryGetValue(index, out var parts)) texts[index] = parts = [];
                 parts.Add(content);
             }
-        var budget = texts.ToDictionary(pair => pair.Key, pair => Half(pair.Value));
+        var budget = texts.ToDictionary(pair => pair.Key, pair => stop.Keep(pair.Value));
         // The choices that have not stated a finish reason, in the order they appeared.
         List<(string Key, JsonNode? Index)> open = [];
         JsonObject? last = null;
@@ -241,7 +252,7 @@ internal static class ModelResponses
                 delta.Remove("function_call");
                 if (choice["finish_reason"] is not null)
                 {
-                    choice["finish_reason"] = "length";
+                    choice["finish_reason"] = stop.Finish;
                     open.RemoveAll(o => o.Key == index);
                 }
                 last = block.Data;
@@ -254,14 +265,14 @@ internal static class ModelResponses
         {
             ["index"] = o.Index?.DeepClone() ?? 0,
             ["delta"] = new JsonObject(),
-            ["finish_reason"] = "length",
+            ["finish_reason"] = stop.Finish,
         }).ToArray());
         var done = blocks.FindIndex(b => b.Data is null && b.ToString().Contains("[DONE]", StringComparison.Ordinal));
         blocks.Insert(done < 0 ? blocks.Count : done, new Block("data: " + final.ToJsonString()));
     }
 
-    // Responses events: no function calls, half of the text, then incomplete.
-    private static void Events(List<Block> blocks)
+    // Responses events: no function calls, the kept part of the text, then incomplete.
+    private static void Events(List<Block> blocks, Stop stop)
     {
         HashSet<int> dropped = [];
         foreach (var block in blocks)
@@ -270,7 +281,7 @@ internal static class ModelResponses
                 dropped.Add(data["output_index"] is JsonValue index && index.TryGetValue<int>(out var i)
                     ? i
                     : throw new FormatException("a function call event has no output index"));
-        var budget = Half(blocks.Where(b => b.Type == "response.output_text.delta")
+        var budget = stop.Keep(blocks.Where(b => b.Type == "response.output_text.delta")
             .Select(b => Text(b.Data!["delta"])).OfType<string>());
         Dictionary<(int?, string?), string> kept = [];
         foreach (var block in blocks)
@@ -320,7 +331,7 @@ internal static class ModelResponses
                     break;
                 case "response.completed" or "response.incomplete":
                     data["type"] = "response.incomplete";
-                    Response(Object(data["response"]));
+                    Response(Object(data["response"]), stop);
                     break;
             }
         }

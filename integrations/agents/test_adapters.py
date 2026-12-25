@@ -166,7 +166,7 @@ ROOT = Path(__file__).resolve().parents[2]
 # same files.
 REWRITES = [
     json.loads((ROOT / "conformance" / name).read_text(encoding="utf-8"))
-    for name in ("truncate.json", "malformed-arguments.json")
+    for name in ("truncate.json", "content-filter.json", "malformed-arguments.json")
 ]
 CASES = {case["name"]: case for case in REWRITES[0]["cases"]}
 STREAM = "text/event-stream"
@@ -298,29 +298,33 @@ async def read(client: openai.AsyncOpenAI, surface: str) -> tuple[str, str, int]
     return response.output_text, stopped(response), calls
 
 
+SURFACES = {
+    "chat": ("one two three four", "tool_calls", 1),
+    "chat-stream": ("one two three four", "tool_calls", 1),
+    "responses": ("one two three four", "completed", 1),
+    "responses-stream": ("one two three four", "completed", 1),
+}
+
+
 @pytest.mark.parametrize(
-    ("surface", "control", "treatment"),
+    ("kind", "surface", "treatment"),
     [
-        ("chat", ("one two three four", "tool_calls", 1), ("one two t", "length", 0)),
+        ("truncate", "chat", ("one two t", "length", 0)),
+        ("truncate", "chat-stream", ("one two t", "length", 0)),
+        ("truncate", "responses", ("one two t", "incomplete max_output_tokens", 0)),
         (
-            "chat-stream",
-            ("one two three four", "tool_calls", 1),
-            ("one two t", "length", 0),
-        ),
-        (
-            "responses",
-            ("one two three four", "completed", 1),
-            ("one two t", "incomplete max_output_tokens", 0),
-        ),
-        (
+            "truncate",
             "responses-stream",
-            ("one two three four", "completed", 1),
             ("one two t", "incomplete max_output_tokens", 0),
         ),
+        ("content_filter", "chat", ("", "content_filter", 0)),
+        ("content_filter", "chat-stream", ("", "content_filter", 0)),
+        ("content_filter", "responses", ("", "incomplete content_filter", 0)),
+        ("content_filter", "responses-stream", ("", "incomplete content_filter", 0)),
     ],
 )
-def test_the_sdk_reports_a_truncated_answer_as_the_length_stop(
-    surface, control, treatment
+def test_the_sdk_reports_a_truncated_or_filtered_answer_as_the_service_would(
+    kind, surface, treatment
 ):
     seen = {}
 
@@ -329,13 +333,14 @@ def test_the_sdk_reports_a_truncated_answer_as_the_length_stop(
         seen[arm] = await read(sdk(session, served(CASES[surface])), surface)
         return {"done": 1}
 
-    plan = replace(PLAN, faults=(Fault("model", "truncate"),))
+    plan = replace(PLAN, faults=(Fault("model", kind),))
     _, treated = execute(plan, scenario, {"model": "call"}).results
-    assert seen == {"control": control, "treatment": treatment}
-    # A truncated answer is a successful response: the SDK does not retry it.
+    assert seen == {"control": SURFACES[surface], "treatment": treatment}
+    # A truncated or filtered answer is a successful response: the SDK does not
+    # retry it.
     assert [(e.kind, e.name) for e in treated.events] == [
         ("call", "model"),
-        ("inject", "truncate"),
+        ("inject", kind),
     ]
 
 
@@ -353,7 +358,7 @@ ANSWER = Experiment(
 def answering(fixed: bool):
     """An agent that streams its answer. On an error the broken one answers
     with the words it has; the fixed one asks again, up to three times, and
-    also when the answer stopped at the length limit."""
+    also when the length limit or the content filter withheld text."""
 
     async def scenario(session):
         client = sdk(session, streamed)
@@ -371,14 +376,14 @@ def answering(fixed: bool):
                     finish = chunk.choices[0].finish_reason or finish
             except openai.APIError:
                 continue
-            if finish != "length":
+            if finish not in ("length", "content_filter"):
                 break
         return {"complete": int("".join(words) == "one two three four")}
 
     return scenario
 
 
-def test_exploration_cuts_and_truncates_every_model_call_unasked():
+def test_exploration_cuts_filters_and_truncates_every_model_call_unasked():
     def search(fixed: bool):
         return asyncio.run(
             explore(
@@ -399,32 +404,37 @@ def test_exploration_cuts_and_truncates_every_model_call_unasked():
 
     broken = search(False)
     # The SDK retries a failed or timed-out request before the stream starts, so
-    # only the cut and the truncation, which the transport offers, reach the agent.
-    # The answer has no tool call, so malformed arguments change nothing.
+    # only the filter, the cut and the truncation, which the transport offers,
+    # reach the agent. The answer has no tool call, so malformed arguments change
+    # nothing.
     assert short(broken) == [
         ["passed", "fail 1"],
         ["passed", "timeout 1"],
+        ["violation", "content_filter 1"],
         ["violation", "cut 1"],
         ["passed", "malformed_arguments 1"],
         ["violation", "truncate 1"],
         ["passed", "fail 1", "fail 2"],
         ["passed", "fail 1", "timeout 2"],
+        ["violation", "fail 1", "content_filter 2"],
         ["violation", "fail 1", "cut 2"],
         ["passed", "fail 1", "malformed_arguments 2"],
         ["violation", "fail 1", "truncate 2"],
         ["passed", "timeout 1", "fail 2"],
         ["passed", "timeout 1", "timeout 2"],
+        ["violation", "timeout 1", "content_filter 2"],
         ["violation", "timeout 1", "cut 2"],
         ["passed", "timeout 1", "malformed_arguments 2"],
         ["violation", "timeout 1", "truncate 2"],
     ]
+    # The filtered answer is empty, and the broken agent gives it as final.
     assert broken.findings[0].faults == (
-        Fault("model", "cut", agent="agent", invocation=1),
+        Fault("model", "content_filter", agent="agent", invocation=1),
     )
     _, treatment = broken.candidates[2].evidence
     assert treatment.metrics == {"complete": 0}
     fixed = search(True)
-    assert (fixed.verdict, len(fixed.candidates)) == ("passed", 25)
+    assert (fixed.verdict, len(fixed.candidates)) == ("passed", 36)
     document = json.dumps(broken.document(), indent=2) + "\n"
     assert document == EXPLORE_MODEL.read_text(encoding="utf-8")
 

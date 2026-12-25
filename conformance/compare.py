@@ -373,16 +373,16 @@ def verify_explorations():
         c["treatments"]["missed"] for c in varied["candidates"]
     )
     # Both SDKs' adapter tests explore a streamed answer through the HTTP seam and
-    # must write this document: the cut and the truncation that the transport
-    # offers are its findings.
+    # must write this document: the filter, the cut and the truncation that the
+    # transport offers are its findings.
     model = json.loads(Path("conformance/explore-model.json").read_bytes())
     explorer().validate(model)
     assert [
         model["candidates"][n - 1]["faults"][-1]["kind"] for n in model["findings"]
-    ] == ["cut", "truncate"] * 3
+    ] == ["content_filter", "cut", "truncate"] * 3
     # Both SDKs' adapter tests rewrite these responses alike; every case says
     # what it shows, and a null result is a defect.
-    for name in ("truncate", "malformed-arguments"):
+    for name in ("truncate", "content-filter", "malformed-arguments"):
         rewrites = json.loads(Path(f"conformance/{name}.json").read_bytes())
         assert rewrites["kind"] == name.replace("-", "_")
         assert all(case["about"] for case in rewrites["cases"])

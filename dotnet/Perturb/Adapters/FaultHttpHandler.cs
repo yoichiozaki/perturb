@@ -21,9 +21,11 @@ namespace Perturb.Adapters;
 /// returns the real response to a Chat Completions or Responses request as if it had hit the output limit: the first
 /// half of its text, by code points, no tool calls, and the length stop (<c>finish_reason</c> <c>length</c>;
 /// <c>status</c> <c>incomplete</c> for <c>max_output_tokens</c>), streamed or not. <c>malformed_arguments</c> returns the same real response with the arguments of every tool call cut to
-/// their first half, so they no longer parse; text, stop reason and a response without tool calls are unchanged. For
-/// both, a real error response passes unchanged; on any other request, or a body that is not the API's result, the
-/// arm ends as Infrastructure Error. With
+/// their first half, so they no longer parse; text, stop reason and a response without tool calls are unchanged.
+/// <c>content_filter</c> returns it as Azure OpenAI returns a completion its content filter withheld: no text, no tool
+/// calls, and the filter stop (<c>finish_reason</c> <c>content_filter</c>; <c>status</c> <c>incomplete</c> for
+/// <c>content_filter</c>), streamed or not. For all three, a real error response passes unchanged; on any other
+/// request, or a body that is not the API's result, the arm ends as Infrastructure Error. With
 /// <c>errorNote</c>, a real response with status 400 or above, or a real exception other than a cancellation,
 /// records that note; injected faults never do. A cancellation, including the <see cref="HttpClient"/> timeout, is
 /// not noted, because the handler cannot tell it from the caller's own. Notes do not affect rules or checks.
@@ -44,7 +46,7 @@ public sealed class FaultHttpHandler : DelegatingHandler
     private readonly string? errorNote;
 
     // The request in flight in this async flow: its operation, the model API it calls, if any, and the fault that
-    // rewrites its response (cut, truncate or malformed_arguments). A fault handler marks that fault on this object.
+    // rewrites its response (cut or a rewriting kind). A fault handler marks that fault on this object.
     private sealed class Flight(string operation, string? api)
     {
         public string Operation { get; } = operation;
@@ -72,6 +74,7 @@ public sealed class FaultHttpHandler : DelegatingHandler
         ["cut"] = Signal,
         ["truncate"] = Signal,
         ["malformed_arguments"] = Signal,
+        ["content_filter"] = Signal,
     };
 
     public FaultHttpHandler(Trial trial, HttpMessageHandler inner, string operation = "model", string agent = "agent",
@@ -113,7 +116,7 @@ public sealed class FaultHttpHandler : DelegatingHandler
             return flight.Effect switch
             {
                 "cut" => await CutAsync(response, cancellationToken).ConfigureAwait(false),
-                "truncate" or "malformed_arguments" =>
+                { } kind when ModelResponses.Kinds.Contains(kind) =>
                     await RewriteAsync(response, flight, cancellationToken).ConfigureAwait(false),
                 _ => response,
             };

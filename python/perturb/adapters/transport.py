@@ -9,10 +9,10 @@ from __future__ import annotations
 
 import importlib
 import json
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
 from contextvars import ContextVar
 from types import TracebackType
-from typing import Any, Generic, Literal, Protocol, TypeVar, cast
+from typing import Any, Generic, Literal, NamedTuple, Protocol, TypeVar, cast
 
 from ..engine import FaultContext, Injected, Intervention, Session
 from ..model import label
@@ -26,8 +26,8 @@ STATUS: Mapping[str, int] = {
 
 
 # The request in flight in this async context: its operation, the model API it
-# calls, if any, and the fault that rewrites its response (cut or truncate). A
-# fault handler marks that fault on this object.
+# calls, if any, and the fault that rewrites its response (cut or a rewriting
+# kind). A fault handler marks that fault on this object.
 class _Flight:
     __slots__ = ("api", "effect", "operation")
 
@@ -60,7 +60,7 @@ async def _signal(context: FaultContext) -> Literal["continue", "fail"]:
 
 
 # Kinds that rewrite the real response of a model API.
-_REWRITES = frozenset({"malformed_arguments", "truncate"})
+_REWRITES = frozenset({"content_filter", "malformed_arguments", "truncate"})
 
 INTERVENTIONS: Mapping[str, Intervention] = {
     kind: _signal
@@ -105,8 +105,13 @@ class FaultTransport(Generic[Req, Resp]):
     or not. ``malformed_arguments`` returns the same real response with the
     arguments of every tool call cut to their first half, so they no longer
     parse; text, stop reason and a response without tool calls are unchanged.
-    For both, a real error response passes unchanged; on any other request, or
-    a body that is not the API's result, the arm ends as Infrastructure Error.
+    ``content_filter`` returns it as Azure OpenAI returns a completion its
+    content filter withheld: no text, no tool calls, and the filter stop
+    (``finish_reason`` ``content_filter``; ``status`` ``incomplete`` for
+    ``content_filter``), streamed or not.
+    For all three, a real error response passes unchanged; on any other
+    request, or a body that is not the API's result, the arm ends as
+    Infrastructure Error.
     With ``error_note``, a real response with status 400 or above, or a real
     transport exception, records that note; injected faults never do. Notes do
     not affect rules or checks, so a report can show the provider's own failures
@@ -280,13 +285,13 @@ async def _cut(request: object, response: Resp) -> Resp:
 
 # What the rewriting kinds make of a model response. truncate: the real one as if
 # it had hit the output limit, with the first half of its text by code points, no
-# tool calls, and the API's length stop. malformed_arguments: the real one with
-# the first half of each tool call's arguments. conformance/truncate.json and
-# conformance/malformed-arguments.json pin the rules for both languages.
+# tool calls, and the API's length stop. content_filter: the same with no text and
+# the filter stop. malformed_arguments: the real one with the first half of each
+# tool call's arguments. conformance/truncate.json, conformance/content-filter.json
+# and conformance/malformed-arguments.json pin the rules for both languages.
 
 # Responses output items that ask the client to run a tool.
 _CALLS = frozenset({"function_call", "custom_tool_call"})
-_LENGTH = {"reason": "max_output_tokens"}
 
 
 def _api(path: str) -> str | None:
@@ -302,20 +307,24 @@ def _rewritten(fault: str, api: str, media: str, body: bytes) -> bytes:
     """The body as ``fault`` rewrites it; ValueError if it is not a result of
     ``api``."""
     media = media.partition(";")[0].strip().lower()
-    truncate = fault == "truncate"
+    stop = _STOPS.get(fault)
     if media == "application/json":
         document = _object(json.loads(body))
-        if api == "chat":
-            rewritten = (_completion if truncate else _malformed_completion)(document)
+        if stop is not None:
+            rewritten = (_completion if api == "chat" else _response)(document, stop)
+        elif api == "chat":
+            rewritten = _malformed_completion(document)
         else:
-            rewritten = (_response if truncate else _malformed_response)(document)
+            rewritten = _malformed_response(document)
         return json.dumps(rewritten).encode()
     if media == "text/event-stream":
         blocks = [_Block(text) for text in _split(body.decode("utf-8"))]
-        if api == "chat":
-            (_chunks if truncate else _malformed_chunks)(blocks)
+        if stop is not None:
+            (_chunks if api == "chat" else _events)(blocks, stop)
+        elif api == "chat":
+            _malformed_chunks(blocks)
         else:
-            (_events if truncate else _malformed_events)(blocks)
+            _malformed_events(blocks)
         return "".join(f"{block}\n\n" for block in blocks if block.kept).encode()
     raise ValueError(f"a {media or 'untyped'} body is not a {api} result")
 
@@ -330,7 +339,23 @@ def _half(texts: list[str]) -> int:
     return sum(len(text) for text in texts) // 2
 
 
-def _completion(document: dict[str, Any]) -> dict[str, Any]:
+class _Stop(NamedTuple):
+    """How a rewriting kind ends the answer: the Chat Completions finish reason,
+    the Responses incomplete reason, and how many code points of the text it
+    keeps."""
+
+    finish: str
+    reason: str
+    keep: Callable[[list[str]], int]
+
+
+_STOPS: Mapping[str, _Stop] = {
+    "content_filter": _Stop("content_filter", "content_filter", lambda texts: 0),
+    "truncate": _Stop("length", "max_output_tokens", _half),
+}
+
+
+def _completion(document: dict[str, Any], stop: _Stop) -> dict[str, Any]:
     choices = document.get("choices")
     if not isinstance(choices, list):
         raise ValueError("a Chat Completions result has choices")
@@ -339,14 +364,14 @@ def _completion(document: dict[str, Any]) -> dict[str, Any]:
         if isinstance(message, dict):
             content = message.get("content")
             if isinstance(content, str):
-                message["content"] = content[: _half([content])]
+                message["content"] = content[: stop.keep([content])]
             message.pop("tool_calls", None)
             message.pop("function_call", None)
-        choice["finish_reason"] = "length"
+        choice["finish_reason"] = stop.finish
     return document
 
 
-def _response(document: dict[str, Any]) -> dict[str, Any]:
+def _response(document: dict[str, Any], stop: _Stop) -> dict[str, Any]:
     output = document.get("output")
     if not isinstance(output, list):
         raise ValueError("a Responses result has output")
@@ -356,7 +381,7 @@ def _response(document: dict[str, Any]) -> dict[str, Any]:
     parts = [
         part for item in items if item.get("type") == "message" for part in _parts(item)
     ]
-    budget = _half([part["text"] for part in parts])
+    budget = stop.keep([part["text"] for part in parts])
     for item in items:
         shortened = False
         for part in _parts(item) if item.get("type") == "message" else []:
@@ -368,7 +393,7 @@ def _response(document: dict[str, Any]) -> dict[str, Any]:
             item["status"] = "incomplete"
     document["output"] = items
     document["status"] = "incomplete"
-    document["incomplete_details"] = dict(_LENGTH)
+    document["incomplete_details"] = {"reason": stop.reason}
     return document
 
 
@@ -424,15 +449,16 @@ class _Block:
         return "\n".join(lines)
 
 
-def _chunks(blocks: list[_Block]) -> None:
-    """Chat Completions chunks: half of each choice's deltas, then the length stop."""
+def _chunks(blocks: list[_Block], stop: _Stop) -> None:
+    """Chat Completions chunks: the kept part of each choice's deltas, then the
+    stop."""
     texts: dict[object, list[str]] = {}
     for block in blocks:
         for choice in _choices(block):
             content = _delta(choice).get("content")
             if isinstance(content, str):
                 texts.setdefault(choice.get("index", 0), []).append(content)
-    budget = {index: _half(parts) for index, parts in texts.items()}
+    budget = {index: stop.keep(parts) for index, parts in texts.items()}
     open_: dict[object, None] = {}
     last: dict[str, Any] | None = None
     for block in blocks:
@@ -448,7 +474,7 @@ def _chunks(blocks: list[_Block]) -> None:
             delta.pop("tool_calls", None)
             delta.pop("function_call", None)
             if choice.get("finish_reason") is not None:
-                choice["finish_reason"] = "length"
+                choice["finish_reason"] = stop.finish
                 open_.pop(index, None)
             last = block.data
     if not open_ or last is None:
@@ -457,9 +483,9 @@ def _chunks(blocks: list[_Block]) -> None:
         key: value for key, value in last.items() if key not in ("choices", "usage")
     }
     final["choices"] = [
-        {"index": index, "delta": {}, "finish_reason": "length"} for index in open_
+        {"index": index, "delta": {}, "finish_reason": stop.finish} for index in open_
     ]
-    stop = _Block(f"data: {json.dumps(final)}")
+    ending = _Block(f"data: {json.dumps(final)}")
     done = next(
         (
             i
@@ -468,7 +494,7 @@ def _chunks(blocks: list[_Block]) -> None:
         ),
         len(blocks),
     )
-    blocks.insert(done, stop)
+    blocks.insert(done, ending)
 
 
 def _choices(block: _Block) -> list[dict[str, Any]]:
@@ -483,8 +509,9 @@ def _delta(choice: dict[str, Any]) -> dict[str, Any]:
     return delta if isinstance(delta, dict) else {}
 
 
-def _events(blocks: list[_Block]) -> None:
-    """Responses events: no function calls, half of the text, then incomplete."""
+def _events(blocks: list[_Block], stop: _Stop) -> None:
+    """Responses events: no function calls, the kept part of the text, then
+    incomplete."""
     dropped: set[int] = set()
     for block in blocks:
         data = block.data
@@ -494,7 +521,7 @@ def _events(blocks: list[_Block]) -> None:
                 if not isinstance(index, int):
                     raise ValueError("a function call event has no output index")
                 dropped.add(index)
-    budget = _half(
+    budget = stop.keep(
         [
             block.data["delta"]
             for block in blocks
@@ -544,7 +571,7 @@ def _events(blocks: list[_Block]) -> None:
                     item["status"] = "incomplete"
         elif block.type in ("response.completed", "response.incomplete"):
             data["type"] = "response.incomplete"
-            data["response"] = _response(_object(data.get("response")))
+            data["response"] = _response(_object(data.get("response")), stop)
 
 
 def _broken(arguments: str) -> str:
