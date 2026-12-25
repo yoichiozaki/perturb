@@ -5,12 +5,13 @@
   "required":["apiVersion","name","target","variant","design","results"],
   "if":{"properties":{"apiVersion":{"const":"perturb.dev/v1"}}},
   "then":{"required":["manifest"],"properties":{"design":{"required":["deadline_ms"],"properties":{"apiVersion":{"const":"perturb.dev/v1"}}}}},
-  "else":{"not":{"required":["manifest"]},"properties":{
+  "else":{"not":{"anyOf":[{"required":["manifest"]},{"required":["verdict"]}]},"properties":{
     "design":{"properties":{"apiVersion":{"const":"perturb.dev/v1alpha1"}}},
     "results":{"items":{"properties":{"events":{"items":{"properties":{"kind":{"not":{"const":"note"}}}}}}}}
   }},
   "properties":{
     "apiVersion":{"enum":["perturb.dev/v1","perturb.dev/v1alpha1"]},
+    "verdict":{"enum":["passed","violation","incomplete"],"description":"v1 only. Derived from the rows and verified by readers: passed (exit 0), violation (an arm is Failed, exit 1) or incomplete (exit 3). Records written by 1.0.0 omit it."},
     "manifest":{"type":"object","maxProperties":40,"propertyNames":{"$ref":"#/$defs/label"},"additionalProperties":{"type":"string","pattern":"^[ -~]{1,128}$"},"description":"Provenance labels. Keys starting with perturb. are written by the SDK."},
     "name":{"$ref":"#/$defs/label"},"target":{"$ref":"#/$defs/label"},"variant":{"$ref":"#/$defs/label"},
     "design":{"$ref":"experiment.schema.json","properties":{"hypothesis":{"const":"redacted"}}},

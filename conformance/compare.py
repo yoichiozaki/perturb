@@ -39,6 +39,9 @@ def code(status):
     return {"Passed": 0, "Failed": 1}.get(status, 3)
 
 
+VERDICT = {0: "passed", 1: "violation", 3: "incomplete"}
+
+
 def evidence(record):
     """The record without its manifest, which legitimately differs between SDKs and hosts."""
     return {key: value for key, value in record.items() if key != "manifest"}
@@ -57,6 +60,11 @@ def compare(path, variant, expected):
         parsed = read_record(record)
         raw = json.loads(record.read_bytes())
         RECORD.validate(raw)
+        # Each SDK states the verdict; the evidence comparison below requires both to agree.
+        assert raw["verdict"] == VERDICT[expected] == parsed.verdict, (
+            path,
+            raw["verdict"],
+        )
         stats.append(json.loads((output / "stats.json").read_bytes()))
         suite = ET.parse(output / "junit.xml")
         assert len(suite.findall("testcase/failure")) == sum(
@@ -99,7 +107,14 @@ def reject_impossible_records():
         path.write_text(json.dumps(record), encoding="utf-8")
         for cli in (PY, CS):
             invoke(cli, "replay", path, expected=2)
-    print("Rejected impossible schedules and exceeded call budgets in both readers")
+        for forged in ("violation", "incomplete", None):
+            path.write_text(json.dumps({**source, "verdict": forged}), encoding="utf-8")
+            for cli in (PY, CS):
+                invoke(cli, "replay", path, expected=2)
+    print(
+        "Rejected impossible schedules, exceeded call budgets and forged verdicts "
+        "in both readers"
+    )
 
 
 def verify_mixed_statistics():
@@ -108,6 +123,8 @@ def verify_mixed_statistics():
     broken = json.loads((OUT / "dotnet/refund/broken/run.json").read_bytes())
     data["variant"] = "mixed"
     data["results"][1] = broken["results"][1]
+    # The edited evidence contains a Failed treatment, so the record must say so.
+    data["verdict"] = "violation"
     last = data["results"][-1]
     del last["metrics"]["refunds"]
     last.update(outcome="Inconclusive", issues=["missing-1", "missing-2"])

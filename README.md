@@ -131,7 +131,7 @@ Exit codes:
 | 2 | The input was invalid, such as a malformed definition. |
 | 3 | No check was broken, but the evidence is incomplete: a fault never fired, an arm hit an infrastructure error, a treatment was not run, or the run was stopped or cancelled. |
 
-`perturb replay` prints a recorded run without re-running the agent.
+`run.json` states the same result in its `verdict` field (`passed`, `violation` or `incomplete`), so a CI step or dashboard can read it directly; both readers reject a record whose verdict does not match its rows. `perturb replay` prints a recorded run without re-running the agent.
 
 ## Put your own agent under test
 
@@ -219,11 +219,11 @@ The CLIs include four scripted simulations with no model behind them. They show 
 
 ## Status
 
-Version 1.0.0. The gates in [`scripts/qualify.py`](scripts/qualify.py) pass on Windows 11 and Ubuntu 24.04 with Python 3.12 and .NET 10; the core also passes on Python 3.11 and 3.13. macOS is untested. The packages are not published to PyPI or nuget.org.
+Version 1.0.0. The gates in [`scripts/qualify.py`](scripts/qualify.py) pass on Windows 11 and Ubuntu 24.04 with Python 3.12 and .NET 10, and on the hosted Windows, Linux and macOS runners of the [CI workflow](.github/workflows/ci.yml); the core also passes on Python 3.11 and 3.13. The packages are not published to PyPI or nuget.org.
 
 On a Microsoft Agent Framework turn with an in-process model, the time Perturb adds could not be told apart from run-to-run noise in either language. The engine alone adds about 0.04 ms (.NET) or 0.17 ms (Python) to each pair of control and treatment arms ([measurements](docs/measurement.md#performance-measurements)).
 
-Before the packages go to PyPI and nuget.org, two tasks in the [roadmap](ROADMAP.md) remain: a CI run that includes macOS, and reserved package names with signing set up. The Python import name and command, both `perturb`, are also used by an unrelated project on PyPI. Perturb is licensed under the [MIT license](LICENSE).
+Before the packages go to PyPI and nuget.org, one task in the [roadmap](ROADMAP.md) remains: reserved package names with signing set up. The Python import name and command, both `perturb`, are also used by an unrelated project on PyPI. Perturb is licensed under the [MIT license](LICENSE).
 
 Read the [known limitations](docs/known-limitations.md) before relying on a result, and the [development status](docs/development-status.md) for the evidence behind each release criterion.
 

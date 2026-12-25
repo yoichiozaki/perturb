@@ -48,7 +48,7 @@ Perturb tells you how an agent behaved under faults you chose, in an environment
 
 | Area | Limit |
 |---|---|
-| CI | The gates have run on Windows 11 and Ubuntu 24.04 (WSL2). macOS has not been tested, and the hosted matrix in `.github/workflows/ci.yml` has not run. |
+| CI | The gates have run on Windows 11 and Ubuntu 24.04 (WSL2), and on the hosted Windows, Linux and macOS runners. Pull requests run Windows and Linux only; macOS runs on every push to `main`. |
 | Publication | Packages are built and verified locally. They are not signed and not published to PyPI or nuget.org. |
 | Names | The Python import name and command, both `perturb`, are also used by an unrelated project on PyPI; installing both in one environment overwrites one with the other. Names must be chosen and reserved before publication ([roadmap](../ROADMAP.md)). |
 

@@ -55,7 +55,7 @@ dotnet pack dotnet\Perturb.Extensions.AI -c Release --no-restore -o dist
 
 ## Continuous integration
 
-`.github/workflows/ci.yml` defines the hosted matrix: `scripts/qualify.py` on Windows, Linux and macOS, and the core tests on Python 3.11 and 3.13. Its jobs run only when the repository variable `PERTURB_HOSTED_CI` is `true`, so forks and private copies spend no runner minutes unless they opt in. The matrix has not run yet. `.github/workflows/self-hosted.yml` runs the same script, and the core tests on Python 3.11 and 3.13, on self-hosted runners labelled `perturb`. It has a manual trigger only, so a push cannot run code on those machines. `azure-pipelines.yml` defines the same gates for Azure DevOps and has not been run.
+`.github/workflows/ci.yml` defines the hosted matrix: `scripts/qualify.py` on Windows, Linux and macOS, and the core tests on Python 3.11 and 3.13. Its jobs run only when the repository variable `PERTURB_HOSTED_CI` is `true`, so forks and private copies spend no runner minutes unless they opt in. This repository has opted in: pushes to `main` run all three systems, and pull requests run Windows and Linux, because macOS minutes cost the most. `.github/workflows/self-hosted.yml` runs the same script, and the core tests on Python 3.11 and 3.13, on self-hosted runners labelled `perturb`. It has a manual trigger only, so a push cannot run code on those machines. `azure-pipelines.yml` defines the same gates for Azure DevOps and has not been run.
 
 ## Change checklist
 
