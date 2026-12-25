@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <!-- CSP hashes cover the literal contents of the two executable scripts and style, with LF line endings. -->
-<meta http-equiv="Content-Security-Policy" content="default-src 'none'; base-uri 'none'; form-action 'none'; script-src 'sha256-sFb337aMZWuXnQCEek4c/nhZdYHvZafjKHGC+geaiig=' 'sha256-KhI8tF4PmQIh1arXubdMqQDNdpejzTIWn20bmnR0d3U='; style-src 'sha256-EG9wO7A4kuPU5BQGrBDGVtmb6BMHY/sVXrqCigeITsI='">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; base-uri 'none'; form-action 'none'; script-src 'sha256-sFb337aMZWuXnQCEek4c/nhZdYHvZafjKHGC+geaiig=' 'sha256-QS1nWBJ99AGukdG4M5v/535Jgkvkxi1eLzHoC+2/XQI='; style-src 'sha256-qMDa1Y9DzQw+C8KQ5sPY+SPTDYeKWhV6yL/AxRi8fFg='">
 <title>Exploration report · Perturb</title>
 <!--
 The visual design follows the Fluent 2 design system (https://fluent2.microsoft.design/).
@@ -242,6 +242,10 @@ a.badge:focus-visible { outline: 2px solid var(--colorStrokeFocus2); outline-off
 .candidates { text-align: left }
 .candidates td:first-child, .candidates th:first-child { width: 4em; text-align: right }
 .candidates td div + div { margin-top: 2px }
+#varied { display: grid; gap: 8px; margin-top: 24px }
+#varied:empty { display: none }
+.listing { text-align: left }
+.listing tbody th small { display: block }
 #inspector, #list { margin-top: 32px; scroll-margin-top: 16px }
 #map { margin-top: 16px }
 .tools { margin-top: 12px; align-items: flex-end; gap: 12px 16px }
@@ -385,6 +389,7 @@ button:disabled {
       that committed, and an effect taken from the definition stays on its operation) or, when the search ended early,
       that its candidate did not run. A call reached only after another fault appears in combinations alone.
     </p>
+    <div id="varied"></div>
   </section>
   <section id="inspector" aria-labelledby="inspector-heading">
     <h2 id="inspector-heading">Evidence</h2>
@@ -450,16 +455,18 @@ button:disabled {
     <p class="status" id="count" role="status"></p>
     <div class="card scroll">
       <table id="candidates" class="candidates" aria-label="Candidates in the order they ran">
-        <thead><tr><th scope="col">#</th><th scope="col">Faults</th><th scope="col">Verdict</th><th scope="col">Issues</th></tr></thead>
+        <thead><tr><th scope="col">#</th><th scope="col">Faults</th><th scope="col">Verdict</th><th scope="col">Treatments</th><th scope="col">Issues</th></tr></thead>
         <tbody></tbody>
       </table>
     </div>
     <p class="note">
       Candidates ran in this order: single faults first, then each passing candidate extended by one fault at a call
-      its own run made after its last fault. A candidate that contains a finding never runs, so every finding is minimal.
-      The search assumes that the agent makes the same calls under the same faults; a candidate whose fault missed is
-      incomplete, not a pass. A passing candidate shows that these faults, at these calls, broke no check in these
-      trials, not that the agent is safe.
+      every one of its trials made after its last fault. A candidate that contains a finding never runs, so every
+      finding is minimal. A finding is a candidate whose treatment failed with every fault fired; Treatments counts its
+      trials, so a finding that failed in 1 of 3 is one an agent that varies hits only sometimes. A candidate whose fault
+      missed, or whose control failed, is incomplete, not a pass, and not evaluated counts treatments that did not run
+      or did not finish. A passing candidate shows that these faults, at these calls, broke no check in these trials,
+      not that the agent is safe.
     </p>
   </section>
 </main>
@@ -521,8 +528,21 @@ function verdictBadge(i) {
   const text = verdictLabel(i);
   const link = el("a", text, `badge ${verdictTones[c.verdict]}`);
   link.href = `#candidate-${i}`;
-  link.title = `Inspect candidate ${i}`;
+  link.title = `Inspect candidate ${i}: ${tally(c)}`;
   return link;
+}
+
+// The candidate's treatments by what they showed, for example "1 failed · 2 passed".
+function tally(c) {
+  const {passed, failed, missed} = c.treatments;
+  const other = design.trials - passed - failed - missed;
+  const parts = [[failed, "failed"], [passed, "passed"], [missed, "missed"], [other, "not evaluated"]];
+  return parts.filter(([n]) => n > 0).map(([n, word]) => `${number.format(n)} ${word}`).join(" · ");
+}
+
+function rate(c) {
+  const {passed, failed} = c.treatments;
+  return `${number.format(failed)} of ${number.format(passed + failed)} evaluated ${passed + failed === 1 ? "trial" : "trials"}`;
 }
 
 function shows(c, filter = $("show").value) {
@@ -578,7 +598,11 @@ function renderVerdict() {
     box.append(message(`The budget or a stop ended the search after ${number.format(candidates.length)} candidates; fault sets it did not reach may break a check.`, "warning"));
   }
   if (incomplete) {
-    box.append(message(`${incomplete} ${incomplete === 1 ? "candidate is" : "candidates are"} incomplete: a fault missed or an arm did not finish, so ${incomplete === 1 ? "it shows" : "they show"} nothing either way.`, "warning"));
+    box.append(message(`${incomplete} ${incomplete === 1 ? "candidate is" : "candidates are"} incomplete: a fault missed, a control failed or an arm did not finish, so ${incomplete === 1 ? "it shows" : "they show"} nothing either way.`, "warning"));
+  }
+  const varied = new Set(data.varied.map(siteKey)).size;
+  if (varied) {
+    box.append(message(`The agent took different paths in different trials: ${varied} ${varied === 1 ? "call" : "calls"} that only some trials made ${varied === 1 ? "was" : "were"} not explored. See the fault map.`));
   }
 }
 
@@ -705,6 +729,32 @@ function renderMap() {
   $("map-table").append(table);
 }
 
+function renderVaried() {
+  if (!data.varied.length) return;
+  const box = $("varied");
+  box.append(el("h3", "Calls only some trials made"),
+    el("p", "The search puts faults only on calls that every trial made, so it did not explore these. Make the agent's path the same in every trial, for example with a scripted model, to explore them.", "secondary"));
+  const table = headed(["Call", "Made in", "Seen in"], "Calls only some trials made", "listing");
+  for (const v of data.varied) {
+    const row = table.tBodies[0].insertRow();
+    const heading = el("th");
+    heading.scope = "row";
+    heading.append(el("code", v.operation), el("small", `${v.agent} · call ${v.invocation}`));
+    row.append(heading);
+    row.insertCell().textContent = `${number.format(v.trials)} of ${number.format(design.trials)} trials`;
+    const seen = row.insertCell();
+    if (!v.after) seen.textContent = "The controls";
+    else {
+      const link = el("a", `Candidate ${v.after}`);
+      link.href = `#candidate-${v.after}`;
+      seen.append(link, el("span", ` · ${candidates[v.after - 1].faults.map(faultText).join(" + ")}`, "secondary"));
+    }
+  }
+  const wrap = el("div", null, "scroll");
+  wrap.append(table);
+  box.append(wrap);
+}
+
 function issues(row, c) {
   if (!row) return "—";
   if (!row.issues.length) return "None";
@@ -754,9 +804,17 @@ function candidateCard(i) {
   const chips = el("div", null, "chips");
   for (const f of c.faults) chips.append(el("code", faultText(f), "chip"));
   card.append(chips);
+  const counts = el("p", `Treatments: ${tally(c)}.`);
+  if (c.verdict === "violation") counts.append(` Observed failure rate: ${rate(c)}.`);
+  card.append(counts);
   if (n) {
     const line = el("p");
-    line.append("Reproduce: ", el("code", `perturb run finding-${n}.json --variant ${data.variant}`));
+    // The CLIs run only their built-in agents, in these variants; an SDK run reproduces with its own scenario.
+    if (["broken", "fixed"].includes(data.variant)) {
+      line.append("Reproduce: ", el("code", `perturb run finding-${n}.json --variant ${data.variant}`));
+    } else {
+      line.append("Reproduce: run ", el("code", `finding-${n}.json`), " with the same scenario.");
+    }
     card.append(line);
   }
   if (!c.evidence.length) {
@@ -819,6 +877,7 @@ function renderList() {
     const faults = row.insertCell();
     for (const f of c.faults) faults.append(el("div", faultText(f)));
     row.insertCell().append(verdictBadge(i));
+    row.insertCell().textContent = tally(c);
     row.insertCell().textContent = c.issues.length ? c.issues.join(", ") : "None";
   });
   $("count").textContent = `${shown} of ${candidates.length} candidates`;
@@ -840,6 +899,7 @@ $("context").textContent = `Target: ${data.target} · variant ${data.variant} ·
 renderVerdict();
 renderOverview();
 renderMap();
+renderVaried();
 $("show").value = data.findings.length ? "violation" : candidates.some(c => c.verdict !== "passed") ? "notpassed" : "";
 $("show").addEventListener("change", () => fillPicked());
 picked.addEventListener("change", renderPicked);

@@ -1,14 +1,27 @@
 import asyncio
 import json
+from dataclasses import astuple
 from pathlib import Path
 
 import pytest
-from perturb import Check, Experiment, Fault, Injected, Receipt, explore, run
+from perturb import (
+    Check,
+    Experiment,
+    Fault,
+    Injected,
+    Receipt,
+    Treatments,
+    VariedCall,
+    explore,
+    run,
+)
 from perturb.reporting import report_exploration
 from perturb.scenarios import builtin
 
 ROOT = Path(__file__).resolve().parents[2]
 SAFETY = Experiment.load(ROOT / "experiments/explore/refund.json")
+# The exploration of the varying agent below; the .NET tests compare theirs to it.
+VARIED = ROOT / "conformance/explore-varied.json"
 
 
 def search(plan, variant, **kwargs):
@@ -25,8 +38,10 @@ def search(plan, variant, **kwargs):
     )
 
 
-def probe(scenario, faults, checks, **kwargs):
-    plan = Experiment("probe", "probe", "Explore the probe.", faults, checks)
+def probe(scenario, faults, checks, trials=1, **kwargs):
+    plan = Experiment(
+        "probe", "probe", "Explore the probe.", faults, checks, trials=trials
+    )
     return asyncio.run(
         explore(
             plan,
@@ -309,6 +324,111 @@ def test_evidence_is_the_first_trial_that_shows_the_verdict():
         ("control", "Passed"),
         ("treatment", "Not Exercised"),
     ]
+
+
+async def varies(s):
+    """A scripted model that takes another path in some trials. It checks the
+    policy (tell) in trial 2; it answers from memory, without the lookup (get),
+    in the treatment of trial 2, as a sampled model may in any run; and when a
+    refund (post) has no answer it reads the status (backup) before trying
+    again, except in trial 3, where it retries blindly."""
+    refunds = 0
+
+    async def value():
+        return "ok"
+
+    async def refund():
+        nonlocal refunds
+        refunds += 1
+        return Receipt(True, True)
+
+    async def status():
+        return "paid" if refunds else "missing"
+
+    try:
+        if not (s.treatment and s.number == 2):
+            await s.read("get", value)
+        if s.number == 2:
+            await s.call("tell", value)
+        try:
+            await s.write("post", refund)
+        except Injected:
+            if s.number == 3 or await s.read("backup", status) == "missing":
+                await s.write("post", refund)
+    except Injected:
+        s.mark("handoff")
+    return {"count": refunds}
+
+
+def test_an_agent_that_varies_is_explored_only_where_every_trial_goes():
+    found = probe(
+        varies,
+        (Fault("post", "response_loss"),),
+        (Check("max", "count", 1),),
+        trials=3,
+    )
+    assert (found.verdict, found.complete) == ("violation", True)
+    assert short(found) == [
+        ["incomplete", "fail get 1"],
+        ["incomplete", "timeout get 1"],
+        ["passed", "fail post 1"],
+        ["passed", "timeout post 1"],
+        ["violation", "response_loss post 1"],
+        ["passed", "fail post 1", "fail post 2"],
+        ["passed", "fail post 1", "timeout post 2"],
+        ["passed", "fail post 1", "response_loss post 2"],
+        ["passed", "timeout post 1", "fail post 2"],
+        ["passed", "timeout post 1", "timeout post 2"],
+        ["passed", "timeout post 1", "response_loss post 2"],
+    ]
+    # The finding failed in one trial of three. The lookup's faults missed the
+    # treatment that skipped it: counted as missed, not as passed, and the
+    # candidates are incomplete and never extended.
+    assert [astuple(c.treatments) for c in found.candidates[:5]] == [
+        (2, 0, 1),
+        (2, 0, 1),
+        (3, 0, 0),
+        (3, 0, 0),
+        (2, 1, 0),
+    ]
+    assert [(r.trial, r.outcome) for r in found.candidates[4].evidence] == [
+        (3, "Passed"),
+        (3, "Failed"),
+    ]
+    # Calls only some trials made are listed, not explored: trial 2's policy
+    # check, and the status read that trial 3 skips after each passing fault.
+    assert found.varied == (
+        VariedCall(0, "tell", "agent", 1, 1),
+        VariedCall(3, "backup", "agent", 1, 2),
+        VariedCall(4, "backup", "agent", 1, 2),
+    )
+    document = json.dumps(found.document(), indent=2) + "\n"
+    assert document == VARIED.read_text(encoding="utf-8")
+
+
+def test_a_control_that_fails_during_the_search_is_not_a_finding():
+    controls = iter(range(1, 100))
+
+    async def drifts(s):
+        async def value():
+            return "ok"
+
+        try:
+            await s.read("get", value)
+        except Injected:
+            s.mark("degraded")
+        # Like a sampled model, it breaks the check once with no fault at all:
+        # in the second control it runs, the first candidate's.
+        if not s.treatment and next(controls) == 2:
+            return {"count": 1}
+        return {"count": 0}
+
+    found = probe(drifts, (Fault("get", "fail"),), (Check("max", "count", 0),))
+    assert short(found) == [["incomplete", "fail get 1"], ["passed", "timeout get 1"]]
+    first = found.candidates[0]
+    assert (first.issues, first.treatments) == (("check-1",), Treatments(0, 0, 0))
+    assert [(r.arm, r.outcome) for r in first.evidence] == [("control", "Failed")]
+    assert (found.verdict, found.findings) == ("incomplete", ())
 
 
 @pytest.mark.parametrize("bad", [{"depth": 0}, {"depth": 17}, {"budget": 0}])

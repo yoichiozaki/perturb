@@ -12,7 +12,7 @@ from .engine import (
     evaluate,
     run,
 )
-from .exploration import Candidate, Exploration, explore
+from .exploration import Candidate, Exploration, Treatments, VariedCall, explore
 from .model import Capability, Check, Experiment, Fault, fingerprint
 
 __all__ = [
@@ -31,7 +31,9 @@ __all__ = [
     "Run",
     "Scenario",
     "Session",
+    "Treatments",
     "Trial",
+    "VariedCall",
     "evaluate",
     "explore",
     "fingerprint",

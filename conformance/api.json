@@ -3,11 +3,12 @@
     "Perturb.Adapters.FaultHttpHandler.System.Collections.Generic.IReadOnlyDictionary`2[System.String,Perturb.FaultHandler] Faults read:True write:",
     "Perturb.Adapters.FaultHttpHandler.Void .ctor(Perturb.Trial, System.Net.Http.HttpMessageHandler, System.String, System.String, System.String) trial,inner,operation=model,agent=agent,errorNote=",
     "Perturb.Adapters.FaultHttpHandler: System.Net.Http.DelegatingHandler System.IDisposable",
+    "Perturb.Candidate.Perturb.Treatments Treatments read:True write:True",
     "Perturb.Candidate.System.Collections.Generic.IReadOnlyList`1[Perturb.Fault] Faults read:True write:True",
     "Perturb.Candidate.System.Collections.Generic.IReadOnlyList`1[Perturb.Result] Evidence read:True write:True",
     "Perturb.Candidate.System.Collections.Generic.IReadOnlyList`1[System.String] Issues read:True write:True",
     "Perturb.Candidate.System.String Verdict read:True write:True",
-    "Perturb.Candidate.Void .ctor(System.Collections.Generic.IReadOnlyList`1[Perturb.Fault], System.String, System.Collections.Generic.IReadOnlyList`1[System.String], System.Collections.Generic.IReadOnlyList`1[Perturb.Result]) Faults,Verdict,Issues,Evidence",
+    "Perturb.Candidate.Void .ctor(System.Collections.Generic.IReadOnlyList`1[Perturb.Fault], System.String, System.Collections.Generic.IReadOnlyList`1[System.String], System.Collections.Generic.IReadOnlyList`1[Perturb.Result], Perturb.Treatments) Faults,Verdict,Issues,Evidence,Treatments",
     "Perturb.Candidate: System.Object System.IEquatable`1[Perturb.Candidate]",
     "Perturb.Check.System.Nullable`1[System.Int32] Limit read:True write:True",
     "Perturb.Check.System.Nullable`1[System.Int32] Steps read:True write:True",
@@ -70,12 +71,13 @@
     "Perturb.Exploration.System.Collections.Generic.IReadOnlyList`1[Perturb.Candidate] Candidates read:True write:True",
     "Perturb.Exploration.System.Collections.Generic.IReadOnlyList`1[Perturb.Experiment] Findings read:True write:",
     "Perturb.Exploration.System.Collections.Generic.IReadOnlyList`1[Perturb.Experiment] get_Findings()",
+    "Perturb.Exploration.System.Collections.Generic.IReadOnlyList`1[Perturb.VariedCall] Varied read:True write:True",
     "Perturb.Exploration.System.String Control read:True write:True",
     "Perturb.Exploration.System.String ToJson()",
     "Perturb.Exploration.System.String Variant read:True write:True",
     "Perturb.Exploration.System.String Verdict read:True write:",
     "Perturb.Exploration.System.String get_Verdict()",
-    "Perturb.Exploration.Void .ctor(Perturb.Experiment, System.String, Int32, Int32, System.String, System.Collections.Generic.IReadOnlyList`1[Perturb.Candidate], Boolean) Design,Variant,Depth,Budget,Control,Candidates,Complete",
+    "Perturb.Exploration.Void .ctor(Perturb.Experiment, System.String, Int32, Int32, System.String, System.Collections.Generic.IReadOnlyList`1[Perturb.Candidate], Boolean, System.Collections.Generic.IReadOnlyList`1[Perturb.VariedCall]) Design,Variant,Depth,Budget,Control,Candidates,Complete,Varied",
     "Perturb.Exploration: System.Object System.IEquatable`1[Perturb.Exploration]",
     "Perturb.Extensions.AI.CommitProbe.System.IAsyncResult BeginInvoke(System.Threading.CancellationToken, System.AsyncCallback, System.Object) cancellationToken,callback,object",
     "Perturb.Extensions.AI.CommitProbe.System.Threading.Tasks.ValueTask`1[System.Object] EndInvoke(System.IAsyncResult) result",
@@ -227,6 +229,11 @@
     "Perturb.TraceEvent.System.String Name read:True write:True",
     "Perturb.TraceEvent.Void .ctor(Int32, System.String, System.String, System.String, Int32) Seq,Kind,Name,Agent,Rule",
     "Perturb.TraceEvent: System.Object System.IEquatable`1[Perturb.TraceEvent]",
+    "Perturb.Treatments.Int32 Failed read:True write:True",
+    "Perturb.Treatments.Int32 Missed read:True write:True",
+    "Perturb.Treatments.Int32 Passed read:True write:True",
+    "Perturb.Treatments.Void .ctor(Int32, Int32, Int32) Passed,Failed,Missed",
+    "Perturb.Treatments: System.Object System.IEquatable`1[Perturb.Treatments]",
     "Perturb.Trial.Int32 Number read:True write:",
     "Perturb.Trial.System.Collections.Generic.IReadOnlyDictionary`2[System.String,Perturb.OperationKind] Operations read:True write:",
     "Perturb.Trial.System.Collections.Generic.IReadOnlyDictionary`2[System.String,Perturb.OperationKind] get_Operations()",
@@ -239,14 +246,22 @@
     "Perturb.Trial.Void Mark(System.String, System.String) name,agent=agent",
     "Perturb.Trial.Void Note(System.String, System.String) name,agent=agent",
     "Perturb.Trial.Void Stop()",
-    "Perturb.Trial: System.Object "
+    "Perturb.Trial: System.Object ",
+    "Perturb.VariedCall.Int32 After read:True write:True",
+    "Perturb.VariedCall.Int32 Invocation read:True write:True",
+    "Perturb.VariedCall.Int32 Trials read:True write:True",
+    "Perturb.VariedCall.System.String Agent read:True write:True",
+    "Perturb.VariedCall.System.String Operation read:True write:True",
+    "Perturb.VariedCall.Void .ctor(Int32, System.String, System.String, Int32, Int32) After,Operation,Agent,Invocation,Trials",
+    "Perturb.VariedCall: System.Object System.IEquatable`1[Perturb.VariedCall]"
   ],
   "python": {
     "Candidate": [
       "faults: tuple[Fault, ...]",
       "verdict: Verdict",
       "issues: tuple[str, ...]",
-      "evidence: tuple[Trial, ...] = ()"
+      "evidence: tuple[Trial, ...] = ()",
+      "treatments: Treatments = Treatments()"
     ],
     "Check": [
       "kind: str",
@@ -290,7 +305,8 @@
       "budget: int",
       "control: Verdict",
       "candidates: tuple[Candidate, ...]",
-      "complete: bool"
+      "complete: bool",
+      "varied: tuple[VariedCall, ...] = ()"
     ],
     "Exploration.document": "def document(self) -> dict[str, object]",
     "Exploration.findings": "@property\ndef findings(self) -> tuple[Experiment, ...]",
@@ -354,6 +370,11 @@
     "Session.stop": "def stop(self) -> None",
     "Session.treatment": "@property\ndef treatment(self) -> bool",
     "Session.write": "async def write(self, name: str, action: Callable[[], Awaitable[Receipt[T]]], *, agent: str='agent') -> T",
+    "Treatments": [
+      "passed: int = 0",
+      "failed: int = 0",
+      "missed: int = 0"
+    ],
     "Trial": [
       "trial: int",
       "arm: Literal['control', 'treatment']",
@@ -362,6 +383,13 @@
       "metrics: dict[str, int]",
       "events: tuple[Event, ...]",
       "error: BaseException | None = field(default=None, compare=False, repr=False)"
+    ],
+    "VariedCall": [
+      "after: int",
+      "operation: str",
+      "agent: str",
+      "invocation: int",
+      "trials: int"
     ],
     "adapters.agent_framework.PerturbMiddleware.__init__": "def __init__(self, session: Session, *, commits: Mapping[str, Probe] | None=None, agent: str='agent', fixtures: Mapping[str, Fixture] | None=None)",
     "adapters.agent_framework.PerturbMiddleware.process": "async def process(self, context: FunctionInvocationContext, call_next: Callable[[], Awaitable[None]]) -> None",
@@ -391,7 +419,9 @@
       "Run",
       "Scenario",
       "Session",
+      "Treatments",
       "Trial",
+      "VariedCall",
       "evaluate",
       "explore",
       "fingerprint",

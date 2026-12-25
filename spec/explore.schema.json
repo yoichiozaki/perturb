@@ -2,7 +2,7 @@
   "$schema":"https://json-schema.org/draft/2020-12/schema",
   "title":"Perturb exploration (explore.json)",
   "type":"object","additionalProperties":false,
-  "required":["apiVersion","name","target","variant","depth","budget","control","complete","verdict","candidates","findings","design"],
+  "required":["apiVersion","name","target","variant","depth","budget","control","complete","verdict","candidates","findings","varied","design"],
   "properties":{
     "apiVersion":{"const":"perturb.dev/v1"},
     "name":{"$ref":"#/$defs/label"},"target":{"$ref":"#/$defs/label"},"variant":{"$ref":"#/$defs/label"},
@@ -12,17 +12,34 @@
     "complete":{"type":"boolean","description":"False when the budget or a stop ended the search before every candidate up to depth faults ran."},
     "verdict":{"$ref":"#/$defs/verdict","description":"The control's verdict unless it passed; else violation (a finding, exit 1), incomplete (exit 3) or passed (exit 0)."},
     "candidates":{"type":"array","maxItems":10000,"items":{
-      "type":"object","additionalProperties":false,"required":["faults","verdict","issues","evidence"],
+      "type":"object","additionalProperties":false,"required":["faults","verdict","treatments","issues","evidence"],
       "properties":{
         "faults":{"type":"array","minItems":1,"maxItems":16,"items":{"$ref":"#/$defs/fault"}},
-        "verdict":{"$ref":"#/$defs/verdict"},
+        "verdict":{"$ref":"#/$defs/verdict","description":"violation when a treatment failed with every fault fired, passed when the run passed, else incomplete (including a control that did not pass)."},
+        "treatments":{"type":"object","additionalProperties":false,"required":["passed","failed","missed"],
+          "description":"The candidate's treatment arms by what they showed; the observed failure rate is failed / (passed + failed).",
+          "properties":{
+            "passed":{"type":"integer","minimum":0,"maximum":100},
+            "failed":{"type":"integer","minimum":0,"maximum":100,"description":"Treatments that failed with every fault fired."},
+            "missed":{"type":"integer","minimum":0,"maximum":100,"description":"Treatments in which a fault did not fire."}
+          }},
         "issues":{"type":"array","items":{"type":"string","pattern":"^((check|missing|miss)-[1-9][0-9]*|unhandled|aborted|deadline|infrastructure)$"},
           "description":"The issues of the candidate's arms that did not pass, first occurrence first."},
         "evidence":{"type":"array","maxItems":2,"items":{"$ref":"run.schema.json#/$defs/row"},
-          "description":"The rows of the first trial that shows the verdict: one with a Failed arm for a violation, one with an arm that did not pass for incomplete, the first trial for passed. Metrics are in ordinal key order."}
+          "description":"The rows of the first trial that shows the verdict: one whose treatment failed with every fault fired for a violation, one with an arm that did not pass for incomplete, the first trial for passed. Metrics are in ordinal key order."}
       }
     }},
     "findings":{"type":"array","items":{"type":"integer","minimum":1},"description":"1-based numbers of the violating candidates; finding-N.json reproduces the N-th."},
+    "varied":{"type":"array","items":{
+      "type":"object","additionalProperties":false,"required":["after","operation","agent","invocation","trials"],
+      "description":"A call that only some arms made after their last injection, so the search did not explore it.",
+      "properties":{
+        "after":{"type":"integer","minimum":0,"maximum":10000,"description":"The candidate whose treatments showed the call, or 0 for the control."},
+        "operation":{"$ref":"#/$defs/label"},"agent":{"$ref":"#/$defs/label"},
+        "invocation":{"type":"integer","minimum":1,"maximum":256},
+        "trials":{"type":"integer","minimum":1,"maximum":99,"description":"How many of the trials made it."}
+      }
+    }},
     "design":{"$ref":"experiment.schema.json","properties":{"hypothesis":{"const":"redacted"}}}
   },
   "$defs":{

@@ -5,20 +5,37 @@ using System.Text.Json;
 namespace Perturb;
 
 /// <summary>
-/// One explored fault set, its run's verdict and the issues of its arms that did not pass. <c>Evidence</c> holds the
-/// rows of the first trial that shows the verdict: one with a Failed arm for a violation, one with an arm that did not
-/// pass for an incomplete run, and the first trial for a pass.
+/// A candidate's treatment arms by what they showed. <c>Failed</c> counts those that failed with every fault fired and
+/// <c>Missed</c> those in which a fault did not fire; a trial whose control did not pass has no treatment. The observed
+/// failure rate is <c>Failed / (Passed + Failed)</c>.
+/// </summary>
+public sealed record Treatments(int Passed, int Failed, int Missed);
+
+/// <summary>
+/// One explored fault set, its verdict and the issues of its arms that did not pass. The verdict is <c>violation</c>
+/// when a treatment failed with every fault fired, <c>passed</c> when the run passed, and <c>incomplete</c> otherwise,
+/// including when only a control failed. <c>Evidence</c> holds the rows of the first trial that shows the verdict: one
+/// whose treatment failed for a violation, one with an arm that did not pass for an incomplete candidate, and the first
+/// trial for a pass.
 /// </summary>
 public sealed record Candidate(IReadOnlyList<Fault> Faults, string Verdict, IReadOnlyList<string> Issues,
-    IReadOnlyList<Result> Evidence);
+    IReadOnlyList<Result> Evidence, Treatments Treatments);
+
+/// <summary>
+/// A call that only some arms made after their last injection, so it was not explored: the k-th
+/// <c>Invocation</c> of <c>Operation</c> by <c>Agent</c>, made in <c>Trials</c> of the trials. <c>After</c> is the
+/// number of the candidate whose treatments showed it, or 0 for the control.
+/// </summary>
+public sealed record VariedCall(int After, string Operation, string Agent, int Invocation, int Trials);
 
 /// <summary>
 /// The fault sets <see cref="Runner.ExploreAsync"/> ran, in order, and what they found. <c>Control</c> is the verdict of
 /// the definition's control arms, which must pass before any fault runs. <c>Complete</c> is false when the budget or a
-/// stop ended the search before every candidate up to <c>Depth</c> faults ran.
+/// stop ended the search before every candidate up to <c>Depth</c> faults ran. <c>Varied</c> lists the calls the search
+/// did not explore because only some trials made them.
 /// </summary>
 public sealed record Exploration(Experiment Design, string Variant, int Depth, int Budget, string Control,
-    IReadOnlyList<Candidate> Candidates, bool Complete)
+    IReadOnlyList<Candidate> Candidates, bool Complete, IReadOnlyList<VariedCall> Varied)
 {
     /// <summary>The most faults one candidate combines, as a definition holds at most 16.</summary>
     public const int MaxDepth = 16;
@@ -93,6 +110,11 @@ public sealed record Exploration(Experiment Design, string Variant, int Depth, i
                 }
                 w.WriteEndArray();
                 w.WriteString("verdict", c.Verdict);
+                w.WriteStartObject("treatments");
+                w.WriteNumber("passed", c.Treatments.Passed);
+                w.WriteNumber("failed", c.Treatments.Failed);
+                w.WriteNumber("missed", c.Treatments.Missed);
+                w.WriteEndObject();
                 w.WriteStartArray("issues");
                 foreach (var issue in c.Issues) w.WriteStringValue(issue);
                 w.WriteEndArray();
@@ -105,6 +127,18 @@ public sealed record Exploration(Experiment Design, string Variant, int Depth, i
             w.WriteStartArray("findings");
             for (int n = 1; n <= Candidates.Count; n++)
                 if (Candidates[n - 1].Verdict == "violation") w.WriteNumberValue(n);
+            w.WriteEndArray();
+            w.WriteStartArray("varied");
+            foreach (var v in Varied)
+            {
+                w.WriteStartObject();
+                w.WriteNumber("after", v.After);
+                w.WriteString("operation", v.Operation);
+                w.WriteString("agent", v.Agent);
+                w.WriteNumber("invocation", v.Invocation);
+                w.WriteNumber("trials", v.Trials);
+                w.WriteEndObject();
+            }
             w.WriteEndArray();
             w.WritePropertyName("design");
             Design.Definition(redact: true).WriteTo(w);
@@ -171,8 +205,9 @@ public sealed partial class Runner
     /// fail, timeout and response_loss signals go on every call; each other effect of the definition's faults goes on
     /// every call of that fault's operation (and agent, if it names one). replace goes only on reads and response_loss
     /// only on writes that committed. A candidate that passes is extended, up to <paramref name="depth"/> faults, by the
-    /// calls its own treatment made after its last injection. At most <paramref name="budget"/> candidates run;
-    /// supersets of a violation are skipped. The Runner's stop predicate ends the search early.
+    /// calls every one of its treatments made after its last injection; calls that only some arms made are recorded in
+    /// <see cref="Exploration.Varied"/> instead. At most <paramref name="budget"/> candidates run; supersets of a
+    /// violation are skipped. The Runner's stop predicate ends the search early.
     /// </summary>
     public async Task<Exploration> ExploreAsync(Experiment experiment, string variant = "fixed", int depth = 2,
         int budget = 256, CancellationToken cancellationToken = default)
@@ -194,9 +229,10 @@ public sealed partial class Runner
         var queue = new Queue<Fault[]>();
         var seen = new HashSet<string>(StringComparer.Ordinal);
         List<Candidate> candidates = [];
+        List<VariedCall> varied = [];
         List<HashSet<Fault>> found = [];
         bool complete = control == "passed";
-        if (complete) Extend([], controls);
+        if (complete) Extend(0, [], controls);
         while (queue.TryDequeue(out var faults))
         {
             if (found.Any(f => f.IsSubsetOf(faults))) continue;
@@ -208,20 +244,27 @@ public sealed partial class Runner
             var design = Experiment.Create(experiment.Name, experiment.Target, experiment.Hypothesis, faults,
                 experiment.Checks, experiment.Trials, experiment.Seed, experiment.MaxCalls, custom, experiment.DeadlineMs);
             var result = await RunAsync(design, variant, cancellationToken).ConfigureAwait(false);
+            var treated = result.Results.Where(r => r.Arm == "treatment").ToArray();
+            var treatments = new Treatments(treated.Count(r => r.Outcome == "Passed"), treated.Count(FailedTreatment),
+                treated.Count(Missed));
+            string verdict = treatments.Failed > 0 ? "violation" : result.Verdict == "passed" ? "passed" : "incomplete";
             List<string> issues = [];
             foreach (var issue in result.Results.Where(r => r.Outcome != "Passed").SelectMany(r => r.Issues))
                 if (!issues.Contains(issue)) issues.Add(issue);
-            candidates.Add(new Candidate(Array.AsReadOnly(faults), result.Verdict, issues.AsReadOnly(),
-                Evidence(result)));
-            if (result.Verdict == "violation") found.Add([.. faults]);
-            else if (result.Verdict == "passed" && faults.Length < depth)
-                Extend(faults, result.Results.Where(r => r.Arm == "treatment"));
+            candidates.Add(new Candidate(Array.AsReadOnly(faults), verdict, issues.AsReadOnly(),
+                Evidence(verdict, result.Results), treatments));
+            if (verdict == "violation") found.Add([.. faults]);
+            else if (verdict == "passed" && faults.Length < depth) Extend(candidates.Count, faults, treated);
         }
-        return new Exploration(experiment, variant, depth, budget, control, candidates.AsReadOnly(), complete);
+        return new Exploration(experiment, variant, depth, budget, control, candidates.AsReadOnly(), complete,
+            varied.AsReadOnly());
 
-        void Extend(Fault[] prefix, IEnumerable<Result> arms)
+        void Extend(int after, Fault[] prefix, IReadOnlyList<Result> arms)
         {
-            foreach (var site in Sites(arms, target.Operations))
+            var (every, some) = Sites(arms, target.Operations);
+            varied.AddRange(some.Select(s => new VariedCall(after, s.Site.Operation, s.Site.Agent, s.Site.Invocation,
+                s.Trials)));
+            foreach (var site in every)
                 foreach (var effect in effects.Where(e => e.Fits(site)))
                 {
                     Fault[] faults = [.. prefix, new Fault(site.Operation, effect.Kind, site.Agent,
@@ -234,45 +277,64 @@ public sealed partial class Runner
     private static string Key(IEnumerable<Fault> faults) => string.Join('\n', faults
         .Select(f => $"{f.Operation} {f.Agent} {f.Invocation} {f.Kind} {f.Ms} {f.Value}").Order(StringComparer.Ordinal));
 
-    // The rows of the first trial that shows the run's verdict; for a pass, the first trial.
-    private static IReadOnlyList<Result> Evidence(Run run)
+    private static bool Missed(Result row) => row.Issues.Any(i => i.StartsWith("miss-", StringComparison.Ordinal));
+
+    // A treatment that failed with every fault fired: evidence against them.
+    private static bool FailedTreatment(Result row) => row.Arm == "treatment" && row.Outcome == "Failed" && !Missed(row);
+
+    // The rows of the first trial that shows the verdict; for a pass, the first trial.
+    private static IReadOnlyList<Result> Evidence(string verdict, IReadOnlyList<Result> rows)
     {
-        var shown = run.Results.FirstOrDefault(r => run.Verdict switch
+        var shown = rows.FirstOrDefault(r => verdict switch
         {
-            "violation" => r.Outcome == "Failed",
+            "violation" => FailedTreatment(r),
             "passed" => true,
             _ => r.Outcome != "Passed"
         });
-        return shown is null ? [] : run.Results.Where(r => r.Trial == shown.Trial).ToArray().AsReadOnly();
+        return shown is null ? [] : rows.Where(r => r.Trial == shown.Trial).ToArray().AsReadOnly();
     }
 
-    // The calls after each arm's last injection, first appearance first. A call is the k-th invocation of its operation
-    // by its agent, counted from the start.
-    private static List<Site> Sites(IEnumerable<Result> arms, IReadOnlyDictionary<string, OperationKind> operations)
+    // The calls each arm made after its own last injection, first appearance first: those every arm made, and those
+    // only some made, with how many. A call is the k-th invocation of its operation by its agent, counted from the
+    // start, and a write is committed when it committed in every arm.
+    private static (List<Site> Every, List<(Site Site, int Trials)> Some) Sites(IReadOnlyList<Result> arms,
+        IReadOnlyDictionary<string, OperationKind> operations)
     {
-        List<Site> sites = [];
-        var index = new Dictionary<(string, string, int), int>();
+        List<(string Operation, string Agent, int Invocation)> order = [];
+        var made = new Dictionary<(string, string, int), int>();
+        var commits = new Dictionary<(string, string, int), int>();
         foreach (var arm in arms)
         {
             int last = arm.Events.Where(e => e.Kind == "inject").Select(e => e.Seq).DefaultIfEmpty(0).Max();
             var counts = new Dictionary<(string, string), int>();
-            int current = -1;
+            var committed = new HashSet<(string, string, int)>();
+            (string, string, int)? current = null;
             foreach (var e in arm.Events)
             {
                 if (e.Kind == "call")
                 {
                     int n = counts[(e.Name, e.Agent)] = counts.GetValueOrDefault((e.Name, e.Agent)) + 1;
-                    current = -1;
-                    if (e.Seq > last && index.TryAdd((e.Name, e.Agent, n), sites.Count))
-                    {
-                        current = sites.Count;
-                        sites.Add(new Site(e.Name, e.Agent, n, operations[e.Name], false));
-                    }
+                    current = null;
+                    if (e.Seq <= last) continue;
+                    var key = (e.Name, e.Agent, n);
+                    current = key;
+                    if (made.TryAdd(key, 1)) order.Add(key);
+                    else made[key]++;
                 }
                 // Calls are serialized, so a commit belongs to the latest call.
-                else if (e.Kind == "commit" && current >= 0) sites[current] = sites[current] with { Committed = true };
+                else if (e.Kind == "commit" && current is { } call) committed.Add(call);
             }
+            foreach (var key in committed) commits[key] = commits.GetValueOrDefault(key) + 1;
         }
-        return sites;
+        List<Site> every = [];
+        List<(Site, int)> some = [];
+        foreach (var key in order)
+        {
+            var site = new Site(key.Operation, key.Agent, key.Invocation, operations[key.Operation],
+                commits.GetValueOrDefault(key) == arms.Count);
+            if (made[key] == arms.Count) every.Add(site);
+            else some.Add((site, made[key]));
+        }
+        return (every, some);
     }
 }

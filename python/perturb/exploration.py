@@ -3,7 +3,9 @@
 The fail, timeout and response_loss signals at every call the agent makes, and
 each other effect the definition names at every call of its operation, breadth
 first up to a depth. A violating fault set is reported once, as a minimal
-definition that reproduces it; its supersets never run.
+definition that reproduces it; its supersets never run. Only calls that every
+trial made are explored, so an agent that varies is searched where it is stable
+and the calls it makes only sometimes are listed instead.
 """
 
 from __future__ import annotations
@@ -22,17 +24,48 @@ _SIGNALS = ("fail", "timeout", "response_loss")
 
 
 @dataclass(frozen=True)
-class Candidate:
-    """One explored fault set and its run's verdict and non-passing issues.
+class Treatments:
+    """A candidate's treatment arms by what they showed. ``failed`` counts those
+    that failed with every fault fired and ``missed`` those in which a fault did
+    not fire; a trial whose control did not pass has no treatment. The observed
+    failure rate is ``failed / (passed + failed)``."""
 
-    ``evidence`` holds the rows of the first trial that shows the verdict: one
-    with a Failed arm for a violation, one with an arm that did not pass for an
-    incomplete run, and the first trial for a pass."""
+    passed: int = 0
+    failed: int = 0
+    missed: int = 0
+
+
+@dataclass(frozen=True)
+class Candidate:
+    """One explored fault set, its verdict and the issues of its arms that did
+    not pass.
+
+    The verdict is ``violation`` when a treatment failed with every fault fired,
+    ``passed`` when the run passed, and ``incomplete`` otherwise, including when
+    only a control failed. ``evidence`` holds the rows of the first trial that
+    shows the verdict: one whose treatment failed for a violation, one with an
+    arm that did not pass for an incomplete candidate, and the first trial for a
+    pass."""
 
     faults: tuple[Fault, ...]
     verdict: Verdict
     issues: tuple[str, ...]
     evidence: tuple[Trial, ...] = ()
+    treatments: Treatments = Treatments()
+
+
+@dataclass(frozen=True)
+class VariedCall:
+    """A call that only some arms made after their last injection, so it was not
+    explored: the k-th ``invocation`` of ``operation`` by ``agent``, made in
+    ``trials`` of the trials. ``after`` is the number of the candidate whose
+    treatments showed it, or 0 for the control."""
+
+    after: int
+    operation: str
+    agent: str
+    invocation: int
+    trials: int
 
 
 @dataclass(frozen=True)
@@ -41,7 +74,9 @@ class Exploration:
 
     ``control`` is the verdict of the definition's control arms, which must pass
     before any fault runs. ``complete`` is false when the budget or a stop ended
-    the search before every candidate up to ``depth`` faults ran.
+    the search before every candidate up to ``depth`` faults ran. ``varied``
+    lists the calls the search did not explore because only some trials made
+    them.
     """
 
     design: Experiment
@@ -51,6 +86,7 @@ class Exploration:
     control: Verdict
     candidates: tuple[Candidate, ...]
     complete: bool
+    varied: tuple[VariedCall, ...] = ()
 
     @property
     def verdict(self) -> Verdict:
@@ -93,6 +129,7 @@ class Exploration:
                 {
                     "faults": [_exact(f) for f in c.faults],
                     "verdict": c.verdict,
+                    "treatments": asdict(c.treatments),
                     "issues": list(c.issues),
                     "evidence": [_row(row) for row in c.evidence],
                 }
@@ -101,6 +138,7 @@ class Exploration:
             "findings": [
                 n for n, c in enumerate(self.candidates, 1) if c.verdict == "violation"
             ],
+            "varied": [asdict(v) for v in self.varied],
             "design": _ordered(
                 replace(self.design, hypothesis="redacted").definition()
             ),
@@ -140,10 +178,28 @@ def _row(row: Trial) -> dict[str, object]:
     }
 
 
+def _missed(row: Trial) -> bool:
+    return any(i.startswith("miss-") for i in row.issues)
+
+
+def _failed(row: Trial) -> bool:
+    """A treatment that failed with every fault fired: evidence against them."""
+    return row.arm == "treatment" and row.outcome == "Failed" and not _missed(row)
+
+
+def _treatments(rows: Sequence[Trial]) -> Treatments:
+    treated = [row for row in rows if row.arm == "treatment"]
+    return Treatments(
+        sum(row.outcome == "Passed" for row in treated),
+        sum(_failed(row) for row in treated),
+        sum(_missed(row) for row in treated),
+    )
+
+
 def _evidence(verdict: Verdict, rows: Sequence[Trial]) -> tuple[Trial, ...]:
     def shows(row: Trial) -> bool:
         if verdict == "violation":
-            return row.outcome == "Failed"
+            return _failed(row)
         return verdict == "passed" or row.outcome != "Passed"
 
     trial = next((r.trial for r in rows if shows(r)), None)
@@ -159,28 +215,40 @@ class _Site:
     committed: bool
 
 
-def _sites(rows: Sequence[Trial], operations: Mapping[str, Capability]) -> list[_Site]:
-    """The calls after each arm's last injection, first appearance first. A call
-    is the k-th invocation of its operation by its agent, counted from the start."""
-    found: dict[tuple[str, str, int], _Site] = {}
+def _sites(
+    rows: Sequence[Trial], operations: Mapping[str, Capability]
+) -> tuple[list[_Site], list[tuple[_Site, int]]]:
+    """The calls each arm made after its own last injection, first appearance
+    first: those every arm made, and those only some made, with how many. A call
+    is the k-th invocation of its operation by its agent, counted from the start,
+    and a write is committed when it committed in every arm."""
+    made: dict[tuple[str, str, int], int] = {}
+    commits: dict[tuple[str, str, int], int] = {}
     for row in rows:
         last = max((e.seq for e in row.events if e.kind == "inject"), default=0)
         counts: dict[tuple[str, str], int] = {}
         current: tuple[str, str, int] | None = None
+        committed: set[tuple[str, str, int]] = set()
         for e in row.events:
             if e.kind == "call":
                 n = counts[e.name, e.agent] = counts.get((e.name, e.agent), 0) + 1
                 current = (e.name, e.agent, n) if e.seq > last else None
-                if current in found:
-                    current = None
-                elif current is not None:
-                    found[current] = _Site(
-                        e.name, e.agent, n, operations[e.name], False
-                    )
+                if current is not None:
+                    made[current] = made.get(current, 0) + 1
             elif e.kind == "commit" and current is not None:
                 # Calls are serialized, so a commit belongs to the latest call.
-                found[current] = replace(found[current], committed=True)
-    return list(found.values())
+                committed.add(current)
+        for key in committed:
+            commits[key] = commits.get(key, 0) + 1
+    every, some = [], []
+    for key, count in made.items():
+        op, agent, n = key
+        site = _Site(op, agent, n, operations[op], commits.get(key) == len(rows))
+        if count == len(rows):
+            every.append(site)
+        else:
+            some.append((site, count))
+    return every, some
 
 
 @dataclass(frozen=True)
@@ -237,7 +305,8 @@ async def explore(
     of the plan's faults goes on every call of that fault's operation (and agent,
     if it names one). replace goes only on reads and response_loss only on writes
     that committed. A candidate that passes is extended, up to ``depth`` faults,
-    by the calls its own treatment made after its last injection. At most
+    by the calls every one of its treatments made after its last injection. Calls
+    that only some arms made are recorded in ``varied`` instead. At most
     ``budget`` candidates run; supersets of a violation are skipped.
     """
     depth = _bounded("depth", depth, MAX_DEPTH)
@@ -272,9 +341,14 @@ async def explore(
             effects.append(_Effect(f.kind, f.ms, f.value, f.operation, f.agent))
     queue: deque[tuple[Fault, ...]] = deque()
     seen: set[frozenset[Fault]] = set()
+    varied: list[VariedCall] = []
 
-    def extend(prefix: tuple[Fault, ...], arms: Sequence[Trial]) -> None:
-        for site in _sites(arms, operations):
+    def extend(after: int, prefix: tuple[Fault, ...], arms: Sequence[Trial]) -> None:
+        every, some = _sites(arms, operations)
+        varied.extend(
+            VariedCall(after, s.operation, s.agent, s.invocation, n) for s, n in some
+        )
+        for site in every:
             for e in effects:
                 if not e.fits(site):
                     continue
@@ -295,7 +369,7 @@ async def explore(
     found: list[frozenset[Fault]] = []
     complete = control == "passed"
     if complete:
-        extend((), controls)
+        extend(0, (), controls)
     while queue:
         faults = queue.popleft()
         if any(f <= frozenset(faults) for f in found):
@@ -303,17 +377,35 @@ async def explore(
         if len(candidates) >= budget or stop():
             complete = False
             break
-        verdict, rows = await execute(replace(plan, faults=faults))
+        outcome, rows = await execute(replace(plan, faults=faults))
+        treatments = _treatments(rows)
+        verdict: Verdict = (
+            "violation"
+            if treatments.failed
+            else "passed"
+            if outcome == "passed"
+            else "incomplete"
+        )
         issues = tuple(
             dict.fromkeys(
                 i for row in rows if row.outcome != "Passed" for i in row.issues
             )
         )
-        candidates.append(Candidate(faults, verdict, issues, _evidence(verdict, rows)))
+        candidates.append(
+            Candidate(faults, verdict, issues, _evidence(verdict, rows), treatments)
+        )
         if verdict == "violation":
             found.append(frozenset(faults))
         elif verdict == "passed" and len(faults) < depth:
-            extend(faults, [row for row in rows if row.arm == "treatment"])
+            treated = [row for row in rows if row.arm == "treatment"]
+            extend(len(candidates), faults, treated)
     return Exploration(
-        plan, variant, depth, budget, control, tuple(candidates), complete
+        plan,
+        variant,
+        depth,
+        budget,
+        control,
+        tuple(candidates),
+        complete,
+        tuple(varied),
     )

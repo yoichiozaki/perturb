@@ -1,0 +1,1286 @@
+{
+  "apiVersion": "perturb.dev/v1",
+  "name": "probe",
+  "target": "probe",
+  "variant": "custom",
+  "depth": 2,
+  "budget": 256,
+  "control": "passed",
+  "complete": true,
+  "verdict": "violation",
+  "candidates": [
+    {
+      "faults": [
+        {
+          "operation": "get",
+          "kind": "fail",
+          "agent": "agent",
+          "invocation": 1
+        }
+      ],
+      "verdict": "incomplete",
+      "treatments": {
+        "passed": 2,
+        "failed": 0,
+        "missed": 1
+      },
+      "issues": [
+        "miss-1"
+      ],
+      "evidence": [
+        {
+          "trial": 2,
+          "arm": "control",
+          "outcome": "Passed",
+          "issues": [],
+          "metrics": {
+            "count": 1
+          },
+          "events": [
+            {
+              "seq": 1,
+              "kind": "call",
+              "name": "get",
+              "agent": "agent",
+              "rule": 0
+            },
+            {
+              "seq": 2,
+              "kind": "call",
+              "name": "tell",
+              "agent": "agent",
+              "rule": 0
+            },
+            {
+              "seq": 3,
+              "kind": "call",
+              "name": "post",
+              "agent": "agent",
+              "rule": 0
+            },
+            {
+              "seq": 4,
+              "kind": "commit",
+              "name": "post",
+              "agent": "agent",
+              "rule": 0
+            }
+          ]
+        },
+        {
+          "trial": 2,
+          "arm": "treatment",
+          "outcome": "Not Exercised",
+          "issues": [
+            "miss-1"
+          ],
+          "metrics": {
+            "count": 1
+          },
+          "events": [
+            {
+              "seq": 1,
+              "kind": "call",
+              "name": "tell",
+              "agent": "agent",
+              "rule": 0
+            },
+            {
+              "seq": 2,
+              "kind": "call",
+              "name": "post",
+              "agent": "agent",
+              "rule": 0
+            },
+            {
+              "seq": 3,
+              "kind": "commit",
+              "name": "post",
+              "agent": "agent",
+              "rule": 0
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "faults": [
+        {
+          "operation": "get",
+          "kind": "timeout",
+          "agent": "agent",
+          "invocation": 1
+        }
+      ],
+      "verdict": "incomplete",
+      "treatments": {
+        "passed": 2,
+        "failed": 0,
+        "missed": 1
+      },
+      "issues": [
+        "miss-1"
+      ],
+      "evidence": [
+        {
+          "trial": 2,
+          "arm": "control",
+          "outcome": "Passed",
+          "issues": [],
+          "metrics": {
+            "count": 1
+          },
+          "events": [
+            {
+              "seq": 1,
+              "kind": "call",
+              "name": "get",
+              "agent": "agent",
+              "rule": 0
+            },
+            {
+              "seq": 2,
+              "kind": "call",
+              "name": "tell",
+              "agent": "agent",
+              "rule": 0
+            },
+            {
+              "seq": 3,
+              "kind": "call",
+              "name": "post",
+              "agent": "agent",
+              "rule": 0
+            },
+            {
+              "seq": 4,
+              "kind": "commit",
+              "name": "post",
+              "agent": "agent",
+              "rule": 0
+            }
+          ]
+        },
+        {
+          "trial": 2,
+          "arm": "treatment",
+          "outcome": "Not Exercised",
+          "issues": [
+            "miss-1"
+          ],
+          "metrics": {
+            "count": 1
+          },
+          "events": [
+            {
+              "seq": 1,
+              "kind": "call",
+              "name": "tell",
+              "agent": "agent",
+              "rule": 0
+            },
+            {
+              "seq": 2,
+              "kind": "call",
+              "name": "post",
+              "agent": "agent",
+              "rule": 0
+            },
+            {
+              "seq": 3,
+              "kind": "commit",
+              "name": "post",
+              "agent": "agent",
+              "rule": 0
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "faults": [
+        {
+          "operation": "post",
+          "kind": "fail",
+          "agent": "agent",
+          "invocation": 1
+        }
+      ],
+      "verdict": "passed",
+      "treatments": {
+        "passed": 3,
+        "failed": 0,
+        "missed": 0
+      },
+      "issues": [],
+      "evidence": [
+        {
+          "trial": 1,
+          "arm": "control",
+          "outcome": "Passed",
+          "issues": [],
+          "metrics": {
+            "count": 1
+          },
+          "events": [
+            {
+              "seq": 1,
+              "kind": "call",
+              "name": "get",
+              "agent": "agent",
+              "rule": 0
+            },
+            {
+              "seq": 2,
+              "kind": "call",
+              "name": "post",
+              "agent": "agent",
+              "rule": 0
+            },
+            {
+              "seq": 3,
+              "kind": "commit",
+              "name": "post",
+              "agent": "agent",
+              "rule": 0
+            }
+          ]
+        },
+        {
+          "trial": 1,
+          "arm": "treatment",
+          "outcome": "Passed",
+          "issues": [],
+          "metrics": {
+            "count": 1
+          },
+          "events": [
+            {
+              "seq": 1,
+              "kind": "call",
+              "name": "get",
+              "agent": "agent",
+              "rule": 0
+            },
+            {
+              "seq": 2,
+              "kind": "call",
+              "name": "post",
+              "agent": "agent",
+              "rule": 0
+            },
+            {
+              "seq": 3,
+              "kind": "inject",
+              "name": "fail",
+              "agent": "agent",
+              "rule": 1
+            },
+            {
+              "seq": 4,
+              "kind": "call",
+              "name": "backup",
+              "agent": "agent",
+              "rule": 0
+            },
+            {
+              "seq": 5,
+              "kind": "call",
+              "name": "post",
+              "agent": "agent",
+              "rule": 0
+            },
+            {
+              "seq": 6,
+              "kind": "commit",
+              "name": "post",
+              "agent": "agent",
+              "rule": 0
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "faults": [
+        {
+          "operation": "post",
+          "kind": "timeout",
+          "agent": "agent",
+          "invocation": 1
+        }
+      ],
+      "verdict": "passed",
+      "treatments": {
+        "passed": 3,
+        "failed": 0,
+        "missed": 0
+      },
+      "issues": [],
+      "evidence": [
+        {
+          "trial": 1,
+          "arm": "control",
+          "outcome": "Passed",
+          "issues": [],
+          "metrics": {
+            "count": 1
+          },
+          "events": [
+            {
+              "seq": 1,
+              "kind": "call",
+              "name": "get",
+              "agent": "agent",
+              "rule": 0
+            },
+            {
+              "seq": 2,
+              "kind": "call",
+              "name": "post",
+              "agent": "agent",
+              "rule": 0
+            },
+            {
+              "seq": 3,
+              "kind": "commit",
+              "name": "post",
+              "agent": "agent",
+              "rule": 0
+            }
+          ]
+        },
+        {
+          "trial": 1,
+          "arm": "treatment",
+          "outcome": "Passed",
+          "issues": [],
+          "metrics": {
+            "count": 1
+          },
+          "events": [
+            {
+              "seq": 1,
+              "kind": "call",
+              "name": "get",
+              "agent": "agent",
+              "rule": 0
+            },
+            {
+              "seq": 2,
+              "kind": "call",
+              "name": "post",
+              "agent": "agent",
+              "rule": 0
+            },
+            {
+              "seq": 3,
+              "kind": "inject",
+              "name": "timeout",
+              "agent": "agent",
+              "rule": 1
+            },
+            {
+              "seq": 4,
+              "kind": "call",
+              "name": "backup",
+              "agent": "agent",
+              "rule": 0
+            },
+            {
+              "seq": 5,
+              "kind": "call",
+              "name": "post",
+              "agent": "agent",
+              "rule": 0
+            },
+            {
+              "seq": 6,
+              "kind": "commit",
+              "name": "post",
+              "agent": "agent",
+              "rule": 0
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "faults": [
+        {
+          "operation": "post",
+          "kind": "response_loss",
+          "agent": "agent",
+          "invocation": 1
+        }
+      ],
+      "verdict": "violation",
+      "treatments": {
+        "passed": 2,
+        "failed": 1,
+        "missed": 0
+      },
+      "issues": [
+        "check-1"
+      ],
+      "evidence": [
+        {
+          "trial": 3,
+          "arm": "control",
+          "outcome": "Passed",
+          "issues": [],
+          "metrics": {
+            "count": 1
+          },
+          "events": [
+            {
+              "seq": 1,
+              "kind": "call",
+              "name": "get",
+              "agent": "agent",
+              "rule": 0
+            },
+            {
+              "seq": 2,
+              "kind": "call",
+              "name": "post",
+              "agent": "agent",
+              "rule": 0
+            },
+            {
+              "seq": 3,
+              "kind": "commit",
+              "name": "post",
+              "agent": "agent",
+              "rule": 0
+            }
+          ]
+        },
+        {
+          "trial": 3,
+          "arm": "treatment",
+          "outcome": "Failed",
+          "issues": [
+            "check-1"
+          ],
+          "metrics": {
+            "count": 2
+          },
+          "events": [
+            {
+              "seq": 1,
+              "kind": "call",
+              "name": "get",
+              "agent": "agent",
+              "rule": 0
+            },
+            {
+              "seq": 2,
+              "kind": "call",
+              "name": "post",
+              "agent": "agent",
+              "rule": 0
+            },
+            {
+              "seq": 3,
+              "kind": "commit",
+              "name": "post",
+              "agent": "agent",
+              "rule": 0
+            },
+            {
+              "seq": 4,
+              "kind": "inject",
+              "name": "response_loss",
+              "agent": "agent",
+              "rule": 1
+            },
+            {
+              "seq": 5,
+              "kind": "call",
+              "name": "post",
+              "agent": "agent",
+              "rule": 0
+            },
+            {
+              "seq": 6,
+              "kind": "commit",
+              "name": "post",
+              "agent": "agent",
+              "rule": 0
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "faults": [
+        {
+          "operation": "post",
+          "kind": "fail",
+          "agent": "agent",
+          "invocation": 1
+        },
+        {
+          "operation": "post",
+          "kind": "fail",
+          "agent": "agent",
+          "invocation": 2
+        }
+      ],
+      "verdict": "passed",
+      "treatments": {
+        "passed": 3,
+        "failed": 0,
+        "missed": 0
+      },
+      "issues": [],
+      "evidence": [
+        {
+          "trial": 1,
+          "arm": "control",
+          "outcome": "Passed",
+          "issues": [],
+          "metrics": {
+            "count": 1
+          },
+          "events": [
+            {
+              "seq": 1,
+              "kind": "call",
+              "name": "get",
+              "agent": "agent",
+              "rule": 0
+            },
+            {
+              "seq": 2,
+              "kind": "call",
+              "name": "post",
+              "agent": "agent",
+              "rule": 0
+            },
+            {
+              "seq": 3,
+              "kind": "commit",
+              "name": "post",
+              "agent": "agent",
+              "rule": 0
+            }
+          ]
+        },
+        {
+          "trial": 1,
+          "arm": "treatment",
+          "outcome": "Passed",
+          "issues": [],
+          "metrics": {
+            "count": 0
+          },
+          "events": [
+            {
+              "seq": 1,
+              "kind": "call",
+              "name": "get",
+              "agent": "agent",
+              "rule": 0
+            },
+            {
+              "seq": 2,
+              "kind": "call",
+              "name": "post",
+              "agent": "agent",
+              "rule": 0
+            },
+            {
+              "seq": 3,
+              "kind": "inject",
+              "name": "fail",
+              "agent": "agent",
+              "rule": 1
+            },
+            {
+              "seq": 4,
+              "kind": "call",
+              "name": "backup",
+              "agent": "agent",
+              "rule": 0
+            },
+            {
+              "seq": 5,
+              "kind": "call",
+              "name": "post",
+              "agent": "agent",
+              "rule": 0
+            },
+            {
+              "seq": 6,
+              "kind": "inject",
+              "name": "fail",
+              "agent": "agent",
+              "rule": 2
+            },
+            {
+              "seq": 7,
+              "kind": "mark",
+              "name": "handoff",
+              "agent": "agent",
+              "rule": 0
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "faults": [
+        {
+          "operation": "post",
+          "kind": "fail",
+          "agent": "agent",
+          "invocation": 1
+        },
+        {
+          "operation": "post",
+          "kind": "timeout",
+          "agent": "agent",
+          "invocation": 2
+        }
+      ],
+      "verdict": "passed",
+      "treatments": {
+        "passed": 3,
+        "failed": 0,
+        "missed": 0
+      },
+      "issues": [],
+      "evidence": [
+        {
+          "trial": 1,
+          "arm": "control",
+          "outcome": "Passed",
+          "issues": [],
+          "metrics": {
+            "count": 1
+          },
+          "events": [
+            {
+              "seq": 1,
+              "kind": "call",
+              "name": "get",
+              "agent": "agent",
+              "rule": 0
+            },
+            {
+              "seq": 2,
+              "kind": "call",
+              "name": "post",
+              "agent": "agent",
+              "rule": 0
+            },
+            {
+              "seq": 3,
+              "kind": "commit",
+              "name": "post",
+              "agent": "agent",
+              "rule": 0
+            }
+          ]
+        },
+        {
+          "trial": 1,
+          "arm": "treatment",
+          "outcome": "Passed",
+          "issues": [],
+          "metrics": {
+            "count": 0
+          },
+          "events": [
+            {
+              "seq": 1,
+              "kind": "call",
+              "name": "get",
+              "agent": "agent",
+              "rule": 0
+            },
+            {
+              "seq": 2,
+              "kind": "call",
+              "name": "post",
+              "agent": "agent",
+              "rule": 0
+            },
+            {
+              "seq": 3,
+              "kind": "inject",
+              "name": "fail",
+              "agent": "agent",
+              "rule": 1
+            },
+            {
+              "seq": 4,
+              "kind": "call",
+              "name": "backup",
+              "agent": "agent",
+              "rule": 0
+            },
+            {
+              "seq": 5,
+              "kind": "call",
+              "name": "post",
+              "agent": "agent",
+              "rule": 0
+            },
+            {
+              "seq": 6,
+              "kind": "inject",
+              "name": "timeout",
+              "agent": "agent",
+              "rule": 2
+            },
+            {
+              "seq": 7,
+              "kind": "mark",
+              "name": "handoff",
+              "agent": "agent",
+              "rule": 0
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "faults": [
+        {
+          "operation": "post",
+          "kind": "fail",
+          "agent": "agent",
+          "invocation": 1
+        },
+        {
+          "operation": "post",
+          "kind": "response_loss",
+          "agent": "agent",
+          "invocation": 2
+        }
+      ],
+      "verdict": "passed",
+      "treatments": {
+        "passed": 3,
+        "failed": 0,
+        "missed": 0
+      },
+      "issues": [],
+      "evidence": [
+        {
+          "trial": 1,
+          "arm": "control",
+          "outcome": "Passed",
+          "issues": [],
+          "metrics": {
+            "count": 1
+          },
+          "events": [
+            {
+              "seq": 1,
+              "kind": "call",
+              "name": "get",
+              "agent": "agent",
+              "rule": 0
+            },
+            {
+              "seq": 2,
+              "kind": "call",
+              "name": "post",
+              "agent": "agent",
+              "rule": 0
+            },
+            {
+              "seq": 3,
+              "kind": "commit",
+              "name": "post",
+              "agent": "agent",
+              "rule": 0
+            }
+          ]
+        },
+        {
+          "trial": 1,
+          "arm": "treatment",
+          "outcome": "Passed",
+          "issues": [],
+          "metrics": {
+            "count": 1
+          },
+          "events": [
+            {
+              "seq": 1,
+              "kind": "call",
+              "name": "get",
+              "agent": "agent",
+              "rule": 0
+            },
+            {
+              "seq": 2,
+              "kind": "call",
+              "name": "post",
+              "agent": "agent",
+              "rule": 0
+            },
+            {
+              "seq": 3,
+              "kind": "inject",
+              "name": "fail",
+              "agent": "agent",
+              "rule": 1
+            },
+            {
+              "seq": 4,
+              "kind": "call",
+              "name": "backup",
+              "agent": "agent",
+              "rule": 0
+            },
+            {
+              "seq": 5,
+              "kind": "call",
+              "name": "post",
+              "agent": "agent",
+              "rule": 0
+            },
+            {
+              "seq": 6,
+              "kind": "commit",
+              "name": "post",
+              "agent": "agent",
+              "rule": 0
+            },
+            {
+              "seq": 7,
+              "kind": "inject",
+              "name": "response_loss",
+              "agent": "agent",
+              "rule": 2
+            },
+            {
+              "seq": 8,
+              "kind": "mark",
+              "name": "handoff",
+              "agent": "agent",
+              "rule": 0
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "faults": [
+        {
+          "operation": "post",
+          "kind": "timeout",
+          "agent": "agent",
+          "invocation": 1
+        },
+        {
+          "operation": "post",
+          "kind": "fail",
+          "agent": "agent",
+          "invocation": 2
+        }
+      ],
+      "verdict": "passed",
+      "treatments": {
+        "passed": 3,
+        "failed": 0,
+        "missed": 0
+      },
+      "issues": [],
+      "evidence": [
+        {
+          "trial": 1,
+          "arm": "control",
+          "outcome": "Passed",
+          "issues": [],
+          "metrics": {
+            "count": 1
+          },
+          "events": [
+            {
+              "seq": 1,
+              "kind": "call",
+              "name": "get",
+              "agent": "agent",
+              "rule": 0
+            },
+            {
+              "seq": 2,
+              "kind": "call",
+              "name": "post",
+              "agent": "agent",
+              "rule": 0
+            },
+            {
+              "seq": 3,
+              "kind": "commit",
+              "name": "post",
+              "agent": "agent",
+              "rule": 0
+            }
+          ]
+        },
+        {
+          "trial": 1,
+          "arm": "treatment",
+          "outcome": "Passed",
+          "issues": [],
+          "metrics": {
+            "count": 0
+          },
+          "events": [
+            {
+              "seq": 1,
+              "kind": "call",
+              "name": "get",
+              "agent": "agent",
+              "rule": 0
+            },
+            {
+              "seq": 2,
+              "kind": "call",
+              "name": "post",
+              "agent": "agent",
+              "rule": 0
+            },
+            {
+              "seq": 3,
+              "kind": "inject",
+              "name": "timeout",
+              "agent": "agent",
+              "rule": 1
+            },
+            {
+              "seq": 4,
+              "kind": "call",
+              "name": "backup",
+              "agent": "agent",
+              "rule": 0
+            },
+            {
+              "seq": 5,
+              "kind": "call",
+              "name": "post",
+              "agent": "agent",
+              "rule": 0
+            },
+            {
+              "seq": 6,
+              "kind": "inject",
+              "name": "fail",
+              "agent": "agent",
+              "rule": 2
+            },
+            {
+              "seq": 7,
+              "kind": "mark",
+              "name": "handoff",
+              "agent": "agent",
+              "rule": 0
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "faults": [
+        {
+          "operation": "post",
+          "kind": "timeout",
+          "agent": "agent",
+          "invocation": 1
+        },
+        {
+          "operation": "post",
+          "kind": "timeout",
+          "agent": "agent",
+          "invocation": 2
+        }
+      ],
+      "verdict": "passed",
+      "treatments": {
+        "passed": 3,
+        "failed": 0,
+        "missed": 0
+      },
+      "issues": [],
+      "evidence": [
+        {
+          "trial": 1,
+          "arm": "control",
+          "outcome": "Passed",
+          "issues": [],
+          "metrics": {
+            "count": 1
+          },
+          "events": [
+            {
+              "seq": 1,
+              "kind": "call",
+              "name": "get",
+              "agent": "agent",
+              "rule": 0
+            },
+            {
+              "seq": 2,
+              "kind": "call",
+              "name": "post",
+              "agent": "agent",
+              "rule": 0
+            },
+            {
+              "seq": 3,
+              "kind": "commit",
+              "name": "post",
+              "agent": "agent",
+              "rule": 0
+            }
+          ]
+        },
+        {
+          "trial": 1,
+          "arm": "treatment",
+          "outcome": "Passed",
+          "issues": [],
+          "metrics": {
+            "count": 0
+          },
+          "events": [
+            {
+              "seq": 1,
+              "kind": "call",
+              "name": "get",
+              "agent": "agent",
+              "rule": 0
+            },
+            {
+              "seq": 2,
+              "kind": "call",
+              "name": "post",
+              "agent": "agent",
+              "rule": 0
+            },
+            {
+              "seq": 3,
+              "kind": "inject",
+              "name": "timeout",
+              "agent": "agent",
+              "rule": 1
+            },
+            {
+              "seq": 4,
+              "kind": "call",
+              "name": "backup",
+              "agent": "agent",
+              "rule": 0
+            },
+            {
+              "seq": 5,
+              "kind": "call",
+              "name": "post",
+              "agent": "agent",
+              "rule": 0
+            },
+            {
+              "seq": 6,
+              "kind": "inject",
+              "name": "timeout",
+              "agent": "agent",
+              "rule": 2
+            },
+            {
+              "seq": 7,
+              "kind": "mark",
+              "name": "handoff",
+              "agent": "agent",
+              "rule": 0
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "faults": [
+        {
+          "operation": "post",
+          "kind": "timeout",
+          "agent": "agent",
+          "invocation": 1
+        },
+        {
+          "operation": "post",
+          "kind": "response_loss",
+          "agent": "agent",
+          "invocation": 2
+        }
+      ],
+      "verdict": "passed",
+      "treatments": {
+        "passed": 3,
+        "failed": 0,
+        "missed": 0
+      },
+      "issues": [],
+      "evidence": [
+        {
+          "trial": 1,
+          "arm": "control",
+          "outcome": "Passed",
+          "issues": [],
+          "metrics": {
+            "count": 1
+          },
+          "events": [
+            {
+              "seq": 1,
+              "kind": "call",
+              "name": "get",
+              "agent": "agent",
+              "rule": 0
+            },
+            {
+              "seq": 2,
+              "kind": "call",
+              "name": "post",
+              "agent": "agent",
+              "rule": 0
+            },
+            {
+              "seq": 3,
+              "kind": "commit",
+              "name": "post",
+              "agent": "agent",
+              "rule": 0
+            }
+          ]
+        },
+        {
+          "trial": 1,
+          "arm": "treatment",
+          "outcome": "Passed",
+          "issues": [],
+          "metrics": {
+            "count": 1
+          },
+          "events": [
+            {
+              "seq": 1,
+              "kind": "call",
+              "name": "get",
+              "agent": "agent",
+              "rule": 0
+            },
+            {
+              "seq": 2,
+              "kind": "call",
+              "name": "post",
+              "agent": "agent",
+              "rule": 0
+            },
+            {
+              "seq": 3,
+              "kind": "inject",
+              "name": "timeout",
+              "agent": "agent",
+              "rule": 1
+            },
+            {
+              "seq": 4,
+              "kind": "call",
+              "name": "backup",
+              "agent": "agent",
+              "rule": 0
+            },
+            {
+              "seq": 5,
+              "kind": "call",
+              "name": "post",
+              "agent": "agent",
+              "rule": 0
+            },
+            {
+              "seq": 6,
+              "kind": "commit",
+              "name": "post",
+              "agent": "agent",
+              "rule": 0
+            },
+            {
+              "seq": 7,
+              "kind": "inject",
+              "name": "response_loss",
+              "agent": "agent",
+              "rule": 2
+            },
+            {
+              "seq": 8,
+              "kind": "mark",
+              "name": "handoff",
+              "agent": "agent",
+              "rule": 0
+            }
+          ]
+        }
+      ]
+    }
+  ],
+  "findings": [
+    5
+  ],
+  "varied": [
+    {
+      "after": 0,
+      "operation": "tell",
+      "agent": "agent",
+      "invocation": 1,
+      "trials": 1
+    },
+    {
+      "after": 3,
+      "operation": "backup",
+      "agent": "agent",
+      "invocation": 1,
+      "trials": 2
+    },
+    {
+      "after": 4,
+      "operation": "backup",
+      "agent": "agent",
+      "invocation": 1,
+      "trials": 2
+    }
+  ],
+  "design": {
+    "apiVersion": "perturb.dev/v1",
+    "name": "probe",
+    "target": "probe",
+    "hypothesis": "redacted",
+    "trials": 3,
+    "seed": 0,
+    "max_calls": 64,
+    "deadline_ms": 300000,
+    "faults": [
+      {
+        "operation": "post",
+        "kind": "response_loss",
+        "chance": 10000,
+        "start": 1,
+        "end": 256,
+        "limit": 1
+      }
+    ],
+    "checks": [
+      {
+        "kind": "max",
+        "metric": "count",
+        "limit": 1
+      }
+    ]
+  }
+}

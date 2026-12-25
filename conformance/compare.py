@@ -316,10 +316,9 @@ def verify_pools():
     )
 
 
-def explore_both(path, variant, *options):
-    """Explore in both CLIs; the outputs must match byte for byte. Returns the
-    exploration document and the output folder of each CLI."""
-    validator = Draft202012Validator(
+def explorer():
+    """A validator for explore.json, with the schemas it refers to."""
+    return Draft202012Validator(
         json.loads(Path("spec/explore.schema.json").read_bytes()),
         registry=Registry().with_resources(
             [
@@ -328,6 +327,12 @@ def explore_both(path, variant, *options):
             ]
         ),
     )
+
+
+def explore_both(path, variant, *options):
+    """Explore in both CLIs; the outputs must match byte for byte. Returns the
+    exploration document and the output folder of each CLI."""
+    validator = explorer()
     outputs, folders = [], []
     for name, cli in (("python", PY), ("dotnet", CS)):
         folder = OUT / "explore" / name / f"{path.parent.name}-{path.stem}" / variant
@@ -359,6 +364,13 @@ def verify_explorations():
     finding reproduces on its own."""
     Draft202012Validator.check_schema(
         json.loads(Path("spec/explore.schema.json").read_bytes())
+    )
+    # Both SDKs' tests explore an agent that varies between trials and must write
+    # this document; it is the only one here with varied calls and missed faults.
+    varied = json.loads(Path("conformance/explore-varied.json").read_bytes())
+    explorer().validate(varied)
+    assert varied["varied"] and any(
+        c["treatments"]["missed"] for c in varied["candidates"]
     )
     golden = json.loads(Path("conformance/explore.golden.json").read_bytes())
     safety = Path("experiments/explore/refund.json")

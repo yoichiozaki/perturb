@@ -36,6 +36,100 @@ public sealed class ExploreTests
 
     private static Task<string> Ok(CancellationToken _) => Task.FromResult("ok");
 
+    private static string Conformance(string name)
+    {
+        for (var directory = new DirectoryInfo(AppContext.BaseDirectory); directory != null; directory = directory.Parent)
+        {
+            var path = Path.Combine(directory.FullName, "conformance", name);
+            if (File.Exists(path)) return path;
+        }
+        throw new FileNotFoundException($"conformance/{name}");
+    }
+
+    // A scripted model that takes another path in some trials. It checks the policy (tell) in trial 2; it answers from
+    // memory, without the lookup (get), in the treatment of trial 2, as a sampled model may in any run; and when a
+    // refund (post) has no answer it reads the status (backup) before trying again, except in trial 3, where it
+    // retries blindly.
+    private static async Task<IReadOnlyDictionary<string, int>> Varies(Trial t)
+    {
+        int refunds = 0;
+        Task<Receipt<bool>> Refund(CancellationToken _)
+        {
+            refunds++;
+            return Task.FromResult(new Receipt<bool>(true, true));
+        }
+        try
+        {
+            if (!(t.Arm == "treatment" && t.Number == 2)) await t.ReadAsync("get", Ok);
+            if (t.Number == 2) await t.CallAsync("tell", Ok);
+            try { await t.WriteAsync("post", Refund); }
+            catch (InjectedFault)
+            {
+                if (t.Number == 3 || await t.ReadAsync("backup", _ => Task.FromResult(refunds > 0 ? "paid" : "missing"))
+                    == "missing")
+                    await t.WriteAsync("post", Refund);
+            }
+        }
+        catch (InjectedFault) { t.Mark("handoff"); }
+        return Count("count", refunds);
+    }
+
+    [Fact]
+    public async Task AnAgentThatVariesIsExploredOnlyWhereEveryTrialGoes()
+    {
+        var plan = Experiment.Create("probe", "probe", "Explore the probe.", [new Fault("post", "response_loss")],
+            [new Check("max", "count", 1)], trials: 3);
+        var found = await Probe(Varies).ExploreAsync(plan, "custom");
+        Assert.Equal(("violation", true), (found.Verdict, found.Complete));
+        Assert.Equal(
+        [
+            ["incomplete", "fail get 1"],
+            ["incomplete", "timeout get 1"],
+            ["passed", "fail post 1"],
+            ["passed", "timeout post 1"],
+            ["violation", "response_loss post 1"],
+            ["passed", "fail post 1", "fail post 2"],
+            ["passed", "fail post 1", "timeout post 2"],
+            ["passed", "fail post 1", "response_loss post 2"],
+            ["passed", "timeout post 1", "fail post 2"],
+            ["passed", "timeout post 1", "timeout post 2"],
+            ["passed", "timeout post 1", "response_loss post 2"]
+        ], found.Candidates.Select(Short));
+        // The finding failed in one trial of three. The lookup's faults missed the treatment that skipped it: counted
+        // as missed, not as passed, and the candidates are incomplete and never extended.
+        Assert.Equal([new(2, 0, 1), new(2, 0, 1), new(3, 0, 0), new(3, 0, 0), new Treatments(2, 1, 0)],
+            found.Candidates.Take(5).Select(c => c.Treatments));
+        Assert.Equal([(3, "Passed"), (3, "Failed")], found.Candidates[4].Evidence.Select(r => (r.Trial, r.Outcome)));
+        // Calls only some trials made are listed, not explored: trial 2's policy check, and the status read that trial 3
+        // skips after each passing fault.
+        Assert.Equal([new(0, "tell", "agent", 1, 1), new(3, "backup", "agent", 1, 2), new VariedCall(4, "backup", "agent",
+            1, 2)], found.Varied);
+        // The Python tests write the same document.
+        Assert.Equal(File.ReadAllText(Conformance("explore-varied.json")).ReplaceLineEndings("\n"),
+            found.ToJson().ReplaceLineEndings("\n") + "\n");
+    }
+
+    [Fact]
+    public async Task AControlThatFailsDuringTheSearchIsNotAFinding()
+    {
+        int controls = 0;
+        var runner = Probe(async t =>
+        {
+            try { await t.ReadAsync("get", Ok); }
+            catch (InjectedFault) { t.Mark("degraded"); }
+            // Like a sampled model, it breaks the check once with no fault at all: in the second control it runs, the
+            // first candidate's.
+            return Count("count", t.Arm == "control" && ++controls == 2 ? 1 : 0);
+        });
+        var found = await runner.ExploreAsync(Plan(new Check("max", "count", 0), new Fault("get", "fail")));
+        Assert.Equal([["incomplete", "fail get 1"], ["passed", "timeout get 1"]], found.Candidates.Select(Short));
+        Assert.Equal(["check-1"], found.Candidates[0].Issues);
+        Assert.Equal(new Treatments(0, 0, 0), found.Candidates[0].Treatments);
+        Assert.Equal([("control", "Failed")], found.Candidates[0].Evidence.Select(r => (r.Arm, r.Outcome)));
+        Assert.Equal("incomplete", found.Verdict);
+        Assert.Empty(found.Findings);
+    }
+
     [Fact]
     public async Task AFindingNeedsTheDepthThatRevealsIt()
     {

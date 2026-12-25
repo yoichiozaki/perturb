@@ -24,7 +24,7 @@ The order of sites, effects and candidates, the deduplication and the pruning ar
 
 ## Limits
 
-- **Determinism.** The search assumes that the agent makes the same calls under the same faults. A live model may not: a fault placed on a call that no longer happens misses, and the candidate is `incomplete`. Its verdict is one sample, so a finding needs repeated runs before it is a rate ([known limitations](../known-limitations.md)).
+- **Determinism.** The search assumes that the agent makes the same calls under the same faults. A live model may not: a fault placed on a call that no longer happens misses, and the candidate is `incomplete`. Its verdict is one sample, so a finding needs repeated runs before it is a rate ([known limitations](../known-limitations.md)). [ADR 0010](0010-exploring-agents-that-vary.md) restricts the search to calls every trial made and counts each candidate's treatments.
 - **Checks decide what a finding is.** Liveness checks ("a refund happens") fail under every fault that rightly ends in a handoff: exploring [`experiments/refund.json`](../../experiments/refund.json) as is reports 14 findings on the fixed agent. Explore with the safety rules that must hold under any fault.
 - **Unhandled faults are findings.** An injected fault that the agent does not catch fails the arm, as in any run. The built-in fixed agents were fixed for one hypothesis each; exploration shows, for example, that the fixed policy-lookup agent does not handle a failing search.
 - **Cost.** The number of candidates grows with calls × effects to the power of the depth; the budget bounds it. Each candidate runs the definition's trials.
