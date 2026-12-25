@@ -45,8 +45,13 @@ def _verify(row: Trial, plan: Experiment, legacy: bool = False) -> None:
     last_commit = None
     pending: list[int] = []
     loss = None
+    # A call that `defer` let other calls pass can commit after them. `held`
+    # keeps such calls, oldest first, with the response_loss each selected.
+    deferred = False
+    held: list[tuple[Event, int | None]] = []
     # The engine records a selected response_loss right after the commit it follows.
     owed_loss = False
+    owed_rule: int | None = None
     for event in row.events:
         if owed_loss and not (
             event.kind == "inject"
@@ -63,26 +68,40 @@ def _verify(row: Trial, plan: Experiment, legacy: bool = False) -> None:
                 raise ValueError("Selected injection missing after its call")
             if schedule.calls >= plan.max_calls or event.seq > 2029:
                 raise ValueError("Recorded call exceeds the arm budget")
-            call = event
+            if call and deferred:
+                held.append((call, loss))
+            call, deferred = event, False
             rules = schedule.enter(event.name, event.agent)
             pending = [i for i, f in rules if f.kind != "response_loss"]
             loss = next((i for i, f in rules if f.kind == "response_loss"), None)
         elif event.kind == "commit":
-            if (
-                pending
-                or not call
-                or call.name != event.name
-                or call.agent != event.agent
-            ):
+            if pending:
                 raise ValueError("Commit must match a call")
-            call = None
-            owed_loss = loss is not None
+            if call and deferred:
+                held.append((call, loss))
+                call = None
+            if call and (call.name, call.agent) == (event.name, event.agent):
+                call, owed_rule = None, loss
+            else:
+                # The oldest deferred call of this operation and agent resumes first.
+                match = next(
+                    (
+                        n
+                        for n, (c, _) in enumerate(held)
+                        if (c.name, c.agent) == (event.name, event.agent)
+                    ),
+                    None,
+                )
+                if match is None:
+                    raise ValueError("Commit must match a call")
+                _, owed_rule = held.pop(match)
+            owed_loss = owed_rule is not None
         elif event.kind == "inject":
             index = integer(event.rule, 1, len(plan.faults)) - 1
             fault = plan.faults[index]
             if fault.kind == "response_loss":
                 source = last_commit
-                expected_rule = loss
+                expected_rule = owed_rule
             else:
                 source = call
                 expected_rule = pending.pop(0) if pending else None
@@ -95,9 +114,11 @@ def _verify(row: Trial, plan: Experiment, legacy: bool = False) -> None:
                 raise ValueError("Injection does not match schedule or phase")
             schedule.hits[index] += 1
             if fault.kind == "response_loss":
-                owed_loss, loss = False, None
+                owed_loss, owed_rule = False, None
+            if fault.kind == "defer":
+                deferred = True
             if fault.kind in ("fail", "timeout", "replace"):
-                call = None
+                call, deferred = None, False
         last_commit = event if event.kind == "commit" else None
     incomplete = {
         ("aborted",): "Aborted",

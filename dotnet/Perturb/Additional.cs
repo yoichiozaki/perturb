@@ -21,6 +21,60 @@ public sealed partial class ScenarioRegistry
             ["approval"] = OperationKind.Read,
             ["execute"] = OperationKind.Write
         }, variant => new TeamScenario(variant == "fixed"));
+        registry.Register("cart", new Dictionary<string, OperationKind>
+        {
+            ["load"] = OperationKind.Read,
+            ["save"] = OperationKind.Write
+        }, variant => new CartScenario(variant == "fixed"));
+    }
+}
+
+/// <summary>
+/// Two tool calls at once each add an item by loading the cart and saving it. Both variants retry a failed call and skip
+/// an item that a lost response already saved. Only the fixed agent saves on the condition that the cart is still the
+/// version it loaded, so a save that waits for the other add cannot overwrite it.
+/// </summary>
+internal sealed class CartScenario(bool reconcile) : IScenario
+{
+    public async Task<IReadOnlyDictionary<string, int>> ExecuteAsync(Trial trial, CancellationToken cancellationToken)
+    {
+        int stored = 0;
+        string[] cart = [];
+
+        async Task Add(string item)
+        {
+            var agent = $"add_{item}";
+            for (int attempt = 0; attempt < 3; attempt++)
+            {
+                try
+                {
+                    // A replaced read says nothing about the cart: an unknown version.
+                    var (version, items) = await trial.ReadAsync("load", _ => Task.FromResult((stored, cart)),
+                        _ => (-1, Array.Empty<string>()), agent);
+                    if (items.Contains(item)
+                        || await trial.WriteAsync("save", _ =>
+                        {
+                            if (reconcile && stored != version) return Task.FromResult(new Receipt<bool>(false, false));
+                            stored++;
+                            cart = [.. items, item];
+                            return Task.FromResult(new Receipt<bool>(true, true));
+                        }, agent))
+                    {
+                        trial.Mark("added", agent);
+                        return;
+                    }
+                    trial.Mark("conflict", agent);
+                }
+                catch (InjectedFault)
+                {
+                    trial.Mark("uncertain", agent);
+                }
+            }
+            trial.Mark("handoff", agent);
+        }
+
+        await trial.GatherAsync(_ => Add("tea"), _ => Add("milk"));
+        return new Dictionary<string, int> { ["items"] = cart.Length };
     }
 }
 

@@ -54,6 +54,80 @@ internal sealed class Schedule(Experiment experiment, int trial, bool enabled)
     }
 }
 
+internal sealed record Membership(Group Group, int Index);
+
+/// <summary>
+/// Turns for the members of one <see cref="Trial.GatherAsync{T}"/>. An operation of a member starts only when no member
+/// runs code: every member waits for an operation, is deferred or has finished. The lowest-numbered waiting member goes
+/// first; when none waits, deferred members resume in the order they were deferred. So the order of operations does
+/// not depend on timing.
+/// </summary>
+internal sealed class Group(int size)
+{
+    private enum State { Running, Waiting, Deferred, Done }
+
+    private readonly State[] state = new State[size];
+    private readonly bool[] busy = new bool[size];
+    private readonly TaskCompletionSource?[] turns = new TaskCompletionSource?[size];
+    private readonly List<int> deferred = [];
+
+    // Mark a member busy with an operation; false when it already runs or waits for one.
+    internal bool Begin(int member)
+    {
+        lock (state)
+        {
+            if (state[member] != State.Running || busy[member]) return false;
+            busy[member] = true;
+            return true;
+        }
+    }
+
+    internal void End(int member)
+    {
+        lock (state) busy[member] = false;
+    }
+
+    internal Task WaitAsync(int member, bool defer, CancellationToken cancellationToken)
+    {
+        var turn = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        lock (state)
+        {
+            state[member] = defer ? State.Deferred : State.Waiting;
+            turns[member] = turn;
+            if (defer) deferred.Add(member);
+            Pump();
+        }
+        return turn.Task.WaitAsync(cancellationToken);
+    }
+
+    internal void Finish(int member)
+    {
+        lock (state)
+        {
+            state[member] = State.Done;
+            turns[member] = null;
+            deferred.Remove(member);
+            Pump();
+        }
+    }
+
+    private void Pump()
+    {
+        if (Array.IndexOf(state, State.Running) >= 0) return;
+        int member = Array.IndexOf(state, State.Waiting);
+        if (member < 0)
+        {
+            if (deferred.Count == 0) return;
+            member = deferred[0];
+            deferred.RemoveAt(0);
+        }
+        state[member] = State.Running;
+        var turn = turns[member];
+        turns[member] = null;
+        turn?.TrySetResult();
+    }
+}
+
 public sealed class Trial
 {
     private readonly Experiment experiment;
@@ -68,6 +142,8 @@ public sealed class Trial
     private readonly List<Task> children = [];
     private readonly SemaphoreSlim gate = new(1, 1);
     private readonly AsyncLocal<bool> executing = new();
+    private readonly AsyncLocal<Membership?> member = new();
+    private int members;
     private bool stopped;
     private bool completed;
     private Exception? failure;
@@ -130,11 +206,59 @@ public sealed class Trial
         lock (events)
         {
             EnsureActive();
-            if (children.Count >= 256) Stop();
+            if (children.Count + members >= 256) Stop();
             var child = Task.Run(() => work(cancellation), cancellation);
             children.Add(child);
             return child;
         }
+    }
+
+    /// <summary>
+    /// Run <paramref name="works"/> at once and return their results in order. Perturb chooses the order of their
+    /// operations: an operation starts only when every other member waits for one or has finished, and the first
+    /// member goes first, so without a fault the members' operations run as if one member ran after another.
+    /// <c>defer</c> makes an operation wait until no other member runs or waits for an operation. Every member runs to
+    /// its end; then the first member's exception, in member order, is thrown. A member cannot run another gather or
+    /// two operations at once.
+    /// </summary>
+    public async Task<T[]> GatherAsync<T>(params Func<CancellationToken, Task<T>>[] works)
+    {
+        ArgumentNullException.ThrowIfNull(works);
+        if (member.Value is not null)
+            throw Fail(new InvalidOperationException("GatherAsync cannot run inside a member of a gather."));
+        lock (events)
+        {
+            EnsureActive();
+            if (children.Count + members + works.Length > 256) Stop();
+            members += works.Length;
+        }
+        var group = new Group(works.Length);
+        var tasks = new Task<T>[works.Length];
+        for (int i = 0; i < works.Length; i++) tasks[i] = MemberAsync(group, i, works[i]);
+        try { await Task.WhenAll(tasks).ConfigureAwait(false); }
+        catch (Exception) { }
+        lock (events)
+            if (stopped || tasks.Any(t => t.Exception?.InnerException is ExperimentStoppedException)) Stop();
+        foreach (var task in tasks) await task.ConfigureAwait(false);
+        return [.. tasks.Select(t => t.Result)];
+    }
+
+    /// <inheritdoc cref="GatherAsync{T}(Func{CancellationToken, Task{T}}[])"/>
+    public Task GatherAsync(params Func<CancellationToken, Task>[] works)
+    {
+        ArgumentNullException.ThrowIfNull(works);
+        return GatherAsync(works.Select(work => (Func<CancellationToken, Task<bool>>)(async ct =>
+        {
+            await work(ct).ConfigureAwait(false);
+            return true;
+        })).ToArray());
+    }
+
+    private async Task<T> MemberAsync<T>(Group group, int index, Func<CancellationToken, Task<T>> work)
+    {
+        member.Value = new(group, index);
+        try { return await work(cancellation).ConfigureAwait(false); }
+        finally { group.Finish(index); }
     }
 
     /// <summary>Abort the arm: cancel its token, which managed children receive, and throw.</summary>
@@ -193,79 +317,119 @@ public sealed class Trial
         Experiment.ValidateLabel(agent);
         lock (events)
             if (completed) throw new InvalidOperationException("Trial has ended.");
-        await gate.WaitAsync(cancellation).ConfigureAwait(false);
-        executing.Value = true;
+        var membership = member.Value;
+        if (membership is { } busy && !busy.Group.Begin(busy.Index))
+            throw Fail(new InvalidOperationException("A member of GatherAsync runs one operation at a time."));
         try
         {
-            var eligible = Enter(operation, agent);
-            int? loss = null;
-            foreach (var index in eligible)
+            if (membership is { } turn)
+                await turn.Group.WaitAsync(turn.Index, defer: false, cancellation).ConfigureAwait(false);
+            await gate.WaitAsync(cancellation).ConfigureAwait(false);
+            bool held = true;
+            // A deferral waits after every injection of the call, right before the call ends: its action, its
+            // replacement or its injected failure.
+            bool deferred = false;
+
+            // Let the other members of the group go first, releasing the gate so that they can. Outside a gather
+            // nothing else is in flight.
+            async Task HoldAsync()
             {
-                var fault = experiment.Faults[index];
-                if (fault.Kind == "response_loss")
-                {
-                    loss ??= index;
-                    continue;
-                }
-                Apply(index, agent);
-                switch (fault.Kind)
-                {
-                    case "delay":
-                        await Task.Delay(fault.Ms!.Value, cancellation).ConfigureAwait(false);
-                        break;
-                    case "replace":
-                        try
-                        {
-                            return replace!(fault.Value!);
-                        }
-                        catch (Exception error)
-                        {
-                            Fail(error);
-                            throw;
-                        }
-                    case "timeout" or "fail":
-                        throw new InjectedFault(fault.Kind);
-                    default:
-                        var context = new FaultContext(fault, Number, index + 1, schedule.Calls, agent);
-                        FaultEffect effect;
-                        try
-                        {
-                            effect = await handlers[fault.Kind](context, cancellation).ConfigureAwait(false);
-                        }
-                        catch (OperationCanceledException) when (cancellation.IsCancellationRequested) { throw; }
-                        catch (Exception error)
-                        {
-                            Fail(error);
-                            throw;
-                        }
-                        if (effect == FaultEffect.Fail) throw new InjectedFault(fault.Kind);
-                        if (effect != FaultEffect.Continue)
-                            throw Fail(new InvalidOperationException(
-                                $"The handler for '{fault.Kind}' must return FaultEffect.Continue or FaultEffect.Fail."));
-                        break;
-                }
+                if (!deferred || membership is not { } later) return;
+                gate.Release();
+                held = false;
+                await later.Group.WaitAsync(later.Index, defer: true, cancellation).ConfigureAwait(false);
+                await gate.WaitAsync(cancellation).ConfigureAwait(false);
+                held = true;
                 EnsureActive();
             }
-            cancellation.ThrowIfCancellationRequested();
-            var receipt = await invoke(cancellation).ConfigureAwait(false);
-            if (receipt.Committed)
+
+            executing.Value = true;
+            try
             {
-                lock (events)
+                var eligible = Enter(operation, agent);
+                int? loss = null;
+                foreach (var index in eligible)
                 {
-                    Record("commit", operation, agent);
-                    if (loss is int index)
+                    var fault = experiment.Faults[index];
+                    if (fault.Kind == "response_loss")
                     {
-                        Apply(index, agent);
-                        throw new InjectedFault("response_loss");
+                        loss ??= index;
+                        continue;
+                    }
+                    Apply(index, agent);
+                    switch (fault.Kind)
+                    {
+                        case "defer":
+                            deferred = true;
+                            break;
+                        case "delay":
+                            await Task.Delay(fault.Ms!.Value, cancellation).ConfigureAwait(false);
+                            break;
+                        case "replace":
+                            await HoldAsync().ConfigureAwait(false);
+                            try
+                            {
+                                return replace!(fault.Value!);
+                            }
+                            catch (Exception error)
+                            {
+                                Fail(error);
+                                throw;
+                            }
+                        case "timeout" or "fail":
+                            await HoldAsync().ConfigureAwait(false);
+                            throw new InjectedFault(fault.Kind);
+                        default:
+                            var context = new FaultContext(fault, Number, index + 1, schedule.Calls, agent);
+                            FaultEffect effect;
+                            try
+                            {
+                                effect = await handlers[fault.Kind](context, cancellation).ConfigureAwait(false);
+                            }
+                            catch (OperationCanceledException) when (cancellation.IsCancellationRequested) { throw; }
+                            catch (Exception error)
+                            {
+                                Fail(error);
+                                throw;
+                            }
+                            if (effect == FaultEffect.Fail)
+                            {
+                                await HoldAsync().ConfigureAwait(false);
+                                throw new InjectedFault(fault.Kind);
+                            }
+                            if (effect != FaultEffect.Continue)
+                                throw Fail(new InvalidOperationException(
+                                    $"The handler for '{fault.Kind}' must return FaultEffect.Continue or FaultEffect.Fail."));
+                            break;
+                    }
+                    EnsureActive();
+                }
+                await HoldAsync().ConfigureAwait(false);
+                cancellation.ThrowIfCancellationRequested();
+                var receipt = await invoke(cancellation).ConfigureAwait(false);
+                if (receipt.Committed)
+                {
+                    lock (events)
+                    {
+                        Record("commit", operation, agent);
+                        if (loss is int index)
+                        {
+                            Apply(index, agent);
+                            throw new InjectedFault("response_loss");
+                        }
                     }
                 }
+                return receipt.Value;
             }
-            return receipt.Value;
+            finally
+            {
+                executing.Value = false;
+                if (held) gate.Release();
+            }
         }
         finally
         {
-            executing.Value = false;
-            gate.Release();
+            if (membership is { } done) done.Group.End(done.Index);
         }
     }
 

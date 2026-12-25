@@ -735,4 +735,135 @@ public sealed class EngineTests
             () => runner.Parse(Plan("""{"kind":"fail","operation":"missing"}"""))).Message);
         await Task.CompletedTask;
     }
+
+    private const string CartPlan = """
+        {"apiVersion":"perturb.dev/v1","name":"cart","target":"cart","trials":1,"seed":0,
+         "hypothesis":"Two items added at once both stay in the cart.","faults":[FAULT],
+         "checks":[{"kind":"min","metric":"items","limit":2}]}
+        """;
+
+    private sealed class Items(Func<Trial, CancellationToken, Task<int>> body) : IScenario
+    {
+        public async Task<IReadOnlyDictionary<string, int>> ExecuteAsync(Trial trial, CancellationToken cancellationToken) =>
+            new Dictionary<string, int> { ["items"] = await body(trial, cancellationToken) };
+
+        public ValueTask DisposeAsync() => default;
+    }
+
+    private static Task<Run> RunItems(Func<Trial, CancellationToken, Task<int>> body,
+        string fault = """{"kind":"defer","operation":"post","invocation":1}""")
+    {
+        var registry = new ScenarioRegistry();
+        registry.Register("cart", new Dictionary<string, OperationKind>
+        {
+            ["get"] = OperationKind.Read,
+            ["post"] = OperationKind.Write,
+        }, _ => new Items(body));
+        var runner = new Runner(registry);
+        return runner.RunAsync(runner.Parse(CartPlan.Replace("FAULT", fault)));
+    }
+
+    // Two members add an item each by reading the cart and writing it back.
+    private static async Task<int> Cart(Trial trial, CancellationToken cancellationToken)
+    {
+        var stored = new List<string>();
+        async Task<string> Add(string item, string agent, int pause, CancellationToken ct)
+        {
+            // Member 1 waits longer before its first call: the schedule, not timing, decides the order.
+            await Task.Delay(pause, ct);
+            var seen = await trial.ReadAsync("get", _ => Task.FromResult(string.Join(',', stored)), agent);
+            await trial.WriteAsync("post", _ =>
+            {
+                stored.Clear();
+                stored.AddRange(seen.Split(',', StringSplitOptions.RemoveEmptyEntries));
+                stored.Add(item);
+                return Task.FromResult(new Receipt<bool>(true, true));
+            }, agent);
+            return item;
+        }
+
+        var added = await trial.GatherAsync(ct => Add("tea", "first", 20, ct), ct => Add("milk", "second", 0, ct));
+        return added.SequenceEqual(["tea", "milk"]) ? stored.Count : -1;
+    }
+
+    private static (string, string, string)[] Trace(Result row) => [.. row.Events.Select(e => (e.Kind, e.Name, e.Agent))];
+
+    [Fact]
+    public async Task ConcurrentMembersRunInScheduleOrderAndDeferReordersThem()
+    {
+        var run = await RunItems(Cart);
+        var (control, treatment) = (run.Results[0], run.Results[1]);
+        // Without a fault the first member's calls go first, whatever the timing.
+        Assert.Equal([
+            ("call", "get", "first"),
+            ("call", "post", "first"),
+            ("commit", "post", "first"),
+            ("call", "get", "second"),
+            ("call", "post", "second"),
+            ("commit", "post", "second"),
+        ], Trace(control));
+        // Deferring the first write lets the second member read and write in between: the first write then commits a
+        // cart without the second item.
+        Assert.Equal([
+            ("call", "get", "first"),
+            ("call", "post", "first"),
+            ("inject", "defer", "first"),
+            ("call", "get", "second"),
+            ("call", "post", "second"),
+            ("commit", "post", "second"),
+            ("commit", "post", "first"),
+        ], Trace(treatment));
+        Assert.Equal(("Passed", "Failed"), (control.Outcome, treatment.Outcome));
+        Assert.Equal((2, 1), (control.Metrics["items"], treatment.Metrics["items"]));
+        Assert.Equal("violation", run.Verdict);
+        Assert.Equal(run.ToJson(), Run.Parse(Encoding.UTF8.GetBytes(run.ToJson())).ToJson());
+        // Deferring the first read instead lets it see the second item: no loss.
+        var reads = await RunItems(Cart, """{"kind":"defer","operation":"get","invocation":1}""");
+        Assert.Equal("passed", reads.Verdict);
+    }
+
+    [Fact]
+    public async Task ACommitOutOfCallOrderNeedsADeferredCall()
+    {
+        var document = JsonNode.Parse((await RunItems(Cart)).ToJson())!;
+        // The control has no fault, so its first commit cannot wait for the second member's calls.
+        var events = document["results"]![0]!["events"]!.AsArray();
+        var commit = events[2]!;
+        events.RemoveAt(2);
+        events.Add(commit);
+        for (int i = 0; i < events.Count; i++) events[i]!["seq"] = i + 1;
+        Assert.Contains("Commit", Assert.Throws<FormatException>(
+            () => Run.Parse(Encoding.UTF8.GetBytes(document.ToJsonString()))).Message);
+    }
+
+    [Fact]
+    public async Task GatherFailsClosedWhenNestedOrWhenAMemberOverlapsItself()
+    {
+        static Task<string> Get(Trial trial) => trial.ReadAsync("get", async _ =>
+        {
+            await Task.Yield();
+            return "";
+        });
+
+        var nested = await RunItems(async (trial, _) =>
+        {
+            await trial.GatherAsync(_ => trial.GatherAsync(_ => Task.FromResult(1)));
+            return 2;
+        });
+        var overlapping = await RunItems(async (trial, _) =>
+        {
+            await trial.GatherAsync(_ => Task.WhenAll(Get(trial), Get(trial)));
+            return 2;
+        });
+        // A failing member does not stop the others; the gather throws its exception after.
+        var failing = await RunItems(async (trial, _) =>
+        {
+            try { await trial.GatherAsync(_ => Get(trial), _ => Task.FromException<string>(new KeyNotFoundException())); }
+            catch (KeyNotFoundException) { return 2; }
+            return 0;
+        });
+        Assert.Equal("Infrastructure Error", nested.Results[0].Outcome);
+        Assert.Equal("Infrastructure Error", overlapping.Results[0].Outcome);
+        Assert.Equal("Passed", failing.Results[0].Outcome);
+    }
 }

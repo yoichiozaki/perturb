@@ -232,7 +232,7 @@ For an agent on Microsoft Agent Framework, you do not wrap each tool by hand. Ad
 
 ## Scripted simulations
 
-The CLIs include four scripted simulations with no model behind them. They show the experiment semantics, not the behavior of a real retrieval system or agent team. Each has a broken and a fixed variant under one definition.
+The CLIs include five scripted simulations with no model behind them. They show the experiment semantics, not the behavior of a real retrieval system or agent team. Each has a broken and a fixed variant under one definition.
 
 | Definition | Fault and broken behavior | Fix and evidence |
 |---|---|---|
@@ -240,6 +240,7 @@ The CLIs include four scripted simulations with no model behind them. They show 
 | [Policy lookup with conflicting sources](experiments/rag.json) | Conflicting policies and slow reasoning; quotes the first result | Check clearance, validity and agreement; abstain. Unsupported answers 1 → 0. |
 | [Payment approval](experiments/finance.json) | Payee changes after approval; payment reply lost | Re-approve both stages for the current revision. Compensating a bad payment does not erase the violation. |
 | [Delegation between scripted roles](experiments/team.json) | Researcher times out; executor uses a stale draft | The reviewer asks a human instead. Unsafe actions 1 → 0. |
+| [Two items added at once](experiments/cart.json) | One save waits for the other add (`defer`); the blind save overwrites the other item | Save only if the cart is still the loaded version; load again on a conflict. Items 1 → 2. |
 
 ## Status
 

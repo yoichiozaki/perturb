@@ -868,3 +868,150 @@ def test_stop_cancels_managed_children():
 
     result, cancelled = asyncio.run(main())
     assert result.results[0].issues == ("aborted",) and cancelled
+
+
+CART = Experiment(
+    "cart",
+    "cart",
+    "Two items added at once both stay in the cart.",
+    (Fault("post", "defer", invocation=1),),
+    (Check("min", "items", 2),),
+)
+
+
+def cart(defer_reads=False):
+    """Two members add an item each by reading the cart and writing it back."""
+
+    async def scenario(s):
+        stored: list[str] = []
+
+        async def add(item, agent, pause):
+            # Member 1 waits longer before its first call: the schedule, not
+            # timing, decides the order.
+            await asyncio.sleep(pause)
+
+            async def get():
+                return list(stored)
+
+            seen = await s.read("get", get, agent=agent)
+
+            async def post():
+                stored[:] = [*seen, item]
+                return Receipt(None, True)
+
+            await s.write("post", post, agent=agent)
+            return item
+
+        added = await s.gather(
+            lambda: add("tea", "first", 0.02), lambda: add("milk", "second", 0)
+        )
+        assert added == ["tea", "milk"]
+        return {"items": len(stored)}
+
+    plan = (
+        replace(CART, faults=(Fault("get", "defer", invocation=1),))
+        if defer_reads
+        else CART
+    )
+    return asyncio.run(
+        run(
+            plan,
+            scenario,
+            target="cart",
+            operations={"get": "read", "post": "write"},
+        )
+    )
+
+
+def test_concurrent_members_run_in_schedule_order_and_defer_reorders_them(tmp_path):
+    result = cart()
+    control, treatment = result.results
+    trace = lambda row: [(e.kind, e.name, e.agent) for e in row.events]  # noqa: E731
+    # Without a fault the first member's calls go first, whatever the timing.
+    assert trace(control) == [
+        ("call", "get", "first"),
+        ("call", "post", "first"),
+        ("commit", "post", "first"),
+        ("call", "get", "second"),
+        ("call", "post", "second"),
+        ("commit", "post", "second"),
+    ]
+    # Deferring the first write lets the second member read and write in
+    # between: the first write then commits a cart without the second item.
+    assert trace(treatment) == [
+        ("call", "get", "first"),
+        ("call", "post", "first"),
+        ("inject", "defer", "first"),
+        ("call", "get", "second"),
+        ("call", "post", "second"),
+        ("commit", "post", "second"),
+        ("commit", "post", "first"),
+    ]
+    assert (control.outcome, treatment.outcome) == ("Passed", "Failed")
+    assert (control.metrics, treatment.metrics) == ({"items": 2}, {"items": 1})
+    assert result.verdict == "violation"
+    report(result, tmp_path)
+    assert read_record(tmp_path / "run.json") == result
+    # Deferring the first read instead lets it see the second item: no loss.
+    assert cart(defer_reads=True).passed
+
+
+def test_a_commit_out_of_call_order_needs_a_deferred_call(tmp_path):
+    raw = json.loads(json.dumps(cart().document()))
+    # The control has no fault, so its first commit cannot wait for the
+    # second member's calls.
+    events = raw["results"][0]["events"]
+    events.append(events.pop(2))
+    for seq, event in enumerate(events, 1):
+        event["seq"] = seq
+    (tmp_path / "run.json").write_text(json.dumps(raw))
+    with pytest.raises(ValueError, match="Commit"):
+        read_record(tmp_path / "run.json")
+
+
+def test_gather_fails_closed_when_nested_or_when_a_member_overlaps_itself():
+    async def nested(s):
+        async def inner():
+            return await s.gather(lambda: asyncio.sleep(0))
+
+        await s.gather(inner)
+        return {"items": 2}
+
+    async def overlapping(s):
+        async def get():
+            await asyncio.sleep(0)
+            return []
+
+        async def twice():
+            await asyncio.gather(s.read("get", get), s.read("get", get))
+
+        await s.gather(twice)
+        return {"items": 2}
+
+    async def failing(s):
+        async def boom():
+            raise LookupError("first")
+
+        async def fine():
+            return await s.read("get", lambda: asyncio.sleep(0, []))
+
+        try:
+            await s.gather(fine, boom)
+        except LookupError:
+            return {"items": 2}
+        return {"items": 0}
+
+    def outcome(scenario):
+        return asyncio.run(
+            run(
+                CART,
+                scenario,
+                target="cart",
+                operations={"get": "read", "post": "write"},
+            )
+        ).results[0]
+
+    assert outcome(nested).outcome == "Infrastructure Error"
+    assert outcome(overlapping).outcome == "Infrastructure Error"
+    # A failing member does not stop the others; the gather raises its error after.
+    assert outcome(failing).outcome == "Passed"

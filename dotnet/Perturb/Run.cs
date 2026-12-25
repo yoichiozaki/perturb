@@ -186,8 +186,13 @@ public sealed record Run(string ApiVersion, string Name, string Target, string V
         Queue<int> pending = new();
         int? loss = null;
         bool injected = false;
+        // A call that defer let other calls pass can commit after them. held keeps such calls, oldest first, with the
+        // response_loss each selected.
+        bool deferred = false;
+        List<(TraceEvent Call, int? Loss)> held = [];
         // The engine records a selected response_loss right after the commit it follows.
         bool owed = false;
+        int? owedRule = null;
         foreach (var e in row.Events)
         {
             if (e == null || e.Seq != ++sequence || e.Kind is not ("call" or "commit" or "inject" or "mark" or "note")
@@ -204,7 +209,9 @@ public sealed record Run(string ApiVersion, string Name, string Target, string V
                 if (pending.Count != 0) throw new FormatException("Selected injection missing after its call.");
                 if (schedule.Calls >= plan.MaxCalls || sequence > 2029)
                     throw new FormatException("Recorded call exceeds the arm budget.");
+                if (call != null && deferred) held.Add((call, loss));
                 call = e;
+                deferred = false;
                 loss = null;
                 foreach (var index in schedule.Enter(e.Name, e.Agent))
                 {
@@ -214,10 +221,26 @@ public sealed record Run(string ApiVersion, string Name, string Target, string V
             }
             if (e.Kind == "commit")
             {
-                if (pending.Count != 0 || call?.Name != e.Name || call.Agent != e.Agent)
-                    throw new FormatException("Commit without a matching dispatch.");
-                call = null;
-                owed = loss != null;
+                if (pending.Count != 0) throw new FormatException("Commit without a matching dispatch.");
+                if (call != null && deferred)
+                {
+                    held.Add((call, loss));
+                    call = null;
+                }
+                if (call != null && call.Name == e.Name && call.Agent == e.Agent)
+                {
+                    call = null;
+                    owedRule = loss;
+                }
+                else
+                {
+                    // The oldest deferred call of this operation and agent resumes first.
+                    int match = held.FindIndex(h => h.Call.Name == e.Name && h.Call.Agent == e.Agent);
+                    if (match < 0) throw new FormatException("Commit without a matching dispatch.");
+                    owedRule = held[match].Loss;
+                    held.RemoveAt(match);
+                }
+                owed = owedRule != null;
             }
             if (e.Kind == "inject")
             {
@@ -226,13 +249,14 @@ public sealed record Run(string ApiVersion, string Name, string Target, string V
                 var rule = plan.Faults[index];
                 bool afterCommit = rule.Kind == "response_loss";
                 var source = afterCommit ? (sequence > 1 ? row.Events[sequence - 2] : null) : call;
-                bool eligible = afterCommit ? loss == index : pending.TryDequeue(out var next) && next == index;
+                bool eligible = afterCommit ? owedRule == index : pending.TryDequeue(out var next) && next == index;
                 if (!eligible || source == null || rule.Kind != e.Name || e.Agent != source.Agent
                     || (afterCommit && source.Kind != "commit"))
                     throw new FormatException("Injection does not match schedule or phase.");
                 schedule.Applications[index]++;
-                if (afterCommit) (owed, loss) = (false, null);
-                if (rule.Kind is "fail" or "timeout" or "replace") call = null;
+                if (afterCommit) (owed, owedRule) = (false, null);
+                if (rule.Kind == "defer") deferred = true;
+                if (rule.Kind is "fail" or "timeout" or "replace") (call, deferred) = (null, false);
                 injected = true;
             }
             else if (e.Rule != 0) throw new FormatException("Unexpected rule.");

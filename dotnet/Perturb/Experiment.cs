@@ -70,10 +70,10 @@ public sealed partial class Experiment
             version switch
             {
                 Version => version,
-                LegacyVersion when DeadlineMs == DefaultDeadlineMs && Faults.All(f => IsBuiltIn(f.Kind) && (f.Ms ?? 0) <= 1000)
+                LegacyVersion when DeadlineMs == DefaultDeadlineMs && Faults.All(f => IsLegacyBuiltIn(f.Kind) && (f.Ms ?? 0) <= 1000)
                     && Checks.All(c => c.Kind != "evaluator") => version,
                 LegacyVersion => throw new ArgumentException(
-                    "perturb.dev/v1alpha1 cannot express deadline_ms, custom fault kinds, delays over 1000 ms or evaluator checks.",
+                    "perturb.dev/v1alpha1 cannot express deadline_ms, custom fault kinds, defer, delays over 1000 ms or evaluator checks.",
                     nameof(version)),
                 _ => throw new ArgumentException("Unsupported apiVersion.", nameof(version)),
             },
@@ -132,10 +132,10 @@ public sealed partial class Experiment
     private static Fault ReadFault(JsonElement item, IReadOnlySet<string>? customFaults, bool legacy)
     {
         var kind = Label(item, "kind");
-        if (legacy && !IsBuiltIn(kind))
+        if (legacy && !IsLegacyBuiltIn(kind))
             throw new FormatException($"Fault kind '{kind}' needs apiVersion {Version}; {LegacyVersion} has built-in kinds only.");
         if (!IsBuiltIn(kind) && customFaults?.Contains(kind) != true)
-            throw new FormatException($"Unknown fault kind '{kind}': use delay, timeout, fail, replace or response_loss, " +
+            throw new FormatException($"Unknown fault kind '{kind}': use delay, timeout, fail, replace, response_loss or defer, " +
                 "or register a handler for a custom kind with the Runner.");
         Fields(item, "operation", "kind", "agent", "after", "invocation", "chance", "start", "end", "limit",
             kind == "delay" ? "ms" : null, kind == "replace" ? "value" : null);
@@ -147,7 +147,10 @@ public sealed partial class Experiment
             kind == "replace" ? Label(item, "value") : null);
     }
 
-    internal static bool IsBuiltIn(string kind) => kind is "delay" or "replace" or "timeout" or "fail" or "response_loss";
+    internal static bool IsBuiltIn(string kind) => IsLegacyBuiltIn(kind) || kind == "defer";
+
+    private static bool IsLegacyBuiltIn(string kind) =>
+        kind is "delay" or "replace" or "timeout" or "fail" or "response_loss";
 
     private static Check ReadCheck(JsonElement item, bool legacy)
     {

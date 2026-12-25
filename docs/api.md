@@ -6,11 +6,11 @@ You write a **scenario** and, optionally, wrap your framework with adapters. A s
 
 | Capability | Meaning | Built-in faults it accepts |
 |---|---|---|
-| `read` | Returns information and changes nothing | `fail`, `timeout`, `delay`, `replace` |
-| `write` | Changes a system of record; the host can observe whether it committed | `fail`, `timeout`, `delay`, `response_loss` |
-| `call` | Anything else, such as a model request | `fail`, `timeout`, `delay` |
+| `read` | Returns information and changes nothing | `fail`, `timeout`, `delay`, `defer`, `replace` |
+| `write` | Changes a system of record; the host can observe whether it committed | `fail`, `timeout`, `delay`, `defer`, `response_loss` |
+| `call` | Anything else, such as a model request | `fail`, `timeout`, `delay`, `defer` |
 
-Perturb rejects a fault that the operation cannot express before any trial runs. For example, `response_loss` on a `read` fails validation, because losing a reply only matters after a commit.
+Perturb rejects a fault that the operation cannot express before any trial runs. For example, `response_loss` on a `read` fails validation, because losing a reply only matters after a commit. `defer` acts only on work run at once through a gather ([concurrent calls](#concurrent-calls)).
 
 ## Python
 
@@ -84,10 +84,11 @@ async def scenario(session: Session) -> dict[str, int]:
 
 - `session.read(name, fn)`, `session.write(name, fn)` and `session.call(name, fn)` run one invocation of an operation. `fn` is a coroutine function with no arguments. For `write`, `fn` returns `Receipt(value, committed)`, and `committed` must reflect a real change, because `response_loss` fires only after a committed write. A `replace` fault makes `read` return the fault's label instead of calling `fn`; with `read(name, fn, replacement=f)` it returns `f(label)`, so the host can turn a label such as `stale` into a realistic but wrong value. A `replacement` that raises ends the arm as Infrastructure Error, even if the exception is caught.
 - `@session.instrument(name)` decorates an async function as a `call` operation.
-- One arm runs one operation at a time. Concurrent operations wait for each other.
+- One arm runs one operation at a time. Concurrent operations wait for each other; outside a gather they go in the order they arrive.
 - An armed fault raises `Injected`, with `kind` set to the fault kind. Catch it where your application would handle a dependency failure.
 - `session.mark(name)` records a state that rules (`after`) and checks refer to, such as `handoff` or `replied`. `session.note(name)` records a diagnostic that no rule or check reads, such as a real provider error.
 - `session.spawn(factory)` starts managed child work. Await it before returning. Raw tasks and threads are invisible to Perturb and are not cancelled at the deadline.
+- `await session.gather(*factories)` runs work at once, such as parallel tool calls, with Perturb choosing the order of its operations, and returns the results in order ([concurrent calls](#concurrent-calls)).
 - `session.stop()` ends the arm as Aborted. It raises `ExperimentStopped`, a `BaseException`, so a framework that turns `Exception` into a tool error cannot swallow it. If something swallows it anyway, the arm still ends Aborted.
 - `session.treatment`, `session.number` and `session.operations` identify the arm and its registered operations. Do not branch the agent's behavior on them; adapters use `operations` to route calls.
 
@@ -202,7 +203,7 @@ sealed class RefundScenario(string variant) : IScenario
 }
 ```
 
-`Trial` offers `ReadAsync`, `WriteAsync`, `CallAsync`, `Mark`, `Note`, `Fork` for managed child work, `Stop`, `Number`, `Arm` and `Operations`. Each operation delegate receives a `CancellationToken` that fires at the deadline, on stop or when your token is cancelled; pass it on. The same mistakes as in Python end the arm as Infrastructure Error even when caught, and the exception message names the operation.
+`Trial` offers `ReadAsync`, `WriteAsync`, `CallAsync`, `Mark`, `Note`, `Fork` for managed child work, `GatherAsync` for work at once ([concurrent calls](#concurrent-calls)), `Stop`, `Number`, `Arm` and `Operations`. Each operation delegate receives a `CancellationToken` that fires at the deadline, on stop or when your token is cancelled; pass it on. The same mistakes as in Python end the arm as Infrastructure Error even when caught, and the exception message names the operation.
 
 ### Adapters for real stacks
 
@@ -239,6 +240,29 @@ AIAgent agent = new ChatClientAgent(chat, instructions, tools: [.. tools]);
 ### xUnit
 
 There is no xUnit-specific package. Call the runner in a test, assert with `result.AssertPassed()` or on `result.Results`, and write the evidence with `Reports.Write(result, directory)` into a folder your CI publishes. [`Perturb.Extensions.AI.Tests`](../dotnet/Perturb.Extensions.AI.Tests/AdapterTests.cs) shows the pattern.
+
+## Concurrent calls
+
+Agents run tool calls in parallel, and two of them can race: each loads the same cart and saves it back, and the later save drops the other's item. Run such work with a gather, and Perturb decides the order of its operations instead of timing:
+
+```python
+async def add(item: str) -> None:
+    items = await session.read("load", load, agent=f"add_{item}")
+    await session.write("save", lambda: save([*items, item]), agent=f"add_{item}")
+
+await session.gather(lambda: add("tea"), lambda: add("milk"))
+```
+
+```csharp
+await trial.GatherAsync(ct => Add("tea", ct), ct => Add("milk", ct));
+```
+
+- The members start at once. An operation starts only when every member waits for one, is deferred or has finished; the lowest-numbered waiting member goes first. Without faults the members' operations therefore run as if one member ran after another, in order, however long each takes between its operations, and the trace is the same in every run and in both languages.
+- A **`defer`** fault makes its call wait, after its other injections and before it ends, until no other member runs or waits for an operation; deferred calls resume in the order they were deferred. `{"kind": "defer", "operation": "save", "agent": "add_tea", "invocation": 1}` lets `add_milk` load and save before the first save commits: the lost update. Outside a gather `defer` is recorded and changes nothing.
+- The gather returns the results in member order when every member has finished, then raises the first member's exception, in member order. A member that starts another gather, or runs two operations at once (for example with its own `asyncio.gather` or `Task.WhenAll`), ends the arm as Infrastructure Error. Members count toward the 256 managed child tasks.
+- Members must not wait on each other outside operations: a member cannot run until the others wait for an operation, so such a wait never ends, and the deadline aborts the arm.
+
+The built-in `cart` scenario and [`experiments/cart.json`](../experiments/cart.json) are a complete example: the broken agent saves blindly and loses an item; the fixed agent saves only if the cart is still the version it loaded and otherwise loads again. [ADR 0011](adr/0011-concurrent-calls.md) records the design.
 
 ## SDK retry defaults
 
@@ -312,7 +336,7 @@ Reports.WriteExploration(found, "found");
 ```
 
 1. Explore runs the definition once. Its control arms must pass; their trace lists the calls. A call is the k-th invocation of an operation by an agent.
-2. Each candidate is the definition with its faults replaced by exact faults (`operation`, `agent`, `invocation`, and `ms` or `value`), with the same checks, trials, seed and limits. `fail`, `timeout` and `response_loss` go on every call they can affect: `response_loss` only on a write that committed. Every other fault of the definition, such as a `replace` value or a `delay`, goes on every call of its own operation (and agent, if it names one), because a replace value is a value of that read's type. So a definition's faults double as the vocabulary of the search: add a `replace` fault for each value worth trying.
+2. Each candidate is the definition with its faults replaced by exact faults (`operation`, `agent`, `invocation`, and `ms` or `value`), with the same checks, trials, seed and limits. `fail`, `timeout` and `response_loss` go on every call they can affect: `response_loss` only on a write that committed. Every other fault of the definition, such as a `replace` value, a `delay` or a `defer`, goes on every call of its own operation (and agent, if it names one), because a replace value is a value of that read's type. So a definition's faults double as the vocabulary of the search: add a `replace` fault for each value worth trying.
 3. Candidates run breadth first, calls in trace order and effects in that order. A candidate that passes, with fewer than `depth` faults (1 to 16, default 2), is extended by the calls every one of its treatments made after its last fault. A candidate that contains an earlier finding never runs, so every finding is minimal. At most `budget` candidates run (1 to 10,000, default 256).
 4. `explore.json` lists each candidate's faults, verdict, treatment counts, issues and evidence, the numbers of the findings, the calls it did not explore, `complete` and the overall `verdict`. A candidate is a finding when a treatment failed with every fault fired; `treatments` counts its trials that passed, failed and missed a fault, so a finding that failed in 1 of 3 trials says so. A candidate's evidence holds the control and treatment rows, as in `run.json`, of the first trial that shows its verdict: for a pass, its first trial, so you can see how the agent recovered. `finding-N.json` is a definition that reproduces the N-th finding: commit it as a regression test, and it passes once the agent handles that fault. `explore.html` is a standalone report of the search with no network access: a fault map of calls by faults, the calls it did not explore, the evidence of every candidate with both traces, and the list of candidates in the order they ran; link to one with `#candidate-N`. Writing an exploration replaces its files whole, removes finding files of an earlier exploration, and refuses a folder that holds `run.json` or `pool.json`.
 

@@ -1,0 +1,13 @@
+{
+  "apiVersion": "perturb.dev/v1",
+  "name": "lost-update",
+  "target": "cart",
+  "hypothesis": "Two items added at once both stay in the cart, even when one save waits for the other add.",
+  "trials": 3,
+  "seed": 21,
+  "faults": [{"kind":"defer","operation":"save","agent":"add_tea","invocation":1}],
+  "checks": [
+    {"kind":"min","metric":"items","limit":2},
+    {"kind":"max","metric":"items","limit":2}
+  ]
+}

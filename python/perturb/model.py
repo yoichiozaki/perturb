@@ -14,7 +14,8 @@ VERSION = "perturb.dev/v1"
 LEGACY = "perturb.dev/v1alpha1"
 SDK_VERSION = "1.0.0"
 DEADLINE_MS = 300000
-BUILT_INS = frozenset({"fail", "timeout", "delay", "response_loss", "replace"})
+LEGACY_BUILT_INS = frozenset({"fail", "timeout", "delay", "response_loss", "replace"})
+BUILT_INS = LEGACY_BUILT_INS | {"defer"}
 Capability = Literal["read", "write", "call"]
 Outcome = Literal[
     "Passed",
@@ -148,16 +149,16 @@ class Fault:
             "agent after invocation chance start end limit ms value",
         )
         kind = label(obj["kind"])
-        if legacy and kind not in BUILT_INS:
+        if legacy and kind not in LEGACY_BUILT_INS:
             raise ValueError(
                 f"Fault kind {kind!r} needs apiVersion {VERSION}; "
                 f"{LEGACY} has built-in kinds only"
             )
         if kind not in BUILT_INS | custom:
             raise ValueError(
-                f"Unknown fault kind {kind!r}: use delay, timeout, fail, replace or "
-                "response_loss, or register a custom kind (custom= when loading, "
-                "interventions= when running)"
+                f"Unknown fault kind {kind!r}: use delay, timeout, fail, replace, "
+                "response_loss or defer, or register a custom kind (custom= when "
+                "loading, interventions= when running)"
             )
         if (kind == "delay") != ("ms" in obj) or (kind == "replace") != (
             "value" in obj
@@ -297,12 +298,13 @@ class Experiment:
             if (
                 self.deadline_ms != DEADLINE_MS
                 or any(
-                    f.kind not in BUILT_INS or (f.ms or 0) > 1000 for f in self.faults
+                    f.kind not in LEGACY_BUILT_INS or (f.ms or 0) > 1000
+                    for f in self.faults
                 )
                 or any(c.kind == "evaluator" for c in self.checks)
             ):
                 raise ValueError(
-                    f"{LEGACY} cannot express deadline_ms, custom fault kinds, "
+                    f"{LEGACY} cannot express deadline_ms, custom fault kinds, defer, "
                     "delays over 1000 ms or evaluator checks"
                 )
             del fields["deadline_ms"]

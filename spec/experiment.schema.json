@@ -28,7 +28,7 @@
     "fault":{
       "type":"object","required":["kind","operation"],"additionalProperties":false,
       "properties":{
-        "operation":{"$ref":"#/$defs/label"},"kind":{"anyOf":[{"enum":["response_loss","fail","timeout","replace","delay"]},{"$ref":"#/$defs/label","description":"Custom kind; the host must register a matching intervention"}]},
+        "operation":{"$ref":"#/$defs/label"},"kind":{"anyOf":[{"enum":["response_loss","fail","timeout","replace","delay","defer"]},{"$ref":"#/$defs/label","description":"Custom kind; the host must register a matching intervention"}]},
         "agent":{"$ref":"#/$defs/label"},"after":{"$ref":"#/$defs/label"},
         "invocation":{"$ref":"#/$defs/step"},"limit":{"$ref":"#/$defs/step"},
         "start":{"$ref":"#/$defs/step"},"end":{"$ref":"#/$defs/step"},

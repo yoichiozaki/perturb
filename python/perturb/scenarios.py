@@ -2,6 +2,7 @@
 
 from collections.abc import Awaitable, Callable
 from functools import partial
+from typing import Any
 
 from .engine import Injected, Receipt, Scenario, Session
 from .model import Capability
@@ -182,11 +183,60 @@ async def team(s: Session, *, fixed: bool) -> dict[str, int]:
 
 
 Workload = Callable[..., Awaitable[dict[str, int]]]
+
+
+async def cart(s: Session, *, fixed: bool) -> dict[str, int]:
+    """Two tool calls at once each add an item by loading the cart and saving it.
+
+    Both variants retry a failed call and skip an item that a lost response
+    already saved. Only the fixed agent saves on the condition that the cart is
+    still the version it loaded, so a save that waits for the other add cannot
+    overwrite it.
+    """
+    store: dict[str, Any] = {"version": 0, "items": ()}
+
+    async def load() -> tuple[int, tuple[str, ...]]:
+        return store["version"], store["items"]
+
+    async def add(item: str) -> None:
+        agent = f"add_{item}"
+        for _ in range(3):
+            try:
+                snapshot = await s.read("load", load, agent=agent)
+                # A replaced read says nothing about the cart: an unknown version.
+                version, items = snapshot if isinstance(snapshot, tuple) else (-1, ())
+                if item in items:
+                    break
+
+                async def save(
+                    version: int = version, items: tuple[str, ...] = items
+                ) -> Receipt[bool]:
+                    if fixed and store["version"] != version:
+                        return Receipt(False, False)
+                    store["version"] += 1
+                    store["items"] = (*items, item)
+                    return Receipt(True, True)
+
+                if await s.write("save", save, agent=agent):
+                    break
+                s.mark("conflict", agent=agent)
+            except Injected:
+                s.mark("uncertain", agent=agent)
+        else:
+            s.mark("handoff", agent=agent)
+            return
+        s.mark("added", agent=agent)
+
+    await s.gather(lambda: add("tea"), lambda: add("milk"))
+    return {"items": len(store["items"])}
+
+
 _TARGETS: dict[str, tuple[Workload, dict[str, Capability]]] = {
     "refund": (refund, {"lookup": "read", "status": "read", "issue_refund": "write"}),
     "rag": (rag, {"search": "read", "reason": "call"}),
     "finance": (finance, {"refresh": "read", "transfer": "write", "status": "read"}),
     "team": (team, {"delegate": "call", "approval": "read", "execute": "write"}),
+    "cart": (cart, {"load": "read", "save": "write"}),
 }
 
 

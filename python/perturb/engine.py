@@ -10,7 +10,16 @@ from contextvars import ContextVar
 from dataclasses import asdict, dataclass, field, replace
 from functools import wraps
 from types import MappingProxyType
-from typing import Any, Generic, Literal, ParamSpec, Protocol, TypeVar, overload
+from typing import (
+    Any,
+    Generic,
+    Literal,
+    ParamSpec,
+    Protocol,
+    TypeVar,
+    cast,
+    overload,
+)
 
 from .model import (
     LEGACY,
@@ -242,6 +251,53 @@ class _Schedule:
         return selected
 
 
+class _Group:
+    """Turns for the members of one ``session.gather``.
+
+    An operation of a member starts only when no member of the group is running
+    code: every member waits for an operation, is deferred or has finished. The
+    lowest-numbered waiting member goes first; when none waits, deferred members
+    resume in the order they were deferred. So the order of operations does not
+    depend on timing.
+    """
+
+    def __init__(self, size: int):
+        self.state = ["running"] * size
+        self.busy = [False] * size
+        self._turns: dict[int, asyncio.Future[None]] = {}
+        self._deferred: list[int] = []
+
+    def _pump(self) -> None:
+        if "running" in self.state:
+            return
+        if "waiting" in self.state:
+            member = self.state.index("waiting")
+        elif self._deferred:
+            member = self._deferred.pop(0)
+        else:
+            return
+        self.state[member] = "running"
+        turn = self._turns.pop(member)
+        if not turn.done():
+            turn.set_result(None)
+
+    async def wait(self, member: int, state: Literal["waiting", "deferred"]) -> None:
+        turn = asyncio.get_running_loop().create_future()
+        self.state[member] = state
+        self._turns[member] = turn
+        if state == "deferred":
+            self._deferred.append(member)
+        self._pump()
+        await turn
+
+    def finish(self, member: int) -> None:
+        self.state[member] = "done"
+        self._turns.pop(member, None)
+        if member in self._deferred:
+            self._deferred.remove(member)
+        self._pump()
+
+
 class Session:
     def __init__(
         self,
@@ -264,18 +320,61 @@ class Session:
         self._failure: BaseException | None = None
         self._lock = asyncio.Lock()
         self._executing = ContextVar("dispatch", default=False)
+        self._member: ContextVar[tuple[_Group, int] | None] = ContextVar(
+            "member", default=None
+        )
         self._children: list[asyncio.Task[object]] = []
+        self._members: list[asyncio.Task[object]] = []
 
     def spawn(
         self, work: Callable[[], Coroutine[object, object, T]]
     ) -> asyncio.Task[T]:
         self._guard()
-        if len(self._children) >= 256:
+        if len(self._children) + len(self._members) >= 256:
             self._aborted = True
             raise ExperimentStopped
         task = asyncio.create_task(work())
         self._children.append(task)
         return task
+
+    async def gather(self, *works: Callable[[], Awaitable[T]]) -> list[T]:
+        """Run ``works`` at once and return their results in order.
+
+        Perturb chooses the order of their operations: an operation starts only
+        when every other member waits for one or has finished, and the first
+        member goes first, so without a fault the members' operations run as if
+        one member ran after another. ``defer`` makes an operation wait until
+        the other members have finished. Every member runs to its end; then the
+        first member's exception, in member order, is raised. A member cannot
+        run another gather or two operations at once.
+        """
+        self._guard()
+        if self._member.get() is not None:
+            raise self._fail(
+                RuntimeError("session.gather cannot run inside a member of a gather")
+            )
+        if len(self._children) + len(self._members) + len(works) > 256:
+            self._aborted = True
+            raise ExperimentStopped
+        group = _Group(len(works))
+
+        async def member(index: int, work: Callable[[], Awaitable[T]]) -> T:
+            self._member.set((group, index))
+            try:
+                return await work()
+            finally:
+                group.finish(index)
+
+        tasks = [asyncio.create_task(member(i, w)) for i, w in enumerate(works)]
+        self._members.extend(cast(list[asyncio.Task[object]], tasks))
+        outcomes = await asyncio.gather(*tasks, return_exceptions=True)
+        if self._aborted or any(isinstance(o, ExperimentStopped) for o in outcomes):
+            self._aborted = True
+            raise ExperimentStopped
+        for outcome in outcomes:
+            if isinstance(outcome, BaseException):
+                raise outcome
+        return cast(list[T], outcomes)
 
     @property
     def treatment(self) -> bool:
@@ -297,7 +396,7 @@ class Session:
 
     def _halt(self) -> None:
         self._aborted = True
-        for child in self._children:
+        for child in (*self._children, *self._members):
             child.cancel()
 
     def _fail(self, error: BaseException) -> BaseException:
@@ -415,72 +514,132 @@ class Session:
             raise self._fail(
                 RuntimeError(f"Operation {name!r} was called inside another operation")
             )
-        async with self._lock:
-            self._guard()
-            if self._schedule.calls >= self._plan.max_calls or len(self._events) > 2028:
-                self._aborted = True
-                raise ExperimentStopped
-            token = self._executing.set(True)
+        member = self._member.get()
+        if member is not None:
+            group, index = member
+            if group.state[index] != "running" or group.busy[index]:
+                raise self._fail(
+                    RuntimeError(
+                        "A member of session.gather runs one operation at a time"
+                    )
+                )
+            group.busy[index] = True
+        try:
+            if member is not None:
+                await member[0].wait(member[1], "waiting")
+            await self._lock.acquire()
+            held = [True]
             try:
-                self._emit("call", name, label(agent))
-                rules = self._schedule.enter(name, agent)
-                for idx, f in rules:
-                    if f.kind == "response_loss":
-                        continue
-                    self._schedule.hits[idx] += 1
-                    self._emit("inject", f.kind, agent, idx + 1)
-                    if f.kind in self._interventions:
-                        context = FaultContext(
-                            f, self._trial, idx + 1, self._schedule.calls, agent
-                        )
-                        try:
-                            effect = await self._interventions[f.kind](context)
-                        except Exception as exc:
-                            self._fail(exc)
-                            raise
-                        if effect == "fail":
-                            raise Injected(f.kind)
-                        if effect != "continue":
-                            raise self._fail(
-                                ValueError(
-                                    f"The handler for {f.kind!r} must return "
-                                    f"'continue' or 'fail', not {effect!r}"
-                                )
-                            )
-                    elif f.ms is not None:
-                        await asyncio.sleep(f.ms / 1000)
-                    elif f.value is not None:
-                        if replacement is None:
-                            return f.value
-                        try:
-                            return replacement(f.value)
-                        except Exception as exc:
-                            self._fail(exc)
-                            raise
-                    else:
-                        raise Injected(f.kind)
-                    self._guard()
-                result = await action()
-                if capability == "write":
-                    if not isinstance(result, Receipt) or not isinstance(
-                        result.committed, bool
-                    ):
-                        raise self._fail(
-                            TypeError(
-                                f"The action for write {name!r} must return "
-                                "Receipt(value, committed)"
-                            )
-                        )
-                    if result.committed:
-                        self._emit("commit", name, agent)
-                        for idx, f in rules:
-                            if f.kind == "response_loss":
-                                self._schedule.hits[idx] += 1
-                                self._emit("inject", f.kind, agent, idx + 1)
-                                raise Injected(f.kind)
-                return result
+                return await self._admitted(
+                    name, agent, action, capability, replacement, member, held
+                )
             finally:
-                self._executing.reset(token)
+                if held[0]:
+                    self._lock.release()
+        finally:
+            if member is not None:
+                member[0].busy[member[1]] = False
+
+    async def _defer(self, member: tuple[_Group, int] | None, held: list[bool]) -> None:
+        """Let the other members of the group go first, releasing the lock so
+        that they can. Outside a gather nothing else is in flight."""
+        if member is None:
+            return
+        self._lock.release()
+        held[0] = False
+        await member[0].wait(member[1], "deferred")
+        await self._lock.acquire()
+        held[0] = True
+        self._guard()
+
+    async def _admitted(
+        self,
+        name: str,
+        agent: str,
+        action: Callable[[], Awaitable[T]],
+        capability: Capability,
+        replacement: Callable[[str], T] | None,
+        member: tuple[_Group, int] | None,
+        held: list[bool],
+    ) -> T | str:
+        self._guard()
+        if self._schedule.calls >= self._plan.max_calls or len(self._events) > 2028:
+            self._aborted = True
+            raise ExperimentStopped
+        token = self._executing.set(True)
+        try:
+            self._emit("call", name, label(agent))
+            rules = self._schedule.enter(name, agent)
+            # A deferral waits after every injection of the call, right before
+            # the call ends: its action, its replacement or its injected failure.
+            deferred = False
+            for idx, f in rules:
+                if f.kind == "response_loss":
+                    continue
+                self._schedule.hits[idx] += 1
+                self._emit("inject", f.kind, agent, idx + 1)
+                if f.kind == "defer":
+                    deferred = True
+                elif f.kind in self._interventions:
+                    context = FaultContext(
+                        f, self._trial, idx + 1, self._schedule.calls, agent
+                    )
+                    try:
+                        effect = await self._interventions[f.kind](context)
+                    except Exception as exc:
+                        self._fail(exc)
+                        raise
+                    if effect == "fail":
+                        if deferred:
+                            await self._defer(member, held)
+                        raise Injected(f.kind)
+                    if effect != "continue":
+                        raise self._fail(
+                            ValueError(
+                                f"The handler for {f.kind!r} must return "
+                                f"'continue' or 'fail', not {effect!r}"
+                            )
+                        )
+                elif f.ms is not None:
+                    await asyncio.sleep(f.ms / 1000)
+                elif f.value is not None:
+                    if deferred:
+                        await self._defer(member, held)
+                    if replacement is None:
+                        return f.value
+                    try:
+                        return replacement(f.value)
+                    except Exception as exc:
+                        self._fail(exc)
+                        raise
+                else:
+                    if deferred:
+                        await self._defer(member, held)
+                    raise Injected(f.kind)
+                self._guard()
+            if deferred:
+                await self._defer(member, held)
+            result = await action()
+            if capability == "write":
+                if not isinstance(result, Receipt) or not isinstance(
+                    result.committed, bool
+                ):
+                    raise self._fail(
+                        TypeError(
+                            f"The action for write {name!r} must return "
+                            "Receipt(value, committed)"
+                        )
+                    )
+                if result.committed:
+                    self._emit("commit", name, agent)
+                    for idx, f in rules:
+                        if f.kind == "response_loss":
+                            self._schedule.hits[idx] += 1
+                            self._emit("inject", f.kind, agent, idx + 1)
+                            raise Injected(f.kind)
+            return result
+        finally:
+            self._executing.reset(token)
 
     def instrument(
         self, name: str, *, agent: str = "agent"
