@@ -148,6 +148,13 @@ def verify_cli_text():
     for path in sorted(Path("experiments").glob("*.json")):
         plans = [invoke(cli, "run", path, "--dry-run") for cli in (PY, CS)]
         assert plans[0] == plans[1], (path, plans)
+    seeded = [
+        invoke(cli, "run", "experiments/refund.json", "--seed", "7", "--dry-run")
+        for cli in (PY, CS)
+    ]
+    assert seeded[0] == seeded[1] and ", seed 7, " in seeded[0][0], seeded
+    for cli in (PY, CS):
+        invoke(cli, "run", "experiments/refund.json", "--seed", "-1", expected=2)
     record = OUT / "python/refund/broken/run.json"
     with TemporaryDirectory() as directory:
         explained = [
@@ -179,7 +186,10 @@ def verify_cli_text():
             assert [(r["outcome"], r["issues"]) for r in rows] == [
                 ("Aborted", ["aborted"])
             ]
-    print("Same dry-run plans and explanations; both CLIs stop on a stop file")
+    print(
+        "Same dry-run plans, seed overrides and explanations; "
+        "both CLIs stop on a stop file"
+    )
 
 
 def verify_fallbacks():
@@ -233,6 +243,79 @@ def verify_fallbacks():
         print(name, status, mark)
 
 
+def close(left, right):
+    """Equal JSON values, with floats equal to within 1e-12."""
+    if isinstance(left, float) or isinstance(right, float):
+        return abs(left - right) <= 1e-12
+    if isinstance(left, dict):
+        return left.keys() == right.keys() and all(
+            close(left[k], right[k]) for k in left
+        )
+    if isinstance(left, list):
+        return len(left) == len(right) and all(map(close, left, right))
+    return left == right
+
+
+def verify_pools():
+    """Both CLIs pool mixed-outcome records and pair them by seed the same way."""
+    fixed = json.loads((OUT / "python/refund/fixed/run.json").read_bytes())
+    broken = json.loads((OUT / "dotnet/refund/broken/run.json").read_bytes())
+    trials = 40
+
+    def mixed(seed, failing):
+        rows = []
+        for n in range(1, trials + 1):
+            source = broken if failing(n, seed) else fixed
+            rows += [{**row, "trial": n} for row in source["results"][:2]]
+        record = deepcopy(fixed)
+        record["design"].update(trials=trials, seed=seed)
+        record["results"] = rows
+        failed = any(row["outcome"] == "Failed" for row in rows)
+        record["verdict"] = "violation" if failed else "passed"
+        return record
+
+    with TemporaryDirectory() as directory:
+        paths = {}
+        for side, seeds, failing in (
+            ("before", (1, 2, 3), lambda n, s: (n + s) % 3 != 0),
+            ("after", (2, 3, 4), lambda n, s: (n * s) % 7 == 0),
+        ):
+            paths[side] = []
+            for seed in seeds:
+                path = Path(directory) / f"{side}-{seed}.json"
+                path.write_text(json.dumps(mixed(seed, failing)), encoding="utf-8")
+                paths[side].append(path)
+        outputs = []
+        for name, cli in (("python", PY), ("dotnet", CS)):
+            output = Path(directory) / name
+            invoke(
+                cli,
+                "pool",
+                *paths["after"],
+                "--before",
+                *paths["before"],
+                "--out",
+                output,
+                expected=1,
+            )
+            outputs.append(
+                [
+                    json.loads((output / file).read_bytes())
+                    for file in ("pool.json", "comparison.json")
+                ]
+            )
+    (summary, change), other = outputs
+    assert close(outputs[0], other), outputs
+    assert summary["seeds"] == [2, 3, 4] and summary["verdict"] == "violation"
+    assert summary["statistics"]["evaluated"] == 3 * trials
+    assert change["method"] == "newcombe" and change["paired"]["pairs"] == 2 * trials
+    assert change["paired"]["newcombe95"] and change["paired"]["mcnemar_p"] < 0.05
+    print(
+        "Pooled 3 + 3 records in both CLIs: same pool and comparison, "
+        f"{change['paired']['pairs']} pairs, paired verdict {change['paired']['verdict']}"
+    )
+
+
 def main():
     Draft202012Validator.check_schema(PLAN)
     Draft202012Validator.check_schema(SCHEMA)
@@ -264,6 +347,7 @@ def main():
         )
     reject_impossible_records()
     verify_mixed_statistics()
+    verify_pools()
     verify_cli_text()
     verify_fallbacks()
     source = json.loads(Path("experiments/refund.json").read_bytes())

@@ -23,6 +23,8 @@ Readers use case-sensitive keys and reject unknown fields. A new required field,
 
 1.1 adds one optional field to v1 records, `verdict`, which writers always emit and readers verify when present ([ADR 0007](adr/0007-verdict-field.md)). Readers from 1.1 on accept v1 records with or without it. A 1.0.0 reader rejects a record that has it; 1.0.0 was never published to a package registry, so this affects only builds made from this repository's first commit.
 
+1.2 changes no record or definition. It adds derived outputs ([ADR 0008](adr/0008-pooled-and-paired-statistics.md)): a new file, `pool.json`, and a `paired` object in `comparison.json`. A consumer that rejects unknown fields in `comparison.json` must accept `paired`. In C#, `Comparison` gained `Paired` as an init-only property, so its positional constructor is unchanged; a `Comparison` built with it has no paired analysis.
+
 ## Migrating from 0.1.0
 
 1. Old definitions run unchanged. A `v1alpha1` definition executes under v1 with the default 300,000 ms deadline and produces a v1 record. `perturb validate` marks it as legacy.

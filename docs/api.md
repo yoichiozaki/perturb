@@ -269,13 +269,26 @@ Both CLIs return the same codes, and `exit_code(run)` / `run.ExitCode` compute t
 | 2 | Invalid input, such as a malformed definition or record |
 | 3 | The run did not pass for another reason: Aborted, Infrastructure Error, Not Exercised, Inconclusive or cancelled |
 
-In `junit.xml`, a Failed arm is a `<failure>` and every other non-passing arm is an `<error>`, so a CI system can tell a violated check from missing evidence. Writing a report replaces each file whole and removes an old `comparison.json` that the new set lacks, so a reused output folder never mixes two runs.
+In `junit.xml`, a Failed arm is a `<failure>` and every other non-passing arm is an `<error>`, so a CI system can tell a violated check from missing evidence. Writing a report replaces each file whole and removes an old `comparison.json` or `pool.json` that the new set lacks, so a reused output folder never mixes two runs.
 
 `run.json` states the same result as a word in its top-level `verdict` field: `passed` (0), `violation` (1) or `incomplete` (3). A CI step or dashboard can read it instead of re-deriving the result from the rows, for example `jq -r .verdict out/run.json` or `(Get-Content out\run.json | ConvertFrom-Json).verdict`. `run.verdict` / `run.Verdict` give it for SDK runs. Both readers recompute it and reject a record whose verdict does not match its rows. Records written by 1.0.0 have no `verdict`; the readers derive it, and re-emitting such a record adds it without changing the evidence.
 
 ## Compare two runs
 
 `perturb compare before.json after.json --out DIR` in either CLI, `report(after, directory, before)` in Python and `Reports.Write(after, directory, before)` in C# write `comparison.json` and a side-by-side report. Both records must come from the same executable definition. The comparison gives each run's treatment failure rate with a 95% Wilson interval, the difference, and a 95% Newcombe interval for the difference. When both runs have at most one distinct outcome pattern, as deterministic runs do, the verdict is the sign of the difference and no interval is given (`method` is `exact`). Both intervals assume independent trials. `warnings` flags a run that stopped early and treatments that were planned but not evaluated. The exit code is 0 only when the "after" run fully passed; a narrow interval never excuses a safety violation.
+
+`paired` in `comparison.json` (`Comparison.Paired` in C#) pairs each evaluable treatment with the one of the same trial on the other side, which ran the same fault schedule: it counts pairs that failed on both sides, only before, only after and on neither, and gives Newcombe's paired interval for the difference, an exact McNemar p-value and its own verdict. When the host runs the same task in trial `i` of both variants, pairing removes the variation between tasks and can detect a change that the unpaired interval cannot ([paired comparison](measurement.md#paired-comparison)).
+
+## Pool runs
+
+A definition has at most 100 trials. To bound a rarer failure, run it several times with different seeds (`perturb run ... --seed N`) and pool the records:
+
+```powershell
+perturb pool runs\1\run.json runs\2\run.json runs\3\run.json --out pooled
+perturb pool after\1\run.json after\2\run.json --before before\1\run.json before\2\run.json --out pooled
+```
+
+`pool.json` gives the number of runs, their seeds and verdicts, the worst verdict, the summed treatment statistics with one Wilson interval, and warnings; with `--before`, `comparison.json` compares the two pools, pairing treatments by seed and trial. The records of a pool must share the executable definition apart from the seed, the variant, and the manifest entries that the host wrote, so record the model, prompt and commit there. The exit code is the worst record's. In code: Python `pool(runs)`, `comparison(before_runs, after_runs)` and `report_pool(after_runs, directory, before_runs)` in `perturb.reporting`; C# `Pool.Compute(runs)`, `Comparison.Compute(beforeRuns, afterRuns)` and `Reports.WritePool(afterRuns, directory, beforeRuns)`. A pool's interval holds only if the runs are independent samples of one system; [pooling runs](measurement.md#pooling-runs) lists what that requires.
 
 ## Add a custom fault
 
@@ -286,7 +299,7 @@ In `junit.xml`, a Failed arm is a `<failure>` and every other non-passing arm is
 3. The handler receives a `FaultContext`: the `Fault`, the trial number, the 1-based `rule` index in the definition, `call` (the arm's global call number, counting every operation) and the agent. It runs inside the operation call, so in Python a `ContextVar` set by the scenario is visible to it. `fail` raises `Injected` at the operation; `continue` runs the real operation after the handler's side effect.
 4. A recorded custom injection proves that the handler ran, not that it changed anything. Pair it with a check that observes the effect.
 
-Custom kinds need `apiVersion` `perturb.dev/v1`. The CLIs reject them in `run`, because they cannot load your code; `validate` reports the unknown kind, and `replay`, `report` and `compare` accept records that contain them. The JSON Schema accepts any label as a kind and cannot check that a host registers it.
+Custom kinds need `apiVersion` `perturb.dev/v1`. The CLIs reject them in `run`, because they cannot load your code; `validate` reports the unknown kind, and `replay`, `report`, `compare` and `pool` accept records that contain them. The JSON Schema accepts any label as a kind and cannot check that a host registers it.
 
 ## Add an evaluator
 

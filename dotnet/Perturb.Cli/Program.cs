@@ -25,14 +25,17 @@ namespace Perturb.Cli
             perturb init                       write experiments/refund.json to start from
             perturb validate <file-or-directory>
             perturb run <file> [--variant broken|fixed] [--dry-run] [--stop-file PATH]
-                               [--manifest KEY=VALUE]... [--out directory]
+                               [--manifest KEY=VALUE]... [--seed N] [--out directory]
             perturb replay <run.json>          verify a record and print its trace without re-running
             perturb report <run.json> [--out directory]
             perturb compare <before.json> <after.json> [--out directory]
+            perturb pool <run.json>... [--before <run.json>...] [--out directory]
 
             --dry-run    validate and print the resolved injection plan without running
             --stop-file  stop at the next operation once this file exists (the record ends with an Aborted arm)
             --manifest   provenance label such as model=gpt-5.4-nano; never a secret
+            --seed       use seed N (0 to 1000000) instead of the definition's, for example to pool several runs
+            --before     records of the earlier variant to compare the pool with (pool writes to perturb-pool)
 
             Exit codes: 0 passed, 1 a check was violated, 2 invalid input, 3 evidence incomplete.
             """;
@@ -83,6 +86,7 @@ namespace Perturb.Cli
                     }
                     return run.ExitCode;
                 }
+                if (args is ["pool", ..]) return PoolRecords(args);
                 return await GenerateAsync(args, token, stopRequested);
             }
             catch (OperationCanceledException)
@@ -120,6 +124,7 @@ namespace Perturb.Cli
             if (args.Length < firstOption) throw new UsageException();
             string directory = "perturb-out", variant = "fixed";
             string? stopFile = null;
+            int? seed = null;
             HashSet<string> options = [];
             Dictionary<string, string> manifest = new(StringComparer.Ordinal);
             for (int i = firstOption; i < args.Length; ++i)
@@ -133,6 +138,10 @@ namespace Perturb.Cli
                     case "--out": directory = args[i]; break;
                     case "--variant" when args[0] == "run" && args[i] is "broken" or "fixed": variant = args[i]; break;
                     case "--stop-file" when args[0] == "run": stopFile = Path.GetFullPath(args[i]); break;
+                    case "--seed" when args[0] == "run"
+                        && int.TryParse(args[i], NumberStyles.AllowLeadingSign, CultureInfo.InvariantCulture, out int value):
+                        seed = value;
+                        break;
                     case "--manifest" when args[0] == "run":
                         int split = args[i].IndexOf('=');
                         if (split < 0) throw new ArgumentException("Use --manifest KEY=VALUE.", nameof(manifest));
@@ -148,6 +157,10 @@ namespace Perturb.Cli
                 var runner = new Runner(ScenarioRegistry.BuiltIns(),
                     stop: () => stopRequested?.Invoke() == true || (stopFile is not null && File.Exists(stopFile)));
                 var experiment = LoadExperiment(args[1], runner);
+                if (seed is { } chosen)
+                    experiment = Experiment.Create(experiment.Name, experiment.Target, experiment.Hypothesis,
+                        experiment.Faults, experiment.Checks, experiment.Trials, chosen, experiment.MaxCalls,
+                        deadlineMs: experiment.DeadlineMs);
                 if (options.Contains("--dry-run"))
                 {
                     foreach (var line in Plan(experiment)) Console.WriteLine(line);
@@ -172,6 +185,39 @@ namespace Perturb.Cli
                 Console.WriteLine($"  {Reports.Explain(row, after)}");
             Console.WriteLine(Path.Combine(directory, "report.html"));
             return after.ExitCode;
+        }
+
+        private static int PoolRecords(string[] args)
+        {
+            List<string> after = [], before = [];
+            List<string> target = after;
+            string directory = "perturb-pool";
+            HashSet<string> options = [];
+            for (int i = 1; i < args.Length; ++i)
+            {
+                string value = args[i];
+                if (!value.StartsWith("--", StringComparison.Ordinal)) target.Add(value);
+                else if (!options.Add(value)) throw new UsageException();
+                else if (value == "--before") target = before;
+                else if (value == "--out" && i + 1 < args.Length && !args[i + 1].StartsWith("--", StringComparison.Ordinal))
+                {
+                    directory = args[++i];
+                    target = after;
+                }
+                else throw new UsageException();
+            }
+            if (after.Count == 0 || options.Contains("--before") && before.Count == 0) throw new UsageException();
+            var runs = after.Select(LoadRun).ToArray();
+            var earlier = options.Contains("--before") ? before.Select(LoadRun).ToArray() : null;
+            var pool = Reports.WritePool(runs, directory, earlier);
+            if (earlier is not null)
+            {
+                Console.WriteLine($"Before: {Pool.Compute(earlier).Statistics.ToJson()}");
+                Console.WriteLine($"Change: {Comparison.Compute(earlier, runs).ToJson()}");
+            }
+            Console.WriteLine($"{runs[0].Name} {runs[0].Variant} pool of {pool.Runs} runs {pool.Verdict} {pool.Statistics.ToJson()}");
+            Console.WriteLine(Path.Combine(directory, "pool.json"));
+            return pool.ExitCode;
         }
 
         /// <summary>The resolved design, for a reviewer to approve before anything runs.</summary>

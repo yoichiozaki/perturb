@@ -5,13 +5,16 @@ from __future__ import annotations
 import json
 import os
 import re
+from collections.abc import Sequence
+from dataclasses import replace
+from fractions import Fraction
 from importlib.resources import files
-from math import sqrt
+from math import comb, sqrt
 from pathlib import Path
 from typing import Literal, TypedDict
 from xml.etree import ElementTree as ET
 
-from .engine import Event, Run, Trial, _Schedule, evaluate
+from .engine import Event, Run, Trial, Verdict, _Schedule, evaluate
 from .model import (
     LEGACY,
     VERSION,
@@ -317,30 +320,28 @@ class Statistics(TypedDict):
     wilson95: list[float] | None
 
 
-def statistics(run: Run) -> Statistics:
-    """Treatment counts and the failure rate among evaluable treatments.
+def _evaluable(row: Trial) -> bool:
+    return (
+        row.arm == "treatment"
+        and row.outcome in ("Passed", "Failed")
+        and any(e.rule for e in row.events)
+        and all(i.startswith("check-") for i in row.issues)
+    )
 
-    ``suppressed`` counts planned treatments that never ran, because their control
-    did not pass or the run stopped. ``excluded`` counts treatments that ran but
-    cannot be evaluated. The Wilson interval assumes independent trials.
-    """
-    rows = [r for r in run.results if r.arm == "treatment"]
-    complete = [
-        r
-        for r in rows
-        if r.outcome in ("Passed", "Failed")
-        and any(e.rule for e in r.events)
-        and all(i.startswith("check-") for i in r.issues)
-    ]
+
+def _statistics(runs: Sequence[Run]) -> Statistics:
+    rows = [r for run in runs for r in run.results if r.arm == "treatment"]
+    complete = [r for r in rows if _evaluable(r)]
+    planned = sum(run.design.trials for run in runs)
     n = len(complete)
     failures = sum(r.outcome == "Failed" for r in complete)
     distinct = len(
         {(r.events, tuple(sorted(r.metrics.items())), r.issues) for r in complete}
     )
     return {
-        "planned": run.design.trials,
+        "planned": planned,
         "treated": len(rows),
-        "suppressed": run.design.trials - len(rows),
+        "suppressed": planned - len(rows),
         "evaluated": n,
         "failed": failures,
         "excluded": len(rows) - n,
@@ -350,27 +351,217 @@ def statistics(run: Run) -> Statistics:
     }
 
 
-def comparison(before: Run, after: Run) -> dict[str, object]:
-    """Treatment failure-rate change with a Newcombe hybrid score interval.
+def statistics(run: Run) -> Statistics:
+    """Treatment counts and the failure rate among evaluable treatments.
 
-    Both runs must come from the same executable design. The interval assumes
-    independent trials. ``warnings`` flags evidence that the rates alone hide: a
-    run that stopped early, or planned treatments that were never evaluated. A
-    safety failure in ``after`` still fails the gate.
+    ``suppressed`` counts planned treatments that never ran, because their control
+    did not pass or the run stopped. ``excluded`` counts treatments that ran but
+    cannot be evaluated. The Wilson interval assumes independent trials.
     """
-    if before.design != after.design:
-        raise ValueError(
-            "Compare records made with the same executable experiment definition"
-        )
-    b, a = statistics(before), statistics(after)
+    return _statistics((run,))
+
+
+MAX_POOL = 100
+
+
+class Pool(TypedDict):
+    runs: int
+    seeds: list[int]
+    verdicts: list[Verdict]
+    verdict: Verdict
+    statistics: Statistics
+    warnings: list[str]
+
+
+def _pooled(runs: Sequence[Run]) -> tuple[Run, ...]:
+    """The runs, checked to be samples of one system under one plan."""
+    runs = tuple(runs)
+    if not 1 <= len(runs) <= MAX_POOL:
+        raise ValueError(f"Pool 1 to {MAX_POOL} records")
+    design = replace(runs[0].design, seed=0)
+    host = _host(runs[0])
+    for run in runs[1:]:
+        if replace(run.design, seed=0) != design:
+            raise ValueError(
+                "Pool records made with the same executable experiment definition; "
+                "only the seed may differ"
+            )
+        if run.variant != runs[0].variant:
+            raise ValueError("Pool records of one variant")
+        if _host(run) != host:
+            key = min(
+                k
+                for k in host.keys() | _host(run).keys()
+                if host.get(k) != _host(run).get(k)
+            )
+            raise ValueError(
+                f"Pool records of one system: the manifest entry {key} differs"
+            )
+    return runs
+
+
+def _host(run: Run) -> dict[str, str]:
+    # The host's entries describe the system under test; perturb.* describe the SDK.
+    return {k: v for k, v in run.manifest.items() if not k.startswith("perturb.")}
+
+
+def _repeats(runs: Sequence[Run]) -> bool:
+    # A repeated seed repeats every chance draw, so those trials are copies of
+    # one schedule rather than new samples of it.
+    seeds = [run.design.seed for run in runs]
+    return len(set(seeds)) < len(seeds) and any(
+        f.chance < 10000 for f in runs[0].design.faults
+    )
+
+
+def _cautions(sides: Sequence[Sequence[Run]], stats: Sequence[Statistics]) -> list[str]:
     warnings = []
     if any(
         r.outcome in ("Aborted", "Infrastructure Error")
-        for r in (*before.results, *after.results)
+        for side in sides
+        for run in side
+        for r in run.results
     ):
         warnings.append("stopped_early")
-    if b["evaluated"] < b["planned"] or a["evaluated"] < a["planned"]:
+    if any(s["evaluated"] < s["planned"] for s in stats):
         warnings.append("attrition")
+    if any(_repeats(side) for side in sides):
+        warnings.append("repeated_seed")
+    return warnings
+
+
+def pool(runs: Sequence[Run]) -> Pool:
+    """Pool runs of one definition into one set of treatment statistics.
+
+    The runs must share the executable design apart from the seed, the variant and
+    the host's manifest entries, so that they sample one system under one plan.
+    The counts are summed, ``distinct`` counts patterns across all runs, and the
+    Wilson interval treats every evaluable treatment as an independent trial.
+    ``verdict`` is the worst run's. ``warnings`` adds ``repeated_seed`` when runs
+    share a seed and a fault fires by chance, because their draws then repeat.
+    """
+    runs = _pooled(runs)
+    stats = _statistics(runs)
+    verdicts = [run.verdict for run in runs]
+    worst: Verdict = (
+        "violation"
+        if "violation" in verdicts
+        else "incomplete"
+        if "incomplete" in verdicts
+        else "passed"
+    )
+    return {
+        "runs": len(runs),
+        "seeds": [run.design.seed for run in runs],
+        "verdicts": verdicts,
+        "verdict": worst,
+        "statistics": stats,
+        "warnings": _cautions([runs], [stats]),
+    }
+
+
+def _mcnemar(b: int, c: int) -> float:
+    """Exact two-sided McNemar p-value: a binomial test on the discordant pairs."""
+    n = b + c
+    tail = sum(comb(n, i) for i in range(min(b, c) + 1))
+    return float(min(Fraction(1), Fraction(2 * tail, 2**n)))
+
+
+def _paired(
+    before: Sequence[Run], after: Sequence[Run], method: str | None
+) -> dict[str, object]:
+    """Pair each evaluable treatment with the one of the same seed and trial."""
+
+    def keyed(runs: Sequence[Run]) -> dict[tuple[int, int, int], bool]:
+        seen: dict[int, int] = {}
+        table = {}
+        for run in runs:
+            seed = run.design.seed
+            # The k-th run with a seed pairs with the k-th run with it on the other side.
+            k = seen[seed] = seen.get(seed, -1) + 1
+            for row in run.results:
+                if _evaluable(row):
+                    table[(seed, k, row.trial)] = row.outcome == "Failed"
+        return table
+
+    b, a = keyed(before), keyed(after)
+    common = [k for k in b if k in a]
+    both = sum(b[k] and a[k] for k in common)
+    before_only = sum(b[k] and not a[k] for k in common)
+    after_only = sum(a[k] and not b[k] for k in common)
+    n = len(common)
+    result: dict[str, object] = {
+        "pairs": n,
+        "both": both,
+        "before_only": before_only,
+        "after_only": after_only,
+        "neither": n - both - before_only - after_only,
+        "difference": None,
+        "newcombe95": None,
+        "mcnemar_p": None,
+        "verdict": "insufficient",
+    }
+    if not n or method is None:
+        return result
+    diff = (after_only - before_only) / n
+    result["difference"] = diff
+    if method == "exact":
+        result["verdict"] = (
+            "regressed" if diff > 0 else "improved" if diff < 0 else "unchanged"
+        )
+        return result
+    # Newcombe (1998), paired data, method 10: the two Wilson intervals combined
+    # with a continuity-corrected phi correlation.
+    e, f, g, h = both, after_only, before_only, n - both - before_only - after_only
+    p1, p2 = (e + f) / n, (e + g) / n
+    l1, u1 = _wilson(e + f, n)
+    l2, u2 = _wilson(e + g, n)
+    numerator = float(e * h - f * g)
+    if numerator > 0:
+        numerator = max(numerator - n / 2, 0.0)
+    denominator = (e + f) * (g + h) * (e + g) * (f + h)
+    phi = numerator / sqrt(denominator) if denominator else 0.0
+    dl1, du1, dl2, du2 = p1 - l1, u1 - p1, p2 - l2, u2 - p2
+    low = diff - sqrt(max(0.0, dl1 * dl1 - 2 * phi * dl1 * du2 + du2 * du2))
+    high = diff + sqrt(max(0.0, du1 * du1 - 2 * phi * du1 * dl2 + dl2 * dl2))
+    result["newcombe95"] = [low, high]
+    result["mcnemar_p"] = _mcnemar(after_only, before_only)
+    result["verdict"] = (
+        "regressed" if low > 0 else "improved" if high < 0 else "no_detectable_change"
+    )
+    return result
+
+
+def comparison(
+    before: Run | Sequence[Run], after: Run | Sequence[Run]
+) -> dict[str, object]:
+    """Treatment failure-rate change with a Newcombe hybrid score interval.
+
+    Two runs must come from the same executable design. A side may also be a pool
+    of runs (see :func:`pool`); pools on both sides must share the design apart
+    from the seed. The interval assumes independent trials. ``paired`` pairs each
+    evaluable treatment with the one of the same seed and trial on the other side
+    and adds Newcombe's paired interval and an exact McNemar test. ``warnings``
+    flags evidence that the rates alone hide: a run that stopped early, planned
+    treatments that were never evaluated, or a pool that repeats a seed. A safety
+    failure in ``after`` still fails the gate.
+    """
+    if isinstance(before, Run) and isinstance(after, Run):
+        if before.design != after.design:
+            raise ValueError(
+                "Compare records made with the same executable experiment definition"
+            )
+        left: tuple[Run, ...] = (before,)
+        right: tuple[Run, ...] = (after,)
+    else:
+        left = _pooled((before,) if isinstance(before, Run) else before)
+        right = _pooled((after,) if isinstance(after, Run) else after)
+        if replace(left[0].design, seed=0) != replace(right[0].design, seed=0):
+            raise ValueError(
+                "Compare records made with the same executable experiment definition"
+            )
+    b, a = _statistics(left), _statistics(right)
+    method: Literal["exact", "newcombe"] | None = None
     result: dict[str, object] = {
         "before": b,
         "after": a,
@@ -378,30 +569,35 @@ def comparison(before: Run, after: Run) -> dict[str, object]:
         "newcombe95": None,
         "verdict": "insufficient",
         "method": None,
-        "warnings": warnings,
+        "warnings": _cautions([left, right], [b, a]),
     }
     n0, k0 = b["evaluated"], b["failed"]
     n1, k1 = a["evaluated"], a["failed"]
-    if not n0 or not n1:
-        return result
-    p0, p1 = k0 / n0, k1 / n1
-    diff = p1 - p0
-    result["difference"] = diff
-    if b["distinct"] <= 1 and a["distinct"] <= 1:
-        result["method"] = "exact"
-        result["verdict"] = (
-            "regressed" if diff > 0 else "improved" if diff < 0 else "unchanged"
-        )
-        return result
-    l0, u0 = _wilson(k0, n0)
-    l1, u1 = _wilson(k1, n1)
-    low = diff - sqrt((p1 - l1) ** 2 + (u0 - p0) ** 2)
-    high = diff + sqrt((u1 - p1) ** 2 + (p0 - l0) ** 2)
-    result["method"] = "newcombe"
-    result["newcombe95"] = [low, high]
-    result["verdict"] = (
-        "regressed" if low > 0 else "improved" if high < 0 else "no_detectable_change"
-    )
+    if n0 and n1:
+        p0, p1 = k0 / n0, k1 / n1
+        diff = p1 - p0
+        result["difference"] = diff
+        if b["distinct"] <= 1 and a["distinct"] <= 1:
+            method = "exact"
+            result["verdict"] = (
+                "regressed" if diff > 0 else "improved" if diff < 0 else "unchanged"
+            )
+        else:
+            l0, u0 = _wilson(k0, n0)
+            l1, u1 = _wilson(k1, n1)
+            low = diff - sqrt((p1 - l1) ** 2 + (u0 - p0) ** 2)
+            high = diff + sqrt((u1 - p1) ** 2 + (p0 - l0) ** 2)
+            method = "newcombe"
+            result["newcombe95"] = [low, high]
+            result["verdict"] = (
+                "regressed"
+                if low > 0
+                else "improved"
+                if high < 0
+                else "no_detectable_change"
+            )
+    result["method"] = method
+    result["paired"] = _paired(left, right, method)
     return result
 
 
@@ -441,22 +637,43 @@ def exit_code(run: Run) -> int:
 
 
 def _publish(directory: Path, outputs: dict[str, str]) -> None:
-    """Replace each output file whole, and remove a comparison this set lacks,
-    so a reused folder never mixes evidence from two invocations."""
+    """Replace each output file whole, and remove a comparison or pool this set
+    lacks, so a reused folder never mixes evidence from two invocations."""
     staged = []
     for name, content in outputs.items():
         temporary = directory / f".{name}.{os.getpid()}.tmp"
         temporary.write_text(content, encoding="utf-8")
         staged.append((temporary, directory / name))
-    if "comparison.json" not in outputs:
-        (directory / "comparison.json").unlink(missing_ok=True)
+    for derived in ("comparison.json", "pool.json"):
+        if derived not in outputs:
+            (directory / derived).unlink(missing_ok=True)
     for temporary, final in staged:
         os.replace(temporary, final)
 
 
+def report_pool(
+    after: Sequence[Run], directory: Path, before: Sequence[Run] | None = None
+) -> Pool:
+    """Write pool.json for ``after`` and, with ``before``, comparison.json for the
+    two pools. A folder that holds a run record is refused rather than mixed."""
+    summary = pool(after)
+    change = comparison(before, after) if before is not None else None
+    if (directory / "run.json").exists():
+        raise ValueError(
+            f"{directory} holds a run record; write the pool to another folder"
+        )
+    directory.mkdir(parents=True, exist_ok=True)
+    outputs = {"pool.json": json.dumps(summary, indent=2)}
+    if change is not None:
+        outputs["comparison.json"] = json.dumps(change, indent=2)
+    _publish(directory, outputs)
+    return summary
+
+
 def report(after: Run, directory: Path, before: Run | None = None) -> None:
     """Write report.html, junit.xml, run.json, stats.json and, with ``before``,
-    comparison.json. Each file is replaced whole; a stale comparison is removed."""
+    comparison.json. Each file is replaced whole; a stale comparison or pool is
+    removed."""
     change = comparison(before, after) if before else None
     directory.mkdir(parents=True, exist_ok=True)
     template = files("perturb").joinpath("report.html").read_text(encoding="utf-8")

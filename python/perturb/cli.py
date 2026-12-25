@@ -3,12 +3,22 @@ import asyncio
 import json
 import signal
 import sys
+from dataclasses import replace
 from importlib.resources import files
 from pathlib import Path
 
 from .engine import run
-from .model import LEGACY, Experiment, decode
-from .reporting import comparison, exit_code, explain, read_record, report, statistics
+from .model import LEGACY, Experiment, decode, integer
+from .reporting import (
+    comparison,
+    exit_code,
+    explain,
+    pool,
+    read_record,
+    report,
+    report_pool,
+    statistics,
+)
 from .scenarios import builtin
 
 
@@ -56,10 +66,46 @@ def main() -> int:
                 metavar="KEY=VALUE",
                 help="Provenance label such as model=gpt-5.4-nano; never a secret",
             )
+            child.add_argument(
+                "--seed",
+                type=int,
+                metavar="N",
+                help="use seed N (0 to 1000000) instead of the definition's, "
+                "for example to pool several runs",
+            )
         if command in ("run", "report", "compare"):
             child.add_argument("--out", type=Path, default=Path("perturb-out"))
+    pooling = commands.add_parser(
+        "pool",
+        help="pool records of one definition, optionally against a before pool",
+    )
+    pooling.add_argument("paths", nargs="+", type=Path, metavar="RECORD")
+    pooling.add_argument(
+        "--before",
+        nargs="+",
+        type=Path,
+        metavar="RECORD",
+        help="records of the earlier variant to compare the pool with",
+    )
+    pooling.add_argument("--out", type=Path, default=Path("perturb-pool"))
     args = parser.parse_args()
     try:
+        if args.command == "pool":
+            after = [read_record(path) for path in args.paths]
+            earlier = [read_record(path) for path in args.before or ()]
+            summary = report_pool(after, args.out, earlier or None)
+            if earlier:
+                print("Before:", json.dumps(pool(earlier)["statistics"]))
+                print("Change:", json.dumps(comparison(earlier, after)))
+            print(
+                after[0].name,
+                after[0].variant,
+                f"pool of {summary['runs']} runs",
+                summary["verdict"],
+                json.dumps(summary["statistics"]),
+            )
+            print(args.out / "pool.json")
+            return {"passed": 0, "violation": 1, "incomplete": 3}[summary["verdict"]]
         if args.command == "init":
             path = Path("experiments/refund.json")
             path.parent.mkdir(exist_ok=True)
@@ -85,6 +131,8 @@ def main() -> int:
         before = None
         if args.command == "run":
             plan = Experiment.load(args.path)
+            if args.seed is not None:
+                plan = replace(plan, seed=integer(args.seed, 0, 1000000))
             workload, ops = builtin(plan.target, args.variant)
             if args.dry_run:
                 plan.validate(plan.target, ops)

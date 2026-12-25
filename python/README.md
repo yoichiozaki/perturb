@@ -28,4 +28,4 @@ Optional adapters:
 | `http` | `perturb.adapters.transport` | `FaultTransport` injects 429/500/503 and read timeouts under httpx-based model SDKs |
 | (pytest) | `perturb.adapters.pytest_plugin` | `perturb_report` fixture and `--perturb-out`, loaded automatically |
 
-Command line: `perturb init | validate | run | compare | report | replay`. See the project repository for the contract, documentation and known limitations.
+Command line: `perturb init | validate | run | compare | pool | report | replay`. `compare` adds a paired analysis of the trials two runs share; `pool` combines runs of one definition with different seeds (`run --seed N`), so more than 100 trials can bound a rare failure. See the project repository for the contract, documentation and known limitations.

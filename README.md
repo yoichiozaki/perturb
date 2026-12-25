@@ -134,6 +134,8 @@ Exit codes:
 
 `run.json` states the same result in its `verdict` field (`passed`, `violation` or `incomplete`), so a CI step or dashboard can read it directly; both readers reject a record whose verdict does not match its rows. `perturb replay` prints a recorded run without re-running the agent.
 
+A definition has at most 100 trials. To bound rarer failures, run it several times with different seeds (`--seed N`) and combine the records with `perturb pool`. `compare` also pairs the trials two runs share, which can detect a change that the rates alone cannot. [Interpreting results](docs/measurement.md#pooling-runs) states what both assume.
+
 ## Put your own agent under test
 
 This complete example puts a small agent under the same experiment. Only the core package is needed. A ledger stands in for the payment system; your scenario would call your real agent and read your system of record.

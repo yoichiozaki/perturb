@@ -16,6 +16,8 @@ perturb run experiments\refund.json --out after --manifest build=ci-1234
 perturb replay before\run.json
 perturb report after\run.json --out review
 perturb compare before\run.json after\run.json --out comparison
+perturb run experiments\refund.json --seed 7 --out after7
+perturb pool after\run.json after7\run.json --out pooled
 ```
 
 The broken run deliberately exits 1: a lost acknowledgment caused two ledger entries.
@@ -23,8 +25,12 @@ The default fixed run reconciles against the ledger and exits 0. Invalid input e
 `replay` prints recorded events without running a scenario. `report` and `compare`
 return the displayed run's exit status. Compare only runs with the same executable definition.
 Reports contain `run.json`, `junit.xml`, `stats.json` and a standalone `report.html`;
-`compare` also writes `comparison.json` with the change in failure rate and its Newcombe
-95% interval. The default output directory is `perturb-out`.
+`compare` also writes `comparison.json` with the change in failure rate, its Newcombe
+95% interval, and a paired analysis of the trials both runs share. The default output
+directory is `perturb-out`. `pool` combines records of one definition that differ only in
+their seed (`run --seed N`) into `pool.json`, so more than 100 trials can bound a rare
+failure; with `--before`, it also compares two pools. Its default output directory is
+`perturb-pool`, and it exits with the worst record's status.
 
 Runs follow the `perturb.dev/v1` contract. Each arm is aborted with the issue `deadline`
 when it exceeds `deadline_ms` (default 300000). Repeat `--manifest KEY=VALUE` to record
@@ -51,7 +57,8 @@ Console.WriteLine(Statistics.Compute(run).ToJson());
 run.AssertPassed();
 ```
 
-`Comparison.Compute(before, after)` returns the same comparison as `perturb compare`.
+`Comparison.Compute(before, after)` returns the same comparison as `perturb compare`, and
+`Pool.Compute(runs)` and `Reports.WritePool(after, directory, before)` the same pool as `perturb pool`.
 `Experiment.Fingerprint(content)` returns a short SHA-256 label for a prompt or model
 configuration to record in the manifest instead of the content itself.
 

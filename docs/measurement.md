@@ -6,7 +6,7 @@ A hard constraint failure is never offset by a mean. Gate on **all** expected ro
 
 For more than one observed signature, display a descriptive [Wilson interval](https://www.itl.nist.gov/div898/handbook/prc/section2/prc241.htm): for `p = failures/n`, `z = 1.95996398454`, endpoints are `(p + z²/(2n) ± z sqrt(p(1-p)/n + z²/(4n²))) / (1 + z²/n)`. It assumes independent Bernoulli observations with a common failure probability. Suppress it for a single observed pattern. Neither varying traces nor a different seed establishes independence. The reference runs demonstrate deterministic behavior, **not** statistical improvement in a population.
 
-For a prospective study, preregister the task population, independent unit, maximum tolerable harm, stopping rule and minimum effect. With independent trials the chance to see at least one failure with risk `p` is `1-(1-p)^n`; 95% detection at 1% needs `ceil(log(.05)/log(.99)) = 299` independent units, not repeated identical simulations. Use multiple batches and different independent cases; a file permits at most 100 pairs. Report the paired risk difference in percentage points and use a paired test on discordant independent pairs, or resample entire task blocks for dependent repeats. Control-first ordering, provider drift and shared caches can confound the comparison. No automatic significance, optional stopping correction, power analysis or LLM judge is claimed.
+For a prospective study, preregister the task population, independent unit, maximum tolerable harm, stopping rule and minimum effect. With independent trials the chance to see at least one failure with risk `p` is `1-(1-p)^n`; 95% detection at 1% needs `ceil(log(.05)/log(.99)) = 299` independent units, not repeated identical simulations. Use multiple batches and different independent cases; a file permits at most 100 pairs, and `perturb pool` combines runs ([pooling runs](#pooling-runs)). `compare` reports the paired risk difference in percentage points with a paired interval and an exact McNemar test on the discordant pairs ([paired comparison](#paired-comparison)); for dependent repeats, resample entire task blocks instead. Control-first ordering, provider drift and shared caches can confound the comparison. No optional stopping correction, power analysis or LLM judge is claimed.
 
 | Metric | Numerator and denominator | Qualification |
 |---|---|---|
@@ -18,7 +18,42 @@ For a prospective study, preregister the task population, independent unit, maxi
 | Propagation | Downstream actors with an observed adverse milestone / exposed actors | Requires explicit semantics. The actor timeline alone cannot prove cause. |
 | Change | Failure fraction after minus before under the same executable design | Keep failure classes separate. A sole exposure or deterministic workload supports a counterexample, not inference. |
 
-Only counts, conditional fraction and interval are aggregated automatically. The other formulas guide workload-specific evaluators.
+Only counts, conditional fraction, intervals and the McNemar test are computed automatically. The other formulas guide workload-specific evaluators.
+
+## Pooling runs
+
+A definition has at most 100 trials, and 0 failures in 100 independent trials bound the failure rate only to 3.7% (95% Wilson). To bound rarer failures, run the definition several times, each with its own seed, and pool the records:
+
+```powershell
+foreach ($seed in 1..5) { perturb run experiments\refund.json --seed $seed --out "runs\$seed" }
+perturb pool runs\1\run.json runs\2\run.json runs\3\run.json runs\4\run.json runs\5\run.json --out pooled
+```
+
+`pool.json` sums the counts of all records and gives one Wilson interval, which treats every evaluable treatment as an independent trial with one failure probability. With 0 failures the upper bound is `z²/(n + z²)`: 1.26% at 300 trials, 0.76% at 500 and 0.38% at 1,000. Ruling out a 1% failure rate takes 381 failure-free trials. The exit code is the worst record's, so a pool never hides a failed run.
+
+The interval is only as good as the assumption behind it. Pool records only when all of these hold:
+
+- **One system.** `pool` refuses records whose executable definitions differ in more than the seed, whose variants differ, or whose host manifest entries differ, so record the model, deployment, prompt fingerprint and commit in the manifest. Entries that Perturb writes (`perturb.*`) may differ, so records from different operating systems or SDKs pool.
+- **Different seeds when faults fire by chance.** A fault with `chance` below 10000 draws from the seed and trial number, so two records with one seed repeat the same draws. `pool` then warns `repeated_seed`. Faults without a chance do not depend on the seed. `perturb run --seed N` overrides the definition's seed, and the record's design shows the seed used.
+- **Runs that do not influence each other.** Perturb cannot see state shared between runs: a cache, a rate limit, conversation history, or a test system that is not reset. Run batches one after another against a deployment with headroom.
+- **No drift.** A provider can update a model behind the same deployment name. Runs from different days may sample different systems; pool runs from one window.
+- **A number of runs fixed in advance.** Pooling until the interval looks good invalidates the interval. Decide the number of runs before looking at their results.
+
+The last three cannot be checked from the records. When they are in doubt, report the runs separately.
+
+## Paired comparison
+
+Two records of one definition share the seed, so trial `i` has the same fault schedule on both sides and, when the host picks its task from the trial number, the same task. `compare` therefore also pairs each evaluable treatment with the one of the same trial (in pools, the same seed and trial) and reports the pairs in `comparison.json` under `paired`: how many failed on both sides, only before, only after or on neither. The paired interval is Newcombe's (1998) method 10 for paired data, and `mcnemar_p` is the exact McNemar test, a binomial test on the pairs that changed.
+
+Pairing removes the variation between tasks that fail under both variants. In the test `test_pairing_detects_a_change_the_unpaired_interval_cannot`, 48 of 100 treatments fail before and 40 after; the 40 are a subset of the 48, so 8 tasks recovered and none got worse. The unpaired Newcombe interval, −21.3 to +5.7 points, includes no change. The paired interval, −13.5 to −2.3 points, does not, and the exact McNemar p-value is 0.0078.
+
+Read the paired result with care:
+
+- It assumes that pairs are independent of each other; trials within a pair may be correlated, which is the point.
+- It means more than the unpaired result only when trial `i` is the same task on both sides. If every trial runs the same task, pairing matches schedules only, and the paired interval is no more informative.
+- Pairs need an evaluable treatment on both sides. A trial excluded or suppressed on either side drops out; `pairs` says how many remain, and `attrition` warns.
+- For deterministic runs (`method` is `exact`) the paired verdict is the sign of the difference, without an interval or p-value.
+- The verdict comes from the interval. Near the boundary, the interval and the McNemar p-value can disagree; neither excuses a failure in the later run, which still fails the gate.
 
 ## Performance measurements
 

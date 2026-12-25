@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <!-- CSP hashes cover the literal contents of the two executable scripts and style, with LF line endings. -->
-<meta http-equiv="Content-Security-Policy" content="default-src 'none'; base-uri 'none'; form-action 'none'; script-src 'sha256-sFb337aMZWuXnQCEek4c/nhZdYHvZafjKHGC+geaiig=' 'sha256-N0KoMLqJ8V9LKRXudAmPauWeV0O2EXl5vlacEuhQQag='; style-src 'sha256-YpyBMGU1eAGiaIps/9iuKO4iJklRtCyoUrnfFJ0LgwQ='">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; base-uri 'none'; form-action 'none'; script-src 'sha256-sFb337aMZWuXnQCEek4c/nhZdYHvZafjKHGC+geaiig=' 'sha256-UpFt6NZlYy/n45jNnrV7OCN+JkiLgxU4TGGgBBXa5eE='; style-src 'sha256-YpyBMGU1eAGiaIps/9iuKO4iJklRtCyoUrnfFJ0LgwQ='">
 <title>Experiment report · Perturb</title>
 <!--
 The visual design follows the Fluent 2 design system (https://fluent2.microsoft.design/).
@@ -675,12 +675,21 @@ function renderChange() {
     const intent = change.verdict === "regressed" ? "error" : change.verdict === "insufficient" ? "warning"
       : change.verdict === "improved" && cleared ? "success" : "info";
     parts.push(message(text, intent));
+    const paired = change.paired;
+    if (paired && paired.verdict !== "insufficient") {
+      const counts = `${paired.pairs} pairs by seed and trial: ${paired.before_only} failed only before, ${paired.after_only} only after, ${paired.both} on both sides`;
+      const p = value => value < 0.001 ? value.toExponential(1) : value.toFixed(3);
+      parts.push(el("p", paired.newcombe95
+        ? `Paired: ${counts} · ${points(paired.difference)} · 95% paired Newcombe interval ${points(paired.newcombe95[0])} to ${points(paired.newcombe95[1])} · exact McNemar p = ${p(paired.mcnemar_p)} · ${paired.verdict.replaceAll("_", " ")}`
+        : `Paired: ${counts} · ${points(paired.difference)} · ${paired.verdict.replaceAll("_", " ")}`));
+    }
     const cautions = {
       stopped_early: "A run stopped early (Aborted or Infrastructure Error), so its later trials are missing.",
       attrition: "Fewer treatments were evaluated than planned, so the rates rest on fewer trials.",
+      repeated_seed: "A pool repeats a seed while a fault fires by chance, so those runs repeat the same draws.",
     };
     for (const warning of change.warnings ?? []) parts.push(message(`Caution: ${cautions[warning] ?? warning}`, "warning"));
-    if (change.method === "newcombe") parts.push(el("p", "The Newcombe interval assumes independent trials on each side.", "secondary"));
+    if (change.method === "newcombe") parts.push(el("p", "The Newcombe intervals assume independent trials on each side and, for the paired interval, independent pairs.", "secondary"));
   }
   const keys = [...new Set(runs.flatMap(run => Object.keys(run.manifest ?? {})))].sort();
   if (keys.length) {

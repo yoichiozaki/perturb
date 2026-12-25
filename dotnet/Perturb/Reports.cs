@@ -13,8 +13,8 @@ public static class Reports
 
     /// <summary>
     /// Writes report.html, junit.xml, stats.json, run.json and, with <paramref name="before"/>, comparison.json.
-    /// Each file is replaced whole and run.json is replaced last; a comparison.json left by an earlier invocation is
-    /// removed, so a reused directory never mixes evidence from two invocations.
+    /// Each file is replaced whole and run.json is replaced last; a comparison.json or pool.json left by an earlier
+    /// invocation is removed, so a reused directory never mixes evidence from two invocations.
     /// </summary>
     /// <exception cref="ArgumentException">The records come from different executable definitions.</exception>
     public static void Write(Run after, string directory, Run? before = null)
@@ -40,6 +40,34 @@ public static class Reports
         if (comparison is not null) outputs.Add(("comparison.json", comparison.ToJson()));
         // The record goes last: it is the evidence the other files are derived from.
         outputs.Add(("run.json", after.ToJson()));
+        Publish(directory, outputs);
+    }
+
+    /// <summary>
+    /// Writes pool.json for <paramref name="after"/> and, with <paramref name="before"/>, comparison.json for the two
+    /// pools. Each file is replaced whole and a stale comparison.json is removed. A directory that holds run.json is
+    /// refused rather than mixed with the pool.
+    /// </summary>
+    /// <exception cref="ArgumentException">
+    /// A side is not a valid <see cref="Pool"/>, the pools come from different definitions, or the directory holds a
+    /// run record.
+    /// </exception>
+    public static Pool WritePool(IReadOnlyList<Run> after, string directory, IReadOnlyList<Run>? before = null)
+    {
+        ArgumentException.ThrowIfNullOrEmpty(directory);
+        var pool = Pool.Compute(after);
+        var comparison = before is null ? null : Comparison.Compute(before, after);
+        if (File.Exists(Path.Combine(directory, "run.json")))
+            throw new ArgumentException($"{directory} holds a run record; write the pool to another folder.", nameof(directory));
+        var outputs = new List<(string Name, string Content)> { ("pool.json", pool.ToJson()) };
+        if (comparison is not null) outputs.Add(("comparison.json", comparison.ToJson()));
+        Publish(directory, outputs);
+        return pool;
+    }
+
+    // Stage every file, remove a comparison or pool this set lacks, then replace each file whole.
+    private static void Publish(string directory, List<(string Name, string Content)> outputs)
+    {
         Directory.CreateDirectory(directory);
         var staged = new List<(string Temporary, string Final)>();
         foreach (var (name, content) in outputs)
@@ -48,7 +76,8 @@ public static class Reports
             File.WriteAllText(temporary, content);
             staged.Add((temporary, Path.Combine(directory, name)));
         }
-        if (comparison is null) File.Delete(Path.Combine(directory, "comparison.json"));
+        foreach (var derived in new[] { "comparison.json", "pool.json" })
+            if (!outputs.Any(o => o.Name == derived)) File.Delete(Path.Combine(directory, derived));
         foreach (var (temporary, final) in staged) File.Move(temporary, final, overwrite: true);
     }
 

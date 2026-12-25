@@ -17,8 +17,8 @@
 
 ## 1.2 — experimental rigor
 
-1. **Pool several runs** of one definition so that more than 100 trials can bound rare failures, with the independence assumptions stated.
-2. **Paired analysis** for broken-versus-fixed comparisons on the same tasks, alongside the current Newcombe interval.
+1. ~~**Pool several runs** of one definition so that more than 100 trials can bound rare failures, with the independence assumptions stated.~~ **Done** ([ADR 0008](docs/adr/0008-pooled-and-paired-statistics.md)). `perturb pool` in both CLIs, with `Pool.Compute` / `pool()` and `Reports.WritePool` / `report_pool()`, combines up to 100 records that differ only in their seed (`run --seed N`) into `pool.json`, refuses records of different definitions, variants or host manifests, and warns on repeated seeds. [Pooling runs](docs/measurement.md#pooling-runs) states the assumptions; `conformance/compare.py` requires the two languages to write the same pool and comparison.
+2. ~~**Paired analysis** for broken-versus-fixed comparisons on the same tasks, alongside the current Newcombe interval.~~ **Done** ([ADR 0008](docs/adr/0008-pooled-and-paired-statistics.md)). `comparison.json` has a `paired` object with discordant counts, Newcombe's method 10 interval and an exact McNemar p-value, for single runs and pools. Both test suites check rows of the paper's Table III; the report shows the paired line.
 3. **Long-running stability**: hours-long runs with memory and latency budgets, and large-report limits.
 
 ## Not planned

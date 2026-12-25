@@ -123,6 +123,47 @@ public sealed class CliTests : IDisposable
     }
 
     [Fact]
+    public async Task PoolCommandPoolsRecordsAndComparesPools()
+    {
+        var input = Input();
+        Dictionary<string, string> records = [];
+        foreach (int seed in new[] { 1, 2 })
+        {
+            foreach (var variant in new[] { "broken", "fixed" })
+            {
+                var output = Path.Combine(root, $"{variant}{seed}");
+                await Commands.ExecuteAsync(["run", input, "--seed", $"{seed}", "--variant", variant, "--out", output]);
+                records[$"{variant}{seed}"] = Path.Combine(output, "run.json");
+            }
+        }
+        foreach (var bad in new[] { "-1", "1000001", "x" })
+            Assert.Equal(2, await Commands.ExecuteAsync(["run", input, "--seed", bad, "--out", Path.Combine(root, "bad")]));
+        Assert.False(Directory.Exists(Path.Combine(root, "bad")));
+        var pooled = Path.Combine(root, "pooled");
+        Assert.Equal(0, await Commands.ExecuteAsync(["pool", records["fixed1"], records["fixed2"], "--before",
+            records["broken1"], records["broken2"], "--out", pooled]));
+        using (var pool = JsonDocument.Parse(File.ReadAllText(Path.Combine(pooled, "pool.json"))))
+        {
+            Assert.Equal("[1,2]", pool.RootElement.GetProperty("seeds").GetRawText());
+            Assert.Equal(6, pool.RootElement.GetProperty("statistics").GetProperty("evaluated").GetInt32());
+        }
+        using (var change = JsonDocument.Parse(File.ReadAllText(Path.Combine(pooled, "comparison.json"))))
+        {
+            Assert.Equal("improved", change.RootElement.GetProperty("verdict").GetString());
+            var paired = change.RootElement.GetProperty("paired");
+            Assert.Equal((6, 6), (paired.GetProperty("pairs").GetInt32(), paired.GetProperty("before_only").GetInt32()));
+        }
+        Assert.Equal(1, await Commands.ExecuteAsync(["pool", records["broken1"], records["broken2"], "--out", pooled]));
+        Assert.False(File.Exists(Path.Combine(pooled, "comparison.json")));
+        // A folder holding a run record, mixed variants and malformed usage are refused.
+        Assert.Equal(2, await Commands.ExecuteAsync(["pool", records["fixed1"], "--out", Path.Combine(root, "fixed1")]));
+        Assert.Equal(2, await Commands.ExecuteAsync(["pool", records["fixed1"], records["broken2"], "--out", pooled]));
+        Assert.Equal(2, await Commands.ExecuteAsync(["pool"]));
+        Assert.Equal(2, await Commands.ExecuteAsync(["pool", records["fixed1"], "--before"]));
+        Assert.Equal(2, await Commands.ExecuteAsync(["pool", records["fixed1"], "--out"]));
+    }
+
+    [Fact]
     public async Task LegacyRecordsAndDefinitionsRemainUsable()
     {
         var legacyDefinition = Path.Combine(root, "legacy.json");
