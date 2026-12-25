@@ -1,0 +1,108 @@
+using System.Text.Json;
+using System.Xml.Linq;
+
+namespace Perturb;
+
+/// <summary>Writes the evidence a CI job publishes and explains arms that did not pass.</summary>
+public static class Reports
+{
+    private const string Placeholder = "__PERTURB_DATA__";
+    private static readonly JsonSerializerOptions Web = new JsonSerializerOptions(JsonSerializerDefaults.Web).Generated();
+
+    internal sealed record Data(Run? Before, Run After, Comparison? Comparison);
+
+    /// <summary>
+    /// Writes report.html, junit.xml, stats.json, run.json and, with <paramref name="before"/>, comparison.json.
+    /// Each file is replaced whole and run.json is replaced last; a comparison.json left by an earlier invocation is
+    /// removed, so a reused directory never mixes evidence from two invocations.
+    /// </summary>
+    /// <exception cref="ArgumentException">The records come from different executable definitions.</exception>
+    public static void Write(Run after, string directory, Run? before = null)
+    {
+        ArgumentNullException.ThrowIfNull(after);
+        ArgumentException.ThrowIfNullOrEmpty(directory);
+        var comparison = before is null ? null : Comparison.Compute(before, after);
+        string template;
+        using (var stream = typeof(Reports).Assembly.GetManifestResourceStream("report.html")
+            ?? throw new InvalidOperationException("The report template is missing; reinstall Perturb."))
+        using (var reader = new StreamReader(stream))
+            template = reader.ReadToEnd();
+        int marker = template.IndexOf(Placeholder, StringComparison.Ordinal);
+        if (marker < 0 || marker != template.LastIndexOf(Placeholder, StringComparison.Ordinal))
+            throw new InvalidOperationException("The report template is incomplete; reinstall Perturb.");
+        string data = JsonSerializer.Serialize(new Data(before, after, comparison), Web.Contract<Data>());
+        var outputs = new List<(string Name, string Content)>
+        {
+            ("report.html", template.Replace(Placeholder, data)),
+            ("junit.xml", JUnit(after)),
+            ("stats.json", Statistics.Compute(after).ToJson())
+        };
+        if (comparison is not null) outputs.Add(("comparison.json", comparison.ToJson()));
+        // The record goes last: it is the evidence the other files are derived from.
+        outputs.Add(("run.json", after.ToJson()));
+        Directory.CreateDirectory(directory);
+        var staged = new List<(string Temporary, string Final)>();
+        foreach (var (name, content) in outputs)
+        {
+            string temporary = Path.Combine(directory, $".{name}.{Environment.ProcessId}.tmp");
+            File.WriteAllText(temporary, content);
+            staged.Add((temporary, Path.Combine(directory, name)));
+        }
+        if (comparison is null) File.Delete(Path.Combine(directory, "comparison.json"));
+        foreach (var (temporary, final) in staged) File.Move(temporary, final, overwrite: true);
+    }
+
+    /// <summary>One line for an arm: its outcome and what each issue means.</summary>
+    public static string Explain(Result row, Run run)
+    {
+        ArgumentNullException.ThrowIfNull(row);
+        ArgumentNullException.ThrowIfNull(run);
+        var design = run.Plan();
+        var parts = new List<string> { $"trial {row.Trial} {row.Arm}: {row.Outcome}" };
+        foreach (var issue in row.Issues)
+        {
+            int dash = issue.IndexOf('-');
+            string kind = dash < 0 ? issue : issue[..dash];
+            int n = dash < 0 || !int.TryParse(issue.AsSpan(dash + 1), out int value) ? 0 : value;
+            if (kind is "check" or "missing" && n > design.Checks.Count)
+                parts.Add($"{issue} (an unnamed 0.1.0 evaluator)");
+            else if (kind is "check" or "missing" && n >= 1)
+            {
+                var c = design.Checks[n - 1];
+                string detail = c.Kind switch
+                {
+                    "max" or "min" => row.Metrics.TryGetValue(c.Metric!, out int seen)
+                        ? $"{c.Kind} {c.Metric} {c.Limit}, observed {seen}" : $"{c.Kind} {c.Metric} {c.Limit}",
+                    "evaluator" => $"evaluator {c.Name}",
+                    "require" => $"require {c.Event}",
+                    "before" => $"{c.Prior} before {c.Event}",
+                    _ => $"{c.Then} within {c.Steps} steps of {c.Event}"
+                };
+                parts.Add($"{issue} ({detail})");
+            }
+            else if (kind == "miss" && n >= 1 && n <= design.Faults.Count)
+            {
+                var f = design.Faults[n - 1];
+                parts.Add($"{issue} ({f.Kind} on {f.Operation} never fired)");
+            }
+            else parts.Add(issue);
+        }
+        return string.Join(' ', parts);
+    }
+
+    private static string JUnit(Run after)
+    {
+        var suite = new XElement("testsuite", new XAttribute("name", after.Name),
+            new XAttribute("tests", after.Results.Count),
+            new XAttribute("failures", after.Results.Count(r => r.Outcome == "Failed")),
+            new XAttribute("errors", after.Results.Count(r => r.Outcome is not ("Passed" or "Failed"))),
+            after.Results.Select(r => new XElement("testcase", new XAttribute("classname", after.Target),
+                new XAttribute("name", $"{r.Trial}-{r.Arm}"), Verdict(r))));
+        return "<?xml version=\"1.0\" encoding=\"utf-8\"?>\n" + suite.ToString(SaveOptions.DisableFormatting);
+    }
+
+    // A violation is a failure; missing evidence or a stopped arm is an error.
+    private static XElement? Verdict(Result row) => row.Outcome == "Passed" ? null
+        : new XElement(row.Outcome == "Failed" ? "failure" : "error", new XAttribute("message", row.Outcome),
+            string.Join(", ", row.Issues));
+}

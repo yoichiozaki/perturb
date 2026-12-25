@@ -1,0 +1,17 @@
+.venv*/
+*.egg-info/
+__pycache__/
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+.hypothesis/
+bin/
+obj/
+TestResults/
+artifacts/
+dist/
+build/
+perturb-out/
+.env
+.playwright-mcp/
+*.user

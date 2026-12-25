@@ -1,0 +1,191 @@
+import argparse
+import asyncio
+import json
+import signal
+import sys
+from importlib.resources import files
+from pathlib import Path
+
+from .engine import run
+from .model import LEGACY, Experiment, decode
+from .reporting import comparison, exit_code, explain, read_record, report, statistics
+from .scenarios import builtin
+
+
+def main() -> int:
+    parser = argparse.ArgumentParser(
+        prog="perturb",
+        description="Run Perturb experiments on the built-in simulations and read records.",
+        epilog="Exit codes: 0 passed, 1 a check was violated, "
+        "2 invalid input, 3 evidence incomplete.",
+    )
+    commands = parser.add_subparsers(dest="command", required=True)
+    commands.add_parser("init", help="write experiments/refund.json to start from")
+    helps = {
+        "validate": "check definitions in a file or directory",
+        "run": "run a definition against a built-in simulation",
+        "replay": "verify a record and print its trace without re-running",
+        "report": "write HTML, JUnit and statistics for a record",
+        "compare": "compare two records of the same definition",
+    }
+    for command in ("validate", "run", "replay", "report", "compare"):
+        child = commands.add_parser(command, help=helps[command])
+        if command == "compare":
+            child.add_argument("before", type=Path)
+        child.add_argument("path", type=Path)
+        if command == "run":
+            child.add_argument(
+                "--variant", choices=("fixed", "broken"), default="fixed"
+            )
+            child.add_argument(
+                "--dry-run",
+                action="store_true",
+                help="validate and print the resolved injection plan without running",
+            )
+            child.add_argument(
+                "--stop-file",
+                type=Path,
+                metavar="PATH",
+                help="stop at the next operation once this file exists "
+                "(the record ends with an Aborted arm)",
+            )
+            child.add_argument(
+                "--manifest",
+                action="append",
+                default=[],
+                metavar="KEY=VALUE",
+                help="Provenance label such as model=gpt-5.4-nano; never a secret",
+            )
+        if command in ("run", "report", "compare"):
+            child.add_argument("--out", type=Path, default=Path("perturb-out"))
+    args = parser.parse_args()
+    try:
+        if args.command == "init":
+            path = Path("experiments/refund.json")
+            path.parent.mkdir(exist_ok=True)
+            with path.open("xb") as stream:
+                stream.write(files("perturb").joinpath("refund.json").read_bytes())
+            print(f"Created {path}")
+            return 0
+        if args.command == "validate":
+            paths = (
+                sorted(args.path.glob("*.json")) if args.path.is_dir() else [args.path]
+            )
+            if not paths:
+                raise ValueError("Provide at least one experiment JSON file")
+            for path in paths:
+                plan = Experiment.load(path)
+                _, ops = builtin(plan.target, "fixed")
+                plan.validate(plan.target, ops)
+                note = ""
+                if decode(path.read_text(encoding="utf-8")).get("apiVersion") == LEGACY:
+                    note = f" (legacy {LEGACY}; runs use the current contract)"
+                print(f"Valid: {path}{note}")
+            return 0
+        before = None
+        if args.command == "run":
+            plan = Experiment.load(args.path)
+            workload, ops = builtin(plan.target, args.variant)
+            if args.dry_run:
+                plan.validate(plan.target, ops)
+                for line in _plan(plan):
+                    print(line)
+                return 0
+            stopping = False
+
+            def interrupt(signum: int, frame: object) -> None:
+                # First Ctrl+C: stop cooperatively and keep the evidence; second: exit.
+                nonlocal stopping
+                stopping = True
+                signal.signal(signal.SIGINT, signal.default_int_handler)
+                print("perturb: stopping at the next operation", file=sys.stderr)
+
+            def stop() -> bool:
+                return stopping or bool(args.stop_file and args.stop_file.exists())
+
+            previous = signal.signal(signal.SIGINT, interrupt)
+            try:
+                result = asyncio.run(
+                    run(
+                        plan,
+                        workload,
+                        target=plan.target,
+                        operations=ops,
+                        variant=args.variant,
+                        stop=stop,
+                        manifest=dict(_pair(item) for item in args.manifest),
+                    )
+                )
+            finally:
+                signal.signal(signal.SIGINT, previous)
+        else:
+            result = read_record(args.path)
+            if args.command == "replay":
+                for row in result.results:
+                    print(row.trial, row.arm, row.outcome, *row.issues)
+                    for e in row.events:
+                        print(e.seq, e.agent, e.kind, e.name, e.rule)
+                return exit_code(result)
+            if args.command == "compare":
+                before = read_record(args.before)
+                change = comparison(before, result)
+                print("Before:", json.dumps(statistics(before)))
+                print("Change:", json.dumps(change))
+        report(result, args.out, before)
+        print(
+            result.name,
+            result.variant,
+            "Passed" if result.passed else "Not passed",
+            json.dumps(statistics(result)),
+        )
+        for row in result.results:
+            if row.outcome != "Passed":
+                print(" ", explain(row, result.design))
+        print(args.out / "report.html")
+        return exit_code(result)
+    except (OSError, ValueError) as exc:
+        print(f"perturb: {exc}", file=sys.stderr)
+        return 2
+    except KeyboardInterrupt:
+        print("perturb: cancelled; no record written", file=sys.stderr)
+        return 3
+
+
+def _plan(plan: Experiment) -> list[str]:
+    """The resolved design, for a reviewer to approve before anything runs."""
+    lines = [
+        f"Dry run: {plan.name} on {plan.target}: {plan.trials} control/treatment "
+        f"pairs, seed {plan.seed}, at most {plan.max_calls} calls and "
+        f"{plan.deadline_ms} ms per arm"
+    ]
+    for n, f in enumerate(plan.faults, 1):
+        where = f.operation + (f" by {f.agent}" if f.agent else "")
+        when = [
+            f"invocation {f.invocation}" if f.invocation else "every invocation",
+            f"calls {f.start}..{f.end}",
+            f"at most {f.limit}",
+            f"chance {f.chance / 100:g}%",
+        ]
+        if f.after:
+            when.append(f"after mark {f.after}")
+        effect = f"{f.ms} ms" if f.ms else f"value {f.value}" if f.value else ""
+        lines.append(
+            f"  fault {n}: {f.kind} {effect} on {where}; {', '.join(when)}".replace(
+                "  on", " on"
+            )
+        )
+    for n, c in enumerate(plan.checks, 1):
+        detail = {k: v for k, v in vars(c).items() if v is not None and k != "kind"}
+        lines.append(f"  check {n}: {c.kind} {json.dumps(detail)}")
+    return lines
+
+
+def _pair(item: str) -> tuple[str, str]:
+    key, sep, value = item.partition("=")
+    if not sep:
+        raise ValueError("Use --manifest KEY=VALUE")
+    return key, value
+
+
+if __name__ == "__main__":
+    sys.exit(main())

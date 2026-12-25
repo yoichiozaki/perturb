@@ -1,0 +1,263 @@
+using System.ClientModel;
+using System.ClientModel.Primitives;
+using System.Net;
+using System.Text;
+using System.Text.Json.Nodes;
+using Microsoft.Agents.AI;
+using Microsoft.Extensions.AI;
+using OpenAI;
+using OpenAI.Chat;
+using Perturb.Adapters;
+using Xunit;
+
+namespace Perturb.Extensions.AI.Tests;
+
+/// <summary>Offline adapter tests through the real OpenAI .NET SDK and Microsoft Agent Framework.</summary>
+public sealed class AdapterTests
+{
+    private delegate Task<IReadOnlyDictionary<string, int>> Body(Trial trial, CancellationToken cancellationToken);
+
+    private sealed class Lambda(Body body) : IScenario
+    {
+        public Task<IReadOnlyDictionary<string, int>> ExecuteAsync(Trial trial, CancellationToken cancellationToken) =>
+            body(trial, cancellationToken);
+
+        public ValueTask DisposeAsync() => default;
+    }
+
+    private static Experiment Plan(params Fault[] faults) => Experiment.Create("adapters", "adapters",
+        "Adapters surface faults natively.", faults.Length > 0 ? faults : [new Fault("model", "rate_limit", Limit: 3)],
+        [new Check("min", "done", 1)], customFaults: FaultHttpHandler.Faults.Keys.ToHashSet());
+
+    private static Task<Run> Execute(Experiment plan, Dictionary<string, OperationKind> operations, Body body)
+    {
+        var registry = new ScenarioRegistry();
+        registry.Register("adapters", operations, _ => new Lambda(body));
+        return new Runner(registry, FaultHttpHandler.Faults).RunAsync(plan);
+    }
+
+    private sealed class Scripted(Func<JsonNode, JsonObject> reply) : HttpMessageHandler
+    {
+        protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request,
+            CancellationToken cancellationToken)
+        {
+            var body = JsonNode.Parse(await request.Content!.ReadAsStringAsync(cancellationToken))!;
+            var message = reply(body);
+            var completion = new JsonObject
+            {
+                ["id"] = "c",
+                ["object"] = "chat.completion",
+                ["created"] = 0,
+                ["model"] = "m",
+                ["choices"] = new JsonArray(new JsonObject
+                {
+                    ["index"] = 0,
+                    ["finish_reason"] = message.ContainsKey("tool_calls") ? "tool_calls" : "stop",
+                    ["message"] = message,
+                }),
+            };
+            return new HttpResponseMessage(HttpStatusCode.OK)
+            {
+                Content = new StringContent(completion.ToJsonString(), Encoding.UTF8, "application/json"),
+            };
+        }
+    }
+
+    private static JsonObject Text(JsonNode _) => new() { ["role"] = "assistant", ["content"] = "ok" };
+
+    private static ChatClient Sdk(Trial trial, HttpMessageHandler handler) => new("m",
+        new ApiKeyCredential("offline"), new OpenAIClientOptions
+        {
+            Endpoint = new Uri("https://offline.invalid/v1/"),
+            Transport = new HttpClientPipelineTransport(new HttpClient(new FaultHttpHandler(trial, handler))),
+        });
+
+    [Theory]
+    [InlineData("rate_limit", 4, 429)]
+    [InlineData("overloaded", 4, 503)]
+    [InlineData("timeout", 4, -1)]
+    [InlineData("rate_limit", 1, 0)]
+    public async Task TransportFaultsDriveNativeSdkErrorsAndRetries(string kind, int limit, int status)
+    {
+        Exception? seen = null;
+        var run = await Execute(Plan(new Fault("model", kind, Limit: limit)),
+            new() { ["model"] = OperationKind.Call }, async (trial, ct) =>
+            {
+                try { await Sdk(trial, new Scripted(Text)).CompleteChatAsync([new UserChatMessage("x")], cancellationToken: ct); }
+                catch (Exception e) when (e is ClientResultException or AggregateException) { seen = e; }
+                return new Dictionary<string, int> { ["done"] = 1 };
+            });
+        var treated = run.Results[1];
+        Assert.Equal(limit, treated.Events.Count(e => e.Kind == "inject"));
+        // The SDK's default policy retries three times: four attempts, each one invocation.
+        Assert.Equal(status == 0 ? limit + 1 : 4, treated.Events.Count(e => e.Kind == "call"));
+        switch (status)
+        {
+            case 0: Assert.Null(seen); break;
+            case -1:
+                // System.ClientModel retries timeouts too and reports every attempt.
+                Assert.All(Assert.IsType<AggregateException>(seen).InnerExceptions,
+                    e => Assert.IsType<TaskCanceledException>(e));
+                break;
+            default: Assert.Equal(status, Assert.IsType<ClientResultException>(seen).Status); break;
+        }
+    }
+
+    private static Func<JsonNode, JsonObject> ToolCall(string name, string arguments) => body =>
+    {
+        var results = body["messages"]!.AsArray().Where(m => (string?)m!["role"] == "tool").ToArray();
+        if (results.Length > 0)
+            return new() { ["role"] = "assistant", ["content"] = (string?)results[^1]!["content"] };
+        var call = new JsonObject
+        {
+            ["id"] = "call_1",
+            ["type"] = "function",
+            ["function"] = new JsonObject { ["name"] = name, ["arguments"] = arguments },
+        };
+        return new() { ["role"] = "assistant", ["content"] = null, ["tool_calls"] = new JsonArray(call) };
+    };
+
+    private static async Task<string> AgentRun(Trial trial, IEnumerable<AIFunction> tools,
+        Func<JsonNode, JsonObject> reply, IReadOnlyDictionary<string, CommitProbe>? commits = null)
+    {
+        var instrumented = trial.Instrument(tools, commits);
+        AIAgent agent = new ChatClientAgent(Sdk(trial, new Scripted(reply)).AsIChatClient(), "Use tools.",
+            tools: [.. instrumented]);
+        return (await agent.RunAsync("go")).Text;
+    }
+
+    [Fact]
+    public async Task ReplacedReadReachesTheModel()
+    {
+        List<string> answers = [];
+        var search = AIFunctionFactory.Create((string query) => "policy-7", "search", "Search documents.");
+        var run = await Execute(Plan(new Fault("search", "replace", Value: "empty")),
+            new() { ["search"] = OperationKind.Read, ["model"] = OperationKind.Call }, async (trial, ct) =>
+            {
+                answers.Add(await AgentRun(trial, [search], ToolCall("search", """{"query":"x"}""")));
+                return new Dictionary<string, int> { ["done"] = 1 };
+            });
+        // AIFunctionFactory serializes results to JSON; the replacement has the same shape.
+        Assert.Equal(["\"policy-7\"", "\"empty\""], answers);
+        Assert.True(run.Passed);
+    }
+
+    [Fact]
+    public async Task WriteCommitIsObservedThenTheReplyIsLost()
+    {
+        List<string> ledger = [];
+        var pay = AIFunctionFactory.Create((int amount) =>
+        {
+            ledger.Add("paid");
+            return "receipt-1";
+        }, "pay", "Pay an amount.");
+        var run = await Execute(Plan(new Fault("pay", "response_loss")),
+            new() { ["pay"] = OperationKind.Write, ["model"] = OperationKind.Call }, async (trial, ct) =>
+            {
+                ledger.Clear();
+                var text = await AgentRun(trial, [pay], ToolCall("pay", """{"amount":5}"""),
+                    new Dictionary<string, CommitProbe> { ["pay"] = _ => new(ledger.Count) });
+                return new Dictionary<string, int> { ["done"] = text.Contains("Error") ? 2 : 1, ["paid"] = ledger.Count };
+            });
+        var treated = run.Results[1];
+        var kinds = treated.Events.Select(e => (e.Kind, e.Name)).ToList();
+        Assert.Contains(("commit", "pay"), kinds);
+        Assert.Contains(("inject", "response_loss"), kinds);
+        Assert.Equal(new Dictionary<string, int> { ["done"] = 2, ["paid"] = 1 }, treated.Metrics);
+    }
+
+    [Fact]
+    public async Task UnregisteredToolsAndMissingProbesFailClosed()
+    {
+        var other = AIFunctionFactory.Create((string x) => x, "other", "Unregistered tool.");
+        var unregistered = await Execute(Plan(), new() { ["model"] = OperationKind.Call }, async (trial, ct) =>
+        {
+            await AgentRun(trial, [other], ToolCall("other", """{"x":"y"}"""));
+            return new Dictionary<string, int> { ["done"] = 1 };
+        });
+        Assert.Equal("Infrastructure Error", unregistered.Results[0].Outcome);
+
+        var probeless = await Execute(Plan(), new() { ["model"] = OperationKind.Call, ["pay"] = OperationKind.Write },
+            (trial, ct) =>
+            {
+                trial.Instrument([]);
+                return Task.FromResult<IReadOnlyDictionary<string, int>>(new Dictionary<string, int> { ["done"] = 1 });
+            });
+        Assert.Equal("Infrastructure Error", probeless.Results[0].Outcome);
+    }
+
+    [Fact]
+    public async Task StopInsideAToolTerminatesTheLoopAndAbortsTheArm()
+    {
+        var run = await Execute(Plan(), new() { ["halt"] = OperationKind.Call, ["model"] = OperationKind.Call },
+            async (trial, ct) =>
+            {
+                var halt = AIFunctionFactory.Create((string reason) =>
+                {
+                    trial.Stop();
+                    return reason;
+                }, "halt", "Stop.");
+                await AgentRun(trial, [halt], ToolCall("halt", """{"reason":"x"}"""));
+                return new Dictionary<string, int> { ["done"] = 1 };
+            });
+        var control = run.Results[0];
+        Assert.Equal("Aborted", control.Outcome);
+        Assert.Equal(["aborted"], control.Issues);
+        // Terminate ends the function loop: the model is not asked again after the stop.
+        Assert.Equal(1, control.Events.Count(e => e is { Kind: "call", Name: "model" }));
+    }
+
+    private sealed class Failing : HttpMessageHandler
+    {
+        protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request,
+            CancellationToken cancellationToken)
+        {
+            var response = new HttpResponseMessage(HttpStatusCode.InternalServerError)
+            {
+                Content = new StringContent("""{"error":{"message":"real","type":"server_error"}}""", Encoding.UTF8,
+                    "application/json"),
+            };
+            response.Headers.RetryAfter = new System.Net.Http.Headers.RetryConditionHeaderValue(TimeSpan.Zero);
+            return Task.FromResult(response);
+        }
+    }
+
+    [Fact]
+    public async Task ErrorNoteRecordsRealProviderErrorsButNotInjectedOnes()
+    {
+        var run = await Execute(Plan(new Fault("model", "rate_limit")), new() { ["model"] = OperationKind.Call },
+            async (trial, ct) =>
+            {
+                var client = new ChatClient("m", new ApiKeyCredential("offline"), new OpenAIClientOptions
+                {
+                    Endpoint = new Uri("https://offline.invalid/v1/"),
+                    Transport = new HttpClientPipelineTransport(new HttpClient(
+                        new FaultHttpHandler(trial, new Failing(), errorNote: "provider_error"))),
+                });
+                try { await client.CompleteChatAsync([new UserChatMessage("x")], cancellationToken: ct); }
+                catch (ClientResultException) { }
+                return new Dictionary<string, int> { ["done"] = 1 };
+            });
+        Assert.True(run.Passed);
+        // Four attempts each: every real 500 is noted; the injected 429 is not.
+        Assert.Equal(4, run.Results[0].Events.Count(e => e.Kind == "note"));
+        Assert.Equal(3, run.Results[1].Events.Count(e => e.Kind == "note"));
+        Assert.All(run.Results.SelectMany(r => r.Events).Where(e => e.Kind == "note"),
+            e => Assert.Equal("provider_error", e.Name));
+    }
+
+    [Fact]
+    public async Task HttpFaultKindsOutsideTheHandlerFailClosed()
+    {
+        var run = await Execute(Plan(new Fault("lookup", "rate_limit")),
+            new() { ["lookup"] = OperationKind.Call, ["model"] = OperationKind.Call }, async (trial, ct) =>
+            {
+                try { await trial.CallAsync("lookup", _ => Task.FromResult(1)); }
+                catch (Exception) { trial.Mark("swallowed"); }
+                return new Dictionary<string, int> { ["done"] = 1 };
+            });
+        Assert.Equal([("control", "Passed"), ("treatment", "Infrastructure Error")],
+            run.Results.Select(r => (r.Arm, r.Outcome)));
+        Assert.Contains("FaultHttpHandler", Assert.IsType<InvalidOperationException>(run.Results[1].Error).Message);
+    }
+}

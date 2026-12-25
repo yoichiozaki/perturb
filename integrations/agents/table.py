@@ -1,0 +1,123 @@
+"""Render the live results table from the records, so documents cannot drift from them.
+
+    python integrations/agents/table.py              print the table
+    python integrations/agents/table.py --write F..  replace the marked block in each file
+    python integrations/agents/table.py --check F..  fail if a marked block differs
+
+Each record is loaded with the verifying reader. The block sits between
+``<!-- live-table:begin -->`` and ``<!-- live-table:end -->``.
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+import sys
+from pathlib import Path
+
+from perturb.reporting import exit_code, read_record, statistics
+
+HERE = Path(__file__).resolve().parent
+BEGIN, END = "<!-- live-table:begin -->", "<!-- live-table:end -->"
+ORDER = {
+    ("ack-loss", "broken"): 0,
+    ("ack-loss", "guarded"): 1,
+    ("ack-loss", "fixed"): 2,
+    ("model-outage", "broken"): 3,
+    ("model-outage", "fixed"): 4,
+}
+VERDICT = {0: "passed", 1: "violation", 3: "incomplete"}
+
+
+def rows(results: Path) -> list[str]:
+    found = []
+    for record in results.glob("*/*/*/*/run.json"):
+        language, model, experiment, variant = record.parent.relative_to(results).parts
+        run = read_record(record)
+        stats = statistics(run)
+        seconds = {
+            (line["experiment"], line["variant"]): line["seconds"]
+            for line in map(
+                json.loads,
+                (results / language / model / "runs.jsonl")
+                .read_text(encoding="utf-8")
+                .splitlines(),
+            )
+        }[(experiment, variant)]
+        controls = sum(
+            r.arm == "control" and r.outcome != "Passed" for r in run.results
+        )
+        tokens = sum(r.metrics.get("tokens", 0) for r in run.results)
+        upper = stats["wilson95"]
+        found.append(
+            (
+                ORDER[(experiment, variant)],
+                model,
+                language,
+                "| "
+                + " | ".join(
+                    [
+                        experiment,
+                        variant,
+                        "Python" if language == "python" else "C#",
+                        model,
+                        f"{VERDICT[exit_code(run)]} ({exit_code(run)})",
+                        f"{stats['failed']} of {stats['evaluated']}"
+                        + (
+                            f", {stats['excluded']} excluded"
+                            if stats["excluded"]
+                            else ""
+                        ),
+                        str(stats["suppressed"]),
+                        f"{controls}",
+                        f"{upper[1]:.0%}" if upper else "n/a",
+                        f"{seconds / 60:.0f}",
+                        f"{tokens / 1000:.0f}k",
+                    ]
+                )
+                + " |",
+            )
+        )
+    header = [
+        "| Experiment | Variant | Language | Model | Exit | Failed treatments "
+        "| Treatments not run | Failed controls | 95% upper bound | Minutes | Tokens |",
+        "|---|---|---|---|---|---|---|---|---|---|---|",
+    ]
+    return header + [line for *_, line in sorted(found)]
+
+
+def block(results: Path) -> str:
+    # Blank lines keep the comments from interrupting the table in Markdown.
+    return "\n".join([BEGIN, "", *rows(results), "", END])
+
+
+def main() -> int:
+    parser = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--write", nargs="+", type=Path, metavar="FILE")
+    mode.add_argument("--check", nargs="+", type=Path, metavar="FILE")
+    parser.add_argument("--results", type=Path, default=HERE / "results")
+    args = parser.parse_args()
+    table = block(args.results)
+    if not (args.write or args.check):
+        print(table)
+        return 0
+    stale = []
+    for path in args.write or args.check:
+        text = path.read_text(encoding="utf-8")
+        start, end = text.find(BEGIN), text.find(END)
+        if start < 0 or end < start:
+            raise SystemExit(f"{path}: no {BEGIN} ... {END} block")
+        updated = text[:start] + table + text[end + len(END) :]
+        if updated != text:
+            stale.append(str(path))
+            if args.write:
+                path.write_text(updated, encoding="utf-8", newline="\n")
+    if args.check and stale:
+        print("Live table differs from the records in:", *stale, file=sys.stderr)
+        return 1
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

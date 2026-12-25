@@ -1,0 +1,735 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<!-- CSP hashes cover the literal contents of the two executable scripts and style, with LF line endings. -->
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; base-uri 'none'; form-action 'none'; script-src 'sha256-sFb337aMZWuXnQCEek4c/nhZdYHvZafjKHGC+geaiig=' 'sha256-N0KoMLqJ8V9LKRXudAmPauWeV0O2EXl5vlacEuhQQag='; style-src 'sha256-YpyBMGU1eAGiaIps/9iuKO4iJklRtCyoUrnfFJ0LgwQ='">
+<title>Experiment report · Perturb</title>
+<!--
+The visual design follows the Fluent 2 design system (https://fluent2.microsoft.design/).
+Colors, font families, corner radii, strokes, shadows and motion are CSS variables with the names
+and values of the web light and dark themes in @fluentui/tokens 1.0.0-alpha.25; font sizes and line
+heights follow its type ramp. The icon paths are copied from Fluent UI System Icons
+(https://github.com/microsoft/fluentui-system-icons, commit acc9fdaa5aa29883ff9acf9b5c944c18d2eb7331).
+Both are published under the MIT License:
+
+@fluentui/tokens: Copyright (c) Microsoft Corporation
+Fluent UI System Icons: Copyright (c) 2020 Microsoft Corporation
+
+Permission is hereby granted, free of charge, to any person obtaining a copy of this software and
+associated documentation files (the "Software"), to deal in the Software without restriction,
+including without limitation the rights to use, copy, modify, merge, publish, distribute,
+sublicense, and/or sell copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all copies or
+substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLIED, INCLUDING BUT
+NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND
+NONINFRINGEMENT. IN NO EVENT SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES
+OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN
+CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
+-->
+<script>
+  (() => {
+    const param = new URLSearchParams(window.location.search).get("theme");
+    const theme = ["light", "dark"].includes(param) ? param
+      : window.matchMedia("(prefers-color-scheme: dark)").matches ? "dark" : "light";
+    document.documentElement.setAttribute("data-theme", theme);
+  })();
+</script>
+<style>
+:root {
+  color-scheme: light;
+  --fontFamilyBase: "Segoe UI", "Segoe UI Web (West European)", -apple-system, BlinkMacSystemFont, Roboto, "Helvetica Neue", sans-serif;
+  --fontFamilyMonospace: Consolas, "Courier New", Courier, monospace;
+  --fontFamilyNumeric: Bahnschrift, "Segoe UI", "Segoe UI Web (West European)", -apple-system, BlinkMacSystemFont, Roboto, "Helvetica Neue", sans-serif;
+  --borderRadiusMedium: 4px;
+  --borderRadiusLarge: 6px;
+  --borderRadiusCircular: 10000px;
+  --durationFaster: 100ms;
+  --durationNormal: 200ms;
+  --curveEasyEase: cubic-bezier(0.33, 0, 0.67, 1);
+  --colorNeutralForeground1: #242424;
+  --colorNeutralForeground2: #424242;
+  --colorNeutralForeground3: #616161;
+  --colorNeutralForegroundDisabled: #bdbdbd;
+  --colorNeutralBackground1: #ffffff;
+  --colorNeutralBackground1Hover: #f5f5f5;
+  --colorNeutralBackground1Pressed: #e0e0e0;
+  --colorNeutralBackground3: #f5f5f5;
+  --colorNeutralBackground4: #f0f0f0;
+  --colorNeutralBackgroundDisabled: #f0f0f0;
+  --colorSubtleBackgroundHover: #f5f5f5;
+  --colorNeutralStroke1: #d1d1d1;
+  --colorNeutralStroke1Hover: #c7c7c7;
+  --colorNeutralStroke1Pressed: #b3b3b3;
+  --colorNeutralStroke2: #e0e0e0;
+  --colorNeutralStrokeAccessible: #616161;
+  --colorNeutralStrokeDisabled: #e0e0e0;
+  --colorBrandForeground1: #0f6cbd;
+  --colorBrandForegroundLink: #115ea3;
+  --colorBrandForegroundLinkHover: #0f548c;
+  --colorBrandForegroundLinkPressed: #0c3b5e;
+  --colorBrandBackground2: #ebf3fc;
+  --colorCompoundBrandStroke: #0f6cbd;
+  --colorStrokeFocus1: #ffffff;
+  --colorStrokeFocus2: #000000;
+  --colorStatusSuccessBackground1: #f1faf1;
+  --colorStatusSuccessBorder1: #9fd89f;
+  --colorStatusSuccessForeground1: #0e700e;
+  --colorStatusWarningBackground1: #fff9f5;
+  --colorStatusWarningBorder1: #fdcfb4;
+  --colorStatusWarningForeground3: #bc4b09;
+  --colorStatusDangerBackground1: #fdf3f4;
+  --colorStatusDangerBorder1: #eeacb2;
+  --colorStatusDangerForeground1: #b10e1c;
+  --colorPaletteGreenBackground1: #f1faf1;
+  --colorPaletteGreenForeground1: #0e700e;
+  --colorPaletteGreenBorder1: #9fd89f;
+  --colorPaletteRedBackground1: #fdf6f6;
+  --colorPaletteRedForeground1: #bc2f32;
+  --colorPaletteRedBorder1: #f1bbbc;
+  --colorPaletteDarkOrangeBackground1: #fdf6f3;
+  --colorPaletteDarkOrangeForeground1: #c43501;
+  --colorPaletteDarkOrangeBorder1: #f4bfab;
+  --shadow4: 0 0 2px rgba(0, 0, 0, 0.12), 0 2px 4px rgba(0, 0, 0, 0.14);
+}
+html[data-theme="dark"] {
+  color-scheme: dark;
+  --colorNeutralForeground1: #ffffff;
+  --colorNeutralForeground2: #d6d6d6;
+  --colorNeutralForeground3: #adadad;
+  --colorNeutralForegroundDisabled: #5c5c5c;
+  --colorNeutralBackground1: #292929;
+  --colorNeutralBackground1Hover: #3d3d3d;
+  --colorNeutralBackground1Pressed: #1f1f1f;
+  --colorNeutralBackground3: #141414;
+  --colorNeutralBackground4: #0a0a0a;
+  --colorNeutralBackgroundDisabled: #141414;
+  --colorSubtleBackgroundHover: #383838;
+  --colorNeutralStroke1: #666666;
+  --colorNeutralStroke1Hover: #757575;
+  --colorNeutralStroke1Pressed: #6b6b6b;
+  --colorNeutralStroke2: #525252;
+  --colorNeutralStrokeAccessible: #adadad;
+  --colorNeutralStrokeDisabled: #424242;
+  --colorBrandForeground1: #479ef5;
+  --colorBrandForegroundLink: #479ef5;
+  --colorBrandForegroundLinkHover: #62abf5;
+  --colorBrandForegroundLinkPressed: #2886de;
+  --colorBrandBackground2: #082338;
+  --colorCompoundBrandStroke: #479ef5;
+  --colorStrokeFocus1: #000000;
+  --colorStrokeFocus2: #ffffff;
+  --colorStatusSuccessBackground1: #052505;
+  --colorStatusSuccessBorder1: #107c10;
+  --colorStatusSuccessForeground1: #54b054;
+  --colorStatusWarningBackground1: #4a1e04;
+  --colorStatusWarningBorder1: #f7630c;
+  --colorStatusWarningForeground3: #f98845;
+  --colorStatusDangerBackground1: #3b0509;
+  --colorStatusDangerBorder1: #c50f1f;
+  --colorStatusDangerForeground1: #dc626d;
+  --colorPaletteGreenBackground1: #052505;
+  --colorPaletteGreenForeground1: #54b054;
+  --colorPaletteGreenBorder1: #107c10;
+  --colorPaletteRedBackground1: #3f1011;
+  --colorPaletteRedForeground1: #e37d80;
+  --colorPaletteRedBorder1: #d13438;
+  --colorPaletteDarkOrangeBackground1: #411200;
+  --colorPaletteDarkOrangeForeground1: #e9835e;
+  --colorPaletteDarkOrangeBorder1: #da3b01;
+  --shadow4: 0 0 2px rgba(0, 0, 0, 0.24), 0 2px 4px rgba(0, 0, 0, 0.28);
+}
+* { box-sizing: border-box; min-width: 0 }
+body {
+  margin: 0; background: var(--colorNeutralBackground3); color: var(--colorNeutralForeground1);
+  font: 400 14px/20px var(--fontFamilyBase);
+  font-variant-numeric: tabular-nums; overflow-wrap: anywhere;
+}
+.appbar { background: var(--colorNeutralBackground1); border-bottom: 1px solid var(--colorNeutralStroke2) }
+.appbar > div, main { width: min(100% - 48px, 1280px); margin-inline: auto }
+.appbar > div { min-height: 48px }
+main { padding: 24px 0 48px }
+h1, h2, h3, h4, p, ol { margin: 0 }
+h1 { font-size: 28px; line-height: 36px; font-weight: 600 }
+h2 { font-size: 20px; line-height: 28px; font-weight: 600 }
+h3 { font-size: 16px; line-height: 22px; font-weight: 600 }
+h4 { font-size: 14px; line-height: 20px; font-weight: 600 }
+code { font-family: var(--fontFamilyMonospace) }
+.caption, small { font-size: 12px; line-height: 16px }
+.secondary, small, .note, .status { color: var(--colorNeutralForeground3) }
+.note { margin-top: 12px; max-width: 120ch }
+.row { display: flex; align-items: center; flex-wrap: wrap; gap: 12px }
+.between { justify-content: space-between }
+.brand { gap: 8px; font-size: 16px; line-height: 22px; font-weight: 600 }
+.brand svg { color: var(--colorBrandForeground1) }
+.brand .secondary { font-weight: 400 }
+.icon { width: 20px; height: 20px; flex: none; fill: currentColor }
+.sprite { position: absolute; width: 0; height: 0; overflow: hidden }
+a {
+  color: var(--colorBrandForegroundLink); text-decoration: none; border-radius: var(--borderRadiusMedium);
+  display: inline-flex; align-items: center; gap: 4px;
+}
+a .icon { width: 16px; height: 16px }
+a:hover { color: var(--colorBrandForegroundLinkHover); text-decoration: underline }
+a:active { color: var(--colorBrandForegroundLinkPressed); text-decoration: underline }
+a:focus-visible { outline: none; text-decoration: underline double var(--colorStrokeFocus2) }
+.title { margin-bottom: 16px }
+.title p { margin-top: 4px }
+.grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 29rem), 1fr)); gap: 16px }
+.card {
+  background: var(--colorNeutralBackground1); border-radius: var(--borderRadiusLarge);
+  box-shadow: var(--shadow4); padding: 16px; display: flex; flex-direction: column; gap: 12px;
+}
+#change { margin-top: 16px }
+#change:empty { display: none }
+.summary { display: grid; grid-template-columns: 2fr 3fr; gap: 16px; align-items: center }
+.label { font-size: 12px; line-height: 16px; color: var(--colorNeutralForeground3) }
+.stat { display: block; font: 600 32px/40px var(--fontFamilyNumeric) }
+.interval { display: block; width: 100%; height: 16px; padding: 0 4px; margin: 8px 0 4px; overflow: visible }
+.interval line { stroke: var(--colorNeutralStroke2); stroke-width: 4; stroke-linecap: round }
+.interval .range { stroke: var(--colorNeutralForeground3) }
+.interval circle { fill: currentColor; stroke: var(--colorNeutralBackground1); stroke-width: 2 }
+.fail { color: var(--colorPaletteRedForeground1); font-weight: 600 }
+.message {
+  display: grid; grid-template-columns: auto 1fr; gap: 8px; align-items: start;
+  padding: 7px 12px; min-height: 36px; border: 1px solid var(--colorNeutralStroke1);
+  border-radius: var(--borderRadiusMedium); background: var(--colorNeutralBackground3);
+}
+.message .icon { color: var(--colorNeutralForeground3) }
+.message.success { background: var(--colorStatusSuccessBackground1); border-color: var(--colorStatusSuccessBorder1) }
+.message.success .icon { color: var(--colorStatusSuccessForeground1) }
+.message.warning { background: var(--colorStatusWarningBackground1); border-color: var(--colorStatusWarningBorder1) }
+.message.warning .icon { color: var(--colorStatusWarningForeground3) }
+.message.error { background: var(--colorStatusDangerBackground1); border-color: var(--colorStatusDangerBorder1) }
+.message.error .icon { color: var(--colorStatusDangerForeground1) }
+main > .message { margin-bottom: 16px }
+table { width: 100%; border-collapse: collapse; text-align: right }
+th, td { height: 34px; padding: 6px 8px; vertical-align: middle; font-weight: 400 }
+th:first-child { text-align: left }
+tr { border-bottom: 1px solid var(--colorNeutralStroke2) }
+tbody tr:hover { background: var(--colorSubtleBackgroundHover) }
+thead th { overflow-wrap: normal; white-space: nowrap }
+.metrics { table-layout: fixed; text-align: left }
+.metrics .changed { background: var(--colorBrandBackground2); font-weight: 600 }
+.badge {
+  display: inline-flex; align-items: center; justify-content: center; height: 20px; min-width: 20px;
+  padding: 0 5px; border: 1px solid var(--colorNeutralStroke2); border-radius: var(--borderRadiusCircular);
+  font-size: 12px; line-height: 16px; font-weight: 600; white-space: nowrap;
+  background: var(--colorNeutralBackground4); color: var(--colorNeutralForeground3);
+}
+.badge.success { background: var(--colorPaletteGreenBackground1); color: var(--colorPaletteGreenForeground1); border-color: var(--colorPaletteGreenBorder1) }
+.badge.danger { background: var(--colorPaletteRedBackground1); color: var(--colorPaletteRedForeground1); border-color: var(--colorPaletteRedBorder1) }
+.badge.severe { background: var(--colorPaletteDarkOrangeBackground1); color: var(--colorPaletteDarkOrangeForeground1); border-color: var(--colorPaletteDarkOrangeBorder1) }
+#explorer { margin-top: 32px; scroll-margin-top: 16px }
+.tools { margin-top: 12px; align-items: flex-end; gap: 12px 16px }
+.field { display: grid; gap: 4px }
+.select { position: relative; display: flex; align-items: center }
+.select select {
+  appearance: none; height: 32px; width: 100%; padding: 0 34px 0 12px; cursor: pointer;
+  font: inherit; color: var(--colorNeutralForeground1); background: var(--colorNeutralBackground1);
+  border: 1px solid var(--colorNeutralStroke1); border-bottom-color: var(--colorNeutralStrokeAccessible);
+  border-radius: var(--borderRadiusMedium); outline: 2px solid transparent;
+}
+.select select:hover { border-color: var(--colorNeutralStroke1Hover); border-bottom-color: var(--colorNeutralStrokeAccessible) }
+.select select:active { border-color: var(--colorNeutralStroke1Pressed); border-bottom-color: var(--colorNeutralStrokeAccessible) }
+.select .icon { position: absolute; right: 10px; pointer-events: none; color: var(--colorNeutralStrokeAccessible) }
+.select::after {
+  content: ""; position: absolute; left: 0; right: 0; bottom: 0; height: 2px;
+  border-radius: 0 0 var(--borderRadiusMedium) var(--borderRadiusMedium);
+  background: var(--colorCompoundBrandStroke); transform: scaleX(0);
+  transition: transform var(--durationFaster) var(--curveEasyEase);
+}
+.select:focus-within::after { transform: scaleX(1); transition-duration: var(--durationNormal) }
+.select select:disabled { cursor: not-allowed; color: var(--colorNeutralForegroundDisabled); background: transparent; border-color: var(--colorNeutralStrokeDisabled) }
+#trials { min-width: 80px }
+.stepper { gap: 4px; align-items: flex-end }
+button {
+  display: inline-flex; align-items: center; justify-content: center; width: 32px; height: 32px; padding: 5px;
+  color: var(--colorNeutralForeground1); background: var(--colorNeutralBackground1);
+  border: 1px solid var(--colorNeutralStroke1); border-radius: var(--borderRadiusMedium);
+  outline: 2px solid transparent; cursor: pointer;
+  transition: background var(--durationFaster) var(--curveEasyEase), border var(--durationFaster) var(--curveEasyEase);
+}
+button:enabled:hover { background: var(--colorNeutralBackground1Hover); border-color: var(--colorNeutralStroke1Hover) }
+button:enabled:active { background: var(--colorNeutralBackground1Pressed); border-color: var(--colorNeutralStroke1Pressed) }
+button:focus-visible { border-color: var(--colorStrokeFocus2); box-shadow: inset 0 0 0 1px var(--colorStrokeFocus2) }
+button:disabled {
+  cursor: not-allowed; color: var(--colorNeutralForegroundDisabled);
+  background: var(--colorNeutralBackgroundDisabled); border-color: var(--colorNeutralStrokeDisabled);
+}
+.status { margin: 12px 0 }
+.traces { display: grid; grid-template-columns: repeat(2, 1fr); gap: 16px }
+.traces h4 { margin: 8px 0 }
+ol { list-style: none; padding: 0 }
+/* content-visibility clips painting to each item, so the rail and dot are drawn inside it. */
+li {
+  position: relative; padding: 6px 8px 6px 20px; border-radius: var(--borderRadiusMedium);
+  content-visibility: auto; contain-intrinsic-size: auto 48px;
+}
+li::before { content: ""; position: absolute; left: 4px; top: 0; bottom: 0; width: 1px; background: var(--colorNeutralStroke2) }
+li::after {
+  content: ""; position: absolute; left: 0.5px; top: 10px; width: 8px; height: 8px; box-sizing: border-box;
+  border-radius: 50%; background: var(--colorNeutralStrokeAccessible);
+}
+li small { display: block; color: var(--colorNeutralForeground3) }
+li small strong { color: var(--colorNeutralForeground1); font-weight: 600 }
+li code { display: block; overflow-wrap: anywhere }
+li.commit::after { background: var(--colorNeutralForeground1); border-radius: 1px }
+li.inject { background: var(--colorBrandBackground2) }
+li.inject::after { background: var(--colorBrandForeground1) }
+li.inject small strong { color: var(--colorBrandForeground1) }
+li:is(.commit, .inject, .milestone) code { font-weight: 700 }
+li.milestone::after { background: var(--colorNeutralBackground1); border: 2px solid var(--colorNeutralForeground1) }
+li.diagnostic, li.diagnostic small strong { color: var(--colorNeutralForeground3) }
+li.diagnostic::after { background: var(--colorNeutralBackground1); border: 1px dashed var(--colorNeutralStrokeAccessible) }
+@media (pointer: coarse) {
+  .select select { height: 44px }
+  button { width: 44px; height: 44px }
+}
+@media (max-width: 600px) {
+  .appbar > div, main { width: min(100% - 32px, 1280px) }
+  .brand .secondary { display: none }
+  h1 { font-size: 24px; line-height: 32px }
+  .card { padding: 12px }
+  .summary { grid-template-columns: 1fr }
+  .tools .field { flex: 1 1 100% }
+  .tools .field.trial { flex: 1 1 auto }
+  .traces { gap: 8px }
+  th, td { padding-left: 4px; padding-right: 4px }
+  li { padding-left: 16px; padding-right: 4px }
+}
+@media (prefers-reduced-motion: reduce) {
+  .select::after, button { transition-duration: 0.01ms }
+}
+@media (forced-colors: active) {
+  .card, .message { border: 1px solid CanvasText }
+  .badge, .metrics .changed { border: 1px solid CanvasText }
+  li::before, li::after { forced-color-adjust: none; background: CanvasText }
+  li.inject::after { background: Highlight }
+  li:is(.milestone, .diagnostic)::after { background: Canvas; border-color: CanvasText }
+  .interval line, .interval .range { stroke: CanvasText }
+  .select::after { background: Highlight }
+}
+@media print {
+  .appbar, .tools { display: none }
+  body { background: none }
+  .grid { display: block }
+  .card { box-shadow: none; border: 1px solid var(--colorNeutralStroke2); break-inside: avoid; margin-bottom: 16px }
+  li { content-visibility: visible; break-inside: avoid }
+}
+</style>
+</head>
+<body>
+<svg class="sprite" aria-hidden="true" focusable="false">
+  <symbol id="i-info" viewBox="0 0 20 20"><path d="M18 10C18 5.58172 14.4183 2 10 2C5.58172 2 2 5.58172 2 10C2 14.4183 5.58172 18 10 18C14.4183 18 18 14.4183 18 10ZM9.50806 8.91012C9.55039 8.67687 9.75454 8.49999 10 8.49999C10.2455 8.49999 10.4496 8.67687 10.4919 8.91012L10.5 8.99999V13.5021L10.4919 13.592C10.4496 13.8253 10.2455 14.0021 10 14.0021C9.75454 14.0021 9.55039 13.8253 9.50806 13.592L9.5 13.5021V8.99999L9.50806 8.91012ZM9.25 6.74999C9.25 6.33578 9.58579 5.99999 10 5.99999C10.4142 5.99999 10.75 6.33578 10.75 6.74999C10.75 7.16421 10.4142 7.49999 10 7.49999C9.58579 7.49999 9.25 7.16421 9.25 6.74999Z"/></symbol>
+  <symbol id="i-warning" viewBox="0 0 20 20"><path d="M7.37014 3.55566C8.5095 1.48158 11.4895 1.48168 12.629 3.55566L18.1251 13.5605C19.2225 15.5596 17.7757 18.0045 15.4952 18.0049H4.50391C2.22289 18.0048 0.776929 15.5598 1.87498 13.5605L7.37014 3.55566ZM9.99907 12.75C9.58485 12.75 9.24906 13.0858 9.24906 13.5C9.24928 13.914 9.58499 14.25 9.99907 14.25C10.413 14.2498 10.7488 13.9139 10.7491 13.5C10.7491 13.0859 10.4131 12.7502 9.99907 12.75ZM9.99907 6.5C9.72292 6.5 9.49906 6.72386 9.49906 7V11C9.49929 11.276 9.72306 11.5 9.99907 11.5C10.2749 11.4998 10.4988 11.2758 10.4991 11V7C10.4991 6.72398 10.275 6.5002 9.99907 6.5Z"/></symbol>
+  <symbol id="i-error" viewBox="0 0 20 20"><path d="M7.87627 1.87743C9.04775 0.706355 10.948 0.706335 12.1194 1.87743L18.1175 7.87645C19.2886 9.04794 19.2886 10.9481 18.1175 12.1196L12.1194 18.1177C10.9479 19.2889 9.0478 19.2888 7.87627 18.1177L1.87822 12.1196C0.706967 10.9481 0.706943 9.04795 1.87822 7.87645L7.87627 1.87743ZM13.1028 6.89696C12.9075 6.70194 12.591 6.70178 12.3958 6.89696L9.99931 9.29344L7.60283 6.89696C7.40755 6.70194 7.09098 6.70178 6.8958 6.89696C6.70089 7.09216 6.70087 7.40879 6.8958 7.60399L9.29228 10.0005L6.8958 12.397C6.70089 12.5922 6.70087 12.9088 6.8958 13.104C7.091 13.2988 7.40768 13.2988 7.60283 13.104L9.99931 10.7075L12.3958 13.104C12.591 13.2988 12.9077 13.2988 13.1028 13.104C13.298 12.9089 13.2977 12.5922 13.1028 12.397L10.7063 10.0005L13.1028 7.60399C13.298 7.40886 13.2977 7.09225 13.1028 6.89696Z"/></symbol>
+  <symbol id="i-success" viewBox="0 0 20 20"><path d="M10 2C14.4183 2 18 5.58172 18 10C18 14.4183 14.4183 18 10 18C5.58172 18 2 14.4183 2 10C2 5.58172 5.58172 2 10 2ZM13.3584 7.64645C13.1849 7.47288 12.9154 7.4536 12.7206 7.58859L12.6513 7.64645L9 11.298L7.35355 9.65131L7.28431 9.59346C7.08944 9.45846 6.82001 9.47775 6.64645 9.65131C6.47288 9.82488 6.4536 10.0943 6.58859 10.2892L6.64645 10.3584L8.64645 12.3584L8.71569 12.4163C8.8862 12.5344 9.1138 12.5344 9.28431 12.4163L9.35355 12.3584L13.3584 8.35355L13.4163 8.28431C13.5513 8.08944 13.532 7.82001 13.3584 7.64645Z"/></symbol>
+  <symbol id="i-chevron" viewBox="0 0 20 20"><path d="M15.8537 7.64582C16.0493 7.84073 16.0499 8.15731 15.855 8.35292L10.39 13.8374C10.1751 14.0531 9.82574 14.0531 9.6108 13.8374L4.14582 8.35292C3.9509 8.15731 3.95147 7.84073 4.14708 7.64582C4.34269 7.4509 4.65927 7.45147 4.85418 7.64708L10.0004 12.8117L15.1466 7.64708C15.3415 7.45147 15.6581 7.4509 15.8537 7.64582Z"/></symbol>
+  <symbol id="i-left" viewBox="0 0 20 20"><path d="M9.15898 16.8666C9.36292 17.0528 9.67918 17.0384 9.86536 16.8345C10.0515 16.6305 10.0371 16.3143 9.8332 16.1281L3.66535 10.4974H17.4961C17.7722 10.4974 17.9961 10.2735 17.9961 9.99736C17.9961 9.72122 17.7722 9.49736 17.4961 9.49736H3.66824L9.8332 3.86927C10.0371 3.68309 10.0515 3.36684 9.86536 3.16289C9.67918 2.95895 9.36292 2.94456 9.15898 3.13074L2.24263 9.44478C2.10268 9.57254 2.02285 9.74008 2.00314 9.91323C1.99851 9.94058 1.99609 9.96869 1.99609 9.99736C1.99609 10.0242 1.99821 10.0506 2.00229 10.0763C2.02047 10.2522 2.10058 10.4229 2.24263 10.5526L9.15898 16.8666Z"/></symbol>
+  <symbol id="i-right" viewBox="0 0 20 20"><path d="M10.8371 3.13074C10.6332 2.94456 10.3169 2.95895 10.1307 3.16289C9.94456 3.36683 9.95895 3.68309 10.1629 3.86927L16.3307 9.5H2.5C2.22386 9.5 2 9.72386 2 10C2 10.2761 2.22386 10.5 2.5 10.5H16.3279L10.1629 16.1281C9.95895 16.3143 9.94456 16.6305 10.1307 16.8345C10.3169 17.0384 10.6332 17.0528 10.8371 16.8666L17.7535 10.5526C17.8934 10.4248 17.9732 10.2573 17.993 10.0841C17.9976 10.0568 18 10.0287 18 10C18 9.97313 17.9979 9.94675 17.9938 9.92103C17.9756 9.74512 17.8955 9.57446 17.7535 9.44478L10.8371 3.13074Z"/></symbol>
+  <symbol id="i-down" viewBox="0 0 16 16"><path d="M8.5 2.5C8.5 2.22386 8.27615 2 8 2C7.72386 2 7.5 2.22386 7.5 2.5V12.197L3.87165 8.16552C3.68692 7.96026 3.37078 7.94362 3.16552 8.12835C2.96027 8.31308 2.94363 8.62923 3.12836 8.83448L7.62836 13.8345C7.72318 13.9398 7.85826 14 8 14C8.14175 14 8.27683 13.9398 8.37165 13.8345L12.8717 8.83448C13.0564 8.62923 13.0397 8.31308 12.8345 8.12835C12.6292 7.94362 12.3131 7.96026 12.1284 8.16552L8.5 12.197V2.5Z"/></symbol>
+</svg>
+<header class="appbar">
+  <div class="row between">
+    <div class="brand row" translate="no">
+      <svg width="32" height="24" viewBox="0 0 32 24" aria-hidden="true">
+        <path d="M1 12H8L12 3 18 21 23 12H31" stroke="currentColor" stroke-width="3" stroke-linejoin="round" fill="none"/>
+      </svg>
+      Perturb <span class="secondary">Experiment report</span>
+    </div>
+    <a href="#explorer">Inspect trials <svg class="icon" aria-hidden="true"><use href="#i-down"/></svg></a>
+  </div>
+</header>
+<main>
+  <noscript><p class="message warning">Enable JavaScript to explore the embedded results. No network access is needed.</p></noscript>
+  <div class="title">
+    <h1 id="name" translate="no">Experiment report</h1>
+    <p id="context" class="secondary"></p>
+  </div>
+  <div class="grid" id="overview"></div>
+  <section id="change" class="card" aria-label="Change and provenance"></section>
+  <p class="note">
+    Treatment failure rate = Failed / (Passed + Failed). Only complete rows with a recorded injection,
+    no missed rules and no missing checks count. The outcome table includes unhandled signals as failures.
+    The 95% Wilson interval assumes independent trials. Deterministic repeats can be dependent;
+    these observations do not establish causality or predict production risk.
+  </p>
+  <section id="explorer" aria-labelledby="heading">
+    <h2 id="heading">Trial explorer</h2>
+    <div class="row tools">
+      <label class="field">Filter trials
+        <span class="select">
+          <select id="filter" autocomplete="off">
+            <option value="">All outcomes</option>
+            <option value="violation">Check violation</option>
+            <option value="excluded">Excluded treatment</option>
+          </select>
+          <svg class="icon" aria-hidden="true"><use href="#i-chevron"/></svg>
+        </span>
+      </label>
+      <div class="row stepper">
+        <label class="field trial">Trial
+          <span class="select">
+            <select id="trials" autocomplete="off"></select>
+            <svg class="icon" aria-hidden="true"><use href="#i-chevron"/></svg>
+          </span>
+        </label>
+        <button id="previous" aria-label="Previous trial"><svg class="icon" aria-hidden="true"><use href="#i-left"/></svg></button>
+        <button id="next" aria-label="Next trial"><svg class="icon" aria-hidden="true"><use href="#i-right"/></svg></button>
+      </div>
+      <label class="field">Timeline
+        <span class="select">
+          <select id="kinds" autocomplete="off">
+            <option value="">All events</option>
+            <option value="after">From first injection</option>
+            <option value="boundary">Commits &amp; injections</option>
+            <option value="mark">State marks</option>
+            <option value="actor">Actor changes</option>
+          </select>
+          <svg class="icon" aria-hidden="true"><use href="#i-chevron"/></svg>
+        </span>
+      </label>
+    </div>
+    <p class="status" id="status" role="status"></p>
+    <div class="grid" id="detail"></div>
+    <p class="note">
+      Compare each treatment with its own control. Treatment requires a passed control.
+      “Not recorded” counts absent arms across all planned trials.
+      A dash means no measurement. Highlighted values differ from control. Metrics such as
+      <code>tokens</code> and <code>cost_micros</code> appear only when reported, in the scenario’s units.
+    </p>
+    <p class="note">
+      Trace numbers show order within one arm, not elapsed time. Follow possible propagation and recovery
+      through recorded state marks and actor changes (→). A recovery mark does not imply a passed check.
+      Only commit events confirm writes. Notes are diagnostics, such as a real provider error seen by an adapter;
+      no rule or check reads them.
+    </p>
+  </section>
+</main>
+<template id="summary">
+  <article class="card">
+    <h3></h3>
+    <div class="summary">
+      <div>
+        <div class="label">Treatment failure</div>
+        <strong class="stat"></strong>
+        <div class="ratio"></div>
+        <svg class="interval" aria-hidden="true">
+          <line x1="0%" x2="100%" y1="50%" y2="50%"/>
+          <line class="range" y1="50%" y2="50%"/>
+          <circle cy="50%" r="6"/>
+        </svg>
+        <small></small>
+      </div>
+    </div>
+  </article>
+</template>
+<script type="application/json" id="perturb-data">__PERTURB_DATA__</script>
+<script>
+"use strict";
+const $ = id => document.getElementById(id);
+const {before, after, comparison: change} = JSON.parse($("perturb-data").textContent);
+const runs = before ? [before, after] : [after];
+const outcomes = ["Passed", "Failed", "Inconclusive", "Not Exercised", "Aborted", "Infrastructure Error", "Not recorded"];
+const tones = {"Passed": "success", "Failed": "danger", "Aborted": "severe", "Infrastructure Error": "severe"};
+const arms = ["control", "treatment"];
+const trialIds = Array.from({length: after.design.trials}, (_, i) => i + 1);
+const percentage = new Intl.NumberFormat("en", {style: "percent", maximumFractionDigits: 1});
+const number = new Intl.NumberFormat("en");
+
+function el(tag, text, className) {
+  const node = document.createElement(tag);
+  if (text != null) node.textContent = text;
+  if (className) node.className = className;
+  return node;
+}
+
+function icon(name) {
+  const svg = document.createElementNS("http://www.w3.org/2000/svg", "svg");
+  svg.setAttribute("class", "icon");
+  svg.setAttribute("aria-hidden", "true");
+  const use = document.createElementNS("http://www.w3.org/2000/svg", "use");
+  use.setAttribute("href", `#i-${name}`);
+  svg.append(use);
+  return svg;
+}
+
+function message(text, intent = "info") {
+  const box = el("div", null, `message ${intent}`);
+  box.append(icon(intent), el("p", text));
+  return box;
+}
+
+function runTitle(run) {
+  const side = !before ? "Run" : run === before ? "Before" : "After";
+  return `${side} · ${run.variant}`;
+}
+
+function pair(run, id) {
+  return arms.map(arm => run.results.find(row => row.trial === id && row.arm === arm));
+}
+
+function outcome(row) {
+  return row?.outcome ?? "Not recorded";
+}
+
+function eligible(row) {
+  // Failed takes precedence over missing checks and missed injections on the wire.
+  return row?.arm === "treatment" && ["Passed", "Failed"].includes(row.outcome)
+    && row.issues.every(issue => issue.startsWith("check-"))
+    && row.events.some(event => event.kind === "inject");
+}
+
+function showRate(card, rows) {
+  const n = rows.length;
+  const failed = rows.filter(row => row.outcome === "Failed").length;
+  const stat = card.querySelector(".stat");
+  const plot = card.querySelector("svg");
+  const ratio = card.querySelector(".ratio");
+  if (!n) {
+    stat.textContent = "N/A";
+    ratio.textContent = "No eligible treatments";
+    plot.remove();
+    return;
+  }
+  const p = failed / n;
+  const z = 1.959963984540054;
+  const center = (failed + z*z/2) / (n + z*z);
+  const radius = z * Math.sqrt(n*p*(1-p) + z*z/4) / (n + z*z);
+  const low = Math.max(0, center - radius);
+  const high = Math.min(1, center + radius);
+  stat.textContent = percentage.format(p);
+  if (failed) {
+    stat.classList.add("fail");
+    plot.classList.add("fail");
+  }
+  ratio.textContent = `${failed} of ${n} failed`;
+  const signatures = new Set(rows.map(r => JSON.stringify([r.events.map(e => [e.kind,e.name,e.agent,e.rule]), Object.entries(r.metrics).sort(),r.issues])));
+  if (signatures.size === 1) {
+    plot.remove();
+    card.querySelector("small").textContent = "One observed pattern. No interval inferred.";
+    return;
+  }
+  plot.querySelector(".range").setAttribute("x1", `${low*100}%`);
+  plot.querySelector(".range").setAttribute("x2", `${high*100}%`);
+  plot.querySelector("circle").setAttribute("cx", `${p*100}%`);
+  card.querySelector("small").textContent = `95% Wilson: ${percentage.format(low)} – ${percentage.format(high)}`;
+}
+
+function comparison(label, title) {
+  const table = el("table");
+  table.setAttribute("aria-label", `${title}: ${label}`);
+  const headings = table.createTHead().insertRow();
+  for (const heading of [label, "Control", "Treatment"]) headings.append(el("th", heading));
+  table.createTBody();
+  return table;
+}
+
+function addRow(table, label, values) {
+  const row = table.tBodies[0].insertRow();
+  const heading = el("th", label);
+  heading.scope = "row";
+  row.append(heading);
+  for (const value of values) row.insertCell().append(value);
+  return row;
+}
+
+function overview(run) {
+  const card = $("summary").content.firstElementChild.cloneNode(true);
+  card.querySelector("h3").textContent = runTitle(run);
+  const rows = run.results.filter(eligible);
+  showRate(card, rows);
+  const table = comparison("Outcome", runTitle(run));
+  const pairs = trialIds.map(id => pair(run, id));
+  for (const label of outcomes) {
+    const counts = arms.map((_, i) => pairs.filter(values => outcome(values[i]) === label).length);
+    const tr = addRow(table, label, counts);
+    if (label !== "Passed" && counts.some(Boolean)) tr.className = "fail";
+  }
+  card.querySelector(".summary").append(table);
+  const findings = [];
+  for (const arm of arms) {
+    const violations = new Map();
+    for (const row of run.results.filter(r => r.arm === arm)) {
+      for (const issue of row.issues) {
+        if (issue.startsWith("check-")) violations.set(issue, (violations.get(issue) ?? 0) + 1);
+      }
+    }
+    if (violations.size) findings.push(`${arm}: ${Array.from(violations, ([id, count]) => `${id} × ${count}`).join(", ")}`);
+  }
+  const excluded = trialIds.length - rows.length;
+  if (findings.length) card.append(message(`Violations · ${findings.join(" · ")}`, "error"));
+  if (excluded) {
+    const reasons = [];
+    for (const [prefix, label] of [["miss-", "missed rules"], ["missing-", "missing evidence"], ["unhandled", "unhandled signals"]]) {
+      const count = pairs.filter(([, row]) => row?.issues.some(issue => issue.startsWith(prefix))).length;
+      if (count) reasons.push(`${label}: ${count}`);
+    }
+    card.append(message([`Outside the rate: ${excluded} of ${trialIds.length} treatments`, ...reasons].join(" · "), "warning"));
+  }
+  return card;
+}
+
+function issues(row) {
+  const cell = el("div");
+  if (!row) return "—";
+  if (!row.issues.length) return "None";
+  for (const code of row.issues) {
+    const label = code.startsWith("check-") ? "Violation" : code.startsWith("miss-") ? "Rule missed"
+      : code.startsWith("missing-") ? "Evidence missing" : "Issue";
+    const index = Number(code.split("-")[1]) - 1;
+    const rule = code.startsWith("miss-") ? after.design.faults[index] : after.design.checks[index];
+    const detail = rule ? Object.entries(rule).map(([key, value]) => `${key}: ${value}`).join(", ") : "";
+    cell.append(el("div", `${label}: ${code} ${detail}`, "fail"));
+  }
+  return cell;
+}
+
+function trace(row, arm) {
+  const part = el("section");
+  part.append(el("h4", `${arm[0].toUpperCase()}${arm.slice(1)} · ${row?.events.length ?? 0} events`));
+  if (!row) {
+    part.append(el("p", "Not recorded", "note"));
+    return part;
+  }
+  const list = el("ol");
+  const filter = $("kinds").value;
+  let injected = false;
+  for (const [i, event] of row.events.entries()) {
+    const previous = row.events[i - 1]?.agent;
+    const changed = previous && previous !== event.agent;
+    if (event.kind === "inject") injected = true;
+    if (filter === "after" && !injected) continue;
+    if (filter === "actor" && !changed) continue;
+    if (filter === "boundary" && !["commit", "inject"].includes(event.kind)) continue;
+    if (filter === "mark" && event.kind !== "mark") continue;
+    const kind = event.kind === "mark" ? "State" : event.kind === "inject" ? `Inject #${event.rule}`
+      : event.kind === "commit" ? "Commit" : event.kind === "note" ? "Note" : "Call";
+    const milestone = event.kind === "mark" && ["recovered", "propagated", "handoff"].includes(event.name);
+    const item = el("li", null, milestone ? "milestone" : event.kind === "note" ? "diagnostic" : event.kind);
+    const actor = changed ? `${previous} → ${event.agent}` : event.agent;
+    const meta = el("small", `${event.seq} · `);
+    meta.append(el("strong", kind), ` · ${actor}`);
+    item.append(meta, el("code", event.name));
+    list.append(item);
+  }
+  const empty = filter === "after" ? "No recorded injection" : "No matching events";
+  part.append(list.childElementCount ? list : el("p", empty, "note"));
+  return part;
+}
+
+function trialCard(run, id, keys) {
+  const card = el("article", null, "card");
+  const title = `${runTitle(run)} · Trial ${id}`;
+  card.append(el("h3", title));
+  const rows = pair(run, id);
+  const table = comparison("Evidence", title);
+  table.className = "metrics";
+  addRow(table, "Outcome", rows.map(row => el("span", outcome(row), `badge ${tones[outcome(row)] ?? ""}`)));
+  addRow(table, "Issues", rows.map(issues));
+  for (const key of keys) {
+    const values = rows.map(row => row && Object.hasOwn(row.metrics, key) ? row.metrics[key] : null);
+    const tr = addRow(table, key, values.map(value => value == null ? "—" : number.format(value)));
+    if (!values.includes(null) && values[0] !== values[1]) tr.cells[2].className = "changed";
+  }
+  const traces = el("div", null, "traces");
+  rows.forEach((row, i) => traces.append(trace(row, arms[i])));
+  card.append(table, traces);
+  return card;
+}
+
+const trials = $("trials");
+function renderTrial() {
+  const id = Number(trials.value);
+  $("previous").disabled = trials.selectedIndex <= 0;
+  $("next").disabled = trials.selectedIndex >= trials.length - 1;
+  $("detail").replaceChildren();
+  if (!trials.length) {
+    $("status").textContent = "No matching trials. Choose another outcome.";
+    return;
+  }
+  const rows = runs.flatMap(run => pair(run, id)).filter(Boolean);
+  const keys = new Set(rows.flatMap(row => Object.keys(row.metrics)));
+  $("status").textContent = `Trial ${id} · ${trials.length} of ${trialIds.length} trials match · ${$("kinds").selectedOptions[0].text}`;
+  for (const run of runs) $("detail").append(trialCard(run, id, keys));
+}
+
+function renderChange() {
+  const parts = [];
+  const points = value => `${value > 0 ? "+" : ""}${(value * 100).toFixed(1)} pts`;
+  if (change) {
+    const verdict = change.verdict.replaceAll("_", " ");
+    const text = change.verdict === "insufficient"
+      ? "Change: no evaluable treatments on at least one side; failure rates cannot be compared."
+      : change.newcombe95
+        ? `Change in treatment failure rate: ${points(change.difference)} · 95% Newcombe interval ${points(change.newcombe95[0])} to ${points(change.newcombe95[1])} · ${verdict}`
+        : `Change in treatment failure rate: ${points(change.difference)} · ${verdict} (one observed pattern per side; no interval inferred)`;
+    // An improvement is shown as success only when the later run has no failure left.
+    const cleared = !after.results.some(row => row.outcome === "Failed");
+    const intent = change.verdict === "regressed" ? "error" : change.verdict === "insufficient" ? "warning"
+      : change.verdict === "improved" && cleared ? "success" : "info";
+    parts.push(message(text, intent));
+    const cautions = {
+      stopped_early: "A run stopped early (Aborted or Infrastructure Error), so its later trials are missing.",
+      attrition: "Fewer treatments were evaluated than planned, so the rates rest on fewer trials.",
+    };
+    for (const warning of change.warnings ?? []) parts.push(message(`Caution: ${cautions[warning] ?? warning}`, "warning"));
+    if (change.method === "newcombe") parts.push(el("p", "The Newcombe interval assumes independent trials on each side.", "secondary"));
+  }
+  const keys = [...new Set(runs.flatMap(run => Object.keys(run.manifest ?? {})))].sort();
+  if (keys.length) {
+    const table = el("table");
+    table.className = "metrics";
+    table.setAttribute("aria-label", "Provenance");
+    const headings = table.createTHead().insertRow();
+    for (const heading of ["Provenance", ...runs.map(runTitle)]) headings.append(el("th", heading));
+    table.createTBody();
+    for (const key of keys) {
+      const values = runs.map(run => run.manifest?.[key] ?? "not recorded");
+      const tr = addRow(table, key, values);
+      if (runs.length > 1 && values[0] !== values[1]) tr.cells[2].className = "changed";
+    }
+    parts.push(table);
+  }
+  if (parts.length) $("change").append(el("h3", change ? "Change and provenance" : "Provenance"), ...parts);
+}
+
+function filterTrials(previous = trials.value) {
+  const filter = $("filter").value;
+  trials.replaceChildren();
+  for (const id of trialIds) {
+    const rows = runs.flatMap(run => pair(run, id));
+    const matches = filter === "violation" ? rows.some(row => row?.issues.some(issue => issue.startsWith("check-")))
+      : filter === "excluded" ? runs.some(run => !eligible(pair(run, id)[1]))
+      : !filter || rows.some(row => outcome(row) === filter);
+    if (matches) trials.add(new Option(String(id), String(id), false, String(id) === previous));
+  }
+  trials.disabled = !trials.length;
+  renderTrial();
+}
+
+document.title = `${after.name} · Perturb`;
+$("name").textContent = after.name;
+$("context").textContent = `Target: ${after.target} · ${after.apiVersion}`;
+if (before && (before.name !== after.name || before.target !== after.target)) {
+  $("context").parentElement.after(message(`Different experiment before: ${before.name} · ${before.target}. Trial numbers may not correspond.`, "warning"));
+}
+for (const run of runs) $("overview").append(overview(run));
+renderChange();
+for (const label of outcomes) $("filter").add(new Option(label, label));
+$("filter").addEventListener("change", () => filterTrials());
+trials.addEventListener("change", renderTrial);
+$("kinds").addEventListener("change", renderTrial);
+$("previous").addEventListener("click", () => { trials.selectedIndex--; renderTrial(); });
+$("next").addEventListener("click", () => { trials.selectedIndex++; renderTrial(); });
+const firstFailure = trialIds.find(id => runs.some(run => pair(run, id).some(row => row?.outcome === "Failed")));
+filterTrials(String(firstFailure ?? trialIds[0]));
+</script>
+</body>
+</html>

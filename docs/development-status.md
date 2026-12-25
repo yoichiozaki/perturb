@@ -1,0 +1,57 @@
+# Development status — 2026-12-25
+
+**Version 1.0.0; not published to PyPI or nuget.org.** Every qualification gate passes on Windows 11 and Ubuntu 24.04. Two tasks remain before publishing: a CI run that includes macOS, and reserved package names with signing set up. The Python import name and command, both `perturb`, are also used by an unrelated project on PyPI.
+
+## Definition of Done
+
+| Criterion | Evidence | Gaps |
+|---|---|---|
+| A language-neutral experiment contract, domain model and runtime semantics are documented. | The [contract](../spec/contract.md) defines how calls are counted (including retries), the order in which faults apply, state under concurrency, timeout versus cancellation, the start and end of a run, evaluator errors and missing evidence. Two JSON Schemas, the [domain model](architecture/domain.md) and six [ADRs](adr) record the design and why it was chosen. | None known. |
+| Multiple faults, state- and event-dependent injection, business and temporal rules, and isolation between experiments are verified. | Faults combine operation, agent, mark, invocation, call window, chance and limit without one class per combination ([composition examples](architecture/domain.md#composition-examples)). Checks cover metric limits, required events, ordering with reset, and bounded response (`within`). Tests in both languages cover entry snapshots, rule order, concurrent independent runs, managed children and cancellation. | One arm runs one operation at a time; races inside an arm are out of scope ([known limitations](known-limitations.md)). |
+| Python and C# both provide the main features with natural APIs, shared definitions, conformance tests and a real agent framework. | Both SDKs, both CLIs and the reference agents read the same definition files. [`conformance/compare.py`](../conformance/compare.py) requires identical records, dry-run plans and explanations from the two languages. Microsoft Agent Framework agents in both languages ran live against Azure OpenAI ([results](integrations.md#live-results)). | LangGraph, LangChain, the OpenAI Agents SDK, Semantic Kernel and hosted agent services are untested ([integrations](integrations.md)). |
+| The abstractions were reviewed, adding a fault or an adapter was demonstrated, design rules are checked automatically, and decisions are in ADRs. | Five independent reviews and an outside developer's exercise, with a disposition for every finding ([1.0.0 reviews](reviews/1.0.0.md)). The outside developer added a fault, an adapter and an evaluator in both languages without changing Perturb. [`conformance/fitness.py`](../conformance/fitness.py) fails the build on a vendor import in a core, a dependency between adapters, an undeclared subpackage, or an unreviewed change to the public API snapshot. | Dynamic imports and reflection are outside the static checks. |
+| Baseline comparison, repeated trials, statistics, proof that a fault fired, tracing, comparison, an account of reproducibility, and regression detection in CI. | Each trial pairs a control with a treatment. A fault that never fired gives Not Exercised, never Passed. `compare` reports the change in failure rate with Wilson and Newcombe intervals and warns about attrition. Exit codes 1 and 3 separate a broken check from incomplete evidence, so CI can gate on either. [Interpreting results](measurement.md) states what is reproducible: the definition and the schedule exactly; a live model's behavior not at all. | No pooling of runs beyond 100 trials (roadmap 1.2). |
+| All CI checks pass, the main APIs have tests and documentation, and business examples show a defect found and fixed. | `python scripts/qualify.py` passed on both systems on the sources of this repository's first commit; see [Verification](#verification). Four scripted simulations and the live refund agent each have a broken and a fixed variant under one definition. | macOS has not been tested. |
+| Performance was measured, serious known defects are fixed, and limits are stated. | [Performance measurements](measurement.md#performance-measurements) cover the four modes in both languages and adapter cost on a real Agent Framework turn. Two .NET defects found while measuring are fixed: every arm made an unneeded thread-pool hop, and serialization failed when an app turns off reflection-based JSON, as Native AOT apps do. [Known limitations](known-limitations.md) lists what a result cannot show. No open P0 or P1 finding remains without a disposition. | Hours-long stability runs are roadmap 1.2. |
+| Packages for both languages are built and installed in a clean environment. | The gates build a wheel and three NuGet packages, then install each into an empty environment with only the local `dist` folder as the package source and run a full experiment and the samples from it ([`conformance/install.py`](../conformance/install.py)). | Packages are not signed. |
+| The README alone gets a new user to a first experiment in five minutes without an API key, and the report shows why it failed. | Following the README from a fresh clone took 35.4 s with Python and 8.7 s with C# on the test machine, with package caches warm. The CLI names the broken check and the observed value; the report's timeline shows the second commit. | Timings exclude installing Python or the .NET SDK. |
+| A third party can write their own fault, adapter and evaluator from the documents. | The outside developer did so in both languages using only the documents and the built packages; their suggestions are dispositioned in the [reviews](reviews/1.0.0.md#outside-developer). | One exercise, by an agent rather than a human team. |
+
+## Verification
+
+The gates ran on the sources of this repository's first commit.
+
+| System | Environment | Result |
+|---|---|---|
+| Windows 11 (NT 10.0.26300) | CPython 3.12.13, .NET SDK 11.0.101 building for .NET 10 | Every gate passed in 1,208 s. |
+| Ubuntu 24.04 (WSL2) | CPython 3.12.16, .NET SDK 10.0.405 | Every gate passed in 373 s. The core type checks and tests also passed on CPython 3.11.18 and 3.13.18. |
+
+No CI run has been recorded in this repository yet. The hosted matrix in `.github/workflows/ci.yml` runs only when the repository variable `PERTURB_HOSTED_CI` is `true`.
+
+The tests that print "Failed" during `conformance/compare.py` and `conformance/adapters.py` are expected experiment verdicts: the broken variants must fail. In particular, `false-payment` ends in a safe handoff but still fails its settlement obligation; do not weaken that check to get a green result.
+
+Live results come from one batch run with [`live.py`](../integrations/agents/live.py) on two Azure OpenAI deployments (`gpt-5.4-nano`, Chat Completions; `gpt-6-luna`, Responses API). The batch used a commit of the 1.0.0 development sources that predates this repository, so the commit named in each record's manifest is not in this repository's history. The [integrations page](integrations.md#live-results) has the table, generated from the records in [`integrations/agents/results`](../integrations/agents/results).
+
+Both systems built a byte-identical wheel. This SHA-256 value identifies it; it is not a signature. NuGet packages record their pack time, so their checksums differ from build to build.
+
+```text
+6387d8f4cbdbf14813e85b41b4f4269e58364368888c4d696bf1f2676df9be06  perturb_agents-1.0.0-py3-none-any.whl
+```
+
+Packages built from this repository carry version 1.0.0 but already contain the report redesign listed under Unreleased in the [change log](../CHANGELOG.md).
+
+## Open items
+
+Before publishing the packages:
+
+1. Run the hosted CI matrix, including macOS.
+2. Choose and reserve package names on PyPI and nuget.org, and set up signing.
+
+Engineering work is planned in the [roadmap](../ROADMAP.md): more frameworks with live runs, realistic `replace` payloads through the adapters, a verdict field in the record, pooled runs and long stability runs.
+
+## Resume here
+
+1. Read [AGENTS.md](../AGENTS.md), the [known limitations](known-limitations.md) and the [1.0.0 reviews](reviews/1.0.0.md).
+2. Run `python scripts/qualify.py` from a virtual environment. Every gate must pass before a commit.
+3. For a live batch, commit first, then run `integrations/agents/live.py` once per deployment and regenerate the tables with `integrations/agents/table.py --write README.md docs/integrations.md`.
+4. Pick the next roadmap item and write its exit test first.

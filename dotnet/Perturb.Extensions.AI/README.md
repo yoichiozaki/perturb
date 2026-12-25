@@ -1,0 +1,24 @@
+# Perturb.Extensions.AI
+
+Perturb fault injection for [Microsoft.Extensions.AI](https://learn.microsoft.com/dotnet/ai/microsoft-extensions-ai) tools. It works wherever an `AIFunction` runs through `FunctionInvokingChatClient`, including Microsoft Agent Framework `ChatClientAgent`.
+
+```csharp
+using Perturb;
+using Perturb.Adapters;
+using Perturb.Extensions.AI;
+
+// Inside IScenario.ExecuteAsync(Trial trial, CancellationToken cancellationToken):
+var tools = trial.Instrument(
+    [AIFunctionFactory.Create(LookupOrder), AIFunctionFactory.Create(IssueRefund)],
+    commits: new Dictionary<string, CommitProbe> { ["issue_refund"] = _ => new(ledger.Count) });
+
+// Model calls: every HTTP attempt, including SDK retries, is one "model" invocation.
+var http = new HttpClient(new FaultHttpHandler(trial, new HttpClientHandler()));
+```
+
+- Register every tool name as a scenario operation (`Read`, `Write` or `Call`). An unregistered tool fails `Instrument`.
+- A `Write` tool needs a commit probe. Perturb records a commit only when the probed version changes during the call, which is what makes `response_loss` after commit observable.
+- An injected fault reaches the model as an ordinary tool error. A stopped arm sets `FunctionInvocationContext.Terminate` and the run ends `Aborted`.
+- Pass `FaultHttpHandler.Faults` to `Runner` to enable `rate_limit` (429), `server_error` (500) and `overloaded` (503).
+
+See `docs/integrations.md` in the repository for semantics and limits.

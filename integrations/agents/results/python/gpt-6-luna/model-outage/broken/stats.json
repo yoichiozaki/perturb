@@ -1,0 +1,14 @@
+{
+  "planned": 20,
+  "treated": 20,
+  "suppressed": 0,
+  "evaluated": 20,
+  "failed": 4,
+  "excluded": 0,
+  "distinct": 20,
+  "failure_rate": 0.2,
+  "wilson95": [
+    0.08065766257979808,
+    0.41601743225189364
+  ]
+}

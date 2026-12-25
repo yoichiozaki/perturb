@@ -1,0 +1,281 @@
+"""Offline adapter tests through the real OpenAI SDK and Microsoft Agent Framework."""
+
+from __future__ import annotations
+
+import asyncio
+import json
+from dataclasses import replace
+
+import httpx2
+import openai
+import pytest
+from agent_framework import Agent
+from agent_framework.openai import OpenAIChatCompletionClient
+from perturb import Check, Experiment, Fault, Session, run
+from perturb.adapters.agent_framework import PerturbMiddleware
+from perturb.adapters.transport import INTERVENTIONS, FaultTransport
+
+PLAN = Experiment(
+    "adapters",
+    "adapters",
+    "Adapters surface faults natively.",
+    (Fault("model", "rate_limit", limit=3),),
+    (Check("min", "done", 1),),
+)
+
+
+class Wrapper(httpx2.AsyncBaseTransport):
+    """An inner transport defined outside the client library."""
+
+    def __init__(self, inner: httpx2.AsyncBaseTransport) -> None:
+        self.inner = inner
+
+    async def handle_async_request(self, request: httpx2.Request) -> httpx2.Response:
+        return await self.inner.handle_async_request(request)
+
+
+def completion(message: dict[str, object]) -> httpx2.Response:
+    return httpx2.Response(
+        200,
+        json={
+            "id": "c",
+            "object": "chat.completion",
+            "created": 0,
+            "model": "m",
+            "choices": [{"index": 0, "finish_reason": "stop", "message": message}],
+        },
+    )
+
+
+def text(_: httpx2.Request) -> httpx2.Response:
+    return completion({"role": "assistant", "content": "ok"})
+
+
+def sdk(session: Session, handler=text) -> openai.AsyncOpenAI:
+    transport = FaultTransport(session, Wrapper(httpx2.MockTransport(handler)))
+    return openai.AsyncOpenAI(
+        base_url="https://offline.invalid/v1/",
+        api_key="offline",
+        http_client=httpx2.AsyncClient(transport=transport),
+    )
+
+
+def execute(plan, scenario, operations):
+    return asyncio.run(
+        run(
+            plan,
+            scenario,
+            target="adapters",
+            operations=operations,
+            interventions=INTERVENTIONS,
+        )
+    )
+
+
+@pytest.mark.parametrize(
+    ("kind", "limit", "error"),
+    [
+        ("rate_limit", 3, openai.RateLimitError),
+        ("overloaded", 3, openai.InternalServerError),
+        ("timeout", 3, openai.APITimeoutError),
+        ("rate_limit", 1, None),
+    ],
+)
+def test_transport_faults_drive_native_sdk_errors_and_retries(kind, limit, error):
+    seen: list[type[BaseException] | None] = []
+
+    async def scenario(session):
+        client = sdk(session)
+        try:
+            await client.chat.completions.create(
+                model="m", messages=[{"role": "user", "content": "x"}]
+            )
+            seen.append(None)
+        except openai.APIError as exc:
+            seen.append(type(exc))
+        return {"done": 1}
+
+    plan = replace(PLAN, faults=(Fault("model", kind, limit=limit),))
+    treated = execute(plan, scenario, {"model": "call"}).results[1]
+    assert seen[-1] is error
+    calls = [e for e in treated.events if e.kind == "call"]
+    injections = [e for e in treated.events if e.kind == "inject"]
+    assert len(injections) == limit
+    # The SDK makes three attempts by default; each attempt is one invocation.
+    assert len(calls) == (3 if error else 2)
+
+
+def test_transport_notes_real_provider_errors_but_not_injected_ones():
+    attempts = {"n": 0}
+
+    def flaky(request: httpx2.Request) -> httpx2.Response:
+        attempts["n"] += 1
+        if attempts["n"] % 2:
+            return httpx2.Response(429, headers={"retry-after": "0"}, json={})
+        return text(request)
+
+    async def scenario(session):
+        with pytest.raises(ValueError):
+            FaultTransport(session, httpx2.MockTransport(text), error_note="Bad Note")
+        transport = FaultTransport(
+            session,
+            httpx2.MockTransport(flaky),
+            error_note="provider_error",
+        )
+        client = openai.AsyncOpenAI(
+            base_url="https://offline.invalid/v1/",
+            api_key="offline",
+            http_client=httpx2.AsyncClient(transport=transport),
+        )
+        await client.chat.completions.create(
+            model="m", messages=[{"role": "user", "content": "x"}]
+        )
+        return {"done": 1}
+
+    plan = replace(PLAN, faults=(Fault("model", "rate_limit", limit=1),))
+    control, treated = execute(plan, scenario, {"model": "call"}).results
+    # Control: the provider's own 429, then success on the SDK's retry.
+    assert [(e.kind, e.name) for e in control.events] == [
+        ("call", "model"),
+        ("note", "provider_error"),
+        ("call", "model"),
+    ]
+    # Treatment: the injected 429 is recorded as an injection, never as a provider error;
+    # the next real attempt is the provider's own 429.
+    seen = [(e.kind, e.name) for e in treated.events if e.kind in ("inject", "note")]
+    assert seen == [("inject", "rate_limit"), ("note", "provider_error")]
+
+
+def test_http_fault_kinds_need_a_transport_and_the_transport_closes_its_inner():
+    closed: list[bool] = []
+
+    class Closing(Wrapper):
+        async def aclose(self) -> None:
+            closed.append(True)
+
+    async def outside(session):
+        async def plain() -> str:
+            return "ok"
+
+        try:
+            await session.call("model", plain)
+        except Exception:  # noqa: BLE001 - a framework that swallows errors
+            pass
+        async with FaultTransport(session, Closing(httpx2.MockTransport(text))):
+            pass
+        return {"done": 1}
+
+    plan = replace(PLAN, faults=(Fault("model", "rate_limit"),))
+    control, treated = execute(plan, outside, {"model": "call"}).results
+    assert control.outcome == "Passed" and closed == [True, True]
+    assert treated.outcome == "Infrastructure Error"
+    assert "FaultTransport" in str(treated.error)
+
+
+def tool_calls(name: str, arguments: dict[str, object]):
+    state = {"turn": 0}
+
+    def handler(request: httpx2.Request) -> httpx2.Response:
+        state["turn"] += 1
+        tool_results = [
+            m for m in json.loads(request.content)["messages"] if m["role"] == "tool"
+        ]
+        if tool_results:
+            return completion(
+                {"role": "assistant", "content": str(tool_results[-1]["content"])}
+            )
+        call = {
+            "id": "call_1",
+            "type": "function",
+            "function": {"name": name, "arguments": json.dumps(arguments)},
+        }
+        return completion({"role": "assistant", "content": None, "tool_calls": [call]})
+
+    return handler
+
+
+def agent_run(session, tools, handler, *, commits=None):
+    client = OpenAIChatCompletionClient("m", async_client=sdk(session, handler))
+    middleware = PerturbMiddleware(session, commits=commits)
+    return Agent(client, "Use tools.", tools=tools, middleware=[middleware]).run("go")
+
+
+def test_middleware_replaces_reads_and_reports_the_label_to_the_model():
+    answers: list[str] = []
+
+    async def search(query: str) -> str:
+        """Search documents."""
+        return "policy-7"
+
+    async def scenario(session):
+        response = await agent_run(
+            session, [search], tool_calls("search", {"query": "x"})
+        )
+        answers.append(response.text)
+        return {"done": 1}
+
+    plan = replace(PLAN, faults=(Fault("search", "replace", value="empty"),))
+    result = execute(plan, scenario, {"search": "read", "model": "call"})
+    assert answers == ["policy-7", "empty"]
+    assert result.passed
+
+
+def test_middleware_observes_commit_and_loses_the_reply():
+    ledger: list[str] = []
+
+    async def pay(amount: int) -> str:
+        """Pay an amount."""
+        ledger.append("paid")
+        return "receipt-1"
+
+    async def scenario(session):
+        ledger.clear()
+        response = await agent_run(
+            session,
+            [pay],
+            tool_calls("pay", {"amount": 5}),
+            commits={"pay": lambda: len(ledger)},
+        )
+        return {"done": int("Error" in response.text) + 1, "paid": len(ledger)}
+
+    plan = replace(PLAN, faults=(Fault("pay", "response_loss"),))
+    treated = execute(plan, scenario, {"pay": "write", "model": "call"}).results[1]
+    kinds = [(e.kind, e.name) for e in treated.events]
+    assert ("commit", "pay") in kinds and ("inject", "response_loss") in kinds
+    assert treated.metrics == {"done": 2, "paid": 1}
+
+
+def test_middleware_fails_closed_for_unregistered_tools_and_missing_probes():
+    async def other(x: str) -> str:
+        """Unregistered tool."""
+        return x
+
+    async def scenario(session):
+        await agent_run(session, [other], tool_calls("other", {"x": "y"}))
+        return {"done": 1}
+
+    control = execute(PLAN, scenario, {"model": "call"}).results[0]
+    assert control.outcome == "Infrastructure Error"
+
+    async def needs_probe(session):
+        PerturbMiddleware(session)
+        return {"done": 1}
+
+    assert (
+        execute(PLAN, needs_probe, {"model": "call", "pay": "write"}).results[0].outcome
+        == "Infrastructure Error"
+    )
+
+
+def test_stop_inside_a_tool_is_not_turned_into_a_tool_error():
+    async def scenario(session):
+        async def halt(reason: str) -> str:
+            """Stop."""
+            session.stop()
+            return reason
+
+        await agent_run(session, [halt], tool_calls("halt", {"reason": "x"}))
+        return {"done": 1}
+
+    control = execute(PLAN, scenario, {"halt": "call", "model": "call"}).results[0]
+    assert (control.outcome, control.issues) == ("Aborted", ("aborted",))

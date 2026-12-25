@@ -1,0 +1,67 @@
+name: Perturb qualification (self-hosted)
+# Runs the same gates as ci.yml on self-hosted runners labelled perturb: Windows 11 and Ubuntu 24.04 (WSL2).
+# Manual trigger only, so no push or pull request can run code on those machines.
+on:
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  qualify:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [Windows, Linux]
+    runs-on: [self-hosted, '${{ matrix.os }}', perturb]
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      # On the Windows runner, the PowerShell execution policy blocks the unsigned script that setup-python runs,
+      # so the job uses the runner's own Python 3.12 there.
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5
+        if: runner.os != 'Windows'
+        with:
+          python-version: '3.12'
+      - run: python --version
+      # The machine's Python is externally managed (PEP 668), so install into a job-local venv.
+      - name: Job virtual environment (Windows)
+        if: runner.os == 'Windows'
+        run: |
+          python -m venv "$env:RUNNER_TEMP\venv"
+          "$env:RUNNER_TEMP\venv\Scripts" | Out-File -Append -Encoding utf8 $env:GITHUB_PATH
+      - run: dotnet --list-sdks
+      - run: python scripts/qualify.py
+      - name: Package checksums
+        run: python -c "import hashlib, pathlib; [print(hashlib.sha256(p.read_bytes()).hexdigest(), p.name) for p in sorted(pathlib.Path('dist').iterdir())]"
+      # Artifact storage can run out of quota; the checksums above identify the packages either way.
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        if: always()
+        continue-on-error: true
+        with:
+          name: perturb-self-hosted-${{ matrix.os }}
+          retention-days: 7
+          if-no-files-found: ignore
+          path: |
+            dist/*.whl
+            dist/*.nupkg
+  python-versions:
+    # The supported floor and the newest release, on the Linux machine's uv-managed interpreters.
+    runs-on: [self-hosted, Linux, perturb]
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - name: Core gates on Python 3.11 and 3.13
+        run: |
+          export PATH="$HOME/.local/bin:$PATH"
+          for version in 3.11 3.13; do
+            venv="$RUNNER_TEMP/py$version"
+            uv venv --quiet --python "$version" "$venv"
+            uv pip install --quiet --python "$venv/bin/python" --require-hashes -r python/dev.lock
+            uv pip install --quiet --python "$venv/bin/python" --no-deps -e python
+            "$venv/bin/python" --version
+            "$venv/bin/python" -m mypy --config-file python/pyproject.toml python/perturb --exclude 'adapters[\\/]agent_framework\.py$'
+            "$venv/bin/python" -m pytest -q -p no:cacheprovider python/tests
+          done

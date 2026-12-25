@@ -1,0 +1,5 @@
+{"experiment": "ack-loss", "variant": "broken", "exit": 1, "seconds": 265}
+{"experiment": "ack-loss", "variant": "guarded", "exit": 0, "seconds": 317}
+{"experiment": "ack-loss", "variant": "fixed", "exit": 0, "seconds": 310}
+{"experiment": "model-outage", "variant": "broken", "exit": 0, "seconds": 293}
+{"experiment": "model-outage", "variant": "fixed", "exit": 0, "seconds": 309}

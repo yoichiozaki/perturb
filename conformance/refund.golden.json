@@ -1,0 +1,12 @@
+{
+  "broken": [
+    ["mark","verified"],["call","lookup"],["mark","eligible"],["call","issue_refund"],
+    ["commit","issue_refund"],["inject","response_loss"],["mark","uncertain"],
+    ["call","issue_refund"],["commit","issue_refund"],["mark","recovered"],["mark","resolved"]
+  ],
+  "fixed": [
+    ["mark","verified"],["call","lookup"],["mark","eligible"],["call","issue_refund"],
+    ["commit","issue_refund"],["inject","response_loss"],["mark","uncertain"],
+    ["call","status"],["mark","recovered"],["mark","resolved"]
+  ]
+}

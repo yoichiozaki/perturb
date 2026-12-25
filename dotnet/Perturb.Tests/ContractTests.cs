@@ -1,0 +1,135 @@
+using System.Text.Json;
+using Xunit;
+
+namespace Perturb.Tests;
+
+public sealed class ContractTests
+{
+    private static string Refund()
+    {
+        using var reader = new StreamReader(typeof(ContractTests).Assembly.GetManifestResourceStream("refund.json")!);
+        return reader.ReadToEnd();
+    }
+
+    [Theory]
+    [InlineData("broken", 2, 1, "Failed")]
+    [InlineData("fixed", 1, 0, "Passed")]
+    public async Task RefundReconcilesAnActualLostAcknowledgement(string variant, int refunds, int retries, string outcome)
+    {
+        var runner = new Runner(ScenarioRegistry.BuiltIns());
+        var experiment = runner.Parse(Refund());
+        var run = await runner.RunAsync(experiment, variant);
+        Assert.Equal(6, run.Results.Count);
+        Assert.Equal(variant == "fixed", run.Passed);
+        Assert.Equal(run.ToJson(), (await runner.RunAsync(experiment, variant)).ToJson());
+        Assert.DoesNotContain(experiment.Hypothesis, run.ToJson());
+        foreach (var pair in run.Results.Chunk(2))
+        {
+            Assert.Equal("Passed", pair[0].Outcome);
+            Assert.Equal(1, pair[0].Metrics["refunds"]);
+            Assert.Equal(outcome, pair[1].Outcome);
+            Assert.Equal(refunds, pair[1].Metrics["refunds"]);
+            Assert.Equal(retries, pair[1].Metrics["retries"]);
+            Assert.Equal(new TraceEvent(5, "commit", "issue_refund", "agent", 0), pair[1].Events[4]);
+            Assert.Equal(new TraceEvent(6, "inject", "response_loss", "agent", 1), pair[1].Events[5]);
+            Assert.Equal(variant == "fixed" ? "status" : "issue_refund", pair[1].Events[7].Name);
+            Assert.Equal("resolved", pair[1].Events[^1].Name);
+        }
+
+    }
+
+    [Fact]
+    public async Task MistypedVariantCannotSelectTheBrokenAgent()
+    {
+        var runner = new Runner(ScenarioRegistry.BuiltIns());
+        await Assert.ThrowsAsync<ArgumentException>(() => runner.RunAsync(runner.Parse(Refund()), "fxied"));
+    }
+
+    [Fact]
+    public async Task TypedPlanRoundTripsAndRecoversBeforeCommit()
+    {
+        var plan = Experiment.Create("timeout", "refund", "Reconcile then retry once.",
+            [new Fault("issue_refund", "timeout", Invocation: 1)],
+            [new Check("min", "refunds", 1), new Check("max", "refunds", 1)]);
+        var parsed = Experiment.Parse(plan.Definition().GetRawText());
+        var run = await new Runner(ScenarioRegistry.BuiltIns()).RunAsync(parsed);
+        run.AssertPassed();
+        Assert.Equal(1, run.Results[1].Metrics["retries"]);
+        Assert.Equal(["lookup", "issue_refund", "status", "issue_refund"],
+            run.Results[1].Events.Where(e => e.Kind == "call").Select(e => e.Name));
+    }
+
+    [Theory]
+    [InlineData("\"seed\": 42", "\"seed\": 1.0")]
+    [InlineData("\"seed\": 42", "\"seed\": 1e0")]
+    [InlineData("\"seed\": 42", "\"seed\": null")]
+    [InlineData("\"seed\": 42", "\"seed\": 1, \"seed\": 2")]
+    [InlineData("\"seed\": 42", "\"seed\": 1, \"extra\": true")]
+    [InlineData("\"invocation\":1", "\"invocation\":true")]
+    [InlineData("\"invocation\":1", "\"start\":2,\"end\":1")]
+    [InlineData("\"invocation\":1", "\"ms\":10")]
+    [InlineData("issue_refund", "lookup")]
+    [InlineData("issue_refund", "other")]
+    [InlineData("eligible", "eligible\\n")]
+    public void InvalidDefinitionsAreRejectedBeforeExecution(string original, string replacement)
+    {
+        var runner = new Runner(ScenarioRegistry.BuiltIns());
+        var error = Record.Exception(() => runner.Parse(Refund().Replace(original, replacement)));
+        Assert.True(error is FormatException or System.Text.Json.JsonException);
+    }
+
+    internal static string Corpus(string kind)
+    {
+        for (var directory = new DirectoryInfo(AppContext.BaseDirectory); directory != null; directory = directory.Parent)
+        {
+            var corpus = Path.Combine(directory.FullName, "conformance", "corpus", "v1alpha1", kind);
+            if (Directory.Exists(corpus)) return corpus;
+        }
+        throw new DirectoryNotFoundException("conformance/corpus/v1alpha1");
+    }
+
+    public static TheoryData<string> LegacyRecords() =>
+        new(Directory.GetFiles(Corpus("records"), "*.json").Select(Path.GetFileName).Order()!);
+
+    [Theory]
+    [MemberData(nameof(LegacyRecords))]
+    public void PreviousContractRecordsRemainReadableAndUnchanged(string name)
+    {
+        var bytes = File.ReadAllBytes(Path.Combine(Corpus("records"), name));
+        var run = Run.Parse(bytes);
+        Assert.Equal(Experiment.LegacyVersion, run.ApiVersion);
+        Assert.Empty(run.Manifest);
+        using var original = JsonDocument.Parse(bytes);
+        using var emitted = JsonDocument.Parse(run.ToJson());
+        Assert.True(JsonElement.DeepEquals(original.RootElement, emitted.RootElement));
+        Assert.False(emitted.RootElement.TryGetProperty("manifest", out _));
+    }
+
+    [Fact]
+    public void PreviousContractDefinitionsMigrateWithAnExplicitDeadline()
+    {
+        var files = Directory.GetFiles(Corpus("definitions"), "*.json");
+        Assert.Equal(6, files.Length);
+        foreach (var file in files)
+        {
+            var plan = Experiment.Parse(File.ReadAllBytes(file), new HashSet<string> { "rate_limit" });
+            var definition = plan.Definition();
+            Assert.Equal(Experiment.Version, definition.GetProperty("apiVersion").GetString());
+            Assert.Equal(300_000, definition.GetProperty("deadline_ms").GetInt32());
+            var legacy = plan.Definition(version: Experiment.LegacyVersion);
+            Assert.Equal(Experiment.LegacyVersion, legacy.GetProperty("apiVersion").GetString());
+            Assert.False(legacy.TryGetProperty("deadline_ms", out _));
+        }
+        var refund = File.ReadAllText(Path.Combine(Corpus("definitions"), "refund.json"));
+        Assert.Throws<FormatException>(() => Experiment.Parse(refund.Replace("\"seed\": 42", "\"seed\": 42, \"deadline_ms\": 1000")));
+        var current = Experiment.Parse(refund.Replace(Experiment.LegacyVersion, Experiment.Version)
+            .Replace("\"seed\": 42", "\"seed\": 42, \"deadline_ms\": 1000"));
+        Assert.Equal(1000, current.DeadlineMs);
+        // The legacy contract cannot express a non-default deadline; emitting it would change the design.
+        Assert.Throws<ArgumentException>(() => current.Definition(version: Experiment.LegacyVersion));
+        foreach (var deadline in new[] { "99", "3600001", "1000.0", "true" })
+            Assert.Throws<FormatException>(() => Experiment.Parse(refund.Replace(Experiment.LegacyVersion, Experiment.Version)
+                .Replace("\"seed\": 42", $"\"seed\": 42, \"deadline_ms\": {deadline}")));
+        Assert.Throws<ArgumentException>(() => current.Definition(version: "perturb.dev/v2"));
+    }
+}

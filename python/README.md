@@ -1,0 +1,30 @@
+# perturb-agents
+
+**Perturb — Chaos Engineering for AI Agents.** Inject failures. Observe behavior. Verify resilience.
+
+Perturb runs a clean control and a fault-injected treatment for every trial of a declarative JSON experiment. It records each tool call, observed commit, injection and business mark, and checks business invariants from independent evidence such as a ledger. A missed injection or missing metric is never counted as a pass.
+
+The core has no runtime dependencies and works offline with no API key. A .NET SDK with the same contract is published separately as `Perturb`.
+
+```python
+import asyncio
+from perturb import Experiment, run
+from perturb.scenarios import builtin
+
+plan = Experiment.load("experiments/refund.json")
+agent, operations = builtin("refund", "fixed")
+result = asyncio.run(
+    run(plan, agent, target="refund", operations=operations, variant="fixed")
+)
+result.assert_passed()
+```
+
+Optional adapters:
+
+| Extra | Module | Purpose |
+|---|---|---|
+| `agent-framework` | `perturb.adapters.agent_framework` | `PerturbMiddleware` routes Microsoft Agent Framework tool calls through a session |
+| `http` | `perturb.adapters.transport` | `FaultTransport` injects 429/500/503 and read timeouts under httpx-based model SDKs |
+| (pytest) | `perturb.adapters.pytest_plugin` | `perturb_report` fixture and `--perturb-out`, loaded automatically |
+
+Command line: `perturb init | validate | run | compare | report | replay`. See the project repository for the contract, documentation and known limitations.

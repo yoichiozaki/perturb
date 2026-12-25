@@ -1,0 +1,83 @@
+# Change log
+
+## Unreleased
+
+### Changed
+
+- The HTML report follows the [Fluent 2 design system](https://fluent2.microsoft.design/). Its colors, corner radii and shadows are the values of the Fluent web light and dark themes, its text sizes follow the Fluent type ramp, and its tables, badges, message bars, drop-down lists and buttons follow the Fluent UI components. The icons are inline SVG, so the report still loads nothing from the network, and its Content Security Policy still blocks every outside resource.
+- Message bars are colored by severity: check violations and regressions are errors; excluded treatments, comparison cautions and comparisons in which one side has no evaluable treatment are warnings; an improvement is a success only when the later run has no Failed row, and is otherwise informational.
+- Adding `?theme=light` or `?theme=dark` to the report's URL picks the theme; without it, the report follows the browser's color scheme. This replaces the undocumented `?scoutTheme=` parameter.
+- Reports written earlier keep their old design. `perturb report RECORD` writes a record's report again with the current template.
+
+### Fixed
+
+- Timeline markers in the report were drawn half outside their event's box, and the browser clipped them at the box's edge. Each event now draws its marker and its section of the connecting line inside its own box.
+
+## 1.0.0 — 2026-12-25
+
+First stable release of the contract and both SDKs. Built and verified on Windows 11 and Ubuntu 24.04; not published to a package registry.
+
+### Added
+
+- Contract `perturb.dev/v1`: a per-arm `deadline_ms` that ends a hung arm as Aborted, a provenance `manifest` in every record, and custom fault kinds registered by the host. See [ADR 0005](docs/adr/0005-contract-v1.md).
+- Comparison statistics: `perturb compare` and `report` write `comparison.json` with the change in treatment failure rate and its Newcombe 95% interval.
+- Python adapters: `PerturbMiddleware` for Microsoft Agent Framework tools, `FaultTransport` for httpx-based model clients, and a pytest plugin (`perturb_report` fixture, `--perturb-out`).
+- .NET adapters: `FaultHttpHandler` in `Perturb`, and the new `Perturb.Extensions.AI` package for `AIFunction` tools run by `FunctionInvokingChatClient`, including Agent Framework `ChatClientAgent`.
+- Event kind `note` (v1): a diagnostic that rules and checks ignore. `error_note` / `errorNote` on both HTTP adapters records real provider errors as notes, so a report separates the provider's own 429s and timeouts from injected ones without the observation changing a verdict. Added after live runs showed real rate limits changing outcomes.
+- Check kind `evaluator` (v1): `{"kind": "evaluator", "name": ...}` declares a host evaluator in the definition. Hosts register evaluators by name, and an undeclared or unregistered evaluator fails before any trial runs.
+- CLI exit codes: 0 passed, 1 a check was violated, 2 invalid input, 3 incomplete evidence (Aborted, Infrastructure Error, Not Exercised, Inconclusive or cancelled). JUnit marks only Failed arms as failures and every other non-passing arm as an error.
+- CLI `--stop-file PATH` and a cooperative first Ctrl+C, both ending the run with an Aborted arm and a written record. `--dry-run` prints the resolved plan for review.
+- CLI output explains every non-passing arm, for example `check-1 (max refunds 1, observed 2)`.
+- `planned` and `suppressed` in `stats.json`; `method` and `warnings` (`stopped_early`, `attrition`) in `comparison.json`.
+- The exception behind an Infrastructure Error or an unhandled fault stays in memory on each row (`Trial.error`, `Result.Error`) and appears in `assert_passed` / `AssertPassed` messages. Records never contain it.
+- C# `Reports.Write(after, directory, before)` writes the same report files as Python's `report`, and `Reports.Explain(row, run)` gives the CLI's one-line explanation. `run.ExitCode` and `exit_code(run)` compute the CLI exit code for SDK runs.
+- Reference LLM refund agents in both languages ([`integrations/agents`](integrations/agents)), run offline with a scripted model and live against Azure OpenAI with Microsoft Entra ID. A `guarded` variant pairs the fixed prompt with the non-idempotent tool, so a live run measures the model rather than the tool design. `live.py` runs the live batch from a worktree of the recorded commit, and `table.py` renders the documents' live results table from the records and checks it in the qualification gates.
+- A complete own-agent example in both languages ([`samples/first_agent.py`](samples/first_agent.py), [`samples/first-agent`](samples/first-agent)). The release gates run both against the built packages, require identical output, and fail if the README's copy drifts from the file.
+- A C# twin of the agent overhead benchmark ([`benchmarks/AgentOverhead`](benchmarks/AgentOverhead)), so adapter cost on a real Agent Framework turn is measured in both languages. The qualification gates build both .NET benchmarks. Both pair benchmarks also report the cost per pair in 100-trial runs, where a run's fixed setup is shared.
+- `ExperimentStopped` (Python) and `ExperimentStoppedException` (.NET), which frameworks cannot turn into an ordinary tool error.
+- `fingerprint` / `Experiment.Fingerprint` to identify a prompt in the manifest without storing it.
+- Compatibility corpus of 0.1.0 definitions and records, read by both test suites.
+- `scripts/qualify.py`, one gate runner for every CI system and operating system, and a workflow for self-hosted runners. It also rejects duplicate keys in workflow YAML and installs the build backend from hash-locked requirements.
+- Architecture fitness rules: a Python subpackage other than `adapters` needs a declared rule, and the .NET core namespace may not name its in-assembly adapters, which may use only the BCL and the core.
+- MIT license ([ADR 0004](docs/adr/0004-license.md)) and third-party notices.
+
+### Changed
+
+- Readers accept `perturb.dev/v1alpha1` and `perturb.dev/v1`; writers emit v1. A legacy record keeps its version when written back.
+- Run equality ignores the manifest, so Python and .NET records with the same evidence compare equal.
+- When an arm is both stopped and has unfinished children, Aborted takes precedence.
+- Report column headings no longer break inside words. The report shows notes, labels missing evidence as such, and states the comparison's warnings and its independence assumption.
+- Evaluators are no longer an unnamed list appended after the checks: Python `run(evaluators=...)` takes a mapping and C# `Runner(..., evaluators: ...)` a dictionary, keyed by the names the definition's evaluator checks use.
+- Host and adapter defects latch: an unregistered operation, a wrong capability, a nested operation, a missing write receipt, or a custom fault handler that raises ends the arm as Infrastructure Error even if a framework catches the exception. Error messages name the operation and the fix.
+- The deadline also covers joining the scenario's managed children (and disposing the scenario in .NET), so a child that ignores cancellation cannot hang a run. Cancelling the caller's token also cancels spawned children.
+- In .NET, an `OperationCanceledException` that escapes the scenario without the caller's token being cancelled ends the arm as Infrastructure Error instead of cancelling the whole run.
+- `delay` accepts up to 60,000 ms in v1, shorter than the deadline; v1alpha1 keeps its 1,000 ms limit.
+- The manifest refuses keys and values that look like credentials.
+- A report replaces each output file whole and removes a stale `comparison.json`.
+- The Python package's classifiers name Windows and Linux, the systems the release gates ran on, instead of "OS Independent".
+- The pytest plugin's output folder name ends with a digest of the test id, so long test ids cannot collide.
+
+### Fixed
+
+- A legacy definition with a non-default deadline or a custom fault kind can no longer be written in the legacy form, which would have silently changed the design. Legacy definitions with custom kinds or evaluator checks are rejected on load.
+- Replay rejects a record that omits a selected injection, including a selected `response_loss` after its commit.
+- Comparing two records with different executable definitions fails in the library, not only in the CLI.
+- The C# reference host fetched a new Entra ID token through the Azure CLI for every model request, which made its live runs about four times slower than Python's. It now reuses a token until shortly before expiry, as the Python host already did. Both hosts now exit with the CLI's exit codes.
+- The package consumer test maps vendor packages to the machine's own NuGet sources instead of hard-coding nuget.org, so it runs behind a package mirror.
+- The Python record reader rejects input with more JSON entries than any valid record before decoding it, so a small crafted file cannot use gigabytes of memory.
+- The .NET SDK serialized definitions, records, statistics and reports through reflection, so it threw `InvalidOperationException` in apps that turn reflection-based serialization off, as trimmed and Native AOT apps do. It now uses generated serialization contracts, the `Perturb` package is marked AOT-compatible so the build checks this, and both .NET test suites run with reflection-based serialization off.
+- Each .NET arm waited for a thread-pool hop after cancelling its deadline timer. Cancelling it synchronously cut the median cost of a one-trial pair in the benchmark from about 135 µs to about 87 µs.
+
+See [known limitations](docs/known-limitations.md) and the [migration guide](docs/compatibility.md#migrating-from-010).
+
+## 0.1.0 — local evaluation build, 2026-12-25
+
+Not published. No prior stable version.
+
+- Added independent Python and C# runtimes, CLIs, declarative `perturb.dev/v1alpha1` JSON contracts, paired controls and treatments, typed commit receipts and explicit non-pass outcomes.
+- Added business and temporal checks, bounded operation scheduling, host-bound interventions and evaluators, offline reports, record validation, replay and comparison.
+- Demonstrated refund reconciliation, conflicting policy evidence, approval invalidation and stale delegation. Added local Agent Framework and MCP execution with a scripted model transport and telemetry checks.
+- Added native and cross-language verification, package consumer tests, mutation gates, CI definitions and performance measurements.
+- Corrected pre-commit retry, stale approval, false settlement, impossible injection replay, mistyped built-in variants and misleading uncertainty estimates during qualification.
+
+See [open limitations](docs/known-limitations.md) and [upgrade policy](docs/compatibility.md) before adoption.

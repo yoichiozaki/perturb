@@ -1,0 +1,64 @@
+# Compatibility, migration and distribution
+
+## Version policy
+
+The `perturb-agents` wheel and the `Perturb`, `Perturb.Cli` and `Perturb.Extensions.AI` NuGet packages share one version and follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html). From 1.0.0:
+
+- A **patch** release fixes defects. It never changes the verdict of a valid experiment, the order in which faults are selected, how invocations are counted, or which outcome wins when several apply. Rejecting malformed input that was wrongly accepted counts as a fix.
+- A **minor** release adds features, such as a fault kind, a check kind or an adapter. Existing definitions and records keep their meaning.
+- A **major** release is required to remove or change a public API listed in [`conformance/api.json`](../conformance/api.json) or to change the meaning of a valid definition. It ships with migration notes.
+
+`conformance/fitness.py` compares the exported API of both SDKs and all adapters with the snapshot on every build, so an unintended change fails CI. The snapshot covers declarations, not every runtime behavior; the conformance vectors and the [compatibility corpus](#compatibility-corpus) cover behavior.
+
+## Contract versions
+
+The wire format has its own version, separate from the package version:
+
+| Contract | Packages that write it | Readers |
+|---|---|---|
+| `perturb.dev/v1alpha1` | 0.1.0 | 0.1.0 and 1.x |
+| `perturb.dev/v1` | 1.x | 1.x |
+
+Readers use case-sensitive keys and reject unknown fields. A new required field, a changed default or a changed event meaning needs a new contract version and migration fixtures. [ADR 0005](adr/0005-contract-v1.md) records what v1 added: a per-arm deadline, a provenance manifest, custom fault kinds and comparison statistics.
+
+## Migrating from 0.1.0
+
+1. Old definitions run unchanged. A `v1alpha1` definition executes under v1 with the default 300,000 ms deadline and produces a v1 record. `perturb validate` marks it as legacy.
+2. To move a definition to v1, change `apiVersion` to `perturb.dev/v1`. Add `deadline_ms` if an arm can take more than five minutes.
+3. Old records stay valid evidence. `replay`, `report` and `compare` read them, and re-emitting a record keeps its original version, because relabelling would alter evidence.
+4. Compare an old record with a new one only when the definitions are otherwise identical. A changed check or fault makes the comparison meaningless, whatever the statistics say.
+5. In code, `Run` gained `manifest` (Python) / `Manifest` (C#), and `run`/`RunAsync` gained an optional `manifest` argument. Code that only reads outcomes needs no change.
+6. Evaluators are named. Python `run(evaluators=...)` takes a mapping instead of a tuple, and the C# `Runner` constructor takes an `IReadOnlyDictionary<string, Evaluator>` instead of an `IEnumerable<Evaluator>`. Give each evaluator a name, register it under that name, and add `{"kind": "evaluator", "name": ...}` to the definition's checks; the definition must then use `perturb.dev/v1`. A registered evaluator without a check, or a check without a registered evaluator, fails before any trial runs.
+7. Python `evaluate(...)` takes the same `evaluators` mapping.
+8. The C# `Statistics` and `Comparison` records gained fields (`Planned`, `Suppressed`; `Method`, `Warnings`), so their positional constructors changed. Code that calls `Statistics.Compute` and `Comparison.Compute` needs no change. `Comparison.Compute` and Python `comparison` now reject records of different executable definitions with `ArgumentException` / `ValueError`.
+9. Exit code 3 is new: a run with no violated check that still did not pass (Aborted, Infrastructure Error, Not Exercised, Inconclusive) used to exit 1. CI steps that treated any non-zero code as failure need no change.
+10. A host defect that a framework swallowed, such as calling an unregistered operation, used to leave the arm's outcome to the checks. It now ends the arm as Infrastructure Error. Fix the wiring the message names.
+
+Records that 0.1.0 wrote with unnamed evaluators remain readable: their evaluator issues are numbered after the checks, and readers accept them as host-attested.
+
+## Compatibility corpus
+
+[`conformance/corpus/v1alpha1/`](../conformance/corpus/v1alpha1) freezes the six 0.1.0 definitions and the records both languages wrote from them. Both test suites read every record, check that writing it back reproduces the same JSON document, and check that each definition migrates to v1. Each future contract version adds its own frozen directory before release.
+
+## Upgrade procedure
+
+Archive the current definitions, records, package versions and dependency locks. Install the new packages side by side. Validate the definitions with the new CLI, replay the archived records, then re-run controls and treatments in an isolated environment and compare with `perturb compare`. Roll back to the archived packages if any difference has no explanation in the change log.
+
+## Dependencies and licenses
+
+The core packages have no runtime dependencies. The optional pieces and their licenses are listed in [THIRD-PARTY-NOTICES.md](../THIRD-PARTY-NOTICES.md). Every Python lock (`python/dev.lock`, `integrations/*/requirements.lock`) pins SHA-256 hashes and is generated with `uv pip compile --universal --generate-hashes`. Some package mirrors add MD5 hashes; remove them so that only SHA-256 remains. The adapter, test and integration projects restore from `packages.lock.json` files in locked mode; the core .NET projects have no package dependencies. Before upgrading a dependency, review its license and support status, regenerate the lock, and install it from a fresh environment with `--require-hashes`.
+
+The packages are MIT-licensed ([ADR 0004](adr/0004-license.md)).
+
+## Release process
+
+[`scripts/qualify.py`](../scripts/qualify.py), which every CI definition calls, builds the packages and checks them. A release candidate needs:
+
+1. a green run of `.github/workflows/self-hosted.yml` (Windows and Linux) or `ci.yml` (Windows, Linux and macOS) on the exact commit;
+2. packages built from that commit by `qualify.py`, which also runs `conformance/install.py` on them in a clean environment;
+3. the SHA-256 checksums of those packages, which CI runs print, recorded in [development status](development-status.md);
+4. an entry in [CHANGELOG.md](../CHANGELOG.md).
+
+The wheel is reproducible: because every text file is checked out with LF line endings, the same commit gives a byte-identical wheel on Windows and Linux. NuGet packages record their pack time, so their checksums differ from build to build.
+
+Signing, provenance attestation and publication to PyPI or nuget.org are not set up yet. They need registry accounts and are listed in the [roadmap](../ROADMAP.md).

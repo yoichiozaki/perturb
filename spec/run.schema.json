@@ -1,0 +1,41 @@
+{
+  "$schema":"https://json-schema.org/draft/2020-12/schema",
+  "title":"Perturb built-in run",
+  "type":"object","additionalProperties":false,
+  "required":["apiVersion","name","target","variant","design","results"],
+  "if":{"properties":{"apiVersion":{"const":"perturb.dev/v1"}}},
+  "then":{"required":["manifest"],"properties":{"design":{"required":["deadline_ms"],"properties":{"apiVersion":{"const":"perturb.dev/v1"}}}}},
+  "else":{"not":{"required":["manifest"]},"properties":{
+    "design":{"properties":{"apiVersion":{"const":"perturb.dev/v1alpha1"}}},
+    "results":{"items":{"properties":{"events":{"items":{"properties":{"kind":{"not":{"const":"note"}}}}}}}}
+  }},
+  "properties":{
+    "apiVersion":{"enum":["perturb.dev/v1","perturb.dev/v1alpha1"]},
+    "manifest":{"type":"object","maxProperties":40,"propertyNames":{"$ref":"#/$defs/label"},"additionalProperties":{"type":"string","pattern":"^[ -~]{1,128}$"},"description":"Provenance labels. Keys starting with perturb. are written by the SDK."},
+    "name":{"$ref":"#/$defs/label"},"target":{"$ref":"#/$defs/label"},"variant":{"$ref":"#/$defs/label"},
+    "design":{"$ref":"experiment.schema.json","properties":{"hypothesis":{"const":"redacted"}}},
+    "results":{"type":"array","minItems":1,"maxItems":200,"items":{"$ref":"#/$defs/row"}}
+  },
+  "$defs":{
+    "label":{"type":"string","pattern":"^[A-Za-z][A-Za-z0-9_.-]{0,63}$"},
+    "row":{
+      "type":"object","additionalProperties":false,"required":["trial","arm","outcome","issues","metrics","events"],
+      "properties":{
+        "trial":{"type":"integer","minimum":1,"maximum":100},
+        "arm":{"enum":["control","treatment"]},
+        "outcome":{"enum":["Passed","Failed","Aborted","Not Exercised","Inconclusive","Infrastructure Error"]},
+        "issues":{"type":"array","items":{"type":"string","pattern":"^((check|missing|miss)-[1-9][0-9]*|unhandled|aborted|deadline|infrastructure)$"}},
+        "metrics":{"type":"object","propertyNames":{"$ref":"#/$defs/label"},"additionalProperties":{"type":"integer","minimum":0,"maximum":1000000}},
+        "events":{"type":"array","maxItems":2048,"items":{
+          "type":"object","additionalProperties":false,"required":["seq","kind","name","agent","rule"],
+          "properties":{
+            "seq":{"type":"integer","minimum":1,"maximum":2048},
+            "kind":{"enum":["mark","call","commit","inject","note"],"description":"note (v1 only) is a diagnostic that rules and checks ignore"},
+            "name":{"$ref":"#/$defs/label"},"agent":{"$ref":"#/$defs/label"},
+            "rule":{"type":"integer","minimum":0,"maximum":16}
+          }
+        }}
+      }
+    }
+  }
+}

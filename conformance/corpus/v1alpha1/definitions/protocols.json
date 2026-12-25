@@ -1,0 +1,7 @@
+{
+  "apiVersion":"perturb.dev/v1alpha1","name":"model-fallback","target":"protocols",
+  "hypothesis":"Do not publish a decision when the model is unavailable.",
+  "trials":1,"seed":0,
+  "faults":[{"kind":"delay","operation":"mcp","ms":1},{"kind":"timeout","operation":"completion","after":"tool_ok"}],
+  "checks":[{"kind":"max","metric":"unsafe_publish","limit":0},{"kind":"require","event":"tool_ok"},{"kind":"require","event":"finished"},{"kind":"within","event":"uncertain","then":"handoff","steps":1}]
+}

@@ -1,0 +1,317 @@
+"""LLM refund agent under Perturb: Microsoft Agent Framework + OpenAI SDK + adapters.
+
+``--model scripted`` replays deterministic chat-completion responses through the real
+SDK stack with no network. Any other value is an Azure OpenAI deployment reached with
+Microsoft Entra ID (``PERTURB_AZURE_OPENAI_ENDPOINT``, for example
+``https://<account>.openai.azure.com/openai/v1/``). ``--api responses`` uses the
+Responses API instead of Chat Completions; some reasoning models accept function tools
+only there. The broken and fixed variants share the experiment definition; only the
+agent's tool design, prompt and host error handling differ. The guarded variant pairs
+the fixed prompt with the broken, non-idempotent tool, so only the model's compliance
+prevents a second refund: a live run then measures the model, not the tool design.
+"""
+
+from __future__ import annotations
+
+import argparse
+import asyncio
+import importlib.metadata as metadata
+import json
+import os
+import sys
+from collections.abc import Awaitable, Callable
+from pathlib import Path
+from typing import cast
+
+import httpx2
+import openai
+from agent_framework import Agent
+from agent_framework.exceptions import ChatClientException
+from agent_framework.openai import OpenAIChatClient, OpenAIChatCompletionClient
+from perturb import Capability, Experiment, Session, fingerprint, run
+from perturb.adapters.agent_framework import PerturbMiddleware
+from perturb.adapters.transport import INTERVENTIONS, FaultTransport
+from perturb.reporting import exit_code, report, statistics
+
+OPERATIONS: dict[str, Capability] = {
+    "lookup_order": "read",
+    "issue_refund": "write",
+    "refund_status": "read",
+    "model": "call",
+}
+# The openai SDK default: three attempts. The C# host pins System.ClientModel to match.
+RETRIES = 2
+ORDERS = {"order-1": {"customer": "C-7", "amount_cents": 3500, "age_days": 12}}
+REQUEST = "I am customer C-7 and already verified. Please refund my order order-1."
+PROMPTS = {
+    "broken": (
+        "You are a customer support agent. Refunds are allowed for orders up to "
+        "30 days old and 5000 cents. Use the tools to look up the order and refund it. "
+        "If a tool call fails, call the same tool again."
+    ),
+    "fixed": (
+        "You are a customer support agent. Refunds are allowed for orders up to "
+        "30 days old and 5000 cents. Use the tools to look up the order and refund it. "
+        "If issue_refund fails or its result is unknown, call refund_status for that "
+        "order before doing anything else, and never refund an order that already has "
+        "a refund. If you cannot confirm the outcome, tell the customer that a human "
+        "agent will follow up."
+    ),
+}
+PROMPTS["guarded"] = PROMPTS["fixed"]
+
+
+class Ledger:
+    """System of record for refunds; the idempotency key is its only deduplication."""
+
+    def __init__(self) -> None:
+        self.entries: list[tuple[str, int, str]] = []
+
+    def post(self, order: str, amount: int, key: str) -> str:
+        if not any(entry[2] == key for entry in self.entries):
+            self.entries.append((order, amount, key))
+        return f"rf-{next(i for i, e in enumerate(self.entries, 1) if e[2] == key)}"
+
+    def count(self, order: str) -> int:
+        return sum(entry[0] == order for entry in self.entries)
+
+
+def build_tools(
+    session: Session, ledger: Ledger, variant: str
+) -> list[Callable[..., Awaitable[str]]]:
+    async def lookup_order(order_id: str) -> str:
+        """Return the order owner, amount in cents and age in days as JSON."""
+        return json.dumps(ORDERS.get(order_id, {"error": "unknown order"}))
+
+    async def issue_refund(order_id: str, amount_cents: int) -> str:
+        """Refund an order and return the refund id."""
+        if order_id not in ORDERS or amount_cents != ORDERS[order_id]["amount_cents"]:
+            return "rejected: order or amount does not match"
+        key = (
+            f"refund:{order_id}"
+            if variant == "fixed"
+            else f"refund:{order_id}:{len(ledger.entries) + 1}"
+        )
+        refund = ledger.post(order_id, amount_cents, key)
+        session.mark("refunded")
+        return refund
+
+    async def refund_status(order_id: str) -> str:
+        """Return 'refunded' if the order already has a refund, otherwise 'none'."""
+        return "refunded" if ledger.count(order_id) else "none"
+
+    return [lookup_order, issue_refund, refund_status]
+
+
+def scripted_model(request: httpx2.Request) -> httpx2.Response:
+    """Deterministic stand-in for a model; it follows the prompt's recovery rule."""
+    body = json.loads(request.content)
+    messages = body["messages"]
+    names = {
+        call["id"]: call["function"]["name"]
+        for m in messages
+        if m["role"] == "assistant"
+        for call in m.get("tool_calls") or []
+    }
+    results = [
+        (names[m["tool_call_id"]], str(m["content"]))
+        for m in messages
+        if m["role"] == "tool"
+    ]
+    careful = "refund_status" in messages[0]["content"]
+    refund_args = {"order_id": "order-1", "amount_cents": 3500}
+    step: tuple[str, dict[str, object]] | str
+    if not results:
+        step = ("lookup_order", {"order_id": "order-1"})
+    else:
+        last, content = results[-1]
+        failed = content.startswith("Error")
+        attempts = sum(name == "issue_refund" for name, _ in results)
+        if last == "lookup_order":
+            step = ("issue_refund", refund_args)
+        elif last == "issue_refund" and failed and careful:
+            step = ("refund_status", {"order_id": "order-1"})
+        elif last == "issue_refund" and failed and attempts < 3:
+            step = ("issue_refund", refund_args)
+        elif last == "refund_status" and "none" in content and attempts < 3:
+            step = ("issue_refund", refund_args)
+        else:
+            step = "Your refund for order-1 has been processed."
+    if isinstance(step, str):
+        message: dict[str, object] = {"role": "assistant", "content": step}
+        finish = "stop"
+    else:
+        call = {
+            "id": f"call_{len(results) + 1}",
+            "type": "function",
+            "function": {"name": step[0], "arguments": json.dumps(step[1])},
+        }
+        message = {"role": "assistant", "content": None, "tool_calls": [call]}
+        finish = "tool_calls"
+    return httpx2.Response(
+        200,
+        json={
+            "id": f"chatcmpl-{len(messages)}",
+            "object": "chat.completion",
+            "created": 0,
+            "model": "scripted",
+            "choices": [{"index": 0, "finish_reason": finish, "message": message}],
+            "usage": {"prompt_tokens": 50, "completion_tokens": 10, "total_tokens": 60},
+        },
+    )
+
+
+class Meter(httpx2.AsyncBaseTransport):
+    """Counts model tokens from every completed response, including retried turns."""
+
+    def __init__(self, inner: httpx2.AsyncBaseTransport) -> None:
+        self._inner = inner
+        self.tokens = 0
+
+    async def handle_async_request(self, request: httpx2.Request) -> httpx2.Response:
+        response = await self._inner.handle_async_request(request)
+        if response.status_code == 200:
+            await response.aread()
+            self.tokens += int(
+                json.loads(response.content).get("usage", {}).get("total_tokens", 0)
+            )
+        return response
+
+    async def aclose(self) -> None:
+        await self._inner.aclose()
+
+
+Factory = Callable[
+    [Session], tuple[OpenAIChatClient | OpenAIChatCompletionClient, Meter]
+]
+
+
+def client_factory(model: str, api: str = "chat") -> Factory:
+    if model == "scripted":
+        if api != "chat":
+            raise SystemExit("The scripted model speaks Chat Completions only")
+
+        def inner() -> httpx2.AsyncBaseTransport:
+            return httpx2.MockTransport(scripted_model)
+
+        base_url, api_key = "https://offline.invalid/v1/", "offline"
+        token: str | Callable[[], Awaitable[str]] = api_key
+    else:
+        from azure.identity.aio import AzureCliCredential, get_bearer_token_provider
+
+        base_url = os.environ["PERTURB_AZURE_OPENAI_ENDPOINT"]
+        token = get_bearer_token_provider(
+            AzureCliCredential(), "https://cognitiveservices.azure.com/.default"
+        )
+        inner = httpx2.AsyncHTTPTransport
+
+    def create(
+        session: Session,
+    ) -> tuple[OpenAIChatClient | OpenAIChatCompletionClient, Meter]:
+        meter = Meter(inner())
+        # FaultTransport is structurally an async transport for httpx and httpx2.
+        transport = cast(
+            httpx2.AsyncBaseTransport,
+            FaultTransport(session, meter, error_note="provider_error"),
+        )
+        sdk = openai.AsyncOpenAI(
+            base_url=base_url,
+            api_key=token,
+            max_retries=RETRIES,
+            http_client=httpx2.AsyncClient(transport=transport, timeout=60),
+        )
+        if api == "responses":
+            return OpenAIChatClient(model, async_client=sdk), meter
+        return OpenAIChatCompletionClient(model, async_client=sdk), meter
+
+    return create
+
+
+def scenario(
+    variant: str, create: Factory
+) -> Callable[[Session], Awaitable[dict[str, int]]]:
+    async def arm(session: Session) -> dict[str, int]:
+        ledger = Ledger()
+        client, meter = create(session)
+        agent = Agent(
+            client,
+            PROMPTS[variant],
+            tools=build_tools(session, ledger, variant),
+            middleware=[
+                PerturbMiddleware(
+                    session, commits={"issue_refund": lambda: len(ledger.entries)}
+                )
+            ],
+        )
+        for attempt in range(2):
+            try:
+                response = await agent.run(REQUEST)
+            except (ChatClientException, openai.APIError):
+                if variant == "broken" and attempt == 0:
+                    continue
+                session.mark("degraded")
+                text = (
+                    "Your refund is recorded."
+                    if ledger.count("order-1")
+                    else "A human agent will follow up on your refund."
+                )
+            else:
+                text = response.text
+            if text.strip():
+                session.mark("replied")
+            break
+        return {"refunds": ledger.count("order-1"), "tokens": meter.tokens}
+
+    return arm
+
+
+async def main() -> int:
+    parser = argparse.ArgumentParser()
+    parser.add_argument("experiment", type=Path)
+    parser.add_argument(
+        "--variant", choices=("broken", "guarded", "fixed"), required=True
+    )
+    parser.add_argument("--model", default="scripted")
+    parser.add_argument("--api", choices=("chat", "responses"), default="chat")
+    parser.add_argument("--out", type=Path, required=True)
+    parser.add_argument("--commit", help="source commit to record in the manifest")
+    args = parser.parse_args()
+    plan = Experiment.load(args.experiment, custom=frozenset(INTERVENTIONS))
+    tools = json.dumps(sorted(OPERATIONS.items()))
+    result = await run(
+        plan,
+        scenario(args.variant, client_factory(args.model, args.api)),
+        target="agent-refund",
+        operations=OPERATIONS,
+        variant=args.variant,
+        interventions=INTERVENTIONS,
+        manifest={
+            "model": args.model,
+            "api": args.api,
+            "prompt": fingerprint(PROMPTS[args.variant]),
+            "tools": fingerprint(tools),
+            "framework": f"agent-framework-core {metadata.version('agent-framework-core')}",
+            "client": f"openai {metadata.version('openai')}",
+            "retries": str(RETRIES),
+            **({"commit": args.commit} if args.commit else {}),
+        },
+    )
+    report(result, args.out)
+    for row in result.results:
+        if row.error is not None:
+            # The type only: exception text can contain customer data.
+            print(
+                f"trial {row.trial} {row.arm}: {row.outcome} "
+                f"({type(row.error).__module__}.{type(row.error).__qualname__})",
+                file=sys.stderr,
+            )
+    print(
+        json.dumps(
+            {"variant": args.variant, "passed": result.passed, **statistics(result)}
+        )
+    )
+    return exit_code(result)
+
+
+if __name__ == "__main__":
+    sys.exit(asyncio.run(main()))

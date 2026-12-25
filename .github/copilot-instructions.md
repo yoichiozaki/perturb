@@ -1,0 +1,3 @@
+# Perturb change policy
+
+Follow [AGENTS.md](../AGENTS.md) and [CONTRIBUTING.md](../CONTRIBUTING.md). Use English for project content. Keep the native SDKs independent and semantically equivalent. Exercise both the broken and corrected workflow against one definition. Use the ledger or an independent state probe, not a fluent agent response, to judge effects. Preserve cancellation, arm isolation, strict validation and explicit non-pass outcomes. Do not introduce remote calls into defaults, record private payloads, weaken checks or publish packages. For changes to a protocol boundary, state precisely which real SDK paths and which fixtures ran.

@@ -1,0 +1,15 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <PackageId>Perturb.Cli</PackageId>
+    <PackageReadmeFile>README.md</PackageReadmeFile>
+    <Description>Run Perturb resilience experiments locally.</Description>
+    <PackAsTool>true</PackAsTool>
+    <ToolCommandName>perturb</ToolCommandName>
+  </PropertyGroup>
+  <ItemGroup>
+    <ProjectReference Include="..\Perturb\Perturb.csproj" />
+    <None Include="..\README.md" Pack="true" PackagePath="\" />
+    <EmbeddedResource Include="..\..\experiments\refund.json" LogicalName="refund.json" />
+  </ItemGroup>
+</Project>

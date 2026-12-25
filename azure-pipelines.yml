@@ -1,0 +1,19 @@
+trigger:
+  - main
+pool:
+  vmImage: ubuntu-latest
+steps:
+  - task: UsePythonVersion@0
+    inputs:
+      versionSpec: '3.12'
+  - task: UseDotNet@2
+    inputs:
+      version: '10.0.x'
+  - script: python scripts/qualify.py
+    displayName: Run every qualification gate
+  - task: PublishTestResults@2
+    condition: succeededOrFailed()
+    inputs:
+      testResultsFormat: JUnit
+      testResultsFiles: 'artifacts/parity/*/junit.xml'
+      failTaskOnFailedTests: true

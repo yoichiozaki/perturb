@@ -1,0 +1,12 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <PackageId>Perturb</PackageId>
+    <PackageReadmeFile>README.md</PackageReadmeFile>
+    <Description>Deterministic local fault injection and trace checks for agent workflows.</Description>
+    <IsAotCompatible>true</IsAotCompatible>
+  </PropertyGroup>
+  <ItemGroup>
+    <None Include="..\README.md" Pack="true" PackagePath="\" />
+    <EmbeddedResource Include="..\..\python\perturb\report.html" LogicalName="report.html" />
+  </ItemGroup>
+</Project>

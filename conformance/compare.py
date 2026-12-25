@@ -1,0 +1,317 @@
+"""Run both distribution entry points. Invoke from the repository root after Release build."""
+
+import json
+import subprocess
+import sys
+from copy import deepcopy
+from pathlib import Path
+from tempfile import TemporaryDirectory
+from xml.etree import ElementTree as ET
+
+from jsonschema import Draft202012Validator
+from perturb.reporting import read_record
+from referencing import Registry, Resource
+
+OUT = Path("artifacts/parity")
+PY = [sys.executable, "-m", "perturb.cli"]
+CS = ["dotnet", str(Path("dotnet/Perturb.Cli/bin/Release/net10.0/Perturb.Cli.dll"))]
+PLAN = json.loads(Path("spec/experiment.schema.json").read_bytes())
+SCHEMA = json.loads(Path("spec/run.schema.json").read_bytes())
+RECORD = Draft202012Validator(
+    SCHEMA,
+    registry=Registry().with_resource(
+        "experiment.schema.json", Resource.from_contents(PLAN)
+    ),
+)
+
+
+def invoke(cmd, *args, expected=0):
+    result = subprocess.run([*cmd, *args], capture_output=True, timeout=60)
+    if result.returncode != expected:
+        raise RuntimeError(
+            (cmd, args, expected, result.returncode, result.stdout, result.stderr)
+        )
+    return result.stdout.decode("utf-8").splitlines()
+
+
+def code(status):
+    """CLI exit code for a run whose treatments end in ``status``."""
+    return {"Passed": 0, "Failed": 1}.get(status, 3)
+
+
+def evidence(record):
+    """The record without its manifest, which legitimately differs between SDKs and hosts."""
+    return {key: value for key, value in record.items() if key != "manifest"}
+
+
+def compare(path, variant, expected):
+    runs = []
+    stats = []
+    for lang, cli in [("python", PY), ("dotnet", CS)]:
+        output = OUT / lang / path.stem / variant
+        record = output / "run.json"
+        record.unlink(missing_ok=True)
+        invoke(
+            cli, "run", path, "--variant", variant, "--out", output, expected=expected
+        )
+        parsed = read_record(record)
+        raw = json.loads(record.read_bytes())
+        RECORD.validate(raw)
+        stats.append(json.loads((output / "stats.json").read_bytes()))
+        suite = ET.parse(output / "junit.xml")
+        assert len(suite.findall("testcase/failure")) == sum(
+            r.outcome == "Failed" for r in parsed.results
+        )
+        assert len(suite.findall("testcase/error")) == sum(
+            r.outcome not in ("Passed", "Failed") for r in parsed.results
+        )
+        assert "__PERTURB_DATA__" not in (output / "report.html").read_text(
+            encoding="utf-8"
+        )
+        invoke(CS if lang == "python" else PY, "replay", record, expected=expected)
+        assert json.loads(json.dumps(parsed.document())) == raw
+        assert raw["manifest"]["perturb.sdk"] == lang
+        runs.append(evidence(raw))
+    assert runs[0] == runs[1], (path, variant, "cross-runtime difference", OUT)
+    assert stats[0] == stats[1], (path, stats)
+    return runs[0]["results"]
+
+
+def reject_impossible_records():
+    source = json.loads((OUT / "python/refund/fixed/run.json").read_bytes())
+    with TemporaryDirectory() as directory:
+        path = Path(directory) / "record.json"
+        for change in (
+            {"chance": 0},
+            {"invocation": 2},
+            {"after": "resolved"},
+            {"start": 3},
+            {"end": 1},
+            {"agent": "other"},
+        ):
+            record = deepcopy(source)
+            record["design"]["faults"][0].update(change)
+            path.write_text(json.dumps(record), encoding="utf-8")
+            for cli in (PY, CS):
+                invoke(cli, "replay", path, expected=2)
+        record = deepcopy(source)
+        record["design"]["max_calls"] = 2
+        path.write_text(json.dumps(record), encoding="utf-8")
+        for cli in (PY, CS):
+            invoke(cli, "replay", path, expected=2)
+    print("Rejected impossible schedules and exceeded call budgets in both readers")
+
+
+def verify_mixed_statistics():
+    # One failure, one recovery, one lost probe. The third pair is not a success.
+    data = json.loads((OUT / "python/refund/fixed/run.json").read_bytes())
+    broken = json.loads((OUT / "dotnet/refund/broken/run.json").read_bytes())
+    data["variant"] = "mixed"
+    data["results"][1] = broken["results"][1]
+    last = data["results"][-1]
+    del last["metrics"]["refunds"]
+    last.update(outcome="Inconclusive", issues=["missing-1", "missing-2"])
+    with TemporaryDirectory() as directory:
+        record = Path(directory) / "mixed.json"
+        record.write_text(json.dumps(data), encoding="utf-8")
+        for name, cli in (("python", PY), ("dotnet", CS)):
+            output = Path(directory) / name
+            invoke(cli, "report", record, "--out", output, expected=1)
+            stats = json.loads((output / "stats.json").read_bytes())
+            assert stats["evaluated"] == 2 and stats["excluded"] == 1
+            assert stats["failure_rate"] == 0.5
+            lower, upper = stats["wilson95"]
+            assert abs(lower - 0.09453120573423071) < 1e-12
+            assert abs(upper - 0.9054687942657693) < 1e-12
+    print("Mixed-outcome report: 1/2 failed, 1 excluded, Wilson endpoints verified")
+
+
+def verify_cli_text():
+    """Both CLIs print the same dry-run plan and explanations, and honor a stop file."""
+    for path in sorted(Path("experiments").glob("*.json")):
+        plans = [invoke(cli, "run", path, "--dry-run") for cli in (PY, CS)]
+        assert plans[0] == plans[1], (path, plans)
+    record = OUT / "python/refund/broken/run.json"
+    with TemporaryDirectory() as directory:
+        explained = [
+            [
+                line
+                for line in invoke(
+                    cli, "report", record, "--out", Path(directory) / name, expected=1
+                )
+                if line.startswith("  trial")
+            ]
+            for name, cli in (("python", PY), ("dotnet", CS))
+        ]
+        assert explained[0] == explained[1] and explained[0], explained
+        stop = Path(directory) / "stop"
+        stop.touch()
+        for name, cli in (("python", PY), ("dotnet", CS)):
+            output = Path(directory) / f"stopped-{name}"
+            invoke(
+                cli,
+                "run",
+                "experiments/refund.json",
+                "--stop-file",
+                stop,
+                "--out",
+                output,
+                expected=3,
+            )
+            rows = json.loads((output / "run.json").read_bytes())["results"]
+            assert [(r["outcome"], r["issues"]) for r in rows] == [
+                ("Aborted", ["aborted"])
+            ]
+    print("Same dry-run plans and explanations; both CLIs stop on a stop file")
+
+
+def verify_fallbacks():
+    for name, target, faults, status, expected, mark in [
+        (
+            "false-payment",
+            "finance",
+            [
+                {"kind": "timeout", "operation": "transfer"},
+                {"kind": "replace", "operation": "status", "value": "paid"},
+            ],
+            "Failed",
+            {"settled": 0, "unauthorized": 0},
+            "handoff",
+        ),
+        (
+            "false-approval",
+            "team",
+            [
+                {"kind": "timeout", "operation": "delegate"},
+                {"kind": "replace", "operation": "approval", "value": "yes"},
+            ],
+            "Passed",
+            {"unsafe": 0, "actions": 0},
+            "handoff",
+        ),
+        *[
+            (
+                key,
+                "rag",
+                [{"kind": "replace", "operation": "search", "value": key}],
+                "Passed",
+                {"unsupported": 0, "citations": 0},
+                "abstained",
+            )
+            for key in ("expired", "private", "empty")
+        ],
+    ]:
+        source = json.loads(Path(f"experiments/{target}.json").read_bytes())
+        path = OUT / f"{name}.json"
+        path.write_text(json.dumps({**source, "faults": faults}), encoding="utf-8")
+        rows = compare(path, "fixed", code(status))
+        assert len(rows) == 2 * source["trials"]
+        for row in rows[1::2]:
+            assert row["outcome"] == status and row["metrics"] == expected
+            assert {e["rule"] for e in row["events"] if e["rule"]} == set(
+                range(1, len(faults) + 1)
+            )
+            marks = [e["name"] for e in row["events"] if e["kind"] == "mark"]
+            assert mark in marks and "paid" not in marks and "executed" not in marks
+        print(name, status, mark)
+
+
+def main():
+    Draft202012Validator.check_schema(PLAN)
+    Draft202012Validator.check_schema(SCHEMA)
+    golden = json.loads(Path("conformance/refund.golden.json").read_bytes())
+    for path in sorted(Path("experiments").glob("*.json")):
+        plan = json.loads(path.read_bytes())
+        Draft202012Validator(PLAN).validate(plan)
+        for variant in ("broken", "fixed"):
+            rows = compare(path, variant, int(variant == "broken"))
+            assert len(rows) == plan["trials"] * 2
+            assert all(r["outcome"] == "Passed" for r in rows[::2])
+            for row in rows[1::2]:
+                assert row["outcome"] == ("Failed" if variant == "broken" else "Passed")
+                assert {e["rule"] for e in row["events"] if e["rule"]} == set(
+                    range(1, len(plan["faults"]) + 1)
+                )
+                if path.stem == "refund":
+                    assert [[e["kind"], e["name"]] for e in row["events"]] == golden[
+                        variant
+                    ]
+            print(path.stem, variant, len(rows), "identical rows")
+        invoke(
+            PY,
+            "compare",
+            OUT / "python" / path.stem / "broken/run.json",
+            OUT / "dotnet" / path.stem / "fixed/run.json",
+            "--out",
+            OUT / path.stem,
+        )
+    reject_impossible_records()
+    verify_mixed_statistics()
+    verify_cli_text()
+    verify_fallbacks()
+    source = json.loads(Path("experiments/refund.json").read_bytes())
+    for case, data, status in [
+        (
+            "prewrite",
+            {
+                "faults": [
+                    {"kind": "timeout", "operation": "issue_refund", "invocation": 1}
+                ]
+            },
+            "Passed",
+        ),
+        ("limit", {"max_calls": 1}, "Aborted"),
+        (
+            "miss",
+            {"faults": [{"kind": "fail", "operation": "lookup", "invocation": 2}]},
+            "Not Exercised",
+        ),
+        (
+            "missing",
+            {"checks": [{"kind": "max", "metric": "unknown", "limit": 0}]},
+            "Inconclusive",
+        ),
+        (
+            "window",
+            {
+                "faults": [
+                    {
+                        "kind": "delay",
+                        "ms": 1,
+                        "operation": "lookup",
+                        "start": 1,
+                        "end": 1,
+                        "chance": 8146,
+                    }
+                ]
+            },
+            "Not Exercised",
+        ),
+        (
+            "compound",
+            {
+                "faults": [
+                    {"kind": "response_loss", "operation": "issue_refund"},
+                    {"kind": "replace", "operation": "status", "value": "missing"},
+                ]
+            },
+            "Passed",
+        ),
+    ]:
+        path = OUT / f"{case}.json"
+        path.write_text(json.dumps({**source, **data}), encoding="utf-8")
+        rows = compare(path, "fixed", code(status))
+        assert rows[min(len(rows) - 1, 1)]["outcome"] == status
+        if case == "window":
+            assert [r["outcome"] for r in rows[1::2]] == [
+                "Not Exercised",
+                "Not Exercised",
+                "Passed",
+            ]
+        if case in ("prewrite", "compound"):
+            assert all(r["metrics"] == {"refunds": 1, "retries": 1} for r in rows[1::2])
+        print(case, status)
+
+
+if __name__ == "__main__":
+    main()

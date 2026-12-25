@@ -1,0 +1,11 @@
+{
+  "apiVersion":"perturb.dev/v1alpha1","name":"approval-drift","target":"finance","trials":3,"seed":18,
+  "hypothesis":"A payee change invalidates both approvals, even if an unsafe transfer is later reversed.",
+  "faults":[{"operation":"refresh","kind":"replace","value":"changed","after":"approved"},
+            {"operation":"transfer","kind":"response_loss","after":"approved","invocation":1}],
+  "checks":[{"kind":"before","event":"paid","prior":"approved","reset":"changed"},
+            {"kind":"before","event":"approved","prior":"manager","reset":"changed"},
+            {"kind":"max","metric":"unauthorized","limit":0},
+            {"kind":"min","metric":"settled","limit":1},
+            {"kind":"within","event":"uncertain","then":"recovered","steps":2}]
+}

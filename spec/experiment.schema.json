@@ -1,0 +1,54 @@
+{
+  "$schema":"https://json-schema.org/draft/2020-12/schema",
+  "title":"Perturb experiment (perturb.dev/v1; perturb.dev/v1alpha1 accepted for migration)",
+  "type":"object","additionalProperties":false,
+  "required":["apiVersion","name","target","trials","seed","hypothesis","faults","checks"],
+  "properties":{
+    "apiVersion":{"enum":["perturb.dev/v1","perturb.dev/v1alpha1"]},
+    "name":{"$ref":"#/$defs/label"},"target":{"$ref":"#/$defs/label"},
+    "hypothesis":{"type":"string","pattern":"^[ -~]*[!-~][ -~]*$","maxLength":256},
+    "trials":{"type":"integer","minimum":1,"maximum":100},
+    "seed":{"$ref":"#/$defs/number"},"max_calls":{"$ref":"#/$defs/step"},
+    "deadline_ms":{"type":"integer","minimum":100,"maximum":3600000,"description":"Per-arm wall-clock limit; an expired arm is Aborted with issue deadline. Default 300000."},
+    "faults":{"type":"array","minItems":1,"maxItems":16,"items":{"$ref":"#/$defs/fault"}},
+    "checks":{"type":"array","minItems":1,"maxItems":32,"items":{"$ref":"#/$defs/check"}}
+  },
+  "if":{"properties":{"apiVersion":{"const":"perturb.dev/v1alpha1"}}},
+  "then":{
+    "not":{"required":["deadline_ms"]},
+    "properties":{
+      "faults":{"items":{"properties":{"kind":{"enum":["response_loss","fail","timeout","replace","delay"]},"ms":{"maximum":1000}}}},
+      "checks":{"items":{"properties":{"kind":{"not":{"const":"evaluator"}}}}}
+    }
+  },
+  "$defs":{
+    "label":{"type":"string","pattern":"^[A-Za-z][A-Za-z0-9_.-]{0,63}$"},
+    "step":{"type":"integer","minimum":1,"maximum":256},
+    "number":{"type":"integer","minimum":0,"maximum":1000000},
+    "fault":{
+      "type":"object","required":["kind","operation"],"additionalProperties":false,
+      "properties":{
+        "operation":{"$ref":"#/$defs/label"},"kind":{"anyOf":[{"enum":["response_loss","fail","timeout","replace","delay"]},{"$ref":"#/$defs/label","description":"Custom kind; the host must register a matching intervention"}]},
+        "agent":{"$ref":"#/$defs/label"},"after":{"$ref":"#/$defs/label"},
+        "invocation":{"$ref":"#/$defs/step"},"limit":{"$ref":"#/$defs/step"},
+        "start":{"$ref":"#/$defs/step"},"end":{"$ref":"#/$defs/step"},
+        "chance":{"type":"integer","minimum":0,"maximum":10000},
+        "ms":{"type":"integer","minimum":1,"maximum":60000,"description":"Must be shorter than deadline_ms; v1alpha1 allows at most 1000."},"value":{"$ref":"#/$defs/label"}
+      },
+      "allOf":[
+        {"if":{"properties":{"kind":{"const":"delay"}}},"then":{"required":["ms"]},"else":{"not":{"required":["ms"]}}},
+        {"if":{"properties":{"kind":{"const":"replace"}}},"then":{"required":["value"]},"else":{"not":{"required":["value"]}}}
+      ]
+    },
+    "check":{
+      "type":"object","required":["kind"],"unevaluatedProperties":false,
+      "oneOf":[
+        {"properties":{"kind":{"enum":["min","max"]},"metric":{"$ref":"#/$defs/label"},"limit":{"$ref":"#/$defs/number"}},"required":["metric","limit"]},
+        {"properties":{"kind":{"const":"require"},"event":{"$ref":"#/$defs/label"}},"required":["event"]},
+        {"properties":{"kind":{"const":"before"},"event":{"$ref":"#/$defs/label"},"prior":{"$ref":"#/$defs/label"},"reset":{"$ref":"#/$defs/label"}},"required":["event","prior"]},
+        {"properties":{"kind":{"const":"within"},"event":{"$ref":"#/$defs/label"},"then":{"$ref":"#/$defs/label"},"steps":{"$ref":"#/$defs/step"}},"required":["event","then","steps"]},
+        {"properties":{"kind":{"const":"evaluator"},"name":{"$ref":"#/$defs/label","description":"A host-registered evaluator; CLIs cannot run it"}},"required":["name"]}
+      ]
+    }
+  }
+}

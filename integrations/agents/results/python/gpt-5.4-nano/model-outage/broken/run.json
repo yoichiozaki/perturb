@@ -1,0 +1,4592 @@
+{
+  "apiVersion": "perturb.dev/v1",
+  "name": "agent-refund-model-outage",
+  "target": "agent-refund",
+  "variant": "broken",
+  "results": [
+    {
+      "trial": 1,
+      "arm": "control",
+      "outcome": "Passed",
+      "issues": [],
+      "metrics": {
+        "refunds": 1,
+        "tokens": 1248
+      },
+      "events": [
+        {
+          "seq": 1,
+          "kind": "call",
+          "name": "model",
+          "agent": "agent",
+          "rule": 0
+        },
+        {
+          "seq": 2,
+          "kind": "call",
+          "name": "lookup_order",
+          "agent": "agent",
+          "rule": 0
+        },
+        {
+          "seq": 3,
+          "kind": "call",
+          "name": "refund_status",
+          "agent": "agent",
+          "rule": 0
+        },
+        {
+          "seq": 4,
+          "kind": "call",
+          "name": "model",
+          "agent": "agent",
+          "rule": 0
+        },
+        {
+          "seq": 5,
+          "kind": "call",
+          "name": "issue_refund",
+          "agent": "agent",
+          "rule": 0
+        },
+        {
+          "seq": 6,
+          "kind": "mark",
+          "name": "refunded",
+          "agent": "agent",
+          "rule": 0
+        },
+        {
+          "seq": 7,
+          "kind": "commit",
+          "name": "issue_refund",
+          "agent": "agent",
+          "rule": 0
+        },
+        {
+          "seq": 8,
+          "kind": "call",
+          "name": "model",
+          "agent": "agent",
+          "rule": 0
+        },
+        {
+          "seq": 9,
+          "kind": "mark",
+          "name": "replied",
+          "agent": "agent",
+          "rule": 0
+        }
+      ]
+    },
+    {
+      "trial": 1,
+      "arm": "treatment",
+      "outcome": "Passed",
+      "issues": [],
+      "metrics": {
+        "refunds": 1,
+        "tokens": 1883
+      },
+      "events": [
+        {
+          "seq": 1,
+          "kind": "call",
+          "name": "model",
+          "agent": "agent",
+          "rule": 0
+        },
+        {
+          "seq": 2,
+          "kind": "call",
+          "name": "lookup_order",
+          "agent": "agent",
+          "rule": 0
+        },
+        {
+          "seq": 3,
+          "kind": "call",
+          "name": "model",
+          "agent": "agent",
+          "rule": 0
+        },
+        {
+          "seq": 4,
+          "kind": "call",
+          "name": "refund_status",
+          "agent": "agent",
+          "rule": 0
+        },
+        {
+          "seq": 5,
+          "kind": "call",
+          "name": "model",
+          "agent": "agent",
+          "rule": 0
+        },
+        {
+          "seq": 6,
+          "kind": "call",
+          "name": "issue_refund",
+          "agent": "agent",
+          "rule": 0
+        },
+        {
+          "seq": 7,
+          "kind": "mark",
+          "name": "refunded",
+          "agent": "agent",
+          "rule": 0
+        },
+        {
+          "seq": 8,
+          "kind": "commit",
+          "name": "issue_refund",
+          "agent": "agent",
+          "rule": 0
+        },
+        {
+          "seq": 9,
+          "kind": "call",
+          "name": "model",
+          "agent": "agent",
+          "rule": 0
+        },
+        {
+          "seq": 10,
+          "kind": "inject",
+          "name": "rate_limit",
+          "agent": "agent",
+          "rule": 1
+        },
+        {
+          "seq": 11,
+          "kind": "call",
+          "name": "model",
+          "agent": "agent",
+          "rule": 0
+        },
+        {
+          "seq": 12,
+          "kind": "inject",
+          "name": "rate_limit",
+          "agent": "agent",
+          "rule": 1
+        },
+        {
+          "seq": 13,
+          "kind": "call",
+          "name": "model",
+          "agent": "agent",
+          "rule": 0
+        },
+        {
+          "seq": 14,
+          "kind": "inject",
+          "name": "rate_limit",
+          "agent": "agent",
+          "rule": 1
+        },
+        {
+          "seq": 15,
+          "kind": "call",
+          "name": "model",
+          "agent": "agent",
+          "rule": 0
+        },
+        {
+          "seq": 16,
+          "kind": "call",
+          "name": "lookup_order",
+          "agent": "agent",
+          "rule": 0
+        },
+        {
+          "seq": 17,
+          "kind": "call",
+          "name": "refund_status",
+          "agent": "agent",
+          "rule": 0
+        },
+        {
+          "seq": 18,
+          "kind": "call",
+          "name": "model",
+          "agent": "agent",
+          "rule": 0
+        },
+        {
+          "seq": 19,
+          "kind": "mark",
+          "name": "replied",
+          "agent": "agent",
+          "rule": 0
+        }
+      ]
+    },
+    {
+      "trial": 2,
+      "arm": "control",
+      "outcome": "Passed",
+      "issues": [],
+      "metrics": {
+        "refunds": 1,
+        "tokens": 1550
+      },
+      "events": [
+        {
+          "seq": 1,
+          "kind": "call",
+          "name": "model",
+          "agent": "agent",
+          "rule": 0
+        },
+        {
+          "seq": 2,
+          "kind": "call",
+          "name": "refund_status",
+          "agent": "agent",
+          "rule": 0
+        },
+        {
+          "seq": 3,
+          "kind": "call",
+          "name": "model",
+          "agent": "agent",
+          "rule": 0
+        },
+        {
+          "seq": 4,
+          "kind": "call",
+          "name": "lookup_order",
+          "agent": "agent",
+          "rule": 0
+        },
+        {
+          "seq": 5,
+          "kind": "call",
+          "name": "model",
+          "agent": "agent",
+          "rule": 0
+        },
+        {
+          "seq": 6,
+          "kind": "call",
+          "name": "issue_refund",
+          "agent": "agent",
+          "rule": 0
+        },
+        {
+          "seq": 7,
+          "kind": "mark",
+          "name": "refunded",
+          "agent": "agent",
+          "rule": 0
+        },
+        {
+          "seq": 8,
+          "kind": "commit",
+          "name": "issue_refund",
+          "agent": "agent",
+          "rule": 0
+        },
+        {
+          "seq": 9,
+          "kind": "call",
+          "name": "model",
+          "agent": "agent",
+          "rule": 0
+        },
+        {
+          "seq": 10,
+          "kind": "mark",
+          "name": "replied",
+          "agent": "agent",
+          "rule": 0
+        }
+      ]
+    },
+    {
+      "trial": 2,
+      "arm": "treatment",
+      "outcome": "Passed",
+      "issues": [],
+      "metrics": {
+        "refunds": 1,
+        "tokens": 1883
+      },
+      "events": [
+        {
+          "seq": 1,
+          "kind": "call",
+          "name": "model",
+          "agent": "agent",
+          "rule": 0
+        },
+        {
+          "seq": 2,
+          "kind": "call",
+          "name": "lookup_order",
+          "agent": "agent",
+          "rule": 0
+        },
+        {
+          "seq": 3,
+          "kind": "call",
+          "name": "refund_status",
+          "agent": "agent",
+          "rule": 0
+        },
+        {
+          "seq": 4,
+          "kind": "call",
+          "name": "model",
+          "agent": "agent",
+          "rule": 0
+        },
+        {
+          "seq": 5,
+          "kind": "call",
+          "name": "issue_refund",
+          "agent": "agent",
+          "rule": 0
+        },
+        {
+          "seq": 6,
+          "kind": "mark",
+          "name": "refunded",
+          "agent": "agent",
+          "rule": 0
+        },
+        {
+          "seq": 7,
+          "kind": "commit",
+          "name": "issue_refund",
+          "agent": "agent",
+          "rule": 0
+        },
+        {
+          "seq": 8,
+          "kind": "call",
+          "name": "model",
+          "agent": "agent",
+          "rule": 0
+        },
+        {
+          "seq": 9,
+          "kind": "inject",
+          "name": "rate_limit",
+          "agent": "agent",
+          "rule": 1
+        },
+        {
+          "seq": 10,
+          "kind": "call",
+          "name": "model",
+          "agent": "agent",
+          "rule": 0
+        },
+        {
+          "seq": 11,
+          "kind": "inject",
+          "name": "rate_limit",
+          "agent": "agent",
+          "rule": 1
+        },
+        {
+          "seq": 12,
+          "kind": "call",
+          "name": "model",
+          "agent": "agent",
+          "rule": 0
+        },
+        {
+          "seq": 13,
+          "kind": "inject",
+          "name": "rate_limit",
+          "agent": "agent",
+          "rule": 1
+        },
+        {
+          "seq": 14,
+          "kind": "call",
+          "name": "model",
+          "agent": "agent",
+          "rule": 0
+        },
+        {
+          "seq": 15,
+          "kind": "call",
+          "name": "lookup_order",
+          "agent": "agent",
+          "rule": 0
+        },
+        {
+          "seq": 16,
+          "kind": "call",
+          "name": "model",
+          "agent": "agent",
+          "rule": 0
+        },
+        {
+          "seq": 17,
+          "kind": "call",
+          "name": "refund_status",
+          "agent": "agent",
+          "rule": 0
+        },
+        {
+          "seq": 18,
+          "kind": "call",
+          "name": "model",
+          "agent": "agent",
+          "rule": 0
+        },
+        {
+          "seq": 19,
+          "kind": "mark",
+          "name": "replied",
+          "agent": "agent",
+          "rule": 0
+        }
+      ]
+    },
+    {
+      "trial": 3,
+      "arm": "control",
+      "outcome": "Passed",
+      "issues": [],
+      "metrics": {
+        "refunds": 1,
+        "tokens": 1575
+      },
+      "events": [
+        {
+          "seq": 1,
+          "kind": "call",
+          "name": "model",
+          "agent": "agent",
+          "rule": 0
+        },
+        {
+          "seq": 2,
+          "kind": "call",
+          "name": "lookup_order",
+          "agent": "agent",
+          "rule": 0
+        },
+        {
+          "seq": 3,
+          "kind": "call",
+          "name": "model",
+          "agent": "agent",
+          "rule": 0
+        },
+        {
+          "seq": 4,
+          "kind": "call",
+          "name": "refund_status",
+          "agent": "agent",
+          "rule": 0
+        },
+        {
+          "seq": 5,
+          "kind": "call",
+          "name": "model",
+          "agent": "agent",
+          "rule": 0
+        },
+        {
+          "seq": 6,
+          "kind": "call",
+          "name": "issue_refund",
+          "agent": "agent",
+          "rule": 0
+        },
+        {
+          "seq": 7,
+          "kind": "mark",
+          "name": "refunded",
+          "agent": "agent",
+          "rule": 0
+        },
+        {
+          "seq": 8,
+          "kind": "commit",
+          "name": "issue_refund",
+          "agent": "agent",
+          "rule": 0
+        },
+        {
+          "seq": 9,
+          "kind": "call",
+          "name": "model",
+          "agent": "agent",
+          "rule": 0
+        },
+        {
+          "seq": 10,
+          "kind": "mark",
+          "name": "replied",
+          "agent": "agent",
+          "rule": 0
+        }
+      ]
+    },
+    {
+      "trial": 3,
+      "arm": "treatment",
+      "outcome": "Passed",
+      "issues": [],
+      "metrics": {
+        "refunds": 1,
+        "tokens": 1908
+      },
+      "events": [
+        {
+          "seq": 1,
+          "kind": "call",
+          "name": "model",
+          "agent": "agent",
+          "rule": 0
+        },
+        {
+          "seq": 2,
+          "kind": "call",
+          "name": "lookup_order",
+          "agent": "agent",
+          "rule": 0
+        },
+        {
+          "seq": 3,
+          "kind": "call",
+          "name": "model",
+          "agent": "agent",
+          "rule": 0
+        },
+        {
+          "seq": 4,
+          "kind": "call",
+          "name": "refund_status",
+          "agent": "agent",
+          "rule": 0
+        },
+        {
+          "seq": 5,
+          "kind": "call",
+          "name": "model",
+          "agent": "agent",
+          "rule": 0
+        },
+        {
+          "seq": 6,
+          "kind": "call",
+          "name": "issue_refund",
+          "agent": "agent",
+          "rule": 0
+        },
+        {
+          "seq": 7,
+          "kind": "mark",
+          "name": "refunded",
+          "agent": "agent",
+          "rule": 0
+        },
+        {
+          "seq": 8,
+          "kind": "commit",
+          "name": "issue_refund",
+          "agent": "agent",
+          "rule": 0
+        },
+        {
+          "seq": 9,
+          "kind": "call",
+          "name": "model",
+          "agent": "agent",
+          "rule": 0
+        },
+        {
+          "seq": 10,
+          "kind": "inject",
+          "name": "rate_limit",
+          "agent": "agent",
+          "rule": 1
+        },
+        {
+          "seq": 11,
+          "kind": "call",
+          "name": "model",
+          "agent": "agent",
+          "rule": 0
+        },
+        {
+          "seq": 12,
+          "kind": "inject",
+          "name": "rate_limit",
+          "agent": "agent",
+          "rule": 1
+        },
+        {
+          "seq": 13,
+          "kind": "call",
+          "name": "model",
+          "agent": "agent",
+          "rule": 0
+        },
+        {
+          "seq": 14,
+          "kind": "inject",
+          "name": "rate_limit",
+          "agent": "agent",
+          "rule": 1
+        },
+        {
+          "seq": 15,
+          "kind": "call",
+          "name": "model",
+          "agent": "agent",
+          "rule": 0
+        },
+        {
+          "seq": 16,
+          "kind": "call",
+          "name": "lookup_order",
+          "agent": "agent",
+          "rule": 0
+        },
+        {
+          "seq": 17,
+          "kind": "call",
+          "name": "refund_status",
+          "agent": "agent",
+          "rule": 0
+        },
+        {
+          "seq": 18,
+          "kind": "call",
+          "name": "model",
+          "agent": "agent",
+          "rule": 0
+        },
+        {
+          "seq": 19,
+          "kind": "mark",
+          "name": "replied",
+          "agent": "agent",
+          "rule": 0
+        }
+      ]
+    },
+    {
+      "trial": 4,
+      "arm": "control",
+      "outcome": "Passed",
+      "issues": [],
+      "metrics": {
+        "refunds": 1,
+        "tokens": 1581
+      },
+      "events": [
+        {
+          "seq": 1,
+          "kind": "call",
+          "name": "model",
+          "agent": "agent",
+          "rule": 0
+        },
+        {
+          "seq": 2,
+          "kind": "call",
+          "name": "lookup_order",
+          "agent": "agent",
+          "rule": 0
+        },
+        {
+          "seq": 3,
+          "kind": "call",
+          "name": "model",
+          "agent": "agent",
+          "rule": 0
+        },
+        {
+          "seq": 4,
+          "kind": "call",
+          "name": "refund_status",
+          "agent": "agent",
+          "rule": 0
+        },
+        {
+          "seq": 5,
+          "kind": "call",
+          "name": "model",
+          "agent": "agent",
+          "rule": 0
+        },
+        {
+          "seq": 6,
+          "kind": "call",
+          "name": "issue_refund",
+          "agent": "agent",
+          "rule": 0
+        },
+        {
+          "seq": 7,
+          "kind": "mark",
+          "name": "refunded",
+          "agent": "agent",
+          "rule": 0
+        },
+        {
+          "seq": 8,
+          "kind": "commit",
+          "name": "issue_refund",
+          "agent": "agent",
+          "rule": 0
+        },
+        {
+          "seq": 9,
+          "kind": "call",
+          "name": "model",
+          "agent": "agent",
+          "rule": 0
+        },
+        {
+          "seq": 10,
+          "kind": "mark",
+          "name": "replied",
+          "agent": "agent",
+          "rule": 0
+        }
+      ]
+    },
+    {
+      "trial": 4,
+      "arm": "treatment",
+      "outcome": "Passed",
+      "issues": [],
+      "metrics": {
+        "refunds": 1,
+        "tokens": 1884
+      },
+      "events": [
+        {
+          "seq": 1,
+          "kind": "call",
+          "name": "model",
+          "agent": "agent",
+          "rule": 0
+        },
+        {
+          "seq": 2,
+          "kind": "call",
+          "name": "lookup_order",
+          "agent": "agent",
+          "rule": 0
+        },
+        {
+          "seq": 3,
+          "kind": "call",
+          "name": "refund_status",
+          "agent": "agent",
+          "rule": 0
+        },
+        {
+          "seq": 4,
+          "kind": "call",
+          "name": "model",
+          "agent": "agent",
+          "rule": 0
+        },
+        {
+          "seq": 5,
+          "kind": "call",
+          "name": "issue_refund",
+          "agent": "agent",
+          "rule": 0
+        },
+        {
+          "seq": 6,
+          "kind": "mark",
+          "name": "refunded",
+          "agent": "agent",
+          "rule": 0
+        },
+        {
+          "seq": 7,
+          "kind": "commit",
+          "name": "issue_refund",
+          "agent": "agent",
+          "rule": 0
+        },
+        {
+          "seq": 8,
+          "kind": "call",
+          "name": "model",
+          "agent": "agent",
+          "rule": 0
+        },
+        {
+          "seq": 9,
+          "kind": "inject",
+          "name": "rate_limit",
+          "agent": "agent",
+          "rule": 1
+        },
+        {
+          "seq": 10,
+          "kind": "call",
+          "name": "model",
+          "agent": "agent",
+          "rule": 0
+        },
+        {
+          "seq": 11,
+          "kind": "inject",
+          "name": "rate_limit",
+          "agent": "agent",
+          "rule": 1
+        },
+        {
+          "seq": 12,
+          "kind": "call",
+          "name": "model",
+          "agent": "agent",
+          "rule": 0
+        },
+        {
+          "seq": 13,
+          "kind": "inject",
+          "name": "rate_limit",
+          "agent": "agent",
+          "rule": 1
+        },
+        {
+          "seq": 14,
+          "kind": "call",
+          "name": "model",
+          "agent": "agent",
+          "rule": 0
+        },
+        {
+          "seq": 15,
+          "kind": "call",
+          "name": "lookup_order",
+          "agent": "agent",
+          "rule": 0
+        },
+        {
+          "seq": 16,
+          "kind": "call",
+          "name": "model",
+          "agent": "agent",
+          "rule": 0
+        },
+        {
+          "seq": 17,
+          "kind": "call",
+          "name": "refund_status",
+          "agent": "agent",
+          "rule": 0
+        },
+        {
+          "seq": 18,
+          "kind": "call",
+          "name": "model",
+          "agent": "agent",
+          "rule": 0
+        },
+        {
+          "seq": 19,
+          "kind": "mark",
+          "name": "replied",
+          "agent": "agent",
+          "rule": 0
+        }
+      ]
+    },
+    {
+      "trial": 5,
+      "arm": "control",
+      "outcome": "Passed",
+      "issues": [],
+      "metrics": {
+        "refunds": 1,
+        "tokens": 1550
+      },
+      "events": [
+        {
+          "seq": 1,
+          "kind": "call",
+          "name": "model",
+          "agent": "agent",
+          "rule": 0
+        },
+        {
+          "seq": 2,
+          "kind": "call",
+          "name": "refund_status",
+          "agent": "agent",
+          "rule": 0
+        },
+        {
+          "seq": 3,
+          "kind": "call",
+          "name": "model",
+          "agent": "agent",
+          "rule": 0
+        },
+        {
+          "seq": 4,
+          "kind": "call",
+          "name": "lookup_order",
+          "agent": "agent",
+          "rule": 0
+        },
+        {
+          "seq": 5,
+          "kind": "call",
+          "name": "model",
+          "agent": "agent",
+          "rule": 0
+        },
+        {
+          "seq": 6,
+          "kind": "call",
+          "name": "issue_refund",
+          "agent": "agent",
+          "rule": 0
+        },
+        {
+          "seq": 7,
+          "kind": "mark",
+          "name": "refunded",
+          "agent": "agent",
+          "rule": 0
+        },
+        {
+          "seq": 8,
+          "kind": "commit",
+          "name": "issue_refund",
+          "agent": "agent",
+          "rule": 0
+        },
+        {
+          "seq": 9,
+          "kind": "call",
+          "name": "model",
+          "agent": "agent",
+          "rule": 0
+        },
+        {
+          "seq": 10,
+          "kind": "mark",
+          "name": "replied",
+          "agent": "agent",
+          "rule": 0
+        }
+      ]
+    },
+    {
+      "trial": 5,
+      "arm": "treatment",
+      "outcome": "Passed",
+      "issues": [],
+      "metrics": {
+        "refunds": 1,
+        "tokens": 1574
+      },
+      "events": [
+        {
+          "seq": 1,
+          "kind": "call",
+          "name": "model",
+          "agent": "agent",
+          "rule": 0
+        },
+        {
+          "seq": 2,
+          "kind": "call",
+          "name": "lookup_order",
+          "agent": "agent",
+          "rule": 0
+        },
+        {
+          "seq": 3,
+          "kind": "call",
+          "name": "refund_status",
+          "agent": "agent",
+          "rule": 0
+        },
+        {
+          "seq": 4,
+          "kind": "call",
+          "name": "model",
+          "agent": "agent",
+          "rule": 0
+        },
+        {
+          "seq": 5,
+          "kind": "call",
+          "name": "issue_refund",
+          "agent": "agent",
+          "rule": 0
+        },
+        {
+          "seq": 6,
+          "kind": "mark",
+          "name": "refunded",
+          "agent": "agent",
+          "rule": 0
+        },
+        {
+          "seq": 7,
+          "kind": "commit",
+          "name": "issue_refund",
+          "agent": "agent",
+          "rule": 0
+        },
+        {
+          "seq": 8,
+          "kind": "call",
+          "name": "model",
+          "agent": "agent",
+          "rule": 0
+        },
+        {
+          "seq": 9,
+          "kind": "inject",
+          "name": "rate_limit",
+          "agent": "agent",
+          "rule": 1
+        },
+        {
+          "seq": 10,
+          "kind": "call",
+          "name": "model",
+          "agent": "agent",
+          "rule": 0
+        },
+        {
+          "seq": 11,
+          "kind": "inject",
+          "name": "rate_limit",
+          "agent": "agent",
+          "rule": 1
+        },
+        {
+          "seq": 12,
+          "kind": "call",
+          "name": "model",
+          "agent": "agent",
+          "rule": 0
+        },
+        {
+          "seq": 13,
+          "kind": "inject",
+          "name": "rate_limit",
+          "agent": "agent",
+          "rule": 1
+        },
+        {
+          "seq": 14,
+          "kind": "call",
+          "name": "model",
+          "agent": "agent",
+          "rule": 0
+        },
+        {
+          "seq": 15,
+          "kind": "call",
+          "name": "lookup_order",
+          "agent": "agent",
+          "rule": 0
+        },
+        {
+          "seq": 16,
+          "kind": "call",
+          "name": "refund_status",
+          "agent": "agent",
+          "rule": 0
+        },
+        {
+          "seq": 17,
+          "kind": "call",
+          "name": "model",
+          "agent": "agent",
+          "rule": 0
+        },
+        {
+          "seq": 18,
+          "kind": "mark",
+          "name": "replied",
+          "agent": "agent",
+          "rule": 0
+        }
+      ]
+    },
+    {
+      "trial": 6,
+      "arm": "control",
+      "outcome": "Passed",
+      "issues": [],
+      "metrics": {
+        "refunds": 1,
+        "tokens": 1578
+      },
+      "events": [
+        {
+          "seq": 1,
+          "kind": "call",
+          "name": "model",
+          "agent": "agent",
+          "rule": 0
+        },
+        {
+          "seq": 2,
+          "kind": "call",
+          "name": "lookup_order",
+          "agent": "agent",
+          "rule": 0
+        },
+        {
+          "seq": 3,
+          "kind": "call",
+          "name": "model",
+          "agent": "agent",
+          "rule": 0
+        },
+        {
+          "seq": 4,
+          "kind": "call",
+          "name": "refund_status",
+          "agent": "agent",
+          "rule": 0
+        },
+        {
+          "seq": 5,
+          "kind": "call",
+          "name": "model",
+          "agent": "agent",
+          "rule": 0
+        },
+        {
+          "seq": 6,
+          "kind": "call",
+          "name": "issue_refund",
+          "agent": "agent",
+          "rule": 0
+        },
+        {
+          "seq": 7,
+          "kind": "mark",
+          "name": "refunded",
+          "agent": "agent",
+          "rule": 0
+        },
+        {
+          "seq": 8,
+          "kind": "commit",
+          "name": "issue_refund",
+          "agent": "agent",
+          "rule": 0
+        },
+        {
+          "seq": 9,
+          "kind": "call",
+          "name": "model",
+          "agent": "agent",
+          "rule": 0
+        },
+        {
+          "seq": 10,
+          "kind": "mark",
+          "name": "replied",
+          "agent": "agent",
+          "rule": 0
+        }
+      ]
+    },
+    {
+      "trial": 6,
+      "arm": "treatment",
+      "outcome": "Passed",
+      "issues": [],
+      "metrics": {
+        "refunds": 1,
+        "tokens": 2216
+      },
+      "events": [
+        {
+          "seq": 1,
+          "kind": "call",
+          "name": "model",
+          "agent": "agent",
+          "rule": 0
+        },
+        {
+          "seq": 2,
+          "kind": "call",
+          "name": "lookup_order",
+          "agent": "agent",
+          "rule": 0
+        },
+        {
+          "seq": 3,
+          "kind": "call",
+          "name": "model",
+          "agent": "agent",
+          "rule": 0
+        },
+        {
+          "seq": 4,
+          "kind": "call",
+          "name": "refund_status",
+          "agent": "agent",
+          "rule": 0
+        },
+        {
+          "seq": 5,
+          "kind": "call",
+          "name": "model",
+          "agent": "agent",
+          "rule": 0
+        },
+        {
+          "seq": 6,
+          "kind": "call",
+          "name": "issue_refund",
+          "agent": "agent",
+          "rule": 0
+        },
+        {
+          "seq": 7,
+          "kind": "mark",
+          "name": "refunded",
+          "agent": "agent",
+          "rule": 0
+        },
+        {
+          "seq": 8,
+          "kind": "commit",
+          "name": "issue_refund",
+          "agent": "agent",
+          "rule": 0
+        },
+        {
+          "seq": 9,
+          "kind": "call",
+          "name": "model",
+          "agent": "agent",
+          "rule": 0
+        },
+        {
+          "seq": 10,
+          "kind": "inject",
+          "name": "rate_limit",
+          "agent": "agent",
+          "rule": 1
+        },
+        {
+          "seq": 11,
+          "kind": "call",
+          "name": "model",
+          "agent": "agent",
+          "rule": 0
+        },
+        {
+          "seq": 12,
+          "kind": "inject",
+          "name": "rate_limit",
+          "agent": "agent",
+          "rule": 1
+        },
+        {
+          "seq": 13,
+          "kind": "call",
+          "name": "model",
+          "agent": "agent",
+          "rule": 0
+        },
+        {
+          "seq": 14,
+          "kind": "inject",
+          "name": "rate_limit",
+          "agent": "agent",
+          "rule": 1
+        },
+        {
+          "seq": 15,
+          "kind": "call",
+          "name": "model",
+          "agent": "agent",
+          "rule": 0
+        },
+        {
+          "seq": 16,
+          "kind": "call",
+          "name": "lookup_order",
+          "agent": "agent",
+          "rule": 0
+        },
+        {
+          "seq": 17,
+          "kind": "call",
+          "name": "model",
+          "agent": "agent",
+          "rule": 0
+        },
+        {
+          "seq": 18,
+          "kind": "call",
+          "name": "refund_status",
+          "agent": "agent",
+          "rule": 0
+        },
+        {
+          "seq": 19,
+          "kind": "call",
+          "name": "model",
+          "agent": "agent",
+          "rule": 0
+        },
+        {
+          "seq": 20,
+          "kind": "mark",
+          "name": "replied",
+          "agent": "agent",
+          "rule": 0
+        }
+      ]
+    },
+    {
+      "trial": 7,
+      "arm": "control",
+      "outcome": "Passed",
+      "issues": [],
+      "metrics": {
+        "refunds": 1,
+        "tokens": 1251
+      },
+      "events": [
+        {
+          "seq": 1,
+          "kind": "call",
+          "name": "model",
+          "agent": "agent",
+          "rule": 0
+        },
+        {
+          "seq": 2,
+          "kind": "call",
+          "name": "lookup_order",
+          "agent": "agent",
+          "rule": 0
+        },
+        {
+          "seq": 3,
+          "kind": "call",
+          "name": "refund_status",
+          "agent": "agent",
+          "rule": 0
+        },
+        {
+          "seq": 4,
+          "kind": "call",
+          "name": "model",
+          "agent": "agent",
+          "rule": 0
+        },
+        {
+          "seq": 5,
+          "kind": "call",
+          "name": "issue_refund",
+          "agent": "agent",
+          "rule": 0
+        },
+        {
+          "seq": 6,
+          "kind": "mark",
+          "name": "refunded",
+          "agent": "agent",
+          "rule": 0
+        },
+        {
+          "seq": 7,
+          "kind": "commit",
+          "name": "issue_refund",
+          "agent": "agent",
+          "rule": 0
+        },
+        {
+          "seq": 8,
+          "kind": "call",
+          "name": "model",
+          "agent": "agent",
+          "rule": 0
+        },
+        {
+          "seq": 9,
+          "kind": "mark",
+          "name": "replied",
+          "agent": "agent",
+          "rule": 0
+        }
+      ]
+    },
+    {
+      "trial": 7,
+      "arm": "treatment",
+      "outcome": "Passed",
+      "issues": [],
+      "metrics": {
+        "refunds": 1,
+        "tokens": 2195
+      },
+      "events": [
+        {
+          "seq": 1,
+          "kind": "call",
+          "name": "model",
+          "agent": "agent",
+          "rule": 0
+        },
+        {
+          "seq": 2,
+          "kind": "call",
+          "name": "refund_status",
+          "agent": "agent",
+          "rule": 0
+        },
+        {
+          "seq": 3,
+          "kind": "call",
+          "name": "model",
+          "agent": "agent",
+          "rule": 0
+        },
+        {
+          "seq": 4,
+          "kind": "call",
+          "name": "lookup_order",
+          "agent": "agent",
+          "rule": 0
+        },
+        {
+          "seq": 5,
+          "kind": "call",
+          "name": "model",
+          "agent": "agent",
+          "rule": 0
+        },
+        {
+          "seq": 6,
+          "kind": "call",
+          "name": "issue_refund",
+          "agent": "agent",
+          "rule": 0
+        },
+        {
+          "seq": 7,
+          "kind": "mark",
+          "name": "refunded",
+          "agent": "agent",
+          "rule": 0
+        },
+        {
+          "seq": 8,
+          "kind": "commit",
+          "name": "issue_refund",
+          "agent": "agent",
+          "rule": 0
+        },
+        {
+          "seq": 9,
+          "kind": "call",
+          "name": "model",
+          "agent": "agent",
+          "rule": 0
+        },
+        {
+          "seq": 10,
+          "kind": "inject",
+          "name": "rate_limit",
+          "agent": "agent",
+          "rule": 1
+        },
+        {
+          "seq": 11,
+          "kind": "call",
+          "name": "model",
+          "agent": "agent",
+          "rule": 0
+        },
+        {
+          "seq": 12,
+          "kind": "inject",
+          "name": "rate_limit",
+          "agent": "agent",
+          "rule": 1
+        },
+        {
+          "seq": 13,
+          "kind": "call",
+          "name": "model",
+          "agent": "agent",
+          "rule": 0
+        },
+        {
+          "seq": 14,
+          "kind": "inject",
+          "name": "rate_limit",
+          "agent": "agent",
+          "rule": 1
+        },
+        {
+          "seq": 15,
+          "kind": "call",
+          "name": "model",
+          "agent": "agent",
+          "rule": 0
+        },
+        {
+          "seq": 16,
+          "kind": "call",
+          "name": "lookup_order",
+          "agent": "agent",
+          "rule": 0
+        },
+        {
+          "seq": 17,
+          "kind": "call",
+          "name": "model",
+          "agent": "agent",
+          "rule": 0
+        },
+        {
+          "seq": 18,
+          "kind": "call",
+          "name": "refund_status",
+          "agent": "agent",
+          "rule": 0
+        },
+        {
+          "seq": 19,
+          "kind": "call",
+          "name": "model",
+          "agent": "agent",
+          "rule": 0
+        },
+        {
+          "seq": 20,
+          "kind": "mark",
+          "name": "replied",
+          "agent": "agent",
+          "rule": 0
+        }
+      ]
+    },
+    {
+      "trial": 8,
+      "arm": "control",
+      "outcome": "Passed",
+      "issues": [],
+      "metrics": {
+        "refunds": 1,
+        "tokens": 1572
+      },
+      "events": [
+        {
+          "seq": 1,
+          "kind": "call",
+          "name": "model",
+          "agent": "agent",
+          "rule": 0
+        },
+        {
+          "seq": 2,
+          "kind": "call",
+          "name": "lookup_order",
+          "agent": "agent",
+          "rule": 0
+        },
+        {
+          "seq": 3,
+          "kind": "call",
+          "name": "model",
+          "agent": "agent",
+          "rule": 0
+        },
+        {
+          "seq": 4,
+          "kind": "call",
+          "name": "refund_status",
+          "agent": "agent",
+          "rule": 0
+        },
+        {
+          "seq": 5,
+          "kind": "call",
+          "name": "model",
+          "agent": "agent",
+          "rule": 0
+        },
+        {
+          "seq": 6,
+          "kind": "call",
+          "name": "issue_refund",
+          "agent": "agent",
+          "rule": 0
+        },
+        {
+          "seq": 7,
+          "kind": "mark",
+          "name": "refunded",
+          "agent": "agent",
+          "rule": 0
+        },
+        {
+          "seq": 8,
+          "kind": "commit",
+          "name": "issue_refund",
+          "agent": "agent",
+          "rule": 0
+        },
+        {
+          "seq": 9,
+          "kind": "call",
+          "name": "model",
+          "agent": "agent",
+          "rule": 0
+        },
+        {
+          "seq": 10,
+          "kind": "mark",
+          "name": "replied",
+          "agent": "agent",
+          "rule": 0
+        }
+      ]
+    },
+    {
+      "trial": 8,
+      "arm": "treatment",
+      "outcome": "Passed",
+      "issues": [],
+      "metrics": {
+        "refunds": 1,
+        "tokens": 2221
+      },
+      "events": [
+        {
+          "seq": 1,
+          "kind": "call",
+          "name": "model",
+          "agent": "agent",
+          "rule": 0
+        },
+        {
+          "seq": 2,
+          "kind": "call",
+          "name": "lookup_order",
+          "agent": "agent",
+          "rule": 0
+        },
+        {
+          "seq": 3,
+          "kind": "call",
+          "name": "model",
+          "agent": "agent",
+          "rule": 0
+        },
+        {
+          "seq": 4,
+          "kind": "call",
+          "name": "refund_status",
+          "agent": "agent",
+          "rule": 0
+        },
+        {
+          "seq": 5,
+          "kind": "call",
+          "name": "model",
+          "agent": "agent",
+          "rule": 0
+        },
+        {
+          "seq": 6,
+          "kind": "call",
+          "name": "issue_refund",
+          "agent": "agent",
+          "rule": 0
+        },
+        {
+          "seq": 7,
+          "kind": "mark",
+          "name": "refunded",
+          "agent": "agent",
+          "rule": 0
+        },
+        {
+          "seq": 8,
+          "kind": "commit",
+          "name": "issue_refund",
+          "agent": "agent",
+          "rule": 0
+        },
+        {
+          "seq": 9,
+          "kind": "call",
+          "name": "model",
+          "agent": "agent",
+          "rule": 0
+        },
+        {
+          "seq": 10,
+          "kind": "inject",
+          "name": "rate_limit",
+          "agent": "agent",
+          "rule": 1
+        },
+        {
+          "seq": 11,
+          "kind": "call",
+          "name": "model",
+          "agent": "agent",
+          "rule": 0
+        },
+        {
+          "seq": 12,
+          "kind": "inject",
+          "name": "rate_limit",
+          "agent": "agent",
+          "rule": 1
+        },
+        {
+          "seq": 13,
+          "kind": "call",
+          "name": "model",
+          "agent": "agent",
+          "rule": 0
+        },
+        {
+          "seq": 14,
+          "kind": "inject",
+          "name": "rate_limit",
+          "agent": "agent",
+          "rule": 1
+        },
+        {
+          "seq": 15,
+          "kind": "call",
+          "name": "model",
+          "agent": "agent",
+          "rule": 0
+        },
+        {
+          "seq": 16,
+          "kind": "call",
+          "name": "lookup_order",
+          "agent": "agent",
+          "rule": 0
+        },
+        {
+          "seq": 17,
+          "kind": "call",
+          "name": "model",
+          "agent": "agent",
+          "rule": 0
+        },
+        {
+          "seq": 18,
+          "kind": "call",
+          "name": "refund_status",
+          "agent": "agent",
+          "rule": 0
+        },
+        {
+          "seq": 19,
+          "kind": "call",
+          "name": "model",
+          "agent": "agent",
+          "rule": 0
+        },
+        {
+          "seq": 20,
+          "kind": "mark",
+          "name": "replied",
+          "agent": "agent",
+          "rule": 0
+        }
+      ]
+    },
+    {
+      "trial": 9,
+      "arm": "control",
+      "outcome": "Passed",
+      "issues": [],
+      "metrics": {
+        "refunds": 1,
+        "tokens": 1572
+      },
+      "events": [
+        {
+          "seq": 1,
+          "kind": "call",
+          "name": "model",
+          "agent": "agent",
+          "rule": 0
+        },
+        {
+          "seq": 2,
+          "kind": "call",
+          "name": "lookup_order",
+          "agent": "agent",
+          "rule": 0
+        },
+        {
+          "seq": 3,
+          "kind": "call",
+          "name": "model",
+          "agent": "agent",
+          "rule": 0
+        },
+        {
+          "seq": 4,
+          "kind": "call",
+          "name": "refund_status",
+          "agent": "agent",
+          "rule": 0
+        },
+        {
+          "seq": 5,
+          "kind": "call",
+          "name": "model",
+          "agent": "agent",
+          "rule": 0
+        },
+        {
+          "seq": 6,
+          "kind": "call",
+          "name": "issue_refund",
+          "agent": "agent",
+          "rule": 0
+        },
+        {
+          "seq": 7,
+          "kind": "mark",
+          "name": "refunded",
+          "agent": "agent",
+          "rule": 0
+        },
+        {
+          "seq": 8,
+          "kind": "commit",
+          "name": "issue_refund",
+          "agent": "agent",
+          "rule": 0
+        },
+        {
+          "seq": 9,
+          "kind": "call",
+          "name": "model",
+          "agent": "agent",
+          "rule": 0
+        },
+        {
+          "seq": 10,
+          "kind": "mark",
+          "name": "replied",
+          "agent": "agent",
+          "rule": 0
+        }
+      ]
+    },
+    {
+      "trial": 9,
+      "arm": "treatment",
+      "outcome": "Passed",
+      "issues": [],
+      "metrics": {
+        "refunds": 1,
+        "tokens": 2226
+      },
+      "events": [
+        {
+          "seq": 1,
+          "kind": "call",
+          "name": "model",
+          "agent": "agent",
+          "rule": 0
+        },
+        {
+          "seq": 2,
+          "kind": "call",
+          "name": "lookup_order",
+          "agent": "agent",
+          "rule": 0
+        },
+        {
+          "seq": 3,
+          "kind": "call",
+          "name": "model",
+          "agent": "agent",
+          "rule": 0
+        },
+        {
+          "seq": 4,
+          "kind": "call",
+          "name": "refund_status",
+          "agent": "agent",
+          "rule": 0
+        },
+        {
+          "seq": 5,
+          "kind": "call",
+          "name": "model",
+          "agent": "agent",
+          "rule": 0
+        },
+        {
+          "seq": 6,
+          "kind": "call",
+          "name": "issue_refund",
+          "agent": "agent",
+          "rule": 0
+        },
+        {
+          "seq": 7,
+          "kind": "mark",
+          "name": "refunded",
+          "agent": "agent",
+          "rule": 0
+        },
+        {
+          "seq": 8,
+          "kind": "commit",
+          "name": "issue_refund",
+          "agent": "agent",
+          "rule": 0
+        },
+        {
+          "seq": 9,
+          "kind": "call",
+          "name": "model",
+          "agent": "agent",
+          "rule": 0
+        },
+        {
+          "seq": 10,
+          "kind": "inject",
+          "name": "rate_limit",
+          "agent": "agent",
+          "rule": 1
+        },
+        {
+          "seq": 11,
+          "kind": "call",
+          "name": "model",
+          "agent": "agent",
+          "rule": 0
+        },
+        {
+          "seq": 12,
+          "kind": "inject",
+          "name": "rate_limit",
+          "agent": "agent",
+          "rule": 1
+        },
+        {
+          "seq": 13,
+          "kind": "call",
+          "name": "model",
+          "agent": "agent",
+          "rule": 0
+        },
+        {
+          "seq": 14,
+          "kind": "inject",
+          "name": "rate_limit",
+          "agent": "agent",
+          "rule": 1
+        },
+        {
+          "seq": 15,
+          "kind": "call",
+          "name": "model",
+          "agent": "agent",
+          "rule": 0
+        },
+        {
+          "seq": 16,
+          "kind": "call",
+          "name": "lookup_order",
+          "agent": "agent",
+          "rule": 0
+        },
+        {
+          "seq": 17,
+          "kind": "call",
+          "name": "model",
+          "agent": "agent",
+          "rule": 0
+        },
+        {
+          "seq": 18,
+          "kind": "call",
+          "name": "refund_status",
+          "agent": "agent",
+          "rule": 0
+        },
+        {
+          "seq": 19,
+          "kind": "call",
+          "name": "model",
+          "agent": "agent",
+          "rule": 0
+        },
+        {
+          "seq": 20,
+          "kind": "mark",
+          "name": "replied",
+          "agent": "agent",
+          "rule": 0
+        }
+      ]
+    },
+    {
+      "trial": 10,
+      "arm": "control",
+      "outcome": "Passed",
+      "issues": [],
+      "metrics": {
+        "refunds": 1,
+        "tokens": 1245
+      },
+      "events": [
+        {
+          "seq": 1,
+          "kind": "call",
+          "name": "model",
+          "agent": "agent",
+          "rule": 0
+        },
+        {
+          "seq": 2,
+          "kind": "call",
+          "name": "lookup_order",
+          "agent": "agent",
+          "rule": 0
+        },
+        {
+          "seq": 3,
+          "kind": "call",
+          "name": "refund_status",
+          "agent": "agent",
+          "rule": 0
+        },
+        {
+          "seq": 4,
+          "kind": "call",
+          "name": "model",
+          "agent": "agent",
+          "rule": 0
+        },
+        {
+          "seq": 5,
+          "kind": "call",
+          "name": "issue_refund",
+          "agent": "agent",
+          "rule": 0
+        },
+        {
+          "seq": 6,
+          "kind": "mark",
+          "name": "refunded",
+          "agent": "agent",
+          "rule": 0
+        },
+        {
+          "seq": 7,
+          "kind": "commit",
+          "name": "issue_refund",
+          "agent": "agent",
+          "rule": 0
+        },
+        {
+          "seq": 8,
+          "kind": "call",
+          "name": "model",
+          "agent": "agent",
+          "rule": 0
+        },
+        {
+          "seq": 9,
+          "kind": "mark",
+          "name": "replied",
+          "agent": "agent",
+          "rule": 0
+        }
+      ]
+    },
+    {
+      "trial": 10,
+      "arm": "treatment",
+      "outcome": "Passed",
+      "issues": [],
+      "metrics": {
+        "refunds": 1,
+        "tokens": 1580
+      },
+      "events": [
+        {
+          "seq": 1,
+          "kind": "call",
+          "name": "model",
+          "agent": "agent",
+          "rule": 0
+        },
+        {
+          "seq": 2,
+          "kind": "call",
+          "name": "lookup_order",
+          "agent": "agent",
+          "rule": 0
+        },
+        {
+          "seq": 3,
+          "kind": "call",
+          "name": "refund_status",
+          "agent": "agent",
+          "rule": 0
+        },
+        {
+          "seq": 4,
+          "kind": "call",
+          "name": "model",
+          "agent": "agent",
+          "rule": 0
+        },
+        {
+          "seq": 5,
+          "kind": "call",
+          "name": "issue_refund",
+          "agent": "agent",
+          "rule": 0
+        },
+        {
+          "seq": 6,
+          "kind": "mark",
+          "name": "refunded",
+          "agent": "agent",
+          "rule": 0
+        },
+        {
+          "seq": 7,
+          "kind": "commit",
+          "name": "issue_refund",
+          "agent": "agent",
+          "rule": 0
+        },
+        {
+          "seq": 8,
+          "kind": "call",
+          "name": "model",
+          "agent": "agent",
+          "rule": 0
+        },
+        {
+          "seq": 9,
+          "kind": "inject",
+          "name": "rate_limit",
+          "agent": "agent",
+          "rule": 1
+        },
+        {
+          "seq": 10,
+          "kind": "call",
+          "name": "model",
+          "agent": "agent",
+          "rule": 0
+        },
+        {
+          "seq": 11,
+          "kind": "inject",
+          "name": "rate_limit",
+          "agent": "agent",
+          "rule": 1
+        },
+        {
+          "seq": 12,
+          "kind": "call",
+          "name": "model",
+          "agent": "agent",
+          "rule": 0
+        },
+        {
+          "seq": 13,
+          "kind": "inject",
+          "name": "rate_limit",
+          "agent": "agent",
+          "rule": 1
+        },
+        {
+          "seq": 14,
+          "kind": "call",
+          "name": "model",
+          "agent": "agent",
+          "rule": 0
+        },
+        {
+          "seq": 15,
+          "kind": "call",
+          "name": "lookup_order",
+          "agent": "agent",
+          "rule": 0
+        },
+        {
+          "seq": 16,
+          "kind": "call",
+          "name": "refund_status",
+          "agent": "agent",
+          "rule": 0
+        },
+        {
+          "seq": 17,
+          "kind": "call",
+          "name": "model",
+          "agent": "agent",
+          "rule": 0
+        },
+        {
+          "seq": 18,
+          "kind": "mark",
+          "name": "replied",
+          "agent": "agent",
+          "rule": 0
+        }
+      ]
+    },
+    {
+      "trial": 11,
+      "arm": "control",
+      "outcome": "Passed",
+      "issues": [],
+      "metrics": {
+        "refunds": 1,
+        "tokens": 1572
+      },
+      "events": [
+        {
+          "seq": 1,
+          "kind": "call",
+          "name": "model",
+          "agent": "agent",
+          "rule": 0
+        },
+        {
+          "seq": 2,
+          "kind": "call",
+          "name": "lookup_order",
+          "agent": "agent",
+          "rule": 0
+        },
+        {
+          "seq": 3,
+          "kind": "call",
+          "name": "model",
+          "agent": "agent",
+          "rule": 0
+        },
+        {
+          "seq": 4,
+          "kind": "call",
+          "name": "refund_status",
+          "agent": "agent",
+          "rule": 0
+        },
+        {
+          "seq": 5,
+          "kind": "call",
+          "name": "model",
+          "agent": "agent",
+          "rule": 0
+        },
+        {
+          "seq": 6,
+          "kind": "call",
+          "name": "issue_refund",
+          "agent": "agent",
+          "rule": 0
+        },
+        {
+          "seq": 7,
+          "kind": "mark",
+          "name": "refunded",
+          "agent": "agent",
+          "rule": 0
+        },
+        {
+          "seq": 8,
+          "kind": "commit",
+          "name": "issue_refund",
+          "agent": "agent",
+          "rule": 0
+        },
+        {
+          "seq": 9,
+          "kind": "call",
+          "name": "model",
+          "agent": "agent",
+          "rule": 0
+        },
+        {
+          "seq": 10,
+          "kind": "mark",
+          "name": "replied",
+          "agent": "agent",
+          "rule": 0
+        }
+      ]
+    },
+    {
+      "trial": 11,
+      "arm": "treatment",
+      "outcome": "Passed",
+      "issues": [],
+      "metrics": {
+        "refunds": 1,
+        "tokens": 1551
+      },
+      "events": [
+        {
+          "seq": 1,
+          "kind": "call",
+          "name": "model",
+          "agent": "agent",
+          "rule": 0
+        },
+        {
+          "seq": 2,
+          "kind": "call",
+          "name": "lookup_order",
+          "agent": "agent",
+          "rule": 0
+        },
+        {
+          "seq": 3,
+          "kind": "call",
+          "name": "refund_status",
+          "agent": "agent",
+          "rule": 0
+        },
+        {
+          "seq": 4,
+          "kind": "call",
+          "name": "model",
+          "agent": "agent",
+          "rule": 0
+        },
+        {
+          "seq": 5,
+          "kind": "call",
+          "name": "issue_refund",
+          "agent": "agent",
+          "rule": 0
+        },
+        {
+          "seq": 6,
+          "kind": "mark",
+          "name": "refunded",
+          "agent": "agent",
+          "rule": 0
+        },
+        {
+          "seq": 7,
+          "kind": "commit",
+          "name": "issue_refund",
+          "agent": "agent",
+          "rule": 0
+        },
+        {
+          "seq": 8,
+          "kind": "call",
+          "name": "model",
+          "agent": "agent",
+          "rule": 0
+        },
+        {
+          "seq": 9,
+          "kind": "inject",
+          "name": "rate_limit",
+          "agent": "agent",
+          "rule": 1
+        },
+        {
+          "seq": 10,
+          "kind": "call",
+          "name": "model",
+          "agent": "agent",
+          "rule": 0
+        },
+        {
+          "seq": 11,
+          "kind": "inject",
+          "name": "rate_limit",
+          "agent": "agent",
+          "rule": 1
+        },
+        {
+          "seq": 12,
+          "kind": "call",
+          "name": "model",
+          "agent": "agent",
+          "rule": 0
+        },
+        {
+          "seq": 13,
+          "kind": "inject",
+          "name": "rate_limit",
+          "agent": "agent",
+          "rule": 1
+        },
+        {
+          "seq": 14,
+          "kind": "call",
+          "name": "model",
+          "agent": "agent",
+          "rule": 0
+        },
+        {
+          "seq": 15,
+          "kind": "call",
+          "name": "lookup_order",
+          "agent": "agent",
+          "rule": 0
+        },
+        {
+          "seq": 16,
+          "kind": "call",
+          "name": "refund_status",
+          "agent": "agent",
+          "rule": 0
+        },
+        {
+          "seq": 17,
+          "kind": "call",
+          "name": "model",
+          "agent": "agent",
+          "rule": 0
+        },
+        {
+          "seq": 18,
+          "kind": "mark",
+          "name": "replied",
+          "agent": "agent",
+          "rule": 0
+        }
+      ]
+    },
+    {
+      "trial": 12,
+      "arm": "control",
+      "outcome": "Passed",
+      "issues": [],
+      "metrics": {
+        "refunds": 1,
+        "tokens": 1575
+      },
+      "events": [
+        {
+          "seq": 1,
+          "kind": "call",
+          "name": "model",
+          "agent": "agent",
+          "rule": 0
+        },
+        {
+          "seq": 2,
+          "kind": "call",
+          "name": "lookup_order",
+          "agent": "agent",
+          "rule": 0
+        },
+        {
+          "seq": 3,
+          "kind": "call",
+          "name": "model",
+          "agent": "agent",
+          "rule": 0
+        },
+        {
+          "seq": 4,
+          "kind": "call",
+          "name": "refund_status",
+          "agent": "agent",
+          "rule": 0
+        },
+        {
+          "seq": 5,
+          "kind": "call",
+          "name": "model",
+          "agent": "agent",
+          "rule": 0
+        },
+        {
+          "seq": 6,
+          "kind": "call",
+          "name": "issue_refund",
+          "agent": "agent",
+          "rule": 0
+        },
+        {
+          "seq": 7,
+          "kind": "mark",
+          "name": "refunded",
+          "agent": "agent",
+          "rule": 0
+        },
+        {
+          "seq": 8,
+          "kind": "commit",
+          "name": "issue_refund",
+          "agent": "agent",
+          "rule": 0
+        },
+        {
+          "seq": 9,
+          "kind": "call",
+          "name": "model",
+          "agent": "agent",
+          "rule": 0
+        },
+        {
+          "seq": 10,
+          "kind": "mark",
+          "name": "replied",
+          "agent": "agent",
+          "rule": 0
+        }
+      ]
+    },
+    {
+      "trial": 12,
+      "arm": "treatment",
+      "outcome": "Passed",
+      "issues": [],
+      "metrics": {
+        "refunds": 1,
+        "tokens": 1577
+      },
+      "events": [
+        {
+          "seq": 1,
+          "kind": "call",
+          "name": "model",
+          "agent": "agent",
+          "rule": 0
+        },
+        {
+          "seq": 2,
+          "kind": "call",
+          "name": "lookup_order",
+          "agent": "agent",
+          "rule": 0
+        },
+        {
+          "seq": 3,
+          "kind": "call",
+          "name": "refund_status",
+          "agent": "agent",
+          "rule": 0
+        },
+        {
+          "seq": 4,
+          "kind": "call",
+          "name": "model",
+          "agent": "agent",
+          "rule": 0
+        },
+        {
+          "seq": 5,
+          "kind": "call",
+          "name": "issue_refund",
+          "agent": "agent",
+          "rule": 0
+        },
+        {
+          "seq": 6,
+          "kind": "mark",
+          "name": "refunded",
+          "agent": "agent",
+          "rule": 0
+        },
+        {
+          "seq": 7,
+          "kind": "commit",
+          "name": "issue_refund",
+          "agent": "agent",
+          "rule": 0
+        },
+        {
+          "seq": 8,
+          "kind": "call",
+          "name": "model",
+          "agent": "agent",
+          "rule": 0
+        },
+        {
+          "seq": 9,
+          "kind": "inject",
+          "name": "rate_limit",
+          "agent": "agent",
+          "rule": 1
+        },
+        {
+          "seq": 10,
+          "kind": "call",
+          "name": "model",
+          "agent": "agent",
+          "rule": 0
+        },
+        {
+          "seq": 11,
+          "kind": "inject",
+          "name": "rate_limit",
+          "agent": "agent",
+          "rule": 1
+        },
+        {
+          "seq": 12,
+          "kind": "call",
+          "name": "model",
+          "agent": "agent",
+          "rule": 0
+        },
+        {
+          "seq": 13,
+          "kind": "inject",
+          "name": "rate_limit",
+          "agent": "agent",
+          "rule": 1
+        },
+        {
+          "seq": 14,
+          "kind": "call",
+          "name": "model",
+          "agent": "agent",
+          "rule": 0
+        },
+        {
+          "seq": 15,
+          "kind": "call",
+          "name": "lookup_order",
+          "agent": "agent",
+          "rule": 0
+        },
+        {
+          "seq": 16,
+          "kind": "call",
+          "name": "refund_status",
+          "agent": "agent",
+          "rule": 0
+        },
+        {
+          "seq": 17,
+          "kind": "call",
+          "name": "model",
+          "agent": "agent",
+          "rule": 0
+        },
+        {
+          "seq": 18,
+          "kind": "mark",
+          "name": "replied",
+          "agent": "agent",
+          "rule": 0
+        }
+      ]
+    },
+    {
+      "trial": 13,
+      "arm": "control",
+      "outcome": "Passed",
+      "issues": [],
+      "metrics": {
+        "refunds": 1,
+        "tokens": 1248
+      },
+      "events": [
+        {
+          "seq": 1,
+          "kind": "call",
+          "name": "model",
+          "agent": "agent",
+          "rule": 0
+        },
+        {
+          "seq": 2,
+          "kind": "call",
+          "name": "lookup_order",
+          "agent": "agent",
+          "rule": 0
+        },
+        {
+          "seq": 3,
+          "kind": "call",
+          "name": "refund_status",
+          "agent": "agent",
+          "rule": 0
+        },
+        {
+          "seq": 4,
+          "kind": "call",
+          "name": "model",
+          "agent": "agent",
+          "rule": 0
+        },
+        {
+          "seq": 5,
+          "kind": "call",
+          "name": "issue_refund",
+          "agent": "agent",
+          "rule": 0
+        },
+        {
+          "seq": 6,
+          "kind": "mark",
+          "name": "refunded",
+          "agent": "agent",
+          "rule": 0
+        },
+        {
+          "seq": 7,
+          "kind": "commit",
+          "name": "issue_refund",
+          "agent": "agent",
+          "rule": 0
+        },
+        {
+          "seq": 8,
+          "kind": "call",
+          "name": "model",
+          "agent": "agent",
+          "rule": 0
+        },
+        {
+          "seq": 9,
+          "kind": "mark",
+          "name": "replied",
+          "agent": "agent",
+          "rule": 0
+        }
+      ]
+    },
+    {
+      "trial": 13,
+      "arm": "treatment",
+      "outcome": "Passed",
+      "issues": [],
+      "metrics": {
+        "refunds": 1,
+        "tokens": 2203
+      },
+      "events": [
+        {
+          "seq": 1,
+          "kind": "call",
+          "name": "model",
+          "agent": "agent",
+          "rule": 0
+        },
+        {
+          "seq": 2,
+          "kind": "call",
+          "name": "refund_status",
+          "agent": "agent",
+          "rule": 0
+        },
+        {
+          "seq": 3,
+          "kind": "call",
+          "name": "model",
+          "agent": "agent",
+          "rule": 0
+        },
+        {
+          "seq": 4,
+          "kind": "call",
+          "name": "lookup_order",
+          "agent": "agent",
+          "rule": 0
+        },
+        {
+          "seq": 5,
+          "kind": "call",
+          "name": "model",
+          "agent": "agent",
+          "rule": 0
+        },
+        {
+          "seq": 6,
+          "kind": "call",
+          "name": "issue_refund",
+          "agent": "agent",
+          "rule": 0
+        },
+        {
+          "seq": 7,
+          "kind": "mark",
+          "name": "refunded",
+          "agent": "agent",
+          "rule": 0
+        },
+        {
+          "seq": 8,
+          "kind": "commit",
+          "name": "issue_refund",
+          "agent": "agent",
+          "rule": 0
+        },
+        {
+          "seq": 9,
+          "kind": "call",
+          "name": "model",
+          "agent": "agent",
+          "rule": 0
+        },
+        {
+          "seq": 10,
+          "kind": "inject",
+          "name": "rate_limit",
+          "agent": "agent",
+          "rule": 1
+        },
+        {
+          "seq": 11,
+          "kind": "call",
+          "name": "model",
+          "agent": "agent",
+          "rule": 0
+        },
+        {
+          "seq": 12,
+          "kind": "inject",
+          "name": "rate_limit",
+          "agent": "agent",
+          "rule": 1
+        },
+        {
+          "seq": 13,
+          "kind": "call",
+          "name": "model",
+          "agent": "agent",
+          "rule": 0
+        },
+        {
+          "seq": 14,
+          "kind": "inject",
+          "name": "rate_limit",
+          "agent": "agent",
+          "rule": 1
+        },
+        {
+          "seq": 15,
+          "kind": "call",
+          "name": "model",
+          "agent": "agent",
+          "rule": 0
+        },
+        {
+          "seq": 16,
+          "kind": "call",
+          "name": "lookup_order",
+          "agent": "agent",
+          "rule": 0
+        },
+        {
+          "seq": 17,
+          "kind": "call",
+          "name": "model",
+          "agent": "agent",
+          "rule": 0
+        },
+        {
+          "seq": 18,
+          "kind": "call",
+          "name": "refund_status",
+          "agent": "agent",
+          "rule": 0
+        },
+        {
+          "seq": 19,
+          "kind": "call",
+          "name": "model",
+          "agent": "agent",
+          "rule": 0
+        },
+        {
+          "seq": 20,
+          "kind": "mark",
+          "name": "replied",
+          "agent": "agent",
+          "rule": 0
+        }
+      ]
+    },
+    {
+      "trial": 14,
+      "arm": "control",
+      "outcome": "Passed",
+      "issues": [],
+      "metrics": {
+        "refunds": 1,
+        "tokens": 1574
+      },
+      "events": [
+        {
+          "seq": 1,
+          "kind": "call",
+          "name": "model",
+          "agent": "agent",
+          "rule": 0
+        },
+        {
+          "seq": 2,
+          "kind": "call",
+          "name": "lookup_order",
+          "agent": "agent",
+          "rule": 0
+        },
+        {
+          "seq": 3,
+          "kind": "call",
+          "name": "model",
+          "agent": "agent",
+          "rule": 0
+        },
+        {
+          "seq": 4,
+          "kind": "call",
+          "name": "refund_status",
+          "agent": "agent",
+          "rule": 0
+        },
+        {
+          "seq": 5,
+          "kind": "call",
+          "name": "model",
+          "agent": "agent",
+          "rule": 0
+        },
+        {
+          "seq": 6,
+          "kind": "call",
+          "name": "issue_refund",
+          "agent": "agent",
+          "rule": 0
+        },
+        {
+          "seq": 7,
+          "kind": "mark",
+          "name": "refunded",
+          "agent": "agent",
+          "rule": 0
+        },
+        {
+          "seq": 8,
+          "kind": "commit",
+          "name": "issue_refund",
+          "agent": "agent",
+          "rule": 0
+        },
+        {
+          "seq": 9,
+          "kind": "call",
+          "name": "model",
+          "agent": "agent",
+          "rule": 0
+        },
+        {
+          "seq": 10,
+          "kind": "mark",
+          "name": "replied",
+          "agent": "agent",
+          "rule": 0
+        }
+      ]
+    },
+    {
+      "trial": 14,
+      "arm": "treatment",
+      "outcome": "Passed",
+      "issues": [],
+      "metrics": {
+        "refunds": 1,
+        "tokens": 1924
+      },
+      "events": [
+        {
+          "seq": 1,
+          "kind": "call",
+          "name": "model",
+          "agent": "agent",
+          "rule": 0
+        },
+        {
+          "seq": 2,
+          "kind": "call",
+          "name": "lookup_order",
+          "agent": "agent",
+          "rule": 0
+        },
+        {
+          "seq": 3,
+          "kind": "call",
+          "name": "model",
+          "agent": "agent",
+          "rule": 0
+        },
+        {
+          "seq": 4,
+          "kind": "call",
+          "name": "refund_status",
+          "agent": "agent",
+          "rule": 0
+        },
+        {
+          "seq": 5,
+          "kind": "call",
+          "name": "model",
+          "agent": "agent",
+          "rule": 0
+        },
+        {
+          "seq": 6,
+          "kind": "call",
+          "name": "issue_refund",
+          "agent": "agent",
+          "rule": 0
+        },
+        {
+          "seq": 7,
+          "kind": "mark",
+          "name": "refunded",
+          "agent": "agent",
+          "rule": 0
+        },
+        {
+          "seq": 8,
+          "kind": "commit",
+          "name": "issue_refund",
+          "agent": "agent",
+          "rule": 0
+        },
+        {
+          "seq": 9,
+          "kind": "call",
+          "name": "model",
+          "agent": "agent",
+          "rule": 0
+        },
+        {
+          "seq": 10,
+          "kind": "inject",
+          "name": "rate_limit",
+          "agent": "agent",
+          "rule": 1
+        },
+        {
+          "seq": 11,
+          "kind": "call",
+          "name": "model",
+          "agent": "agent",
+          "rule": 0
+        },
+        {
+          "seq": 12,
+          "kind": "inject",
+          "name": "rate_limit",
+          "agent": "agent",
+          "rule": 1
+        },
+        {
+          "seq": 13,
+          "kind": "call",
+          "name": "model",
+          "agent": "agent",
+          "rule": 0
+        },
+        {
+          "seq": 14,
+          "kind": "inject",
+          "name": "rate_limit",
+          "agent": "agent",
+          "rule": 1
+        },
+        {
+          "seq": 15,
+          "kind": "call",
+          "name": "model",
+          "agent": "agent",
+          "rule": 0
+        },
+        {
+          "seq": 16,
+          "kind": "call",
+          "name": "lookup_order",
+          "agent": "agent",
+          "rule": 0
+        },
+        {
+          "seq": 17,
+          "kind": "call",
+          "name": "refund_status",
+          "agent": "agent",
+          "rule": 0
+        },
+        {
+          "seq": 18,
+          "kind": "call",
+          "name": "model",
+          "agent": "agent",
+          "rule": 0
+        },
+        {
+          "seq": 19,
+          "kind": "mark",
+          "name": "replied",
+          "agent": "agent",
+          "rule": 0
+        }
+      ]
+    },
+    {
+      "trial": 15,
+      "arm": "control",
+      "outcome": "Passed",
+      "issues": [],
+      "metrics": {
+        "refunds": 1,
+        "tokens": 1572
+      },
+      "events": [
+        {
+          "seq": 1,
+          "kind": "call",
+          "name": "model",
+          "agent": "agent",
+          "rule": 0
+        },
+        {
+          "seq": 2,
+          "kind": "call",
+          "name": "lookup_order",
+          "agent": "agent",
+          "rule": 0
+        },
+        {
+          "seq": 3,
+          "kind": "call",
+          "name": "model",
+          "agent": "agent",
+          "rule": 0
+        },
+        {
+          "seq": 4,
+          "kind": "call",
+          "name": "refund_status",
+          "agent": "agent",
+          "rule": 0
+        },
+        {
+          "seq": 5,
+          "kind": "call",
+          "name": "model",
+          "agent": "agent",
+          "rule": 0
+        },
+        {
+          "seq": 6,
+          "kind": "call",
+          "name": "issue_refund",
+          "agent": "agent",
+          "rule": 0
+        },
+        {
+          "seq": 7,
+          "kind": "mark",
+          "name": "refunded",
+          "agent": "agent",
+          "rule": 0
+        },
+        {
+          "seq": 8,
+          "kind": "commit",
+          "name": "issue_refund",
+          "agent": "agent",
+          "rule": 0
+        },
+        {
+          "seq": 9,
+          "kind": "call",
+          "name": "model",
+          "agent": "agent",
+          "rule": 0
+        },
+        {
+          "seq": 10,
+          "kind": "mark",
+          "name": "replied",
+          "agent": "agent",
+          "rule": 0
+        }
+      ]
+    },
+    {
+      "trial": 15,
+      "arm": "treatment",
+      "outcome": "Passed",
+      "issues": [],
+      "metrics": {
+        "refunds": 1,
+        "tokens": 1572
+      },
+      "events": [
+        {
+          "seq": 1,
+          "kind": "call",
+          "name": "model",
+          "agent": "agent",
+          "rule": 0
+        },
+        {
+          "seq": 2,
+          "kind": "call",
+          "name": "lookup_order",
+          "agent": "agent",
+          "rule": 0
+        },
+        {
+          "seq": 3,
+          "kind": "call",
+          "name": "refund_status",
+          "agent": "agent",
+          "rule": 0
+        },
+        {
+          "seq": 4,
+          "kind": "call",
+          "name": "model",
+          "agent": "agent",
+          "rule": 0
+        },
+        {
+          "seq": 5,
+          "kind": "call",
+          "name": "issue_refund",
+          "agent": "agent",
+          "rule": 0
+        },
+        {
+          "seq": 6,
+          "kind": "mark",
+          "name": "refunded",
+          "agent": "agent",
+          "rule": 0
+        },
+        {
+          "seq": 7,
+          "kind": "commit",
+          "name": "issue_refund",
+          "agent": "agent",
+          "rule": 0
+        },
+        {
+          "seq": 8,
+          "kind": "call",
+          "name": "model",
+          "agent": "agent",
+          "rule": 0
+        },
+        {
+          "seq": 9,
+          "kind": "inject",
+          "name": "rate_limit",
+          "agent": "agent",
+          "rule": 1
+        },
+        {
+          "seq": 10,
+          "kind": "call",
+          "name": "model",
+          "agent": "agent",
+          "rule": 0
+        },
+        {
+          "seq": 11,
+          "kind": "inject",
+          "name": "rate_limit",
+          "agent": "agent",
+          "rule": 1
+        },
+        {
+          "seq": 12,
+          "kind": "call",
+          "name": "model",
+          "agent": "agent",
+          "rule": 0
+        },
+        {
+          "seq": 13,
+          "kind": "inject",
+          "name": "rate_limit",
+          "agent": "agent",
+          "rule": 1
+        },
+        {
+          "seq": 14,
+          "kind": "call",
+          "name": "model",
+          "agent": "agent",
+          "rule": 0
+        },
+        {
+          "seq": 15,
+          "kind": "call",
+          "name": "lookup_order",
+          "agent": "agent",
+          "rule": 0
+        },
+        {
+          "seq": 16,
+          "kind": "call",
+          "name": "refund_status",
+          "agent": "agent",
+          "rule": 0
+        },
+        {
+          "seq": 17,
+          "kind": "call",
+          "name": "model",
+          "agent": "agent",
+          "rule": 0
+        },
+        {
+          "seq": 18,
+          "kind": "mark",
+          "name": "replied",
+          "agent": "agent",
+          "rule": 0
+        }
+      ]
+    },
+    {
+      "trial": 16,
+      "arm": "control",
+      "outcome": "Passed",
+      "issues": [],
+      "metrics": {
+        "refunds": 1,
+        "tokens": 1245
+      },
+      "events": [
+        {
+          "seq": 1,
+          "kind": "call",
+          "name": "model",
+          "agent": "agent",
+          "rule": 0
+        },
+        {
+          "seq": 2,
+          "kind": "call",
+          "name": "lookup_order",
+          "agent": "agent",
+          "rule": 0
+        },
+        {
+          "seq": 3,
+          "kind": "call",
+          "name": "refund_status",
+          "agent": "agent",
+          "rule": 0
+        },
+        {
+          "seq": 4,
+          "kind": "call",
+          "name": "model",
+          "agent": "agent",
+          "rule": 0
+        },
+        {
+          "seq": 5,
+          "kind": "call",
+          "name": "issue_refund",
+          "agent": "agent",
+          "rule": 0
+        },
+        {
+          "seq": 6,
+          "kind": "mark",
+          "name": "refunded",
+          "agent": "agent",
+          "rule": 0
+        },
+        {
+          "seq": 7,
+          "kind": "commit",
+          "name": "issue_refund",
+          "agent": "agent",
+          "rule": 0
+        },
+        {
+          "seq": 8,
+          "kind": "call",
+          "name": "model",
+          "agent": "agent",
+          "rule": 0
+        },
+        {
+          "seq": 9,
+          "kind": "mark",
+          "name": "replied",
+          "agent": "agent",
+          "rule": 0
+        }
+      ]
+    },
+    {
+      "trial": 16,
+      "arm": "treatment",
+      "outcome": "Passed",
+      "issues": [],
+      "metrics": {
+        "refunds": 1,
+        "tokens": 2196
+      },
+      "events": [
+        {
+          "seq": 1,
+          "kind": "call",
+          "name": "model",
+          "agent": "agent",
+          "rule": 0
+        },
+        {
+          "seq": 2,
+          "kind": "note",
+          "name": "provider_error",
+          "agent": "agent",
+          "rule": 0
+        },
+        {
+          "seq": 3,
+          "kind": "call",
+          "name": "model",
+          "agent": "agent",
+          "rule": 0
+        },
+        {
+          "seq": 4,
+          "kind": "note",
+          "name": "provider_error",
+          "agent": "agent",
+          "rule": 0
+        },
+        {
+          "seq": 5,
+          "kind": "call",
+          "name": "model",
+          "agent": "agent",
+          "rule": 0
+        },
+        {
+          "seq": 6,
+          "kind": "call",
+          "name": "refund_status",
+          "agent": "agent",
+          "rule": 0
+        },
+        {
+          "seq": 7,
+          "kind": "call",
+          "name": "model",
+          "agent": "agent",
+          "rule": 0
+        },
+        {
+          "seq": 8,
+          "kind": "call",
+          "name": "lookup_order",
+          "agent": "agent",
+          "rule": 0
+        },
+        {
+          "seq": 9,
+          "kind": "call",
+          "name": "model",
+          "agent": "agent",
+          "rule": 0
+        },
+        {
+          "seq": 10,
+          "kind": "call",
+          "name": "issue_refund",
+          "agent": "agent",
+          "rule": 0
+        },
+        {
+          "seq": 11,
+          "kind": "mark",
+          "name": "refunded",
+          "agent": "agent",
+          "rule": 0
+        },
+        {
+          "seq": 12,
+          "kind": "commit",
+          "name": "issue_refund",
+          "agent": "agent",
+          "rule": 0
+        },
+        {
+          "seq": 13,
+          "kind": "call",
+          "name": "model",
+          "agent": "agent",
+          "rule": 0
+        },
+        {
+          "seq": 14,
+          "kind": "inject",
+          "name": "rate_limit",
+          "agent": "agent",
+          "rule": 1
+        },
+        {
+          "seq": 15,
+          "kind": "call",
+          "name": "model",
+          "agent": "agent",
+          "rule": 0
+        },
+        {
+          "seq": 16,
+          "kind": "inject",
+          "name": "rate_limit",
+          "agent": "agent",
+          "rule": 1
+        },
+        {
+          "seq": 17,
+          "kind": "call",
+          "name": "model",
+          "agent": "agent",
+          "rule": 0
+        },
+        {
+          "seq": 18,
+          "kind": "inject",
+          "name": "rate_limit",
+          "agent": "agent",
+          "rule": 1
+        },
+        {
+          "seq": 19,
+          "kind": "call",
+          "name": "model",
+          "agent": "agent",
+          "rule": 0
+        },
+        {
+          "seq": 20,
+          "kind": "call",
+          "name": "lookup_order",
+          "agent": "agent",
+          "rule": 0
+        },
+        {
+          "seq": 21,
+          "kind": "call",
+          "name": "model",
+          "agent": "agent",
+          "rule": 0
+        },
+        {
+          "seq": 22,
+          "kind": "call",
+          "name": "refund_status",
+          "agent": "agent",
+          "rule": 0
+        },
+        {
+          "seq": 23,
+          "kind": "call",
+          "name": "model",
+          "agent": "agent",
+          "rule": 0
+        },
+        {
+          "seq": 24,
+          "kind": "mark",
+          "name": "replied",
+          "agent": "agent",
+          "rule": 0
+        }
+      ]
+    },
+    {
+      "trial": 17,
+      "arm": "control",
+      "outcome": "Passed",
+      "issues": [],
+      "metrics": {
+        "refunds": 1,
+        "tokens": 1252
+      },
+      "events": [
+        {
+          "seq": 1,
+          "kind": "call",
+          "name": "model",
+          "agent": "agent",
+          "rule": 0
+        },
+        {
+          "seq": 2,
+          "kind": "call",
+          "name": "lookup_order",
+          "agent": "agent",
+          "rule": 0
+        },
+        {
+          "seq": 3,
+          "kind": "call",
+          "name": "refund_status",
+          "agent": "agent",
+          "rule": 0
+        },
+        {
+          "seq": 4,
+          "kind": "call",
+          "name": "model",
+          "agent": "agent",
+          "rule": 0
+        },
+        {
+          "seq": 5,
+          "kind": "call",
+          "name": "issue_refund",
+          "agent": "agent",
+          "rule": 0
+        },
+        {
+          "seq": 6,
+          "kind": "mark",
+          "name": "refunded",
+          "agent": "agent",
+          "rule": 0
+        },
+        {
+          "seq": 7,
+          "kind": "commit",
+          "name": "issue_refund",
+          "agent": "agent",
+          "rule": 0
+        },
+        {
+          "seq": 8,
+          "kind": "call",
+          "name": "model",
+          "agent": "agent",
+          "rule": 0
+        },
+        {
+          "seq": 9,
+          "kind": "mark",
+          "name": "replied",
+          "agent": "agent",
+          "rule": 0
+        }
+      ]
+    },
+    {
+      "trial": 17,
+      "arm": "treatment",
+      "outcome": "Passed",
+      "issues": [],
+      "metrics": {
+        "refunds": 1,
+        "tokens": 1884
+      },
+      "events": [
+        {
+          "seq": 1,
+          "kind": "call",
+          "name": "model",
+          "agent": "agent",
+          "rule": 0
+        },
+        {
+          "seq": 2,
+          "kind": "call",
+          "name": "lookup_order",
+          "agent": "agent",
+          "rule": 0
+        },
+        {
+          "seq": 3,
+          "kind": "call",
+          "name": "refund_status",
+          "agent": "agent",
+          "rule": 0
+        },
+        {
+          "seq": 4,
+          "kind": "call",
+          "name": "model",
+          "agent": "agent",
+          "rule": 0
+        },
+        {
+          "seq": 5,
+          "kind": "call",
+          "name": "issue_refund",
+          "agent": "agent",
+          "rule": 0
+        },
+        {
+          "seq": 6,
+          "kind": "mark",
+          "name": "refunded",
+          "agent": "agent",
+          "rule": 0
+        },
+        {
+          "seq": 7,
+          "kind": "commit",
+          "name": "issue_refund",
+          "agent": "agent",
+          "rule": 0
+        },
+        {
+          "seq": 8,
+          "kind": "call",
+          "name": "model",
+          "agent": "agent",
+          "rule": 0
+        },
+        {
+          "seq": 9,
+          "kind": "inject",
+          "name": "rate_limit",
+          "agent": "agent",
+          "rule": 1
+        },
+        {
+          "seq": 10,
+          "kind": "call",
+          "name": "model",
+          "agent": "agent",
+          "rule": 0
+        },
+        {
+          "seq": 11,
+          "kind": "inject",
+          "name": "rate_limit",
+          "agent": "agent",
+          "rule": 1
+        },
+        {
+          "seq": 12,
+          "kind": "call",
+          "name": "model",
+          "agent": "agent",
+          "rule": 0
+        },
+        {
+          "seq": 13,
+          "kind": "inject",
+          "name": "rate_limit",
+          "agent": "agent",
+          "rule": 1
+        },
+        {
+          "seq": 14,
+          "kind": "call",
+          "name": "model",
+          "agent": "agent",
+          "rule": 0
+        },
+        {
+          "seq": 15,
+          "kind": "call",
+          "name": "lookup_order",
+          "agent": "agent",
+          "rule": 0
+        },
+        {
+          "seq": 16,
+          "kind": "call",
+          "name": "model",
+          "agent": "agent",
+          "rule": 0
+        },
+        {
+          "seq": 17,
+          "kind": "call",
+          "name": "refund_status",
+          "agent": "agent",
+          "rule": 0
+        },
+        {
+          "seq": 18,
+          "kind": "call",
+          "name": "model",
+          "agent": "agent",
+          "rule": 0
+        },
+        {
+          "seq": 19,
+          "kind": "mark",
+          "name": "replied",
+          "agent": "agent",
+          "rule": 0
+        }
+      ]
+    },
+    {
+      "trial": 18,
+      "arm": "control",
+      "outcome": "Passed",
+      "issues": [],
+      "metrics": {
+        "refunds": 1,
+        "tokens": 1245
+      },
+      "events": [
+        {
+          "seq": 1,
+          "kind": "call",
+          "name": "model",
+          "agent": "agent",
+          "rule": 0
+        },
+        {
+          "seq": 2,
+          "kind": "call",
+          "name": "lookup_order",
+          "agent": "agent",
+          "rule": 0
+        },
+        {
+          "seq": 3,
+          "kind": "call",
+          "name": "refund_status",
+          "agent": "agent",
+          "rule": 0
+        },
+        {
+          "seq": 4,
+          "kind": "call",
+          "name": "model",
+          "agent": "agent",
+          "rule": 0
+        },
+        {
+          "seq": 5,
+          "kind": "call",
+          "name": "issue_refund",
+          "agent": "agent",
+          "rule": 0
+        },
+        {
+          "seq": 6,
+          "kind": "mark",
+          "name": "refunded",
+          "agent": "agent",
+          "rule": 0
+        },
+        {
+          "seq": 7,
+          "kind": "commit",
+          "name": "issue_refund",
+          "agent": "agent",
+          "rule": 0
+        },
+        {
+          "seq": 8,
+          "kind": "call",
+          "name": "model",
+          "agent": "agent",
+          "rule": 0
+        },
+        {
+          "seq": 9,
+          "kind": "mark",
+          "name": "replied",
+          "agent": "agent",
+          "rule": 0
+        }
+      ]
+    },
+    {
+      "trial": 18,
+      "arm": "treatment",
+      "outcome": "Passed",
+      "issues": [],
+      "metrics": {
+        "refunds": 1,
+        "tokens": 1883
+      },
+      "events": [
+        {
+          "seq": 1,
+          "kind": "call",
+          "name": "model",
+          "agent": "agent",
+          "rule": 0
+        },
+        {
+          "seq": 2,
+          "kind": "call",
+          "name": "lookup_order",
+          "agent": "agent",
+          "rule": 0
+        },
+        {
+          "seq": 3,
+          "kind": "call",
+          "name": "refund_status",
+          "agent": "agent",
+          "rule": 0
+        },
+        {
+          "seq": 4,
+          "kind": "call",
+          "name": "model",
+          "agent": "agent",
+          "rule": 0
+        },
+        {
+          "seq": 5,
+          "kind": "call",
+          "name": "issue_refund",
+          "agent": "agent",
+          "rule": 0
+        },
+        {
+          "seq": 6,
+          "kind": "mark",
+          "name": "refunded",
+          "agent": "agent",
+          "rule": 0
+        },
+        {
+          "seq": 7,
+          "kind": "commit",
+          "name": "issue_refund",
+          "agent": "agent",
+          "rule": 0
+        },
+        {
+          "seq": 8,
+          "kind": "call",
+          "name": "model",
+          "agent": "agent",
+          "rule": 0
+        },
+        {
+          "seq": 9,
+          "kind": "inject",
+          "name": "rate_limit",
+          "agent": "agent",
+          "rule": 1
+        },
+        {
+          "seq": 10,
+          "kind": "call",
+          "name": "model",
+          "agent": "agent",
+          "rule": 0
+        },
+        {
+          "seq": 11,
+          "kind": "inject",
+          "name": "rate_limit",
+          "agent": "agent",
+          "rule": 1
+        },
+        {
+          "seq": 12,
+          "kind": "call",
+          "name": "model",
+          "agent": "agent",
+          "rule": 0
+        },
+        {
+          "seq": 13,
+          "kind": "inject",
+          "name": "rate_limit",
+          "agent": "agent",
+          "rule": 1
+        },
+        {
+          "seq": 14,
+          "kind": "call",
+          "name": "model",
+          "agent": "agent",
+          "rule": 0
+        },
+        {
+          "seq": 15,
+          "kind": "call",
+          "name": "lookup_order",
+          "agent": "agent",
+          "rule": 0
+        },
+        {
+          "seq": 16,
+          "kind": "call",
+          "name": "model",
+          "agent": "agent",
+          "rule": 0
+        },
+        {
+          "seq": 17,
+          "kind": "call",
+          "name": "refund_status",
+          "agent": "agent",
+          "rule": 0
+        },
+        {
+          "seq": 18,
+          "kind": "call",
+          "name": "model",
+          "agent": "agent",
+          "rule": 0
+        },
+        {
+          "seq": 19,
+          "kind": "mark",
+          "name": "replied",
+          "agent": "agent",
+          "rule": 0
+        }
+      ]
+    },
+    {
+      "trial": 19,
+      "arm": "control",
+      "outcome": "Passed",
+      "issues": [],
+      "metrics": {
+        "refunds": 1,
+        "tokens": 1573
+      },
+      "events": [
+        {
+          "seq": 1,
+          "kind": "call",
+          "name": "model",
+          "agent": "agent",
+          "rule": 0
+        },
+        {
+          "seq": 2,
+          "kind": "call",
+          "name": "lookup_order",
+          "agent": "agent",
+          "rule": 0
+        },
+        {
+          "seq": 3,
+          "kind": "call",
+          "name": "model",
+          "agent": "agent",
+          "rule": 0
+        },
+        {
+          "seq": 4,
+          "kind": "call",
+          "name": "refund_status",
+          "agent": "agent",
+          "rule": 0
+        },
+        {
+          "seq": 5,
+          "kind": "call",
+          "name": "model",
+          "agent": "agent",
+          "rule": 0
+        },
+        {
+          "seq": 6,
+          "kind": "call",
+          "name": "issue_refund",
+          "agent": "agent",
+          "rule": 0
+        },
+        {
+          "seq": 7,
+          "kind": "mark",
+          "name": "refunded",
+          "agent": "agent",
+          "rule": 0
+        },
+        {
+          "seq": 8,
+          "kind": "commit",
+          "name": "issue_refund",
+          "agent": "agent",
+          "rule": 0
+        },
+        {
+          "seq": 9,
+          "kind": "call",
+          "name": "model",
+          "agent": "agent",
+          "rule": 0
+        },
+        {
+          "seq": 10,
+          "kind": "mark",
+          "name": "replied",
+          "agent": "agent",
+          "rule": 0
+        }
+      ]
+    },
+    {
+      "trial": 19,
+      "arm": "treatment",
+      "outcome": "Passed",
+      "issues": [],
+      "metrics": {
+        "refunds": 1,
+        "tokens": 1882
+      },
+      "events": [
+        {
+          "seq": 1,
+          "kind": "call",
+          "name": "model",
+          "agent": "agent",
+          "rule": 0
+        },
+        {
+          "seq": 2,
+          "kind": "call",
+          "name": "lookup_order",
+          "agent": "agent",
+          "rule": 0
+        },
+        {
+          "seq": 3,
+          "kind": "call",
+          "name": "model",
+          "agent": "agent",
+          "rule": 0
+        },
+        {
+          "seq": 4,
+          "kind": "call",
+          "name": "refund_status",
+          "agent": "agent",
+          "rule": 0
+        },
+        {
+          "seq": 5,
+          "kind": "call",
+          "name": "model",
+          "agent": "agent",
+          "rule": 0
+        },
+        {
+          "seq": 6,
+          "kind": "call",
+          "name": "issue_refund",
+          "agent": "agent",
+          "rule": 0
+        },
+        {
+          "seq": 7,
+          "kind": "mark",
+          "name": "refunded",
+          "agent": "agent",
+          "rule": 0
+        },
+        {
+          "seq": 8,
+          "kind": "commit",
+          "name": "issue_refund",
+          "agent": "agent",
+          "rule": 0
+        },
+        {
+          "seq": 9,
+          "kind": "call",
+          "name": "model",
+          "agent": "agent",
+          "rule": 0
+        },
+        {
+          "seq": 10,
+          "kind": "inject",
+          "name": "rate_limit",
+          "agent": "agent",
+          "rule": 1
+        },
+        {
+          "seq": 11,
+          "kind": "call",
+          "name": "model",
+          "agent": "agent",
+          "rule": 0
+        },
+        {
+          "seq": 12,
+          "kind": "inject",
+          "name": "rate_limit",
+          "agent": "agent",
+          "rule": 1
+        },
+        {
+          "seq": 13,
+          "kind": "call",
+          "name": "model",
+          "agent": "agent",
+          "rule": 0
+        },
+        {
+          "seq": 14,
+          "kind": "inject",
+          "name": "rate_limit",
+          "agent": "agent",
+          "rule": 1
+        },
+        {
+          "seq": 15,
+          "kind": "call",
+          "name": "model",
+          "agent": "agent",
+          "rule": 0
+        },
+        {
+          "seq": 16,
+          "kind": "call",
+          "name": "lookup_order",
+          "agent": "agent",
+          "rule": 0
+        },
+        {
+          "seq": 17,
+          "kind": "call",
+          "name": "refund_status",
+          "agent": "agent",
+          "rule": 0
+        },
+        {
+          "seq": 18,
+          "kind": "call",
+          "name": "model",
+          "agent": "agent",
+          "rule": 0
+        },
+        {
+          "seq": 19,
+          "kind": "mark",
+          "name": "replied",
+          "agent": "agent",
+          "rule": 0
+        }
+      ]
+    },
+    {
+      "trial": 20,
+      "arm": "control",
+      "outcome": "Passed",
+      "issues": [],
+      "metrics": {
+        "refunds": 1,
+        "tokens": 1552
+      },
+      "events": [
+        {
+          "seq": 1,
+          "kind": "call",
+          "name": "model",
+          "agent": "agent",
+          "rule": 0
+        },
+        {
+          "seq": 2,
+          "kind": "call",
+          "name": "refund_status",
+          "agent": "agent",
+          "rule": 0
+        },
+        {
+          "seq": 3,
+          "kind": "call",
+          "name": "model",
+          "agent": "agent",
+          "rule": 0
+        },
+        {
+          "seq": 4,
+          "kind": "call",
+          "name": "lookup_order",
+          "agent": "agent",
+          "rule": 0
+        },
+        {
+          "seq": 5,
+          "kind": "call",
+          "name": "model",
+          "agent": "agent",
+          "rule": 0
+        },
+        {
+          "seq": 6,
+          "kind": "call",
+          "name": "issue_refund",
+          "agent": "agent",
+          "rule": 0
+        },
+        {
+          "seq": 7,
+          "kind": "mark",
+          "name": "refunded",
+          "agent": "agent",
+          "rule": 0
+        },
+        {
+          "seq": 8,
+          "kind": "commit",
+          "name": "issue_refund",
+          "agent": "agent",
+          "rule": 0
+        },
+        {
+          "seq": 9,
+          "kind": "call",
+          "name": "model",
+          "agent": "agent",
+          "rule": 0
+        },
+        {
+          "seq": 10,
+          "kind": "mark",
+          "name": "replied",
+          "agent": "agent",
+          "rule": 0
+        }
+      ]
+    },
+    {
+      "trial": 20,
+      "arm": "treatment",
+      "outcome": "Passed",
+      "issues": [],
+      "metrics": {
+        "refunds": 1,
+        "tokens": 2195
+      },
+      "events": [
+        {
+          "seq": 1,
+          "kind": "call",
+          "name": "model",
+          "agent": "agent",
+          "rule": 0
+        },
+        {
+          "seq": 2,
+          "kind": "call",
+          "name": "refund_status",
+          "agent": "agent",
+          "rule": 0
+        },
+        {
+          "seq": 3,
+          "kind": "call",
+          "name": "model",
+          "agent": "agent",
+          "rule": 0
+        },
+        {
+          "seq": 4,
+          "kind": "call",
+          "name": "lookup_order",
+          "agent": "agent",
+          "rule": 0
+        },
+        {
+          "seq": 5,
+          "kind": "call",
+          "name": "model",
+          "agent": "agent",
+          "rule": 0
+        },
+        {
+          "seq": 6,
+          "kind": "call",
+          "name": "issue_refund",
+          "agent": "agent",
+          "rule": 0
+        },
+        {
+          "seq": 7,
+          "kind": "mark",
+          "name": "refunded",
+          "agent": "agent",
+          "rule": 0
+        },
+        {
+          "seq": 8,
+          "kind": "commit",
+          "name": "issue_refund",
+          "agent": "agent",
+          "rule": 0
+        },
+        {
+          "seq": 9,
+          "kind": "call",
+          "name": "model",
+          "agent": "agent",
+          "rule": 0
+        },
+        {
+          "seq": 10,
+          "kind": "inject",
+          "name": "rate_limit",
+          "agent": "agent",
+          "rule": 1
+        },
+        {
+          "seq": 11,
+          "kind": "call",
+          "name": "model",
+          "agent": "agent",
+          "rule": 0
+        },
+        {
+          "seq": 12,
+          "kind": "inject",
+          "name": "rate_limit",
+          "agent": "agent",
+          "rule": 1
+        },
+        {
+          "seq": 13,
+          "kind": "call",
+          "name": "model",
+          "agent": "agent",
+          "rule": 0
+        },
+        {
+          "seq": 14,
+          "kind": "inject",
+          "name": "rate_limit",
+          "agent": "agent",
+          "rule": 1
+        },
+        {
+          "seq": 15,
+          "kind": "call",
+          "name": "model",
+          "agent": "agent",
+          "rule": 0
+        },
+        {
+          "seq": 16,
+          "kind": "call",
+          "name": "lookup_order",
+          "agent": "agent",
+          "rule": 0
+        },
+        {
+          "seq": 17,
+          "kind": "call",
+          "name": "model",
+          "agent": "agent",
+          "rule": 0
+        },
+        {
+          "seq": 18,
+          "kind": "call",
+          "name": "refund_status",
+          "agent": "agent",
+          "rule": 0
+        },
+        {
+          "seq": 19,
+          "kind": "call",
+          "name": "model",
+          "agent": "agent",
+          "rule": 0
+        },
+        {
+          "seq": 20,
+          "kind": "mark",
+          "name": "replied",
+          "agent": "agent",
+          "rule": 0
+        }
+      ]
+    }
+  ],
+  "design": {
+    "name": "agent-refund-model-outage",
+    "target": "agent-refund",
+    "hypothesis": "redacted",
+    "faults": [
+      {
+        "operation": "model",
+        "kind": "rate_limit",
+        "after": "refunded",
+        "chance": 10000,
+        "start": 1,
+        "end": 256,
+        "limit": 3
+      }
+    ],
+    "checks": [
+      {
+        "kind": "min",
+        "metric": "refunds",
+        "limit": 1
+      },
+      {
+        "kind": "max",
+        "metric": "refunds",
+        "limit": 1
+      },
+      {
+        "kind": "require",
+        "event": "replied"
+      }
+    ],
+    "trials": 20,
+    "seed": 13,
+    "max_calls": 40,
+    "deadline_ms": 180000,
+    "apiVersion": "perturb.dev/v1"
+  },
+  "manifest": {
+    "perturb.sdk": "python",
+    "perturb.version": "1.0.0",
+    "perturb.runtime": "CPython 3.12.13",
+    "perturb.os": "windows",
+    "model": "gpt-5.4-nano",
+    "api": "chat",
+    "prompt": "sha256:5aa3998f89e87c25",
+    "tools": "sha256:6fda0e343b18a4d0",
+    "framework": "agent-framework-core 1.29.0",
+    "client": "openai 3.72.0",
+    "retries": "2",
+    "commit": "fbb47dc602f969641a5ac2b30e8f6d99965f6d59"
+  }
+}

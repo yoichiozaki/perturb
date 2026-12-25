@@ -1,0 +1,321 @@
+# SDK and extension guide
+
+This guide shows how to put an existing agent under a Perturb experiment in Python or C#. It assumes you have run the [quickstart](../README.md#five-minute-experiment-no-api-key). The [contract](../spec/contract.md) gives the exact semantics.
+
+You write a **scenario** and, optionally, wrap your framework with adapters. A scenario is one isolated run of your agent: it builds fresh state, runs the agent once and returns integer measurements from an independent source, such as a ledger count. Perturb calls it twice per trial: once as the **control**, without faults, and once as the **treatment**, with the experiment's faults armed. Each named dependency the agent touches is an **operation** with a capability:
+
+| Capability | Meaning | Built-in faults it accepts |
+|---|---|---|
+| `read` | Returns information and changes nothing | `fail`, `timeout`, `delay`, `replace` |
+| `write` | Changes a system of record; the host can observe whether it committed | `fail`, `timeout`, `delay`, `response_loss` |
+| `call` | Anything else, such as a model request | `fail`, `timeout`, `delay` |
+
+Perturb rejects a fault that the operation cannot express before any trial runs. For example, `response_loss` on a `read` fails validation, because losing a reply only matters after a commit.
+
+## Python
+
+Install the wheel with the extras you need: `perturb-agents[agent-framework]` adds Microsoft Agent Framework, and `perturb-agents[http]` adds `httpx2` for the HTTP adapter. The core has no runtime dependencies. The public API is in `perturb`; adapters are in `perturb.adapters`, and record files are handled by `perturb.reporting`.
+
+### Run an experiment
+
+```python
+import asyncio
+from pathlib import Path
+
+from perturb import Experiment, run
+from perturb.reporting import report
+
+
+async def main() -> None:
+    plan = Experiment.load("integrations/agents/ack-loss.json")
+    result = await run(
+        plan,
+        scenario,                  # async (Session) -> dict[str, int], below
+        target="agent-refund",     # must equal plan.target
+        operations={"lookup_order": "read", "issue_refund": "write", "model": "call"},
+        variant="fixed",           # a label stored in the record
+        manifest={"model": "gpt-5.4-nano"},
+    )
+    report(result, Path("out"))    # run.json, report.html, junit.xml, stats.json
+    result.assert_passed()         # raises AssertionError unless every arm passed
+
+
+asyncio.run(main())
+```
+
+`run` validates the plan against the operations, runs `plan.trials` control and treatment pairs, and returns a `Run`. It skips a treatment whose control did not pass, because a fault cannot be blamed for a failure the agent already has. It stops at the first Aborted or Infrastructure Error arm. Optional arguments:
+
+- `stop`: a zero-argument callable checked before each operation. Returning true aborts the run, which works as a kill switch.
+- `evaluators`: a mapping from name to function for the definition's `evaluator` checks (see [evaluators](#add-an-evaluator)).
+- `interventions`: handlers for custom fault kinds, keyed by kind (see [custom faults](#add-a-custom-fault)).
+- `manifest`: provenance labels (see [provenance](#provenance-manifest)).
+
+`Experiment(name, target, hypothesis, faults, checks, trials=1, seed=0, max_calls=64, deadline_ms=300000)` builds a plan in code from frozen `Fault` and `Check` records; pass tuples. `definition()` returns the JSON form, and `validate(target, operations)` checks a plan without running it.
+
+`assert_passed()` lists every arm that did not pass, with its issues. For an Infrastructure Error or an unhandled fault, it also names the exception, which each row keeps in memory as `Trial.error`. Records never contain it, because exception text can contain customer data. `perturb.reporting.read_record(path)` loads and verifies a `run.json`, and `exit_code(run)` returns the CLI's exit code for a run.
+
+### Write a scenario
+
+Create every piece of mutable state inside the scenario, so the control and the treatment never share a ledger, a cache or a conversation. Return measurements only from sources the agent cannot fake.
+
+```python
+from perturb import Injected, Receipt, Session
+
+
+async def scenario(session: Session) -> dict[str, int]:
+    ledger: list[str] = []
+
+    async def fetch_order() -> str:
+        return "order-1"
+
+    async def post() -> Receipt[str]:
+        ledger.append("refund")
+        return Receipt("rf-1", committed=True)
+
+    try:
+        await session.read("lookup_order", fetch_order)
+        await session.write("issue_refund", post)
+        session.mark("replied")
+    except Injected:
+        session.mark("handoff")     # the agent's recovery path
+        session.mark("replied")
+    return {"refunds": len(ledger)}
+```
+
+- `session.read(name, fn)`, `session.write(name, fn)` and `session.call(name, fn)` run one invocation of an operation. `fn` is a coroutine function with no arguments. For `write`, `fn` returns `Receipt(value, committed)`, and `committed` must reflect a real change, because `response_loss` fires only after a committed write. A `replace` fault makes `read` return the fault's label instead of calling `fn`.
+- `@session.instrument(name)` decorates an async function as a `call` operation.
+- One arm runs one operation at a time. Concurrent operations wait for each other.
+- An armed fault raises `Injected`, with `kind` set to the fault kind. Catch it where your application would handle a dependency failure.
+- `session.mark(name)` records a state that rules (`after`) and checks refer to, such as `handoff` or `replied`. `session.note(name)` records a diagnostic that no rule or check reads, such as a real provider error.
+- `session.spawn(factory)` starts managed child work. Await it before returning. Raw tasks and threads are invisible to Perturb and are not cancelled at the deadline.
+- `session.stop()` ends the arm as Aborted. It raises `ExperimentStopped`, a `BaseException`, so a framework that turns `Exception` into a tool error cannot swallow it. If something swallows it anyway, the arm still ends Aborted.
+- `session.treatment`, `session.number` and `session.operations` identify the arm and its registered operations. Do not branch the agent's behavior on them; adapters use `operations` to route calls.
+
+These mistakes end the arm as **Infrastructure Error**, even if your code or the framework catches the exception: calling an operation that is not registered, calling it through the wrong method (for example `session.read` for a `write`), calling an operation inside another, a write action that does not return a `Receipt`, a custom fault handler that raises, and a handler that returns something other than `"continue"` or `"fail"`. The error message names the operation and the fix.
+
+An exception that escapes the scenario also ends the arm as Infrastructure Error, because Perturb cannot tell an agent bug from a broken harness. When an adapter turns a fault into the client library's own error, such as a 429 response, decide in the scenario what your application does with that error, and record the outcome as a mark or metric that a check reads.
+
+### Adapters for real stacks
+
+When the agent runs on Microsoft Agent Framework and the openai SDK, you do not wrap each tool by hand. Two adapters cover the [two seams](adr/0006-adapters.md) where faults matter: tool calls and model HTTP traffic.
+
+```python
+import httpx2
+import openai
+from agent_framework import Agent
+from agent_framework.openai import OpenAIChatCompletionClient
+from perturb.adapters.agent_framework import PerturbMiddleware
+from perturb.adapters.transport import INTERVENTIONS, FaultTransport
+
+
+async def scenario(session: Session) -> dict[str, int]:
+    ledger = Ledger()
+    transport = FaultTransport(session, httpx2.AsyncHTTPTransport(), error_note="provider_error")
+    sdk = openai.AsyncOpenAI(base_url=endpoint, api_key=token, max_retries=2,
+                             http_client=httpx2.AsyncClient(transport=transport))
+    agent = Agent(
+        OpenAIChatCompletionClient(model, async_client=sdk),
+        instructions,
+        tools=[lookup_order, issue_refund, refund_status],
+        middleware=[PerturbMiddleware(
+            session, commits={"issue_refund": lambda: len(ledger.entries)})],
+    )
+    try:
+        response = await agent.run(request)
+        if response.text.strip():
+            session.mark("replied")
+    except openai.APIError:
+        session.mark("degraded")
+    return {"refunds": ledger.count("order-1")}
+
+result = await run(plan, scenario, target="agent-refund", operations=OPERATIONS,
+                   interventions=INTERVENTIONS)
+```
+
+- **`PerturbMiddleware(session, commits=..., agent="agent")`** is an Agent Framework `FunctionMiddleware`. Register every tool the agent calls as an operation; an unregistered tool ends the arm as Infrastructure Error instead of running unobserved. A `write` tool needs a commit probe: a callable, sync or async, that returns the current version of the system of record. The middleware records a commit only when that value changes during the call. An injected fault reaches the model the same way the framework reports any failed tool. A replaced read returns the fault's label as the tool result.
+- **`FaultTransport(session, inner, operation="model", agent="agent", error_note=None)`** wraps any async httpx-compatible transport, including `httpx2`. Register `operation` as `call`. Each HTTP attempt, including SDK retries, is one invocation. `timeout` raises the library's `ReadTimeout`; `fail` and `server_error` return 500, `rate_limit` 429 and `overloaded` 503, each with `retry-after: 0`. Pass `INTERVENTIONS` to `run` to enable the last three kinds; they work only on an operation that a `FaultTransport` serves, and anywhere else the arm ends as Infrastructure Error. With `error_note="provider_error"`, every real response with status 400 or above, and every real transport exception, records that note. Injected faults never do, so a report separates the provider's own failures from injected ones without changing a verdict. The transport is an async context manager and closes its inner transport. Strict type checkers need `typing.cast` where the client expects the library's own transport type.
+- **pytest plugin.** Installing the wheel registers a `perturb_report` fixture and a `--perturb-out DIR` option. `perturb_report(result)` writes the record and HTML report into a folder named after the test and attaches the report path to the test's JUnit XML entry.
+
+[`integrations/agents/refund_agent.py`](../integrations/agents/refund_agent.py) is a complete host that uses both adapters with a scripted or live Azure OpenAI model.
+
+## C#
+
+Reference the `Perturb` package for the engine and `Perturb.Extensions.AI` for tools that run through `Microsoft.Extensions.AI`. The `Perturb.Cli` tool runs the built-in scenarios only.
+
+Neither library needs reflection-based JSON serialization: both test suites run with it turned off, as it is in trimmed and Native AOT apps. `Perturb` is marked AOT-compatible, so its build fails on code that trimming could break, and a Native AOT app on Windows ran an experiment, wrote the reports and read its record back. No Native AOT app has been built with `Perturb.Extensions.AI`, and the package is not marked, because the analyzer package the mark adds is versioned with the installed SDK and would break its locked restore on other machines.
+
+### Run an experiment
+
+```csharp
+using Perturb;
+using Perturb.Adapters;
+
+var registry = new ScenarioRegistry();
+registry.Register("agent-refund", RefundScenario.Operations, variant => new RefundScenario(variant));
+var runner = new Runner(registry, FaultHttpHandler.Faults);    // custom fault handlers are optional
+var plan = runner.Parse(File.ReadAllText("integrations/agents/ack-loss.json"));
+Run result = await runner.RunAsync(plan, "fixed", cancellationToken,
+    manifest: new Dictionary<string, string> { ["model"] = "gpt-5.4-nano" });
+Reports.Write(result, "out");    // run.json, report.html, junit.xml, stats.json
+result.AssertPassed();           // throws unless every arm passed
+```
+
+`new Runner(registry, faults, evaluators, stop)` holds the registered targets, custom fault handlers, named `Evaluator` delegates and a kill-switch callback. Register every target before sharing a runner. `RunAsync` has the same control and treatment semantics as Python. Cancelling your token cancels the arm and its children and then throws `OperationCanceledException`; any other `OperationCanceledException` that escapes the scenario ends the arm as Infrastructure Error. `Experiment.Create(...)` builds a plan in code. `Statistics.Compute(run)` and `Comparison.Compute(before, after)` produce the same JSON as the Python reporting module, `Run.Parse(bytes)` loads and verifies a record, and `run.ExitCode` gives the CLI's exit code.
+
+`AssertPassed()` throws `InvalidOperationException` with one line per arm that did not pass, naming the exception behind an Infrastructure Error. Each `Result` keeps that exception in memory as `Error`; records never contain it.
+
+### Write a scenario
+
+A scenario implements `IScenario`. The factory passed to `Register` creates a new instance for each arm, and the runner disposes it with `DisposeAsync`.
+
+```csharp
+sealed class RefundScenario(string variant) : IScenario
+{
+    public static readonly Dictionary<string, OperationKind> Operations = new()
+    {
+        ["lookup_order"] = OperationKind.Read,
+        ["issue_refund"] = OperationKind.Write,
+    };
+
+    public async Task<IReadOnlyDictionary<string, int>> ExecuteAsync(Trial trial, CancellationToken ct)
+    {
+        var ledger = new List<string>();
+        try
+        {
+            await trial.ReadAsync("lookup_order", _ => Task.FromResult("order-1"));
+            await trial.WriteAsync("issue_refund", _ =>
+            {
+                ledger.Add("refund");
+                return Task.FromResult(new Receipt<string>("rf-1", Committed: true));
+            });
+        }
+        catch (InjectedFault)
+        {
+            trial.Mark("handoff");
+        }
+        trial.Mark("replied");
+        return new Dictionary<string, int> { ["refunds"] = ledger.Count };
+    }
+}
+```
+
+`Trial` offers `ReadAsync`, `WriteAsync`, `CallAsync`, `Mark`, `Note`, `Fork` for managed child work, `Stop`, `Number`, `Arm` and `Operations`. Each operation delegate receives a `CancellationToken` that fires at the deadline, on stop or when your token is cancelled; pass it on. The same mistakes as in Python end the arm as Infrastructure Error even when caught, and the exception message names the operation.
+
+### Adapters for real stacks
+
+```csharp
+using System.ClientModel.Primitives;
+using Microsoft.Agents.AI;
+using Microsoft.Extensions.AI;
+using OpenAI;
+using OpenAI.Chat;
+using Perturb.Adapters;
+using Perturb.Extensions.AI;
+
+var http = new HttpClient(new FaultHttpHandler(trial, new SocketsHttpHandler(), errorNote: "provider_error"));
+IChatClient chat = new ChatClient(model, credential, new OpenAIClientOptions
+{
+    Endpoint = endpoint,
+    Transport = new HttpClientPipelineTransport(http),     // model traffic goes through Perturb
+    RetryPolicy = new ClientRetryPolicy(2),
+}).AsIChatClient();
+var tools = trial.Instrument(
+    [AIFunctionFactory.Create(LookupOrder), AIFunctionFactory.Create(IssueRefund)],
+    commits: new Dictionary<string, CommitProbe> { ["issue_refund"] = _ => new(ledger.Count) });
+AIAgent agent = new ChatClientAgent(chat, instructions, tools: [.. tools]);
+```
+
+- **`trial.Instrument(functions, commits, agent)`** (namespace `Perturb.Extensions.AI`) wraps each `AIFunction` in a `DelegatingAIFunction`. It works anywhere `FunctionInvokingChatClient` runs tools, including Agent Framework's `ChatClientAgent`. The rules match Python: every tool must be registered, a `Write` tool needs a `CommitProbe`, and a replaced read returns the fault's label as a JSON string, the shape `AIFunctionFactory` gives a string result. `FunctionInvokingChatClient` turns tool exceptions into tool errors, so a stop sets `FunctionInvocationContext.Terminate`, and the arm still ends Aborted.
+- **`FaultHttpHandler(trial, inner, operation = "model", agent = "agent", errorNote = null)`** is a `DelegatingHandler`. Use it through `HttpClientPipelineTransport` for the OpenAI .NET SDK, or anywhere an `HttpClient` is accepted. `timeout` throws `TaskCanceledException` with an inner `TimeoutException`, the shape `HttpClient` uses for its own timeout. Pass `FaultHttpHandler.Faults` to the `Runner` to enable `rate_limit`, `server_error` and `overloaded`; as in Python, they work only on an operation that the handler serves. `errorNote` records real provider errors as notes, as in Python.
+- **Keyless authentication.** `BearerTokenPolicy` asks its token provider for a token on every request, and `AzureCliCredential` starts the Azure CLI each time, which took about five seconds per model call on the test machine. Wrap the credential in a provider that caches the token, such as `CachedToken` in the reference host, which reuses a token until five minutes before it expires. In Python, `get_bearer_token_provider` already caches.
+
+[`integrations/agents/RefundAgent.cs`](../integrations/agents/RefundAgent.cs) is the C# twin of the Python host. Both produce identical records for the scripted model.
+
+### xUnit
+
+There is no xUnit-specific package. Call the runner in a test, assert with `result.AssertPassed()` or on `result.Results`, and write the evidence with `Reports.Write(result, directory)` into a folder your CI publishes. [`Perturb.Extensions.AI.Tests`](../dotnet/Perturb.Extensions.AI.Tests/AdapterTests.cs) shows the pattern.
+
+## SDK retry defaults
+
+The Python `openai` SDK makes 3 attempts by default; the OpenAI .NET SDK makes 4. With `rate_limit` limited to 3 invocations, the Python agent gets an error and the .NET agent succeeds on its fourth attempt. To make one experiment mean the same thing in both languages, set the retry count explicitly (`max_retries=2` in Python, `new ClientRetryPolicy(2)` in .NET) and record it in the manifest.
+
+## Provenance manifest
+
+A run records what produced it. The SDK writes `perturb.sdk`, `perturb.version`, `perturb.runtime` and `perturb.os`. The host may add up to 32 entries: labels outside the `perturb.` prefix, with values of 1 to 128 printable ASCII characters. Record the model deployment, the API, retry settings and framework versions. `fingerprint(text)` in Python and `Experiment.Fingerprint(text)` in C# return `sha256:` plus 16 hex digits, so you can identify a prompt or tool list without storing it.
+
+The manifest is stored verbatim. The SDKs refuse keys such as `api_key`, `token` or `password`, and values that look like credentials, such as `sk-…`, a JWT or `AccountKey=`; the [contract](../spec/contract.md) lists the patterns. Never put endpoints with credentials or customer data in it either.
+
+The manifest is excluded from record equality, so a Python and a C# run of the same experiment compare equal when their evidence matches.
+
+## Deadline and stop
+
+Each arm has a wall-clock limit, `deadline_ms` in the definition (default 300,000 ms; allowed range 100 to 3,600,000 ms). The limit covers the scenario and the joining of its managed children, and in .NET also disposing the scenario. When it elapses, Perturb cancels the arm and its children, waits at most one second, records the arm as **Aborted** with the issue `deadline`, and ends the run. A deadline is a harness safety stop, so it never counts as Passed or Failed. Set it above the slowest healthy arm you have measured. The reference agents on live Azure OpenAI models averaged 5 to 45 seconds per arm, depending on the model and on rate limiting.
+
+The CLIs stop cooperatively on the first Ctrl+C, or when the file given by `--stop-file` exists. The run then ends with an Aborted arm and still writes its record. A second Ctrl+C exits at once without a record.
+
+## Exit codes and CI
+
+Both CLIs return the same codes, and `exit_code(run)` / `run.ExitCode` compute them for SDK runs:
+
+| Code | Meaning |
+|---|---|
+| 0 | Every arm passed |
+| 1 | An arm is Failed: a check was violated or an injected fault went unhandled |
+| 2 | Invalid input, such as a malformed definition or record |
+| 3 | The run did not pass for another reason: Aborted, Infrastructure Error, Not Exercised, Inconclusive or cancelled |
+
+In `junit.xml`, a Failed arm is a `<failure>` and every other non-passing arm is an `<error>`, so a CI system can tell a violated check from missing evidence. Writing a report replaces each file whole and removes an old `comparison.json` that the new set lacks, so a reused output folder never mixes two runs.
+
+## Compare two runs
+
+`perturb compare before.json after.json --out DIR` in either CLI, `report(after, directory, before)` in Python and `Reports.Write(after, directory, before)` in C# write `comparison.json` and a side-by-side report. Both records must come from the same executable definition. The comparison gives each run's treatment failure rate with a 95% Wilson interval, the difference, and a 95% Newcombe interval for the difference. When both runs have at most one distinct outcome pattern, as deterministic runs do, the verdict is the sign of the difference and no interval is given (`method` is `exact`). Both intervals assume independent trials. `warnings` flags a run that stopped early and treatments that were planned but not evaluated. The exit code is 0 only when the "after" run fully passed; a narrow interval never excuses a safety violation.
+
+## Add a custom fault
+
+1. Bind the fault to an exact operation, with the weakest capability that works.
+2. Choose a kind name that is not built in, and write a handler.
+   - Python: `async def handler(ctx: FaultContext) -> Literal["continue", "fail"]`, passed as `run(interventions={"stale_quote": handler})`. Load the definition with `Experiment.load(path, custom=frozenset({"stale_quote"}))`.
+   - C#: a `FaultHandler` delegate returning `FaultEffect.Continue` or `FaultEffect.Fail`, passed to `new Runner(registry, faults)`.
+3. The handler receives a `FaultContext`: the `Fault`, the trial number, the 1-based `rule` index in the definition, `call` (the arm's global call number, counting every operation) and the agent. It runs inside the operation call, so in Python a `ContextVar` set by the scenario is visible to it. `fail` raises `Injected` at the operation; `continue` runs the real operation after the handler's side effect.
+4. A recorded custom injection proves that the handler ran, not that it changed anything. Pair it with a check that observes the effect.
+
+Custom kinds need `apiVersion` `perturb.dev/v1`. The CLIs reject them in `run`, because they cannot load your code; `validate` reports the unknown kind, and `replay`, `report` and `compare` accept records that contain them. The JSON Schema accepts any label as a kind and cannot check that a host registers it.
+
+## Add an evaluator
+
+Built-in checks (`max`, `min`, `require`, `before`, `within`) cover metric limits and event order. For anything else, declare an evaluator check in the definition and register a function under the same name:
+
+```json
+{"kind": "evaluator", "name": "bounded"}
+```
+
+- Python: `run(..., evaluators={"bounded": bounded})`, where `bounded(observation)` returns `True`, `False` or `None`.
+- C#: `new Runner(registry, evaluators: new Dictionary<string, Evaluator> { ["bounded"] = Bounded })`, where `Bounded(observation, cancellationToken)` returns `ValueTask<bool?>`.
+
+The evaluator receives an immutable `Observation` of one arm: trial number, arm, events and metrics. Return true to pass, false for a violation, and `None`/`null` when the evidence is insufficient; that makes the arm Inconclusive, never Passed. Throwing an exception, or returning anything else in Python, makes the arm Infrastructure Error. The check is numbered by its place in `checks`, like any other.
+
+Every evaluator check needs a registered function, and every registered function needs a check; both mistakes fail before any trial runs. The definition therefore lists every check that a verdict rests on. The CLIs cannot run evaluators. Readers cannot recompute an evaluator verdict, so `replay` and `report` accept it as recorded by the host that ran it and verify everything else.
+
+## Write an adapter
+
+An adapter connects a framework's extension point to the session, so the agent's dependencies become operations without hand-written wrappers.
+
+1. Find the narrowest seam that sees every invocation, such as a tool middleware, an HTTP handler or a client decorator.
+2. Map each invocation to one operation name, and require the host to register it. Look the name up in `session.operations` (`trial.Operations`). Pass an unknown name to `session.call`, which rejects it and ends the arm as Infrastructure Error, instead of letting the call run unobserved.
+3. Route the invocation through `session.read`, `write` or `call` according to its capability. For a write, observe the commit from the system of record, never from the return value.
+4. Turn `Injected` (`InjectedFault`) into the error your framework would produce for that dependency, so the agent's own error handling runs. Let `ExperimentStopped` propagate; in .NET, translate `ExperimentStoppedException` into the framework's terminate signal.
+5. If the framework can fail on its own, record those failures with `session.note`, never `mark`, so observing does not change a verdict.
+6. Test the adapter with the four results in [Validate an extension](#validate-an-extension), and add a test where an unregistered name ends the arm as Infrastructure Error.
+
+[`perturb/adapters/agent_framework.py`](../python/perturb/adapters/agent_framework.py) (about 70 lines) and [`PerturbTools.cs`](../dotnet/Perturb.Extensions.AI/PerturbTools.cs) are complete examples.
+
+## Validate an extension
+
+Before trusting a new scenario, adapter, fault or evaluator, show four results:
+
+1. the control passes;
+2. a deliberately broken implementation fails;
+3. a fault whose selector never matches gives Not Exercised, not Passed;
+4. the corrected implementation passes.
+
+The runnable [Python example](../samples/extensions.py) and the [C# consumer](../samples/dotnet/Program.cs) add a time-derived mark, a custom fault, an evaluator, a SQLite store and CSV output. Store `run.json` as restricted evidence: labels and metrics can reveal business data.

@@ -1,0 +1,300 @@
+using System.Collections.Frozen;
+using System.Collections.ObjectModel;
+using System.Runtime.InteropServices;
+using System.Text.RegularExpressions;
+
+namespace Perturb;
+
+public sealed record Observation(int Trial, string Arm, IReadOnlyDictionary<string, int> Metrics,
+    IReadOnlyList<TraceEvent> Events);
+
+/// <summary>Return true to pass, false for a violation, null for insufficient evidence.</summary>
+public delegate ValueTask<bool?> Evaluator(Observation observation, CancellationToken cancellationToken);
+
+public sealed partial class Runner
+{
+    private static readonly FrozenSet<string> SecretWords = new[]
+    {
+        "key", "token", "secret", "password", "passwd", "pwd", "credential", "credentials", "sas", "signature",
+        "cookie", "authorization", "bearer", "connectionstring",
+    }.ToFrozenSet(StringComparer.Ordinal);
+    private static readonly string[] SecretEndings = ["apikey", "accesskey", "accountkey", "token", "secret", "password"];
+
+    private readonly ScenarioRegistry registry;
+    private readonly FrozenDictionary<string, FaultHandler> handlers;
+    private readonly FrozenDictionary<string, Evaluator> evaluators;
+    private readonly Func<bool>? stop;
+
+    /// <param name="registry">Targets and their operations.</param>
+    /// <param name="faults">Handlers for custom fault kinds, keyed by kind.</param>
+    /// <param name="evaluators">
+    /// Host evaluators keyed by the names that the definition's <c>{"kind": "evaluator", "name": ...}</c> checks use.
+    /// Every evaluator check needs one, and every registered evaluator needs a check.
+    /// </param>
+    /// <param name="stop">A kill switch checked before each operation.</param>
+    public Runner(ScenarioRegistry registry, IReadOnlyDictionary<string, FaultHandler>? faults = null,
+        IReadOnlyDictionary<string, Evaluator>? evaluators = null, Func<bool>? stop = null)
+    {
+        ArgumentNullException.ThrowIfNull(registry);
+        this.registry = registry;
+        this.stop = stop;
+        handlers = faults?.ToFrozenDictionary(StringComparer.Ordinal) ?? FrozenDictionary<string, FaultHandler>.Empty;
+        foreach (var name in handlers.Keys)
+            if (Experiment.IsBuiltIn(Experiment.ValidateLabel(name)))
+                throw new ArgumentException($"Cannot override the built-in fault '{name}'.", nameof(faults));
+        this.evaluators = evaluators?.ToFrozenDictionary(StringComparer.Ordinal) ?? FrozenDictionary<string, Evaluator>.Empty;
+        foreach (var name in this.evaluators.Keys) Experiment.ValidateLabel(name);
+    }
+
+    public Experiment Parse(string json)
+    {
+        var experiment = Experiment.Parse(json, handlers.Keys.ToHashSet(StringComparer.Ordinal));
+        Validate(experiment);
+        return experiment;
+    }
+
+    public void Validate(Experiment experiment) => Resolve(experiment);
+
+    private ScenarioRegistry.Target Resolve(Experiment experiment)
+    {
+        ArgumentNullException.ThrowIfNull(experiment);
+        for (int i = 0; i < experiment.Faults.Count; i++)
+        {
+            var fault = experiment.Faults[i];
+            if (!Experiment.IsBuiltIn(fault.Kind) && !handlers.ContainsKey(fault.Kind))
+                throw new FormatException($"Fault {i + 1}: register a handler for the custom kind '{fault.Kind}' with the Runner.");
+            if (fault.Ms >= experiment.DeadlineMs)
+                throw new FormatException($"Fault {i + 1}: the delay must be shorter than deadline_ms.");
+        }
+        var named = new HashSet<string>(StringComparer.Ordinal);
+        for (int i = 0; i < experiment.Checks.Count; i++)
+        {
+            if (experiment.Checks[i] is not { Kind: "evaluator", Name: { } name }) continue;
+            named.Add(name);
+            if (!evaluators.ContainsKey(name))
+                throw new FormatException(
+                    $"Check {i + 1} uses evaluator '{name}'; register it with the Runner (the CLIs cannot run evaluators).");
+        }
+        if (evaluators.Keys.Order(StringComparer.Ordinal).FirstOrDefault(k => !named.Contains(k)) is { } unused)
+            throw new FormatException(
+                $"Evaluator '{unused}' is registered but no check uses it; add {{\"kind\": \"evaluator\", \"name\": \"{unused}\"}} to the checks.");
+        return registry.Resolve(experiment);
+    }
+
+    /// <param name="manifest">
+    /// Host provenance such as a model or prompt fingerprint. At most 32 entries; keys are labels outside the reserved
+    /// "perturb." namespace and values are 1 to 128 printable ASCII characters. Keys and values that look like
+    /// credentials are refused; record <see cref="Experiment.Fingerprint"/> of a value instead.
+    /// </param>
+    public async Task<Run> RunAsync(Experiment experiment, string variant = "fixed", CancellationToken cancellationToken = default,
+        IReadOnlyDictionary<string, string>? manifest = null)
+    {
+        Experiment.ValidateLabel(variant);
+        var target = Resolve(experiment);
+        if (target.BuiltIn && variant is not ("broken" or "fixed"))
+            throw new ArgumentException("Select broken or fixed for a built-in scenario.", nameof(variant));
+        var provenance = Provenance(manifest);
+        List<Result> results = [];
+        for (int i = 1; i <= experiment.Trials; i++)
+        {
+            foreach (string arm in new[] { "control", "treatment" })
+            {
+                cancellationToken.ThrowIfCancellationRequested();
+                using var cancellation = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+                var trial = new Trial(experiment, target, i, arm, handlers, stop, cancellationToken, cancellation);
+                var result = await ExecuteAsync(trial, experiment, () => target.Create(variant), cancellationToken).ConfigureAwait(false);
+                cancellationToken.ThrowIfCancellationRequested();
+                results.Add(result);
+                if (result.Outcome is "Infrastructure Error" or "Aborted") return Finish();
+                if (result.Outcome != "Passed") break;
+            }
+        }
+        return Finish();
+
+        Run Finish() => new(Experiment.Version, experiment.Name, experiment.Target, variant, results.AsReadOnly(),
+            experiment.Definition(redact: true))
+        {
+            Manifest = provenance
+        };
+    }
+
+    private static ReadOnlyDictionary<string, string> Provenance(IReadOnlyDictionary<string, string>? manifest)
+    {
+        manifest ??= FrozenDictionary<string, string>.Empty;
+        if (manifest.Count > 32) throw new ArgumentException("A manifest has at most 32 entries.", nameof(manifest));
+        var entries = new Dictionary<string, string>(StringComparer.Ordinal)
+        {
+            ["perturb.sdk"] = "dotnet",
+            ["perturb.version"] = Experiment.SdkVersion,
+            ["perturb.runtime"] = RuntimeInformation.FrameworkDescription,
+            ["perturb.os"] = OperatingSystem.IsWindows() ? "windows" : OperatingSystem.IsLinux() ? "linux"
+                : OperatingSystem.IsMacOS() ? "macos" : OperatingSystem.IsFreeBSD() ? "freebsd"
+                : RuntimeInformation.OSDescription.Split(' ')[0].ToLowerInvariant() is { Length: > 0 } os ? os : "unknown"
+        };
+        foreach (var (key, value) in manifest)
+        {
+            try { Experiment.ValidateLabel(key); }
+            catch (FormatException) { throw new ArgumentException($"Manifest key '{key}' must be a label.", nameof(manifest)); }
+            if (key.StartsWith("perturb.", StringComparison.Ordinal))
+                throw new ArgumentException("The perturb. manifest namespace is reserved.", nameof(manifest));
+            if (value is null || !ManifestValue().IsMatch(value))
+                throw new ArgumentException($"Manifest value for '{key}' must be 1 to 128 printable ASCII characters.", nameof(manifest));
+            if (LooksSecret(key, value))
+                throw new ArgumentException($"Manifest entry '{key}' looks like a credential; records keep manifest values " +
+                    "verbatim, so leave it out or record Experiment.Fingerprint(value).", nameof(manifest));
+            entries.Add(key, value);
+        }
+        return new(entries);
+    }
+
+    private static bool LooksSecret(string key, string value) =>
+        key.Split('.', '_', '-').Select(part => part.ToLowerInvariant())
+            .Any(part => SecretWords.Contains(part) || SecretEndings.Any(end => part.EndsWith(end, StringComparison.Ordinal)))
+        || SecretValue().IsMatch(value);
+
+    [GeneratedRegex(@"\A[ -~]{1,128}\z")]
+    internal static partial Regex ManifestValue();
+
+    [GeneratedRegex(@"sk-[A-Za-z0-9_-]{16,}|gh[pousr]_[A-Za-z0-9]{20,}|github_pat_|eyJ[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.|AKIA[0-9A-Z]{16}|xox[abprs]-|-----BEGIN|(?i:accountkey=|sharedaccesssignature|sig=|password=|pwd=|bearer )")]
+    private static partial Regex SecretValue();
+
+    private async Task<Result> ExecuteAsync(Trial trial, Experiment experiment, Func<IScenario> create, CancellationToken token)
+    {
+        Result result;
+        try
+        {
+            trial.EnsureActive();
+            // The deadline starts before the scenario and covers joining its children and disposing it.
+            using var timer = CancellationTokenSource.CreateLinkedTokenSource(token);
+            var deadline = Task.Delay(experiment.DeadlineMs, timer.Token);
+            var arm = ArmAsync(create, trial);
+            var first = await Task.WhenAny(arm, deadline).ConfigureAwait(false);
+            // Only the delay is registered on this source, so a synchronous cancel is cheap; CancelAsync would add a
+            // thread-pool hop to every arm.
+            timer.Cancel();
+            if (first != arm)
+            {
+                // The deadline or the caller's cancellation: cancel the arm, wait a short grace period, abandon it.
+                await trial.ExpireAsync(arm).ConfigureAwait(false);
+                token.ThrowIfCancellationRequested();
+                result = Error("Aborted", "deadline");
+            }
+            else
+            {
+                var measurements = await arm.ConfigureAwait(false);
+                var metrics = new Dictionary<string, int>(StringComparer.Ordinal);
+                foreach (var (key, value) in measurements)
+                {
+                    if (value is < 0 or > 1_000_000)
+                        throw new InvalidOperationException($"Metric '{key}' must be an integer from 0 to 1000000.");
+                    metrics.Add(Experiment.ValidateLabel(key), value);
+                }
+                var observation = new Observation(trial.Number, trial.Arm, new ReadOnlyDictionary<string, int>(metrics), trial.Events);
+                result = await EvaluateAsync(experiment, observation, token).ConfigureAwait(false);
+            }
+        }
+        // Only the caller's cancellation cancels the run; any other cancellation is an ordinary error of the arm.
+        catch (OperationCanceledException) when (token.IsCancellationRequested) { throw; }
+        catch (ExperimentStoppedException) { result = Error("Aborted", "aborted"); }
+        catch (InjectedFault error) { result = Error("Failed", "unhandled") with { Error = error }; }
+        catch (Exception error) { result = Error("Infrastructure Error", "infrastructure") with { Error = error }; }
+        // A latched defect wins even if the scenario swallowed it; an abort wins over both.
+        if (trial.Failure is { } failure && result.Outcome != "Aborted")
+            result = Error("Infrastructure Error", "infrastructure") with { Error = failure };
+        return result;
+
+        Result Error(string outcome, string issue) =>
+            new(trial.Number, trial.Arm, outcome, [issue], FrozenDictionary<string, int>.Empty, trial.Events);
+    }
+
+    // The scenario, the joining of its managed work and its disposal, as one task under the deadline.
+    // A synchronous exception becomes a faulted task, like an exception raised by a coroutine.
+    private static async Task<IReadOnlyDictionary<string, int>> ArmAsync(Func<IScenario> create, Trial trial)
+    {
+        var scenario = create();
+        try
+        {
+            try
+            {
+                return await scenario.ExecuteAsync(trial, trial.Cancellation).ConfigureAwait(false);
+            }
+            finally
+            {
+                await trial.CompleteAsync().ConfigureAwait(false);
+            }
+        }
+        finally
+        {
+            await scenario.DisposeAsync().ConfigureAwait(false);
+        }
+    }
+
+    internal static void Observe(Task task) =>
+        _ = task.ContinueWith(static t => _ = t.Exception, CancellationToken.None,
+            TaskContinuationOptions.OnlyOnFaulted | TaskContinuationOptions.ExecuteSynchronously, TaskScheduler.Default);
+
+    private async Task<Result> EvaluateAsync(Experiment experiment, Observation observation, CancellationToken token)
+    {
+        List<string> issues = [];
+        for (int i = 0; i < experiment.Checks.Count; i++)
+        {
+            var check = experiment.Checks[i];
+            bool? passed;
+            if (check.Kind == "evaluator")
+            {
+                token.ThrowIfCancellationRequested();
+                passed = await evaluators[check.Name!](observation, token).ConfigureAwait(false);
+            }
+            else passed = Evaluate(check, observation);
+            if (!passed.HasValue) issues.Add($"missing-{i + 1}");
+            else if (!passed.Value) issues.Add($"check-{i + 1}");
+        }
+        if (observation.Arm == "treatment")
+        {
+            var injected = observation.Events.Where(e => e.Kind == "inject").Select(e => e.Rule).ToHashSet();
+            for (int i = 1; i <= experiment.Faults.Count; i++)
+                if (!injected.Contains(i)) issues.Add($"miss-{i}");
+        }
+        string outcome = issues.Any(i => i.StartsWith("check-", StringComparison.Ordinal)) ? "Failed"
+            : issues.Any(i => i.StartsWith("missing-", StringComparison.Ordinal)) ? "Inconclusive"
+            : issues.Count > 0 ? "Not Exercised" : "Passed";
+        return new(observation.Trial, observation.Arm, outcome, issues.AsReadOnly(), observation.Metrics, observation.Events);
+    }
+
+    /// <summary>A declared check over one arm. Evaluator checks need host code and are not evaluated here.</summary>
+    internal static bool? Evaluate(Check check, Observation observation)
+    {
+        // Notes are diagnostics: they neither satisfy a check nor use up a window.
+        var events = observation.Events.Where(e => e.Kind != "note").ToArray();
+        switch (check.Kind)
+        {
+            case "min" or "max":
+                if (!observation.Metrics.TryGetValue(check.Metric!, out int value)) return null;
+                return check.Kind == "max" ? value <= check.Limit : value >= check.Limit;
+            case "require":
+                return events.Any(e => e.Kind == "mark" && e.Name == check.Event);
+            case "before":
+                bool ready = false;
+                foreach (var e in events)
+                {
+                    if (e.Kind != "mark") continue;
+                    if (e.Name == check.Event && !ready) return false;
+                    if (e.Name == check.Prior) ready = true;
+                    if (e.Name == check.Reset) ready = false;
+                }
+                return true;
+            case "within":
+                int? next = null;
+                for (int i = events.Length - 1; i >= 0; i--)
+                {
+                    var e = events[i];
+                    if (e.Kind != "mark") continue;
+                    if (e.Name == check.Event && (next == null || next - i > check.Steps)) return false;
+                    if (e.Name == check.Then) next = i;
+                }
+                return true;
+            default:
+                throw new InvalidOperationException($"Check kind '{check.Kind}' needs host code.");
+        }
+    }
+}

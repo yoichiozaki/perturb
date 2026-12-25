@@ -1,0 +1,27 @@
+# Perturb roadmap
+
+1.0.0 is the first stable contract and SDK release. This roadmap lists what is planned next, in order. Each item names the evidence that closes it, because the release decision depends on evidence, not on the number of adapters. Current state: [development status](docs/development-status.md); open risks: [known limitations](docs/known-limitations.md).
+
+## Before publishing the packages
+
+1. **Run the hosted CI matrix, including macOS.** The jobs in `.github/workflows/ci.yml` run only when the repository variable `PERTURB_HOSTED_CI` is `true`. Exit test: a green three-OS run on the release commit.
+2. **Choose and reserve the package names, and set up signing and provenance** for PyPI and nuget.org. The Python import name and command, both `perturb`, are also used by an unrelated PyPI project, so installing both would overwrite one with the other. Exit test: reserved names that do not collide, and signed packages whose checksums match the CI run.
+
+## 1.1 — framework breadth
+
+1. **More frameworks, each with a real execution, a negative control and a parity fixture:** LangGraph and the OpenAI Agents SDK in Python, Semantic Kernel in C#. Exit test: the same refund experiment fails on the broken variant and passes on the fixed one through each framework.
+2. **Scripted Responses API model**, so the Responses path is covered offline in CI, not only live.
+3. **Hosted agent services** (Microsoft Foundry Agent Service): wrap client-side function tools and the client's HTTP traffic. Exit test: a live run on a test project, with the limits of what runs server-side documented.
+4. **Realistic `replace` payloads in the adapters.** Today an adapter replaces a result with a fixed label, so a stale or wrong answer that looks real needs an explicit hook. A per-operation fixture hook would let the adapters return a payload in the tool's own shape. Exit test: a live wrong-information experiment, run through an adapter in both languages, that the broken variant fails.
+5. **A single verdict field in `run.json`**, so that CI and dashboards can read the result without re-deriving it from the rows. Exit test: both SDKs write the same field, and the conformance tests compare it.
+
+## 1.2 — experimental rigor
+
+1. **Pool several runs** of one definition so that more than 100 trials can bound rare failures, with the independence assumptions stated.
+2. **Paired analysis** for broken-versus-fixed comparisons on the same tasks, alongside the current Newcombe interval.
+3. **Long-running stability**: hours-long runs with memory and latency budgets, and large-report limits.
+
+## Not planned
+
+- A shared native core (Rust or similar) with bindings. Revisit only if the two implementations drift in ways the conformance tests cannot catch, or if measured overhead matters ([ADR 0001](docs/adr/0001-runtime.md)).
+- A transparent network proxy, calendar-based scheduling, distributed control planes and LLM judges. Explicit hooks and deterministic checks give stronger evidence for the questions Perturb answers.

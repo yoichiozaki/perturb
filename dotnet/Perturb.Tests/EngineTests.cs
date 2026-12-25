@@ -1,0 +1,692 @@
+using System.Text;
+using System.Text.Json;
+using System.Text.Json.Nodes;
+using System.Xml.Linq;
+using Xunit;
+
+namespace Perturb.Tests;
+
+public sealed class EngineTests
+{
+    private const string Replace = """{"kind":"replace","operation":"read","value":"alternate"}""";
+    private const string Check = """{"kind":"min","metric":"count","limit":1}""";
+
+    private static string Plan(string faults = Replace, string checks = Check, int trials = 1, int maxCalls = 64,
+        int deadlineMs = 300_000) => $$"""
+        {"apiVersion":"perturb.dev/v1","name":"probe","target":"probe","trials":{{trials}},"seed":42,"deadline_ms":{{deadlineMs}},
+         "hypothesis":"Measure independent state.","max_calls":{{maxCalls}},"faults":[{{faults}}],"checks":[{{checks}}]}
+        """;
+
+    private sealed class Probe(Func<Trial, CancellationToken, Task> execute, Action? dispose) : IScenario
+    {
+        public async Task<IReadOnlyDictionary<string, int>> ExecuteAsync(Trial trial, CancellationToken cancellationToken)
+        {
+            await execute(trial, cancellationToken);
+            return new Dictionary<string, int> { ["count"] = 1 };
+        }
+
+        public ValueTask DisposeAsync()
+        {
+            dispose?.Invoke();
+            return ValueTask.CompletedTask;
+        }
+    }
+
+    private static ScenarioRegistry Registry(Func<Trial, Task> execute, Action? dispose = null) =>
+        Registry((trial, _) => execute(trial), dispose);
+
+    private static ScenarioRegistry Registry(Func<Trial, CancellationToken, Task> execute, Action? dispose = null)
+    {
+        var registry = new ScenarioRegistry();
+        registry.Register("probe", new Dictionary<string, OperationKind>
+        {
+            ["read"] = OperationKind.Read,
+            ["write"] = OperationKind.Write,
+            ["call"] = OperationKind.Call
+        }, _ => new Probe(execute, dispose));
+        return registry;
+    }
+
+    [Fact]
+    public async Task UnjoinedRegisteredWorkCannotPass()
+    {
+        var runner = new Runner(Registry(t =>
+        {
+            _ = t.Fork(async ct =>
+            {
+                await Task.Delay(20, ct);
+                t.Mark("late");
+            });
+            return Task.CompletedTask;
+        }));
+        var result = await runner.RunAsync(runner.Parse(Plan()));
+        Assert.Equal("Infrastructure Error", Assert.Single(result.Results).Outcome);
+    }
+
+    [Fact]
+    public async Task EligibilityUsesEntrySnapshotAndCountsOnlyMatchingInvocationsBeforeWindows()
+    {
+        const string faults = """
+            {"kind":"timeout","operation":"read","agent":"worker","after":"ok","invocation":1},
+            {"kind":"delay","operation":"read","agent":"worker","after":"ok","invocation":2,"start":4,"end":4,"ms":1},
+            {"kind":"replace","operation":"read","agent":"worker","after":"ok","invocation":2,"value":"alternate"},
+            {"kind":"fail","operation":"read","invocation":4}
+            """;
+        var values = new List<string>();
+        var runner = new Runner(Registry(async trial =>
+        {
+            Task<string> Read(string agent) => trial.ReadAsync("read", _ => Task.FromResult("ordinary"), agent);
+            await Read("worker");
+            trial.Mark("ok");
+            await Read("other");
+            try { await Read("worker"); }
+            catch (InjectedFault ex) { values.Add(ex.Kind); }
+            values.Add(await Read("worker"));
+        }));
+        var result = (await runner.RunAsync(runner.Parse(Plan(faults)))).Results[1];
+        Assert.Equal(["ordinary", "timeout", "alternate"], values);
+        Assert.Equal([1, 2, 3], result.Events.Where(e => e.Kind == "inject").Select(e => e.Rule));
+        Assert.Equal("Not Exercised", result.Outcome);
+        Assert.Equal(["miss-4"], result.Issues);
+    }
+
+    [Fact]
+    public async Task ChanceUsesTrialRuleAndCallNumbersAndStrictInequality()
+    {
+        var runner = new Runner(Registry(t => t.ReadAsync("read", _ => Task.FromResult("ordinary"))));
+        var plan = runner.Parse(Plan("""{"kind":"replace","operation":"read","value":"other","chance":8146}""", trials: 3));
+        var run = await runner.RunAsync(plan);
+        Assert.Equal(["Not Exercised", "Not Exercised", "Passed"],
+            run.Results.Where(r => r.Arm == "treatment").Select(r => r.Outcome));
+    }
+
+    [Fact]
+    public async Task LossNeedsFreshReceiptAndOnlyOneRuleFiresPerCommit()
+    {
+        const string faults = """
+            {"kind":"response_loss","operation":"write"},
+            {"kind":"response_loss","operation":"write"},
+            {"kind":"response_loss","operation":"write","after":"during","invocation":2}
+            """;
+        var runner = new Runner(Registry(async t =>
+        {
+            foreach (bool fresh in new[] { false, true, true })
+            {
+                try
+                {
+                    await t.WriteAsync("write", _ =>
+                    {
+                        if (fresh) t.Mark("during");
+                        return Task.FromResult(new Receipt<int>(1, fresh));
+                    });
+                }
+                catch (InjectedFault) { }
+            }
+        }));
+        var row = (await runner.RunAsync(runner.Parse(Plan(faults)))).Results[1];
+        Assert.Equal(["call", "call", "mark", "commit", "inject", "call", "mark", "commit", "inject"],
+            row.Events.Select(e => e.Kind));
+        Assert.Equal([1, 2], row.Events.Where(e => e.Kind == "inject").Select(e => e.Rule));
+        Assert.Equal(["miss-3"], row.Issues);
+    }
+
+    [Fact]
+    public async Task EveryAntecedentIsCheckedWithResetAndTraceDistance()
+    {
+        const string checks = """
+            {"kind":"before","event":"paid","prior":"ok","reset":"reset"},
+            {"kind":"within","event":"paid","then":"receipt","steps":2},
+            {"kind":"require","event":"read"},
+            {"kind":"evaluator","name":"probe"}
+            """;
+        var runner = new Runner(Registry(async t =>
+        {
+            t.Mark("ok");
+            t.Mark("paid");
+            t.Mark("receipt");
+            t.Mark("reset");
+            if (await t.ReadAsync("read", _ => Task.FromResult("ordinary")) == "ordinary")
+            {
+                t.Mark("read");
+                t.Mark("ok");
+            }
+            t.Mark("paid");
+            await t.CallAsync("call", _ => Task.FromResult(true));
+            if (t.Arm == "treatment") t.Mark("slow");
+            t.Mark("receipt");
+        }), evaluators: new Dictionary<string, Evaluator>
+        {
+            ["probe"] = (obs, _) => ValueTask.FromResult<bool?>(obs.Arm == "control" ? true : null)
+        });
+        var row = (await runner.RunAsync(runner.Parse(Plan(checks: checks)))).Results[1];
+        Assert.Equal("Failed", row.Outcome);
+        Assert.Equal(["check-1", "check-2", "check-3", "missing-4"], row.Issues);
+    }
+
+    [Fact]
+    public async Task MissingControlMetricSuppressesTreatmentAndDisposesEachArm()
+    {
+        int disposed = 0;
+        var runner = new Runner(Registry(_ => Task.CompletedTask, () => disposed++));
+        var run = await runner.RunAsync(runner.Parse(Plan(checks: Check.Replace("count", "missing"), trials: 3)));
+        Assert.Equal(3, disposed);
+        Assert.False(run.Passed);
+        Assert.All(run.Results, r =>
+        {
+            Assert.Equal("control", r.Arm);
+            Assert.Equal("Inconclusive", r.Outcome);
+            Assert.Equal(["missing-1"], r.Issues);
+        });
+    }
+
+    [Theory]
+    [InlineData(0, 1)]
+    [InlineData(2029, 2029)]
+    [InlineData(2049, 2048)]
+    public async Task CallOrTraceCapAbortsBeforeDispatchEvenWhenCaught(int marks, int traceLength)
+    {
+        int calls = 0;
+        var runner = new Runner(Registry(async t =>
+        {
+            try
+            {
+                for (int i = 0; i < marks; i++) t.Mark("marker");
+                await t.CallAsync("call", _ => Task.FromResult(++calls));
+                await t.CallAsync("call", _ => Task.FromResult(++calls));
+            }
+            catch (Exception) { }
+        }));
+        var row = Assert.Single((await runner.RunAsync(runner.Parse(Plan(trials: 3, maxCalls: 1)))).Results);
+        Assert.Equal("Aborted", row.Outcome);
+        Assert.Empty(row.Metrics);
+        Assert.Equal(traceLength, row.Events.Count);
+        Assert.Equal(marks == 0 ? 1 : 0, calls);
+    }
+
+    [Fact]
+    public async Task DelayRechecksStopBeforeCallingHost()
+    {
+        int calls = 0;
+        int checks = 0;
+        var runner = new Runner(Registry(t => t.ReadAsync("read", _ =>
+        {
+            calls++;
+            return Task.FromResult("ordinary");
+        })), stop: () => ++checks == 6);
+        var plan = runner.Parse(Plan("""{"kind":"delay","operation":"read","ms":1}"""));
+        var row = (await runner.RunAsync(plan)).Results[1];
+        Assert.Equal("Aborted", row.Outcome);
+        Assert.Equal(1, calls);
+        Assert.Equal("inject", row.Events[^1].Kind);
+    }
+
+    [Fact]
+    public async Task RealCancellationInterruptsDelayAndDisposesScenario()
+    {
+        int disposed = 0;
+        using var cts = new CancellationTokenSource();
+        var runner = new Runner(Registry(async t =>
+        {
+            if (t.Arm == "treatment") cts.CancelAfter(5);
+            await t.ReadAsync("read", _ => Task.FromResult("ordinary"));
+        }, () => disposed++));
+        var experiment = runner.Parse(Plan("""{"kind":"delay","operation":"read","ms":1000}"""));
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => runner.RunAsync(experiment, cancellationToken: cts.Token));
+        Assert.Equal(2, disposed);
+    }
+
+    [Fact]
+    public async Task ConcurrentOperationsAreSerializedAndRecursionFailsClosed()
+    {
+        int active = 0, peak = 0;
+        var runner = new Runner(Registry(async t =>
+        {
+            Task<bool> Call() => t.CallAsync("call", async _ =>
+            {
+                peak = Math.Max(peak, Interlocked.Increment(ref active));
+                await Task.Yield();
+                Interlocked.Decrement(ref active);
+                return true;
+            });
+            await Task.WhenAll(Call(), Call());
+            await t.CallAsync("call", _ => Call());
+        }));
+        var row = Assert.Single((await runner.RunAsync(runner.Parse(Plan()))).Results);
+        Assert.Equal(1, peak);
+        Assert.Equal("Infrastructure Error", row.Outcome);
+        Assert.Equal(3, row.Events.Count);
+    }
+
+    [Fact]
+    public async Task CustomHandlersRemainHostBoundAndEvaluatorErrorsDoNotLeak()
+    {
+        const string custom = """{"kind":"custom","operation":"read"}""";
+        var registry = Registry(t => t.ReadAsync("read", _ => Task.FromResult("sensitive-data")));
+        var runner = new Runner(registry, new Dictionary<string, FaultHandler>
+        {
+            ["custom"] = (_, _) => ValueTask.FromResult(FaultEffect.Continue)
+        }, new Dictionary<string, Evaluator>
+        {
+            ["judge"] = (obs, _) => obs.Arm == "treatment" ? throw new Exception("sensitive-data") : ValueTask.FromResult<bool?>(true)
+        });
+        var plan = runner.Parse(Plan(custom, Check + """,{"kind":"evaluator","name":"judge"}""", trials: 3));
+        Assert.Throws<FormatException>(() => new Runner(registry).Validate(plan));
+        var run = await runner.RunAsync(plan, "custom-variant");
+        Assert.Equal(2, run.Results.Count);
+        Assert.Equal("Infrastructure Error", run.Results[1].Outcome);
+        Assert.Equal("custom", run.Results[1].Events[^1].Name);
+        Assert.Empty(run.Results[1].Metrics);
+        Assert.Equal("sensitive-data", run.Results[1].Error?.Message);
+        Assert.DoesNotContain("sensitive-data", run.ToJson());
+        Assert.Equal(run.ToJson(), Run.Parse(Encoding.UTF8.GetBytes(run.ToJson())).ToJson());
+    }
+
+    [Fact]
+    public async Task UnhandledSyntheticSignalFailsWithoutClaimingFinalMeasurements()
+    {
+        var runner = new Runner(Registry(t => t.ReadAsync("read", _ => Task.FromResult("ordinary"))));
+        var run = await runner.RunAsync(runner.Parse(Plan("""{"kind":"fail","operation":"read"}""")));
+        Assert.Equal("Failed", run.Results[1].Outcome);
+        Assert.Equal(["unhandled"], run.Results[1].Issues);
+        Assert.Empty(run.Results[1].Metrics);
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task DeadlineAbortsAHungArmAndClosesItForAbandonedWork(bool cooperative)
+    {
+        var release = new TaskCompletionSource();
+        var late = new TaskCompletionSource<Exception?>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var runner = new Runner(Registry(async (t, ct) =>
+        {
+            try { await t.WriteAsync("write", _ => Task.FromResult(new Receipt<int>(1, true))); }
+            catch (InjectedFault)
+            {
+                if (cooperative) await Task.Delay(Timeout.Infinite, ct);
+                await release.Task;
+                try
+                {
+                    await t.CallAsync("call", _ => Task.FromResult(true));
+                    late.SetResult(null);
+                }
+                catch (Exception ex) { late.SetResult(ex); }
+            }
+        }));
+        var run = await runner.RunAsync(runner.Parse(Plan("""{"kind":"response_loss","operation":"write"}""",
+            checks: """{"kind":"max","metric":"count","limit":1}""", trials: 3, deadlineMs: 100)));
+        Assert.Equal([("control", "Passed", ""), ("treatment", "Aborted", "deadline")],
+            run.Results.Select(r => (r.Arm, r.Outcome, string.Join(',', r.Issues))));
+        Assert.Equal(["call", "commit", "inject"], run.Results[1].Events.Select(e => e.Kind));
+        Assert.Empty(run.Results[1].Metrics);
+        Assert.False(run.Passed);
+        Assert.Equal(run.ToJson(), Run.Parse(Encoding.UTF8.GetBytes(run.ToJson())).ToJson());
+        if (cooperative) return;
+        release.SetResult();
+        Assert.IsType<InvalidOperationException>(await late.Task.WaitAsync(TimeSpan.FromSeconds(10)));
+        Assert.Equal(3, run.Results[1].Events.Count);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task SwallowedStopSignalStillAbortsTheArm(bool mark)
+    {
+        var runner = new Runner(Registry(t =>
+        {
+            try { t.Stop(); }
+            catch (ExperimentStoppedException) when (!mark) { }
+            catch (Exception) { t.Mark("swallowed"); }
+            return Task.CompletedTask;
+        }));
+        var row = Assert.Single((await runner.RunAsync(runner.Parse(Plan()))).Results);
+        Assert.Equal(("Aborted", "aborted"), (row.Outcome, Assert.Single(row.Issues)));
+        Assert.Empty(row.Metrics);
+        Assert.Empty(row.Events);
+    }
+
+    [Fact]
+    public async Task ChildFailureAfterAbortIsAnAbortNotAnInfrastructureError()
+    {
+        var runner = new Runner(Registry(async t =>
+        {
+            var child = t.Fork(_ => Task.FromException(new InvalidOperationException("child")));
+            try { t.Stop(); }
+            catch (ExperimentStoppedException) { }
+            try { await child; }
+            catch (InvalidOperationException) { }
+        }));
+        var row = Assert.Single((await runner.RunAsync(runner.Parse(Plan()))).Results);
+        Assert.Equal(("Aborted", "aborted"), (row.Outcome, Assert.Single(row.Issues)));
+    }
+
+    [Fact]
+    public async Task ManifestIsRecordedButIsNeitherDesignNorEvidence()
+    {
+        var runner = new Runner(Registry(async t =>
+        {
+            try { await t.WriteAsync("write", _ => Task.FromResult(new Receipt<int>(1, true))); }
+            catch (InjectedFault) { }
+        }));
+        var plan = runner.Parse(Plan("""{"kind":"response_loss","operation":"write"}""",
+            checks: """{"kind":"max","metric":"count","limit":1}"""));
+        var first = await runner.RunAsync(plan, manifest: new Dictionary<string, string> { ["model"] = "gpt-5.4-nano" });
+        var second = await runner.RunAsync(plan, manifest: new Dictionary<string, string> { ["model"] = "gpt-6-luna" });
+        Assert.Equal("gpt-5.4-nano", first.Manifest["model"]);
+        Assert.Equal(["perturb.sdk", "perturb.version", "perturb.runtime", "perturb.os", "model"], first.Manifest.Keys);
+        Assert.Equal(("dotnet", Experiment.SdkVersion), (first.Manifest["perturb.sdk"], first.Manifest["perturb.version"]));
+        Assert.True(JsonElement.DeepEquals(first.Design, second.Design));
+        Assert.Equal(first, second);
+        Assert.Equal(first.GetHashCode(), second.GetHashCode());
+        Assert.NotEqual(first, first with { Variant = "other" });
+        var change = Comparison.Compute(first, second);
+        Assert.Equal("unchanged", change.Verdict);
+        Assert.Equal(0d, change.Difference);
+        Assert.Null(change.Newcombe95);
+        var parsed = Run.Parse(Encoding.UTF8.GetBytes(second.ToJson()));
+        Assert.Equal(second.Manifest, parsed.Manifest);
+        Assert.Equal(second, parsed);
+        Assert.Equal("sha256:e3b0c44298fc1c14", Experiment.Fingerprint(""));
+        Assert.Equal("sha256:ba7816bf8f01cfea", Experiment.Fingerprint("abc"));
+        Dictionary<string, string>[] invalid =
+        [
+            new() { ["perturb.sdk"] = "x" },
+            new() { ["model"] = "two\nlines" },
+            new() { ["bad key"] = "x" },
+            new() { ["model"] = "" },
+            new() { ["model"] = new string('x', 129) },
+            Enumerable.Range(0, 33).ToDictionary(i => $"k{i}", _ => "x"),
+            new() { ["api_key"] = "x" },
+            new() { ["sessionToken"] = "x" },
+            new() { ["endpoint"] = "https://x.invalid/?sig=abc" },
+            new() { ["model"] = "sk-" + new string('a', 24) }
+        ];
+        foreach (var manifest in invalid)
+            await Assert.ThrowsAsync<ArgumentException>(() => runner.RunAsync(plan, manifest: manifest));
+    }
+
+    [Fact]
+    public void NewcombeIntervalMatchesPublishedExample()
+    {
+        // Newcombe (1998), method 10, example (a): 56/70 versus 48/80.
+        var design = Experiment.Create("demo", "demo", "redacted", [new Fault("post", "response_loss")],
+            [new Check("max", "count", 1)], trials: 80).Definition();
+        // A failed control suppresses its treatment: the same design gives a smaller n.
+        Run Runs(int failures, int evaluated) => new(Experiment.Version, "demo", "demo", "x", Enumerable.Range(1, 80)
+            .SelectMany(n => n > evaluated
+                ? new[] { new Result(n, "control", "Failed", ["check-1"], new Dictionary<string, int> { ["count"] = 2 }, []) }
+                : new[]
+                {
+                    new Result(n, "control", "Passed", [], new Dictionary<string, int> { ["count"] = 0 }, []),
+                    new Result(n, "treatment", n <= failures ? "Failed" : "Passed", n <= failures ? ["check-1"] : [],
+                        new Dictionary<string, int> { ["count"] = n % 7 }, [new TraceEvent(1, "inject", "fail", "agent", 1)])
+                }).ToArray(), design);
+        var change = Comparison.Compute(Runs(48, 80), Runs(56, 70));
+        Assert.Equal(0.2, change.Difference!.Value, 1e-12);
+        Assert.Equal((0.0524, 0.3339), (Math.Round(change.Newcombe95![0], 4), Math.Round(change.Newcombe95[1], 4)));
+        Assert.Equal(("regressed", "newcombe"), (change.Verdict, change.Method));
+        Assert.Equal(["attrition"], change.Warnings);
+        Assert.Equal((80, 70, 10, 0), (change.After.Planned, change.After.Treated, change.After.Suppressed, change.After.Excluded));
+        Assert.Equal("insufficient", Comparison.Compute(Runs(0, 0), Runs(1, 2)).Verdict);
+        var other = Experiment.Create("demo", "demo", "redacted", [new Fault("post", "response_loss")],
+            [new Check("max", "count", 2)], trials: 80).Definition();
+        Assert.Throws<ArgumentException>(() => Comparison.Compute(Runs(1, 2), Runs(1, 2) with { Design = other }));
+    }
+
+    private sealed class Lambda(Func<Trial, CancellationToken, Task<IReadOnlyDictionary<string, int>>> body) : IScenario
+    {
+        public Task<IReadOnlyDictionary<string, int>> ExecuteAsync(Trial trial, CancellationToken cancellationToken) =>
+            body(trial, cancellationToken);
+    }
+
+    private static ScenarioRegistry Measured(Func<Trial, CancellationToken, Task<IReadOnlyDictionary<string, int>>> body)
+    {
+        var registry = new ScenarioRegistry();
+        registry.Register("probe", new Dictionary<string, OperationKind>
+        {
+            ["read"] = OperationKind.Read,
+            ["write"] = OperationKind.Write,
+            ["call"] = OperationKind.Call
+        }, _ => new Lambda(body));
+        return registry;
+    }
+
+    private static IReadOnlyDictionary<string, int> Count(int count) => new Dictionary<string, int> { ["count"] = count };
+
+    [Fact]
+    public async Task SwallowedDefectsStillEndTheArmAsInfrastructureError()
+    {
+        var runner = new Runner(Registry(async t =>
+        {
+            try { await t.ReadAsync("lookup", _ => Task.FromResult("ok")); }
+            catch (Exception) { t.Mark("swallowed"); }
+        }));
+        var run = await runner.RunAsync(runner.Parse(Plan()));
+        var row = Assert.Single(run.Results);
+        Assert.Equal(("Infrastructure Error", "infrastructure"), (row.Outcome, Assert.Single(row.Issues)));
+        Assert.Contains("'lookup'", Assert.IsType<InvalidOperationException>(row.Error).Message);
+        Assert.Contains("'lookup'", Assert.Throws<InvalidOperationException>(run.AssertPassed).Message);
+        Assert.DoesNotContain("lookup", run.ToJson());
+        Assert.Equal(3, run.ExitCode);
+
+        var custom = new Runner(Registry(async t =>
+        {
+            try { await t.ReadAsync("read", _ => Task.FromResult("ok")); }
+            catch (Exception) { t.Mark("swallowed"); }
+        }), new Dictionary<string, FaultHandler> { ["stale"] = (_, _) => throw new InvalidOperationException("handler bug") });
+        var rows = (await custom.RunAsync(custom.Parse(Plan("""{"kind":"stale","operation":"read"}""")))).Results;
+        Assert.Equal([("control", "Passed"), ("treatment", "Infrastructure Error")], rows.Select(r => (r.Arm, r.Outcome)));
+        Assert.Equal("handler bug", rows[1].Error?.Message);
+    }
+
+    [Fact]
+    public async Task NotesNeverChangeAVerdict()
+    {
+        const string checks = """
+            {"kind":"within","event":"lost","then":"review","steps":1},
+            {"kind":"require","event":"provider_error"}
+            """;
+        var noted = new Runner(Registry(t =>
+        {
+            t.Mark("lost");
+            t.Note("provider_error");
+            t.Mark("review");
+            return Task.CompletedTask;
+        }));
+        var control = (await noted.RunAsync(noted.Parse(Plan(checks: checks)))).Results[0];
+        Assert.Equal(("Failed", "check-2"), (control.Outcome, Assert.Single(control.Issues)));
+
+        var runner = new Runner(Registry(async t =>
+        {
+            t.Note("provider_error");
+            try { await t.WriteAsync("write", _ => Task.FromResult(new Receipt<int>(1, true))); }
+            catch (InjectedFault) { t.Note("lost"); }
+        }));
+        var run = await runner.RunAsync(runner.Parse(Plan("""{"kind":"response_loss","operation":"write"}""",
+            """{"kind":"max","metric":"count","limit":1}""")));
+        Assert.True(run.Passed);
+        Assert.Equal(["note", "call", "commit", "inject", "note"], run.Results[1].Events.Select(e => e.Kind));
+        Assert.Equal(run, Run.Parse(Encoding.UTF8.GetBytes(run.ToJson())));
+
+        // Notes are a v1 event: a legacy record that contains one is rejected.
+        var legacy = JsonNode.Parse(File.ReadAllText(Path.Combine(ContractTests.Corpus("records"), "python-refund-broken.json")))!;
+        Assert.Equal(Experiment.LegacyVersion, Run.Parse(Encoding.UTF8.GetBytes(legacy.ToJsonString())).ApiVersion);
+        var events = legacy["results"]![0]!["events"]!.AsArray();
+        events.Insert(0, new JsonObject { ["seq"] = 0, ["kind"] = "note", ["name"] = "provider_error", ["agent"] = "agent", ["rule"] = 0 });
+        for (int i = 0; i < events.Count; i++) events[i]!["seq"] = i + 1;
+        Assert.Throws<FormatException>(() => Run.Parse(Encoding.UTF8.GetBytes(legacy.ToJsonString())));
+    }
+
+    [Fact]
+    public async Task EvaluatorChecksAreDeclaredRegisteredAndAttested()
+    {
+        var registry = Registry(async t =>
+        {
+            try { await t.WriteAsync("write", _ => Task.FromResult(new Receipt<int>(1, true))); }
+            catch (InjectedFault) { t.Mark("lost"); }
+        });
+        const string loss = """{"kind":"response_loss","operation":"write"}""";
+        string checks = Check + """,{"kind":"evaluator","name":"calm"}""";
+        Assert.Contains("register it", Assert.Throws<FormatException>(() => new Runner(registry).Parse(Plan(loss, checks))).Message);
+        var calm = new Dictionary<string, Evaluator> { ["calm"] = (obs, _) => ValueTask.FromResult<bool?>(obs.Arm == "control") };
+        Assert.Contains("no check uses it",
+            Assert.Throws<FormatException>(() => new Runner(registry, evaluators: calm).Parse(Plan(loss))).Message);
+        var runner = new Runner(registry, evaluators: calm);
+        var plan = runner.Parse(Plan(loss, checks));
+        var run = await runner.RunAsync(plan);
+        Assert.Equal([("Passed", ""), ("Failed", "check-2")], run.Results.Select(r => (r.Outcome, string.Join(',', r.Issues))));
+        Assert.Equal(1, run.ExitCode);
+        Assert.Equal(run, Run.Parse(Encoding.UTF8.GetBytes(run.ToJson())));
+        Assert.Throws<ArgumentException>(() => plan.Definition(version: Experiment.LegacyVersion));
+        var legacy = Plan(loss, checks).Replace("\"perturb.dev/v1\"", "\"perturb.dev/v1alpha1\"").Replace("\"deadline_ms\":300000,", "");
+        Assert.Contains("Evaluator checks need", Assert.Throws<FormatException>(() => Experiment.Parse(legacy)).Message);
+    }
+
+    [Fact]
+    public async Task ReplayRequiresEverySelectedPostCommitLoss()
+    {
+        var runner = new Runner(Registry(async t =>
+        {
+            for (int i = 0; i < 3; i++)
+            {
+                try { await t.WriteAsync("write", _ => Task.FromResult(new Receipt<int>(1, true))); }
+                catch (InjectedFault) { t.Mark("lost"); }
+            }
+        }));
+        var run = await runner.RunAsync(runner.Parse(Plan("""{"kind":"response_loss","operation":"write","limit":2}""")));
+        Assert.True(run.Passed);
+        var record = JsonNode.Parse(run.ToJson())!;
+        var events = record["results"]![1]!["events"]!.AsArray();
+        var second = events.Select((e, i) => (e, i)).Where(p => (string?)p.e!["kind"] == "inject").ElementAt(1).i;
+        events.RemoveAt(second);
+        for (int i = 0; i < events.Count; i++) events[i]!["seq"] = i + 1;
+        Assert.Contains("response_loss",
+            Assert.Throws<FormatException>(() => Run.Parse(Encoding.UTF8.GetBytes(record.ToJsonString()))).Message);
+    }
+
+    [Fact]
+    public void LegacyDefinitionsHaveBuiltInKindsAndShortDelays()
+    {
+        var legacy = JsonNode.Parse(File.ReadAllText(Path.Combine(ContractTests.Corpus("definitions"), "refund.json")))!;
+        var custom = legacy.DeepClone();
+        custom["faults"] = new JsonArray(new JsonObject { ["kind"] = "rate_limit", ["operation"] = "issue_refund" });
+        Assert.Contains("built-in kinds only", Assert.Throws<FormatException>(
+            () => Experiment.Parse(custom.ToJsonString(), new HashSet<string> { "rate_limit" })).Message);
+        var slow = legacy.DeepClone();
+        slow["faults"] = new JsonArray(new JsonObject { ["kind"] = "delay", ["operation"] = "issue_refund", ["ms"] = 2000 });
+        Assert.Throws<FormatException>(() => Experiment.Parse(slow.ToJsonString()));
+        slow["apiVersion"] = Experiment.Version;
+        slow["deadline_ms"] = 300_000;
+        var current = Experiment.Parse(slow.ToJsonString());
+        Assert.Equal(2000, current.Faults[0].Ms);
+        Assert.Throws<ArgumentException>(() => current.Definition(version: Experiment.LegacyVersion));
+    }
+
+    [Fact]
+    public async Task ExitCodesAndJUnitSeparateViolationsFromMissingEvidence()
+    {
+        string max = """{"kind":"max","metric":"count","limit":1}""";
+        var violating = new Runner(Measured((_, _) => Task.FromResult(Count(2))));
+        Assert.Equal(1, (await violating.RunAsync(violating.Parse(Plan(checks: max)))).ExitCode);
+        var unexercised = new Runner(Measured((_, _) => Task.FromResult(Count(0))));
+        var missing = await unexercised.RunAsync(unexercised.Parse(Plan(checks: max)));
+        Assert.Equal(3, missing.ExitCode);
+        var directory = Directory.CreateTempSubdirectory("perturb-junit-").FullName;
+        try
+        {
+            Reports.Write(missing, directory);
+            var suite = XDocument.Load(Path.Combine(directory, "junit.xml")).Root!;
+            Assert.Equal(("0", "1"), (suite.Attribute("failures")!.Value, suite.Attribute("errors")!.Value));
+            Assert.Equal("Not Exercised", suite.Descendants("error").Single().Attribute("message")!.Value);
+            Assert.Empty(Directory.GetFiles(directory, "*.tmp"));
+        }
+        finally { Directory.Delete(directory, recursive: true); }
+    }
+
+    [Fact]
+    public async Task ReportReplacesAStaleComparison()
+    {
+        var runner = new Runner(ScenarioRegistry.BuiltIns());
+        using var reader = new StreamReader(typeof(EngineTests).Assembly.GetManifestResourceStream("refund.json")!);
+        var plan = runner.Parse(reader.ReadToEnd());
+        var fixedRun = await runner.RunAsync(plan);
+        var before = await runner.RunAsync(plan, "broken");
+        var directory = Directory.CreateTempSubdirectory("perturb-report-").FullName;
+        try
+        {
+            Reports.Write(fixedRun, directory, before);
+            Assert.True(File.Exists(Path.Combine(directory, "comparison.json")));
+            Reports.Write(before, directory);
+            Assert.False(File.Exists(Path.Combine(directory, "comparison.json")));
+            Assert.Equal(before, Run.Parse(File.ReadAllBytes(Path.Combine(directory, "run.json"))));
+            Assert.Contains("check-1 (max refunds 1, observed 2)",
+                Reports.Explain(before.Results[1], before));
+        }
+        finally { Directory.Delete(directory, recursive: true); }
+    }
+
+    [Fact]
+    public async Task StopAndCallerCancellationCancelManagedChildren()
+    {
+        var stopped = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var running = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var runner = new Runner(Registry(async t =>
+        {
+            _ = t.Fork(async ct =>
+            {
+                running.SetResult();
+                try { await Task.Delay(30_000, ct); }
+                catch (OperationCanceledException) { stopped.SetResult(); throw; }
+            });
+            await running.Task;
+            t.Stop();
+        }));
+        var row = Assert.Single((await runner.RunAsync(runner.Parse(Plan()))).Results);
+        Assert.Equal(("Aborted", "aborted"), (row.Outcome, Assert.Single(row.Issues)));
+        await stopped.Task.WaitAsync(TimeSpan.FromSeconds(10));
+
+        var started = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var cancelled = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        using var cts = new CancellationTokenSource();
+        var waiting = new Runner(Registry(async t => await t.Fork(async ct =>
+        {
+            started.SetResult();
+            try { await Task.Delay(30_000, ct); }
+            catch (OperationCanceledException) { cancelled.SetResult(); throw; }
+        })));
+        var execution = waiting.RunAsync(waiting.Parse(Plan()), cancellationToken: cts.Token);
+        await started.Task.WaitAsync(TimeSpan.FromSeconds(10));
+        cts.Cancel();
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => execution);
+        await cancelled.Task.WaitAsync(TimeSpan.FromSeconds(10));
+    }
+
+    [Fact]
+    public async Task EscapedCancellationIsAnArmErrorUnlessTheCallerCancelled()
+    {
+        // An HttpClient timeout surfaces as TaskCanceledException without the caller cancelling anything.
+        var runner = new Runner(Registry(async t =>
+        {
+            await t.ReadAsync("read", _ => Task.FromResult("value"));
+            throw new TaskCanceledException("The request was canceled due to the configured HttpClient.Timeout.");
+        }));
+        var run = await runner.RunAsync(runner.Parse(Plan(trials: 2)));
+        Assert.Equal(("Infrastructure Error", "infrastructure"),
+            (run.Results[0].Outcome, Assert.Single(run.Results[0].Issues)));
+        Assert.IsType<TaskCanceledException>(run.Results[0].Error);
+        Assert.Equal(3, run.ExitCode);
+    }
+
+    [Fact]
+    public async Task AnUnregisteredFaultHandlerKindOrALongDelayIsRejectedBeforeRunning()
+    {
+        var runner = new Runner(Registry(_ => Task.CompletedTask));
+        Assert.Contains("shorter than deadline_ms", Assert.Throws<FormatException>(
+            () => runner.Parse(Plan("""{"kind":"delay","operation":"read","ms":1000}""", deadlineMs: 1000))).Message);
+        Assert.Contains("register a handler", Assert.Throws<FormatException>(
+            () => runner.Validate(Experiment.Parse(Plan("""{"kind":"stale","operation":"read"}"""), new HashSet<string> { "stale" }))).Message);
+        Assert.Contains("register that operation", Assert.Throws<FormatException>(
+            () => runner.Parse(Plan("""{"kind":"fail","operation":"missing"}"""))).Message);
+        await Task.CompletedTask;
+    }
+}

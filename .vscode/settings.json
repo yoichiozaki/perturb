@@ -1,0 +1,6 @@
+{
+  "json.schemas": [
+    {"fileMatch": ["experiments/*.json"], "url": "./spec/experiment.schema.json"},
+    {"fileMatch": ["**/run.json"], "url": "./spec/run.schema.json"}
+  ]
+}

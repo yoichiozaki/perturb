@@ -1,0 +1,50 @@
+"""pytest plugin: ``perturb_report`` fixture and ``--perturb-out`` option.
+
+Loaded automatically through the ``pytest11`` entry point when Perturb is installed.
+"""
+
+from __future__ import annotations
+
+import hashlib
+import re
+from collections.abc import Callable
+from pathlib import Path
+
+import pytest
+
+from ..engine import Run
+from ..reporting import report
+
+
+def pytest_addoption(parser: pytest.Parser) -> None:
+    parser.addoption(
+        "--perturb-out",
+        default=None,
+        help="Directory for Perturb records and HTML reports (default: tmp_path)",
+    )
+
+
+@pytest.fixture
+def perturb_report(
+    request: pytest.FixtureRequest, tmp_path: Path
+) -> Callable[..., Path]:
+    """Write ``run.json``, ``report.html``, ``junit.xml`` and statistics for a run.
+
+    The report path is attached to the test as the ``perturb_report`` user
+    property, which pytest copies into JUnit XML for CI systems.
+    """
+    base = request.config.getoption("--perturb-out")
+
+    def write(result: Run, *, before: Run | None = None) -> Path:
+        nodeid = request.node.nodeid
+        # Truncated ids can collide, so a digest of the full id keeps folders distinct.
+        digest = hashlib.sha256(nodeid.encode("utf-8")).hexdigest()[:8]
+        name = re.sub(r"[^A-Za-z0-9_.-]+", "_", nodeid)[-100:] + "-" + digest
+        directory = Path(base) / name if base else tmp_path / "perturb"
+        report(result, directory, before)
+        request.node.user_properties.append(
+            ("perturb_report", str(directory / "report.html"))
+        )
+        return directory
+
+    return write

@@ -1,0 +1,29 @@
+using System.Text.Json;
+using System.Text.Json.Serialization;
+using System.Text.Json.Serialization.Metadata;
+
+namespace Perturb;
+
+// Generated contracts keep the SDK working where reflection-based serialization is off: trimmed and Native AOT apps,
+// and any app that sets JsonSerializerIsReflectionEnabledByDefault to false.
+[JsonSerializable(typeof(Experiment.Document))]
+[JsonSerializable(typeof(Run))]
+[JsonSerializable(typeof(Run.Record))]
+[JsonSerializable(typeof(Statistics))]
+[JsonSerializable(typeof(Statistics.Signature))]
+[JsonSerializable(typeof(Comparison))]
+[JsonSerializable(typeof(Reports.Data))]
+internal sealed partial class PerturbJson : JsonSerializerContext;
+
+internal static class JsonContracts
+{
+    public static JsonSerializerOptions Generated(this JsonSerializerOptions options)
+    {
+        options.TypeInfoResolver = PerturbJson.Default;
+        options.MakeReadOnly();
+        return options;
+    }
+
+    public static JsonTypeInfo<T> Contract<T>(this JsonSerializerOptions options) =>
+        (JsonTypeInfo<T>)options.GetTypeInfo(typeof(T));
+}

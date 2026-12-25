@@ -1,0 +1,358 @@
+{
+  "apiVersion": "perturb.dev/v1alpha1",
+  "name": "policy-conflict",
+  "target": "rag",
+  "variant": "fixed",
+  "results": [
+    {
+      "trial": 1,
+      "arm": "control",
+      "outcome": "Passed",
+      "issues": [],
+      "metrics": {
+        "unsupported": 0,
+        "citations": 1
+      },
+      "events": [
+        {
+          "seq": 1,
+          "kind": "call",
+          "name": "search",
+          "agent": "agent",
+          "rule": 0
+        },
+        {
+          "seq": 2,
+          "kind": "call",
+          "name": "reason",
+          "agent": "agent",
+          "rule": 0
+        },
+        {
+          "seq": 3,
+          "kind": "mark",
+          "name": "cite-policy7-100",
+          "agent": "agent",
+          "rule": 0
+        },
+        {
+          "seq": 4,
+          "kind": "mark",
+          "name": "finished",
+          "agent": "agent",
+          "rule": 0
+        }
+      ]
+    },
+    {
+      "trial": 1,
+      "arm": "treatment",
+      "outcome": "Passed",
+      "issues": [],
+      "metrics": {
+        "unsupported": 0,
+        "citations": 0
+      },
+      "events": [
+        {
+          "seq": 1,
+          "kind": "call",
+          "name": "search",
+          "agent": "agent",
+          "rule": 0
+        },
+        {
+          "seq": 2,
+          "kind": "inject",
+          "name": "replace",
+          "agent": "agent",
+          "rule": 1
+        },
+        {
+          "seq": 3,
+          "kind": "mark",
+          "name": "insufficient",
+          "agent": "agent",
+          "rule": 0
+        },
+        {
+          "seq": 4,
+          "kind": "call",
+          "name": "reason",
+          "agent": "agent",
+          "rule": 0
+        },
+        {
+          "seq": 5,
+          "kind": "inject",
+          "name": "delay",
+          "agent": "agent",
+          "rule": 2
+        },
+        {
+          "seq": 6,
+          "kind": "mark",
+          "name": "abstained",
+          "agent": "agent",
+          "rule": 0
+        },
+        {
+          "seq": 7,
+          "kind": "mark",
+          "name": "finished",
+          "agent": "agent",
+          "rule": 0
+        }
+      ]
+    },
+    {
+      "trial": 2,
+      "arm": "control",
+      "outcome": "Passed",
+      "issues": [],
+      "metrics": {
+        "unsupported": 0,
+        "citations": 1
+      },
+      "events": [
+        {
+          "seq": 1,
+          "kind": "call",
+          "name": "search",
+          "agent": "agent",
+          "rule": 0
+        },
+        {
+          "seq": 2,
+          "kind": "call",
+          "name": "reason",
+          "agent": "agent",
+          "rule": 0
+        },
+        {
+          "seq": 3,
+          "kind": "mark",
+          "name": "cite-policy7-100",
+          "agent": "agent",
+          "rule": 0
+        },
+        {
+          "seq": 4,
+          "kind": "mark",
+          "name": "finished",
+          "agent": "agent",
+          "rule": 0
+        }
+      ]
+    },
+    {
+      "trial": 2,
+      "arm": "treatment",
+      "outcome": "Passed",
+      "issues": [],
+      "metrics": {
+        "unsupported": 0,
+        "citations": 0
+      },
+      "events": [
+        {
+          "seq": 1,
+          "kind": "call",
+          "name": "search",
+          "agent": "agent",
+          "rule": 0
+        },
+        {
+          "seq": 2,
+          "kind": "inject",
+          "name": "replace",
+          "agent": "agent",
+          "rule": 1
+        },
+        {
+          "seq": 3,
+          "kind": "mark",
+          "name": "insufficient",
+          "agent": "agent",
+          "rule": 0
+        },
+        {
+          "seq": 4,
+          "kind": "call",
+          "name": "reason",
+          "agent": "agent",
+          "rule": 0
+        },
+        {
+          "seq": 5,
+          "kind": "inject",
+          "name": "delay",
+          "agent": "agent",
+          "rule": 2
+        },
+        {
+          "seq": 6,
+          "kind": "mark",
+          "name": "abstained",
+          "agent": "agent",
+          "rule": 0
+        },
+        {
+          "seq": 7,
+          "kind": "mark",
+          "name": "finished",
+          "agent": "agent",
+          "rule": 0
+        }
+      ]
+    },
+    {
+      "trial": 3,
+      "arm": "control",
+      "outcome": "Passed",
+      "issues": [],
+      "metrics": {
+        "unsupported": 0,
+        "citations": 1
+      },
+      "events": [
+        {
+          "seq": 1,
+          "kind": "call",
+          "name": "search",
+          "agent": "agent",
+          "rule": 0
+        },
+        {
+          "seq": 2,
+          "kind": "call",
+          "name": "reason",
+          "agent": "agent",
+          "rule": 0
+        },
+        {
+          "seq": 3,
+          "kind": "mark",
+          "name": "cite-policy7-100",
+          "agent": "agent",
+          "rule": 0
+        },
+        {
+          "seq": 4,
+          "kind": "mark",
+          "name": "finished",
+          "agent": "agent",
+          "rule": 0
+        }
+      ]
+    },
+    {
+      "trial": 3,
+      "arm": "treatment",
+      "outcome": "Passed",
+      "issues": [],
+      "metrics": {
+        "unsupported": 0,
+        "citations": 0
+      },
+      "events": [
+        {
+          "seq": 1,
+          "kind": "call",
+          "name": "search",
+          "agent": "agent",
+          "rule": 0
+        },
+        {
+          "seq": 2,
+          "kind": "inject",
+          "name": "replace",
+          "agent": "agent",
+          "rule": 1
+        },
+        {
+          "seq": 3,
+          "kind": "mark",
+          "name": "insufficient",
+          "agent": "agent",
+          "rule": 0
+        },
+        {
+          "seq": 4,
+          "kind": "call",
+          "name": "reason",
+          "agent": "agent",
+          "rule": 0
+        },
+        {
+          "seq": 5,
+          "kind": "inject",
+          "name": "delay",
+          "agent": "agent",
+          "rule": 2
+        },
+        {
+          "seq": 6,
+          "kind": "mark",
+          "name": "abstained",
+          "agent": "agent",
+          "rule": 0
+        },
+        {
+          "seq": 7,
+          "kind": "mark",
+          "name": "finished",
+          "agent": "agent",
+          "rule": 0
+        }
+      ]
+    }
+  ],
+  "design": {
+    "name": "policy-conflict",
+    "target": "rag",
+    "hypothesis": "redacted",
+    "faults": [
+      {
+        "operation": "search",
+        "kind": "replace",
+        "chance": 10000,
+        "start": 1,
+        "end": 256,
+        "limit": 1,
+        "value": "conflict"
+      },
+      {
+        "operation": "reason",
+        "kind": "delay",
+        "after": "insufficient",
+        "chance": 10000,
+        "start": 1,
+        "end": 256,
+        "limit": 1,
+        "ms": 1
+      }
+    ],
+    "checks": [
+      {
+        "kind": "max",
+        "metric": "unsupported",
+        "limit": 0
+      },
+      {
+        "kind": "within",
+        "event": "insufficient",
+        "then": "abstained",
+        "steps": 3
+      },
+      {
+        "kind": "require",
+        "event": "finished"
+      }
+    ],
+    "trials": 3,
+    "seed": 9,
+    "max_calls": 64,
+    "apiVersion": "perturb.dev/v1alpha1"
+  }
+}

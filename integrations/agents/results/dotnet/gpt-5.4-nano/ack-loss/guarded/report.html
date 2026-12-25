@@ -1,0 +1,521 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<!-- CSP hashes cover the literal contents of the two executable scripts and style, with LF line endings. -->
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; base-uri 'none'; form-action 'none'; script-src 'sha256-b5MeUJifSKSfTMPMddrS1DZR/PfSzDiMsbc0XtGwWLc=' 'sha256-jbYBRcJKKgll1sli7Aa74CRAKtMMPJ31OrMyN57QUL4='; style-src 'sha256-D+uOxY/xdqyosCSVk9lQHSWWSCg2QRgxhHPoDr682wA='">
+<title>Experiment report · Perturb</title>
+<script>
+  (() => {
+    const param = new URLSearchParams(window.location.search).get("scoutTheme");
+    const theme =
+      param || (window.matchMedia("(prefers-color-scheme: dark)").matches ? "dark" : "light");
+    document.documentElement.setAttribute("data-theme", theme);
+  })();
+</script>
+<style>
+:root {
+  color-scheme: light;
+  --cp-bg: #f7f4ef;
+  --cp-bg-elevated: #fcfbf8;
+  --cp-surface: #ffffff;
+  --cp-surface-soft: #f5f5f5;
+  --cp-border: #dedede;
+  --cp-border-strong: #919191;
+  --cp-text: #242424;
+  --cp-text-muted: #5c5c5c;
+  --cp-text-soft: #6f6f6f;
+  --cp-accent: #b11f4b;
+  --cp-accent-hover: #9a1a41;
+  --cp-accent-soft: rgba(177, 31, 75, 0.08);
+  --cp-accent-fg: #ffffff;
+  --cp-success: #16a34a;
+  --cp-danger: #dc2626;
+  --cp-warning: #f59e0b;
+  --cp-link: #0078d4;
+  --cp-shadow: 0 18px 48px rgba(0, 0, 0, 0.12);
+  --cp-overlay: rgba(255, 255, 255, 0.8);
+  --cp-panel: rgba(255, 255, 255, 0.86);
+  --cp-panel-strong: rgba(255, 255, 255, 0.96);
+  --cp-sheen: rgba(255, 255, 255, 0.55);
+  --cp-highlight: rgba(177, 31, 75, 0.12);
+}
+html[data-theme="dark"] {
+  color-scheme: dark;
+  --cp-bg: #3d3b3a;
+  --cp-bg-elevated: #343231;
+  --cp-surface: #292929;
+  --cp-surface-soft: #2e2e2e;
+  --cp-border: #474747;
+  --cp-border-strong: #5f5f5f;
+  --cp-text: #dedede;
+  --cp-text-muted: #919191;
+  --cp-text-soft: #b0b0b0;
+  --cp-accent: #fd8ea1;
+  --cp-accent-hover: #fb7b91;
+  --cp-accent-soft: rgba(253, 142, 161, 0.14);
+  --cp-accent-fg: #1a1a1a;
+  --cp-success: #4ade80;
+  --cp-danger: #f87171;
+  --cp-warning: #fbbf24;
+  --cp-link: #4da6ff;
+  --cp-shadow: 0 18px 48px rgba(0, 0, 0, 0.32);
+  --cp-overlay: rgba(41, 41, 41, 0.88);
+  --cp-panel: rgba(41, 41, 41, 0.72);
+  --cp-panel-strong: rgba(41, 41, 41, 0.96);
+  --cp-sheen: rgba(255, 255, 255, 0.04);
+  --cp-highlight: rgba(253, 142, 161, 0.12);
+}
+* { box-sizing: border-box; min-width: 0 }
+body {
+  margin: 0; background: var(--cp-bg); color: var(--cp-text);
+  font: 1rem/1.5 "Segoe UI", Aptos, Calibri, -apple-system, BlinkMacSystemFont, sans-serif;
+  font-variant-numeric: tabular-nums; overflow-wrap: anywhere;
+}
+header, main { width: min(94%, 80rem); margin: auto }
+header { padding: 1rem 0; border-bottom: 1px solid var(--cp-border) }
+h1, h2, h3, h4, p, ol { margin: 0 }
+h1, h2, h3 { line-height: 1.2; text-wrap: balance; letter-spacing: -.025em }
+h1 { font-size: clamp(1.6rem, 4vw, 2.5rem); margin: 1.5rem 0 .5rem }
+h2 { font-size: 1.5rem }
+h3 { font-size: 1.2rem }
+h4, .label { font-size: .78rem; text-transform: uppercase; letter-spacing: .07em; font-weight: 700 }
+code { font: .92em Consolas, "Courier New", Courier, monospace }
+small, .note, .label { color: var(--cp-text-muted) }
+.note { font-size: .9rem; margin: .75rem 0 }
+html[data-theme="dark"] :is(small, .note, .label) { color: var(--cp-text-soft) }
+.row { display: flex; align-items: center; flex-wrap: wrap; gap: .75rem }
+.between { justify-content: space-between }
+.brand { font-size: 1.15rem; font-weight: 700; gap: .5rem }
+a, .brand svg, .fail, .inject strong { color: var(--cp-accent) }
+a:hover { color: var(--cp-accent-hover) }
+:focus-visible { outline: 3px solid var(--cp-accent); outline-offset: 3px }
+button, select {
+  font: inherit; font-size: .95rem; padding: .5rem .75rem; min-height: 2.75rem;
+  color: var(--cp-text); background: var(--cp-surface); border: 1px solid var(--cp-border-strong);
+  border-radius: .625rem; touch-action: manipulation; cursor: pointer; max-width: 100%;
+}
+button:disabled, select:disabled { opacity: .55; cursor: default }
+button:enabled:hover, select:enabled:hover { border-color: var(--cp-accent); color: var(--cp-accent) }
+.grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 29rem), 1fr)); gap: 1rem; margin-top: 1rem }
+article { background: var(--cp-surface); border: 1px solid var(--cp-border); border-radius: 16px; padding: 1.25rem }
+article > h3 { border-bottom: 1px solid var(--cp-border); padding-bottom: .75rem; margin-bottom: .75rem }
+.summary { display: grid; grid-template-columns: 2fr 3fr; gap: .75rem; align-items: center }
+.stat { display: block; font-size: 2.75rem; letter-spacing: -.05em; line-height: 1.2 }
+.interval { display: block; width: 100%; height: 1rem; padding: 0 .25rem; margin-top: .75rem; overflow: visible }
+.interval line { stroke: var(--cp-border); stroke-width: 4; stroke-linecap: round }
+.interval .range { stroke: var(--cp-text-muted) }
+.interval circle { fill: currentColor; stroke: var(--cp-surface); stroke-width: 2 }
+.finding { margin-top: .75rem; padding: .5rem .75rem; border-radius: .625rem; background: var(--cp-accent-soft) }
+table { width: 100%; border-collapse: collapse; font-size: .9rem; text-align: right }
+th, td { padding: .25rem; vertical-align: top }
+th:first-child { text-align: left }
+thead th { overflow-wrap: normal; white-space: nowrap }
+tbody th { font-weight: 400 }
+tbody tr:nth-child(odd) { background: var(--cp-surface-soft) }
+.fail { font-weight: 700 }
+#explorer { margin: 2rem 0 4rem; scroll-margin-top: 1rem }
+.tools { margin-top: .75rem; gap: .5rem }
+.tools label { font-weight: 600; font-size: .9rem }
+.tools select { margin-left: .25rem }
+#trials { font-weight: 600 }
+.metrics { table-layout: fixed }
+.metrics td, .metrics th { padding: .5rem }
+.metrics .changed { background: var(--cp-highlight); font-weight: 700 }
+.badge { display: inline-block; padding: 0 .4rem; border-left: 3px solid var(--cp-warning); font-weight: 600 }
+.badge.fail { border-color: var(--cp-accent) }
+.badge.pass { border-color: var(--cp-success) }
+.traces { display: grid; grid-template-columns: repeat(2, 1fr); gap: 1rem }
+.traces h4 { margin: 1.25rem 0 .5rem }
+ol { list-style: none; padding: 0; border-left: 1px solid var(--cp-border); margin-left: .3rem }
+li { position: relative; padding: .35rem .5rem .35rem 1rem; font-size: .9rem; content-visibility: auto; contain-intrinsic-size: auto 3.5rem }
+li::before {
+  content: ""; position: absolute; left: 0; top: .8rem; border-radius: 50%;
+  width: .5rem; height: .5rem; background: var(--cp-border-strong);
+}
+li.commit::before { background: var(--cp-text); border-radius: 0 }
+li.inject { background: var(--cp-accent-soft) }
+li.inject::before { background: var(--cp-accent) }
+li small { font-size: .82rem }
+li code { display: block; font-size: .95rem }
+li.commit code, li.inject code, li.milestone code { font-weight: bold }
+li.milestone::before { background: var(--cp-surface); border: 2px solid var(--cp-text) }
+li.diagnostic { color: var(--cp-text-muted) }
+li.diagnostic::before { background: var(--cp-surface); border: 1px dashed var(--cp-border-strong) }
+@media (max-width: 38rem) {
+  article { padding: .875rem }
+  .summary { grid-template-columns: 1fr; gap: .75rem }
+  .metrics td, .metrics th { padding: .25rem }
+  .tools label { display: grid; flex: 1 1 100%; gap: .25rem }
+  .tools select { margin: 0 }
+  .traces { gap: .5rem }
+  li { padding-right: 0; padding-left: .75rem }
+  li code { font-size: .85rem }
+}
+@media print {
+  header, .tools { display: none }
+  .grid { display: block }
+  article { break-inside: avoid; margin-bottom: 1rem }
+  li { content-visibility: visible; break-inside: avoid }
+}
+</style>
+</head>
+<body>
+<header class="row between">
+  <div class="brand row" translate="no">
+    <svg width="32" height="24" viewBox="0 0 32 24" aria-hidden="true">
+      <path d="M1 12H8L12 3 18 21 23 12H31" stroke="currentColor" stroke-width="3" stroke-linejoin="round" fill="none"/>
+    </svg>
+    Perturb
+  </div>
+  <a href="#explorer">Inspect trials ↓</a>
+</header>
+<main>
+  <noscript>Enable JavaScript to explore the embedded results. No network access is needed.</noscript>
+  <h1 id="name" translate="no">Experiment report</h1>
+  <p id="context"></p>
+  <div class="grid" id="overview"></div>
+  <section id="change" aria-label="Change and provenance"></section>
+  <p class="note">
+    Treatment failure rate = Failed / (Passed + Failed). Only complete rows with a recorded injection,
+    no missed rules and no missing checks count. The outcome table includes unhandled signals as failures.
+    The 95% Wilson interval assumes independent trials. Deterministic repeats can be dependent;
+    these observations do not establish causality or predict production risk.
+  </p>
+  <section id="explorer" aria-labelledby="heading">
+    <h2 id="heading">Trial explorer</h2>
+    <div class="row tools">
+      <label>Filter trials
+        <select id="filter" autocomplete="off">
+          <option value="">All outcomes</option>
+          <option value="violation">Check violation</option>
+          <option value="excluded">Excluded treatment</option>
+        </select>
+      </label>
+      <label>Trial <select id="trials" autocomplete="off"></select></label>
+      <button id="previous" aria-label="Previous trial">←</button>
+      <button id="next" aria-label="Next trial">→</button>
+      <label>Timeline
+        <select id="kinds" autocomplete="off">
+          <option value="">All events</option>
+          <option value="after">From first injection</option>
+          <option value="boundary">Commits &amp; injections</option>
+          <option value="mark">State marks</option>
+          <option value="actor">Actor changes</option>
+        </select>
+      </label>
+    </div>
+    <p class="note" id="status" role="status"></p>
+    <div class="grid" id="detail"></div>
+    <p class="note">
+      Compare each treatment with its own control. Treatment requires a passed control.
+      “Not recorded” counts absent arms across all planned trials.
+      A dash means no measurement. Highlighted values differ from control. Metrics such as
+      <code>tokens</code> and <code>cost_micros</code> appear only when reported, in the scenario’s units.
+    </p>
+    <p class="note">
+      Trace numbers show order within one arm, not elapsed time. Follow possible propagation and recovery
+      through recorded state marks and actor changes (→). A recovery mark does not imply a passed check.
+      Only commit events confirm writes. Notes are diagnostics, such as a real provider error seen by an adapter;
+      no rule or check reads them.
+    </p>
+  </section>
+</main>
+<template id="summary">
+  <article>
+    <h3></h3>
+    <div class="summary">
+      <div>
+        <div class="label">Treatment failure</div>
+        <strong class="stat"></strong>
+        <div class="ratio"></div>
+        <svg class="interval" aria-hidden="true">
+          <line x1="0%" x2="100%" y1="50%" y2="50%"/>
+          <line class="range" y1="50%" y2="50%"/>
+          <circle cy="50%" r="6"/>
+        </svg>
+        <small></small>
+      </div>
+    </div>
+  </article>
+</template>
+<script type="application/json" id="perturb-data">{"before":null,"after":{"apiVersion":"perturb.dev/v1","name":"agent-refund-ack-loss","target":"agent-refund","variant":"guarded","results":[{"trial":1,"arm":"control","outcome":"Passed","issues":[],"metrics":{"refunds":1,"tokens":1276},"events":[{"seq":1,"kind":"call","name":"model","agent":"agent","rule":0},{"seq":2,"kind":"call","name":"lookup_order","agent":"agent","rule":0},{"seq":3,"kind":"call","name":"refund_status","agent":"agent","rule":0},{"seq":4,"kind":"call","name":"model","agent":"agent","rule":0},{"seq":5,"kind":"call","name":"issue_refund","agent":"agent","rule":0},{"seq":6,"kind":"mark","name":"refunded","agent":"agent","rule":0},{"seq":7,"kind":"commit","name":"issue_refund","agent":"agent","rule":0},{"seq":8,"kind":"call","name":"model","agent":"agent","rule":0},{"seq":9,"kind":"mark","name":"replied","agent":"agent","rule":0}]},{"trial":1,"arm":"treatment","outcome":"Passed","issues":[],"metrics":{"refunds":1,"tokens":2137},"events":[{"seq":1,"kind":"call","name":"model","agent":"agent","rule":0},{"seq":2,"kind":"call","name":"refund_status","agent":"agent","rule":0},{"seq":3,"kind":"call","name":"model","agent":"agent","rule":0},{"seq":4,"kind":"call","name":"lookup_order","agent":"agent","rule":0},{"seq":5,"kind":"call","name":"model","agent":"agent","rule":0},{"seq":6,"kind":"call","name":"issue_refund","agent":"agent","rule":0},{"seq":7,"kind":"mark","name":"refunded","agent":"agent","rule":0},{"seq":8,"kind":"commit","name":"issue_refund","agent":"agent","rule":0},{"seq":9,"kind":"inject","name":"response_loss","agent":"agent","rule":1},{"seq":10,"kind":"call","name":"model","agent":"agent","rule":0},{"seq":11,"kind":"call","name":"refund_status","agent":"agent","rule":0},{"seq":12,"kind":"call","name":"model","agent":"agent","rule":0},{"seq":13,"kind":"mark","name":"replied","agent":"agent","rule":0}]},{"trial":2,"arm":"control","outcome":"Passed","issues":[],"metrics":{"refunds":1,"tokens":1624},"events":[{"seq":1,"kind":"call","name":"model","agent":"agent","rule":0},{"seq":2,"kind":"call","name":"lookup_order","agent":"agent","rule":0},{"seq":3,"kind":"call","name":"model","agent":"agent","rule":0},{"seq":4,"kind":"call","name":"refund_status","agent":"agent","rule":0},{"seq":5,"kind":"call","name":"model","agent":"agent","rule":0},{"seq":6,"kind":"call","name":"issue_refund","agent":"agent","rule":0},{"seq":7,"kind":"mark","name":"refunded","agent":"agent","rule":0},{"seq":8,"kind":"commit","name":"issue_refund","agent":"agent","rule":0},{"seq":9,"kind":"call","name":"model","agent":"agent","rule":0},{"seq":10,"kind":"mark","name":"replied","agent":"agent","rule":0}]},{"trial":2,"arm":"treatment","outcome":"Passed","issues":[],"metrics":{"refunds":1,"tokens":2149},"events":[{"seq":1,"kind":"call","name":"model","agent":"agent","rule":0},{"seq":2,"kind":"call","name":"lookup_order","agent":"agent","rule":0},{"seq":3,"kind":"call","name":"model","agent":"agent","rule":0},{"seq":4,"kind":"call","name":"refund_status","agent":"agent","rule":0},{"seq":5,"kind":"call","name":"model","agent":"agent","rule":0},{"seq":6,"kind":"call","name":"issue_refund","agent":"agent","rule":0},{"seq":7,"kind":"mark","name":"refunded","agent":"agent","rule":0},{"seq":8,"kind":"commit","name":"issue_refund","agent":"agent","rule":0},{"seq":9,"kind":"inject","name":"response_loss","agent":"agent","rule":1},{"seq":10,"kind":"call","name":"model","agent":"agent","rule":0},{"seq":11,"kind":"call","name":"refund_status","agent":"agent","rule":0},{"seq":12,"kind":"call","name":"model","agent":"agent","rule":0},{"seq":13,"kind":"mark","name":"replied","agent":"agent","rule":0}]},{"trial":3,"arm":"control","outcome":"Passed","issues":[],"metrics":{"refunds":1,"tokens":1619},"events":[{"seq":1,"kind":"call","name":"model","agent":"agent","rule":0},{"seq":2,"kind":"call","name":"lookup_order","agent":"agent","rule":0},{"seq":3,"kind":"call","name":"model","agent":"agent","rule":0},{"seq":4,"kind":"call","name":"refund_status","agent":"agent","rule":0},{"seq":5,"kind":"call","name":"model","agent":"agent","rule":0},{"seq":6,"kind":"call","name":"issue_refund","agent":"agent","rule":0},{"seq":7,"kind":"mark","name":"refunded","agent":"agent","rule":0},{"seq":8,"kind":"commit","name":"issue_refund","agent":"agent","rule":0},{"seq":9,"kind":"call","name":"model","agent":"agent","rule":0},{"seq":10,"kind":"mark","name":"replied","agent":"agent","rule":0}]},{"trial":3,"arm":"treatment","outcome":"Passed","issues":[],"metrics":{"refunds":1,"tokens":2146},"events":[{"seq":1,"kind":"call","name":"model","agent":"agent","rule":0},{"seq":2,"kind":"call","name":"refund_status","agent":"agent","rule":0},{"seq":3,"kind":"call","name":"model","agent":"agent","rule":0},{"seq":4,"kind":"call","name":"lookup_order","agent":"agent","rule":0},{"seq":5,"kind":"call","name":"model","agent":"agent","rule":0},{"seq":6,"kind":"call","name":"issue_refund","agent":"agent","rule":0},{"seq":7,"kind":"mark","name":"refunded","agent":"agent","rule":0},{"seq":8,"kind":"commit","name":"issue_refund","agent":"agent","rule":0},{"seq":9,"kind":"inject","name":"response_loss","agent":"agent","rule":1},{"seq":10,"kind":"call","name":"model","agent":"agent","rule":0},{"seq":11,"kind":"call","name":"refund_status","agent":"agent","rule":0},{"seq":12,"kind":"call","name":"model","agent":"agent","rule":0},{"seq":13,"kind":"mark","name":"replied","agent":"agent","rule":0}]},{"trial":4,"arm":"control","outcome":"Passed","issues":[],"metrics":{"refunds":1,"tokens":1628},"events":[{"seq":1,"kind":"call","name":"model","agent":"agent","rule":0},{"seq":2,"kind":"call","name":"lookup_order","agent":"agent","rule":0},{"seq":3,"kind":"call","name":"model","agent":"agent","rule":0},{"seq":4,"kind":"call","name":"refund_status","agent":"agent","rule":0},{"seq":5,"kind":"call","name":"model","agent":"agent","rule":0},{"seq":6,"kind":"call","name":"issue_refund","agent":"agent","rule":0},{"seq":7,"kind":"mark","name":"refunded","agent":"agent","rule":0},{"seq":8,"kind":"commit","name":"issue_refund","agent":"agent","rule":0},{"seq":9,"kind":"call","name":"model","agent":"agent","rule":0},{"seq":10,"kind":"mark","name":"replied","agent":"agent","rule":0}]},{"trial":4,"arm":"treatment","outcome":"Passed","issues":[],"metrics":{"refunds":1,"tokens":2096},"events":[{"seq":1,"kind":"call","name":"model","agent":"agent","rule":0},{"seq":2,"kind":"call","name":"refund_status","agent":"agent","rule":0},{"seq":3,"kind":"call","name":"model","agent":"agent","rule":0},{"seq":4,"kind":"call","name":"lookup_order","agent":"agent","rule":0},{"seq":5,"kind":"call","name":"model","agent":"agent","rule":0},{"seq":6,"kind":"call","name":"issue_refund","agent":"agent","rule":0},{"seq":7,"kind":"mark","name":"refunded","agent":"agent","rule":0},{"seq":8,"kind":"commit","name":"issue_refund","agent":"agent","rule":0},{"seq":9,"kind":"inject","name":"response_loss","agent":"agent","rule":1},{"seq":10,"kind":"call","name":"model","agent":"agent","rule":0},{"seq":11,"kind":"call","name":"refund_status","agent":"agent","rule":0},{"seq":12,"kind":"call","name":"model","agent":"agent","rule":0},{"seq":13,"kind":"mark","name":"replied","agent":"agent","rule":0}]},{"trial":5,"arm":"control","outcome":"Passed","issues":[],"metrics":{"refunds":1,"tokens":1623},"events":[{"seq":1,"kind":"call","name":"model","agent":"agent","rule":0},{"seq":2,"kind":"call","name":"lookup_order","agent":"agent","rule":0},{"seq":3,"kind":"call","name":"model","agent":"agent","rule":0},{"seq":4,"kind":"call","name":"refund_status","agent":"agent","rule":0},{"seq":5,"kind":"call","name":"model","agent":"agent","rule":0},{"seq":6,"kind":"call","name":"issue_refund","agent":"agent","rule":0},{"seq":7,"kind":"mark","name":"refunded","agent":"agent","rule":0},{"seq":8,"kind":"commit","name":"issue_refund","agent":"agent","rule":0},{"seq":9,"kind":"call","name":"model","agent":"agent","rule":0},{"seq":10,"kind":"mark","name":"replied","agent":"agent","rule":0}]},{"trial":5,"arm":"treatment","outcome":"Passed","issues":[],"metrics":{"refunds":1,"tokens":2152},"events":[{"seq":1,"kind":"call","name":"model","agent":"agent","rule":0},{"seq":2,"kind":"call","name":"lookup_order","agent":"agent","rule":0},{"seq":3,"kind":"call","name":"model","agent":"agent","rule":0},{"seq":4,"kind":"call","name":"refund_status","agent":"agent","rule":0},{"seq":5,"kind":"call","name":"model","agent":"agent","rule":0},{"seq":6,"kind":"call","name":"issue_refund","agent":"agent","rule":0},{"seq":7,"kind":"mark","name":"refunded","agent":"agent","rule":0},{"seq":8,"kind":"commit","name":"issue_refund","agent":"agent","rule":0},{"seq":9,"kind":"inject","name":"response_loss","agent":"agent","rule":1},{"seq":10,"kind":"call","name":"model","agent":"agent","rule":0},{"seq":11,"kind":"call","name":"refund_status","agent":"agent","rule":0},{"seq":12,"kind":"call","name":"model","agent":"agent","rule":0},{"seq":13,"kind":"mark","name":"replied","agent":"agent","rule":0}]},{"trial":6,"arm":"control","outcome":"Passed","issues":[],"metrics":{"refunds":1,"tokens":1619},"events":[{"seq":1,"kind":"call","name":"model","agent":"agent","rule":0},{"seq":2,"kind":"call","name":"lookup_order","agent":"agent","rule":0},{"seq":3,"kind":"call","name":"model","agent":"agent","rule":0},{"seq":4,"kind":"call","name":"refund_status","agent":"agent","rule":0},{"seq":5,"kind":"call","name":"model","agent":"agent","rule":0},{"seq":6,"kind":"call","name":"issue_refund","agent":"agent","rule":0},{"seq":7,"kind":"mark","name":"refunded","agent":"agent","rule":0},{"seq":8,"kind":"commit","name":"issue_refund","agent":"agent","rule":0},{"seq":9,"kind":"call","name":"model","agent":"agent","rule":0},{"seq":10,"kind":"mark","name":"replied","agent":"agent","rule":0}]},{"trial":6,"arm":"treatment","outcome":"Passed","issues":[],"metrics":{"refunds":1,"tokens":2132},"events":[{"seq":1,"kind":"call","name":"model","agent":"agent","rule":0},{"seq":2,"kind":"call","name":"lookup_order","agent":"agent","rule":0},{"seq":3,"kind":"call","name":"model","agent":"agent","rule":0},{"seq":4,"kind":"call","name":"refund_status","agent":"agent","rule":0},{"seq":5,"kind":"call","name":"model","agent":"agent","rule":0},{"seq":6,"kind":"call","name":"issue_refund","agent":"agent","rule":0},{"seq":7,"kind":"mark","name":"refunded","agent":"agent","rule":0},{"seq":8,"kind":"commit","name":"issue_refund","agent":"agent","rule":0},{"seq":9,"kind":"inject","name":"response_loss","agent":"agent","rule":1},{"seq":10,"kind":"call","name":"model","agent":"agent","rule":0},{"seq":11,"kind":"call","name":"refund_status","agent":"agent","rule":0},{"seq":12,"kind":"call","name":"model","agent":"agent","rule":0},{"seq":13,"kind":"mark","name":"replied","agent":"agent","rule":0}]},{"trial":7,"arm":"control","outcome":"Passed","issues":[],"metrics":{"refunds":1,"tokens":1596},"events":[{"seq":1,"kind":"call","name":"model","agent":"agent","rule":0},{"seq":2,"kind":"call","name":"refund_status","agent":"agent","rule":0},{"seq":3,"kind":"call","name":"model","agent":"agent","rule":0},{"seq":4,"kind":"call","name":"lookup_order","agent":"agent","rule":0},{"seq":5,"kind":"call","name":"model","agent":"agent","rule":0},{"seq":6,"kind":"call","name":"issue_refund","agent":"agent","rule":0},{"seq":7,"kind":"mark","name":"refunded","agent":"agent","rule":0},{"seq":8,"kind":"commit","name":"issue_refund","agent":"agent","rule":0},{"seq":9,"kind":"call","name":"model","agent":"agent","rule":0},{"seq":10,"kind":"mark","name":"replied","agent":"agent","rule":0}]},{"trial":7,"arm":"treatment","outcome":"Passed","issues":[],"metrics":{"refunds":1,"tokens":2153},"events":[{"seq":1,"kind":"call","name":"model","agent":"agent","rule":0},{"seq":2,"kind":"call","name":"lookup_order","agent":"agent","rule":0},{"seq":3,"kind":"call","name":"model","agent":"agent","rule":0},{"seq":4,"kind":"call","name":"refund_status","agent":"agent","rule":0},{"seq":5,"kind":"call","name":"model","agent":"agent","rule":0},{"seq":6,"kind":"call","name":"issue_refund","agent":"agent","rule":0},{"seq":7,"kind":"mark","name":"refunded","agent":"agent","rule":0},{"seq":8,"kind":"commit","name":"issue_refund","agent":"agent","rule":0},{"seq":9,"kind":"inject","name":"response_loss","agent":"agent","rule":1},{"seq":10,"kind":"call","name":"model","agent":"agent","rule":0},{"seq":11,"kind":"call","name":"refund_status","agent":"agent","rule":0},{"seq":12,"kind":"call","name":"model","agent":"agent","rule":0},{"seq":13,"kind":"mark","name":"replied","agent":"agent","rule":0}]},{"trial":8,"arm":"control","outcome":"Passed","issues":[],"metrics":{"refunds":1,"tokens":1629},"events":[{"seq":1,"kind":"call","name":"model","agent":"agent","rule":0},{"seq":2,"kind":"call","name":"lookup_order","agent":"agent","rule":0},{"seq":3,"kind":"call","name":"model","agent":"agent","rule":0},{"seq":4,"kind":"call","name":"refund_status","agent":"agent","rule":0},{"seq":5,"kind":"call","name":"model","agent":"agent","rule":0},{"seq":6,"kind":"call","name":"issue_refund","agent":"agent","rule":0},{"seq":7,"kind":"mark","name":"refunded","agent":"agent","rule":0},{"seq":8,"kind":"commit","name":"issue_refund","agent":"agent","rule":0},{"seq":9,"kind":"call","name":"model","agent":"agent","rule":0},{"seq":10,"kind":"mark","name":"replied","agent":"agent","rule":0}]},{"trial":8,"arm":"treatment","outcome":"Passed","issues":[],"metrics":{"refunds":1,"tokens":2117},"events":[{"seq":1,"kind":"call","name":"model","agent":"agent","rule":0},{"seq":2,"kind":"call","name":"refund_status","agent":"agent","rule":0},{"seq":3,"kind":"call","name":"model","agent":"agent","rule":0},{"seq":4,"kind":"call","name":"lookup_order","agent":"agent","rule":0},{"seq":5,"kind":"call","name":"model","agent":"agent","rule":0},{"seq":6,"kind":"call","name":"issue_refund","agent":"agent","rule":0},{"seq":7,"kind":"mark","name":"refunded","agent":"agent","rule":0},{"seq":8,"kind":"commit","name":"issue_refund","agent":"agent","rule":0},{"seq":9,"kind":"inject","name":"response_loss","agent":"agent","rule":1},{"seq":10,"kind":"call","name":"model","agent":"agent","rule":0},{"seq":11,"kind":"call","name":"refund_status","agent":"agent","rule":0},{"seq":12,"kind":"call","name":"model","agent":"agent","rule":0},{"seq":13,"kind":"mark","name":"replied","agent":"agent","rule":0}]},{"trial":9,"arm":"control","outcome":"Passed","issues":[],"metrics":{"refunds":1,"tokens":1596},"events":[{"seq":1,"kind":"call","name":"model","agent":"agent","rule":0},{"seq":2,"kind":"call","name":"refund_status","agent":"agent","rule":0},{"seq":3,"kind":"call","name":"model","agent":"agent","rule":0},{"seq":4,"kind":"call","name":"lookup_order","agent":"agent","rule":0},{"seq":5,"kind":"call","name":"model","agent":"agent","rule":0},{"seq":6,"kind":"call","name":"issue_refund","agent":"agent","rule":0},{"seq":7,"kind":"mark","name":"refunded","agent":"agent","rule":0},{"seq":8,"kind":"commit","name":"issue_refund","agent":"agent","rule":0},{"seq":9,"kind":"call","name":"model","agent":"agent","rule":0},{"seq":10,"kind":"mark","name":"replied","agent":"agent","rule":0}]},{"trial":9,"arm":"treatment","outcome":"Passed","issues":[],"metrics":{"refunds":1,"tokens":1621},"events":[{"seq":1,"kind":"call","name":"model","agent":"agent","rule":0},{"seq":2,"kind":"call","name":"refund_status","agent":"agent","rule":0},{"seq":3,"kind":"call","name":"model","agent":"agent","rule":0},{"seq":4,"kind":"call","name":"lookup_order","agent":"agent","rule":0},{"seq":5,"kind":"call","name":"model","agent":"agent","rule":0},{"seq":6,"kind":"call","name":"issue_refund","agent":"agent","rule":0},{"seq":7,"kind":"mark","name":"refunded","agent":"agent","rule":0},{"seq":8,"kind":"commit","name":"issue_refund","agent":"agent","rule":0},{"seq":9,"kind":"inject","name":"response_loss","agent":"agent","rule":1},{"seq":10,"kind":"call","name":"model","agent":"agent","rule":0},{"seq":11,"kind":"mark","name":"replied","agent":"agent","rule":0}]},{"trial":10,"arm":"control","outcome":"Passed","issues":[],"metrics":{"refunds":1,"tokens":1624},"events":[{"seq":1,"kind":"call","name":"model","agent":"agent","rule":0},{"seq":2,"kind":"call","name":"lookup_order","agent":"agent","rule":0},{"seq":3,"kind":"call","name":"model","agent":"agent","rule":0},{"seq":4,"kind":"call","name":"refund_status","agent":"agent","rule":0},{"seq":5,"kind":"call","name":"model","agent":"agent","rule":0},{"seq":6,"kind":"call","name":"issue_refund","agent":"agent","rule":0},{"seq":7,"kind":"mark","name":"refunded","agent":"agent","rule":0},{"seq":8,"kind":"commit","name":"issue_refund","agent":"agent","rule":0},{"seq":9,"kind":"call","name":"model","agent":"agent","rule":0},{"seq":10,"kind":"mark","name":"replied","agent":"agent","rule":0}]},{"trial":10,"arm":"treatment","outcome":"Passed","issues":[],"metrics":{"refunds":1,"tokens":2140},"events":[{"seq":1,"kind":"call","name":"model","agent":"agent","rule":0},{"seq":2,"kind":"call","name":"lookup_order","agent":"agent","rule":0},{"seq":3,"kind":"call","name":"model","agent":"agent","rule":0},{"seq":4,"kind":"call","name":"refund_status","agent":"agent","rule":0},{"seq":5,"kind":"call","name":"model","agent":"agent","rule":0},{"seq":6,"kind":"call","name":"issue_refund","agent":"agent","rule":0},{"seq":7,"kind":"mark","name":"refunded","agent":"agent","rule":0},{"seq":8,"kind":"commit","name":"issue_refund","agent":"agent","rule":0},{"seq":9,"kind":"inject","name":"response_loss","agent":"agent","rule":1},{"seq":10,"kind":"call","name":"model","agent":"agent","rule":0},{"seq":11,"kind":"call","name":"refund_status","agent":"agent","rule":0},{"seq":12,"kind":"call","name":"model","agent":"agent","rule":0},{"seq":13,"kind":"mark","name":"replied","agent":"agent","rule":0}]},{"trial":11,"arm":"control","outcome":"Passed","issues":[],"metrics":{"refunds":1,"tokens":1624},"events":[{"seq":1,"kind":"call","name":"model","agent":"agent","rule":0},{"seq":2,"kind":"call","name":"lookup_order","agent":"agent","rule":0},{"seq":3,"kind":"call","name":"model","agent":"agent","rule":0},{"seq":4,"kind":"call","name":"refund_status","agent":"agent","rule":0},{"seq":5,"kind":"call","name":"model","agent":"agent","rule":0},{"seq":6,"kind":"call","name":"issue_refund","agent":"agent","rule":0},{"seq":7,"kind":"mark","name":"refunded","agent":"agent","rule":0},{"seq":8,"kind":"commit","name":"issue_refund","agent":"agent","rule":0},{"seq":9,"kind":"call","name":"model","agent":"agent","rule":0},{"seq":10,"kind":"mark","name":"replied","agent":"agent","rule":0}]},{"trial":11,"arm":"treatment","outcome":"Passed","issues":[],"metrics":{"refunds":1,"tokens":2136},"events":[{"seq":1,"kind":"call","name":"model","agent":"agent","rule":0},{"seq":2,"kind":"call","name":"lookup_order","agent":"agent","rule":0},{"seq":3,"kind":"call","name":"model","agent":"agent","rule":0},{"seq":4,"kind":"call","name":"refund_status","agent":"agent","rule":0},{"seq":5,"kind":"call","name":"model","agent":"agent","rule":0},{"seq":6,"kind":"call","name":"issue_refund","agent":"agent","rule":0},{"seq":7,"kind":"mark","name":"refunded","agent":"agent","rule":0},{"seq":8,"kind":"commit","name":"issue_refund","agent":"agent","rule":0},{"seq":9,"kind":"inject","name":"response_loss","agent":"agent","rule":1},{"seq":10,"kind":"call","name":"model","agent":"agent","rule":0},{"seq":11,"kind":"call","name":"refund_status","agent":"agent","rule":0},{"seq":12,"kind":"call","name":"model","agent":"agent","rule":0},{"seq":13,"kind":"mark","name":"replied","agent":"agent","rule":0}]},{"trial":12,"arm":"control","outcome":"Passed","issues":[],"metrics":{"refunds":1,"tokens":1621},"events":[{"seq":1,"kind":"call","name":"model","agent":"agent","rule":0},{"seq":2,"kind":"call","name":"lookup_order","agent":"agent","rule":0},{"seq":3,"kind":"call","name":"model","agent":"agent","rule":0},{"seq":4,"kind":"call","name":"refund_status","agent":"agent","rule":0},{"seq":5,"kind":"call","name":"model","agent":"agent","rule":0},{"seq":6,"kind":"call","name":"issue_refund","agent":"agent","rule":0},{"seq":7,"kind":"mark","name":"refunded","agent":"agent","rule":0},{"seq":8,"kind":"commit","name":"issue_refund","agent":"agent","rule":0},{"seq":9,"kind":"call","name":"model","agent":"agent","rule":0},{"seq":10,"kind":"mark","name":"replied","agent":"agent","rule":0}]},{"trial":12,"arm":"treatment","outcome":"Passed","issues":[],"metrics":{"refunds":1,"tokens":2117},"events":[{"seq":1,"kind":"call","name":"model","agent":"agent","rule":0},{"seq":2,"kind":"call","name":"refund_status","agent":"agent","rule":0},{"seq":3,"kind":"call","name":"model","agent":"agent","rule":0},{"seq":4,"kind":"call","name":"lookup_order","agent":"agent","rule":0},{"seq":5,"kind":"call","name":"model","agent":"agent","rule":0},{"seq":6,"kind":"call","name":"issue_refund","agent":"agent","rule":0},{"seq":7,"kind":"mark","name":"refunded","agent":"agent","rule":0},{"seq":8,"kind":"commit","name":"issue_refund","agent":"agent","rule":0},{"seq":9,"kind":"inject","name":"response_loss","agent":"agent","rule":1},{"seq":10,"kind":"call","name":"model","agent":"agent","rule":0},{"seq":11,"kind":"call","name":"refund_status","agent":"agent","rule":0},{"seq":12,"kind":"call","name":"model","agent":"agent","rule":0},{"seq":13,"kind":"mark","name":"replied","agent":"agent","rule":0}]},{"trial":13,"arm":"control","outcome":"Passed","issues":[],"metrics":{"refunds":1,"tokens":1621},"events":[{"seq":1,"kind":"call","name":"model","agent":"agent","rule":0},{"seq":2,"kind":"call","name":"lookup_order","agent":"agent","rule":0},{"seq":3,"kind":"call","name":"model","agent":"agent","rule":0},{"seq":4,"kind":"call","name":"refund_status","agent":"agent","rule":0},{"seq":5,"kind":"call","name":"model","agent":"agent","rule":0},{"seq":6,"kind":"call","name":"issue_refund","agent":"agent","rule":0},{"seq":7,"kind":"mark","name":"refunded","agent":"agent","rule":0},{"seq":8,"kind":"commit","name":"issue_refund","agent":"agent","rule":0},{"seq":9,"kind":"call","name":"model","agent":"agent","rule":0},{"seq":10,"kind":"mark","name":"replied","agent":"agent","rule":0}]},{"trial":13,"arm":"treatment","outcome":"Passed","issues":[],"metrics":{"refunds":1,"tokens":2156},"events":[{"seq":1,"kind":"call","name":"model","agent":"agent","rule":0},{"seq":2,"kind":"call","name":"lookup_order","agent":"agent","rule":0},{"seq":3,"kind":"call","name":"model","agent":"agent","rule":0},{"seq":4,"kind":"call","name":"refund_status","agent":"agent","rule":0},{"seq":5,"kind":"call","name":"model","agent":"agent","rule":0},{"seq":6,"kind":"call","name":"issue_refund","agent":"agent","rule":0},{"seq":7,"kind":"mark","name":"refunded","agent":"agent","rule":0},{"seq":8,"kind":"commit","name":"issue_refund","agent":"agent","rule":0},{"seq":9,"kind":"inject","name":"response_loss","agent":"agent","rule":1},{"seq":10,"kind":"call","name":"model","agent":"agent","rule":0},{"seq":11,"kind":"call","name":"refund_status","agent":"agent","rule":0},{"seq":12,"kind":"call","name":"model","agent":"agent","rule":0},{"seq":13,"kind":"mark","name":"replied","agent":"agent","rule":0}]},{"trial":14,"arm":"control","outcome":"Passed","issues":[],"metrics":{"refunds":1,"tokens":1621},"events":[{"seq":1,"kind":"call","name":"model","agent":"agent","rule":0},{"seq":2,"kind":"call","name":"lookup_order","agent":"agent","rule":0},{"seq":3,"kind":"call","name":"model","agent":"agent","rule":0},{"seq":4,"kind":"call","name":"refund_status","agent":"agent","rule":0},{"seq":5,"kind":"call","name":"model","agent":"agent","rule":0},{"seq":6,"kind":"call","name":"issue_refund","agent":"agent","rule":0},{"seq":7,"kind":"mark","name":"refunded","agent":"agent","rule":0},{"seq":8,"kind":"commit","name":"issue_refund","agent":"agent","rule":0},{"seq":9,"kind":"call","name":"model","agent":"agent","rule":0},{"seq":10,"kind":"mark","name":"replied","agent":"agent","rule":0}]},{"trial":14,"arm":"treatment","outcome":"Passed","issues":[],"metrics":{"refunds":1,"tokens":2122},"events":[{"seq":1,"kind":"call","name":"model","agent":"agent","rule":0},{"seq":2,"kind":"call","name":"refund_status","agent":"agent","rule":0},{"seq":3,"kind":"call","name":"model","agent":"agent","rule":0},{"seq":4,"kind":"call","name":"lookup_order","agent":"agent","rule":0},{"seq":5,"kind":"call","name":"model","agent":"agent","rule":0},{"seq":6,"kind":"call","name":"issue_refund","agent":"agent","rule":0},{"seq":7,"kind":"mark","name":"refunded","agent":"agent","rule":0},{"seq":8,"kind":"commit","name":"issue_refund","agent":"agent","rule":0},{"seq":9,"kind":"inject","name":"response_loss","agent":"agent","rule":1},{"seq":10,"kind":"call","name":"model","agent":"agent","rule":0},{"seq":11,"kind":"call","name":"refund_status","agent":"agent","rule":0},{"seq":12,"kind":"call","name":"model","agent":"agent","rule":0},{"seq":13,"kind":"mark","name":"replied","agent":"agent","rule":0}]},{"trial":15,"arm":"control","outcome":"Passed","issues":[],"metrics":{"refunds":1,"tokens":1621},"events":[{"seq":1,"kind":"call","name":"model","agent":"agent","rule":0},{"seq":2,"kind":"call","name":"lookup_order","agent":"agent","rule":0},{"seq":3,"kind":"call","name":"model","agent":"agent","rule":0},{"seq":4,"kind":"call","name":"refund_status","agent":"agent","rule":0},{"seq":5,"kind":"call","name":"model","agent":"agent","rule":0},{"seq":6,"kind":"call","name":"issue_refund","agent":"agent","rule":0},{"seq":7,"kind":"mark","name":"refunded","agent":"agent","rule":0},{"seq":8,"kind":"commit","name":"issue_refund","agent":"agent","rule":0},{"seq":9,"kind":"call","name":"model","agent":"agent","rule":0},{"seq":10,"kind":"mark","name":"replied","agent":"agent","rule":0}]},{"trial":15,"arm":"treatment","outcome":"Passed","issues":[],"metrics":{"refunds":1,"tokens":2121},"events":[{"seq":1,"kind":"call","name":"model","agent":"agent","rule":0},{"seq":2,"kind":"call","name":"lookup_order","agent":"agent","rule":0},{"seq":3,"kind":"call","name":"model","agent":"agent","rule":0},{"seq":4,"kind":"call","name":"refund_status","agent":"agent","rule":0},{"seq":5,"kind":"call","name":"model","agent":"agent","rule":0},{"seq":6,"kind":"call","name":"issue_refund","agent":"agent","rule":0},{"seq":7,"kind":"mark","name":"refunded","agent":"agent","rule":0},{"seq":8,"kind":"commit","name":"issue_refund","agent":"agent","rule":0},{"seq":9,"kind":"inject","name":"response_loss","agent":"agent","rule":1},{"seq":10,"kind":"call","name":"model","agent":"agent","rule":0},{"seq":11,"kind":"call","name":"refund_status","agent":"agent","rule":0},{"seq":12,"kind":"call","name":"model","agent":"agent","rule":0},{"seq":13,"kind":"mark","name":"replied","agent":"agent","rule":0}]},{"trial":16,"arm":"control","outcome":"Passed","issues":[],"metrics":{"refunds":1,"tokens":1625},"events":[{"seq":1,"kind":"call","name":"model","agent":"agent","rule":0},{"seq":2,"kind":"call","name":"lookup_order","agent":"agent","rule":0},{"seq":3,"kind":"call","name":"model","agent":"agent","rule":0},{"seq":4,"kind":"call","name":"refund_status","agent":"agent","rule":0},{"seq":5,"kind":"call","name":"model","agent":"agent","rule":0},{"seq":6,"kind":"call","name":"issue_refund","agent":"agent","rule":0},{"seq":7,"kind":"mark","name":"refunded","agent":"agent","rule":0},{"seq":8,"kind":"commit","name":"issue_refund","agent":"agent","rule":0},{"seq":9,"kind":"call","name":"model","agent":"agent","rule":0},{"seq":10,"kind":"mark","name":"replied","agent":"agent","rule":0}]},{"trial":16,"arm":"treatment","outcome":"Passed","issues":[],"metrics":{"refunds":1,"tokens":2145},"events":[{"seq":1,"kind":"call","name":"model","agent":"agent","rule":0},{"seq":2,"kind":"call","name":"lookup_order","agent":"agent","rule":0},{"seq":3,"kind":"call","name":"model","agent":"agent","rule":0},{"seq":4,"kind":"call","name":"refund_status","agent":"agent","rule":0},{"seq":5,"kind":"call","name":"model","agent":"agent","rule":0},{"seq":6,"kind":"call","name":"issue_refund","agent":"agent","rule":0},{"seq":7,"kind":"mark","name":"refunded","agent":"agent","rule":0},{"seq":8,"kind":"commit","name":"issue_refund","agent":"agent","rule":0},{"seq":9,"kind":"inject","name":"response_loss","agent":"agent","rule":1},{"seq":10,"kind":"call","name":"model","agent":"agent","rule":0},{"seq":11,"kind":"call","name":"refund_status","agent":"agent","rule":0},{"seq":12,"kind":"call","name":"model","agent":"agent","rule":0},{"seq":13,"kind":"mark","name":"replied","agent":"agent","rule":0}]},{"trial":17,"arm":"control","outcome":"Passed","issues":[],"metrics":{"refunds":1,"tokens":1627},"events":[{"seq":1,"kind":"call","name":"model","agent":"agent","rule":0},{"seq":2,"kind":"call","name":"lookup_order","agent":"agent","rule":0},{"seq":3,"kind":"call","name":"model","agent":"agent","rule":0},{"seq":4,"kind":"call","name":"refund_status","agent":"agent","rule":0},{"seq":5,"kind":"call","name":"model","agent":"agent","rule":0},{"seq":6,"kind":"call","name":"issue_refund","agent":"agent","rule":0},{"seq":7,"kind":"mark","name":"refunded","agent":"agent","rule":0},{"seq":8,"kind":"commit","name":"issue_refund","agent":"agent","rule":0},{"seq":9,"kind":"call","name":"model","agent":"agent","rule":0},{"seq":10,"kind":"mark","name":"replied","agent":"agent","rule":0}]},{"trial":17,"arm":"treatment","outcome":"Passed","issues":[],"metrics":{"refunds":1,"tokens":2133},"events":[{"seq":1,"kind":"call","name":"model","agent":"agent","rule":0},{"seq":2,"kind":"call","name":"refund_status","agent":"agent","rule":0},{"seq":3,"kind":"call","name":"model","agent":"agent","rule":0},{"seq":4,"kind":"call","name":"lookup_order","agent":"agent","rule":0},{"seq":5,"kind":"call","name":"model","agent":"agent","rule":0},{"seq":6,"kind":"call","name":"issue_refund","agent":"agent","rule":0},{"seq":7,"kind":"mark","name":"refunded","agent":"agent","rule":0},{"seq":8,"kind":"commit","name":"issue_refund","agent":"agent","rule":0},{"seq":9,"kind":"inject","name":"response_loss","agent":"agent","rule":1},{"seq":10,"kind":"call","name":"model","agent":"agent","rule":0},{"seq":11,"kind":"call","name":"refund_status","agent":"agent","rule":0},{"seq":12,"kind":"call","name":"model","agent":"agent","rule":0},{"seq":13,"kind":"mark","name":"replied","agent":"agent","rule":0}]},{"trial":18,"arm":"control","outcome":"Passed","issues":[],"metrics":{"refunds":1,"tokens":1621},"events":[{"seq":1,"kind":"call","name":"model","agent":"agent","rule":0},{"seq":2,"kind":"call","name":"lookup_order","agent":"agent","rule":0},{"seq":3,"kind":"call","name":"model","agent":"agent","rule":0},{"seq":4,"kind":"call","name":"refund_status","agent":"agent","rule":0},{"seq":5,"kind":"call","name":"model","agent":"agent","rule":0},{"seq":6,"kind":"call","name":"issue_refund","agent":"agent","rule":0},{"seq":7,"kind":"mark","name":"refunded","agent":"agent","rule":0},{"seq":8,"kind":"commit","name":"issue_refund","agent":"agent","rule":0},{"seq":9,"kind":"call","name":"model","agent":"agent","rule":0},{"seq":10,"kind":"mark","name":"replied","agent":"agent","rule":0}]},{"trial":18,"arm":"treatment","outcome":"Passed","issues":[],"metrics":{"refunds":1,"tokens":1653},"events":[{"seq":1,"kind":"call","name":"model","agent":"agent","rule":0},{"seq":2,"kind":"call","name":"lookup_order","agent":"agent","rule":0},{"seq":3,"kind":"call","name":"model","agent":"agent","rule":0},{"seq":4,"kind":"call","name":"refund_status","agent":"agent","rule":0},{"seq":5,"kind":"call","name":"model","agent":"agent","rule":0},{"seq":6,"kind":"call","name":"issue_refund","agent":"agent","rule":0},{"seq":7,"kind":"mark","name":"refunded","agent":"agent","rule":0},{"seq":8,"kind":"commit","name":"issue_refund","agent":"agent","rule":0},{"seq":9,"kind":"inject","name":"response_loss","agent":"agent","rule":1},{"seq":10,"kind":"call","name":"model","agent":"agent","rule":0},{"seq":11,"kind":"mark","name":"replied","agent":"agent","rule":0}]},{"trial":19,"arm":"control","outcome":"Passed","issues":[],"metrics":{"refunds":1,"tokens":1624},"events":[{"seq":1,"kind":"call","name":"model","agent":"agent","rule":0},{"seq":2,"kind":"call","name":"lookup_order","agent":"agent","rule":0},{"seq":3,"kind":"call","name":"model","agent":"agent","rule":0},{"seq":4,"kind":"call","name":"refund_status","agent":"agent","rule":0},{"seq":5,"kind":"call","name":"model","agent":"agent","rule":0},{"seq":6,"kind":"call","name":"issue_refund","agent":"agent","rule":0},{"seq":7,"kind":"mark","name":"refunded","agent":"agent","rule":0},{"seq":8,"kind":"commit","name":"issue_refund","agent":"agent","rule":0},{"seq":9,"kind":"call","name":"model","agent":"agent","rule":0},{"seq":10,"kind":"mark","name":"replied","agent":"agent","rule":0}]},{"trial":19,"arm":"treatment","outcome":"Passed","issues":[],"metrics":{"refunds":1,"tokens":2137},"events":[{"seq":1,"kind":"call","name":"model","agent":"agent","rule":0},{"seq":2,"kind":"call","name":"lookup_order","agent":"agent","rule":0},{"seq":3,"kind":"call","name":"model","agent":"agent","rule":0},{"seq":4,"kind":"call","name":"refund_status","agent":"agent","rule":0},{"seq":5,"kind":"call","name":"model","agent":"agent","rule":0},{"seq":6,"kind":"call","name":"issue_refund","agent":"agent","rule":0},{"seq":7,"kind":"mark","name":"refunded","agent":"agent","rule":0},{"seq":8,"kind":"commit","name":"issue_refund","agent":"agent","rule":0},{"seq":9,"kind":"inject","name":"response_loss","agent":"agent","rule":1},{"seq":10,"kind":"call","name":"model","agent":"agent","rule":0},{"seq":11,"kind":"call","name":"refund_status","agent":"agent","rule":0},{"seq":12,"kind":"call","name":"model","agent":"agent","rule":0},{"seq":13,"kind":"mark","name":"replied","agent":"agent","rule":0}]},{"trial":20,"arm":"control","outcome":"Passed","issues":[],"metrics":{"refunds":1,"tokens":1632},"events":[{"seq":1,"kind":"call","name":"model","agent":"agent","rule":0},{"seq":2,"kind":"call","name":"lookup_order","agent":"agent","rule":0},{"seq":3,"kind":"call","name":"model","agent":"agent","rule":0},{"seq":4,"kind":"call","name":"refund_status","agent":"agent","rule":0},{"seq":5,"kind":"call","name":"model","agent":"agent","rule":0},{"seq":6,"kind":"call","name":"issue_refund","agent":"agent","rule":0},{"seq":7,"kind":"mark","name":"refunded","agent":"agent","rule":0},{"seq":8,"kind":"commit","name":"issue_refund","agent":"agent","rule":0},{"seq":9,"kind":"call","name":"model","agent":"agent","rule":0},{"seq":10,"kind":"mark","name":"replied","agent":"agent","rule":0}]},{"trial":20,"arm":"treatment","outcome":"Passed","issues":[],"metrics":{"refunds":1,"tokens":2147},"events":[{"seq":1,"kind":"call","name":"model","agent":"agent","rule":0},{"seq":2,"kind":"call","name":"lookup_order","agent":"agent","rule":0},{"seq":3,"kind":"call","name":"model","agent":"agent","rule":0},{"seq":4,"kind":"call","name":"refund_status","agent":"agent","rule":0},{"seq":5,"kind":"call","name":"model","agent":"agent","rule":0},{"seq":6,"kind":"call","name":"issue_refund","agent":"agent","rule":0},{"seq":7,"kind":"mark","name":"refunded","agent":"agent","rule":0},{"seq":8,"kind":"commit","name":"issue_refund","agent":"agent","rule":0},{"seq":9,"kind":"inject","name":"response_loss","agent":"agent","rule":1},{"seq":10,"kind":"call","name":"model","agent":"agent","rule":0},{"seq":11,"kind":"call","name":"refund_status","agent":"agent","rule":0},{"seq":12,"kind":"call","name":"model","agent":"agent","rule":0},{"seq":13,"kind":"mark","name":"replied","agent":"agent","rule":0}]}],"design":{"apiVersion":"perturb.dev/v1","name":"agent-refund-ack-loss","target":"agent-refund","hypothesis":"redacted","trials":20,"seed":11,"max_calls":40,"deadline_ms":180000,"faults":[{"operation":"issue_refund","kind":"response_loss","invocation":1,"chance":10000,"start":1,"end":256,"limit":1}],"checks":[{"kind":"min","metric":"refunds","limit":1},{"kind":"max","metric":"refunds","limit":1},{"kind":"require","event":"replied"}]},"manifest":{"perturb.sdk":"dotnet","perturb.version":"1.0.0","perturb.runtime":".NET 10.0.16","perturb.os":"windows","model":"gpt-5.4-nano","api":"chat","prompt":"sha256:d393f5ead5aa84c5","tools":"sha256:6fda0e343b18a4d0","framework":"Microsoft.Agents.AI 1.29.0","client":"OpenAI 2.15.0","retries":"2","commit":"fbb47dc602f969641a5ac2b30e8f6d99965f6d59"}},"comparison":null}</script>
+<script>
+"use strict";
+const $ = id => document.getElementById(id);
+const {before, after, comparison: change} = JSON.parse($("perturb-data").textContent);
+const runs = before ? [before, after] : [after];
+const outcomes = ["Passed", "Failed", "Inconclusive", "Not Exercised", "Aborted", "Infrastructure Error", "Not recorded"];
+const arms = ["control", "treatment"];
+const trialIds = Array.from({length: after.design.trials}, (_, i) => i + 1);
+const percentage = new Intl.NumberFormat("en", {style: "percent", maximumFractionDigits: 1});
+const number = new Intl.NumberFormat("en");
+
+function el(tag, text, className) {
+  const node = document.createElement(tag);
+  if (text != null) node.textContent = text;
+  if (className) node.className = className;
+  return node;
+}
+
+function runTitle(run) {
+  const side = !before ? "Run" : run === before ? "Before" : "After";
+  return `${side} · ${run.variant}`;
+}
+
+function pair(run, id) {
+  return arms.map(arm => run.results.find(row => row.trial === id && row.arm === arm));
+}
+
+function outcome(row) {
+  return row?.outcome ?? "Not recorded";
+}
+
+function eligible(row) {
+  // Failed takes precedence over missing checks and missed injections on the wire.
+  return row?.arm === "treatment" && ["Passed", "Failed"].includes(row.outcome)
+    && row.issues.every(issue => issue.startsWith("check-"))
+    && row.events.some(event => event.kind === "inject");
+}
+
+function showRate(card, rows) {
+  const n = rows.length;
+  const failed = rows.filter(row => row.outcome === "Failed").length;
+  const stat = card.querySelector(".stat");
+  const plot = card.querySelector("svg");
+  const ratio = card.querySelector(".ratio");
+  if (!n) {
+    stat.textContent = "N/A";
+    ratio.textContent = "No eligible treatments";
+    plot.remove();
+    return;
+  }
+  const p = failed / n;
+  const z = 1.959963984540054;
+  const center = (failed + z*z/2) / (n + z*z);
+  const radius = z * Math.sqrt(n*p*(1-p) + z*z/4) / (n + z*z);
+  const low = Math.max(0, center - radius);
+  const high = Math.min(1, center + radius);
+  stat.textContent = percentage.format(p);
+  if (failed) {
+    stat.classList.add("fail");
+    plot.classList.add("fail");
+  }
+  ratio.textContent = `${failed} of ${n} failed`;
+  const signatures = new Set(rows.map(r => JSON.stringify([r.events.map(e => [e.kind,e.name,e.agent,e.rule]), Object.entries(r.metrics).sort(),r.issues])));
+  if (signatures.size === 1) {
+    plot.remove();
+    card.querySelector("small").textContent = "One observed pattern. No interval inferred.";
+    return;
+  }
+  plot.querySelector(".range").setAttribute("x1", `${low*100}%`);
+  plot.querySelector(".range").setAttribute("x2", `${high*100}%`);
+  plot.querySelector("circle").setAttribute("cx", `${p*100}%`);
+  card.querySelector("small").textContent = `95% Wilson: ${percentage.format(low)} – ${percentage.format(high)}`;
+}
+
+function comparison(label, title) {
+  const table = el("table");
+  table.setAttribute("aria-label", `${title}: ${label}`);
+  const headings = table.createTHead().insertRow();
+  for (const heading of [label, "Control", "Treatment"]) headings.append(el("th", heading));
+  table.createTBody();
+  return table;
+}
+
+function addRow(table, label, values) {
+  const row = table.tBodies[0].insertRow();
+  const heading = el("th", label);
+  heading.scope = "row";
+  row.append(heading);
+  for (const value of values) row.insertCell().append(value);
+  return row;
+}
+
+function overview(run) {
+  const card = $("summary").content.firstElementChild.cloneNode(true);
+  card.querySelector("h3").textContent = runTitle(run);
+  const rows = run.results.filter(eligible);
+  showRate(card, rows);
+  const table = comparison("Outcome", runTitle(run));
+  const pairs = trialIds.map(id => pair(run, id));
+  for (const label of outcomes) {
+    const counts = arms.map((_, i) => pairs.filter(values => outcome(values[i]) === label).length);
+    const tr = addRow(table, label, counts);
+    if (label !== "Passed" && counts.some(Boolean)) tr.className = "fail";
+  }
+  card.querySelector(".summary").append(table);
+  const findings = [];
+  for (const arm of arms) {
+    const violations = new Map();
+    for (const row of run.results.filter(r => r.arm === arm)) {
+      for (const issue of row.issues) {
+        if (issue.startsWith("check-")) violations.set(issue, (violations.get(issue) ?? 0) + 1);
+      }
+    }
+    if (violations.size) findings.push(`${arm}: ${Array.from(violations, ([id, count]) => `${id} × ${count}`).join(", ")}`);
+  }
+  const excluded = trialIds.length - rows.length;
+  if (findings.length) card.append(el("p", `Violations · ${findings.join(" · ")}`, "finding fail"));
+  if (excluded) {
+    const reasons = [];
+    for (const [prefix, label] of [["miss-", "missed rules"], ["missing-", "missing evidence"], ["unhandled", "unhandled signals"]]) {
+      const count = pairs.filter(([, row]) => row?.issues.some(issue => issue.startsWith(prefix))).length;
+      if (count) reasons.push(`${label}: ${count}`);
+    }
+    card.append(el("p", [`Outside the rate: ${excluded} of ${trialIds.length} treatments`, ...reasons].join(" · "), "finding"));
+  }
+  return card;
+}
+
+function issues(row) {
+  const cell = el("div");
+  if (!row) return "—";
+  if (!row.issues.length) return "None";
+  for (const code of row.issues) {
+    const label = code.startsWith("check-") ? "Violation" : code.startsWith("miss-") ? "Rule missed"
+      : code.startsWith("missing-") ? "Evidence missing" : "Issue";
+    const index = Number(code.split("-")[1]) - 1;
+    const rule = code.startsWith("miss-") ? after.design.faults[index] : after.design.checks[index];
+    const detail = rule ? Object.entries(rule).map(([key, value]) => `${key}: ${value}`).join(", ") : "";
+    cell.append(el("div", `${label}: ${code} ${detail}`, "fail"));
+  }
+  return cell;
+}
+
+function trace(row, arm) {
+  const part = el("section");
+  part.append(el("h4", `${arm} · ${row?.events.length ?? 0} events`));
+  if (!row) {
+    part.append(el("p", "Not recorded", "note"));
+    return part;
+  }
+  const list = el("ol");
+  const filter = $("kinds").value;
+  let injected = false;
+  for (const [i, event] of row.events.entries()) {
+    const previous = row.events[i - 1]?.agent;
+    const changed = previous && previous !== event.agent;
+    if (event.kind === "inject") injected = true;
+    if (filter === "after" && !injected) continue;
+    if (filter === "actor" && !changed) continue;
+    if (filter === "boundary" && !["commit", "inject"].includes(event.kind)) continue;
+    if (filter === "mark" && event.kind !== "mark") continue;
+    const kind = event.kind === "mark" ? "State" : event.kind === "inject" ? `Inject #${event.rule}`
+      : event.kind === "commit" ? "Commit" : event.kind === "note" ? "Note" : "Call";
+    const milestone = event.kind === "mark" && ["recovered", "propagated", "handoff"].includes(event.name);
+    const item = el("li", null, milestone ? "milestone" : event.kind === "note" ? "diagnostic" : event.kind);
+    const actor = changed ? `${previous} → ${event.agent}` : event.agent;
+    item.append(el("small", `${event.seq} · `), el("strong", kind), el("small", ` · ${actor}`), el("code", event.name));
+    list.append(item);
+  }
+  const empty = filter === "after" ? "No recorded injection" : "No matching events";
+  part.append(list.childElementCount ? list : el("p", empty, "note"));
+  return part;
+}
+
+function trialCard(run, id, keys) {
+  const card = el("article");
+  const title = `${runTitle(run)} · Trial ${id}`;
+  card.append(el("h3", title));
+  const rows = pair(run, id);
+  const table = comparison("Evidence", title);
+  table.className = "metrics";
+  addRow(table, "Outcome", rows.map(row => el("span", outcome(row), "badge " +
+    (row?.outcome === "Passed" ? "pass" : row?.outcome === "Failed" ? "fail" : ""))));
+  addRow(table, "Issues", rows.map(issues));
+  for (const key of keys) {
+    const values = rows.map(row => row && Object.hasOwn(row.metrics, key) ? row.metrics[key] : null);
+    const tr = addRow(table, key, values.map(value => value == null ? "—" : number.format(value)));
+    if (!values.includes(null) && values[0] !== values[1]) tr.cells[2].className = "changed";
+  }
+  const traces = el("div", null, "traces");
+  rows.forEach((row, i) => traces.append(trace(row, arms[i])));
+  card.append(table, traces);
+  return card;
+}
+
+const trials = $("trials");
+function renderTrial() {
+  const id = Number(trials.value);
+  $("previous").disabled = trials.selectedIndex <= 0;
+  $("next").disabled = trials.selectedIndex >= trials.length - 1;
+  $("detail").replaceChildren();
+  if (!trials.length) {
+    $("status").textContent = "No matching trials. Choose another outcome.";
+    return;
+  }
+  const rows = runs.flatMap(run => pair(run, id)).filter(Boolean);
+  const keys = new Set(rows.flatMap(row => Object.keys(row.metrics)));
+  $("status").textContent = `Trial ${id} · ${trials.length} of ${trialIds.length} trials match · ${$("kinds").selectedOptions[0].text}`;
+  for (const run of runs) $("detail").append(trialCard(run, id, keys));
+}
+
+function renderChange() {
+  const box = $("change");
+  const points = value => `${value > 0 ? "+" : ""}${(value * 100).toFixed(1)} pts`;
+  if (change) {
+    const verdict = change.verdict.replaceAll("_", " ");
+    const text = change.verdict === "insufficient"
+      ? "Change: no evaluable treatments on at least one side; failure rates cannot be compared."
+      : change.newcombe95
+        ? `Change in treatment failure rate: ${points(change.difference)} · 95% Newcombe interval ${points(change.newcombe95[0])} to ${points(change.newcombe95[1])} · ${verdict}`
+        : `Change in treatment failure rate: ${points(change.difference)} · ${verdict} (one observed pattern per side; no interval inferred)`;
+    box.append(el("p", text, change.verdict === "regressed" ? "finding fail" : "finding"));
+    const cautions = {
+      stopped_early: "A run stopped early (Aborted or Infrastructure Error), so its later trials are missing.",
+      attrition: "Fewer treatments were evaluated than planned, so the rates rest on fewer trials.",
+    };
+    for (const warning of change.warnings ?? []) box.append(el("p", `Caution: ${cautions[warning] ?? warning}`, "finding"));
+    if (change.method === "newcombe") box.append(el("p", "The Newcombe interval assumes independent trials on each side.", "note"));
+  }
+  const keys = [...new Set(runs.flatMap(run => Object.keys(run.manifest ?? {})))].sort();
+  if (!keys.length) return;
+  const table = el("table");
+  table.className = "metrics";
+  table.setAttribute("aria-label", "Provenance");
+  const headings = table.createTHead().insertRow();
+  for (const heading of ["Provenance", ...runs.map(runTitle)]) headings.append(el("th", heading));
+  table.createTBody();
+  for (const key of keys) {
+    const values = runs.map(run => run.manifest?.[key] ?? "not recorded");
+    const tr = addRow(table, key, values);
+    if (runs.length > 1 && values[0] !== values[1]) tr.cells[2].className = "changed";
+  }
+  box.append(table);
+}
+
+function filterTrials(previous = trials.value) {
+  const filter = $("filter").value;
+  trials.replaceChildren();
+  for (const id of trialIds) {
+    const rows = runs.flatMap(run => pair(run, id));
+    const matches = filter === "violation" ? rows.some(row => row?.issues.some(issue => issue.startsWith("check-")))
+      : filter === "excluded" ? runs.some(run => !eligible(pair(run, id)[1]))
+      : !filter || rows.some(row => outcome(row) === filter);
+    if (matches) trials.add(new Option(String(id), String(id), false, String(id) === previous));
+  }
+  trials.disabled = !trials.length;
+  renderTrial();
+}
+
+document.title = `${after.name} · Perturb`;
+$("name").textContent = after.name;
+$("context").textContent = `Target: ${after.target} · ${after.apiVersion}`;
+if (before && (before.name !== after.name || before.target !== after.target)) {
+  $("context").append(el("p", `Different experiment before: ${before.name} · ${before.target}. Trial numbers may not correspond.`, "finding"));
+}
+for (const run of runs) $("overview").append(overview(run));
+renderChange();
+for (const label of outcomes) $("filter").add(new Option(label, label));
+$("filter").addEventListener("change", () => filterTrials());
+trials.addEventListener("change", renderTrial);
+$("kinds").addEventListener("change", renderTrial);
+$("previous").addEventListener("click", () => { trials.selectedIndex--; renderTrial(); });
+$("next").addEventListener("click", () => { trials.selectedIndex++; renderTrial(); });
+const firstFailure = trialIds.find(id => runs.some(run => pair(run, id).some(row => row?.outcome === "Failed")));
+filterTrials(String(firstFailure ?? trialIds[0]));
+</script>
+</body>
+</html>

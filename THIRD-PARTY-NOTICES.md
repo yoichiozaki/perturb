@@ -1,0 +1,38 @@
+# Third-party notices
+
+Perturb's core packages (`perturb-agents` without extras, `Perturb`, `Perturb.Cli`) have no runtime dependencies beyond the Python standard library or the .NET runtime.
+
+A published package pulls in the following only when you choose it. The licenses below come from each package's own metadata for the pinned versions.
+
+| Component | Pulled in by | Version | License |
+| --- | --- | --- | --- |
+| Microsoft.Extensions.AI (and .Abstractions) | `Perturb.Extensions.AI` | 11.0.1 | MIT |
+| agent-framework-core | `perturb-agents[agent-framework]` | >=1.29,<2 (tested 1.29.0) | MIT |
+| httpx2 | `perturb-agents[http]` | >=2.18,<3 (tested 2.18.1) | BSD-3-Clause |
+
+The HTML report template, `python/perturb/report.html`, ships in the wheel and is embedded in the `Perturb` assembly, which the `Perturb` and `Perturb.Cli` packages contain. It holds values and icon paths copied from two Microsoft projects. The packages do not depend on these projects, and a report downloads nothing when it opens.
+
+| Component | Copied into the template | Version | License |
+| --- | --- | --- | --- |
+| @fluentui/tokens | Web light and dark theme values: colors, font families, corner radii, strokes, shadows and motion | 1.0.0-alpha.25 | MIT |
+| Fluent UI System Icons | Eight icon paths: info, warning, error, success, a chevron and three arrows | commit `acc9fdaa` | MIT |
+
+The template's header comment carries both copyright notices and the MIT license text. The report names the Segoe UI font but does not include it; a browser without the font uses the next font in the template's list.
+
+The integration hosts, tests and benchmarks are not shipped in any package. They also use the following:
+
+| Component | Version | License |
+| --- | --- | --- |
+| agent-framework-openai | 1.19.1 | MIT |
+| openai (Python) | 3.72.0 | Apache-2.0 |
+| azure-identity / azure-core (Python) | 1.27.1 / 1.41.0 | MIT |
+| pydantic | 2.14.4 | MIT |
+| pytest, mypy | 9.2.0, 2.5.0 | MIT |
+| Microsoft.Agents.AI, Microsoft.Agents.AI.OpenAI, Microsoft.Agents.AI.Workflows | 1.29.0 | MIT |
+| OpenAI (.NET), System.ClientModel | 2.15.0, 1.17.0 | MIT |
+| Azure.Identity (.NET) | 1.21.0 | MIT |
+| Microsoft.Extensions.AI.OpenAI | 11.0.1 | MIT |
+| xunit | 2.9.3 | Apache-2.0 |
+| Microsoft.NET.Test.Sdk | 17.14.1 | MIT |
+
+The hash-locked files list the full transitive sets: `python/dev.lock`, `integrations/*/requirements.lock` and each project's `packages.lock.json`. Re-check the licenses of the exact versions before each release to PyPI or nuget.org (see `docs/adr/0004-license.md`).

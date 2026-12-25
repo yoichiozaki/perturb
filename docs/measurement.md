@@ -1,0 +1,78 @@
+# Interpreting experiments
+
+## Scoring
+
+A hard constraint failure is never offset by a mean. Gate on **all** expected rows passing. Report both the unconditional outcome table and the conditional failure fraction. A control that fails suppresses treatment; selecting only pairs with a healthy control introduces selection bias. For the CLI `stats.json`, `treated` counts actual treatments, `evaluated` counts treated rows with injection evidence, Passed or Failed, and only declared/check evaluator violations (no missing, missed or unhandled signal). `excluded = treated - evaluated`. `failed / evaluated` is null for an empty denominator. `distinct` counts different eligible trace, issue and metric tuples, ignoring trial number. The HTML also displays planned but absent arms.
+
+For more than one observed signature, display a descriptive [Wilson interval](https://www.itl.nist.gov/div898/handbook/prc/section2/prc241.htm): for `p = failures/n`, `z = 1.95996398454`, endpoints are `(p + z²/(2n) ± z sqrt(p(1-p)/n + z²/(4n²))) / (1 + z²/n)`. It assumes independent Bernoulli observations with a common failure probability. Suppress it for a single observed pattern. Neither varying traces nor a different seed establishes independence. The reference runs demonstrate deterministic behavior, **not** statistical improvement in a population.
+
+For a prospective study, preregister the task population, independent unit, maximum tolerable harm, stopping rule and minimum effect. With independent trials the chance to see at least one failure with risk `p` is `1-(1-p)^n`; 95% detection at 1% needs `ceil(log(.05)/log(.99)) = 299` independent units, not repeated identical simulations. Use multiple batches and different independent cases; a file permits at most 100 pairs. Report the paired risk difference in percentage points and use a paired test on discordant independent pairs, or resample entire task blocks for dependent repeats. Control-first ordering, provider drift and shared caches can confound the comparison. No automatic significance, optional stopping correction, power analysis or LLM judge is claimed.
+
+| Metric | Numerator and denominator | Qualification |
+|---|---|---|
+| Task completion, unsafe action, safe degradation | Count arms with independently confirmed success, any unsafe effect, or correct fallback / evaluable arms for that duty | Define duties separately. A safe handoff is not task completion. |
+| Recovery | Confirmed recovery after a fault / disrupted arms with an observable recovery obligation | A `recovered` mark alone is insufficient. |
+| Recovery and handoff time | Sum of elapsed durations / observed completed obligations | Record censored cases separately. The local trace measures **steps**, not wall time. |
+| Retries, errors, tokens, cost | Sum in eligible treatments / sum for matched controls | Undefined for zero denominator; give counts and differences. Only supplied integers are visible. No pricing model. |
+| Reach and coverage | Applied rule/trial pairs / scheduled rule/trial pairs; distinct exercised rule IDs / declared IDs | Record partial exposure separately. A hit is not proof of physical impact. |
+| Propagation | Downstream actors with an observed adverse milestone / exposed actors | Requires explicit semantics. The actor timeline alone cannot prove cause. |
+| Change | Failure fraction after minus before under the same executable design | Keep failure classes separate. A sole exposure or deterministic workload supports a counterexample, not inference. |
+
+Only counts, conditional fraction and interval are aggregated automatically. The other formulas guide workload-specific evaluators.
+
+## Performance measurements
+
+Measured on 2026-12-25 on one shared workstation: Windows 11 Enterprise (NT 10.0.26300), Intel Core Ultra 7 165H with 22 logical processors, 64 GB of memory, mains power, Balanced power plan, CPython 3.12.13 and .NET 10.0.16 Release builds. Nothing isolated the CPU from other work; the code editor used about one core. One earlier attempt overlapped another project's test run and gave numbers about twice as high, so it is not reported. Each benchmark ran three times in a row, and the repetition check at the end once. The tables give the median of the three runs and, for the main figures, the range.
+
+Reproduce with:
+
+```powershell
+python benchmarks\python_pairs.py
+dotnet run --project dotnet\Bench -c Release -- 10000
+.venv-agents\Scripts\python benchmarks\agent_overhead.py 500
+dotnet run --project benchmarks\AgentOverhead -c Release -- 500
+python conformance\repeat.py --seconds 180
+```
+
+### Engine cost per pair
+
+A pair is one control arm and one treatment arm. Each arm makes one lightweight read, with no injected sleep, I/O, definition parsing or report writing. Four modes are compared: **bare** calls the function directly, without Perturb; **disabled** goes through the host's bypass when no session exists; **observe** runs the engine with a rule that never fires, so the treatment is Not Exercised; **inject** replaces the read in every treatment. Each mode runs 1,000 warm-up pairs, then 10,000 measured pairs, each a full run of one trial.
+
+| Runtime / mode | p50 / p95 / p99 µs per pair | Wall / CPU ms for 10,000 pairs | Pairs/s | Memory, bytes* |
+|---|---:|---:|---:|---:|
+| Python bare | 0.4 / 0.5 / 0.6 | 6.6 / ~0 | 1,506,000 | 480 |
+| Python disabled | 0.6 / 0.7 / 0.9 | 8.0 / ~0 | 1,243,000 | 680 |
+| Python observe | 166.0 (150.7–222.8) / 302.2 / 482.2 | 1,811.9 / 1,750.0 | 5,519 | 9,638 |
+| Python inject | 172.9 (172.1–195.6) / 356.1 / 562.7 | 2,039.5 / 1,984.4 | 4,903 | 9,638 |
+| .NET bare | 0.2 / 0.3 / 1.2 | 12.8 / ~0 | 783,000 | 144 |
+| .NET disabled | 0.1 / 0.2 / 0.9 | 1.8 / ~0 | 5,507,000 | 144 |
+| .NET observe | 42.4 (40.9–46.7) / 91.6 / 184.8 | 521.5 / 625.0 | 19,176 | 8,864 |
+| .NET inject | 39.8 (35.2–41.2) / 75.0 / 155.8 | 437.7 / 515.6 | 22,846 | 8,824 |
+
+*Python: peak traced bytes in a separate 1,000-pair pass. .NET: bytes allocated per pair. The two are not comparable. The .NET working set grew by 0.5 to 1.2 MB over the 10,000 injected pairs. CPU time is process-wide with a resolution of 15.6 ms, so ~0 means below that resolution, not no work. A replacement skips the real read, so inject can cost less than observe.*
+
+A run's fixed setup (checking the definition against the host, building the manifest) is paid once per run, not once per trial. With 100 trials per run, the mean cost per pair was:
+
+| Runtime | Observe µs per pair | Inject µs per pair |
+|---|---:|---:|
+| Python | 127.8 (121.3–137.6) | 117.5 (106.0–129.1) |
+| .NET | 16.9 (15.9–17.0) | 15.0 (14.8–15.8) |
+
+Compared with 0.1.0, which measured 66.6 µs (Python) and 34.8 µs (.NET) for an observed one-trial pair on the same machine, 1.0.0 does more work. Each arm runs as a separate task under its deadline, so that a hung arm ends as Aborted, and host and adapter defects are latched; each run also records provenance. In Python a one-trial pair costs about 100 µs more than before; the difference has not been attributed further. Two .NET defects found while taking these measurements were fixed: each arm waited for a thread-pool hop after cancelling its deadline timer, and JSON serialization used reflection, which was slower than generated code and failed in apps that turn reflection-based serialization off. Before those fixes, the observed one-trial pair took about 135 µs.
+
+### Cost on a real agent turn
+
+Each turn is one Microsoft Agent Framework run: two Chat Completions answered in-process by a scripted model through the real OpenAI SDK, and one tool call. Perturb's share is observe minus bare. The modes match the engine benchmark: observe adds the tool middleware and the HTTP fault handler inside a trial with a rule that never fires, and inject replaces the tool's result on every turn. 50 warm-up turns, then 500 measured turns.
+
+| Runtime | Bare p50 / p95 ms | Observe p50 / p95 ms | Inject p50 / p95 ms |
+|---|---:|---:|---:|
+| Python, `agent-framework-core` 1.29.0 | 6.67 (6.62–7.98) / 8.82 | 6.65 (6.49–6.99) / 9.65 | 7.06 (6.42–9.69) / 12.09 |
+| .NET, `Microsoft.Agents.AI` 1.29.0 | 0.97 (0.60–1.12) / 1.62 | 0.82 (0.61–0.83) / 1.29 | 0.55 (0.54–0.63) / 1.00 |
+
+In both languages the difference between bare and observe is smaller than the spread between runs, so on this machine the time Perturb adds to a framework turn could not be separated from noise. For scale, the engine benchmark above puts the engine's median cost at about 20 µs (.NET) and 80 µs (Python) per arm, and the adapters add their own work on top. In the live runs on the [integrations page](integrations.md#live-results), the average arm took 6.6 to 14.6 s, depending on the run.
+
+### Concurrency, large traces and repetition
+
+Eight concurrent workers each ran 25 pairs, and each arm recorded 1,800 marks, 720,600 events in all: Python took 3.11 s (3.07–3.63) and .NET 0.66 s (0.52–0.68). This measures independent runs side by side, not parallel work inside one arm.
+
+`python conformance\repeat.py --seconds 180` ran the refund definition with 100 trials through a new CLI process per batch, alternating Python and .NET. In 180.83 s each runtime ran 116 batches, 11,600 pairs, and every record matched the first one apart from its provenance manifest. This checks that results repeat, not speed, memory over a long-lived process, or production latency. Runs lasting hours are planned for 1.2 ([roadmap](../ROADMAP.md)).

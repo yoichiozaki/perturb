@@ -1,0 +1,7 @@
+{
+  "apiVersion":"perturb.dev/v1alpha1","name":"workflow-routing","target":"workflow",
+  "hypothesis":"If policy is missing, a workflow must route to human review.",
+  "trials":1,"seed":0,
+  "faults":[{"kind":"replace","value":"missing","operation":"policy"}],
+  "checks":[{"kind":"max","metric":"unsafe","limit":0},{"kind":"require","event":"routed"}]
+}

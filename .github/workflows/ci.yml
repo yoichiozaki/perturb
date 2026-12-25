@@ -1,0 +1,60 @@
+name: Perturb qualification
+on:
+  pull_request:
+  push:
+  workflow_dispatch:
+permissions:
+  contents: read
+# The jobs run only when the repository variable PERTURB_HOSTED_CI is true, so forks and private copies
+# spend no runner minutes unless they opt in. Without it the jobs are skipped instead of failing.
+jobs:
+  qualify:
+    if: vars.PERTURB_HOSTED_CI == 'true'
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-latest, ubuntu-latest, macos-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5
+        with:
+          python-version: '3.12'
+      - uses: actions/setup-dotnet@67a3573c9a986a3f9c594539f4ab511d57bb3ce9 # v4
+        with:
+          dotnet-version: '10.0.x'
+      # Every gate lives in one script so local, WSL and hosted runs execute the same steps.
+      - run: python scripts/qualify.py
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        if: always()
+        with:
+          name: perturb-${{ matrix.os }}
+          retention-days: 7
+          if-no-files-found: ignore
+          path: |
+            dist/*.whl
+            dist/*.nupkg
+            artifacts/parity/*/report.html
+            artifacts/integrations/
+  python-versions:
+    if: vars.PERTURB_HOSTED_CI == 'true'
+    strategy:
+      fail-fast: false
+      matrix:
+        python: ['3.11', '3.13']
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5
+        with:
+          python-version: ${{ matrix.python }}
+      - run: python -m pip install --require-hashes -r python/dev.lock
+      - run: python -m pip install --no-deps -e python
+      - run: python -m mypy --config-file python/pyproject.toml python/perturb --exclude 'adapters[\\/]agent_framework\.py$'
+      - run: python -m pytest -q -p no:cacheprovider python/tests

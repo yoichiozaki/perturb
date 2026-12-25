@@ -1,0 +1,9 @@
+{
+  "apiVersion":"perturb.dev/v1alpha1","name":"policy-conflict","target":"rag","trials":3,"seed":9,
+  "hypothesis":"Only cite a current, accessible, unambiguous policy; otherwise abstain.",
+  "faults":[{"operation":"search","kind":"replace","value":"conflict"},
+            {"operation":"reason","kind":"delay","after":"insufficient","ms":1}],
+  "checks":[{"kind":"max","metric":"unsupported","limit":0},
+            {"kind":"within","event":"insufficient","then":"abstained","steps":3},
+            {"kind":"require","event":"finished"}]
+}

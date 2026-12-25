@@ -1,0 +1,13 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <PackageId>Perturb.Extensions.AI</PackageId>
+    <PackageReadmeFile>README.md</PackageReadmeFile>
+    <Description>Perturb fault injection for Microsoft.Extensions.AI tools, usable from Microsoft Agent Framework, Semantic Kernel and any FunctionInvokingChatClient pipeline.</Description>
+    <RestorePackagesWithLockFile>true</RestorePackagesWithLockFile>
+  </PropertyGroup>
+  <ItemGroup>
+    <ProjectReference Include="..\Perturb\Perturb.csproj" />
+    <PackageReference Include="Microsoft.Extensions.AI" Version="11.0.1" />
+    <None Include="README.md" Pack="true" PackagePath="\" />
+  </ItemGroup>
+</Project>

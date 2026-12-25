@@ -1,0 +1,689 @@
+"""Local paired trials. A hook observes dispatch, not the meaning of a payload."""
+
+from __future__ import annotations
+
+import asyncio
+import os
+import platform
+from collections.abc import Awaitable, Callable, Coroutine, Mapping
+from contextvars import ContextVar
+from dataclasses import asdict, dataclass, field, replace
+from functools import wraps
+from types import MappingProxyType
+from typing import Any, Generic, Literal, ParamSpec, Protocol, TypeVar, overload
+
+from .model import (
+    LEGACY,
+    SDK_VERSION,
+    VERSION,
+    Capability,
+    Check,
+    Experiment,
+    Fault,
+    Outcome,
+    check_manifest,
+    integer,
+    label,
+)
+
+T = TypeVar("T")
+P = ParamSpec("P")
+
+
+class Injected(Exception):
+    def __init__(self, kind: str):
+        super().__init__(kind)
+        self.kind = kind
+
+
+class ExperimentStopped(BaseException):
+    """Stops the arm. Like cancellation it bypasses ``except Exception`` handlers.
+
+    Adapters must let it propagate; a framework that swallows it cannot hide the
+    stop because the session re-raises it when the arm finishes.
+    """
+
+
+@dataclass(frozen=True)
+class Receipt(Generic[T]):
+    value: T
+    committed: bool
+
+
+@dataclass(frozen=True)
+class Event:
+    seq: int
+    kind: str
+    name: str
+    agent: str
+    rule: int = 0
+
+
+@dataclass(frozen=True)
+class Trial:
+    trial: int
+    arm: Literal["control", "treatment"]
+    outcome: Outcome
+    issues: tuple[str, ...]
+    metrics: dict[str, int]
+    events: tuple[Event, ...]
+    # The exception behind an Infrastructure Error or an unhandled fault, for the
+    # calling test only. Records never contain it: its text can hold customer data.
+    error: BaseException | None = field(default=None, compare=False, repr=False)
+
+
+@dataclass(frozen=True)
+class Run:
+    name: str
+    target: str
+    variant: str
+    results: tuple[Trial, ...]
+    design: Experiment
+    # Provenance differs by SDK and host; two runs with the same evidence are equal.
+    manifest: Mapping[str, str] = field(default_factory=dict, compare=False)
+    api_version: str = VERSION
+
+    def document(self) -> dict[str, object]:
+        doc: dict[str, object] = {
+            "apiVersion": self.api_version,
+            "name": self.name,
+            "target": self.target,
+            "variant": self.variant,
+            "results": [
+                {
+                    "trial": row.trial,
+                    "arm": row.arm,
+                    "outcome": row.outcome,
+                    "issues": list(row.issues),
+                    "metrics": dict(row.metrics),
+                    "events": [asdict(e) for e in row.events],
+                }
+                for row in self.results
+            ],
+            "design": self.design.definition(self.api_version),
+        }
+        if self.api_version != LEGACY:
+            doc["manifest"] = dict(self.manifest)
+        return doc
+
+    @property
+    def passed(self) -> bool:
+        return (
+            bool(self.results)
+            and len(self.results) == 2 * self.design.trials
+            and all(
+                row.outcome == "Passed"
+                and row.trial == index // 2 + 1
+                and row.arm == ("control" if index % 2 == 0 else "treatment")
+                and (row.arm == "control" or any(e.rule for e in row.events))
+                for index, row in enumerate(self.results)
+            )
+        )
+
+    def assert_passed(self) -> None:
+        if self.passed:
+            return
+        lines = [f"{self.name} ({self.variant}) did not pass:"]
+        for r in self.results:
+            if r.outcome != "Passed":
+                line = f"  trial {r.trial} {r.arm}: {r.outcome} {list(r.issues)}"
+                if r.error is not None:
+                    line += f" caused by {type(r.error).__name__}: {r.error}"
+                lines.append(line)
+        if len(self.results) < 2 * self.design.trials:
+            lines.append(
+                f"  {len(self.results)} of {2 * self.design.trials} arms ran; "
+                "a failed control skips its treatment and a terminal outcome ends the run"
+            )
+        raise AssertionError("\n".join(lines))
+
+
+class Scenario(Protocol):
+    def __call__(self, session: Session, /) -> Awaitable[Mapping[str, int]]: ...
+
+
+@dataclass(frozen=True)
+class Observation:
+    """One finished arm, as an evaluator sees it."""
+
+    trial: int
+    treatment: bool
+    events: tuple[Event, ...]
+    metrics: Mapping[str, int]
+
+    @property
+    def arm(self) -> Literal["control", "treatment"]:
+        return "treatment" if self.treatment else "control"
+
+
+@dataclass(frozen=True)
+class FaultContext:
+    """What a custom fault handler knows about the injection it performs.
+
+    ``trial`` is the trial number, ``rule`` the 1-based fault index in the
+    definition and ``call`` the arm's global call number. The handler runs inside
+    the operation call, in the scenario's async context, so a ``ContextVar`` set
+    by the scenario is visible to it.
+    """
+
+    fault: Fault
+    trial: int
+    rule: int
+    call: int
+    agent: str
+
+
+Evaluator = Callable[[Observation], bool | None]
+Intervention = Callable[[FaultContext], Awaitable[Literal["continue", "fail"]]]
+
+
+def _retrieve(item: asyncio.Future[T]) -> None:
+    """Mark an abandoned task's exception as observed to avoid loop warnings."""
+    if item.done() and not item.cancelled():
+        item.exception()
+
+
+def _killed() -> bool:
+    return os.environ.get("PERTURB_STOP") == "1"
+
+
+class _Schedule:
+    """One arm's rule counters, shared by dispatch and evidence verification."""
+
+    def __init__(self, plan: Experiment, trial: int, enabled: bool):
+        self._seed = plan.seed
+        self._trial = trial
+        self.faults = plan.faults if enabled else ()
+        self.marks: set[str] = set()
+        self._counts = [0] * len(self.faults)
+        self.hits = [0] * len(self.faults)
+        self.calls = 0
+
+    def enter(self, name: str, agent: str) -> list[tuple[int, Fault]]:
+        self.calls += 1
+        selected = []
+        for idx, fault in enumerate(self.faults):
+            if (
+                fault.operation != name
+                or fault.agent not in (None, agent)
+                or (fault.after and fault.after not in self.marks)
+            ):
+                continue
+            self._counts[idx] += 1
+            sample = (
+                self._seed + self._trial * 1009 + (idx + 1) * 9176 + self.calls * 7919
+            ) % 10000
+            if (
+                fault.invocation in (None, self._counts[idx])
+                and fault.start <= self.calls <= fault.end
+                and self.hits[idx] < fault.limit
+                and sample < fault.chance
+            ):
+                selected.append((idx, fault))
+        return selected
+
+
+class Session:
+    def __init__(
+        self,
+        plan: Experiment,
+        operations: Mapping[str, Capability],
+        trial: int,
+        enabled: bool,
+        stop: Callable[[], bool],
+        interventions: Mapping[str, Intervention],
+    ):
+        self._operations = operations
+        self._trial = trial
+        self._plan = plan
+        self._schedule = _Schedule(plan, trial, enabled)
+        self._stop = stop
+        self._interventions = interventions
+        self._events: list[Event] = []
+        self._closed = False
+        self._aborted = False
+        self._failure: BaseException | None = None
+        self._lock = asyncio.Lock()
+        self._executing = ContextVar("dispatch", default=False)
+        self._children: list[asyncio.Task[object]] = []
+
+    def spawn(
+        self, work: Callable[[], Coroutine[object, object, T]]
+    ) -> asyncio.Task[T]:
+        self._guard()
+        if len(self._children) >= 256:
+            self._aborted = True
+            raise ExperimentStopped
+        task = asyncio.create_task(work())
+        self._children.append(task)
+        return task
+
+    @property
+    def treatment(self) -> bool:
+        return bool(self._schedule.faults)
+
+    @property
+    def number(self) -> int:
+        return self._trial
+
+    @property
+    def operations(self) -> Mapping[str, Capability]:
+        """Registered boundaries, for adapters that route framework calls."""
+        return MappingProxyType(dict(self._operations))
+
+    def stop(self) -> None:
+        """Abort the arm: cancel its managed children and raise ``ExperimentStopped``."""
+        self._halt()
+        raise ExperimentStopped
+
+    def _halt(self) -> None:
+        self._aborted = True
+        for child in self._children:
+            child.cancel()
+
+    def _fail(self, error: BaseException) -> BaseException:
+        """Latch a host or adapter defect: the arm ends as Infrastructure Error
+        even if a framework swallows the exception."""
+        if self._failure is None:
+            self._failure = error
+        return error
+
+    def _guard(self) -> None:
+        if self._closed:
+            raise RuntimeError("Session ended; join all work before returning")
+        if self._aborted or _killed() or self._stop():
+            self._halt()
+            raise ExperimentStopped
+
+    def _close(self) -> tuple[Event, ...]:
+        self._closed = True
+        return tuple(self._events)
+
+    async def _expire(self, task: asyncio.Future[Any]) -> None:
+        """Deadline: cancel the arm, allow a short grace period, then abandon it."""
+        self._aborted = True
+        self._closed = True
+        task.cancel()
+        for child in self._children:
+            child.cancel()
+        # One shared grace period for the scenario and its children, as in .NET.
+        running: list[asyncio.Future[Any]] = [task, *self._children]
+        await asyncio.wait(running, timeout=1.0)
+        _retrieve(task)
+        for child in self._children:
+            _retrieve(child)
+
+    async def _finish(self) -> tuple[Event, ...]:
+        self._closed = True
+        pending = [task for task in self._children if not task.done()]
+        for task in pending:
+            task.cancel()
+        if self._children:
+            failures = await asyncio.gather(*self._children, return_exceptions=True)
+            if self._aborted:
+                raise ExperimentStopped
+            if pending or any(isinstance(item, BaseException) for item in failures):
+                raise RuntimeError("Await successful session children before returning")
+        if self._lock.locked():
+            async with self._lock:
+                # An abort takes precedence over the unjoined work it interrupted.
+                if self._aborted or _killed() or self._stop():
+                    raise ExperimentStopped
+                raise RuntimeError("Scenario returned with unjoined operations")
+        if self._aborted or _killed() or self._stop():
+            raise ExperimentStopped
+        return self._close()
+
+    def _emit(self, kind: str, name: str, agent: str, rule: int = 0) -> None:
+        if len(self._events) >= 2048:
+            self._aborted = True
+            raise ExperimentStopped
+        self._events.append(Event(len(self._events) + 1, kind, name, agent, rule))
+
+    def mark(self, name: str, *, agent: str = "agent") -> None:
+        """Record a state that rules (``after``) and checks can refer to."""
+        self._guard()
+        self._emit("mark", label(name), label(agent))
+        self._schedule.marks.add(name)
+
+    def note(self, name: str, *, agent: str = "agent") -> None:
+        """Record a diagnostic observation. Rules and checks ignore notes, and
+        ``within`` windows do not count them, so observing never changes a verdict."""
+        self._guard()
+        self._emit("note", label(name), label(agent))
+
+    @overload
+    async def _dispatch(
+        self,
+        name: str,
+        agent: str,
+        action: Callable[[], Awaitable[T]],
+        capability: Literal["read"],
+    ) -> T | str: ...
+
+    @overload
+    async def _dispatch(
+        self,
+        name: str,
+        agent: str,
+        action: Callable[[], Awaitable[T]],
+        capability: Literal["call", "write"],
+    ) -> T: ...
+
+    async def _dispatch(
+        self,
+        name: str,
+        agent: str,
+        action: Callable[[], Awaitable[T]],
+        capability: Capability,
+    ) -> T | str:
+        registered = self._operations.get(name)
+        if registered != capability:
+            if registered is None:
+                problem = (
+                    f"Operation {name!r} is not registered; "
+                    f"add it to run(operations=...) as {capability}"
+                )
+            else:
+                problem = (
+                    f"Operation {name!r} is registered as {registered}; "
+                    f"call session.{registered}() for it, not session.{capability}()"
+                )
+            raise self._fail(ValueError(problem))
+        if self._executing.get():
+            raise self._fail(
+                RuntimeError(f"Operation {name!r} was called inside another operation")
+            )
+        async with self._lock:
+            self._guard()
+            if self._schedule.calls >= self._plan.max_calls or len(self._events) > 2028:
+                self._aborted = True
+                raise ExperimentStopped
+            token = self._executing.set(True)
+            try:
+                self._emit("call", name, label(agent))
+                rules = self._schedule.enter(name, agent)
+                for idx, f in rules:
+                    if f.kind == "response_loss":
+                        continue
+                    self._schedule.hits[idx] += 1
+                    self._emit("inject", f.kind, agent, idx + 1)
+                    if f.kind in self._interventions:
+                        context = FaultContext(
+                            f, self._trial, idx + 1, self._schedule.calls, agent
+                        )
+                        try:
+                            effect = await self._interventions[f.kind](context)
+                        except Exception as exc:
+                            self._fail(exc)
+                            raise
+                        if effect == "fail":
+                            raise Injected(f.kind)
+                        if effect != "continue":
+                            raise self._fail(
+                                ValueError(
+                                    f"The handler for {f.kind!r} must return "
+                                    f"'continue' or 'fail', not {effect!r}"
+                                )
+                            )
+                    elif f.ms is not None:
+                        await asyncio.sleep(f.ms / 1000)
+                    elif f.value is not None:
+                        return f.value
+                    else:
+                        raise Injected(f.kind)
+                    self._guard()
+                result = await action()
+                if capability == "write":
+                    if not isinstance(result, Receipt) or not isinstance(
+                        result.committed, bool
+                    ):
+                        raise self._fail(
+                            TypeError(
+                                f"The action for write {name!r} must return "
+                                "Receipt(value, committed)"
+                            )
+                        )
+                    if result.committed:
+                        self._emit("commit", name, agent)
+                        for idx, f in rules:
+                            if f.kind == "response_loss":
+                                self._schedule.hits[idx] += 1
+                                self._emit("inject", f.kind, agent, idx + 1)
+                                raise Injected(f.kind)
+                return result
+            finally:
+                self._executing.reset(token)
+
+    def instrument(
+        self, name: str, *, agent: str = "agent"
+    ) -> Callable[[Callable[P, Awaitable[T]]], Callable[P, Awaitable[T]]]:
+        def decorate(fn: Callable[P, Awaitable[T]]) -> Callable[P, Awaitable[T]]:
+            @wraps(fn)
+            async def wrapped(*args: P.args, **kwargs: P.kwargs) -> T:
+                return await self.call(name, lambda: fn(*args, **kwargs), agent=agent)
+
+            return wrapped
+
+        return decorate
+
+    async def read(
+        self, name: str, action: Callable[[], Awaitable[T]], *, agent: str = "agent"
+    ) -> T | str:
+        """Observe a read. A ``replace`` fault returns its label instead of calling ``action``."""
+        return await self._dispatch(name, agent, action, "read")
+
+    async def call(
+        self, name: str, action: Callable[[], Awaitable[T]], *, agent: str = "agent"
+    ) -> T:
+        return await self._dispatch(name, agent, action, "call")
+
+    async def write(
+        self,
+        name: str,
+        action: Callable[[], Awaitable[Receipt[T]]],
+        *,
+        agent: str = "agent",
+    ) -> T:
+        result = await self._dispatch(name, agent, action, "write")
+        return result.value
+
+
+def _check(
+    c: Check, events: tuple[Event, ...], metrics: Mapping[str, int]
+) -> bool | None:
+    if c.metric is not None and c.limit is not None:
+        if c.metric not in metrics:
+            return None
+        return (
+            metrics[c.metric] <= c.limit
+            if c.kind == "max"
+            else metrics[c.metric] >= c.limit
+        )
+    # Notes are diagnostics: they neither satisfy a check nor use up a window.
+    marks = [e.name if e.kind == "mark" else "" for e in events if e.kind != "note"]
+    if c.kind == "require":
+        return c.event in marks
+    ready = False
+    for pos, mark in enumerate(marks):
+        if mark == c.event:
+            if c.kind == "before" and not ready:
+                return False
+            if c.steps is not None and c.then not in marks[pos + 1 : pos + 1 + c.steps]:
+                return False
+        if mark == c.prior:
+            ready = True
+        if mark == c.reset:
+            ready = False
+    return True
+
+
+def evaluate(
+    plan: Experiment,
+    events: tuple[Event, ...],
+    metrics: Mapping[str, int],
+    *,
+    treatment: bool,
+    trial: int = 1,
+    evaluators: Mapping[str, Evaluator] | None = None,
+) -> tuple[Outcome, tuple[str, ...]]:
+    """Judge one arm. Without ``evaluators`` (a record reader), evaluator checks
+    are skipped: their recorded verdicts are attested by the host that ran them."""
+    issues: list[str] = []
+    observation = Observation(trial, treatment, events, MappingProxyType(dict(metrics)))
+    verdicts: list[bool | None] = []
+    for n, c in enumerate(plan.checks, 1):
+        if c.kind != "evaluator":
+            result = _check(c, events, metrics)
+        elif evaluators is None:
+            continue
+        else:
+            result = evaluators[str(c.name)](observation)
+            if result is not None and not isinstance(result, bool):
+                raise TypeError(
+                    f"Evaluator {c.name!r} must return True, False or None, "
+                    f"not {type(result).__name__}"
+                )
+        verdicts.append(result)
+        if result is False:
+            issues.append(f"check-{n}")
+        elif result is None:
+            issues.append(f"missing-{n}")
+    if treatment:
+        hits = {e.rule for e in events if e.kind == "inject"}
+        issues.extend(
+            f"miss-{n}" for n in range(1, len(plan.faults) + 1) if n not in hits
+        )
+    if False in verdicts:
+        return "Failed", tuple(issues)
+    if None in verdicts:
+        return "Inconclusive", tuple(issues)
+    return ("Not Exercised" if issues else "Passed"), tuple(issues)
+
+
+async def _execute(
+    scenario: Scenario, session: Session
+) -> tuple[Mapping[str, int], tuple[Event, ...]]:
+    """The scenario and the joining of its managed work, under one deadline."""
+    try:
+        observed = await scenario(session)
+    finally:
+        events = await session._finish()
+    return observed, events
+
+
+async def run(
+    plan: Experiment,
+    scenario: Scenario,
+    *,
+    target: str,
+    operations: Mapping[str, Capability],
+    variant: str = "custom",
+    stop: Callable[[], bool] = lambda: False,
+    evaluators: Mapping[str, Evaluator] | None = None,
+    interventions: Mapping[str, Intervention] | None = None,
+    manifest: Mapping[str, str] | None = None,
+) -> Run:
+    if evaluators is not None and not isinstance(evaluators, Mapping):
+        raise TypeError(
+            "Pass evaluators as a mapping from the names used by the "
+            'definition\'s {"kind": "evaluator", "name": ...} checks'
+        )
+    ops = dict(operations)
+    overrides = dict(interventions or {})
+    judges = dict(evaluators or {})
+    plan.validate(
+        target, ops, custom=frozenset(overrides), evaluators=frozenset(judges)
+    )
+    label(variant)
+    provenance = {**_environment(), **check_manifest(manifest or {})}
+    rows: list[Trial] = []
+    design = replace(plan, hypothesis="redacted")
+
+    def finished() -> Run:
+        return Run(plan.name, target, variant, tuple(rows), design, provenance)
+
+    for number in range(1, plan.trials + 1):
+        for arm in ("control", "treatment"):
+            treatment = arm == "treatment"
+            session = Session(plan, ops, number, treatment, stop, overrides)
+            metrics: dict[str, int] = {}
+            outcome: Outcome
+            issues: tuple[str, ...]
+            error: BaseException | None = None
+            try:
+                session._guard()
+                task = asyncio.ensure_future(_execute(scenario, session))
+                try:
+                    done, _ = await asyncio.wait(
+                        {task}, timeout=plan.deadline_ms / 1000
+                    )
+                except asyncio.CancelledError:
+                    # Caller cancellation: stop managed work before propagating.
+                    await session._expire(task)
+                    raise
+                if not done:
+                    await session._expire(task)
+                    outcome, issues = "Aborted", ("deadline",)
+                else:
+                    observed, events = task.result()
+                    metrics = {
+                        label(k): integer(v, 0, 1000000) for k, v in observed.items()
+                    }
+                    outcome, issues = evaluate(
+                        plan,
+                        events,
+                        metrics,
+                        treatment=treatment,
+                        trial=number,
+                        evaluators=judges,
+                    )
+            except ExperimentStopped:
+                outcome, issues, metrics = "Aborted", ("aborted",), {}
+            except Injected as exc:
+                outcome, issues, metrics, error = "Failed", ("unhandled",), {}, exc
+            except Exception as exc:
+                # Trust boundary: an arbitrary plugin exception can contain customer
+                # data, so the record keeps only the outcome; the row keeps the error.
+                outcome, issues, metrics, error = (
+                    "Infrastructure Error",
+                    ("infrastructure",),
+                    {},
+                    exc,
+                )
+            finally:
+                events = session._close()
+            if session._failure is not None and outcome != "Aborted":
+                # A latched defect wins even if the scenario swallowed it.
+                outcome, issues, metrics, error = (
+                    "Infrastructure Error",
+                    ("infrastructure",),
+                    {},
+                    session._failure,
+                )
+            rows.append(
+                Trial(
+                    number,
+                    "treatment" if treatment else "control",
+                    outcome,
+                    issues,
+                    metrics,
+                    events,
+                    error,
+                )
+            )
+            if outcome in ("Aborted", "Infrastructure Error"):
+                return finished()
+            if not treatment and outcome != "Passed":
+                break
+    return finished()
+
+
+def _environment() -> dict[str, str]:
+    system = platform.system().lower()
+    return {
+        "perturb.sdk": "python",
+        "perturb.version": SDK_VERSION,
+        "perturb.runtime": f"{platform.python_implementation()} {platform.python_version()}",
+        "perturb.os": "macos" if system == "darwin" else system or "unknown",
+    }

@@ -1,0 +1,4 @@
+openai==3.72.0
+httpx2==2.18.1
+mcp==2.3.0
+opentelemetry-sdk==1.46.2

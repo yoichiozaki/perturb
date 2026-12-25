@@ -1,0 +1,235 @@
+# Perturb — Chaos Engineering for AI Agents
+
+**Inject failures. Observe behavior. Verify resilience.**
+
+An agent tells the customer "refunded." The payment service committed the refund, but its acknowledgement never arrived. The agent retries with a fresh request, and the customer is refunded twice. The answer still looks correct.
+
+Perturb finds this kind of defect before production. It runs your agent twice per trial: once normally (the **control**) and once with a fault injected at a precise point (the **treatment**), such as "lose the reply of the first refund after it commits." Then it checks business rules against independent evidence, such as the payment ledger, instead of the agent's answer. A trial in which the fault never fired, or the evidence is missing, is reported as such and never counted as a pass.
+
+Perturb has native SDKs for **Python** and **C#** with one shared experiment format. Neither SDK needs the other language, a server or an account.
+
+**Works with:** Microsoft Agent Framework in both languages, the OpenAI SDKs and Azure OpenAI, run against live model deployments; Microsoft.Extensions.AI, the Model Context Protocol, OpenTelemetry and pytest, run offline. Other frameworks, such as LangGraph, LangChain, the OpenAI Agents SDK and Semantic Kernel, can call Perturb through explicit hooks around their tool calls, but none of them has been tested. [Integrations](docs/integrations.md) has the details.
+
+## What it shows on a real model
+
+[`integrations/agents`](integrations/agents) holds a refund agent built on Microsoft Agent Framework, once in Python and once in C#. Its defects are seeded on purpose. Both versions read the same two experiment files and ran against Azure OpenAI deployments, 20 trials per run.
+
+- **Model outage** ([`model-outage.json`](integrations/agents/model-outage.json)). After a refund commits, the model API answers 429 three times, so the SDK gives up. The **broken** host then re-runs the whole turn; the **fixed** host stops and tells the customer what the ledger shows.
+- **Lost acknowledgement** ([`ack-loss.json`](integrations/agents/ack-loss.json)). The reply of the first refund is lost after the refund commits. The **broken** variant sends a fresh idempotency key on every refund call and tells the model to retry failed tools. The **guarded** variant keeps that tool but tells the model to check the refund status before retrying, so only the model's behavior prevents a second refund. The **fixed** variant reuses one key per order, so the ledger rejects a second refund whatever the model does.
+
+What the batch below found:
+
+- The broken variant refunded twice in all 20 treatments of every lost-acknowledgement run, in both languages and on both models. The guarded and fixed variants never did.
+- The model outage showed a difference between the two models. When the broken host re-ran the turn, `gpt-5.4-nano` called `refund_status` in all 40 treatments and did not refund again, so the host's defect stayed hidden. `gpt-6-luna` skipped that call in 4 of 20 Python treatments and 7 of 20 C# treatments, and each of those 11 refunded twice. The scripted model, the offline stand-in used in CI, never makes that call and fails all 20 trials. Twenty trials per run are too few to show that the two languages differ (Fisher's exact test, p = 0.48).
+- Every control passed, and no treatment was left out for missing evidence, although the `gpt-6-luna` deployment returned real errors: its 10 runs recorded 162 `provider_error` notes, against 12 for `gpt-5.4-nano`.
+
+<!-- live-table:begin -->
+
+| Experiment | Variant | Language | Model | Exit | Failed treatments | Treatments not run | Failed controls | 95% upper bound | Minutes | Tokens |
+|---|---|---|---|---|---|---|---|---|---|---|
+| ack-loss | broken | C# | gpt-5.4-nano | violation (1) | 20 of 20 | 0 | 0 | 100% | 5 | 61k |
+| ack-loss | broken | Python | gpt-5.4-nano | violation (1) | 20 of 20 | 0 | 0 | 100% | 4 | 67k |
+| ack-loss | broken | C# | gpt-6-luna | violation (1) | 20 of 20 | 0 | 0 | 100% | 7 | 56k |
+| ack-loss | broken | Python | gpt-6-luna | violation (1) | 20 of 20 | 0 | 0 | 100% | 7 | 62k |
+| ack-loss | guarded | C# | gpt-5.4-nano | passed (0) | 0 of 20 | 0 | 0 | 16% | 5 | 74k |
+| ack-loss | guarded | Python | gpt-5.4-nano | passed (0) | 0 of 20 | 0 | 0 | 16% | 5 | 79k |
+| ack-loss | guarded | C# | gpt-6-luna | passed (0) | 0 of 20 | 0 | 0 | 16% | 8 | 55k |
+| ack-loss | guarded | Python | gpt-6-luna | passed (0) | 0 of 20 | 0 | 0 | 16% | 9 | 67k |
+| ack-loss | fixed | C# | gpt-5.4-nano | passed (0) | 0 of 20 | 0 | 0 | 16% | 6 | 73k |
+| ack-loss | fixed | Python | gpt-5.4-nano | passed (0) | 0 of 20 | 0 | 0 | 16% | 5 | 77k |
+| ack-loss | fixed | C# | gpt-6-luna | passed (0) | 0 of 20 | 0 | 0 | 16% | 8 | 57k |
+| ack-loss | fixed | Python | gpt-6-luna | passed (0) | 0 of 20 | 0 | 0 | 16% | 8 | 69k |
+| model-outage | broken | C# | gpt-5.4-nano | passed (0) | 0 of 20 | 0 | 0 | 16% | 6 | 58k |
+| model-outage | broken | Python | gpt-5.4-nano | passed (0) | 0 of 20 | 0 | 0 | 16% | 5 | 68k |
+| model-outage | broken | C# | gpt-6-luna | violation (1) | 7 of 20 | 0 | 0 | 57% | 8 | 53k |
+| model-outage | broken | Python | gpt-6-luna | violation (1) | 4 of 20 | 0 | 0 | 42% | 10 | 75k |
+| model-outage | fixed | C# | gpt-5.4-nano | passed (0) | 0 of 20 | 0 | 0 | 16% | 5 | 54k |
+| model-outage | fixed | Python | gpt-5.4-nano | passed (0) | 0 of 20 | 0 | 0 | 16% | 5 | 57k |
+| model-outage | fixed | C# | gpt-6-luna | passed (0) | 0 of 20 | 0 | 0 | 16% | 5 | 35k |
+| model-outage | fixed | Python | gpt-6-luna | passed (0) | 0 of 20 | 0 | 0 | 16% | 7 | 57k |
+
+<!-- live-table:end -->
+
+[`table.py`](integrations/agents/table.py) generates this table from the run records in [`integrations/agents/results`](integrations/agents/results), and the release gates fail if the two differ. A failed treatment broke a business rule. If a treatment ran but its evidence was incomplete, for example because the provider failed before the fault fired, the failed-treatments column lists it as excluded. A treatment is not run when its control failed or the run stopped. The upper bound is the 95% Wilson bound on the failure rate; it assumes independent trials.
+
+Live runs are slow and cost tokens, as the last two columns show. Run the scripted model on every pull request: it is deterministic, needs no key and takes seconds. Run live models nightly, or when the model, prompt or framework changes, on a deployment that nothing else shares.
+
+## How Perturb differs
+
+| | Agent evaluation (DeepEval, Promptfoo, Inspect AI…) | Infrastructure chaos (Chaos Mesh, Azure Chaos Studio, Toxiproxy…) | Agent chaos projects (the AgentChaos projects, ToolBench-X…) | Perturb |
+|---|---|---|---|---|
+| What is varied | Prompts and datasets | Networks, pods, hosts and cloud resources | Model API responses, tool results or MCP messages | One named dependency call, at a chosen point in the run |
+| What is checked | Answer quality and tool-call correctness | Service health and alarms | Task completion, or whether the fault can be diagnosed | Business rules on a record the agent cannot write, such as a ledger |
+| Lost reply after a commit | Not built in, per their documentation | A dropped connection cannot show whether the write committed | One project drops a successful MCP result and relies on a mock to know that the write committed | `response_loss` fires only after a commit probe has seen the write |
+| A fault that never fired | Not applicable | Varies; Azure Chaos Studio reports skipped actions | One project checks that each injection fired | The trial is Not Exercised and never counts as passed |
+
+Perturb complements these tools, and it does not claim to be the first to inject faults into agents. The [research survey](docs/research/landscape.md) cites about 35 tools and papers, including the precedents above. What Perturb adds, with tests in this repository for each point:
+
+- a commit probe that gates `response_loss`, so "the write happened but its reply was lost" is a real state, not an assumption;
+- a control arm for every treatment, so a fault is never blamed for a failure the agent already had;
+- checks on independent evidence, with a missed injection or missing evidence reported separately from a pass;
+- native Python and C# SDKs whose records CI compares for equality.
+
+## Five-minute experiment, no API key
+
+The packages are not published to a registry yet, so build them from this repository. Choose one language.
+
+**Python 3.11 or later**
+
+```powershell
+python -m venv .quick
+.\.quick\Scripts\python -m pip install .\python
+$cli = ".\.quick\Scripts\perturb.exe"
+```
+
+On Linux or macOS, use `.quick/bin/python` and `.quick/bin/perturb`.
+
+**C# with the .NET 10 SDK**
+
+```powershell
+dotnet pack dotnet\Perturb.Cli -c Release -o dist
+dotnet tool install Perturb.Cli --version 1.0.0 --source .\dist --tool-path .\local-tools
+$cli = ".\local-tools\perturb.exe"
+```
+
+`--source` makes the local `dist` folder the only package source, so no package from another feed can stand in for Perturb.
+
+**Run the experiment** with either CLI:
+
+```powershell
+& $cli validate experiments
+& $cli run experiments\refund.json --variant broken --out before   # exits 1: a defect was found
+& $cli run experiments\refund.json --variant fixed --out after     # exits 0
+& $cli compare before\run.json after\run.json --out comparison
+Invoke-Item comparison\report.html
+```
+
+On Linux or macOS, run `$cli` directly, use `/` in paths and open `comparison/report.html` in a browser. In an empty directory, `perturb init` writes a starter experiment.
+
+The broken run names each violated check and the value it saw:
+
+```text
+refund-acknowledgement-loss broken Not passed {"planned": 3, "treated": 3, "suppressed": 0, "evaluated": 3, "failed": 3, "excluded": 0, "distinct": 1, "failure_rate": 1.0, "wilson95": null}
+  trial 1 treatment: Failed check-1 (max refunds 1, observed 2)
+  trial 2 treatment: Failed check-1 (max refunds 1, observed 2)
+  trial 3 treatment: Failed check-1 (max refunds 1, observed 2)
+before\report.html
+```
+
+![Comparison report: the broken refund agent fails 3 of 3 treatments, the fixed agent 0 of 3](docs/refund.png)
+
+The report shows each treatment's timeline. In the broken run, event 5 commits the refund and event 6 loses the reply; event 9 commits a second refund. In the fixed run, event 8 reads the refund status instead. Both agents tell the customer the refund is done. Only the ledger shows that the broken one refunded twice, which fails `check-1` (`refunds` at most 1).
+
+![Trial explorer: the broken treatment commits issue_refund at events 5 and 9; the fixed treatment calls status at event 8](docs/refund-timeline.png)
+
+Exit codes:
+
+| Code | Meaning |
+|---|---|
+| 0 | Every arm passed. |
+| 1 | At least one arm broke a check. |
+| 2 | The input was invalid, such as a malformed definition. |
+| 3 | No check was broken, but the evidence is incomplete: a fault never fired, an arm hit an infrastructure error, a treatment was not run, or the run was stopped or cancelled. |
+
+`perturb replay` prints a recorded run without re-running the agent.
+
+## Put your own agent under test
+
+This complete example puts a small agent under the same experiment. Only the core package is needed. A ledger stands in for the payment system; your scenario would call your real agent and read your system of record.
+
+```python
+import asyncio
+from typing import Literal
+
+from perturb import Check, Experiment, Fault, Injected, Receipt, Scenario, Session, run
+from perturb.reporting import explain
+
+PLAN = Experiment(
+    "first-agent",
+    "refund-agent",
+    "A lost refund acknowledgement never causes a second refund.",
+    (Fault("issue_refund", "response_loss", invocation=1),),
+    (Check("max", "refunds", 1),),
+    trials=5,
+)
+OPERATIONS: dict[str, Literal["read", "write", "call"]] = {
+    "issue_refund": "write",
+    "refund_status": "read",
+}
+
+
+def refund_agent(check_before_retry: bool) -> Scenario:
+    async def scenario(session: Session) -> dict[str, int]:
+        ledger: list[str] = []  # the system of record, created fresh for every arm
+
+        async def issue_refund() -> Receipt[int]:
+            ledger.append("order-1")
+            return Receipt(len(ledger), committed=True)
+
+        async def refund_status() -> bool:
+            return "order-1" in ledger
+
+        for _ in range(2):  # retry once when the refund call fails
+            try:
+                await session.write("issue_refund", issue_refund)
+                break
+            except Injected:
+                if check_before_retry and await session.read(
+                    "refund_status", refund_status
+                ):
+                    break
+        return {"refunds": len(ledger)}
+
+    return scenario
+
+
+async def main() -> None:
+    for variant, fixed in (("broken", False), ("fixed", True)):
+        result = await run(
+            PLAN,
+            refund_agent(fixed),
+            target="refund-agent",
+            operations=OPERATIONS,
+            variant=variant,
+        )
+        print(variant, "passed" if result.passed else "failed")
+        for row in result.results:
+            if row.outcome != "Passed":
+                print("  " + explain(row, result.design))
+
+
+if __name__ == "__main__":
+    asyncio.run(main())
+```
+
+It prints `broken failed`, one line per broken treatment such as `trial 1 treatment: Failed check-1 (max refunds 1, observed 2)`, and then `fixed passed`. The same program in C# is [`samples/first-agent/Program.cs`](samples/first-agent/Program.cs); the release gates run both against the built packages and require identical output.
+
+For an agent on Microsoft Agent Framework, you do not wrap each tool by hand. Adapters inject faults into tool calls and into the model's HTTP traffic. [`refund_agent.py`](integrations/agents/refund_agent.py) and [`RefundAgent.cs`](integrations/agents/RefundAgent.cs) are complete hosts: they give each arm a fresh ledger, register a commit probe for `issue_refund`, and record real provider errors as notes (`error_note`) so that they show up in the report. The [SDK guide](docs/api.md) explains scenarios, adapters, custom faults and evaluators.
+
+## Scripted simulations
+
+The CLIs include four scripted simulations with no model behind them. They show the experiment semantics, not the behavior of a real retrieval system or agent team. Each has a broken and a fixed variant under one definition.
+
+| Definition | Fault and broken behavior | Fix and evidence |
+|---|---|---|
+| [Refund with a lost acknowledgement](experiments/refund.json) | Acknowledgement lost after refund; retry with a fresh key | Check the ledger and reuse the key. Refunds 2 → 1. |
+| [Policy lookup with conflicting sources](experiments/rag.json) | Conflicting policies and slow reasoning; quotes the first result | Check clearance, validity and agreement; abstain. Unsupported answers 1 → 0. |
+| [Payment approval](experiments/finance.json) | Payee changes after approval; payment reply lost | Re-approve both stages for the current revision. Compensating a bad payment does not erase the violation. |
+| [Delegation between scripted roles](experiments/team.json) | Researcher times out; executor uses a stale draft | The reviewer asks a human instead. Unsafe actions 1 → 0. |
+
+## Status
+
+Version 1.0.0. The gates in [`scripts/qualify.py`](scripts/qualify.py) pass on Windows 11 and Ubuntu 24.04 with Python 3.12 and .NET 10; the core also passes on Python 3.11 and 3.13. macOS is untested. The packages are not published to PyPI or nuget.org.
+
+On a Microsoft Agent Framework turn with an in-process model, the time Perturb adds could not be told apart from run-to-run noise in either language. The engine alone adds about 0.04 ms (.NET) or 0.17 ms (Python) to each pair of control and treatment arms ([measurements](docs/measurement.md#performance-measurements)).
+
+Before the packages go to PyPI and nuget.org, two tasks in the [roadmap](ROADMAP.md) remain: a CI run that includes macOS, and reserved package names with signing set up. The Python import name and command, both `perturb`, are also used by an unrelated project on PyPI. Perturb is licensed under the [MIT license](LICENSE).
+
+Read the [known limitations](docs/known-limitations.md) before relying on a result, and the [development status](docs/development-status.md) for the evidence behind each release criterion.
+
+## Project map
+
+- Product and design: [vision](docs/vision.md), [research](docs/research/landscape.md), [domain model](docs/architecture/domain.md), [decisions](docs/adr), [reviews](docs/reviews).
+- Contract: [specification](spec/contract.md), [experiment schema](spec/experiment.schema.json), [record schema](spec/run.schema.json).
+- Code: [Python](python), [.NET](dotnet), [adapters and reference agents](integrations), [samples](samples), [conformance tests](conformance), [benchmarks](benchmarks).
+- Using it: [SDK guide](docs/api.md), [integrations](docs/integrations.md), [interpreting results](docs/measurement.md), [compatibility](docs/compatibility.md), [security](SECURITY.md), [contributing](CONTRIBUTING.md), [roadmap](ROADMAP.md), [change log](CHANGELOG.md).

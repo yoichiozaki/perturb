@@ -1,0 +1,238 @@
+using System.Globalization;
+using System.Text.Json;
+using Perturb;
+using Perturb.Cli;
+
+using var cancellation = new CancellationTokenSource();
+int presses = 0;
+Console.CancelKeyPress += (_, e) =>
+{
+    // First Ctrl+C during a run: stop cooperatively and keep the evidence. Otherwise, or on the second press, cancel.
+    e.Cancel = true;
+    if (Interlocked.Increment(ref presses) == 1 && args is ["run", ..] && !args.Contains("--dry-run"))
+        Console.Error.WriteLine("perturb: stopping at the next operation; press Ctrl+C again to cancel");
+    else cancellation.Cancel();
+};
+return await Commands.ExecuteAsync(args, cancellation.Token, () => Volatile.Read(ref presses) > 0);
+
+namespace Perturb.Cli
+{
+    public static class Commands
+    {
+        private const string Usage = """
+            Run Perturb experiments on the built-in simulations and read records.
+
+            perturb init                       write experiments/refund.json to start from
+            perturb validate <file-or-directory>
+            perturb run <file> [--variant broken|fixed] [--dry-run] [--stop-file PATH]
+                               [--manifest KEY=VALUE]... [--out directory]
+            perturb replay <run.json>          verify a record and print its trace without re-running
+            perturb report <run.json> [--out directory]
+            perturb compare <before.json> <after.json> [--out directory]
+
+            --dry-run    validate and print the resolved injection plan without running
+            --stop-file  stop at the next operation once this file exists (the record ends with an Aborted arm)
+            --manifest   provenance label such as model=gpt-5.4-nano; never a secret
+
+            Exit codes: 0 passed, 1 a check was violated, 2 invalid input, 3 evidence incomplete.
+            """;
+
+        /// <param name="stopRequested">Checked before each operation, as the CLI's first Ctrl+C.</param>
+        public static async Task<int> ExecuteAsync(string[] args, CancellationToken token = default,
+            Func<bool>? stopRequested = null)
+        {
+            try
+            {
+                if (args is ["--help" or "-h"])
+                {
+                    Console.WriteLine(Usage);
+                    return 0;
+                }
+                if (args is ["init"])
+                {
+                    var path = Path.Combine("experiments", "refund.json");
+                    Directory.CreateDirectory("experiments");
+                    using var resource = Resource("refund.json");
+                    using var output = File.Open(path, FileMode.CreateNew, FileAccess.Write);
+                    resource.CopyTo(output);
+                    Console.WriteLine($"Created {path}");
+                    return 0;
+                }
+                if (args is ["validate", var source])
+                {
+                    var runner = new Runner(ScenarioRegistry.BuiltIns());
+                    var files = Directory.Exists(source) ? Directory.GetFiles(source, "*.json").Order().ToArray() : [source];
+                    if (files.Length == 0) throw new FormatException("Provide at least one experiment JSON file.");
+                    foreach (var file in files)
+                    {
+                        var bytes = Read(file, Experiment.ByteLimit);
+                        runner.Validate(Experiment.Parse(bytes));
+                        using var document = JsonDocument.Parse(bytes);
+                        bool legacy = document.RootElement.GetProperty("apiVersion").GetString() == Experiment.LegacyVersion;
+                        Console.WriteLine($"Valid: {file}{(legacy ? $" (legacy {Experiment.LegacyVersion}; runs use the current contract)" : "")}");
+                    }
+                    return 0;
+                }
+                if (args is ["replay", var record])
+                {
+                    var run = LoadRun(record);
+                    foreach (var row in run.Results)
+                    {
+                        Console.WriteLine($"{row.Trial} {row.Arm} {row.Outcome} {string.Join(' ', row.Issues)}".TrimEnd());
+                        foreach (var e in row.Events) Console.WriteLine($"{e.Seq} {e.Agent} {e.Kind} {e.Name} {e.Rule}");
+                    }
+                    return run.ExitCode;
+                }
+                return await GenerateAsync(args, token, stopRequested);
+            }
+            catch (OperationCanceledException)
+            {
+                Console.Error.WriteLine("perturb: cancelled; no record written");
+                return 3;
+            }
+            catch (UsageException)
+            {
+                Console.Error.WriteLine(Usage);
+                return 2;
+            }
+            catch (ArgumentException ex)
+            {
+                Console.Error.WriteLine($"perturb: {Describe(ex)}");
+                return 2;
+            }
+            catch (FormatException ex)
+            {
+                Console.Error.WriteLine($"perturb: {ex.Message} Check the experiment schema and target capabilities.");
+                return 2;
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException
+                or JsonException or InvalidOperationException or NotSupportedException)
+            {
+                Console.Error.WriteLine($"perturb: {ex.Message}");
+                return 2;
+            }
+        }
+
+        private static async Task<int> GenerateAsync(string[] args, CancellationToken token, Func<bool>? stopRequested)
+        {
+            if (args is not ["run" or "report" or "compare", _, ..]) throw new UsageException();
+            int firstOption = args[0] == "compare" ? 3 : 2;
+            if (args.Length < firstOption) throw new UsageException();
+            string directory = "perturb-out", variant = "fixed";
+            string? stopFile = null;
+            HashSet<string> options = [];
+            Dictionary<string, string> manifest = new(StringComparer.Ordinal);
+            for (int i = firstOption; i < args.Length; ++i)
+            {
+                string option = args[i];
+                if (!options.Add(option) && option != "--manifest") throw new UsageException();
+                if (option == "--dry-run" && args[0] == "run") continue;
+                if (++i >= args.Length || args[i].StartsWith("--", StringComparison.Ordinal)) throw new UsageException();
+                switch (option)
+                {
+                    case "--out": directory = args[i]; break;
+                    case "--variant" when args[0] == "run" && args[i] is "broken" or "fixed": variant = args[i]; break;
+                    case "--stop-file" when args[0] == "run": stopFile = Path.GetFullPath(args[i]); break;
+                    case "--manifest" when args[0] == "run":
+                        int split = args[i].IndexOf('=');
+                        if (split < 0) throw new ArgumentException("Use --manifest KEY=VALUE.", nameof(manifest));
+                        manifest[args[i][..split]] = args[i][(split + 1)..];
+                        break;
+                    default: throw new UsageException();
+                }
+            }
+            Run? before = null;
+            Run after;
+            if (args[0] == "run")
+            {
+                var runner = new Runner(ScenarioRegistry.BuiltIns(),
+                    stop: () => stopRequested?.Invoke() == true || (stopFile is not null && File.Exists(stopFile)));
+                var experiment = LoadExperiment(args[1], runner);
+                if (options.Contains("--dry-run"))
+                {
+                    foreach (var line in Plan(experiment)) Console.WriteLine(line);
+                    return 0;
+                }
+                after = await runner.RunAsync(experiment, variant, token, manifest);
+            }
+            else
+            {
+                after = LoadRun(args[firstOption - 1]);
+                if (args[0] == "compare")
+                {
+                    before = LoadRun(args[1]);
+                    var change = Comparison.Compute(before, after);
+                    Console.WriteLine($"Before: {Statistics.Compute(before).ToJson()}");
+                    Console.WriteLine($"Change: {change.ToJson()}");
+                }
+            }
+            Reports.Write(after, directory, before);
+            Console.WriteLine($"{after.Name} {after.Variant} {(after.Passed ? "Passed" : "Not passed")} {Statistics.Compute(after).ToJson()}");
+            foreach (var row in after.Results.Where(r => r.Outcome != "Passed"))
+                Console.WriteLine($"  {Reports.Explain(row, after)}");
+            Console.WriteLine(Path.Combine(directory, "report.html"));
+            return after.ExitCode;
+        }
+
+        /// <summary>The resolved design, for a reviewer to approve before anything runs.</summary>
+        internal static IEnumerable<string> Plan(Experiment plan)
+        {
+            yield return $"Dry run: {plan.Name} on {plan.Target}: {plan.Trials} control/treatment pairs, seed {plan.Seed}, " +
+                $"at most {plan.MaxCalls} calls and {plan.DeadlineMs} ms per arm";
+            int n = 0;
+            foreach (var f in plan.Faults)
+            {
+                string where = f.Operation + (f.Agent is null ? "" : $" by {f.Agent}");
+                List<string> when =
+                [
+                    f.Invocation is { } invocation ? $"invocation {invocation}" : "every invocation",
+                    $"calls {f.Start}..{f.End}",
+                    $"at most {f.Limit}",
+                    $"chance {(f.Chance / 100.0).ToString(CultureInfo.InvariantCulture)}%"
+                ];
+                if (f.After is not null) when.Add($"after mark {f.After}");
+                string effect = f.Ms is { } ms ? $" {ms} ms" : f.Value is { } value ? $" value {value}" : "";
+                yield return $"  fault {++n}: {f.Kind}{effect} on {where}; {string.Join(", ", when)}";
+            }
+            n = 0;
+            foreach (var c in plan.Checks)
+            {
+                var detail = new (string Key, object? Value)[]
+                {
+                    ("metric", c.Metric), ("limit", c.Limit), ("event", c.Event), ("prior", c.Prior),
+                    ("reset", c.Reset), ("then", c.Then), ("steps", c.Steps), ("name", c.Name)
+                }.Where(p => p.Value is not null)
+                    .Select(p => $"\"{p.Key}\": {(p.Value is string s ? $"\"{s}\"" : p.Value)}");
+                yield return $"  check {++n}: {c.Kind} {{{string.Join(", ", detail)}}}";
+            }
+        }
+
+        internal static Stream Resource(string name) => typeof(Commands).Assembly.GetManifestResourceStream(name)
+            ?? throw new InvalidOperationException("Missing embedded resource; reinstall Perturb.Cli.");
+
+        private static Experiment LoadExperiment(string path, Runner runner)
+        {
+            var experiment = Experiment.Parse(Read(path, Experiment.ByteLimit));
+            runner.Validate(experiment);
+            return experiment;
+        }
+
+        private static Run LoadRun(string path) => Run.Parse(Read(path, Run.ByteLimit));
+
+        private static string Describe(ArgumentException ex) => ex.ParamName is { } name
+            ? ex.Message.Replace($" (Parameter '{name}')", "", StringComparison.Ordinal) : ex.Message;
+
+        private static byte[] Read(string path, int limit)
+        {
+            using var file = File.OpenRead(path);
+            long length = file.Length;
+            if (length > limit) throw new FormatException($"{path} exceeds {limit / 1024} KiB.");
+            var bytes = new byte[length];
+            file.ReadExactly(bytes);
+            if (file.ReadByte() != -1) throw new FormatException($"{path} changed while it was read.");
+            return bytes;
+        }
+
+        private sealed class UsageException : Exception;
+    }
+}

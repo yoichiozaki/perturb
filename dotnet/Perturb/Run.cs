@@ -1,0 +1,271 @@
+using System.Collections.Frozen;
+using System.Collections.ObjectModel;
+using System.Text.Json;
+using System.Text.Json.Serialization;
+
+namespace Perturb;
+
+public sealed record Result(int Trial, string Arm, string Outcome, IReadOnlyList<string> Issues,
+    IReadOnlyDictionary<string, int> Metrics, IReadOnlyList<TraceEvent> Events)
+{
+    /// <summary>
+    /// The exception behind an Infrastructure Error or an unhandled fault, for the calling test only. Records never
+    /// contain it, because its message can hold customer data.
+    /// </summary>
+    [JsonIgnore]
+    public Exception? Error { get; init; }
+}
+
+public sealed record Run(string ApiVersion, string Name, string Target, string Variant,
+    IReadOnlyList<Result> Results, JsonElement Design)
+{
+    public const int ByteLimit = 96 * 1024 * 1024;
+
+    /// <summary>Provenance: automatic perturb.* entries followed by host entries. Legacy records have none.</summary>
+    [JsonIgnore]
+    public IReadOnlyDictionary<string, string> Manifest { get; init; } = FrozenDictionary<string, string>.Empty;
+
+    [JsonInclude, JsonPropertyName("manifest"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    internal IReadOnlyDictionary<string, string>? Document => ApiVersion == Experiment.LegacyVersion ? null : Manifest;
+
+    /// <summary>Runs with the same evidence are equal. Provenance differs by SDK and host, so the manifest is ignored.</summary>
+    public bool Equals(Run? other) => ReferenceEquals(this, other) || other is not null
+        && ApiVersion == other.ApiVersion && Name == other.Name && Target == other.Target && Variant == other.Variant
+        && JsonElement.DeepEquals(Design, other.Design) && Results.SequenceEqual(other.Results, Evidence.Instance);
+
+    public override int GetHashCode() => HashCode.Combine(ApiVersion, Name, Target, Variant, Results.Count);
+
+    private sealed class Evidence : IEqualityComparer<Result>
+    {
+        public static readonly Evidence Instance = new();
+
+        public bool Equals(Result? x, Result? y) => ReferenceEquals(x, y) || x is not null && y is not null
+            && x.Trial == y.Trial && x.Arm == y.Arm && x.Outcome == y.Outcome && x.Issues.SequenceEqual(y.Issues)
+            && x.Metrics.Count == y.Metrics.Count
+            && x.Metrics.All(m => y.Metrics.TryGetValue(m.Key, out int value) && value == m.Value)
+            && x.Events.SequenceEqual(y.Events);
+
+        public int GetHashCode(Result obj) => HashCode.Combine(obj.Trial, obj.Arm, obj.Outcome);
+    }
+
+    // Deserialize only contract members; [JsonIgnore] alone accepts silently supplied verdicts.
+    internal sealed record Record(string ApiVersion, string Name, string Target, string Variant,
+        IReadOnlyList<Result> Results, JsonElement Design, JsonElement Manifest = default);
+
+    [JsonIgnore]
+    public bool Passed => Results.Count > 0 && Results.Count == 2 * Design.GetProperty("trials").GetInt32() &&
+        Results.Select((r, i) => r.Outcome == "Passed" && r.Trial == i / 2 + 1 &&
+            (i % 2 == 0 || r.Events.Any(e => e.Kind == "inject")) &&
+            r.Arm == (i % 2 == 0 ? "control" : "treatment")).All(valid => valid);
+
+    private static readonly JsonSerializerOptions Json = new JsonSerializerOptions
+    {
+        PropertyNamingPolicy = JsonNamingPolicy.CamelCase,
+        AllowDuplicateProperties = false,
+        RespectRequiredConstructorParameters = true,
+        RespectNullableAnnotations = true,
+        UnmappedMemberHandling = JsonUnmappedMemberHandling.Disallow,
+        MaxDepth = 16
+    }.Generated();
+
+    public string ToJson() => JsonSerializer.Serialize(this, Json.Contract<Run>());
+
+    /// <summary>The CLI exit code: 0 passed, 1 an arm is Failed, 3 the run did not pass for another reason.</summary>
+    [JsonIgnore]
+    public int ExitCode => Passed ? 0 : Results.Any(r => r.Outcome == "Failed") ? 1 : 3;
+
+    /// <summary>Throws <see cref="InvalidOperationException"/> listing every arm that did not pass and its cause.</summary>
+    public void AssertPassed()
+    {
+        if (Passed) return;
+        var lines = new List<string> { $"{Name} ({Variant}) did not pass:" };
+        foreach (var r in Results.Where(r => r.Outcome != "Passed"))
+            lines.Add($"  trial {r.Trial} {r.Arm}: {r.Outcome} [{string.Join(", ", r.Issues)}]" +
+                (r.Error is { } error ? $" caused by {error.GetType().Name}: {error.Message}" : ""));
+        int planned = 2 * Design.GetProperty("trials").GetInt32();
+        if (Results.Count < planned)
+            lines.Add($"  {Results.Count} of {planned} arms ran; a failed control skips its treatment and a terminal outcome ends the run");
+        throw new InvalidOperationException(string.Join(Environment.NewLine, lines));
+    }
+
+    /// <summary>The recorded design as an experiment, accepting the custom kinds it names.</summary>
+    internal Experiment Plan() => Experiment.Parse(Design.GetRawText(),
+        Design.GetProperty("faults").EnumerateArray().Select(f => f.GetProperty("kind").GetString()!)
+            .ToHashSet(StringComparer.Ordinal));
+
+    /// <summary>The design as the current contract states it, so a legacy record compares with its migration.</summary>
+    internal JsonElement ExecutableDesign() => Plan().Definition();
+
+    public static Run Parse(ReadOnlySpan<byte> utf8)
+    {
+        if (utf8.Length > ByteLimit) throw new FormatException("Run exceeds 96 MiB.");
+        var run = JsonSerializer.Deserialize(utf8, Json.Contract<Record>()) ?? throw new FormatException("Expected a run.");
+        if (run.ApiVersion is not (Experiment.Version or Experiment.LegacyVersion) || run.Results.Count is < 1 or > 200)
+            throw new FormatException("Invalid run version or result count.");
+        bool legacy = run.ApiVersion == Experiment.LegacyVersion;
+        if (legacy != (run.Manifest.ValueKind == JsonValueKind.Undefined)) throw new FormatException("Invalid manifest.");
+        Experiment.ValidateLabel(run.Name);
+        Experiment.ValidateLabel(run.Target);
+        Experiment.ValidateLabel(run.Variant);
+        if (run.Design.ValueKind != JsonValueKind.Object || !run.Design.TryGetProperty("faults", out var rules)
+            || rules.ValueKind != JsonValueKind.Array) throw new FormatException("Missing design.");
+        var kinds = new HashSet<string>(StringComparer.Ordinal);
+        foreach (var rule in rules.EnumerateArray())
+        {
+            if (rule.ValueKind != JsonValueKind.Object || !rule.TryGetProperty("kind", out var kind)
+                || kind.ValueKind != JsonValueKind.String) throw new FormatException("Invalid rule.");
+            kinds.Add(kind.GetString()!);
+        }
+        var plan = Experiment.Parse(run.Design.GetRawText(), kinds);
+        if (plan.Name != run.Name || plan.Target != run.Target || plan.Hypothesis != "redacted"
+            || !JsonElement.DeepEquals(plan.Definition(version: run.ApiVersion), run.Design)) throw new FormatException("Invalid design.");
+        var manifest = new Dictionary<string, string>(StringComparer.Ordinal);
+        if (!legacy)
+        {
+            if (run.Manifest.ValueKind != JsonValueKind.Object) throw new FormatException("Invalid manifest.");
+            foreach (var entry in run.Manifest.EnumerateObject())
+            {
+                if (manifest.Count == 40 || entry.Value.ValueKind != JsonValueKind.String
+                    || entry.Value.GetString() is not { } value || !Runner.ManifestValue().IsMatch(value)
+                    || !manifest.TryAdd(Experiment.ValidateLabel(entry.Name), value))
+                    throw new FormatException("Invalid manifest.");
+            }
+        }
+        int trial = 1;
+        string arm = "control";
+        foreach (var row in run.Results)
+        {
+            if (row == null || trial > plan.Trials || row.Trial != trial || row.Arm != arm || arm == "ended")
+                throw new FormatException("Invalid trial ordering.");
+            ValidateRow(row, plan, legacy);
+            if (row.Outcome is "Aborted" or "Infrastructure Error") arm = "ended";
+            else if (arm == "control" && row.Outcome == "Passed") arm = "treatment";
+            else
+            {
+                trial++;
+                arm = "control";
+            }
+        }
+        if (arm == "treatment" || (arm != "ended" && trial != plan.Trials + 1))
+            throw new FormatException("Incomplete trial record.");
+        return new(run.ApiVersion, run.Name, run.Target, run.Variant, run.Results, run.Design)
+        {
+            Manifest = new ReadOnlyDictionary<string, string>(manifest)
+        };
+    }
+
+    private static void ValidateRow(Result row, Experiment plan, bool legacy)
+    {
+        foreach (var (metric, value) in row.Metrics)
+        {
+            Experiment.ValidateLabel(metric);
+            if (value is < 0 or > 1_000_000) throw new FormatException("Invalid metric.");
+        }
+        if (row.Events.Count > 2048) throw new FormatException("Too many events.");
+        int sequence = 0;
+        TraceEvent? call = null;
+        var schedule = new Schedule(plan, row.Trial, row.Arm == "treatment");
+        Queue<int> pending = new();
+        int? loss = null;
+        bool injected = false;
+        // The engine records a selected response_loss right after the commit it follows.
+        bool owed = false;
+        foreach (var e in row.Events)
+        {
+            if (e == null || e.Seq != ++sequence || e.Kind is not ("call" or "commit" or "inject" or "mark" or "note")
+                || (legacy && e.Kind == "note"))
+                throw new FormatException("Invalid event.");
+            Experiment.ValidateLabel(e.Agent);
+            Experiment.ValidateLabel(e.Name);
+            if (owed && !(e.Kind == "inject" && e.Rule >= 1 && e.Rule <= plan.Faults.Count
+                    && plan.Faults[e.Rule - 1].Kind == "response_loss"))
+                throw new FormatException("A selected response_loss must follow its commit.");
+            if (e.Kind == "mark") schedule.Marks.Add(e.Name);
+            if (e.Kind == "call")
+            {
+                if (pending.Count != 0) throw new FormatException("Selected injection missing after its call.");
+                if (schedule.Calls >= plan.MaxCalls || sequence > 2029)
+                    throw new FormatException("Recorded call exceeds the arm budget.");
+                call = e;
+                loss = null;
+                foreach (var index in schedule.Enter(e.Name, e.Agent))
+                {
+                    if (plan.Faults[index].Kind == "response_loss") loss ??= index;
+                    else pending.Enqueue(index);
+                }
+            }
+            if (e.Kind == "commit")
+            {
+                if (pending.Count != 0 || call?.Name != e.Name || call.Agent != e.Agent)
+                    throw new FormatException("Commit without a matching dispatch.");
+                call = null;
+                owed = loss != null;
+            }
+            if (e.Kind == "inject")
+            {
+                if (row.Arm == "control" || e.Rule < 1 || e.Rule > plan.Faults.Count) throw new FormatException("Invalid injection.");
+                int index = e.Rule - 1;
+                var rule = plan.Faults[index];
+                bool afterCommit = rule.Kind == "response_loss";
+                var source = afterCommit ? (sequence > 1 ? row.Events[sequence - 2] : null) : call;
+                bool eligible = afterCommit ? loss == index : pending.TryDequeue(out var next) && next == index;
+                if (!eligible || source == null || rule.Kind != e.Name || e.Agent != source.Agent
+                    || (afterCommit && source.Kind != "commit"))
+                    throw new FormatException("Injection does not match schedule or phase.");
+                schedule.Applications[index]++;
+                if (afterCommit) (owed, loss) = (false, null);
+                if (rule.Kind is "fail" or "timeout" or "replace") call = null;
+                injected = true;
+            }
+            else if (e.Rule != 0) throw new FormatException("Unexpected rule.");
+        }
+
+        if (row.Issues is ["aborted"] or ["deadline"] or ["infrastructure"] or ["unhandled"])
+        {
+            string outcome = row.Issues[0] switch
+            {
+                "aborted" or "deadline" => "Aborted",
+                "infrastructure" => "Infrastructure Error",
+                _ => "Failed"
+            };
+            if (row.Outcome != outcome || row.Metrics.Count != 0) throw new FormatException("Invalid incomplete row.");
+            return;
+        }
+        if (pending.Count != 0 || owed) throw new FormatException("A completed arm cannot end before its selected injections.");
+
+        bool failed = false, missing = false, missed = false;
+        var observation = new Observation(row.Trial, row.Arm, row.Metrics, row.Events);
+        var expectedIssues = new List<string>();
+        for (int i = 0; i < plan.Checks.Count; i++)
+        {
+            // Evaluator verdicts are attested by the host that ran them.
+            if (plan.Checks[i].Kind == "evaluator") continue;
+            bool? ok = Runner.Evaluate(plan.Checks[i], observation);
+            if (ok != true) expectedIssues.Add(ok == false ? $"check-{i + 1}" : $"missing-{i + 1}");
+        }
+        if (row.Arm == "treatment")
+            for (int i = 1; i <= plan.Faults.Count; i++)
+                if (!row.Events.Any(e => e.Rule == i)) expectedIssues.Add($"miss-{i}");
+        var declared = new List<string>();
+        foreach (var issue in row.Issues)
+        {
+            if (issue == null || issue.Split('-') is not [var kind, var text] || text.StartsWith('0')
+                || !int.TryParse(text, System.Globalization.NumberStyles.None, null, out int n) || n <= 0)
+                throw new FormatException("Invalid issue.");
+            int count = kind == "miss" ? plan.Faults.Count : plan.Checks.Count;
+            // 0.1.0 numbered unnamed evaluators after the checks; only legacy records may refer past them.
+            if (n > count && (kind == "miss" || !legacy)) throw new FormatException($"Issue {issue} refers to no declared rule or check.");
+            if (kind == "miss" || (n <= count && plan.Checks[n - 1].Kind != "evaluator")) declared.Add(issue);
+            switch (kind)
+            {
+                case "check": failed = true; break;
+                case "missing": missing = true; break;
+                case "miss" when row.Arm == "treatment": missed = true; break;
+                default: throw new FormatException("Unknown issue.");
+            }
+        }
+        var expected = failed ? "Failed" : missing ? "Inconclusive" : missed ? "Not Exercised" : "Passed";
+        if (!declared.SequenceEqual(expectedIssues) || row.Outcome != expected || (row.Arm == "treatment" && !injected && !missed))
+            throw new FormatException("Outcome does not match evidence.");
+    }
+}
