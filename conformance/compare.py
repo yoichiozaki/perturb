@@ -391,6 +391,15 @@ def verify_explorations():
     refusal = json.loads(Path("conformance/prompt-filter.json").read_bytes())
     assert refusal["kind"] == "prompt_filter" and refusal["status"] == 400
     assert refusal["body"]["error"]["code"] == "content_filter"
+    # Both SDKs' tests derive these operations from MCP tool lists and refuse the
+    # rejected lists; every case says what it shows.
+    tools = json.loads(Path("conformance/mcp-tools.json").read_bytes())
+    cases = tools["accepted"] + tools["rejected"]
+    assert all(case["about"] for case in cases) and tools["rejected"]
+    assert all(
+        set(case["operations"].values()) <= {"read", "write", "call"}
+        for case in tools["accepted"]
+    )
     golden = json.loads(Path("conformance/explore.golden.json").read_bytes())
     safety = Path("experiments/explore/refund.json")
     orders = Path("experiments/explore/cart.json")

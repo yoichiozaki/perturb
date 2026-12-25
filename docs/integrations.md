@@ -12,7 +12,7 @@ Perturb connects to an agent at two seams: the **tool call**, where side effects
 | Azure OpenAI v1 endpoint with Microsoft Entra ID | Same transport | Same handler | **Live**, keyless (`AzureCliCredential`), deployments `gpt-5.4-nano` and `gpt-6-luna`. |
 | Microsoft.Extensions.AI `FunctionInvokingChatClient` | n/a | `trial.Instrument` | Offline, 10 adapter tests on `Microsoft.Extensions.AI` 11.0.1. |
 | Microsoft Agent Framework workflows | Explicit `session.read` inside an executor | Explicit `trial.ReadAsync` inside an executor | Offline, identical records in both languages ([`integrations/maf`](../integrations/maf)). |
-| Model Context Protocol tools | Explicit `session.call` around a client session | Explicit `trial.CallAsync` | Offline, in-memory transport. Python `mcp` 2.3.0, `ModelContextProtocol.Core` 2.4.1 ([`integrations/protocols`](../integrations/protocols)). |
+| Model Context Protocol tools | Explicit `session.call` around a client session; `perturb.adapters.mcp.operations` derives the operations from the tools' annotations | Explicit `trial.CallAsync`; `McpTools.Operations` derives the operations | Offline, in-memory transport. Python `mcp` 2.3.0, `ModelContextProtocol.Core` 2.4.1 ([`integrations/protocols`](../integrations/protocols)). The operations follow [`conformance/mcp-tools.json`](../conformance/mcp-tools.json) in both languages ([ADR 0015](adr/0015-tools-over-mcp.md)). |
 | OpenTelemetry | Tag the span of a faulted attempt | Same with `ActivitySource` | Offline, in-memory exporter. No collector. |
 | pytest | `perturb_report` fixture, `--perturb-out` | n/a | Tested, including the JUnit XML property. |
 | xUnit | n/a | Call the runner in a test | Pattern used by the .NET test projects; no dedicated package. |

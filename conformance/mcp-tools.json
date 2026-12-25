@@ -1,0 +1,295 @@
+{
+  "about": "The operations that perturb.adapters.mcp.operations and McpTools.Operations derive from an MCP server's tool list: read for a tool annotated readOnlyHint true and write for any other, after the operations the host registered, where a call that the host registered stays a call. Both test suites derive the 'operations' of each accepted case, in order, and refuse each rejected case.",
+  "accepted": [
+    {
+      "about": "A tools/list result. The hint alone decides, whatever the other annotations say, and a tool that the host registered with the same capability keeps its place.",
+      "registered": {
+        "model": "call",
+        "lookup_order": "read"
+      },
+      "tools": {
+        "tools": [
+          {
+            "name": "lookup_order",
+            "inputSchema": {
+              "type": "object"
+            },
+            "annotations": {
+              "readOnlyHint": true
+            }
+          },
+          {
+            "name": "issue_refund",
+            "inputSchema": {
+              "type": "object"
+            },
+            "annotations": {
+              "readOnlyHint": false,
+              "destructiveHint": false,
+              "idempotentHint": true
+            }
+          },
+          {
+            "name": "refund_status",
+            "title": "Refund status",
+            "inputSchema": {
+              "type": "object"
+            },
+            "annotations": {
+              "title": "Refund status",
+              "readOnlyHint": true,
+              "openWorldHint": false
+            }
+          },
+          {
+            "name": "notify_customer",
+            "inputSchema": {
+              "type": "object"
+            }
+          },
+          {
+            "name": "archive.order",
+            "inputSchema": {
+              "type": "object"
+            },
+            "annotations": {
+              "destructiveHint": true
+            }
+          },
+          {
+            "name": "search-kb",
+            "inputSchema": {
+              "type": "object"
+            },
+            "annotations": {
+              "readOnlyHint": true,
+              "destructiveHint": true
+            }
+          }
+        ],
+        "nextCursor": null
+      },
+      "operations": {
+        "model": "call",
+        "lookup_order": "read",
+        "issue_refund": "write",
+        "refund_status": "read",
+        "notify_customer": "write",
+        "archive.order": "write",
+        "search-kb": "read"
+      }
+    },
+    {
+      "about": "A bare list. Empty or null annotations and a null hint say nothing, so the tools may write.",
+      "registered": {},
+      "tools": [
+        {
+          "name": "post",
+          "inputSchema": {
+            "type": "object"
+          },
+          "annotations": {}
+        },
+        {
+          "name": "put",
+          "inputSchema": {
+            "type": "object"
+          },
+          "annotations": null
+        },
+        {
+          "name": "get",
+          "inputSchema": {
+            "type": "object"
+          },
+          "annotations": {
+            "readOnlyHint": null
+          }
+        }
+      ],
+      "operations": {
+        "post": "write",
+        "put": "write",
+        "get": "write"
+      }
+    },
+    {
+      "about": "A tool that the host registered as a call stays a call, whatever the server says, as for a write whose effect the host cannot observe.",
+      "registered": {
+        "notify_customer": "call",
+        "search-kb": "call"
+      },
+      "tools": [
+        {
+          "name": "notify_customer",
+          "inputSchema": {
+            "type": "object"
+          }
+        },
+        {
+          "name": "search-kb",
+          "inputSchema": {
+            "type": "object"
+          },
+          "annotations": {
+            "readOnlyHint": true
+          }
+        },
+        {
+          "name": "lookup_order",
+          "inputSchema": {
+            "type": "object"
+          },
+          "annotations": {
+            "readOnlyHint": true
+          }
+        }
+      ],
+      "operations": {
+        "notify_customer": "call",
+        "search-kb": "call",
+        "lookup_order": "read"
+      }
+    },
+    {
+      "about": "An empty result adds nothing.",
+      "registered": {
+        "model": "call"
+      },
+      "tools": {
+        "tools": []
+      },
+      "operations": {
+        "model": "call"
+      }
+    }
+  ],
+  "rejected": [
+    {
+      "about": "A name listed twice.",
+      "registered": {},
+      "tools": [
+        {
+          "name": "lookup"
+        },
+        {
+          "name": "lookup",
+          "annotations": {
+            "readOnlyHint": true
+          }
+        }
+      ]
+    },
+    {
+      "about": "A name that does not start with a letter.",
+      "registered": {},
+      "tools": [
+        {
+          "name": "_lookup"
+        }
+      ]
+    },
+    {
+      "about": "A name with a character that operation names do not allow.",
+      "registered": {},
+      "tools": [
+        {
+          "name": "orders/lookup"
+        }
+      ]
+    },
+    {
+      "about": "A name of 65 characters.",
+      "registered": {},
+      "tools": [
+        {
+          "name": "abbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+        }
+      ]
+    },
+    {
+      "about": "A tool without a name.",
+      "registered": {},
+      "tools": [
+        {
+          "inputSchema": {
+            "type": "object"
+          }
+        }
+      ]
+    },
+    {
+      "about": "A tool that is not an object.",
+      "registered": {},
+      "tools": [
+        "lookup"
+      ]
+    },
+    {
+      "about": "A hint that is not a boolean.",
+      "registered": {},
+      "tools": [
+        {
+          "name": "lookup",
+          "annotations": {
+            "readOnlyHint": "true"
+          }
+        }
+      ]
+    },
+    {
+      "about": "Annotations that are not an object.",
+      "registered": {},
+      "tools": [
+        {
+          "name": "lookup",
+          "annotations": true
+        }
+      ]
+    },
+    {
+      "about": "One page of several.",
+      "registered": {},
+      "tools": {
+        "tools": [
+          {
+            "name": "lookup"
+          }
+        ],
+        "nextCursor": "page-2"
+      }
+    },
+    {
+      "about": "A result without tools.",
+      "registered": {},
+      "tools": {
+        "nextCursor": null
+      }
+    },
+    {
+      "about": "The host registered a read that the server says may write.",
+      "registered": {
+        "lookup_order": "read"
+      },
+      "tools": [
+        {
+          "name": "lookup_order"
+        }
+      ]
+    },
+    {
+      "about": "The host registered a write that the server marks read-only.",
+      "registered": {
+        "issue_refund": "write"
+      },
+      "tools": [
+        {
+          "name": "issue_refund",
+          "annotations": {
+            "readOnlyHint": true
+          }
+        }
+      ]
+    }
+  ]
+}

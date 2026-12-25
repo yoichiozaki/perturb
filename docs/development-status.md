@@ -115,9 +115,11 @@ The [1.6 review log](reviews/1.6.0.md) records each item as it closes.
 
 ## 1.7 progress
 
+The [1.7 review log](reviews/1.7.0.md) records each item as it closes.
+
 | Roadmap item | State | Evidence |
 |---|---|---|
-| 1.7.1 Capabilities from annotations | Planned | |
+| 1.7.1 Capabilities from annotations | Done | [ADR 0015](adr/0015-tools-over-mcp.md). Python `perturb.adapters.mcp.operations` and C# `McpTools.Operations` derive the operations of the 4 accepted lists of [`conformance/mcp-tools.json`](../conformance/mcp-tools.json) in order and refuse its 12 rejected lists, in both test suites. The real `mcp` 2.3.0 `ListToolsResult`, its tools and its wire JSON give the same operations. |
 | 1.7.2 The refund agent over MCP | Planned | |
 | 1.7.3 Tool errors over MCP | Planned | |
 
@@ -131,7 +133,7 @@ Engineering work is planned in the [roadmap](../ROADMAP.md): live runs of the ne
 
 ## Resume here
 
-1. Read [AGENTS.md](../AGENTS.md), the [known limitations](known-limitations.md), the [1.0.0 reviews](reviews/1.0.0.md) and the review logs for [1.1](reviews/1.1.0.md), [1.2](reviews/1.2.0.md), [1.3](reviews/1.3.0.md), [1.4](reviews/1.4.0.md), [1.5](reviews/1.5.0.md) and [1.6](reviews/1.6.0.md).
+1. Read [AGENTS.md](../AGENTS.md), the [known limitations](known-limitations.md), the [1.0.0 reviews](reviews/1.0.0.md) and the review logs for [1.1](reviews/1.1.0.md), [1.2](reviews/1.2.0.md), [1.3](reviews/1.3.0.md), [1.4](reviews/1.4.0.md), [1.5](reviews/1.5.0.md), [1.6](reviews/1.6.0.md) and [1.7](reviews/1.7.0.md).
 2. Run `python scripts/qualify.py` from a virtual environment. Every gate must pass before a commit. If your pip configuration delays new releases (for example `uploaded-prior-to`), set `PIP_CONFIG_FILE` to the null device for the run: the locks pin exact artifacts by hash.
 3. For a live batch, commit first, then run `integrations/agents/live.py` once per deployment and regenerate the tables with `integrations/agents/table.py --write README.md docs/integrations.md`.
 4. Pick the next roadmap item and write its exit test first.
