@@ -28,6 +28,7 @@ from .model import (
 
 T = TypeVar("T")
 P = ParamSpec("P")
+Verdict = Literal["passed", "violation", "incomplete"]
 
 
 class Injected(Exception):
@@ -103,8 +104,24 @@ class Run:
             "design": self.design.definition(self.api_version),
         }
         if self.api_version != LEGACY:
+            doc["verdict"] = self.verdict
             doc["manifest"] = dict(self.manifest)
         return doc
+
+    @property
+    def verdict(self) -> Verdict:
+        """The run's result in one word, as ``run.json`` states it.
+
+        ``passed`` when every planned arm passed; ``violation`` when an arm is
+        Failed (a check was violated or an injected signal went unhandled);
+        ``incomplete`` when the run did not pass for any other reason. They match
+        the CLI exit codes 0, 1 and 3.
+        """
+        if self.passed:
+            return "passed"
+        if any(row.outcome == "Failed" for row in self.results):
+            return "violation"
+        return "incomplete"
 
     @property
     def passed(self) -> bool:

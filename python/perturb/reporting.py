@@ -164,10 +164,12 @@ def read_record(path: Path) -> Run:
     if version not in (VERSION, LEGACY):
         raise ValueError("Unsupported record version")
     legacy = version == LEGACY
+    # 1.0.0 wrote v1 records without the derived verdict; 1.1 always writes it.
     obj = _fields(
         document,
         "apiVersion name target variant results design"
         + ("" if legacy else " manifest"),
+        "" if legacy else "verdict",
     )
     design = _fields(
         obj["design"],
@@ -276,7 +278,7 @@ def read_record(path: Path) -> Run:
         and rows[-1].outcome not in ("Infrastructure Error", "Aborted")
     ):
         raise ValueError("Incomplete run: expected all planned trials")
-    return Run(
+    record = Run(
         label(obj["name"]),
         label(obj["target"]),
         label(obj["variant"]),
@@ -285,6 +287,9 @@ def read_record(path: Path) -> Run:
         provenance,
         version,
     )
+    if "verdict" in obj and obj["verdict"] != record.verdict:
+        raise ValueError("The recorded verdict does not match the evidence")
+    return record
 
 
 _Z95 = 1.959963984540054
@@ -432,9 +437,7 @@ def explain(row: Trial, design: Experiment) -> str:
 
 def exit_code(run: Run) -> int:
     """0 passed, 1 a check was violated, 3 evidence is incomplete (2 is bad input)."""
-    if run.passed:
-        return 0
-    return 1 if any(r.outcome == "Failed" for r in run.results) else 3
+    return {"passed": 0, "violation": 1, "incomplete": 3}[run.verdict]
 
 
 def _publish(directory: Path, outputs: dict[str, str]) -> None:
