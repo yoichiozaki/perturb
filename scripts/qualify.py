@@ -106,6 +106,10 @@ def gates():
     ]
     yield [PY, "conformance/compare.py"]
     yield [PY, "conformance/mutations.py"]
+    # The memory, latency and leak budgets in miniature; run hours-long soaks with
+    # --seconds on a quiet machine (docs/measurement.md).
+    yield [PY, "conformance/soak.py"]
+    yield [PY, "conformance/limits.py"]
     yield "clean-dist"
     # The hash-locked backend builds the wheel; isolation would fetch it unverified.
     yield [PY, "-m", "build", "--wheel", "--no-isolation", "--outdir", "dist", "python"]

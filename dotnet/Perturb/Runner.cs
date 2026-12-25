@@ -13,6 +13,9 @@ public delegate ValueTask<bool?> Evaluator(Observation observation, Cancellation
 
 public sealed partial class Runner
 {
+    /// <summary>Bounds what one arm adds to a record, so the largest record stays readable.</summary>
+    internal const int MaxMetrics = 256;
+
     private static readonly FrozenSet<string> SecretWords = new[]
     {
         "key", "token", "secret", "password", "passwd", "pwd", "credential", "credentials", "sas", "signature",
@@ -182,6 +185,8 @@ public sealed partial class Runner
             else
             {
                 var measurements = await arm.ConfigureAwait(false);
+                if (measurements.Count > MaxMetrics)
+                    throw new InvalidOperationException($"A scenario returns at most {MaxMetrics} metrics.");
                 var metrics = new Dictionary<string, int>(StringComparer.Ordinal);
                 foreach (var (key, value) in measurements)
                 {

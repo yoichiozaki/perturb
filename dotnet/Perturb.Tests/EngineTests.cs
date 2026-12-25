@@ -380,6 +380,33 @@ public sealed class EngineTests
     }
 
     [Fact]
+    public async Task AnArmHasAtMost256MetricsSoEveryRecordStaysReadable()
+    {
+        int count = 256;
+        var registry = new ScenarioRegistry();
+        registry.Register("probe", new Dictionary<string, OperationKind> { ["read"] = OperationKind.Read },
+            _ => new Metrics(() => count));
+        var runner = new Runner(registry);
+        var plan = runner.Parse(Plan());
+        var row = Assert.Single((await runner.RunAsync(plan)).Results);
+        Assert.Equal(("Infrastructure Error", "infrastructure"), (row.Outcome, Assert.Single(row.Issues)));
+        Assert.Contains("at most 256 metrics", row.Error!.Message);
+        count = 255;
+        var run = await runner.RunAsync(plan);
+        Assert.Equal(run, Run.Parse(Encoding.UTF8.GetBytes(run.ToJson())));
+        var document = JsonNode.Parse(run.ToJson())!;
+        document["results"]![0]!["metrics"]!["extra"] = 0;
+        Assert.Throws<FormatException>(() => Run.Parse(Encoding.UTF8.GetBytes(document.ToJsonString())));
+    }
+
+    private sealed class Metrics(Func<int> count) : IScenario
+    {
+        public Task<IReadOnlyDictionary<string, int>> ExecuteAsync(Trial trial, CancellationToken cancellationToken) =>
+            Task.FromResult<IReadOnlyDictionary<string, int>>(
+                Enumerable.Range(0, count()).ToDictionary(i => $"m{i}", _ => 0).Append(new("count", 1)).ToDictionary());
+    }
+
+    [Fact]
     public async Task ManifestIsRecordedButIsNeitherDesignNorEvidence()
     {
         var runner = new Runner(Registry(async t =>

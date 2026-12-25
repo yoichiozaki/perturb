@@ -67,6 +67,8 @@ dotnet run --project dotnet\Bench -c Release -- 10000
 .venv-agents\Scripts\python benchmarks\agent_overhead.py 500
 dotnet run --project benchmarks\AgentOverhead -c Release -- 500
 python conformance\repeat.py --seconds 180
+python conformance\soak.py --seconds 7200 --window 60
+python conformance\limits.py
 ```
 
 ### Engine cost per pair
@@ -110,4 +112,34 @@ In both languages the difference between bare and observe is smaller than the sp
 
 Eight concurrent workers each ran 25 pairs, and each arm recorded 1,800 marks, 720,600 events in all: Python took 3.11 s (3.07–3.63) and .NET 0.66 s (0.52–0.68). This measures independent runs side by side, not parallel work inside one arm.
 
-`python conformance\repeat.py --seconds 180` ran the refund definition with 100 trials through a new CLI process per batch, alternating Python and .NET. In 180.83 s each runtime ran 116 batches, 11,600 pairs, and every record matched the first one apart from its provenance manifest. This checks that results repeat, not speed, memory over a long-lived process, or production latency. Runs lasting hours are planned for 1.2 ([roadmap](../ROADMAP.md)).
+`python conformance\repeat.py --seconds 180` ran the refund definition with 100 trials through a new CLI process per batch, alternating Python and .NET. In 180.83 s each runtime ran 116 batches, 11,600 pairs, and every record matched the first one apart from its provenance manifest. This checks that results repeat across processes; [long runs](#long-runs) check memory and latency inside one long-lived process.
+
+### Long runs
+
+`python conformance\soak.py --seconds 7200 --window 60` runs both SDKs side by side for two hours, each in one long-lived process ([`benchmarks/soak.py`](../benchmarks/soak.py) and `dotnet/Bench soak`). Each iteration runs the four built-in definitions in both variants, requires every record to equal the first of its kind apart from the manifest, then writes the report of one broken-versus-fixed comparison and reads its record back. Once per window each process collects garbage and samples itself: retained memory (Python: live interpreter memory blocks; .NET: managed heap bytes after a full, compacting collection), peak resident memory, processor and wall time per iteration, and work that finished runs left behind. The first window is warm-up; the budgets compare the first and last thirds of the remaining windows:
+
+| Budget | Python | .NET |
+|---|---|---|
+| Growth of retained memory | 20,000 blocks | 4 MiB |
+| Growth of peak resident memory | 64 MiB | 64 MiB |
+| Median processor time and median wall time per iteration, last third over first third | at most 2× | at most 2× |
+| Work left behind | no asyncio task; no new thread | no new timer; at most 16 more threads and 64 more handles |
+
+Wall time per iteration is mostly timer waits: the `rag` definition delays a call by 1 ms in every treatment that reaches it, and on Windows such a wait took 13.4 ms on average. Processor time is the better measure of Perturb's own work. `scripts/qualify.py` runs the same check for 40 s with 5 s windows. That catches only fast leaks; the longer the run, the slower the leak it can show.
+
+The samples show a leak before a budget does. In the first ten-minute calibration run the Python object count grew by exactly 33 per window, whatever the number of iterations. The cause was the harness's own memory probe, which declared a `ctypes` structure on every call; `ctypes` caches the pointer type of each one forever. The probe is fixed. Even with that leak, the run on the development machine (7,312 Python and 7,756 .NET iterations, 120,544 runs) held every budget: retained memory grew by 577 blocks in Python and shrank by 254 KB in .NET, peak resident memory grew by under 1.4 MiB, and the processor-time ratios were 1.06 and 0.98.
+
+### The largest record
+
+`python conformance\limits.py` makes each SDK write the largest record a run can produce, then read the other SDK's: 100 trials, every label at 64 characters, 256 metrics per arm, the most manifest text a host can record, and traces within one event of the 2,048-event cap, 409,500 events in all. The two records must match apart from the manifest. On the development machine:
+
+| | Python | .NET |
+|---|---:|---:|
+| Record | 79,368,171 bytes, 75.7 MiB | 79,368,168 bytes |
+| Run, then write the report | 1.15 s, 1.42 s | 0.39 s, 1.03 s |
+| Peak resident memory of the writing process | 791 MiB | 930 MiB |
+| Read the other SDK's record | 2.40 s | 1.16 s |
+| Peak resident memory of the reading process | 378 MiB | 299 MiB |
+| Report | 79.4 MB; opened in 1.3 s | 79.4 MB; opened in 1.4 s |
+
+The record is 79% of the readers' 96 MiB limit. Both reports rendered in Chromium with an 86 MiB JavaScript heap. Before 1.2, Python indented `run.json`: a run with the same traces and no extra metrics took 110 MB, which no reader accepted.

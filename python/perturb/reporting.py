@@ -14,7 +14,7 @@ from pathlib import Path
 from typing import Literal, TypedDict
 from xml.etree import ElementTree as ET
 
-from .engine import Event, Run, Trial, Verdict, _Schedule, evaluate
+from .engine import MAX_METRICS, Event, Run, Trial, Verdict, _Schedule, evaluate
 from .model import (
     LEGACY,
     VERSION,
@@ -145,9 +145,13 @@ def _within_structure(data: bytes) -> None:
     """Reject input with more JSON containers or values than any valid record has,
     before decoding: a small file of empty objects would otherwise cost GBs."""
     rows, events = 200, 2048
-    objects = 64 + rows * (events + 2)
-    arrays = 64 + rows * 2
-    values = 8192 + rows * (events * 5 + 128)
+    # Manifest values are free text, so each of their characters may be a brace,
+    # a bracket or a comma.
+    text = 40 * 128
+    objects = 64 + text + rows * (events + 2)
+    arrays = 64 + text + rows * 2
+    # Per row: 5 between fields, 47 between at most 48 issues, 255 between metrics.
+    values = 8192 + text + rows * (events * 5 + 320)
     if (
         data.count(b"{") > objects
         or data.count(b"[") > arrays
@@ -156,11 +160,20 @@ def _within_structure(data: bytes) -> None:
         raise ValueError("Record has more entries than a valid record can have")
 
 
+RECORD_LIMIT = 96 * 1024 * 1024
+
+
 def read_record(path: Path) -> Run:
     with path.open("rb") as stream:
-        data = stream.read(96 * 1024 * 1024 + 1)
-    if len(data) > 96 * 1024 * 1024:
+        # Read in chunks: one read of the whole limit would allocate 96 MiB for
+        # every record, however small.
+        buffer = bytearray()
+        while chunk := stream.read(min(1 << 20, RECORD_LIMIT + 1 - len(buffer))):
+            buffer += chunk
+    if len(buffer) > RECORD_LIMIT:
         raise ValueError("Record too large")
+    data = bytes(buffer)
+    del buffer
     _within_structure(data)
     document = decode(data.decode())
     version = document.get("apiVersion")
@@ -240,6 +253,7 @@ def read_record(path: Path) -> Run:
             not isinstance(status, str)
             or status not in _STATUS
             or not isinstance(metrics, dict)
+            or len(metrics) > MAX_METRICS
             or not isinstance(issues, list)
             or any(
                 not isinstance(i, str)
@@ -683,7 +697,8 @@ def report(after: Run, directory: Path, before: Run | None = None) -> None:
             "before": before.document() if before else None,
             "after": document,
             "comparison": change,
-        }
+        },
+        separators=(",", ":"),
     ).replace("<", r"\u003c")
     if template.count("__PERTURB_DATA__") != 1:
         raise ValueError("Report template is incomplete; reinstall Perturb")
@@ -710,5 +725,7 @@ def report(after: Run, directory: Path, before: Run | None = None) -> None:
     if change is not None:
         outputs["comparison.json"] = json.dumps(change, indent=2)
     # The record goes last: it is the evidence the other files are derived from.
-    outputs["run.json"] = json.dumps(document, indent=2)
+    # It is compact, as the .NET SDK writes it, so that the largest record a run
+    # can produce stays within RECORD_LIMIT.
+    outputs["run.json"] = json.dumps(document, separators=(",", ":"))
     _publish(directory, outputs)

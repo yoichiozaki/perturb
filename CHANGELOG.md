@@ -15,10 +15,14 @@
 - `perturb pool` combines up to 100 records of one definition that differ only in their seed into `pool.json`, so more than 100 trials can bound a rare failure (roadmap 1.2.1, [ADR 0008](docs/adr/0008-pooled-and-paired-statistics.md)). It refuses records of different definitions, variants or host manifests, warns with `repeated_seed` when two records repeat the chance draws, exits with the worst record's code, and with `--before` compares two pools. In code: Python `pool(runs)` and `report_pool(after, directory, before=)`, C# `Pool.Compute(runs)` and `Reports.WritePool(after, directory, before)`; Python `comparison` and C# `Comparison.Compute` also take lists of records. [Pooling runs](docs/measurement.md#pooling-runs) states the independence assumptions.
 - `perturb run --seed N` overrides the definition's seed, in both CLIs.
 - `comparison.json` has a `paired` object (roadmap 1.2.2): it pairs the trials both sides share and gives the discordant counts, Newcombe's (1998) method 10 interval for the paired difference, an exact McNemar p-value and its own verdict. When the same tasks fail on both sides, it can detect a change that the unpaired interval cannot. The top-level verdict is unchanged. C# `Comparison` exposes it as the init-only `Paired`. The report's change summary shows a paired line.
+- [`conformance/soak.py`](conformance/soak.py) runs both SDKs side by side in long-lived processes and holds them to memory, latency and leak budgets: retained memory and peak resident memory may not grow, processor and wall time per iteration may not double, and finished runs may not leave tasks, timers or threads behind; every record must equal the first of its kind (roadmap 1.2.3). `scripts/qualify.py` runs it for 40 s; `--seconds` sets the length of a long run.
+- [`conformance/limits.py`](conformance/limits.py) makes each SDK write the largest record a run can produce (75.7 MiB) and read the other's, and requires the two records to match. `scripts/qualify.py` runs it.
 
 ### Changed
 
 - `report` and `compare` remove a stale `pool.json` from their output folder, as they already removed a stale `comparison.json`; `pool` refuses a folder that holds `run.json` rather than deleting it.
+- An arm supplies at most 256 metrics, like its 256 operations and child tasks; more ends the arm as Infrastructure Error in both SDKs, and readers and `spec/run.schema.json` reject a row with more. Without a bound, a record could outgrow what the readers accept.
+- Python writes `run.json` and the data in `report.html` without indentation, as .NET already did. Records are otherwise unchanged; whitespace carries no meaning in the contract.
 - A `replace` replacement function that throws now ends the arm as Infrastructure Error in C#, as it does in Python, even if the scenario catches the exception. Before, C# `trial.ReadAsync(name, read, replacement)` let the exception escape without recording a defect, so a framework that turned it into a tool error could hide it.
 - The HTML report follows the [Fluent 2 design system](https://fluent2.microsoft.design/). Its colors, corner radii and shadows are the values of the Fluent web light and dark themes, its text sizes follow the Fluent type ramp, and its tables, badges, message bars, drop-down lists and buttons follow the Fluent UI components. The icons are inline SVG, so the report still loads nothing from the network, and its Content Security Policy still blocks every outside resource.
 - Message bars are colored by severity: check violations and regressions are errors; excluded treatments, comparison cautions and comparisons in which one side has no evaluable treatment are warnings; an improvement is a success only when the later run has no Failed row, and is otherwise informational.
@@ -28,6 +32,9 @@
 ### Fixed
 
 - Timeline markers in the report were drawn half outside their event's box, and the browser clipped them at the box's edge. Each event now draws its marker and its section of the connecting line inside its own box.
+- Python could write a record that no reader accepted: with long labels and traces near the event cap, its indented `run.json` passed the 96 MiB limit (110 MB in one test).
+- The Python reader allocated the whole 96 MiB limit for every record it read, however small; it now reads in chunks.
+- The Python reader's pre-decoding structure check rejected some valid records with long traces: it did not allow for more than about 120 metrics per arm or for braces, brackets and commas in manifest values.
 
 ## 1.0.0 — 2026-12-25
 

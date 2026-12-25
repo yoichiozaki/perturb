@@ -12,6 +12,7 @@ artifacts/
 dist/
 build/
 perturb-out/
+perturb-pool/
 .env
 .playwright-mcp/
 *.user

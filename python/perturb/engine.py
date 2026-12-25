@@ -29,6 +29,8 @@ from .model import (
 T = TypeVar("T")
 P = ParamSpec("P")
 Verdict = Literal["passed", "violation", "incomplete"]
+# Bounds what one arm adds to a record, so the largest record stays readable.
+MAX_METRICS = 256
 
 
 class Injected(Exception):
@@ -659,6 +661,10 @@ async def run(
                     outcome, issues = "Aborted", ("deadline",)
                 else:
                     observed, events = task.result()
+                    if len(observed) > MAX_METRICS:
+                        raise ValueError(
+                            f"A scenario returns at most {MAX_METRICS} metrics"
+                        )
                     metrics = {
                         label(k): integer(v, 0, 1000000) for k, v in observed.items()
                     }

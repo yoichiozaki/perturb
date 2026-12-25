@@ -4,6 +4,7 @@ import hashlib
 import json
 import re
 import time
+import tracemalloc
 from dataclasses import replace
 from pathlib import Path
 
@@ -805,6 +806,37 @@ def test_reader_rejects_amplifying_records_before_decoding(tmp_path):
     path.write_text('{"results": [' + ",".join(["{}"] * 420_000) + "]}")
     with pytest.raises(ValueError, match="more entries"):
         read_record(path)
+
+
+def test_an_arm_has_at_most_256_metrics_so_every_record_stays_readable(tmp_path):
+    async def scenario(s):
+        return {f"m{i}": 0 for i in range(count)} | {"count": 0}
+
+    count = 256
+    row = execute(scenario).results[0]
+    assert (row.outcome, row.issues) == ("Infrastructure Error", ("infrastructure",))
+    assert "at most 256 metrics" in str(row.error)
+    count = 255
+    result = execute(scenario)
+    report(result, tmp_path)
+    assert read_record(tmp_path / "run.json") == result
+    document = json.loads((tmp_path / "run.json").read_bytes())
+    document["results"][0]["metrics"]["extra"] = 0
+    (tmp_path / "run.json").write_text(json.dumps(document))
+    with pytest.raises(ValueError, match="evidence"):
+        read_record(tmp_path / "run.json")
+
+
+def test_reading_a_record_costs_memory_in_proportion_to_its_size(tmp_path):
+    report(execute(lambda s: asyncio.sleep(0, {"count": 0})), tmp_path)
+    tracemalloc.start()
+    try:
+        read_record(tmp_path / "run.json")
+        peak = tracemalloc.get_traced_memory()[1]
+    finally:
+        tracemalloc.stop()
+    # It once allocated the whole 96 MiB limit up front.
+    assert peak < 4 * 1024 * 1024
 
 
 def test_stop_cancels_managed_children():

@@ -1,8 +1,12 @@
 using System.Diagnostics;
+using System.Globalization;
 using System.Runtime.InteropServices;
 using System.Text.Json;
 using Perturb;
 
+if (args is ["soak", var seconds, var window])
+    return await Soak.RunAsync(double.Parse(seconds, CultureInfo.InvariantCulture), double.Parse(window, CultureInfo.InvariantCulture));
+if (args is ["large", var stage, var location]) return await Large.RunAsync(stage, location);
 int iterations = args.Length == 0 ? 10000 : int.Parse(args[0]);
 if (iterations is < 1 or > 1_000_000) throw new ArgumentOutOfRangeException(nameof(iterations));
 var registry = new ScenarioRegistry();
@@ -56,6 +60,7 @@ await Task.WhenAll(Enumerable.Range(0, 8).Select(async _ =>
     }
 }));
 Console.WriteLine(JsonSerializer.Serialize(new { pairs = 200, events = 720600, concurrency = 8, elapsed_s = watch.Elapsed.TotalSeconds }));
+return 0;
 
 Experiment Plan(int chance, int trials = 1) => runner.Parse($$"""
     {"apiVersion":"perturb.dev/v1","name":"latency","target":"probe",

@@ -173,6 +173,7 @@ public sealed record Run(string ApiVersion, string Name, string Target, string V
 
     private static void ValidateRow(Result row, Experiment plan, bool legacy)
     {
+        if (row.Metrics.Count > Runner.MaxMetrics) throw new FormatException("Too many metrics.");
         foreach (var (metric, value) in row.Metrics)
         {
             Experiment.ValidateLabel(metric);
