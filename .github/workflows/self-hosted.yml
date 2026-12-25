@@ -19,7 +19,7 @@ jobs:
           persist-credentials: false
       # On the Windows runner, the PowerShell execution policy blocks the unsigned script that setup-python runs,
       # so the job uses the runner's own Python 3.12 there.
-      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         if: runner.os != 'Windows'
         with:
           python-version: '3.12'
