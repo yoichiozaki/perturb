@@ -1,15 +1,17 @@
 """Soak both SDKs in long-lived processes and hold them to memory, latency and
 leak budgets.
 
-Usage: python conformance/soak.py [--seconds 40] [--window 5]
+Usage: python conformance/soak.py [--seconds 40] [--window 5] [--out artifacts/soak]
 
-Each runtime runs the four built-in simulations in both variants, compares every
+Each runtime runs every definition in experiments in both variants, compares every
 record with the first one of its kind, and writes and reads back one report per
 iteration; it samples itself once per window (benchmarks/soak.py and dotnet/Bench
 soak, run side by side). The first window is warm-up. The budgets compare the first
 and last thirds of the remaining windows, so they hold for any duration, and a
 longer run detects a slower leak. Needs the Release build of dotnet/Bench. Run
-hours-long soaks on a quiet machine, for example --seconds 7200 --window 60.
+hours-long soaks on a quiet machine, for example --seconds 7200 --window 60, with
+their own --out, so that the short soak of scripts/qualify.py does not overwrite
+their windows.
 """
 
 import argparse
@@ -19,7 +21,6 @@ import subprocess
 import sys
 from pathlib import Path
 
-OUT = Path("artifacts/soak")
 HARNESSES = {
     "python": [
         sys.executable,
@@ -108,36 +109,38 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("--seconds", type=float, default=40)
     parser.add_argument("--window", type=float, default=5)
+    parser.add_argument("--out", type=Path, default=Path("artifacts/soak"))
     args = parser.parse_args()
     if not 0 < args.window <= args.seconds:
         parser.error("need 0 < window <= seconds")
-    OUT.mkdir(parents=True, exist_ok=True)
+    out = args.out
+    out.mkdir(parents=True, exist_ok=True)
     started = {}
     for name, command in HARNESSES.items():
         argv = [
             part.format(s=args.seconds, w=args.window) if "{" in part else part
             for part in command
         ]
-        log = (OUT / f"{name}.jsonl").open("w", encoding="utf-8")
-        errors = (OUT / f"{name}.err").open("w", encoding="utf-8")
+        log = (out / f"{name}.jsonl").open("w", encoding="utf-8")
+        errors = (out / f"{name}.err").open("w", encoding="utf-8")
         started[name] = (subprocess.Popen(argv, stdout=log, stderr=errors), log, errors)
     failed = False
     for name, (process, log, errors) in started.items():
         code = process.wait(timeout=args.seconds + 300)
         log.close()
         errors.close()
-        lines = (OUT / f"{name}.jsonl").read_text(encoding="utf-8").splitlines()
+        lines = (out / f"{name}.jsonl").read_text(encoding="utf-8").splitlines()
         windows = [json.loads(line) for line in lines if line.strip()]
         problems, summary = judge(name, windows)
         if code:
-            error = (OUT / f"{name}.err").read_text(encoding="utf-8").strip()
+            error = (out / f"{name}.err").read_text(encoding="utf-8").strip()
             problems.insert(0, f"exited with {code}: {error[-2000:]}")
         print(name, windows[-1]["runtime"] if windows else "", json.dumps(summary))
         for problem in problems:
             print(f"  {name}: {problem}")
         failed |= bool(problems)
     if failed:
-        print("Soak failed; the windows are in", OUT)
+        print("Soak failed; the windows are in", out)
         return 1
     print(f"Both runtimes held every budget for {args.seconds:g} s")
     return 0

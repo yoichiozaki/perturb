@@ -71,7 +71,7 @@ The [1.2 review log](reviews/1.2.0.md) records each item as it closes.
 |---|---|---|
 | 1.2.1 Pool several runs | Done | [ADR 0008](adr/0008-pooled-and-paired-statistics.md). `perturb pool` and `run --seed` in both CLIs. Both test suites check the pooled sums, the Wilson bound and every refusal; `conformance/compare.py` pools three mixed-outcome records per side in both languages and requires the same `pool.json` and `comparison.json`. |
 | 1.2.2 Paired analysis | Done | [ADR 0008](adr/0008-pooled-and-paired-statistics.md). The Python tests reproduce Newcombe's (1998) Table III for method 10 (17 of 18 rows; the 18th is a typo in the paper), the C# tests 8 of those rows, and both the exact McNemar p-value; the conformance pools pair 80 trials by seed. |
-| 1.2.3 Long-running stability | Tooling done; hours-long run pending | `conformance/soak.py` (memory, latency and leak budgets; 40 s in every qualification run, ten minutes in calibration) and `conformance/limits.py` (the largest record round-trips between the SDKs); see [long runs](measurement.md#long-runs) and [the largest record](measurement.md#the-largest-record). |
+| 1.2.3 Long-running stability | Done | `conformance/soak.py` (memory, latency and leak budgets; 40 s in every qualification run, ten minutes in calibration, two hours on `74baa3c`: 1,397,288 runs, retained memory lower at the end in both SDKs, processor-time ratios 1.00) and `conformance/limits.py` (the largest record round-trips between the SDKs); see [long runs](measurement.md#long-runs) and [the largest record](measurement.md#the-largest-record). |
 
 ## 1.3 progress
 
@@ -99,7 +99,7 @@ Before publishing the packages:
 
 1. Choose and reserve package names on PyPI and nuget.org, and set up signing. [Releasing](releasing.md) records the name survey of 2026-12-25, the import-name decision the owner has to make, and the publishing checklist.
 
-Engineering work is planned in the [roadmap](../ROADMAP.md): live runs of the new frameworks, of Foundry prompt agents and of realistic `replace` payloads, and long stability runs.
+Engineering work is planned in the [roadmap](../ROADMAP.md): live runs of the new frameworks, of Foundry prompt agents and of realistic `replace` payloads.
 
 ## Resume here
 

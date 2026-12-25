@@ -116,7 +116,7 @@ Eight concurrent workers each ran 25 pairs, and each arm recorded 1,800 marks, 7
 
 ### Long runs
 
-`python conformance\soak.py --seconds 7200 --window 60` runs both SDKs side by side for two hours, each in one long-lived process ([`benchmarks/soak.py`](../benchmarks/soak.py) and `dotnet/Bench soak`). Each iteration runs every definition in `experiments` in both variants (four until the cart was added in 1.4.2), requires every record to equal the first of its kind apart from the manifest, then writes the report of one broken-versus-fixed comparison and reads its record back. Once per window each process collects garbage and samples itself: retained memory (Python: live interpreter memory blocks; .NET: managed heap bytes after a full, compacting collection), peak resident memory, processor and wall time per iteration, and work that finished runs left behind. The first window is warm-up; the budgets compare the first and last thirds of the remaining windows:
+`python conformance\soak.py --seconds 7200 --window 60 --out artifacts\soak-long` runs both SDKs side by side for two hours, each in one long-lived process ([`benchmarks/soak.py`](../benchmarks/soak.py) and `dotnet/Bench soak`). Each iteration runs every definition in `experiments` in both variants (four until the cart was added in 1.4.2), requires every record to equal the first of its kind apart from the manifest, then writes the report of one broken-versus-fixed comparison and reads its record back. Once per window each process collects garbage and samples itself: retained memory (Python: live interpreter memory blocks; .NET: managed heap bytes after a full, compacting collection), peak resident memory, processor and wall time per iteration, and work that finished runs left behind. The first window is warm-up; the budgets compare the first and last thirds of the remaining windows:
 
 | Budget | Python | .NET |
 |---|---|---|
@@ -128,6 +128,21 @@ Eight concurrent workers each ran 25 pairs, and each arm recorded 1,800 marks, 7
 Wall time per iteration is mostly timer waits: the `rag` definition delays a call by 1 ms in every treatment that reaches it, and on Windows such a wait took 13.4 ms on average. Processor time is the better measure of Perturb's own work. `scripts/qualify.py` runs the same check for 40 s with 5 s windows. That catches only fast leaks; the longer the run, the slower the leak it can show.
 
 The samples show a leak before a budget does. In the first ten-minute calibration run the Python object count grew by exactly 33 per window, whatever the number of iterations. The cause was the harness's own memory probe, which declared a `ctypes` structure on every call; `ctypes` caches the pointer type of each one forever. The probe is fixed. Even with that leak, the run on the development machine (7,312 Python and 7,756 .NET iterations, 120,544 runs) held every budget: retained memory grew by 577 blocks in Python and shrank by 254 KB in .NET, peak resident memory grew by under 1.4 MiB, and the processor-time ratios were 1.06 and 0.98.
+
+The two-hour run, on commit `74baa3c` from 02:28 to 04:28 (UTC+9) on 2026-12-26, held every budget. `experiments` then held four definitions, so each iteration ran eight records:
+
+| | Python 3.12.16 | .NET 10.0.16 |
+|---|---:|---:|
+| Windows of 60 s | 120 | 120 |
+| Iterations | 85,105 | 89,556 |
+| Runs | 680,840 | 716,448 |
+| Growth of retained memory, first third to last | −119 blocks | −327,624 bytes |
+| Growth of peak resident memory | 0.24 MiB | 2.46 MiB |
+| Median processor time per iteration, last third over first | 1.00 | 1.00 |
+| Median wall time per iteration, last third over first | 0.98 | 0.98 |
+| Highest 99th-percentile wall time of a late window | 108.8 ms | 101.5 ms |
+
+The machine was not quiet. For most of the two hours it also built and tested both SDKs and ran `conformance/compare.py` and the adapter tests, so absolute wall times include that contention. The budgets compare the first and last thirds, and those stayed level under the same varying load. Samples read during the run showed a median wall time of about 90 ms per iteration in Python and 85 ms in .NET, and peak resident memory of about 38.5 MiB and 77 MiB. A later `scripts/qualify.py` soak overwrote the per-window samples, which went to the same folder, so only the summary above remains. `soak.py` now takes `--out` for that reason.
 
 ### The largest record
 
