@@ -852,7 +852,20 @@ public sealed class EngineTests
         });
         var overlapping = await RunItems(async (trial, _) =>
         {
-            await trial.GatherAsync(_ => Task.WhenAll(Get(trial), Get(trial)));
+            // The first read waits until the second has started, so the two are in flight at once on any machine.
+            var started = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            Task<string> Held() => trial.ReadAsync("get", async _ =>
+            {
+                await started.Task;
+                return "";
+            });
+            await trial.GatherAsync(async _ =>
+            {
+                var first = Held();
+                var second = Held();
+                started.SetResult();
+                await Task.WhenAll(first, second);
+            });
             return 2;
         });
         // A failing member does not stop the others; the gather throws its exception after.
