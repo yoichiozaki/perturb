@@ -47,28 +47,32 @@ async def _signal(context: FaultContext) -> Literal["continue", "fail"]:
             f"Fault kind {context.fault.kind!r} acts on an HTTP response, so "
             f"{context.fault.operation!r} must be the operation of a FaultTransport"
         )
-    if context.fault.kind == "truncate" and flight.api is None:
+    kind = context.fault.kind
+    if kind in _REWRITES and flight.api is None:
         raise RuntimeError(
-            "Fault kind 'truncate' rewrites a Chat Completions or Responses "
+            f"Fault kind {kind!r} rewrites a Chat Completions or Responses "
             "result, and this request calls neither"
         )
-    if context.fault.kind in ("cut", "truncate"):
-        flight.effect = context.fault.kind
+    if kind == "cut" or kind in _REWRITES:
+        flight.effect = kind
         return "continue"
     return "fail"
 
 
+# Kinds that rewrite the real response of a model API.
+_REWRITES = frozenset({"malformed_arguments", "truncate"})
+
 INTERVENTIONS: Mapping[str, Intervention] = {
     kind: _signal
-    for kind in ("rate_limit", "server_error", "overloaded", "cut", "truncate")
+    for kind in ("rate_limit", "server_error", "overloaded", "cut", *sorted(_REWRITES))
 }
 """Pass to ``run(interventions=...)`` to enable the custom HTTP fault kinds."""
 
-# Exploration tries these kinds at every request of a FaultTransport: truncate
-# only where the request calls a model API. The status kinds are left to the
-# fail signal, which returns 500 at the same place.
+# Exploration tries these kinds at every request of a FaultTransport: the
+# rewrites only where the request calls a model API. The status kinds are left
+# to the fail signal, which returns 500 at the same place.
 _OFFERS = frozenset({"cut"})
-_MODEL_OFFERS = frozenset({"cut", "truncate"})
+_MODEL_OFFERS = _OFFERS | _REWRITES
 
 
 RequestT = TypeVar("RequestT", contravariant=True)
@@ -98,8 +102,11 @@ class FaultTransport(Generic[Req, Resp]):
     request as if it had hit the output limit: the first half of its text, by
     code points, no tool calls, and the length stop (``finish_reason``
     ``length``; ``status`` ``incomplete`` for ``max_output_tokens``), streamed
-    or not. A real error response passes unchanged; on any other request, or a
-    body that is not the API's result, the arm ends as Infrastructure Error.
+    or not. ``malformed_arguments`` returns the same real response with the
+    arguments of every tool call cut to their first half, so they no longer
+    parse; text, stop reason and a response without tool calls are unchanged.
+    For both, a real error response passes unchanged; on any other request, or
+    a body that is not the API's result, the arm ends as Infrastructure Error.
     With ``error_note``, a real response with status 400 or above, or a real
     transport exception, records that note; injected faults never do. Notes do
     not affect rules or checks, so a report can show the provider's own failures
@@ -151,8 +158,8 @@ class FaultTransport(Generic[Req, Resp]):
             )
             if flight.effect == "cut":
                 return await _cut(request, response)
-            if flight.effect == "truncate" and flight.api is not None:
-                return await self._truncate(request, response, flight.api)
+            if flight.effect in _REWRITES and flight.api is not None:
+                return await self._rewrite(request, response, flight)
             return response
         except Injected as fault:
             lib = _library(request)
@@ -200,19 +207,21 @@ class FaultTransport(Generic[Req, Resp]):
     async def aclose(self) -> None:
         await self._inner.aclose()
 
-    async def _truncate(self, request: Req, response: Resp, api: str) -> Resp:
-        """The real response as if it had hit the output limit."""
+    async def _rewrite(self, request: Req, response: Resp, flight: _Flight) -> Resp:
+        """The real response, rewritten by the flight's fault."""
         real: Any = response
-        if not 200 <= real.status_code < 300:
+        if not 200 <= real.status_code < 300 or flight.api is None:
             return response
         await real.aread()
         await real.aclose()
+        media = real.headers.get("content-type", "")
         try:
-            body = _shorten(api, real.headers.get("content-type", ""), real.content)
+            body = _rewritten(str(flight.effect), flight.api, media, real.content)
         except ValueError as error:
             raise self._session._fail(
                 RuntimeError(
-                    f"Fault kind 'truncate' cannot rewrite this response: {error}"
+                    f"Fault kind {flight.effect!r} cannot rewrite this response: "
+                    f"{error}"
                 )
             ) from None
         # The body is decoded and has a new length.
@@ -269,9 +278,11 @@ async def _cut(request: object, response: Resp) -> Resp:
     )
 
 
-# What truncate makes of a model response: the real one as if it had hit the output
-# limit, with the first half of its text by code points, no tool calls, and the
-# API's length stop. conformance/truncate.json pins the rules for both languages.
+# What the rewriting kinds make of a model response. truncate: the real one as if
+# it had hit the output limit, with the first half of its text by code points, no
+# tool calls, and the API's length stop. malformed_arguments: the real one with
+# the first half of each tool call's arguments. conformance/truncate.json and
+# conformance/malformed-arguments.json pin the rules for both languages.
 
 # Responses output items that ask the client to run a tool.
 _CALLS = frozenset({"function_call", "custom_tool_call"})
@@ -279,7 +290,7 @@ _LENGTH = {"reason": "max_output_tokens"}
 
 
 def _api(path: str) -> str | None:
-    """The API whose results ``truncate`` rewrites, by request path, or None."""
+    """The model API a request calls, by its path, or None."""
     if path.endswith("/chat/completions"):
         return "chat"
     if path.endswith("/responses"):
@@ -287,21 +298,26 @@ def _api(path: str) -> str | None:
     return None
 
 
-def _shorten(kind: str, media: str, body: bytes) -> bytes:
-    """The truncated body; ValueError if it is not a result of the API ``kind``."""
+def _rewritten(fault: str, api: str, media: str, body: bytes) -> bytes:
+    """The body as ``fault`` rewrites it; ValueError if it is not a result of
+    ``api``."""
     media = media.partition(";")[0].strip().lower()
+    truncate = fault == "truncate"
     if media == "application/json":
         document = _object(json.loads(body))
-        rewritten = _completion(document) if kind == "chat" else _response(document)
+        if api == "chat":
+            rewritten = (_completion if truncate else _malformed_completion)(document)
+        else:
+            rewritten = (_response if truncate else _malformed_response)(document)
         return json.dumps(rewritten).encode()
     if media == "text/event-stream":
         blocks = [_Block(text) for text in _split(body.decode("utf-8"))]
-        if kind == "chat":
-            _chunks(blocks)
+        if api == "chat":
+            (_chunks if truncate else _malformed_chunks)(blocks)
         else:
-            _events(blocks)
+            (_events if truncate else _malformed_events)(blocks)
         return "".join(f"{block}\n\n" for block in blocks if block.kept).encode()
-    raise ValueError(f"a {media or 'untyped'} body is not a {kind} result")
+    raise ValueError(f"a {media or 'untyped'} body is not a {api} result")
 
 
 def _object(value: object) -> dict[str, Any]:
@@ -529,3 +545,102 @@ def _events(blocks: list[_Block]) -> None:
         elif block.type in ("response.completed", "response.incomplete"):
             data["type"] = "response.incomplete"
             data["response"] = _response(_object(data.get("response")))
+
+
+def _broken(arguments: str) -> str:
+    """The first half of a tool call's arguments, by code points."""
+    return arguments[: _half([arguments])]
+
+
+def _functions(holder: dict[str, Any]) -> list[tuple[object, dict[str, Any]]]:
+    """The functions of a Chat Completions message or delta with string
+    arguments, keyed by tool call index; the legacy function call has key None."""
+    calls = holder.get("tool_calls")
+    found: list[tuple[object, object]] = [
+        (call.get("index", 0), call.get("function"))
+        for call in (calls if isinstance(calls, list) else [])
+        if isinstance(call, dict)
+    ]
+    found.append((None, holder.get("function_call")))
+    return [
+        (key, function)
+        for key, function in found
+        if isinstance(function, dict) and isinstance(function.get("arguments"), str)
+    ]
+
+
+def _malformed_completion(document: dict[str, Any]) -> dict[str, Any]:
+    choices = document.get("choices")
+    if not isinstance(choices, list):
+        raise ValueError("a Chat Completions result has choices")
+    for choice in choices:
+        message = _object(choice).get("message")
+        for _, function in _functions(message) if isinstance(message, dict) else []:
+            function["arguments"] = _broken(function["arguments"])
+    return document
+
+
+def _malformed_response(document: dict[str, Any]) -> dict[str, Any]:
+    output = document.get("output")
+    if not isinstance(output, list):
+        raise ValueError("a Responses result has output")
+    for item in output:
+        if (
+            isinstance(item, dict)
+            and item.get("type") == "function_call"
+            and isinstance(item.get("arguments"), str)
+        ):
+            item["arguments"] = _broken(item["arguments"])
+    return document
+
+
+def _malformed_chunks(blocks: list[_Block]) -> None:
+    """Chat Completions chunks: half of each tool call's argument deltas."""
+    fragments = [
+        ((choice.get("index", 0), key), function)
+        for block in blocks
+        for choice in _choices(block)
+        for key, function in _functions(_delta(choice))
+    ]
+    texts: dict[object, list[str]] = {}
+    for key, function in fragments:
+        texts.setdefault(key, []).append(function["arguments"])
+    budget = {key: _half(parts) for key, parts in texts.items()}
+    for key, function in fragments:
+        kept = function["arguments"][: budget[key]]
+        budget[key] -= len(kept)
+        function["arguments"] = kept
+
+
+def _malformed_events(blocks: list[_Block]) -> None:
+    """Responses events: half of each function call's argument deltas, repeated
+    by its done events and the final response."""
+    deltas = [
+        block.data
+        for block in blocks
+        if block.data is not None
+        and block.type == "response.function_call_arguments.delta"
+        and isinstance(block.data.get("delta"), str)
+    ]
+    texts: dict[object, list[str]] = {}
+    for data in deltas:
+        texts.setdefault(data.get("output_index"), []).append(data["delta"])
+    budget = {key: _half(parts) for key, parts in texts.items()}
+    for data in deltas:
+        key = data.get("output_index")
+        kept = data["delta"][: budget[key]]
+        budget[key] -= len(kept)
+        data["delta"] = kept
+    for block in blocks:
+        event = block.data
+        if event is None:
+            continue
+        if block.type == "response.function_call_arguments.done":
+            if isinstance(event.get("arguments"), str):
+                event["arguments"] = _broken(event["arguments"])
+        elif block.type == "response.output_item.done":
+            item = event.get("item")
+            if isinstance(item, dict):
+                _malformed_response({"output": [item]})
+        elif block.type in ("response.completed", "response.incomplete"):
+            _malformed_response(_object(event.get("response")))

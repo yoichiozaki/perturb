@@ -87,6 +87,8 @@ def agents():
     Every host in HOSTS runs the shared experiment files with the same tools, prompts
     and scripted model on its own framework, in its own hash-locked environment, and
     must produce the evidence of the Agent Framework Python host on Chat Completions.
+    The malformed-call experiment is the exception: frameworks meet a tool call whose
+    arguments do not parse in different ways, and each host must show its own.
     """
     agents = ROOT / "integrations/agents"
     config = ["--config-file", ROOT / "python/pyproject.toml"]
@@ -151,6 +153,7 @@ def agents():
             for host, (folder, entry, _) in HOSTS.items()
         }
         definitions = {e: agents / f"{e}.json" for e, _ in EXPECTED}
+        definitions[MALFORMED] = agents / f"{MALFORMED}.json"
         # A call budget that runs out inside the second tool call stops the first
         # arm. Each framework handles a stop in its own tool loop; the evidence
         # must still be the same.
@@ -163,10 +166,19 @@ def agents():
         expected = {**EXPECTED, ("stop", "broken"): 3}
         runs = [
             (experiment, variant, api, host)
-            for experiment, variant in expected
+            for experiment, variant in [
+                *expected,
+                (MALFORMED, "broken"),
+                (MALFORMED, "fixed"),
+            ]
             for host, (_, _, apis) in HOSTS.items()
             for api in apis
         ]
+
+        def code(experiment, variant, host):
+            if experiment == MALFORMED:
+                return int(reaction(host, variant) == "dropped")
+            return expected[experiment, variant]
 
         def launch(key):
             experiment, variant, api, host = key
@@ -182,7 +194,7 @@ def agents():
                 folder,
             ]
             process = subprocess.run(command, stdout=subprocess.PIPE, timeout=300)
-            if process.returncode != expected[experiment, variant]:
+            if process.returncode != code(experiment, variant, host):
                 raise RuntimeError(command, process.returncode, process.stdout)
             record = json.loads((folder / "run.json").read_bytes())
             manifest = record.pop("manifest")
@@ -224,6 +236,25 @@ def agents():
                 run.verdict,
                 f"identical evidence from {hosts} framework, language and API hosts",
             )
+        # A tool call whose arguments do not parse: the hosts of one reaction agree.
+        groups = {}
+        for (e, v, api, host), record in records.items():
+            if e == MALFORMED:
+                seen = reacted(record)
+                assert seen == reaction(host, v), (v, api, host, seen)
+                groups.setdefault((v, seen), []).append(record)
+        for (variant, seen), members in sorted(groups.items()):
+            assert all(record == members[0] for record in members), (variant, seen)
+        for host in HOSTS:
+            reactions = {v: reaction(host, v) for v in ("broken", "fixed")}
+            print("agents", MALFORMED, host, reactions)
+        # Only on LangGraph do the variants differ: the fixed host answers the call.
+        output = OUT / "agents" / MALFORMED
+        dropped = read_record(output / "broken/chat/langgraph/python/run.json")
+        answered = read_record(output / "fixed/chat/langgraph/python/run.json")
+        report(answered, output / "fixed", dropped)
+        change = json.loads((output / "fixed/comparison.json").read_bytes())
+        assert change["verdict"] == "improved", change
         stopped = records["stop", "broken", "chat", REFERENCE]
         assert [r["outcome"] for r in stopped["results"]] == ["Aborted"], stopped
         for (e, _, api, host), record in records.items():
@@ -274,6 +305,45 @@ EXPECTED = {
     ("stale-status", "guarded"): 1,
     ("stale-status", "fixed"): 0,
 }
+# How each framework meets a tool call whose arguments do not parse, in the
+# malformed-call experiment: it enters the tool, which fails to bind them, and
+# returns the error to the model; it returns an error without running the tool; or
+# it drops the call and the run ends without an answer. LangGraph routes only the
+# calls that parsed, so the fixed LangGraph host answers the others itself.
+MALFORMED = "malformed-call"
+REACTIONS = {
+    "agent-framework/python": "entered",
+    "agent-framework/dotnet": "entered",
+    "foundry/python": "entered",
+    "openai-agents/python": "refused",
+    "semantic-kernel/dotnet": "refused",
+    "langgraph/python": "dropped",
+}
+
+
+def reaction(host, variant):
+    if (host, variant) == ("langgraph/python", "fixed"):
+        return "refused"
+    return REACTIONS[host]
+
+
+def reacted(record):
+    """How a host met the malformed call: the event after each injection."""
+    seen = set()
+    for result in record["results"]:
+        if result["arm"] == "control":
+            continue
+        events = result["events"]
+        (at,) = [i for i, e in enumerate(events) if e["kind"] == "inject"]
+        after = events[at + 1] if at + 1 < len(events) else None
+        if after is None:
+            seen.add("dropped")
+        else:
+            seen.add("refused" if after["name"] == "model" else "entered")
+    (only,) = seen
+    return only
+
+
 # The fixed run is compared with this variant. In stale-status the broken agent
 # never checks the status, so the replace rule misses and its failing treatments
 # are excluded from the rate; guarded exercises both faults.

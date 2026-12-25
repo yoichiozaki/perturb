@@ -5,11 +5,16 @@ using System.Text.Json.Nodes;
 
 namespace Perturb.Adapters;
 
-// What the truncate HTTP fault makes of a model response: the real one as if it had hit the output limit, with the
-// first half of its text by code points, no tool calls, and the API's length stop. conformance/truncate.json pins the
-// rules for both languages.
-internal static class Truncation
+// What the rewriting HTTP faults make of a model response. truncate: the real one as if it had hit the output limit,
+// with the first half of its text by code points, no tool calls, and the API's length stop. malformed_arguments: the
+// real one with the first half of each tool call's arguments. conformance/truncate.json and
+// conformance/malformed-arguments.json pin the rules for both languages.
+internal static class ModelResponses
 {
+    /// <summary>Kinds that rewrite the real response of a model API.</summary>
+    public static readonly FrozenSet<string> Kinds =
+        FrozenSet.Create(StringComparer.Ordinal, "malformed_arguments", "truncate");
+
     public const string Chat = "chat";
 
     public const string Responses = "responses";
@@ -18,7 +23,7 @@ internal static class Truncation
     private static readonly FrozenSet<string> Calls =
         FrozenSet.Create(StringComparer.Ordinal, "function_call", "custom_tool_call");
 
-    /// <summary>The API whose results truncate rewrites, by request path, or null.</summary>
+    /// <summary>The model API a request calls, by its path, or null.</summary>
     public static string? Api(Uri? uri)
     {
         var path = uri is null ? "" : uri.IsAbsoluteUri ? uri.AbsolutePath : uri.OriginalString.Split('?')[0];
@@ -27,22 +32,37 @@ internal static class Truncation
         return null;
     }
 
-    /// <summary>The truncated body; <see cref="FormatException"/> if it is not a result of the API.</summary>
-    public static byte[] Shorten(string api, string? mediaType, byte[] body)
+    /// <summary>The body as <paramref name="fault"/> rewrites it; <see cref="FormatException"/> if it is not a
+    /// result of the API.</summary>
+    public static byte[] Rewrite(string fault, string api, string? mediaType, byte[] body)
     {
         var media = (mediaType ?? "").Trim().ToLowerInvariant();
+        var truncate = fault == "truncate";
         try
         {
             if (media == "application/json")
             {
                 var document = Object(JsonNode.Parse(body));
-                return Encoding.UTF8.GetBytes((api == Chat ? Completion(document) : Response(document)).ToJsonString());
+                var rewritten = (api == Chat, truncate) switch
+                {
+                    (true, true) => Completion(document),
+                    (true, false) => MalformedCompletion(document),
+                    (false, true) => Response(document),
+                    (false, false) => MalformedResponse(document),
+                };
+                return Encoding.UTF8.GetBytes(rewritten.ToJsonString());
             }
             if (media == "text/event-stream")
             {
                 var blocks = Split(Encoding.UTF8.GetString(body)).Select(text => new Block(text)).ToList();
-                if (api == Chat) Chunks(blocks);
-                else Events(blocks);
+                Action<List<Block>> rewrite = (api == Chat, truncate) switch
+                {
+                    (true, true) => Chunks,
+                    (true, false) => MalformedChunks,
+                    (false, true) => Events,
+                    (false, false) => MalformedEvents,
+                };
+                rewrite(blocks);
                 return Encoding.UTF8.GetBytes(string.Concat(blocks.Where(b => b.Kept).Select(b => b + "\n\n")));
             }
         }
@@ -301,6 +321,90 @@ internal static class Truncation
                 case "response.completed" or "response.incomplete":
                     data["type"] = "response.incomplete";
                     Response(Object(data["response"]));
+                    break;
+            }
+        }
+    }
+
+    // The first half of a tool call's arguments, by code points.
+    private static string Broken(string arguments) => Prefix(arguments, Half([arguments]));
+
+    // The functions of a Chat Completions message or delta with string arguments, keyed by tool call index; the
+    // legacy function call has the key "function_call".
+    private static List<(string Key, JsonObject Function)> Functions(JsonObject holder)
+    {
+        List<(string, JsonNode?)> found = holder["tool_calls"] is JsonArray calls
+            ? calls.OfType<JsonObject>().Select(c => (c["index"]?.ToJsonString() ?? "0", c["function"])).ToList()
+            : [];
+        found.Add(("function_call", holder["function_call"]));
+        return found.Where(f => f.Item2 is JsonObject function && Text(function["arguments"]) is not null)
+            .Select(f => (f.Item1, (JsonObject)f.Item2!)).ToList();
+    }
+
+    private static JsonObject MalformedCompletion(JsonObject document)
+    {
+        if (document["choices"] is not JsonArray choices)
+            throw new FormatException("a Chat Completions result has choices");
+        foreach (var node in choices)
+            if (Object(node)["message"] is JsonObject message)
+                foreach (var (_, function) in Functions(message))
+                    function["arguments"] = Broken(Text(function["arguments"])!);
+        return document;
+    }
+
+    private static JsonObject MalformedResponse(JsonObject document)
+    {
+        if (document["output"] is not JsonArray output) throw new FormatException("a Responses result has output");
+        foreach (var item in output.OfType<JsonObject>())
+            if (Text(item["type"]) == "function_call" && Text(item["arguments"]) is { } arguments)
+                item["arguments"] = Broken(arguments);
+        return document;
+    }
+
+    // Chat Completions chunks: half of each tool call's argument deltas.
+    private static void MalformedChunks(List<Block> blocks)
+    {
+        var fragments = blocks.SelectMany(Choices)
+            .SelectMany(choice => Functions(Delta(choice)).Select(f => (Key: Index(choice) + "/" + f.Key, f.Function)))
+            .ToList();
+        var budget = fragments.GroupBy(f => f.Key)
+            .ToDictionary(g => g.Key, g => Half(g.Select(f => Text(f.Function["arguments"])!)));
+        foreach (var (key, function) in fragments)
+        {
+            var kept = Prefix(Text(function["arguments"])!, budget[key]);
+            budget[key] -= CodePoints(kept);
+            function["arguments"] = kept;
+        }
+    }
+
+    // Responses events: half of each function call's argument deltas, repeated by its done events and the final
+    // response.
+    private static void MalformedEvents(List<Block> blocks)
+    {
+        var deltas = blocks.Where(b => b.Type == "response.function_call_arguments.delta" &&
+            Text(b.Data!["delta"]) is not null).Select(b => b.Data!).ToList();
+        static string Key(JsonObject data) => data["output_index"]?.ToJsonString() ?? "null";
+        var budget = deltas.GroupBy(Key).ToDictionary(g => g.Key, g => Half(g.Select(d => Text(d["delta"])!)));
+        foreach (var data in deltas)
+        {
+            var kept = Prefix(Text(data["delta"])!, budget[Key(data)]);
+            budget[Key(data)] -= CodePoints(kept);
+            data["delta"] = kept;
+        }
+        foreach (var block in blocks)
+        {
+            if (block.Data is not { } data) continue;
+            switch (block.Type)
+            {
+                case "response.function_call_arguments.done" when Text(data["arguments"]) is { } arguments:
+                    data["arguments"] = Broken(arguments);
+                    break;
+                case "response.output_item.done" when data["item"] is JsonObject item:
+                    if (Text(item["type"]) == "function_call" && Text(item["arguments"]) is { } done)
+                        item["arguments"] = Broken(done);
+                    break;
+                case "response.completed" or "response.incomplete":
+                    MalformedResponse(Object(data["response"]));
                     break;
             }
         }

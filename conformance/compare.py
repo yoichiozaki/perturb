@@ -382,9 +382,11 @@ def verify_explorations():
     ] == ["cut", "truncate"] * 3
     # Both SDKs' adapter tests rewrite these responses alike; every case says
     # what it shows, and a null result is a defect.
-    truncate = json.loads(Path("conformance/truncate.json").read_bytes())
-    assert all(case["about"] for case in truncate["cases"])
-    assert sum(case["truncated"] is None for case in truncate["cases"]) == 2
+    for name in ("truncate", "malformed-arguments"):
+        rewrites = json.loads(Path(f"conformance/{name}.json").read_bytes())
+        assert rewrites["kind"] == name.replace("-", "_")
+        assert all(case["about"] for case in rewrites["cases"])
+        assert sum(case["rewritten"] is None for case in rewrites["cases"]) == 2
     golden = json.loads(Path("conformance/explore.golden.json").read_bytes())
     safety = Path("experiments/explore/refund.json")
     orders = Path("experiments/explore/cart.json")

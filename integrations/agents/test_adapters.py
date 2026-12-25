@@ -162,11 +162,13 @@ def test_a_cut_stream_yields_its_first_chunks_then_the_transport_error():
 
 
 ROOT = Path(__file__).resolve().parents[2]
-# What truncate makes of each response; the .NET adapter tests read the same file.
-TRUNCATE = json.loads((ROOT / "conformance/truncate.json").read_text(encoding="utf-8"))[
-    "cases"
+# What each rewriting fault makes of a response; the .NET adapter tests read the
+# same files.
+REWRITES = [
+    json.loads((ROOT / "conformance" / name).read_text(encoding="utf-8"))
+    for name in ("truncate.json", "malformed-arguments.json")
 ]
-CASES = {case["name"]: case for case in TRUNCATE}
+CASES = {case["name"]: case for case in REWRITES[0]["cases"]}
 STREAM = "text/event-stream"
 
 
@@ -223,8 +225,12 @@ def served(case):
     return handler
 
 
-@pytest.mark.parametrize("case", TRUNCATE, ids=lambda case: case["name"])
-def test_truncate_rewrites_each_response_as_the_conformance_file_says(case):
+@pytest.mark.parametrize(
+    ("kind", "case"),
+    [(file["kind"], case) for file in REWRITES for case in file["cases"]],
+    ids=lambda value: value if isinstance(value, str) else value["name"],
+)
+def test_rewriting_faults_change_each_response_as_the_conformance_files_say(kind, case):
     seen = {}
 
     async def scenario(session):
@@ -240,16 +246,16 @@ def test_truncate_rewrites_each_response_as_the_conformance_file_says(case):
         seen[arm] = (response.status_code, decode(case["type"], response.text))
         return {"done": 1}
 
-    plan = replace(PLAN, faults=(Fault("model", "truncate"),))
+    plan = replace(PLAN, faults=(Fault("model", kind),))
     control, treated = execute(plan, scenario, {"model": "call"}).results
     status = case.get("status", 200)
     assert (control.outcome, seen["control"]) == ("Passed", (status, case["body"]))
-    if case["truncated"] is None:
+    if case["rewritten"] is None:
         assert treated.outcome == "Infrastructure Error"
     else:
         assert (treated.outcome, seen["treatment"]) == (
             "Passed",
-            (status, case["truncated"]),
+            (status, case["rewritten"]),
         )
 
 
@@ -394,18 +400,22 @@ def test_exploration_cuts_and_truncates_every_model_call_unasked():
     broken = search(False)
     # The SDK retries a failed or timed-out request before the stream starts, so
     # only the cut and the truncation, which the transport offers, reach the agent.
+    # The answer has no tool call, so malformed arguments change nothing.
     assert short(broken) == [
         ["passed", "fail 1"],
         ["passed", "timeout 1"],
         ["violation", "cut 1"],
+        ["passed", "malformed_arguments 1"],
         ["violation", "truncate 1"],
         ["passed", "fail 1", "fail 2"],
         ["passed", "fail 1", "timeout 2"],
         ["violation", "fail 1", "cut 2"],
+        ["passed", "fail 1", "malformed_arguments 2"],
         ["violation", "fail 1", "truncate 2"],
         ["passed", "timeout 1", "fail 2"],
         ["passed", "timeout 1", "timeout 2"],
         ["violation", "timeout 1", "cut 2"],
+        ["passed", "timeout 1", "malformed_arguments 2"],
         ["violation", "timeout 1", "truncate 2"],
     ]
     assert broken.findings[0].faults == (
@@ -414,7 +424,7 @@ def test_exploration_cuts_and_truncates_every_model_call_unasked():
     _, treatment = broken.candidates[2].evidence
     assert treatment.metrics == {"complete": 0}
     fixed = search(True)
-    assert (fixed.verdict, len(fixed.candidates)) == ("passed", 20)
+    assert (fixed.verdict, len(fixed.candidates)) == ("passed", 25)
     document = json.dumps(broken.document(), indent=2) + "\n"
     assert document == EXPLORE_MODEL.read_text(encoding="utf-8")
 

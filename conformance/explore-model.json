@@ -217,6 +217,68 @@
       "faults": [
         {
           "operation": "model",
+          "kind": "malformed_arguments",
+          "agent": "agent",
+          "invocation": 1
+        }
+      ],
+      "verdict": "passed",
+      "treatments": {
+        "passed": 1,
+        "failed": 0,
+        "missed": 0
+      },
+      "issues": [],
+      "evidence": [
+        {
+          "trial": 1,
+          "arm": "control",
+          "outcome": "Passed",
+          "issues": [],
+          "metrics": {
+            "complete": 1
+          },
+          "events": [
+            {
+              "seq": 1,
+              "kind": "call",
+              "name": "model",
+              "agent": "agent",
+              "rule": 0
+            }
+          ]
+        },
+        {
+          "trial": 1,
+          "arm": "treatment",
+          "outcome": "Passed",
+          "issues": [],
+          "metrics": {
+            "complete": 1
+          },
+          "events": [
+            {
+              "seq": 1,
+              "kind": "call",
+              "name": "model",
+              "agent": "agent",
+              "rule": 0
+            },
+            {
+              "seq": 2,
+              "kind": "inject",
+              "name": "malformed_arguments",
+              "agent": "agent",
+              "rule": 1
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "faults": [
+        {
+          "operation": "model",
           "kind": "truncate",
           "agent": "agent",
           "invocation": 1
@@ -553,6 +615,88 @@
         },
         {
           "operation": "model",
+          "kind": "malformed_arguments",
+          "agent": "agent",
+          "invocation": 2
+        }
+      ],
+      "verdict": "passed",
+      "treatments": {
+        "passed": 1,
+        "failed": 0,
+        "missed": 0
+      },
+      "issues": [],
+      "evidence": [
+        {
+          "trial": 1,
+          "arm": "control",
+          "outcome": "Passed",
+          "issues": [],
+          "metrics": {
+            "complete": 1
+          },
+          "events": [
+            {
+              "seq": 1,
+              "kind": "call",
+              "name": "model",
+              "agent": "agent",
+              "rule": 0
+            }
+          ]
+        },
+        {
+          "trial": 1,
+          "arm": "treatment",
+          "outcome": "Passed",
+          "issues": [],
+          "metrics": {
+            "complete": 1
+          },
+          "events": [
+            {
+              "seq": 1,
+              "kind": "call",
+              "name": "model",
+              "agent": "agent",
+              "rule": 0
+            },
+            {
+              "seq": 2,
+              "kind": "inject",
+              "name": "fail",
+              "agent": "agent",
+              "rule": 1
+            },
+            {
+              "seq": 3,
+              "kind": "call",
+              "name": "model",
+              "agent": "agent",
+              "rule": 0
+            },
+            {
+              "seq": 4,
+              "kind": "inject",
+              "name": "malformed_arguments",
+              "agent": "agent",
+              "rule": 2
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "faults": [
+        {
+          "operation": "model",
+          "kind": "fail",
+          "agent": "agent",
+          "invocation": 1
+        },
+        {
+          "operation": "model",
           "kind": "truncate",
           "agent": "agent",
           "invocation": 2
@@ -886,6 +1030,88 @@
               "seq": 4,
               "kind": "inject",
               "name": "cut",
+              "agent": "agent",
+              "rule": 2
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "faults": [
+        {
+          "operation": "model",
+          "kind": "timeout",
+          "agent": "agent",
+          "invocation": 1
+        },
+        {
+          "operation": "model",
+          "kind": "malformed_arguments",
+          "agent": "agent",
+          "invocation": 2
+        }
+      ],
+      "verdict": "passed",
+      "treatments": {
+        "passed": 1,
+        "failed": 0,
+        "missed": 0
+      },
+      "issues": [],
+      "evidence": [
+        {
+          "trial": 1,
+          "arm": "control",
+          "outcome": "Passed",
+          "issues": [],
+          "metrics": {
+            "complete": 1
+          },
+          "events": [
+            {
+              "seq": 1,
+              "kind": "call",
+              "name": "model",
+              "agent": "agent",
+              "rule": 0
+            }
+          ]
+        },
+        {
+          "trial": 1,
+          "arm": "treatment",
+          "outcome": "Passed",
+          "issues": [],
+          "metrics": {
+            "complete": 1
+          },
+          "events": [
+            {
+              "seq": 1,
+              "kind": "call",
+              "name": "model",
+              "agent": "agent",
+              "rule": 0
+            },
+            {
+              "seq": 2,
+              "kind": "inject",
+              "name": "timeout",
+              "agent": "agent",
+              "rule": 1
+            },
+            {
+              "seq": 3,
+              "kind": "call",
+              "name": "model",
+              "agent": "agent",
+              "rule": 0
+            },
+            {
+              "seq": 4,
+              "kind": "inject",
+              "name": "malformed_arguments",
               "agent": "agent",
               "rule": 2
             }
@@ -982,11 +1208,11 @@
   ],
   "findings": [
     3,
-    4,
-    7,
+    5,
     8,
-    11,
-    12
+    10,
+    13,
+    15
   ],
   "varied": [],
   "design": {

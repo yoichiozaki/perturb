@@ -175,19 +175,22 @@ public sealed class AdapterTests
         Assert.All(run.Results, result => Assert.Equal("Passed", result.Outcome));
     }
 
-    // What truncate makes of each response; the Python adapter tests read the same file.
-    private static readonly JsonArray TruncateCases =
-        JsonNode.Parse(File.ReadAllText(Conformance("truncate.json")))!["cases"]!.AsArray();
+    // What each rewriting fault makes of a response; the Python adapter tests read the same files.
+    private static readonly JsonObject[] Rewrites = new[] { "truncate.json", "malformed-arguments.json" }
+        .Select(name => JsonNode.Parse(File.ReadAllText(Conformance(name)))!.AsObject()).ToArray();
 
-    public static TheoryData<string> TruncateCaseNames()
+    public static TheoryData<string, string> RewriteCases()
     {
-        var names = new TheoryData<string>();
-        foreach (var name in TruncateCases.Select(c => (string)c!["name"]!)) names.Add(name);
-        return names;
+        var cases = new TheoryData<string, string>();
+        foreach (var file in Rewrites)
+            foreach (var name in file["cases"]!.AsArray().Select(c => (string)c!["name"]!))
+                cases.Add((string)file["kind"]!, name);
+        return cases;
     }
 
-    private static JsonObject Case(string name) =>
-        TruncateCases.OfType<JsonObject>().Single(c => (string?)c["name"] == name);
+    private static JsonObject Case(string name, string kind = "truncate") => Rewrites
+        .Single(file => (string?)file["kind"] == kind)["cases"]!.AsArray().OfType<JsonObject>()
+        .Single(c => (string?)c["name"] == name);
 
     private const string Stream = "text/event-stream";
 
@@ -246,14 +249,14 @@ public sealed class AdapterTests
         Assert.True(JsonNode.DeepEquals(expected, actual), actual?.ToJsonString());
 
     [Theory]
-    [MemberData(nameof(TruncateCaseNames))]
-    public async Task TruncateRewritesEachResponseAsTheConformanceFileSays(string name)
+    [MemberData(nameof(RewriteCases))]
+    public async Task RewritingFaultsChangeEachResponseAsTheConformanceFilesSay(string kind, string name)
     {
-        var @case = Case(name);
+        var @case = Case(name, kind);
         var media = (string)@case["type"]!;
         var status = (int?)@case["status"] ?? 200;
         var seen = new Dictionary<string, (int Status, JsonNode? Body)>();
-        var run = await Execute(Plan(new Fault("model", "truncate")), new() { ["model"] = OperationKind.Call },
+        var run = await Execute(Plan(new Fault("model", kind)), new() { ["model"] = OperationKind.Call },
             async (trial, ct) =>
             {
                 using var client = new HttpClient(new FaultHttpHandler(trial, new Served(@case)));
@@ -270,14 +273,14 @@ public sealed class AdapterTests
         Assert.Equal("Passed", run.Results[0].Outcome);
         Assert.Equal(status, seen["control"].Status);
         SameJson(@case["body"], seen["control"].Body);
-        if (@case["truncated"] is null)
+        if (@case["rewritten"] is null)
         {
             Assert.Equal("Infrastructure Error", run.Results[1].Outcome);
             return;
         }
         Assert.Equal("Passed", run.Results[1].Outcome);
         Assert.Equal(status, seen["treatment"].Status);
-        SameJson(@case["truncated"], seen["treatment"].Body);
+        SameJson(@case["rewritten"], seen["treatment"].Body);
     }
 
 #pragma warning disable OPENAI001
@@ -408,26 +411,29 @@ public sealed class AdapterTests
             [new Check("min", "complete", 1)]);
         var broken = await runner.ExploreAsync(plan, "broken");
         // The SDK retries a failed or timed-out request before the stream starts, so only the cut and the truncation,
-        // which the handler offers, reach the agent.
+        // which the handler offers, reach the agent. The answer has no tool call, so malformed arguments change nothing.
         Assert.Equal(
         [
             ["passed", "fail 1"],
             ["passed", "timeout 1"],
             ["violation", "cut 1"],
+            ["passed", "malformed_arguments 1"],
             ["violation", "truncate 1"],
             ["passed", "fail 1", "fail 2"],
             ["passed", "fail 1", "timeout 2"],
             ["violation", "fail 1", "cut 2"],
+            ["passed", "fail 1", "malformed_arguments 2"],
             ["violation", "fail 1", "truncate 2"],
             ["passed", "timeout 1", "fail 2"],
             ["passed", "timeout 1", "timeout 2"],
             ["violation", "timeout 1", "cut 2"],
+            ["passed", "timeout 1", "malformed_arguments 2"],
             ["violation", "timeout 1", "truncate 2"]
         ], broken.Candidates.Select(c => (string[])[c.Verdict, .. c.Faults.Select(f => $"{f.Kind} {f.Invocation}")]));
         Assert.Equal([new Fault("model", "cut", "agent", Invocation: 1)], broken.Findings[0].Faults);
         Assert.Equal(0, broken.Candidates[2].Evidence[1].Metrics["complete"]);
         var fixedAgent = await runner.ExploreAsync(plan, "fixed");
-        Assert.Equal(("passed", 20), (fixedAgent.Verdict, fixedAgent.Candidates.Count));
+        Assert.Equal(("passed", 25), (fixedAgent.Verdict, fixedAgent.Candidates.Count));
         // The Python adapter tests write the same document.
         Assert.Equal(File.ReadAllText(Conformance("explore-model.json")).ReplaceLineEndings("\n"),
             broken.ToJson().ReplaceLineEndings("\n") + "\n");

@@ -1,5 +1,6 @@
 {
-  "about": "What the truncate fault of FaultTransport and FaultHttpHandler makes of a real model response. Both adapter test suites serve each body, apply truncate, and compare the result with 'truncated' after parsing: JSON for application/json, server-sent events for text/event-stream, text otherwise. A null 'truncated' means the arm ends as Infrastructure Error.",
+  "about": "What the truncate fault of FaultTransport and FaultHttpHandler makes of a real model response. Both adapter test suites serve each body, apply truncate, and compare the result with 'rewritten' after parsing: JSON for application/json, server-sent events for text/event-stream, text otherwise. A null 'rewritten' means the arm ends as Infrastructure Error.",
+  "kind": "truncate",
   "cases": [
     {
       "name": "chat",
@@ -45,7 +46,7 @@
           "total_tokens": 14
         }
       },
-      "truncated": {
+      "rewritten": {
         "id": "c",
         "object": "chat.completion",
         "created": 0,
@@ -111,7 +112,7 @@
           "total_tokens": 14
         }
       },
-      "truncated": {
+      "rewritten": {
         "id": "c",
         "object": "chat.completion",
         "created": 0,
@@ -285,7 +286,7 @@
           "data": "[DONE]"
         }
       ],
-      "truncated": [
+      "rewritten": [
         {
           "data": {
             "id": "c",
@@ -465,7 +466,7 @@
           "data": "[DONE]"
         }
       ],
-      "truncated": [
+      "rewritten": [
         {
           "data": {
             "id": "c",
@@ -580,7 +581,7 @@
           "total_tokens": 14
         }
       },
-      "truncated": {
+      "rewritten": {
         "id": "resp_1",
         "object": "response",
         "created_at": 0,
@@ -873,7 +874,7 @@
           }
         }
       ],
-      "truncated": [
+      "rewritten": [
         {
           "event": "response.created",
           "data": {
@@ -1067,7 +1068,7 @@
           "code": "429"
         }
       },
-      "truncated": {
+      "rewritten": {
         "error": {
           "message": "slow down",
           "type": "rate_limit",
@@ -1084,7 +1085,7 @@
         "object": "list",
         "data": []
       },
-      "truncated": null
+      "rewritten": null
     },
     {
       "name": "unreadable-body",
@@ -1092,7 +1093,7 @@
       "path": "/v1/chat/completions",
       "type": "text/plain",
       "body": "one two three four",
-      "truncated": null
+      "rewritten": null
     }
   ]
 }

@@ -20,8 +20,10 @@ namespace Perturb.Adapters;
 /// events and then fails, and a client that reads the whole body fails as on a lost connection. <c>truncate</c>
 /// returns the real response to a Chat Completions or Responses request as if it had hit the output limit: the first
 /// half of its text, by code points, no tool calls, and the length stop (<c>finish_reason</c> <c>length</c>;
-/// <c>status</c> <c>incomplete</c> for <c>max_output_tokens</c>), streamed or not. A real error response passes
-/// unchanged; on any other request, or a body that is not the API's result, the arm ends as Infrastructure Error. With
+/// <c>status</c> <c>incomplete</c> for <c>max_output_tokens</c>), streamed or not. <c>malformed_arguments</c> returns the same real response with the arguments of every tool call cut to
+/// their first half, so they no longer parse; text, stop reason and a response without tool calls are unchanged. For
+/// both, a real error response passes unchanged; on any other request, or a body that is not the API's result, the
+/// arm ends as Infrastructure Error. With
 /// <c>errorNote</c>, a real response with status 400 or above, or a real exception other than a cancellation,
 /// records that note; injected faults never do. A cancellation, including the <see cref="HttpClient"/> timeout, is
 /// not noted, because the handler cannot tell it from the caller's own. Notes do not affect rules or checks.
@@ -42,7 +44,7 @@ public sealed class FaultHttpHandler : DelegatingHandler
     private readonly string? errorNote;
 
     // The request in flight in this async flow: its operation, the model API it calls, if any, and the fault that
-    // rewrites its response (cut or truncate). A fault handler marks that fault on this object.
+    // rewrites its response (cut, truncate or malformed_arguments). A fault handler marks that fault on this object.
     private sealed class Flight(string operation, string? api)
     {
         public string Operation { get; } = operation;
@@ -54,11 +56,12 @@ public sealed class FaultHttpHandler : DelegatingHandler
 
     private static readonly AsyncLocal<Flight?> Sending = new();
 
-    // Exploration tries these kinds at every request of a handler: truncate only where the request calls a model API.
-    // The status kinds are left to the fail signal, which returns 500 at the same place.
+    // Exploration tries these kinds at every request of a handler: the rewrites only where the request calls a model
+    // API. The status kinds are left to the fail signal, which returns 500 at the same place.
     private static readonly FrozenSet<string> Offers = FrozenSet.Create(StringComparer.Ordinal, "cut");
 
-    private static readonly FrozenSet<string> ModelOffers = FrozenSet.Create(StringComparer.Ordinal, "cut", "truncate");
+    private static readonly FrozenSet<string> ModelOffers =
+        FrozenSet.Create(StringComparer.Ordinal, ["cut", .. ModelResponses.Kinds]);
 
     /// <summary>Pass to the <see cref="Runner"/> to enable the custom HTTP fault kinds.</summary>
     public static IReadOnlyDictionary<string, FaultHandler> Faults { get; } = new Dictionary<string, FaultHandler>
@@ -68,6 +71,7 @@ public sealed class FaultHttpHandler : DelegatingHandler
         ["overloaded"] = Signal,
         ["cut"] = Signal,
         ["truncate"] = Signal,
+        ["malformed_arguments"] = Signal,
     };
 
     public FaultHttpHandler(Trial trial, HttpMessageHandler inner, string operation = "model", string agent = "agent",
@@ -86,7 +90,7 @@ public sealed class FaultHttpHandler : DelegatingHandler
     protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request,
         CancellationToken cancellationToken)
     {
-        var flight = new Flight(operation, Truncation.Api(request.RequestUri));
+        var flight = new Flight(operation, ModelResponses.Api(request.RequestUri));
         Sending.Value = flight;
         try
         {
@@ -109,7 +113,8 @@ public sealed class FaultHttpHandler : DelegatingHandler
             return flight.Effect switch
             {
                 "cut" => await CutAsync(response, cancellationToken).ConfigureAwait(false),
-                "truncate" => await TruncateAsync(response, flight.Api!, cancellationToken).ConfigureAwait(false),
+                "truncate" or "malformed_arguments" =>
+                    await RewriteAsync(response, flight, cancellationToken).ConfigureAwait(false),
                 _ => response,
             };
         }
@@ -145,33 +150,34 @@ public sealed class FaultHttpHandler : DelegatingHandler
         if (flight is null || flight.Operation != context.Fault.Operation)
             throw new InvalidOperationException($"Fault kind '{context.Fault.Kind}' acts on an HTTP response, so " +
                 $"'{context.Fault.Operation}' must be the operation of a FaultHttpHandler.");
-        if (context.Fault.Kind == "truncate" && flight.Api is null)
-            throw new InvalidOperationException("Fault kind 'truncate' rewrites a Chat Completions or Responses " +
+        var kind = context.Fault.Kind;
+        if (ModelResponses.Kinds.Contains(kind) && flight.Api is null)
+            throw new InvalidOperationException($"Fault kind '{kind}' rewrites a Chat Completions or Responses " +
                 "result, and this request calls neither.");
-        if (context.Fault.Kind is not ("cut" or "truncate")) return ValueTask.FromResult(FaultEffect.Fail);
+        if (kind != "cut" && !ModelResponses.Kinds.Contains(kind)) return ValueTask.FromResult(FaultEffect.Fail);
         flight.Effect = context.Fault.Kind;
         return ValueTask.FromResult(FaultEffect.Continue);
     }
 
-    // The real response as if it had hit the output limit.
-    private async Task<HttpResponseMessage> TruncateAsync(HttpResponseMessage response, string api,
+    // The real response, rewritten by the flight's fault.
+    private async Task<HttpResponseMessage> RewriteAsync(HttpResponseMessage response, Flight flight,
         CancellationToken cancellationToken)
     {
-        if (!response.IsSuccessStatusCode) return response;
+        if (!response.IsSuccessStatusCode || flight.Api is null) return response;
         var real = response.Content;
         var body = await real.ReadAsByteArrayAsync(cancellationToken).ConfigureAwait(false);
-        byte[] shortened;
+        byte[] rewritten;
         try
         {
-            shortened = Truncation.Shorten(api, real.Headers.ContentType?.MediaType, body);
+            rewritten = ModelResponses.Rewrite(flight.Effect!, flight.Api, real.Headers.ContentType?.MediaType, body);
         }
         catch (FormatException e)
         {
             throw trial.Fail(new InvalidOperationException(
-                $"Fault kind 'truncate' cannot rewrite this response: {e.Message}", e));
+                $"Fault kind '{flight.Effect}' cannot rewrite this response: {e.Message}", e));
         }
         // The body is decoded and has a new length.
-        var content = new ByteArrayContent(shortened);
+        var content = new ByteArrayContent(rewritten);
         foreach (var header in real.Headers)
             if (header.Key is not ("Content-Length" or "Content-Encoding"))
                 content.Headers.TryAddWithoutValidation(header.Key, header.Value);

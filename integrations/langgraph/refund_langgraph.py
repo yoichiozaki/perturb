@@ -7,7 +7,9 @@ wraps the tool functions before the ``ToolNode`` turns them into LangChain tools
 ``FaultTransport`` sits under the ``openai`` client of ``ChatOpenAI``. With ``--model
 scripted`` the records must equal the Agent Framework host's; ``conformance/adapters.py``
 checks that. LangSmith tracing is switched off whatever the environment says, so the
-host sends nothing to LangSmith.
+host sends nothing to LangSmith. LangGraph routes only the tool calls whose arguments
+parsed; the fixed variant also answers the others with an error, so a malformed call
+reaches the model instead of ending the run.
 """
 
 from __future__ import annotations
@@ -24,11 +26,17 @@ from typing import Any, cast
 import httpx2
 import langsmith
 import openai
-from langchain_core.messages import AnyMessage, HumanMessage, SystemMessage
+from langchain_core.messages import (
+    AIMessage,
+    AnyMessage,
+    HumanMessage,
+    SystemMessage,
+    ToolMessage,
+)
 from langchain_openai import ChatOpenAI
 from langgraph.errors import GraphRecursionError
-from langgraph.graph import START, MessagesState, StateGraph
-from langgraph.prebuilt import ToolNode, tools_condition
+from langgraph.graph import END, START, MessagesState, StateGraph
+from langgraph.prebuilt import ToolNode
 from perturb import Capability, Experiment, Session, fingerprint, run
 from perturb.adapters.tools import instrument
 from perturb.adapters.transport import INTERVENTIONS, FaultTransport
@@ -309,13 +317,46 @@ def scenario(variant: str, api: str) -> Callable[[Session], Awaitable[dict[str, 
         async def agent(state: MessagesState) -> dict[str, list[AnyMessage]]:
             return {"messages": [await model.ainvoke([system, *state["messages"]])]}
 
+        def calls(state: MessagesState) -> AIMessage:
+            return next(
+                m for m in reversed(state["messages"]) if isinstance(m, AIMessage)
+            )
+
+        def unparsed(state: MessagesState) -> bool:
+            return variant == "fixed" and bool(calls(state).invalid_tool_calls)
+
+        def after_agent(state: MessagesState) -> str:
+            # As tools_condition: a tool call whose arguments did not parse is in
+            # invalid_tool_calls, not tool_calls, so without the fixed variant's
+            # refusal the run ends there.
+            if calls(state).tool_calls:
+                return "tools"
+            return "refuse" if unparsed(state) else END
+
+        async def refuse(state: MessagesState) -> dict[str, list[AnyMessage]]:
+            """Answer every tool call whose arguments did not parse."""
+            return {
+                "messages": [
+                    ToolMessage(
+                        f"Error: the arguments of {call['name']} are not valid JSON.",
+                        tool_call_id=call["id"] or "",
+                        status="error",
+                    )
+                    for call in calls(state).invalid_tool_calls
+                ]
+            }
+
         graph = StateGraph(MessagesState)
         graph.add_node("agent", agent)
         # LangGraph re-raises tool exceptions by default; return them to the model.
         graph.add_node("tools", ToolNode(tools, handle_tool_errors=True))
+        graph.add_node("refuse", refuse)
         graph.add_edge(START, "agent")
-        graph.add_conditional_edges("agent", tools_condition)
-        graph.add_edge("tools", "agent")
+        graph.add_conditional_edges("agent", after_agent, ["tools", "refuse", END])
+        graph.add_conditional_edges(
+            "tools", lambda state: "refuse" if unparsed(state) else "agent"
+        )
+        graph.add_edge("refuse", "agent")
         loop = graph.compile()
         for attempt in range(2):
             try:
