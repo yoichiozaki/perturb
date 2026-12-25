@@ -36,6 +36,9 @@ The integration hosts, tests and benchmarks are not shipped in any package. They
 | langgraph, langgraph-prebuilt | 1.3.4, 1.1.3 | MIT |
 | langchain-core, langchain-openai, langsmith | 1.9.5, 1.8.11, 0.18.0 | MIT |
 | Microsoft.SemanticKernel.Core, .Abstractions, .Connectors.OpenAI | 1.83.0 | MIT |
+| agent-framework-foundry, azure-ai-projects, azure-storage-blob | 2.1.0, 2.12.1, 12.31.1 | MIT |
+| aiohttp | 3.14.5 | Apache-2.0 AND MIT |
+| httpx | 0.29.0 | BSD-3-Clause |
 | xunit | 2.9.3 | Apache-2.0 |
 | Microsoft.NET.Test.Sdk | 17.14.1 | MIT |
 

@@ -8,7 +8,7 @@ Perturb finds this kind of defect before production. It runs your agent twice pe
 
 Perturb has native SDKs for **Python** and **C#** with one shared experiment format. Neither SDK needs the other language, a server or an account.
 
-**Works with:** Microsoft Agent Framework in both languages, the OpenAI SDKs and Azure OpenAI, run against live model deployments; the OpenAI Agents SDK, LangGraph, Semantic Kernel, Microsoft.Extensions.AI, the Model Context Protocol, OpenTelemetry and pytest, run offline with the real framework code and a scripted model. Hosted agent services, and LangChain agents outside LangGraph, have not been tested. [Integrations](docs/integrations.md) has the details.
+**Works with:** Microsoft Agent Framework in both languages, the OpenAI SDKs and Azure OpenAI, run against live model deployments; the OpenAI Agents SDK, LangGraph, Semantic Kernel, Microsoft Foundry prompt agents, Microsoft.Extensions.AI, the Model Context Protocol, OpenTelemetry and pytest, run offline with the real framework code and a scripted model. On a hosted agent service Perturb reaches the client-side tools and HTTP traffic only. LangChain agents outside LangGraph have not been tested. [Integrations](docs/integrations.md) has the details.
 
 ## What it shows on a real model
 

@@ -20,7 +20,8 @@ Perturb connects to an agent at two seams: the **tool call**, where side effects
 | LangGraph with LangChain tools | `instrument` before `ToolNode(tools, handle_tool_errors=True)`, `FaultTransport` under `ChatOpenAI(http_async_client=...)` | n/a | Offline, `langgraph` 1.3.4 and `langchain-openai` 1.8.11, both APIs. Identical records ([`integrations/langgraph`](../integrations/langgraph)). Not run live. |
 | Semantic Kernel with automatic function calling | n/a | `trial.Instrument`, then `AsKernelFunction`; `FaultHttpHandler` as the transport of the `OpenAIClient` | Offline, `Microsoft.SemanticKernel.Connectors.OpenAI` 1.83.0, Chat Completions. Identical records ([`integrations/semantic_kernel`](../integrations/semantic_kernel)). Not run live. |
 | LangChain agents outside LangGraph, other Python frameworks | `instrument` fits any framework that builds tools from async functions | n/a | Not tested. |
-| Microsoft Foundry Agent Service and other hosted agent runtimes | Not tested | Not tested | Tools that run inside the service are out of reach. Only client-side function tools and the client's HTTP traffic could be wrapped. |
+| Microsoft Foundry Agent Service, prompt agents | `FoundryAgent` with `PerturbMiddleware`; `FaultTransport` through an `AIProjectClient` subclass | Not tested; `Microsoft.Agents.AI.Foundry` is a preview package | Offline, `agent-framework-foundry` 2.1.0 and `azure-ai-projects` 2.12.1, against a scripted stand-in for the project's Responses endpoint. Records identical to the Agent Framework host's ([`integrations/foundry`](../integrations/foundry), [details](#microsoft-foundry-agent-service)). Not run live. Tools that run inside the service are out of reach. |
+| Foundry hosted (container) agents and other hosted agent runtimes | Not tested | Not tested | Only client-side function tools and the client's HTTP traffic could be wrapped. |
 | A2A, gRPC, generic HTTP proxy | Not supported | Not supported | Wrap the client call as an explicit operation. |
 
 The core packages contain none of these SDKs. Python adapters need the `agent-framework` extra; `Perturb.Extensions.AI` depends only on `Microsoft.Extensions.AI`. `conformance/fitness.py` fails the build if the core imports an adapter or an adapter imports another vendor.
@@ -81,6 +82,25 @@ dotnet run --project integrations\semantic_kernel -- integrations\agents\ack-los
 ```
 
 The OpenAI Agents SDK host runs the same way from `integrations\openai_agents`. The Python hosts accept `--api responses`.
+
+### Microsoft Foundry Agent Service
+
+A Foundry prompt agent keeps its instructions and tool declarations in the service. The client sends only the conversation and an `agent_reference`; when the model calls a function tool, the service returns the call, the client runs the tool and sends the result back. Perturb reaches exactly that client side:
+
+- **Function tools** run in the client, so Agent Framework's `FoundryAgent(tools=..., middleware=[PerturbMiddleware(...)])` routes them through the session like any Agent Framework tool.
+- **Model traffic** goes through the project's OpenAI client, which `FoundryAgent` takes from `project_client.get_openai_client()`. [`PerturbProject`](../integrations/foundry/refund_foundry.py) subclasses `AIProjectClient` and adds `http_client` with a `FaultTransport`, so injected 429s and timeouts reach the agent as they would from the service.
+- **Out of reach:** tools that run inside the service, such as code interpreter, file search or MCP tools that the service calls; the service's own model calls; and anything a hosted (container) agent does on the server. A fault there needs the service's own fault injection or a stand-in for the downstream system.
+
+[`integrations/foundry`](../integrations/foundry) runs the refund agent this way. Each variant is its own prompt agent, `perturb-refund-broken`, `-guarded` and `-fixed`, whose definition the host builds from its own prompts and tool schemas. Offline, a scripted stand-in for the project's `/openai/v1/responses` endpoint holds those definitions, stores responses for `previous_response_id`, and rejects what the service rejects: tool declarations, instructions or `tool_choice` sent with an agent reference. `conformance/adapters.py` requires the records to equal the Agent Framework Python host's on the Responses API, including its settlement call after a failed model request. The stand-in does not model authentication, conversation objects, hosted agents or server-side tools.
+
+The live path has not been run. With a Foundry project and a model deployment in it, create `.venv-foundry` from `integrations\foundry\requirements.lock` as shown above, sign in with `az login`, then:
+
+```powershell
+.\.venv-foundry\Scripts\python integrations\foundry\refund_foundry.py --project https://<resource>.services.ai.azure.com/api/projects/<project> --provision <deployment>
+.\.venv-foundry\Scripts\python integrations\foundry\refund_foundry.py integrations\agents\ack-loss.json --variant broken --project https://<resource>.services.ai.azure.com/api/projects/<project> --out out\foundry-broken
+```
+
+`--provision` creates a version of each variant's agent. The manifest records the agent name, but not its version or model deployment, which live in the service.
 
 The Python hosts wrap their tool functions with `perturb.adapters.tools.instrument`, which keeps each function's name, signature and docstring, so the framework builds the same tool schema. The Semantic Kernel host wraps `AIFunction` tools with `trial.Instrument` and turns them into kernel functions with `AsKernelFunction`. The frameworks differ where it matters to an experiment:
 

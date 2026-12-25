@@ -102,8 +102,10 @@ def agents():
         ]
         if folder == "agents":
             checks.insert(0, [*config, ROOT / "python/perturb"])
+        # Concurrent mypy processes must not share a cache directory.
+        cache = ["--cache-dir", Path(scratch).with_name(f"{folder}.mypy_cache")]
         for check in checks:
-            subprocess.run([python, "-m", "mypy", *check], check=True)
+            subprocess.run([python, "-m", "mypy", *cache, *check], check=True)
         return python
 
     with TemporaryDirectory() as scratch:
@@ -189,9 +191,10 @@ def agents():
             return record
 
         # The model-outage runs spend most of their time in SDK retry backoff, so
-        # they start first and the short runs fill the remaining workers.
+        # they all start at once and the short runs fill the remaining workers.
         runs.sort(key=lambda key: key[0] != "model-outage")
-        with ThreadPoolExecutor(max_workers=18) as pool:
+        waiting = sum(key[0] == "model-outage" for key in runs)
+        with ThreadPoolExecutor(max_workers=waiting + 4) as pool:
             records = dict(zip(runs, pool.map(launch, runs), strict=True))
         before = {}
         for experiment, variant in EXPECTED:
@@ -199,7 +202,7 @@ def agents():
             for (e, v, api, host), record in records.items():
                 if (e, v) != (experiment, variant):
                     continue
-                if (api, host) == ("responses", REFERENCE) and e == "model-outage":
+                if api == "responses" and host in SETTLES and e == "model-outage":
                     record = unsettled(record)
                 # Same evidence on every framework, language and model API, apart
                 # from the Agent Framework Python settlement call.
@@ -241,14 +244,21 @@ HOSTS = {
     ),
     "langgraph/python": ("langgraph", "refund_langgraph.py", ("chat", "responses")),
     "semantic-kernel/dotnet": ("semantic_kernel", "RefundSemanticKernel", ("chat",)),
+    # A Foundry prompt agent: the service owns the prompt and tool declarations,
+    # and the client runs the function tools.
+    "foundry/python": ("foundry", "refund_foundry.py", ("responses",)),
 }
 REFERENCE = "agent-framework/python"
+# Hosts built on Agent Framework Python, which settles pending tool results after a
+# failed model request on the Responses API.
+SETTLES = {"agent-framework/python", "foundry/python"}
 # The framework package each host must record in its manifest.
 FRAMEWORKS = {
     "agent-framework": ("agent-framework-core ", "Microsoft.Agents.AI "),
     "openai-agents": "openai-agents ",
     "langgraph": "langgraph ",
     "semantic-kernel": "Microsoft.SemanticKernel ",
+    "foundry": "agent-framework-foundry ",
 }
 
 

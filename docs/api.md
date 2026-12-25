@@ -139,6 +139,8 @@ result = await run(plan, scenario, target="agent-refund", operations=OPERATIONS,
 
 [`integrations/agents/refund_agent.py`](../integrations/agents/refund_agent.py) is a complete host that uses both adapters with a scripted or live Azure OpenAI model.
 
+For a Microsoft Foundry prompt agent, give `FoundryAgent` the same middleware and a `project_client` whose `get_openai_client` adds an `http_client` over `FaultTransport`; [`integrations/foundry`](../integrations/foundry) shows the subclass. Only the client side is reachable: the function tools the client runs and its HTTP traffic ([integrations](integrations.md#microsoft-foundry-agent-service)).
+
 ## C#
 
 Reference the `Perturb` package for the engine and `Perturb.Extensions.AI` for tools that run through `Microsoft.Extensions.AI`. The `Perturb.Cli` tool runs the built-in scenarios only.
