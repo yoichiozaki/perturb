@@ -220,7 +220,7 @@ namespace Perturb.Cli
             var exploration = await runner.ExploreAsync(LoadExperiment(args[1], runner), variant, depth, budget, token);
             Reports.WriteExploration(exploration, directory);
             foreach (var line in Findings(exploration)) Console.WriteLine(line);
-            Console.WriteLine(Path.Combine(directory, "explore.json"));
+            Console.WriteLine(Path.Combine(directory, "explore.html"));
             return exploration.ExitCode;
         }
 

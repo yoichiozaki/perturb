@@ -77,6 +77,15 @@ def test_explore_rediscovers_the_lost_acknowledgement_from_a_safety_check_alone(
     )
     assert (finding.checks, finding.hypothesis) == (SAFETY.checks, SAFETY.hypothesis)
     assert broken.candidates[4].issues == ("check-1",)
+    # The evidence shows the retry that refunded twice, and how a pass recovered.
+    control, treatment = broken.candidates[4].evidence
+    assert (control.outcome, treatment.outcome) == ("Passed", "Failed")
+    assert (control.metrics["refunds"], treatment.metrics["refunds"]) == (1, 2)
+    assert [e.kind for e in treatment.events].count("inject") == 1
+    assert [(r.trial, r.arm, r.outcome) for r in broken.candidates[0].evidence] == [
+        (1, "control", "Passed"),
+        (1, "treatment", "Passed"),
+    ]
     # The finding reproduces on its own, and the reconciling agent passes it.
     for variant, verdict in (("broken", "violation"), ("fixed", "passed")):
         workload, ops = builtin("refund", variant)
@@ -247,6 +256,61 @@ def test_a_failing_control_ends_the_search_before_any_fault():
     )
 
 
+def test_evidence_is_the_first_trial_that_shows_the_verdict():
+    async def value():
+        return "ok"
+
+    async def late(s):
+        try:
+            await s.read("get", value)
+        except Injected:
+            if s.number == 1:
+                s.mark("degraded")
+            else:
+                return {"zeta": 1, "count": 1}
+        return {"zeta": 1, "count": 0}
+
+    plan = Experiment(
+        "probe",
+        "probe",
+        "Explore the probe.",
+        (Fault("get", "fail"),),
+        (Check("max", "count", 0),),
+        trials=3,
+    )
+    found = asyncio.run(
+        explore(plan, late, target="probe", operations={"get": "read"}, depth=1)
+    )
+    assert [(r.trial, r.arm, r.outcome) for r in found.candidates[0].evidence] == [
+        (2, "control", "Passed"),
+        (2, "treatment", "Failed"),
+    ]
+    row = found.document()["candidates"][0]["evidence"][1]
+    assert list(row) == ["trial", "arm", "outcome", "issues", "metrics", "events"]
+    assert list(row["metrics"]) == ["count", "zeta"]
+    assert row["events"][1] == {
+        "seq": 2,
+        "kind": "inject",
+        "name": "fail",
+        "agent": "agent",
+        "rule": 1,
+    }
+
+    async def avoids(s):
+        # The treatment takes another path, so a fault on the lookup misses.
+        if not s.treatment:
+            await s.read("get", value)
+        return {"count": 0}
+
+    missed = probe(avoids, (Fault("get", "fail"),), (Check("max", "count", 0),))
+    first = missed.candidates[0]
+    assert (first.verdict, first.issues) == ("incomplete", ("miss-1",))
+    assert [(r.arm, r.outcome) for r in first.evidence] == [
+        ("control", "Passed"),
+        ("treatment", "Not Exercised"),
+    ]
+
+
 @pytest.mark.parametrize("bad", [{"depth": 0}, {"depth": 17}, {"budget": 0}])
 def test_depth_and_budget_are_bounded(bad):
     with pytest.raises(ValueError):
@@ -268,6 +332,10 @@ def test_writing_an_exploration_replaces_its_findings_and_refuses_other_evidence
     ]
     document = json.loads((tmp_path / "explore.json").read_text(encoding="utf-8"))
     assert document["findings"] == [1, 2]
+    # The report embeds the same document, with "<" escaped for the script element.
+    page = (tmp_path / "explore.html").read_text(encoding="utf-8")
+    embedded = page.split('id="perturb-data">', 1)[1].split("</script>", 1)[0]
+    assert "<" not in embedded and json.loads(embedded) == document
     (tmp_path / "pool.json").write_text("{}", encoding="utf-8")
     with pytest.raises(ValueError, match="pool.json"):
         report_exploration(search(plan, "fixed", depth=1), tmp_path)

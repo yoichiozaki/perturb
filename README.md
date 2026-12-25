@@ -148,10 +148,12 @@ A definition tests the faults you thought of. `perturb explore` tries the rest: 
 ```text
 refund-duplicates broken explored 11 candidates of up to 2 faults: violation, 1 finding
   finding-1.json: response_loss on issue_refund #1 by agent: check-1
-perturb-explore\explore.json
+perturb-explore\explore.html
 ```
 
 The search rediscovers the hand-written experiment, a lost reply after the first refund, and finds nothing else: failing or timing out the lookup, the first refund or the retry never refunds twice. The fixed agent passes all 17 candidates, including the pairs. Both CLIs explore the same candidates in the same order and write the same files byte for byte.
+
+`explore.html` opens offline. Its fault map has a row per call the agent made and a column per fault, so each cell is one candidate: here, `response_loss` on the first `issue_refund` is the only red cell, and a second `issue_refund` call, which the agent only makes after a fault, appears in pairs alone. Every cell opens its candidate's evidence: the control beside the faulted treatment, with the broken check, the metrics and both traces, so a finding shows how the agent failed and a pass shows how it recovered.
 
 `fail`, `timeout` and `response_loss` go on every call they can affect; every other fault in the definition, such as a `replace` value, keeps its own operation. Supersets of a finding never run, so each finding is minimal; `--depth` (default 2) bounds the faults per candidate and `--budget` (default 256) the runs. Explore with safety rules: liveness rules such as "a refund happens" fail under every fault that rightly ends in a handoff, so [`experiments/refund.json`](experiments/refund.json) explored as is reports 14 findings on the fixed agent. The [SDK guide](docs/api.md#explore-faults) covers the API and the rules.
 

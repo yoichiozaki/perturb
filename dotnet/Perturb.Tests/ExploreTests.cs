@@ -159,6 +159,56 @@ public sealed class ExploreTests
     }
 
     [Fact]
+    public async Task EvidenceIsTheFirstTrialThatShowsTheVerdict()
+    {
+        var runner = Probe(async t =>
+        {
+            try { await t.ReadAsync("get", Ok); }
+            catch (InjectedFault)
+            {
+                if (t.Number == 1) t.Mark("degraded");
+                else return new Dictionary<string, int> { ["zeta"] = 1, ["count"] = 1 };
+            }
+            return new Dictionary<string, int> { ["zeta"] = 1, ["count"] = 0 };
+        });
+        var plan = Experiment.Create("probe", "probe", "Explore the probe.", [new Fault("get", "fail")],
+            [new Check("max", "count", 0)], trials: 3);
+        var found = await runner.ExploreAsync(plan, depth: 1);
+        Assert.Equal([(2, "control", "Passed"), (2, "treatment", "Failed")],
+            found.Candidates[0].Evidence.Select(r => (r.Trial, r.Arm, r.Outcome)));
+        using var document = JsonDocument.Parse(found.ToJson());
+        var row = document.RootElement.GetProperty("candidates")[0].GetProperty("evidence")[1];
+        Assert.Equal(["trial", "arm", "outcome", "issues", "metrics", "events"], row.EnumerateObject().Select(p => p.Name));
+        Assert.Equal(["count", "zeta"], row.GetProperty("metrics").EnumerateObject().Select(p => p.Name));
+        Assert.Equal(["seq=2", "kind=inject", "name=fail", "agent=agent", "rule=1"],
+            row.GetProperty("events")[1].EnumerateObject().Select(p => $"{p.Name}={p.Value}"));
+
+        // The treatment takes another path, so a fault on the lookup misses.
+        var avoids = Probe(async t =>
+        {
+            if (t.Arm == "control") await t.ReadAsync("get", Ok);
+            return Count("count", 0);
+        });
+        var missed = await avoids.ExploreAsync(Plan(new Check("max", "count", 0), new Fault("get", "fail")));
+        Assert.Equal("incomplete", missed.Candidates[0].Verdict);
+        Assert.Equal(["miss-1"], missed.Candidates[0].Issues);
+        Assert.Equal([("control", "Passed"), ("treatment", "Not Exercised")],
+            missed.Candidates[0].Evidence.Select(r => (r.Arm, r.Outcome)));
+        // A pass shows its first trial, so a reviewer sees how the agent recovered.
+        var handled = Probe(async t =>
+        {
+            try { await t.ReadAsync("get", Ok); }
+            catch (InjectedFault) { t.Mark("degraded"); }
+            return Count("count", 0);
+        });
+        var passed = await handled.ExploreAsync(Experiment.Create("probe", "probe", "Explore the probe.",
+            [new Fault("get", "fail")], [new Check("max", "count", 0)], trials: 2));
+        Assert.Equal(["passed", "passed"], passed.Candidates.Select(c => c.Verdict));
+        Assert.All(passed.Candidates, c => Assert.Equal([(1, "control", "Passed"), (1, "treatment", "Passed")],
+            c.Evidence.Select(r => (r.Trial, r.Arm, r.Outcome))));
+    }
+
+    [Fact]
     public async Task WritingAnExplorationReplacesItsFindingsAndRefusesOtherEvidence()
     {
         var runner = new Runner(ScenarioRegistry.BuiltIns());
@@ -178,6 +228,12 @@ public sealed class ExploreTests
                 Directory.GetFiles(directory, "finding-*.json").Select(Path.GetFileName).Order());
             using var document = JsonDocument.Parse(File.ReadAllText(Path.Combine(directory, "explore.json")));
             Assert.Equal([1, 2], document.RootElement.GetProperty("findings").EnumerateArray().Select(n => n.GetInt32()));
+            // The report embeds the same document, with "<" escaped for the script element.
+            string page = File.ReadAllText(Path.Combine(directory, "explore.html"));
+            string embedded = page.Split("id=\"perturb-data\">", 2)[1].Split("</script>", 2)[0];
+            Assert.DoesNotContain("<", embedded);
+            using var copy = JsonDocument.Parse(embedded);
+            Assert.True(JsonElement.DeepEquals(document.RootElement, copy.RootElement));
             File.WriteAllText(Path.Combine(directory, "pool.json"), "{}");
             Assert.Throws<ArgumentException>(() => Reports.WriteExploration(few, directory));
         }

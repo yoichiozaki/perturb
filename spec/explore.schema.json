@@ -12,12 +12,14 @@
     "complete":{"type":"boolean","description":"False when the budget or a stop ended the search before every candidate up to depth faults ran."},
     "verdict":{"$ref":"#/$defs/verdict","description":"The control's verdict unless it passed; else violation (a finding, exit 1), incomplete (exit 3) or passed (exit 0)."},
     "candidates":{"type":"array","maxItems":10000,"items":{
-      "type":"object","additionalProperties":false,"required":["faults","verdict","issues"],
+      "type":"object","additionalProperties":false,"required":["faults","verdict","issues","evidence"],
       "properties":{
         "faults":{"type":"array","minItems":1,"maxItems":16,"items":{"$ref":"#/$defs/fault"}},
         "verdict":{"$ref":"#/$defs/verdict"},
         "issues":{"type":"array","items":{"type":"string","pattern":"^((check|missing|miss)-[1-9][0-9]*|unhandled|aborted|deadline|infrastructure)$"},
-          "description":"The issues of the candidate's arms that did not pass, first occurrence first."}
+          "description":"The issues of the candidate's arms that did not pass, first occurrence first."},
+        "evidence":{"type":"array","maxItems":2,"items":{"$ref":"run.schema.json#/$defs/row"},
+          "description":"The rows of the first trial that shows the verdict: one with a Failed arm for a violation, one with an arm that did not pass for incomplete, the first trial for passed. Metrics are in ordinal key order."}
       }
     }},
     "findings":{"type":"array","items":{"type":"integer","minimum":1},"description":"1-based numbers of the violating candidates; finding-N.json reproduces the N-th."},

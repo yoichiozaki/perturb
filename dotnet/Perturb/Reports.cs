@@ -22,14 +22,7 @@ public static class Reports
         ArgumentNullException.ThrowIfNull(after);
         ArgumentException.ThrowIfNullOrEmpty(directory);
         var comparison = before is null ? null : Comparison.Compute(before, after);
-        string template;
-        using (var stream = typeof(Reports).Assembly.GetManifestResourceStream("report.html")
-            ?? throw new InvalidOperationException("The report template is missing; reinstall Perturb."))
-        using (var reader = new StreamReader(stream))
-            template = reader.ReadToEnd();
-        int marker = template.IndexOf(Placeholder, StringComparison.Ordinal);
-        if (marker < 0 || marker != template.LastIndexOf(Placeholder, StringComparison.Ordinal))
-            throw new InvalidOperationException("The report template is incomplete; reinstall Perturb.");
+        string template = Template("report.html");
         string data = JsonSerializer.Serialize(new Data(before, after, comparison), Web.Contract<Data>());
         var outputs = new List<(string Name, string Content)>
         {
@@ -66,9 +59,9 @@ public static class Reports
     }
 
     /// <summary>
-    /// Writes explore.json and finding-N.json, one minimal definition that reproduces each finding. Each file is replaced
-    /// whole and finding files of an earlier exploration are removed. A directory that holds a run record or a pool is
-    /// refused rather than mixed.
+    /// Writes explore.json, a standalone explore.html and finding-N.json, one minimal definition that reproduces each
+    /// finding. Each file is replaced whole and finding files of an earlier exploration are removed. A directory that
+    /// holds a run record or a pool is refused rather than mixed.
     /// </summary>
     /// <exception cref="ArgumentException">The directory holds run.json or pool.json.</exception>
     public static void WriteExploration(Exploration exploration, string directory)
@@ -79,8 +72,13 @@ public static class Reports
             if (File.Exists(Path.Combine(directory, evidence)))
                 throw new ArgumentException($"{directory} holds {evidence}; write the exploration to another folder.",
                     nameof(directory));
+        // Python writes text with the platform's line endings, so the page has them too and the files are identical.
+        string page = Template("explore.html").ReplaceLineEndings()
+            .Replace(Placeholder, exploration.ToJson(indented: false).Replace("<", "\\u003c", StringComparison.Ordinal),
+                StringComparison.Ordinal);
         var outputs = exploration.Findings.Select((finding, i) => ($"finding-{i + 1}.json", Indented(finding.Definition())))
             .ToList();
+        outputs.Add(("explore.html", page));
         outputs.Add(("explore.json", exploration.ToJson()));
         if (Directory.Exists(directory))
             foreach (var stale in Directory.GetFiles(directory, "finding-*.json"))
@@ -90,6 +88,18 @@ public static class Reports
                     File.Delete(stale);
             }
         Publish(directory, outputs);
+    }
+
+    private static string Template(string name)
+    {
+        using var stream = typeof(Reports).Assembly.GetManifestResourceStream(name)
+            ?? throw new InvalidOperationException("The report template is missing; reinstall Perturb.");
+        using var reader = new StreamReader(stream);
+        string template = reader.ReadToEnd();
+        int marker = template.IndexOf(Placeholder, StringComparison.Ordinal);
+        if (marker < 0 || marker != template.LastIndexOf(Placeholder, StringComparison.Ordinal))
+            throw new InvalidOperationException("The report template is incomplete; reinstall Perturb.");
+        return template;
     }
 
     private static string Indented(JsonElement element)

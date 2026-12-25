@@ -136,7 +136,7 @@ def main() -> int:
             report_exploration(found, args.out)
             for line in _findings(found):
                 print(line)
-            print(args.out / "explore.json")
+            print(args.out / "explore.html")
             return EXIT[found.verdict]
         if args.command == "pool":
             after = [read_record(path) for path in args.paths]

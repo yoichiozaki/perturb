@@ -80,7 +80,7 @@ The [1.3 review log](reviews/1.3.0.md) records each item as it closes.
 | Roadmap item | State | Evidence |
 |---|---|---|
 | 1.3.1 Fault-space exploration | Done | [ADR 0009](adr/0009-fault-exploration.md). `perturb explore`, Python `explore()` and C# `Runner.ExploreAsync`. Both test suites cover depth, minimality, where each effect goes, custom faults, a failing control, the bounds and the writer; `conformance/compare.py` explores five definitions in both variants with both CLIs, requires byte-identical `explore.json` and finding files, matches the refund search to [`conformance/explore.golden.json`](../conformance/explore.golden.json), and runs the finding against both agents. |
-| 1.3.2 Exploration report | Planned | |
+| 1.3.2 Exploration report | Done | `explore.html` from both CLIs and both writers. Both test suites check that the first trial showing each verdict becomes the evidence, with ordinal metrics, and that the report embeds the same document as `explore.json`; `conformance/compare.py` requires byte-identical `explore.html` for every exploration, and `conformance/install.py` finds the template in the built packages. The Python CSP test hashes the report's inline script and styles. Checked in a browser at 320 px and desktop width, light and dark. |
 | 1.3.3 Exploring agents that vary | Planned | |
 
 ## Open items
@@ -89,7 +89,7 @@ Before publishing the packages:
 
 1. Choose and reserve package names on PyPI and nuget.org, and set up signing. [Releasing](releasing.md) records the name survey of 2026-12-25, the import-name decision the owner has to make, and the publishing checklist.
 
-Engineering work is planned in the [roadmap](../ROADMAP.md): live runs of the new frameworks, of Foundry prompt agents and of realistic `replace` payloads, long stability runs, an exploration report and exploration of agents that vary.
+Engineering work is planned in the [roadmap](../ROADMAP.md): live runs of the new frameworks, of Foundry prompt agents and of realistic `replace` payloads, long stability runs and exploration of agents that vary.
 
 ## Resume here
 

@@ -4,9 +4,10 @@
     "Perturb.Adapters.FaultHttpHandler.Void .ctor(Perturb.Trial, System.Net.Http.HttpMessageHandler, System.String, System.String, System.String) trial,inner,operation=model,agent=agent,errorNote=",
     "Perturb.Adapters.FaultHttpHandler: System.Net.Http.DelegatingHandler System.IDisposable",
     "Perturb.Candidate.System.Collections.Generic.IReadOnlyList`1[Perturb.Fault] Faults read:True write:True",
+    "Perturb.Candidate.System.Collections.Generic.IReadOnlyList`1[Perturb.Result] Evidence read:True write:True",
     "Perturb.Candidate.System.Collections.Generic.IReadOnlyList`1[System.String] Issues read:True write:True",
     "Perturb.Candidate.System.String Verdict read:True write:True",
-    "Perturb.Candidate.Void .ctor(System.Collections.Generic.IReadOnlyList`1[Perturb.Fault], System.String, System.Collections.Generic.IReadOnlyList`1[System.String]) Faults,Verdict,Issues",
+    "Perturb.Candidate.Void .ctor(System.Collections.Generic.IReadOnlyList`1[Perturb.Fault], System.String, System.Collections.Generic.IReadOnlyList`1[System.String], System.Collections.Generic.IReadOnlyList`1[Perturb.Result]) Faults,Verdict,Issues,Evidence",
     "Perturb.Candidate: System.Object System.IEquatable`1[Perturb.Candidate]",
     "Perturb.Check.System.Nullable`1[System.Int32] Limit read:True write:True",
     "Perturb.Check.System.Nullable`1[System.Int32] Steps read:True write:True",
@@ -244,7 +245,8 @@
     "Candidate": [
       "faults: tuple[Fault, ...]",
       "verdict: Verdict",
-      "issues: tuple[str, ...]"
+      "issues: tuple[str, ...]",
+      "evidence: tuple[Trial, ...] = ()"
     ],
     "Check": [
       "kind: str",

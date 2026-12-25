@@ -10,7 +10,7 @@ from __future__ import annotations
 
 from collections import deque
 from collections.abc import Callable, Mapping, Sequence
-from dataclasses import dataclass, replace
+from dataclasses import asdict, dataclass, replace
 
 from .engine import Evaluator, Intervention, Scenario, Trial, Verdict, run
 from .model import VERSION, Capability, Experiment, Fault, integer
@@ -23,11 +23,16 @@ _SIGNALS = ("fail", "timeout", "response_loss")
 
 @dataclass(frozen=True)
 class Candidate:
-    """One explored fault set and its run's verdict and non-passing issues."""
+    """One explored fault set and its run's verdict and non-passing issues.
+
+    ``evidence`` holds the rows of the first trial that shows the verdict: one
+    with a Failed arm for a violation, one with an arm that did not pass for an
+    incomplete run, and the first trial for a pass."""
 
     faults: tuple[Fault, ...]
     verdict: Verdict
     issues: tuple[str, ...]
+    evidence: tuple[Trial, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -89,6 +94,7 @@ class Exploration:
                     "faults": [_exact(f) for f in c.faults],
                     "verdict": c.verdict,
                     "issues": list(c.issues),
+                    "evidence": [_row(row) for row in c.evidence],
                 }
                 for c in self.candidates
             ],
@@ -120,6 +126,28 @@ def _exact(fault: Fault) -> dict[str, object]:
     if fault.value is not None:
         exact["value"] = fault.value
     return exact
+
+
+def _row(row: Trial) -> dict[str, object]:
+    """A run.json row, with metrics in ordinal order as both SDKs write them."""
+    return {
+        "trial": row.trial,
+        "arm": row.arm,
+        "outcome": row.outcome,
+        "issues": list(row.issues),
+        "metrics": dict(sorted(row.metrics.items())),
+        "events": [asdict(e) for e in row.events],
+    }
+
+
+def _evidence(verdict: Verdict, rows: Sequence[Trial]) -> tuple[Trial, ...]:
+    def shows(row: Trial) -> bool:
+        if verdict == "violation":
+            return row.outcome == "Failed"
+        return verdict == "passed" or row.outcome != "Passed"
+
+    trial = next((r.trial for r in rows if shows(r)), None)
+    return tuple(r for r in rows if r.trial == trial)
 
 
 @dataclass(frozen=True)
@@ -281,7 +309,7 @@ async def explore(
                 i for row in rows if row.outcome != "Passed" for i in row.issues
             )
         )
-        candidates.append(Candidate(faults, verdict, issues))
+        candidates.append(Candidate(faults, verdict, issues, _evidence(verdict, rows)))
         if verdict == "violation":
             found.append(frozenset(faults))
         elif verdict == "passed" and len(faults) < depth:

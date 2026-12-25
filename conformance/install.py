@@ -183,6 +183,22 @@ def main():
                 cwd=root,
             )
             assert (root / "comparison/report.html").stat().st_size > 10000
+            # The exploration report's template ships in the package too.
+            check(
+                cli,
+                "explore",
+                "experiments/refund.json",
+                "--variant",
+                "broken",
+                "--depth",
+                "1",
+                "--out",
+                "explored",
+                code=1,
+                cwd=root,
+            )
+            page = (root / "explored/explore.html").read_bytes()
+            assert len(page) > 10000 and b"__PERTURB_DATA__" not in page
             elapsed = time.monotonic() - start
             print(runtime, "clean install to comparison (s)", round(elapsed, 2))
             assert elapsed < 300

@@ -321,15 +321,18 @@ def explore_both(path, variant, *options):
     exploration document and the output folder of each CLI."""
     validator = Draft202012Validator(
         json.loads(Path("spec/explore.schema.json").read_bytes()),
-        registry=Registry().with_resource(
-            "experiment.schema.json", Resource.from_contents(PLAN)
+        registry=Registry().with_resources(
+            [
+                ("experiment.schema.json", Resource.from_contents(PLAN)),
+                ("run.schema.json", Resource.from_contents(SCHEMA)),
+            ]
         ),
     )
     outputs, folders = [], []
     for name, cli in (("python", PY), ("dotnet", CS)):
         folder = OUT / "explore" / name / f"{path.parent.name}-{path.stem}" / variant
         folder = folder / "-".join(options) if options else folder
-        for stale in folder.glob("*.json"):
+        for stale in folder.glob("*.*"):
             stale.unlink()
         result = subprocess.run(
             [*cli, "explore", path, "--variant", variant, "--out", folder, *options],
@@ -340,9 +343,12 @@ def explore_both(path, variant, *options):
         validator.validate(document)
         verdict = VERDICT[result.returncode]
         assert verdict == document["verdict"], (path, variant, result)
-        # The last line is the folder, which differs.
-        lines = result.stdout.decode("utf-8").splitlines()[:-1]
-        outputs.append((lines, {p.name: p.read_bytes() for p in folder.glob("*.json")}))
+        # The last line is the report's path, which differs.
+        lines = result.stdout.decode("utf-8").splitlines()
+        assert Path(lines[-1]) == folder / "explore.html", lines
+        files = {p.name: p.read_bytes() for p in folder.glob("*.*")}
+        assert b"__PERTURB_DATA__" not in files["explore.html"]
+        outputs.append((lines[:-1], files))
         folders.append(folder)
     assert outputs[0] == outputs[1], (path, variant, options)
     return document, folders
@@ -412,7 +418,7 @@ def verify_explorations():
     assert kept["hypothesis"] == definition["hypothesis"]
     print(
         f"Explored {len(paths)} definitions x 2 variants in both CLIs: identical "
-        f"candidates and files, {findings} findings; finding-1 reproduces; a budget "
+        f"candidates, files and reports, {findings} findings; finding-1 reproduces; a budget "
         "of 4 leaves the search incomplete in both"
     )
 

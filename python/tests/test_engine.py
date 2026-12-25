@@ -286,12 +286,16 @@ def test_replay_rejects_truncation_changed_metrics_and_incompatible_comparison(
 
 
 def test_report_scripts_permitted_and_init_in_sync():
-    template = (ROOT / "python/perturb/report.html").read_text(encoding="utf-8")
-    blocks = re.findall(r"<(?:script|style)>(.*?)</(?:script|style)>", template, re.S)
-    assert blocks
-    for block in blocks:
-        digest = base64.b64encode(hashlib.sha256(block.encode()).digest()).decode()
-        assert f"'sha256-{digest}'" in template
+    for name in ("report.html", "explore.html"):
+        template = (ROOT / "python/perturb" / name).read_text(encoding="utf-8")
+        assert template.count("__PERTURB_DATA__") == 1
+        blocks = re.findall(
+            r"<(?:script|style)>(.*?)</(?:script|style)>", template, re.S
+        )
+        assert blocks
+        for block in blocks:
+            digest = base64.b64encode(hashlib.sha256(block.encode()).digest()).decode()
+            assert f"'sha256-{digest}'" in template, name
     assert (ROOT / "python/perturb/refund.json").read_bytes() == (
         ROOT / "experiments/refund.json"
     ).read_bytes()

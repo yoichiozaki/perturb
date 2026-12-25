@@ -4,8 +4,13 @@ using System.Text.Json;
 
 namespace Perturb;
 
-/// <summary>One explored fault set, its run's verdict and the issues of its arms that did not pass.</summary>
-public sealed record Candidate(IReadOnlyList<Fault> Faults, string Verdict, IReadOnlyList<string> Issues);
+/// <summary>
+/// One explored fault set, its run's verdict and the issues of its arms that did not pass. <c>Evidence</c> holds the
+/// rows of the first trial that shows the verdict: one with a Failed arm for a violation, one with an arm that did not
+/// pass for an incomplete run, and the first trial for a pass.
+/// </summary>
+public sealed record Candidate(IReadOnlyList<Fault> Faults, string Verdict, IReadOnlyList<string> Issues,
+    IReadOnlyList<Result> Evidence);
 
 /// <summary>
 /// The fault sets <see cref="Runner.ExploreAsync"/> ran, in order, and what they found. <c>Control</c> is the verdict of
@@ -53,10 +58,12 @@ public sealed record Exploration(Experiment Design, string Variant, int Depth, i
     }
 
     /// <summary>The <c>explore.json</c> document.</summary>
-    public string ToJson()
+    public string ToJson() => ToJson(indented: true);
+
+    internal string ToJson(bool indented)
     {
         using var buffer = new MemoryStream();
-        using (var w = new Utf8JsonWriter(buffer, FileOptions))
+        using (var w = new Utf8JsonWriter(buffer, FileOptions with { Indented = indented }))
         {
             w.WriteStartObject();
             w.WriteString("apiVersion", Experiment.Version);
@@ -89,6 +96,9 @@ public sealed record Exploration(Experiment Design, string Variant, int Depth, i
                 w.WriteStartArray("issues");
                 foreach (var issue in c.Issues) w.WriteStringValue(issue);
                 w.WriteEndArray();
+                w.WriteStartArray("evidence");
+                foreach (var row in c.Evidence) WriteRow(w, row);
+                w.WriteEndArray();
                 w.WriteEndObject();
             }
             w.WriteEndArray();
@@ -101,6 +111,34 @@ public sealed record Exploration(Experiment Design, string Variant, int Depth, i
             w.WriteEndObject();
         }
         return Encoding.UTF8.GetString(buffer.ToArray());
+    }
+
+    // A run.json row, with metrics in ordinal order as both SDKs write them.
+    private static void WriteRow(Utf8JsonWriter w, Result row)
+    {
+        w.WriteStartObject();
+        w.WriteNumber("trial", row.Trial);
+        w.WriteString("arm", row.Arm);
+        w.WriteString("outcome", row.Outcome);
+        w.WriteStartArray("issues");
+        foreach (var issue in row.Issues) w.WriteStringValue(issue);
+        w.WriteEndArray();
+        w.WriteStartObject("metrics");
+        foreach (var (key, value) in row.Metrics.OrderBy(m => m.Key, StringComparer.Ordinal)) w.WriteNumber(key, value);
+        w.WriteEndObject();
+        w.WriteStartArray("events");
+        foreach (var e in row.Events)
+        {
+            w.WriteStartObject();
+            w.WriteNumber("seq", e.Seq);
+            w.WriteString("kind", e.Kind);
+            w.WriteString("name", e.Name);
+            w.WriteString("agent", e.Agent);
+            w.WriteNumber("rule", e.Rule);
+            w.WriteEndObject();
+        }
+        w.WriteEndArray();
+        w.WriteEndObject();
     }
 }
 
@@ -173,7 +211,8 @@ public sealed partial class Runner
             List<string> issues = [];
             foreach (var issue in result.Results.Where(r => r.Outcome != "Passed").SelectMany(r => r.Issues))
                 if (!issues.Contains(issue)) issues.Add(issue);
-            candidates.Add(new Candidate(Array.AsReadOnly(faults), result.Verdict, issues.AsReadOnly()));
+            candidates.Add(new Candidate(Array.AsReadOnly(faults), result.Verdict, issues.AsReadOnly(),
+                Evidence(result)));
             if (result.Verdict == "violation") found.Add([.. faults]);
             else if (result.Verdict == "passed" && faults.Length < depth)
                 Extend(faults, result.Results.Where(r => r.Arm == "treatment"));
@@ -194,6 +233,18 @@ public sealed partial class Runner
 
     private static string Key(IEnumerable<Fault> faults) => string.Join('\n', faults
         .Select(f => $"{f.Operation} {f.Agent} {f.Invocation} {f.Kind} {f.Ms} {f.Value}").Order(StringComparer.Ordinal));
+
+    // The rows of the first trial that shows the run's verdict; for a pass, the first trial.
+    private static IReadOnlyList<Result> Evidence(Run run)
+    {
+        var shown = run.Results.FirstOrDefault(r => run.Verdict switch
+        {
+            "violation" => r.Outcome == "Failed",
+            "passed" => true,
+            _ => r.Outcome != "Passed"
+        });
+        return shown is null ? [] : run.Results.Where(r => r.Trial == shown.Trial).ToArray().AsReadOnly();
+    }
 
     // The calls after each arm's last injection, first appearance first. A call is the k-th invocation of its operation
     // by its agent, counted from the start.

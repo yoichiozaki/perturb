@@ -686,21 +686,27 @@ def report_pool(
 
 
 def report_exploration(exploration: Exploration, directory: Path) -> None:
-    """Write explore.json and finding-N.json, one minimal definition that
-    reproduces each finding. Each file is replaced whole and finding files of an
-    earlier exploration are removed. A folder that holds a run record or a pool
-    is refused rather than mixed."""
+    """Write explore.json, a standalone explore.html and finding-N.json, one
+    minimal definition that reproduces each finding. Each file is replaced whole
+    and finding files of an earlier exploration are removed. A folder that holds
+    a run record or a pool is refused rather than mixed."""
     for evidence in ("run.json", "pool.json"):
         if (directory / evidence).exists():
             raise ValueError(
                 f"{directory} holds {evidence}; write the exploration to another folder"
             )
+    template = files("perturb").joinpath("explore.html").read_text(encoding="utf-8")
+    if template.count("__PERTURB_DATA__") != 1:
+        raise ValueError("Report template is incomplete; reinstall Perturb")
     directory.mkdir(parents=True, exist_ok=True)
+    document = exploration.document()
     outputs = {
         f"finding-{n}.json": json.dumps(_ordered(plan.definition()), indent=2)
         for n, plan in enumerate(exploration.findings, 1)
     }
-    outputs["explore.json"] = json.dumps(exploration.document(), indent=2)
+    embedded = json.dumps(document, separators=(",", ":")).replace("<", r"\u003c")
+    outputs["explore.html"] = template.replace("__PERTURB_DATA__", embedded)
+    outputs["explore.json"] = json.dumps(document, indent=2)
     for stale in directory.glob("finding-*.json"):
         if (
             re.fullmatch(r"finding-[0-9]+\.json", stale.name)
