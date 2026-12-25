@@ -317,19 +317,24 @@ def scenario(variant: str, api: str) -> Callable[[Session], Awaitable[dict[str, 
             model=model,
         )
         for attempt in range(2):
+            text: str | None
             try:
                 result = await Runner.run(agent, REQUEST, max_turns=20)
             except (openai.APIError, AgentsException):
                 if variant == "broken" and attempt == 0:
                     continue
+                text = None
+            else:
+                text = str(result.final_output)
+            # An exception, or for the fixed agent an empty reply such as one that
+            # the content filter withheld, ends in a handoff.
+            if text is None or (variant == "fixed" and not text.strip()):
                 session.mark("degraded")
                 text = (
                     "Your refund is recorded."
                     if ledger.count("order-1")
                     else "A human agent will follow up on your refund."
                 )
-            else:
-                text = str(result.final_output)
             if text.strip():
                 session.mark("replied")
             break

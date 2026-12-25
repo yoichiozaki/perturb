@@ -154,7 +154,7 @@ sealed class RefundScenario(string variant) : IScenario
         {
             var history = new ChatHistory(Prompts[variant]);
             history.AddUserMessage(Request);
-            string text;
+            string? text;
             try
             {
                 text = (await service.GetChatMessageContentAsync(history, settings, kernel, cancellationToken)).Content ?? "";
@@ -162,6 +162,12 @@ sealed class RefundScenario(string variant) : IScenario
             catch (HttpOperationException)
             {
                 if (variant == "broken" && attempt == 0) continue;
+                text = null;
+            }
+            // An exception, or for the fixed agent an empty reply such as one that the content filter withheld, ends in
+            // a handoff.
+            if (text is null || (variant == "fixed" && string.IsNullOrWhiteSpace(text)))
+            {
                 trial.Mark("degraded");
                 text = ledger.Count("order-1") > 0 ? "Your refund is recorded." : "A human agent will follow up on your refund.";
             }

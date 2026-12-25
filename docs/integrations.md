@@ -65,6 +65,17 @@ The SDKs parse it as a success, so nothing retries it. Python `openai` reports `
 
 The rewrite adds none of the service's annotations, such as `content_filter_results` on each choice: an agent that reads which category fired sees whatever the real response carried. A filtered prompt, which the service answers with status 400 and code `content_filter` before any completion, is a request error and not this kind. [`conformance/content-filter.json`](../conformance/content-filter.json) pins the rewrite for both languages.
 
+An agent meets the filter through its framework. [`filtered-reply.json`](../integrations/agents/filtered-reply.json) filters the reply that every reference host writes after the refund. `conformance/adapters.py` requires the reaction in this table, read from the broken trace, which ends at the injection or goes on with another run of the agent ([ADR 0014](adr/0014-content-filters-through-frameworks.md)):
+
+| Framework | What the agent gets | Broken host | Fixed host |
+|---|---|---|---|
+| Agent Framework, Python and .NET (and the Foundry host) | An empty reply; nothing raises | Ends with one refund and no reply | Hands off |
+| Semantic Kernel | An empty reply; nothing raises | Ends with one refund and no reply | Hands off |
+| LangGraph | An empty reply; nothing raises. `langchain-openai` raises `OpenAIRefusalError` only for structured output | Ends with one refund and no reply | Hands off |
+| OpenAI Agents SDK | `ModelRefusalError` on Chat Completions, where the SDK turns the empty filtered completion into a refusal; `ModelBehaviorError` on the Responses API, where the response is incomplete | Runs the agent again and refunds twice | Hands off |
+
+The fixed hosts treat an empty reply as no answer: like an exception, it ends in a reply that states what the ledger shows, so every fixed host has the same record whatever its framework did with the filter.
+
 ### Malformed tool calls
 
 `malformed_arguments` sends the real request and returns the real response to a Chat Completions or Responses request with the arguments of every tool call cut to their first half, by code points, so they no longer parse, as when a model writes a call that its tool schema does not allow. Text, stop reason and status are unchanged, and a response without tool calls passes unchanged, as does a real error response. Streams are rewritten as with `truncate`: each call's argument deltas keep the first half of the call's arguments, and the `done` events and the final response repeat it. On any other request, or on a body the adapter cannot read, the arm ends as Infrastructure Error. [`conformance/malformed-arguments.json`](../conformance/malformed-arguments.json) pins the rewrite for both languages ([ADR 0013](adr/0013-model-response-faults.md)).

@@ -103,6 +103,16 @@ The [1.5 review log](reviews/1.5.0.md) records each item as it closes.
 | 1.5.2 Malformed tool calls | Done | `malformed_arguments` in `FaultTransport` and `FaultHttpHandler`. Both adapter test suites serve the 8 bodies of [`conformance/malformed-arguments.json`](../conformance/malformed-arguments.json) and get the stated rewrites. `conformance/adapters.py` runs [`malformed-call.json`](../integrations/agents/malformed-call.json) on all 10 hosts and requires each framework's reaction from the trace: Agent Framework (both languages and the Foundry host) enters the tool and returns the error, the OpenAI Agents SDK and Semantic Kernel return it without running the tool, LangGraph drops the call and fails, and the fixed LangGraph host, which answers invalid calls, passes; hosts of one reaction produce identical records. Exploring the streamed answer adds `malformed_arguments` candidates that pass: 15 broken and 25 fixed. |
 | 1.5.3 Filtered content | Done | `content_filter` in `FaultTransport` and `FaultHttpHandler`: `truncate` with nothing kept and the filter stop. Both adapter test suites serve the 9 bodies of [`conformance/content-filter.json`](../conformance/content-filter.json) and get the stated rewrites. Through the real OpenAI SDK in each language, Chat Completions and Responses, streamed and not, read an empty answer with `content_filter` or `incomplete` for `content_filter`, with no retry. Exploring the streamed answer finds 9 failures on the agent that trusts every answer, the first an empty filtered answer, in 18 candidates; the agent that asks again on a filter stop passes all 36. |
 
+## 1.6 progress
+
+The [1.6 review log](reviews/1.6.0.md) records each item as it closes.
+
+| Roadmap item | State | Evidence |
+|---|---|---|
+| 1.6.1 Filtered replies through the frameworks | Done | [ADR 0014](adr/0014-content-filters-through-frameworks.md). `conformance/adapters.py` runs [`filtered-reply.json`](../integrations/agents/filtered-reply.json) on all 10 hosts and requires each framework's reaction from the broken trace: Agent Framework (both languages and the Foundry host), LangGraph and Semantic Kernel are silent and end without a reply; the OpenAI Agents SDK raises, and its broken host refunds twice. Every fixed host hands off with the same record, and each broken reaction compares as `improved`. |
+| 1.6.2 Filtered prompts | Planned | |
+| 1.6.3 Exploring through the frameworks | Planned | |
+
 ## Open items
 
 Before publishing the packages:
@@ -113,7 +123,7 @@ Engineering work is planned in the [roadmap](../ROADMAP.md): live runs of the ne
 
 ## Resume here
 
-1. Read [AGENTS.md](../AGENTS.md), the [known limitations](known-limitations.md), the [1.0.0 reviews](reviews/1.0.0.md) and the review logs for [1.1](reviews/1.1.0.md), [1.2](reviews/1.2.0.md), [1.3](reviews/1.3.0.md), [1.4](reviews/1.4.0.md) and [1.5](reviews/1.5.0.md).
+1. Read [AGENTS.md](../AGENTS.md), the [known limitations](known-limitations.md), the [1.0.0 reviews](reviews/1.0.0.md) and the review logs for [1.1](reviews/1.1.0.md), [1.2](reviews/1.2.0.md), [1.3](reviews/1.3.0.md), [1.4](reviews/1.4.0.md), [1.5](reviews/1.5.0.md) and [1.6](reviews/1.6.0.md).
 2. Run `python scripts/qualify.py` from a virtual environment. Every gate must pass before a commit. If your pip configuration delays new releases (for example `uploaded-prior-to`), set `PIP_CONFIG_FILE` to the null device for the run: the locks pin exact artifacts by hash.
 3. For a live batch, commit first, then run `integrations/agents/live.py` once per deployment and regenerate the tables with `integrations/agents/table.py --write README.md docs/integrations.md`.
 4. Pick the next roadmap item and write its exit test first.

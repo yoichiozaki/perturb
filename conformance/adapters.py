@@ -88,7 +88,9 @@ def agents():
     and scripted model on its own framework, in its own hash-locked environment, and
     must produce the evidence of the Agent Framework Python host on Chat Completions.
     The malformed-call experiment is the exception: frameworks meet a tool call whose
-    arguments do not parse in different ways, and each host must show its own.
+    arguments do not parse in different ways, and each host must show its own. So is
+    the broken variant of filtered-reply: frameworks pass a filtered reply on as an
+    empty answer or as an exception.
     """
     agents = ROOT / "integrations/agents"
     config = ["--config-file", ROOT / "python/pyproject.toml"]
@@ -154,6 +156,7 @@ def agents():
         }
         definitions = {e: agents / f"{e}.json" for e, _ in EXPECTED}
         definitions[MALFORMED] = agents / f"{MALFORMED}.json"
+        definitions[FILTERED] = agents / f"{FILTERED}.json"
         # A call budget that runs out inside the second tool call stops the first
         # arm. Each framework handles a stop in its own tool loop; the evidence
         # must still be the same.
@@ -170,6 +173,8 @@ def agents():
                 *expected,
                 (MALFORMED, "broken"),
                 (MALFORMED, "fixed"),
+                (FILTERED, "broken"),
+                (FILTERED, "fixed"),
             ]
             for host, (_, _, apis) in HOSTS.items()
             for api in apis
@@ -178,6 +183,8 @@ def agents():
         def code(experiment, variant, host):
             if experiment == MALFORMED:
                 return int(reaction(host, variant) == "dropped")
+            if experiment == FILTERED:
+                return int(variant == "broken")
             return expected[experiment, variant]
 
         def launch(key):
@@ -255,6 +262,33 @@ def agents():
         report(answered, output / "fixed", dropped)
         change = json.loads((output / "fixed/comparison.json").read_bytes())
         assert change["verdict"] == "improved", change
+        # A filtered last reply: the broken hosts of one reaction agree, and every
+        # fixed host hands off with the same evidence.
+        answered = records[FILTERED, "fixed", "chat", REFERENCE]
+        groups = {}
+        for (e, v, api, host), record in records.items():
+            if e != FILTERED:
+                continue
+            if v == "fixed":
+                assert record == answered, (api, host)
+                continue
+            seen = passed_on(record)
+            assert seen == FILTERS[host], (api, host, seen)
+            groups.setdefault(seen, []).append(record)
+        assert sorted(groups) == ["raised", "silent"], sorted(groups)
+        for seen, members in groups.items():
+            assert all(record == members[0] for record in members), seen
+        for host in HOSTS:
+            print("agents", FILTERED, host, FILTERS[host])
+        output = OUT / "agents" / FILTERED
+        handed = read_record(output / "fixed/chat" / REFERENCE / "run.json")
+        for seen, host in (("silent", REFERENCE), ("raised", "openai-agents/python")):
+            broken = read_record(output / "broken/chat" / host / "run.json")
+            report(handed, output / "fixed" / seen, broken)
+            change = json.loads(
+                (output / "fixed" / seen / "comparison.json").read_bytes()
+            )
+            assert change["verdict"] == "improved", (seen, change)
         stopped = records["stop", "broken", "chat", REFERENCE]
         assert [r["outcome"] for r in stopped["results"]] == ["Aborted"], stopped
         for (e, _, api, host), record in records.items():
@@ -319,6 +353,38 @@ REACTIONS = {
     "semantic-kernel/dotnet": "refused",
     "langgraph/python": "dropped",
 }
+
+
+# How each framework passes on a final reply that the content filter withheld, in
+# the filtered-reply experiment: as an empty answer, which ends the run with no
+# reply, or as an exception, after which the broken host runs the agent again and
+# refunds twice. The OpenAI Agents SDK raises ModelRefusalError on Chat Completions,
+# where it turns the empty filtered completion into a refusal, and ModelBehaviorError
+# on the Responses API, where the response is incomplete. Every fixed host hands off
+# on an empty reply.
+FILTERED = "filtered-reply"
+FILTERS = {
+    "agent-framework/python": "silent",
+    "agent-framework/dotnet": "silent",
+    "foundry/python": "silent",
+    "openai-agents/python": "raised",
+    "semantic-kernel/dotnet": "silent",
+    "langgraph/python": "silent",
+}
+
+
+def passed_on(record):
+    """How a broken host's framework passed the filtered reply on: the run ends at
+    the injection, or the host runs the agent again after an exception."""
+    seen = set()
+    for result in record["results"]:
+        if result["arm"] == "control":
+            continue
+        events = result["events"]
+        (at,) = [i for i, e in enumerate(events) if e["kind"] == "inject"]
+        seen.add("raised" if events[at + 1 :] else "silent")
+    (only,) = seen
+    return only
 
 
 def reaction(host, variant):

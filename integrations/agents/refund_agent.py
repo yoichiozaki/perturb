@@ -355,19 +355,24 @@ def scenario(
             ],
         )
         for attempt in range(2):
+            text: str | None
             try:
                 response = await agent.run(REQUEST)
             except (ChatClientException, openai.APIError):
                 if variant == "broken" and attempt == 0:
                     continue
+                text = None
+            else:
+                text = response.text
+            # An exception, or for the fixed agent an empty reply such as one that
+            # the content filter withheld, ends in a handoff.
+            if text is None or (variant == "fixed" and not text.strip()):
                 session.mark("degraded")
                 text = (
                     "Your refund is recorded."
                     if ledger.count("order-1")
                     else "A human agent will follow up on your refund."
                 )
-            else:
-                text = response.text
             if text.strip():
                 session.mark("replied")
             break

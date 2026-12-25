@@ -159,7 +159,7 @@ sealed class RefundScenario(string variant, Func<Trial, (IChatClient Client, Met
         AIAgent agent = new ChatClientAgent(client, Prompts[variant], tools: [.. tools]);
         for (int attempt = 0; attempt < 2; attempt++)
         {
-            string text;
+            string? text;
             try
             {
                 text = (await agent.RunAsync(Request, cancellationToken: cancellationToken)).Text;
@@ -167,6 +167,12 @@ sealed class RefundScenario(string variant, Func<Trial, (IChatClient Client, Met
             catch (ClientResultException)
             {
                 if (variant == "broken" && attempt == 0) continue;
+                text = null;
+            }
+            // An exception, or for the fixed agent an empty reply such as one that the content filter withheld, ends in
+            // a handoff.
+            if (text is null || (variant == "fixed" && string.IsNullOrWhiteSpace(text)))
+            {
                 trial.Mark("degraded");
                 text = ledger.Count("order-1") > 0 ? "Your refund is recorded." : "A human agent will follow up on your refund.";
             }

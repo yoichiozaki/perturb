@@ -359,6 +359,7 @@ def scenario(variant: str, api: str) -> Callable[[Session], Awaitable[dict[str, 
         graph.add_edge("refuse", "agent")
         loop = graph.compile()
         for attempt in range(2):
+            text: str | None
             try:
                 state = await loop.ainvoke(
                     {"messages": [HumanMessage(REQUEST)]}, {"recursion_limit": 40}
@@ -366,14 +367,18 @@ def scenario(variant: str, api: str) -> Callable[[Session], Awaitable[dict[str, 
             except (openai.APIError, GraphRecursionError):
                 if variant == "broken" and attempt == 0:
                     continue
+                text = None
+            else:
+                text = state["messages"][-1].text
+            # An exception, or for the fixed agent an empty reply such as one that
+            # the content filter withheld, ends in a handoff.
+            if text is None or (variant == "fixed" and not text.strip()):
                 session.mark("degraded")
                 text = (
                     "Your refund is recorded."
                     if ledger.count("order-1")
                     else "A human agent will follow up on your refund."
                 )
-            else:
-                text = state["messages"][-1].text
             if text.strip():
                 session.mark("replied")
             break
