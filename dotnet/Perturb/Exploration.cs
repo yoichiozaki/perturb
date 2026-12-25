@@ -1,4 +1,5 @@
 using System.Text;
+using System.Text.Encodings.Web;
 using System.Text.Json;
 
 namespace Perturb;
@@ -29,6 +30,14 @@ public sealed record Exploration(Experiment Design, string Variant, int Depth, i
 
     public int ExitCode => Verdict switch { "passed" => 0, "violation" => 1, _ => 3 };
 
+    // Definitions hold printable ASCII only. Writing it unescaped, as Python's json module does, keeps the files of the
+    // two SDKs identical when a hypothesis has an apostrophe or angle brackets. The files are JSON, never inline HTML.
+    internal static readonly JsonWriterOptions FileOptions = new()
+    {
+        Indented = true,
+        Encoder = JavaScriptEncoder.UnsafeRelaxedJsonEscaping
+    };
+
     /// <summary>One definition per violating candidate: the explored design with that candidate's faults, named
     /// <c>&lt;name&gt;-finding-N</c>.</summary>
     public IReadOnlyList<Experiment> Findings
@@ -47,7 +56,7 @@ public sealed record Exploration(Experiment Design, string Variant, int Depth, i
     public string ToJson()
     {
         using var buffer = new MemoryStream();
-        using (var w = new Utf8JsonWriter(buffer, new JsonWriterOptions { Indented = true }))
+        using (var w = new Utf8JsonWriter(buffer, FileOptions))
         {
             w.WriteStartObject();
             w.WriteString("apiVersion", Experiment.Version);

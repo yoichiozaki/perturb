@@ -398,6 +398,18 @@ def verify_explorations():
         False,
         4,
     )
+    # A finding keeps the hypothesis, which may hold any printable ASCII; both CLIs
+    # must still write it byte for byte alike.
+    quoted = OUT / "explore" / "quoted" / "refund.json"
+    quoted.parent.mkdir(parents=True, exist_ok=True)
+    definition = json.loads(safety.read_bytes())
+    definition["hypothesis"] = (
+        'The agent\'s <refund> & "retry" + `undo` \\ ~ never doubles.'
+    )
+    quoted.write_text(json.dumps(definition, indent=2), encoding="utf-8")
+    _, folders = explore_both(quoted, "broken")
+    kept = json.loads((folders[1] / "finding-1.json").read_bytes())
+    assert kept["hypothesis"] == definition["hypothesis"]
     print(
         f"Explored {len(paths)} definitions x 2 variants in both CLIs: identical "
         f"candidates and files, {findings} findings; finding-1 reproduces; a budget "

@@ -95,7 +95,7 @@ public static class Reports
     private static string Indented(JsonElement element)
     {
         using var buffer = new MemoryStream();
-        using (var writer = new Utf8JsonWriter(buffer, new JsonWriterOptions { Indented = true })) element.WriteTo(writer);
+        using (var writer = new Utf8JsonWriter(buffer, Exploration.FileOptions)) element.WriteTo(writer);
         return System.Text.Encoding.UTF8.GetString(buffer.ToArray());
     }
 
