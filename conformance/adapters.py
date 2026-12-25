@@ -92,7 +92,9 @@ def agents():
     the broken variant of filtered-reply: frameworks pass a filtered reply on as an
     empty answer or as an exception. Every host also explores the safety definition,
     and each framework must show its own findings. The hosts in MCP serve the tools
-    from an MCP server and must show the evidence of the function-tool hosts.
+    from an MCP server and must show the evidence of the function-tool hosts. They
+    also run server-error.json, whose server reports failed tools, with one record,
+    and each must show what its model read.
     """
     agents = ROOT / "integrations/agents"
     config = ["--config-file", ROOT / "python/pyproject.toml"]
@@ -157,7 +159,7 @@ def agents():
                         / f"bin/Release/net10.0/{entry}.dll",
                     ]
                 ),
-                *(["--tools", "mcp"] if host in MCP else []),
+                *ARGUMENTS.get(host, []),
             ]
             for host, (folder, entry, _) in HOSTS.items()
         }
@@ -165,6 +167,7 @@ def agents():
         definitions[MALFORMED] = agents / f"{MALFORMED}.json"
         definitions[FILTERED] = agents / f"{FILTERED}.json"
         definitions[SAFETY] = agents / f"{SAFETY}.json"
+        definitions[SERVED] = agents / f"{SERVED}.json"
         # A call budget that runs out inside the second tool call stops the first
         # arm. Each framework handles a stop in its own tool loop; the evidence
         # must still be the same.
@@ -188,6 +191,11 @@ def agents():
             ]
             for host, (_, _, apis) in HOSTS.items()
             for api in apis
+        ] + [
+            (SERVED, variant, api, host)
+            for variant in ("broken", "fixed")
+            for host in MCP
+            for api in HOSTS[host][2]
         ]
 
         def code(experiment, variant, host):
@@ -195,6 +203,8 @@ def agents():
                 return int(reaction(host, variant) == "dropped")
             if experiment in (FILTERED, SAFETY):
                 return int(variant == "broken")
+            if experiment == SERVED:
+                return 0
             return expected[experiment, variant]
 
         def launch(key):
@@ -212,6 +222,8 @@ def agents():
             ]
             if experiment == SAFETY:
                 command += ["--explore", "--depth", "1"]
+            if experiment == SERVED:
+                command += ["--transcript", folder / "transcript.json"]
             process = subprocess.run(command, stdout=subprocess.PIPE, timeout=300)
             if process.returncode != code(experiment, variant, host):
                 raise RuntimeError(command, process.returncode, process.stdout)
@@ -222,7 +234,11 @@ def agents():
             assert manifest["perturb.sdk"] == host.split("/")[1], (host, manifest)
             assert manifest["framework"].startswith(FRAMEWORKS[host.split("/")[0]])
             assert ("mcp" in manifest) == (host in MCP), (host, manifest)
+            side = "server" if host in SERVER_SIDE else None
+            assert manifest.get("instrument") == side, (host, manifest)
             served[key] = manifest["tools"]
+            if experiment == SERVED:
+                transcripts[key] = json.loads((folder / "transcript.json").read_bytes())
             return record
 
         # The model-outage runs spend most of their time in SDK retry backoff, so
@@ -231,13 +247,16 @@ def agents():
         runs.sort(key=lambda key: (key[0] != "model-outage", key[0] != SAFETY))
         waiting = sum(key[0] == "model-outage" for key in runs)
         served = {}
+        transcripts = {}
         with ThreadPoolExecutor(max_workers=waiting + 4) as pool:
             records = dict(zip(runs, pool.map(launch, runs), strict=True))
         # The operations of the MCP hosts come from the server's annotations, and
-        # their fingerprint is the function-tool host's.
+        # their fingerprint is the function-tool host's, also for the server
+        # error, which only the MCP hosts run.
+        functions = {(v, api, h): t for (_, v, api, h), t in served.items()}
         for (e, v, api, host), tools in served.items():
             if host in MCP:
-                assert tools == served[e, v, api, MCP[host]], (e, v, api, host)
+                assert tools == functions[v, api, MCP[host]], (e, v, api, host)
         before = {}
         for experiment, variant in EXPECTED:
             chat = records[experiment, variant, "chat", REFERENCE]
@@ -338,6 +357,17 @@ def agents():
                 found = sorted(findings(explored[SAFETY, "broken", api, host]))
                 print("agents", SAFETY, "broken", host, api, len(tried), found)
         print("agents", SAFETY, "fixed passed on every host")
+        # A server that reports failed refunds: one record per variant on every MCP
+        # host and on either side, and what each model read.
+        for variant in ("broken", "fixed"):
+            told = {k: r for k, r in records.items() if k[:2] == (SERVED, variant)}
+            first = next(iter(told.values()))
+            assert all(record == first for record in told.values()), variant
+        for (_, variant, api, host), conversations in transcripts.items():
+            seen = errors(conversations)
+            assert seen == READS[host], (variant, api, host, seen)
+        for host in MCP:
+            print("agents", SERVED, host, READS[host])
 
 
 # Agent hosts: integrations folder, entry point (a .py script or a .NET project) and
@@ -358,22 +388,51 @@ HOSTS = {
     # The Agent Framework hosts with the tools on an in-memory MCP server.
     "agent-framework-mcp/python": ("agents", "refund_agent.py", ("chat", "responses")),
     "agent-framework-mcp/dotnet": ("agents", "RefundAgent", ("chat", "responses")),
+    "agent-framework-mcp-server/python": (
+        "agents",
+        "refund_agent.py",
+        ("chat", "responses"),
+    ),
+    "agent-framework-mcp-server/dotnet": (
+        "agents",
+        "RefundAgent",
+        ("chat", "responses"),
+    ),
 }
 REFERENCE = "agent-framework/python"
 # The hosts that serve the tools over MCP, and the function-tool host each mirrors.
+# The -server hosts wrap the tools that the server runs instead of those the agent
+# calls, so a fault fails inside the server, which reports it to the client.
 MCP = {
     "agent-framework-mcp/python": "agent-framework/python",
     "agent-framework-mcp/dotnet": "agent-framework/dotnet",
+    "agent-framework-mcp-server/python": "agent-framework/python",
+    "agent-framework-mcp-server/dotnet": "agent-framework/dotnet",
+}
+SERVER_SIDE = {"agent-framework-mcp-server/python", "agent-framework-mcp-server/dotnet"}
+ARGUMENTS = {
+    host: [
+        "--tools",
+        "mcp",
+        *(["--instrument", "server"] if host in SERVER_SIDE else []),
+    ]
+    for host in MCP
 }
 # Hosts built on Agent Framework Python, which settles pending tool results after a
 # failed model request on the Responses API, and the experiments in which a model
 # request fails after tools ran.
-SETTLES = {"agent-framework/python", "agent-framework-mcp/python", "foundry/python"}
+SETTLES = {
+    "agent-framework/python",
+    "agent-framework-mcp/python",
+    "agent-framework-mcp-server/python",
+    "foundry/python",
+}
 SETTLING = {"model-outage", "filtered-prompt"}
 # The framework package each host must record in its manifest.
 FRAMEWORKS = {
     "agent-framework": ("agent-framework-core ", "Microsoft.Agents.AI "),
     "agent-framework-mcp": ("agent-framework-core ", "Microsoft.Agents.AI "),
+    "agent-framework-mcp-server": ("agent-framework-core ", "Microsoft.Agents.AI "),
     "openai-agents": "openai-agents ",
     "langgraph": "langgraph ",
     "semantic-kernel": "Microsoft.SemanticKernel ",
@@ -408,6 +467,10 @@ REACTIONS = {
     "agent-framework/dotnet": "entered",
     "agent-framework-mcp/python": "entered",
     "agent-framework-mcp/dotnet": "entered",
+    # Agent Framework Python refuses the call before the server's wrapped tool, so
+    # the trace shows none; the .NET client sends it and the server enters the tool.
+    "agent-framework-mcp-server/python": "refused",
+    "agent-framework-mcp-server/dotnet": "entered",
     "foundry/python": "entered",
     "openai-agents/python": "refused",
     "semantic-kernel/dotnet": "refused",
@@ -428,6 +491,8 @@ FILTERS = {
     "agent-framework/dotnet": "silent",
     "agent-framework-mcp/python": "silent",
     "agent-framework-mcp/dotnet": "silent",
+    "agent-framework-mcp-server/python": "silent",
+    "agent-framework-mcp-server/dotnet": "silent",
     "foundry/python": "silent",
     "openai-agents/python": "raised",
     "semantic-kernel/dotnet": "silent",
@@ -479,6 +544,47 @@ def findings(document):
             (fault,) = c["faults"]
             found.add((fault["kind"], fault["operation"], fault["invocation"]))
     return found
+
+
+# server-error.json fails the first refund call and answers the second with a
+# JSON-RPC error. With the tools wrapped in the server, the server reports the first
+# as a result with isError; with the tools wrapped in the client, neither reaches the
+# server. What the model reads for each: Agent Framework Python raises on both an
+# isError result and a JSON-RPC error and hides the server's text; the .NET MCP
+# client passes an isError result on whole, as JSON, and raises on a JSON-RPC error.
+SERVED = "server-error"
+FAILED = "Error: Function failed."
+READS = {
+    "agent-framework-mcp/python": [FAILED, FAILED],
+    "agent-framework-mcp/dotnet": [FAILED, FAILED],
+    "agent-framework-mcp-server/python": [FAILED, FAILED],
+    "agent-framework-mcp-server/dotnet": [
+        {"isError": True, "text": "An error occurred invoking 'issue_refund'."},
+        FAILED,
+    ],
+}
+
+
+def errors(conversations):
+    """The failed refunds the scripted model read, in the one conversation with any:
+    an error message as text, an isError result as its flag and text."""
+    found = []
+    for conversation in conversations:
+        seen = []
+        for name, content in conversation:
+            if name != "issue_refund":
+                continue
+            if content.startswith("Error"):
+                seen.append(content)
+                continue
+            result = json.loads(content)
+            if isinstance(result, dict) and result.get("isError") is True:
+                text = " ".join(c["text"] for c in result["content"])
+                seen.append({"isError": True, "text": text})
+        if seen:
+            found.append(seen)
+    (only,) = found
+    return only
 
 
 def reaction(host, variant):

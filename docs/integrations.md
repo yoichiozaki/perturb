@@ -104,6 +104,8 @@ The SDKs return the arguments as the string the model wrote; it is the framework
 | Agent Framework, .NET | The instrumented function is entered, so the trace shows a call of the tool; binding the arguments fails, and the error goes back to the model | `Error: Function failed.`, the text of any tool exception | Retries and passes |
 | Agent Framework over MCP, Python | As with function tools: parsing fails before the client calls the server | `Error: Argument parsing failed.` | Retries and passes |
 | Agent Framework over MCP, .NET | The instrumented MCP tool is entered and sends the call; the server cannot bind the arguments and answers with `isError` | The server's whole `CallToolResult`, as JSON ([tools over MCP](#tools-over-mcp)) | Retries and passes |
+| Agent Framework over MCP, Python, tools wrapped in the server | Parsing fails before the client calls the server, so the wrapped tool never runs and the trace shows no call | `Error: Argument parsing failed.` | Retries and passes |
+| Agent Framework over MCP, .NET, tools wrapped in the server | The client sends the call, and the server enters the wrapped tool before binding the arguments fails | The server's whole `CallToolResult`, as JSON | Retries and passes |
 | OpenAI Agents SDK | The tool never runs; the error goes back to the model | `An error occurred while running the tool.` | Retries and passes |
 | Semantic Kernel | The tool never runs; the error goes back to the model | `Error: Function call processing failed. Correct yourself. Error: Function call arguments were invalid JSON.` | Retries and passes |
 | LangGraph | `langchain-openai` puts the call in `invalid_tool_calls`; `tools_condition` routes only `tool_calls`, so no tool runs, nothing goes back to the model, and the graph ends with the model's empty message | Nothing | Broken: no refund and no reply. Fixed: answers each invalid call with an error `ToolMessage` and passes |
@@ -125,7 +127,7 @@ Every [reference host](#reference-hosts) takes `--explore`, with `--depth` and `
 dotnet run --project integrations\agents -- integrations\agents\safety.json --variant broken --explore --depth 1 --out out\cs-explore
 ```
 
-[`safety.json`](../integrations/agents/safety.json) checks only that no arm refunds twice, in one trial, because the scripted model does not vary. `conformance/adapters.py` explores it at depth 1, in both variants, on all 14 framework, language and API hosts. Every host tries the same 26 single faults: `fail`, `timeout` and the five HTTP kinds at each of the three model requests, `fail` and `timeout` at `lookup_order`, and those two and `response_loss` at `issue_refund`, the write. Each exploration takes 6 to 8 s offline. The script requires these findings on the broken hosts; no fixed host has any:
+[`safety.json`](../integrations/agents/safety.json) checks only that no arm refunds twice, in one trial, because the scripted model does not vary. `conformance/adapters.py` explores it at depth 1, in both variants, on all 18 framework, language and API hosts. Every host tries the same 26 single faults: `fail`, `timeout` and the five HTTP kinds at each of the three model requests, `fail` and `timeout` at `lookup_order`, and those two and `response_loss` at `issue_refund`, the write. Each exploration takes 6 to 8 s offline. The script requires these findings on the broken hosts; no fixed host has any:
 
 | Framework | API | Findings on the broken host |
 |---|---|---|
@@ -192,6 +194,31 @@ The faults stay on the client side, where the agent meets them: `fail` and `time
 | An error for a call whose arguments do not parse | Nothing: Agent Framework refuses the call before the server, and the model reads `Error: Argument parsing failed.` | A result with `isError`, which the client passes on whole: `{"content": [{"type": "text", "text": "An error occurred invoking 'issue_refund'."}], "isError": true, ...}` |
 
 The scripted models read a reply that starts with `Error` and a result with `"isError": true` as a failed tool. With the prefix alone, the .NET MCP host took the error result for a success and answered without a refund. Agent Framework Python raises on a result with `isError`, so its model reads an error message instead.
+
+### Tool errors over MCP
+
+A server reports a tool that failed in one of two ways: as a result with `isError: true`, which the protocol means for the model to read, or as a JSON-RPC error, which says that the server could not handle the request. Where Perturb wraps the tools decides what a fault becomes ([ADR 0015](adr/0015-tools-over-mcp.md)):
+
+- **Wrapped on the client**, as with `--tools mcp`, a fault fails the agent's call around the MCP client. The server never sees it, and the framework handles it as any failed tool.
+- **Wrapped in the server**, with `--tools mcp --instrument server`, the host wraps the functions it serves: `perturb.adapters.tools.instrument` before `MCPServer.add_tool` in Python, `trial.Instrument` before `McpServerTool.Create` in .NET. The client's tools stay plain. A fault fails inside the server, which answers with an `isError` result, as for any exception in a tool. The hosts' own fault kind `rpc_error` fails the call too, and the host's wrapper turns it into the SDK's JSON-RPC error: `MCPError(INTERNAL_ERROR, ...)` in Python, `McpProtocolException(..., McpErrorCode.InternalError)` in .NET.
+
+```python
+wrapped = instrument(session, tools, commits=commits, fixtures=fixtures)
+for tool in wrapped:
+    server.add_tool(tool, annotations=ToolAnnotations(read_only_hint=...))
+```
+
+[`server-error.json`](../integrations/agents/server-error.json) fails the first refund call and answers the second with `rpc_error`; both come before the commit, so every variant refunds once. `conformance/adapters.py` runs it on the four MCP hosts, on both sides and both APIs, requires one record per variant across all of them, and takes what the model read from each host's `--transcript`, a file of the tool results in each conversation the scripted model held:
+
+| Host | First refund: `fail` | Second refund: `rpc_error` |
+|---|---|---|
+| Python, tools wrapped in the server | `Error: Function failed.` Agent Framework raises on the `isError` result and hides its text, `Error executing tool issue_refund` | `Error: Function failed.` The client raises `MCPError`, and Agent Framework hides its message |
+| .NET, tools wrapped in the server | The whole result, as JSON: `{"content": [{"type": "text", "text": "An error occurred invoking 'issue_refund'."}], "isError": true, ...}` | `Error: Function failed.` The client throws `McpProtocolException` |
+| Python or .NET, tools wrapped on the client | `Error: Function failed.` | `Error: Function failed.` |
+
+So through Agent Framework a model never reads a server's own text from a JSON-RPC error, and reads it from an `isError` result only in .NET. The .NET server, in turn, hides the message of an unexpected exception and appends that of an `McpException`: `An error occurred invoking 'issue_refund': <message>`. The Python server includes the message of a `ToolError`, but Agent Framework Python does not pass it on.
+
+With the tools wrapped in the server, both hosts give the records of the function-tool hosts for every reference experiment, the stop run and the exploration of `safety.json`, with one exception: the malformed call. Agent Framework Python checks the arguments before it calls the server, so the wrapped tool never runs and the trace shows no call of it, the record of the OpenAI Agents SDK and Semantic Kernel ([malformed tool calls](#malformed-tool-calls)). The .NET client sends the call, and the server enters the wrapped tool before binding fails. A trace therefore shows only what reached the side Perturb wraps.
 
 ### Other frameworks
 

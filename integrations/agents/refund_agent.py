@@ -12,32 +12,48 @@ the fixed prompt with the broken, non-idempotent tool, so only the model's compl
 prevents a second refund: a live run then measures the model, not the tool design.
 ``--tools mcp`` serves the same tools from an MCP server in the same process, annotated
 read-only except ``issue_refund``, and the agent reaches them through Agent
-Framework's MCP client; the operations come from the server's annotations.
+Framework's MCP client; the operations come from the server's annotations. With
+``--instrument server`` Perturb wraps the server's tools instead of the client's, so a
+fault fails inside the server, which reports it to the client: as a result with
+``isError``, or, for the host's ``rpc_error`` kind, as a JSON-RPC error.
+``--transcript FILE`` writes the tool results the scripted model read.
 """
 
 from __future__ import annotations
 
 import argparse
 import asyncio
+import functools
 import importlib.metadata as metadata
 import json
+import logging
 import os
 import sys
 from collections.abc import Awaitable, Callable, Mapping
 from pathlib import Path
-from typing import Any, cast
+from typing import Any, Literal, cast
 
 import httpx2
 import openai
 from agent_framework import Agent, MCPStreamableHTTPTool
 from agent_framework.exceptions import ChatClientException
 from agent_framework.openai import OpenAIChatClient, OpenAIChatCompletionClient
-from mcp import Client
+from mcp import Client, MCPError
 from mcp.server import MCPServer
-from mcp.types import ToolAnnotations
-from perturb import Capability, Experiment, Session, explore, fingerprint, run
+from mcp.types import INTERNAL_ERROR, ToolAnnotations
+from perturb import (
+    Capability,
+    Experiment,
+    FaultContext,
+    Injected,
+    Session,
+    explore,
+    fingerprint,
+    run,
+)
 from perturb.adapters.agent_framework import PerturbMiddleware
 from perturb.adapters.mcp import operations
+from perturb.adapters.tools import instrument
 from perturb.adapters.transport import INTERVENTIONS, FaultTransport
 from perturb.reporting import exit_code, report, report_exploration, statistics
 
@@ -120,6 +136,33 @@ def refund_server(tools: list[Callable[..., Awaitable[str]]]) -> MCPServer:
     return server
 
 
+async def rpc_error(context: FaultContext) -> Literal["continue", "fail"]:
+    """The host's ``rpc_error`` kind fails the call; a server tool that the host
+    instrumented answers it with a JSON-RPC error instead of a result."""
+    return "fail"
+
+
+# The HTTP kinds, and the kind that answers a server tool call with a JSON-RPC error.
+KINDS = {**INTERVENTIONS, "rpc_error": rpc_error}
+
+
+def answering(tool: Callable[..., Awaitable[str]]) -> Callable[..., Awaitable[str]]:
+    """A server tool that answers an injected ``rpc_error`` with the JSON-RPC error a
+    server sends when it cannot handle a request. Any other failure raises, and the
+    server reports it as a result with ``isError``."""
+
+    @functools.wraps(tool)
+    async def answer(*args: Any, **kwargs: Any) -> str:
+        try:
+            return await tool(*args, **kwargs)
+        except Injected as fault:
+            if fault.kind != "rpc_error":
+                raise
+            raise MCPError(INTERNAL_ERROR, "Perturb injected rpc_error") from None
+
+    return answer
+
+
 async def served_operations() -> dict[str, Capability]:
     """The operations of the refund server's tools, from their annotations. Listing
     the tools does not call them, so they need no session."""
@@ -144,6 +187,7 @@ def decide(
     refund_args: dict[str, object] = {"order_id": "order-1", "amount_cents": 3500}
     if not results:
         return ("lookup_order", {"order_id": "order-1"})
+    READ.setdefault(tuple(results))
     last, content = results[-1]
     failed = content.startswith("Error") or reported(content)
     attempts = sum(name == "issue_refund" for name, _ in results)
@@ -170,6 +214,20 @@ def reported(content: str) -> bool:
 
 
 ANSWER = "Your refund for order-1 has been processed."
+# The tool results the scripted model read before each step, once each: --transcript.
+READ: dict[tuple[tuple[str, str], ...], None] = {}
+
+
+def conversations() -> list[list[list[str]]]:
+    """The tool results of each conversation the scripted model held, in order: the
+    results it read that no later step extends."""
+    return [
+        [list(result) for result in seen]
+        for seen in READ
+        if not any(
+            len(other) > len(seen) and other[: len(seen)] == seen for other in READ
+        )
+    ]
 
 
 def scripted_model(request: httpx2.Request) -> httpx2.Response:
@@ -372,19 +430,22 @@ def client_factory(model: str, api: str = "chat") -> Factory:
 
 
 def scenario(
-    variant: str, create: Factory, tools: str = "function"
+    variant: str, create: Factory, tools: str = "function", at: str = "client"
 ) -> Callable[[Session], Awaitable[dict[str, int]]]:
     async def arm(session: Session) -> dict[str, int]:
         ledger = Ledger()
         client, meter = create(session)
         functions = build_tools(session, ledger, variant)
-        middleware = [
-            PerturbMiddleware(
-                session,
-                commits={"issue_refund": lambda: len(ledger.entries)},
-                fixtures={"refund_status": stale_status},
-            )
-        ]
+        commits: dict[str, Callable[[], object]] = {
+            "issue_refund": lambda: len(ledger.entries)
+        }
+        fixtures = {"refund_status": stale_status}
+        middleware = [PerturbMiddleware(session, commits=commits, fixtures=fixtures)]
+        if at == "server":
+            # The server runs the instrumented tools, and the client's are plain.
+            wrapped = instrument(session, functions, commits=commits, fixtures=fixtures)
+            functions = [answering(tool) for tool in wrapped]
+            middleware = []
         if tools == "function":
             agent = Agent(
                 client, PROMPTS[variant], tools=functions, middleware=middleware
@@ -445,6 +506,13 @@ async def main() -> int:
     parser.add_argument("--model", default="scripted")
     parser.add_argument("--api", choices=("chat", "responses"), default="chat")
     parser.add_argument("--tools", choices=("function", "mcp"), default="function")
+    parser.add_argument(
+        "--instrument",
+        choices=("client", "server"),
+        default="client",
+        help="wrap the tools the agent calls, or those the MCP server runs",
+    )
+    parser.add_argument("--transcript", type=Path, metavar="FILE")
     parser.add_argument("--out", type=Path, required=True)
     parser.add_argument("--commit", help="source commit to record in the manifest")
     parser.add_argument(
@@ -455,9 +523,20 @@ async def main() -> int:
     parser.add_argument("--depth", type=int, default=2, metavar="N")
     parser.add_argument("--budget", type=int, default=256, metavar="N")
     args = parser.parse_args()
-    plan = Experiment.load(args.experiment, custom=frozenset(INTERVENTIONS))
+    if args.instrument == "server" and args.tools != "mcp":
+        parser.error("--instrument server needs --tools mcp")
+    if args.instrument == "server":
+        # The server logs every failure of a tool with its traceback, injected
+        # failures included; the trace records them.
+        logging.getLogger("mcp.server.mcpserver").setLevel(logging.CRITICAL)
+    plan = Experiment.load(args.experiment, custom=frozenset(KINDS))
     served = OPERATIONS if args.tools == "function" else await served_operations()
-    arm = scenario(args.variant, client_factory(args.model, args.api), args.tools)
+    arm = scenario(
+        args.variant,
+        client_factory(args.model, args.api),
+        args.tools,
+        args.instrument,
+    )
     if args.explore:
         found = await explore(
             plan,
@@ -467,7 +546,7 @@ async def main() -> int:
             variant=args.variant,
             depth=args.depth,
             budget=args.budget,
-            interventions=INTERVENTIONS,
+            interventions=KINDS,
         )
         report_exploration(found, args.out)
         print(
@@ -488,7 +567,7 @@ async def main() -> int:
         target="agent-refund",
         operations=served,
         variant=args.variant,
-        interventions=INTERVENTIONS,
+        interventions=KINDS,
         manifest={
             "model": args.model,
             "api": args.api,
@@ -499,11 +578,16 @@ async def main() -> int:
             **(
                 {"mcp": f"mcp {metadata.version('mcp')}"} if args.tools == "mcp" else {}
             ),
+            **({"instrument": "server"} if args.instrument == "server" else {}),
             "retries": str(RETRIES),
             **({"commit": args.commit} if args.commit else {}),
         },
     )
     report(result, args.out)
+    if args.transcript is not None:
+        args.transcript.write_text(
+            json.dumps(conversations(), indent=2) + "\n", encoding="utf-8"
+        )
     for row in result.results:
         if row.error is not None:
             # The type only: exception text can contain customer data.
