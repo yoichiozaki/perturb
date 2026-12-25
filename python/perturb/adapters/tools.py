@@ -1,0 +1,124 @@
+"""Framework-neutral tool wrapping for agents whose tools are plain async functions.
+
+LangGraph and LangChain (``@tool``, ``StructuredTool``), the OpenAI Agents SDK
+(``function_tool``) and hand-written function-calling loops build a tool from a
+function's name, signature, type hints and docstring. :func:`instrument` returns
+functions with the same metadata, so each framework builds the same tool, and every
+call becomes a Perturb operation named after the tool. It is the Python counterpart
+of the C# ``trial.Instrument`` and follows the rules of the Agent Framework
+middleware.
+"""
+
+from __future__ import annotations
+
+import functools
+import inspect
+from collections.abc import Awaitable, Callable, Iterable, Mapping
+from typing import Any
+
+from ..engine import Receipt, Session
+
+Probe = Callable[[], object]
+Fixture = Callable[[str, Mapping[str, Any]], object]
+Tool = Callable[..., Awaitable[Any]]
+
+
+def instrument(
+    session: Session,
+    tools: Iterable[Tool],
+    *,
+    commits: Mapping[str, Probe] | None = None,
+    fixtures: Mapping[str, Fixture] | None = None,
+    agent: str = "agent",
+) -> list[Tool]:
+    """Wrap each async tool function so its calls become operations of ``session``.
+
+    A tool's operation is its ``__name__``, and every tool must be registered; an
+    unregistered tool is refused here rather than run unobserved. Every registered
+    ``write`` operation needs a commit probe returning the current version of the
+    system of record; a write commits only when that version changes during the
+    call. ``read`` tools accept ``replace`` faults: the tool returns the fault's
+    label, or, for a tool named in ``fixtures``, the fixture's answer for the label
+    and the call's arguments, in the tool's own shape. A fixture that raises ends the
+    arm as Infrastructure Error.
+
+    An injected fault raises :class:`perturb.Injected` from the tool, so the
+    framework reports it the way it reports any failing tool. Configure the
+    framework to return tool errors to the model where that is not the default,
+    for example ``ToolNode(tools, handle_tool_errors=True)`` in LangGraph.
+    """
+    commits = dict(commits or {})
+    fixtures = dict(fixtures or {})
+    missing = sorted(
+        name
+        for name, kind in session.operations.items()
+        if kind == "write" and name not in commits
+    )
+    if missing:
+        raise ValueError(f"Provide a commit probe for {', '.join(missing)}")
+    for name in sorted(fixtures):
+        kind = session.operations.get(name)
+        if kind != "read":
+            state = "is not registered" if kind is None else f"is a {kind}"
+            raise ValueError(f"A fixture needs a read operation; {name!r} {state}")
+    wrapped = []
+    for tool in tools:
+        name = tool.__name__
+        if name not in session.operations:
+            raise ValueError(f"Register tool {name!r} with the Perturb scenario")
+        if not inspect.iscoroutinefunction(tool):
+            raise TypeError(f"Tool {name!r} must be an async function")
+        wrapped.append(
+            _wrap(session, tool, commits.get(name), fixtures.get(name), agent)
+        )
+    return wrapped
+
+
+def _wrap(
+    session: Session,
+    tool: Tool,
+    probe: Probe | None,
+    fixture: Fixture | None,
+    agent: str,
+) -> Tool:
+    name = tool.__name__
+    kind = session.operations[name]
+    signature = inspect.signature(tool)
+
+    @functools.wraps(tool)
+    async def call(*args: Any, **kwargs: Any) -> Any:
+        async def invoke() -> Any:
+            return await tool(*args, **kwargs)
+
+        if kind == "call":
+            return await session.call(name, invoke, agent=agent)
+        if kind == "read":
+            replacement = None
+            if fixture is not None:
+                bound = signature.bind(*args, **kwargs)
+                bound.apply_defaults()
+                arguments = dict(bound.arguments)
+
+                def replacement(label: str) -> Any:
+                    return fixture(label, arguments)
+
+            return await session.read(
+                name, invoke, agent=agent, replacement=replacement
+            )
+        assert probe is not None
+
+        async def write() -> Receipt[Any]:
+            before = await _observe(probe)
+            result = await invoke()
+            return Receipt(result, await _observe(probe) != before)
+
+        return await session.write(name, write, agent=agent)
+
+    return call
+
+
+async def _observe(probe: Probe) -> object:
+    value = probe()
+    if inspect.isawaitable(value):
+        return await value
+    return value

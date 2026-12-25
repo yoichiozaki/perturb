@@ -296,6 +296,7 @@
     "adapters.agent_framework.PerturbMiddleware.process": "async def process(self, context: FunctionInvocationContext, call_next: Callable[[], Awaitable[None]]) -> None",
     "adapters.pytest_plugin.perturb_report": "@pytest.fixture\ndef perturb_report(request: pytest.FixtureRequest, tmp_path: Path) -> Callable[..., Path]",
     "adapters.pytest_plugin.pytest_addoption": "def pytest_addoption(parser: pytest.Parser) -> None",
+    "adapters.tools.instrument": "def instrument(session: Session, tools: Iterable[Tool], *, commits: Mapping[str, Probe] | None=None, fixtures: Mapping[str, Fixture] | None=None, agent: str='agent') -> list[Tool]",
     "adapters.transport.AsyncTransport.aclose": "async def aclose(self) -> None",
     "adapters.transport.AsyncTransport.handle_async_request": "async def handle_async_request(self, request: RequestT) -> ResponseT",
     "adapters.transport.FaultTransport.__init__": "def __init__(self, session: Session, inner: AsyncTransport[Req, Resp], *, operation: str='model', agent: str='agent', error_note: str | None=None)",

@@ -8,7 +8,7 @@ Perturb finds this kind of defect before production. It runs your agent twice pe
 
 Perturb has native SDKs for **Python** and **C#** with one shared experiment format. Neither SDK needs the other language, a server or an account.
 
-**Works with:** Microsoft Agent Framework in both languages, the OpenAI SDKs and Azure OpenAI, run against live model deployments; Microsoft.Extensions.AI, the Model Context Protocol, OpenTelemetry and pytest, run offline. Other frameworks, such as LangGraph, LangChain, the OpenAI Agents SDK and Semantic Kernel, can call Perturb through explicit hooks around their tool calls, but none of them has been tested. [Integrations](docs/integrations.md) has the details.
+**Works with:** Microsoft Agent Framework in both languages, the OpenAI SDKs and Azure OpenAI, run against live model deployments; the OpenAI Agents SDK, LangGraph, Semantic Kernel, Microsoft.Extensions.AI, the Model Context Protocol, OpenTelemetry and pytest, run offline with the real framework code and a scripted model. Hosted agent services, and LangChain agents outside LangGraph, have not been tested. [Integrations](docs/integrations.md) has the details.
 
 ## What it shows on a real model
 
@@ -205,7 +205,7 @@ if __name__ == "__main__":
 
 It prints `broken failed`, one line per broken treatment such as `trial 1 treatment: Failed check-1 (max refunds 1, observed 2)`, and then `fixed passed`. The same program in C# is [`samples/first-agent/Program.cs`](samples/first-agent/Program.cs); the release gates run both against the built packages and require identical output.
 
-For an agent on Microsoft Agent Framework, you do not wrap each tool by hand. Adapters inject faults into tool calls and into the model's HTTP traffic. [`refund_agent.py`](integrations/agents/refund_agent.py) and [`RefundAgent.cs`](integrations/agents/RefundAgent.cs) are complete hosts: they give each arm a fresh ledger, register a commit probe for `issue_refund`, and record real provider errors as notes (`error_note`) so that they show up in the report. The [SDK guide](docs/api.md) explains scenarios, adapters, custom faults and evaluators.
+For an agent on Microsoft Agent Framework, you do not wrap each tool by hand. Adapters inject faults into tool calls and into the model's HTTP traffic. [`refund_agent.py`](integrations/agents/refund_agent.py) and [`RefundAgent.cs`](integrations/agents/RefundAgent.cs) are complete hosts: they give each arm a fresh ledger, register a commit probe for `issue_refund`, and record real provider errors as notes (`error_note`) so that they show up in the report. The [SDK guide](docs/api.md) explains scenarios, adapters, custom faults and evaluators. On the OpenAI Agents SDK or LangGraph, wrap the tool functions with `perturb.adapters.tools.instrument` before handing them to the framework; on Semantic Kernel, turn `trial.Instrument` functions into kernel functions with `AsKernelFunction`. [`integrations`](integrations) has a refund host for each.
 
 ## Scripted simulations
 

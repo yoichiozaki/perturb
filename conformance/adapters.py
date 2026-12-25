@@ -82,62 +82,96 @@ def exercise(name, script, definition, project):
 
 
 def agents():
-    """LLM agent adapters over the real SDK stacks, with the scripted offline model.
+    """LLM agent hosts over the real SDK stacks, with the scripted offline model.
 
-    Python (Agent Framework + openai) and C# (Agent Framework + OpenAI .NET) hosts
-    share the experiment files and must produce identical evidence.
+    Every host in HOSTS runs the shared experiment files with the same tools, prompts
+    and scripted model on its own framework, in its own hash-locked environment, and
+    must produce the evidence of the Agent Framework Python host on Chat Completions.
     """
-    base = ROOT / "integrations/agents"
-    with TemporaryDirectory() as scratch:
+    agents = ROOT / "integrations/agents"
+    config = ["--config-file", ROOT / "python/pyproject.toml"]
+
+    def prepare(folder, scratch):
+        """A stack's environment, with its hosts type-checked against the vendors."""
+        base = ROOT / "integrations" / folder
         python = environment(base, scratch)
-        # Type-check the optional adapters and the host against the real vendor packages.
-        config = ["--config-file", ROOT / "python/pyproject.toml"]
-        subprocess.run(
-            [python, "-m", "mypy", *config, ROOT / "python/perturb"], check=True
-        )
-        subprocess.run(
-            [python, "-m", "mypy", *config, "--strict", base / "refund_agent.py"],
-            check=True,
-        )
+        checks = [
+            [*config, "--strict", base / e]
+            for f, e, _ in HOSTS.values()
+            if f == folder and e.endswith(".py")
+        ]
+        if folder == "agents":
+            checks.insert(0, [*config, ROOT / "python/perturb"])
+        for check in checks:
+            subprocess.run([python, "-m", "mypy", *check], check=True)
+        return python
+
+    with TemporaryDirectory() as scratch:
+        stacks = sorted({f for f, e, _ in HOSTS.values() if e.endswith(".py")})
+        with ThreadPoolExecutor(max_workers=len(stacks)) as pool:
+            pending = {f: pool.submit(prepare, f, Path(scratch) / f) for f in stacks}
+            # The .NET side builds meanwhile, one project at a time: the hosts share
+            # the Perturb project outputs.
+            tests = ROOT / "dotnet/Perturb.Extensions.AI.Tests"
+            subprocess.run(["dotnet", "restore", tests, "--locked-mode"], check=True)
+            subprocess.run(
+                ["dotnet", "test", tests, "-c", "Release", "--no-restore"], check=True
+            )
+            for folder in sorted(
+                {f for f, e, _ in HOSTS.values() if not e.endswith(".py")}
+            ):
+                base = ROOT / "integrations" / folder
+                subprocess.run(["dotnet", "restore", base, "--locked-mode"], check=True)
+                subprocess.run(
+                    ["dotnet", "build", base, "--no-restore", "-c", "Release"],
+                    check=True,
+                )
+            venvs = {f: future.result() for f, future in pending.items()}
         subprocess.run(
             [
-                python,
+                venvs["agents"],
                 "-m",
                 "pytest",
                 "-q",
                 "-p",
                 "no:cacheprovider",
-                base / "test_adapters.py",
+                agents / "test_adapters.py",
             ],
             check=True,
         )
-        tests = ROOT / "dotnet/Perturb.Extensions.AI.Tests"
-        subprocess.run(["dotnet", "restore", tests, "--locked-mode"], check=True)
-        subprocess.run(
-            ["dotnet", "test", tests, "-c", "Release", "--no-restore"], check=True
-        )
-        subprocess.run(["dotnet", "restore", base, "--locked-mode"], check=True)
-        subprocess.run(
-            ["dotnet", "build", base, "--no-restore", "-c", "Release"], check=True
-        )
-        native = base / "bin/Release/net10.0/RefundAgent.dll"
-        hosts = {
-            "python": [python, "-I", base / "refund_agent.py"],
-            "dotnet": ["dotnet", native],
+        commands = {
+            host: [venvs[folder], "-I", ROOT / "integrations" / folder / entry]
+            if entry.endswith(".py")
+            else [
+                "dotnet",
+                ROOT / "integrations" / folder / f"bin/Release/net10.0/{entry}.dll",
+            ]
+            for host, (folder, entry, _) in HOSTS.items()
         }
+        definitions = {e: agents / f"{e}.json" for e, _ in EXPECTED}
+        # A call budget that runs out inside the second tool call stops the first
+        # arm. Each framework handles a stop in its own tool loop; the evidence
+        # must still be the same.
+        stop = json.loads(definitions["ack-loss"].read_bytes())
+        definitions["stop"] = Path(scratch) / "stop.json"
+        definitions["stop"].write_text(
+            json.dumps({**stop, "name": "agent-refund-stop", "max_calls": 3}),
+            encoding="utf-8",
+        )
+        expected = {**EXPECTED, ("stop", "broken"): 3}
         runs = [
-            (experiment, variant, api, lang)
-            for experiment, variant in EXPECTED
-            for api in ("chat", "responses")
-            for lang in hosts
+            (experiment, variant, api, host)
+            for experiment, variant in expected
+            for host, (_, _, apis) in HOSTS.items()
+            for api in apis
         ]
 
         def launch(key):
-            experiment, variant, api, lang = key
-            folder = OUT / "agents" / experiment / variant / api / lang
+            experiment, variant, api, host = key
+            folder = OUT / "agents" / experiment / variant / api / host
             command = [
-                *hosts[lang],
-                base / f"{experiment}.json",
+                *commands[host],
+                definitions[experiment],
                 "--variant",
                 variant,
                 "--api",
@@ -146,30 +180,32 @@ def agents():
                 folder,
             ]
             process = subprocess.run(command, stdout=subprocess.PIPE, timeout=300)
-            if process.returncode != EXPECTED[experiment, variant]:
+            if process.returncode != expected[experiment, variant]:
                 raise RuntimeError(command, process.returncode, process.stdout)
             record = json.loads((folder / "run.json").read_bytes())
-            assert record.pop("manifest")["perturb.sdk"] == lang
+            manifest = record.pop("manifest")
+            assert manifest["perturb.sdk"] == host.split("/")[1], (host, manifest)
+            assert manifest["framework"].startswith(FRAMEWORKS[host.split("/")[0]])
             return record
 
         # The model-outage runs spend most of their time in SDK retry backoff, so
         # they start first and the short runs fill the remaining workers.
         runs.sort(key=lambda key: key[0] != "model-outage")
-        with ThreadPoolExecutor(max_workers=8) as pool:
+        with ThreadPoolExecutor(max_workers=18) as pool:
             records = dict(zip(runs, pool.map(launch, runs), strict=True))
         before = {}
         for experiment, variant in EXPECTED:
-            chat = records[experiment, variant, "chat", "python"]
-            assert chat == records[experiment, variant, "chat", "dotnet"]
-            responses = records[experiment, variant, "responses", "python"]
-            if experiment == "model-outage":
-                responses = unsettled(responses)
-            # The Responses path continues a service-managed thread and yields
-            # the same evidence as Chat Completions, apart from the settlement.
-            assert responses == chat, (experiment, variant)
-            assert records[experiment, variant, "responses", "dotnet"] == chat
+            chat = records[experiment, variant, "chat", REFERENCE]
+            for (e, v, api, host), record in records.items():
+                if (e, v) != (experiment, variant):
+                    continue
+                if (api, host) == ("responses", REFERENCE) and e == "model-outage":
+                    record = unsettled(record)
+                # Same evidence on every framework, language and model API, apart
+                # from the Agent Framework Python settlement call.
+                assert record == chat, (experiment, variant, api, host)
             output = OUT / "agents" / experiment / variant
-            run = read_record(output / "chat/python/run.json")
+            run = read_record(output / "chat" / REFERENCE / "run.json")
             assert exit_code(run) == EXPECTED[experiment, variant]
             if variant == BASELINE.get(experiment, "broken"):
                 before[experiment] = run
@@ -177,13 +213,43 @@ def agents():
                 report(run, output, before[experiment])
                 change = json.loads((output / "comparison.json").read_bytes())
                 assert change["verdict"] == "improved", change
+            hosts = sum(1 for _, _, apis in HOSTS.values() for _ in apis)
             print(
                 "agents",
                 experiment,
                 variant,
                 run.verdict,
-                "identical SDK evidence on chat and responses",
+                f"identical evidence from {hosts} framework, language and API hosts",
             )
+        stopped = records["stop", "broken", "chat", REFERENCE]
+        assert [r["outcome"] for r in stopped["results"]] == ["Aborted"], stopped
+        for (e, _, api, host), record in records.items():
+            if e == "stop":
+                assert record == stopped, (api, host)
+        print("agents stop broken aborted identically on every host")
+
+
+# Agent hosts: integrations folder, entry point (a .py script or a .NET project) and
+# model APIs. Each folder is a separately locked environment.
+HOSTS = {
+    "agent-framework/python": ("agents", "refund_agent.py", ("chat", "responses")),
+    "agent-framework/dotnet": ("agents", "RefundAgent", ("chat", "responses")),
+    "openai-agents/python": (
+        "openai_agents",
+        "refund_openai_agents.py",
+        ("chat", "responses"),
+    ),
+    "langgraph/python": ("langgraph", "refund_langgraph.py", ("chat", "responses")),
+    "semantic-kernel/dotnet": ("semantic_kernel", "RefundSemanticKernel", ("chat",)),
+}
+REFERENCE = "agent-framework/python"
+# The framework package each host must record in its manifest.
+FRAMEWORKS = {
+    "agent-framework": ("agent-framework-core ", "Microsoft.Agents.AI "),
+    "openai-agents": "openai-agents ",
+    "langgraph": "langgraph ",
+    "semantic-kernel": "Microsoft.SemanticKernel ",
+}
 
 
 # Exit codes of the scripted model. The guarded variant relies on refund_status

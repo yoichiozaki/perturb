@@ -29,9 +29,13 @@ The integration hosts, tests and benchmarks are not shipped in any package. They
 | pydantic | 2.14.4 | MIT |
 | pytest, mypy | 9.2.0, 2.5.0 | MIT |
 | Microsoft.Agents.AI, Microsoft.Agents.AI.OpenAI, Microsoft.Agents.AI.Workflows | 1.29.0 | MIT |
-| OpenAI (.NET), System.ClientModel | 2.15.0, 1.17.0 | MIT |
+| OpenAI (.NET), System.ClientModel | 2.15.0, 1.17.0 (1.16.0 in the Semantic Kernel host) | MIT |
 | Azure.Identity (.NET) | 1.21.0 | MIT |
-| Microsoft.Extensions.AI.OpenAI | 11.0.1 | MIT |
+| Microsoft.Extensions.AI.OpenAI | 11.0.1 (10.5.0 in the Semantic Kernel host) | MIT |
+| openai-agents | 0.27.0 | MIT |
+| langgraph, langgraph-prebuilt | 1.3.4, 1.1.3 | MIT |
+| langchain-core, langchain-openai, langsmith | 1.9.5, 1.8.11, 0.18.0 | MIT |
+| Microsoft.SemanticKernel.Core, .Abstractions, .Connectors.OpenAI | 1.83.0 | MIT |
 | xunit | 2.9.3 | Apache-2.0 |
 | Microsoft.NET.Test.Sdk | 17.14.1 | MIT |
 

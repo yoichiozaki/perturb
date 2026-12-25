@@ -18,6 +18,7 @@ BASELINE = ROOT / "conformance/api.json"
 # Each optional adapter may import only the standard library, the core and its vendor.
 ADAPTERS = {
     "agent_framework": {"agent_framework"},
+    "tools": set(),
     "transport": set(),
     "pytest_plugin": {"pytest"},
 }

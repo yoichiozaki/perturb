@@ -24,6 +24,7 @@ Optional adapters:
 | Extra | Module | Purpose |
 |---|---|---|
 | `agent-framework` | `perturb.adapters.agent_framework` | `PerturbMiddleware` routes Microsoft Agent Framework tool calls through a session |
+| (none) | `perturb.adapters.tools` | `instrument` wraps plain async tool functions for the OpenAI Agents SDK, LangGraph and other frameworks that build tools from functions |
 | `http` | `perturb.adapters.transport` | `FaultTransport` injects 429/500/503 and read timeouts under httpx-based model SDKs |
 | (pytest) | `perturb.adapters.pytest_plugin` | `perturb_report` fixture and `--perturb-out`, loaded automatically |
 

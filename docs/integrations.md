@@ -16,8 +16,10 @@ Perturb connects to an agent at two seams: the **tool call**, where side effects
 | OpenTelemetry | Tag the span of a faulted attempt | Same with `ActivitySource` | Offline, in-memory exporter. No collector. |
 | pytest | `perturb_report` fixture, `--perturb-out` | n/a | Tested, including the JUnit XML property. |
 | xUnit | n/a | Call the runner in a test | Pattern used by the .NET test projects; no dedicated package. |
-| Semantic Kernel | n/a | Not tested | It can consume `AIFunction`, but whether its own function-calling loop goes through `Instrument` has not been checked. |
-| LangGraph, LangChain, OpenAI Agents SDK | Not tested | n/a | No adapter. Their model calls use `openai.AsyncOpenAI`, so `FaultTransport` should apply; tools need explicit `session` hooks. Neither claim has been run. |
+| OpenAI Agents SDK | `perturb.adapters.tools.instrument` before `function_tool`, `FaultTransport` under the `AsyncOpenAI` of the model | n/a | Offline, `openai-agents` 0.27.0, Chat Completions and Responses API. Records identical to the Agent Framework host's ([`integrations/openai_agents`](../integrations/openai_agents)). Not run live. |
+| LangGraph with LangChain tools | `instrument` before `ToolNode(tools, handle_tool_errors=True)`, `FaultTransport` under `ChatOpenAI(http_async_client=...)` | n/a | Offline, `langgraph` 1.3.4 and `langchain-openai` 1.8.11, both APIs. Identical records ([`integrations/langgraph`](../integrations/langgraph)). Not run live. |
+| Semantic Kernel with automatic function calling | n/a | `trial.Instrument`, then `AsKernelFunction`; `FaultHttpHandler` as the transport of the `OpenAIClient` | Offline, `Microsoft.SemanticKernel.Connectors.OpenAI` 1.83.0, Chat Completions. Identical records ([`integrations/semantic_kernel`](../integrations/semantic_kernel)). Not run live. |
+| LangChain agents outside LangGraph, other Python frameworks | `instrument` fits any framework that builds tools from async functions | n/a | Not tested. |
 | Microsoft Foundry Agent Service and other hosted agent runtimes | Not tested | Not tested | Tools that run inside the service are out of reach. Only client-side function tools and the client's HTTP traffic could be wrapped. |
 | A2A, gRPC, generic HTTP proxy | Not supported | Not supported | Wrap the client call as an explicit operation. |
 
@@ -27,7 +29,7 @@ The core packages contain none of these SDKs. Python adapters need the `agent-fr
 
 | Seam | Faults | What the agent sees |
 |---|---|---|
-| Tool call (middleware or `Instrument`) | `fail`, `timeout`, `delay`, `replace` on reads, `response_loss` after an observed commit on writes, custom kinds | The framework's normal tool error, such as "Error: Function failed.", or, for `replace`, the label itself as the tool result. Give the adapter a fixture for the tool, and the model gets a realistic but wrong answer in the tool's own shape instead ([SDK guide](api.md#adapters-for-real-stacks)) |
+| Tool call (middleware, `instrument` or `Instrument`) | `fail`, `timeout`, `delay`, `replace` on reads, `response_loss` after an observed commit on writes, custom kinds | The framework's normal tool error, such as "Error: Function failed." ([what each framework sends](#other-frameworks)), or, for `replace`, the label itself as the tool result. Give the adapter a fixture for the tool, and the model gets a realistic but wrong answer in the tool's own shape instead ([SDK guide](api.md#adapters-for-real-stacks)) |
 | Model HTTP (`FaultTransport`, `FaultHttpHandler`) | `rate_limit` (429), `server_error` (500), `overloaded` (503), `fail` (500), `timeout`, `delay` | The SDK's own exception after the SDK's own retries |
 
 Each HTTP attempt is one invocation, so `limit: 3` on `rate_limit` rejects three attempts, then lets the fourth through. SDK defaults differ: Python `openai` makes 3 attempts and OpenAI .NET makes 4. The reference hosts set both to 3 and record `retries` in the manifest. A streamed response is a single invocation; Perturb does not cut a stream partway.
@@ -60,11 +62,38 @@ python -m venv .venv-agents
 dotnet run --project integrations\agents -- integrations\agents\ack-loss.json --variant broken --out out\cs-broken
 ```
 
-For a live model, sign in with `az login`, set `PERTURB_AZURE_OPENAI_ENDPOINT` to your Azure OpenAI v1 endpoint (`https://<account>.openai.azure.com/openai/v1/`), grant yourself the *Cognitive Services OpenAI User* role on the account, and add `--model <deployment>`. Add `--api responses` for models that accept function tools only on the Responses API; with the scripted model it selects a scripted Responses stand-in. `python conformance\adapters.py` runs the whole offline matrix on both APIs and checks that the two languages produce identical records.
+For a live model, sign in with `az login`, set `PERTURB_AZURE_OPENAI_ENDPOINT` to your Azure OpenAI v1 endpoint (`https://<account>.openai.azure.com/openai/v1/`), grant yourself the *Cognitive Services OpenAI User* role on the account, and add `--model <deployment>`. Add `--api responses` for models that accept function tools only on the Responses API; with the scripted model it selects a scripted Responses stand-in. `python conformance\adapters.py` runs the whole offline matrix, these two hosts and the [other frameworks](#other-frameworks) on every API they support, and checks that all of them produce identical records.
 
 ### Chat Completions and the Responses API
 
 On the Responses API both frameworks continue a turn with `previous_response_id`, so the service holds the conversation. When a model request fails after tools have run, Agent Framework Python sends one more request with `tool_choice: "none"` that carries the pending tool results, so that the service will accept later requests on that conversation. Agent Framework .NET does not send it. The trace shows the extra request as one more `model` call after the last injected failure, and its tokens count toward the arm. Offline, `conformance/adapters.py` checks that this call is the only difference between the Chat Completions and Responses records: exactly one per model-outage treatment, in Python only. The live records show the same thing: each of the 40 Python model-outage treatments on `gpt-6-luna` has one more model call after the last 429 than every C# treatment of the same variant, while on `gpt-5.4-nano`, through Chat Completions, the two languages make the same number of calls there.
+
+### Other frameworks
+
+Three more hosts run the same refund agent on other frameworks: [`integrations/openai_agents`](../integrations/openai_agents) on the OpenAI Agents SDK, [`integrations/langgraph`](../integrations/langgraph) on a LangGraph `StateGraph` with a `ToolNode`, and [`integrations/semantic_kernel`](../integrations/semantic_kernel) on Semantic Kernel's OpenAI chat completion service with automatic function calling. Each keeps the experiment files, tools, prompts, variants and scripted model of the Agent Framework hosts and has its own hash-locked environment. `conformance/adapters.py` type-checks each Python host with `mypy --strict`, runs every experiment and variant on every API the host supports, and requires records identical to the Agent Framework Python host's on Chat Completions, apart from the manifest. All hosts also produced identical records when a `max_calls` budget stopped an arm inside a tool call. None of the three has run against a live model.
+
+```powershell
+python -m venv .venv-langgraph
+.\.venv-langgraph\Scripts\python -m pip install --require-hashes -r integrations\langgraph\requirements.lock
+.\.venv-langgraph\Scripts\python -m pip install --no-index dist\perturb_agents-1.0.0-py3-none-any.whl
+.\.venv-langgraph\Scripts\python integrations\langgraph\refund_langgraph.py integrations\agents\ack-loss.json --variant broken --out out\lg-broken
+dotnet run --project integrations\semantic_kernel -- integrations\agents\ack-loss.json --variant broken --out out\sk-broken
+```
+
+The OpenAI Agents SDK host runs the same way from `integrations\openai_agents`. The Python hosts accept `--api responses`.
+
+The Python hosts wrap their tool functions with `perturb.adapters.tools.instrument`, which keeps each function's name, signature and docstring, so the framework builds the same tool schema. The Semantic Kernel host wraps `AIFunction` tools with `trial.Instrument` and turns them into kernel functions with `AsKernelFunction`. The frameworks differ where it matters to an experiment:
+
+| | Tool error the model sees | Model errors | Responses API | Notes |
+|---|---|---|---|---|
+| Agent Framework | `Error: Function failed.` | `ChatClientException` (Python), `ClientResultException` (.NET) | Continues with `previous_response_id`; Python adds a settlement call | |
+| OpenAI Agents SDK | `An error occurred while running the tool.`, without the exception text | `openai.APIError`; `MaxTurnsExceeded` (an `AgentsException`) when the turn budget runs out | Resends the whole conversation | Call `set_tracing_disabled(True)`, or the SDK exports traces to OpenAI. |
+| LangGraph | `Error: <exception text>` followed by ` Please fix your mistakes.` | `openai.APIError`; `GraphRecursionError` when the step budget runs out | Resends the whole conversation, system prompt included | `ToolNode` re-raises tool exceptions by default; without `handle_tool_errors=True` an injected fault ends the graph run instead of reaching the model. With `LANGSMITH_TRACING=true` in the environment, LangChain uploads every prompt and tool result to LangSmith; the host calls `langsmith.configure(enabled=False)`. |
+| Semantic Kernel | `Error: Exception while invoking function. <exception text>` | `HttpOperationException` | Not tested | Advertises plugin functions as `plugin-function`. String results reach the model JSON-quoted. Semantic Kernel turns retries off when it is given an `HttpClient`; build the `OpenAIClient` with the fault handler as its transport and a `RetryPolicy`, and pass the client. |
+
+The scripted model treats every one of these error texts as a failed tool. A live model may not: the OpenAI Agents SDK's default text does not say what failed, so a model cannot tell a timeout from a rejected refund. Give `function_tool` a `failure_error_function` when the distinction matters to the experiment.
+
+When a stop rule ends an arm, `Instrument` sets `Terminate` on the `FunctionInvokingChatClient` loop. Semantic Kernel runs its own loop, so it carries on: it returns the stop notice to the model as the tool result and requests the next model turn, which Perturb refuses before it reaches the network. Nothing more is recorded, and the arm ends Aborted with the same record as on the other frameworks.
 
 If you have no endpoint, [`infra/main.bicep`](../infra/main.bicep) creates one in an existing resource group: an account with key authentication disabled, the two deployments used below on pay-per-token GlobalStandard capacity, and the *Cognitive Services OpenAI User* role for the principal you pass. Set `allowedIpRanges` to your public address to deny all other networks:
 
