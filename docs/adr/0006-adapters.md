@@ -31,4 +31,4 @@ The reference hosts set the .NET retry count to 2 so that one experiment file me
 
 - Streaming responses are counted as one invocation at the HTTP layer. Perturb does not cut a stream mid-way.
 - An injected HTTP fault surfaces as the SDK's own exception. If that exception escapes the scenario, the arm is Infrastructure Error, not Failed (an uncaught `Injected` from a tool hook is Failed). Production code should catch errors at its own boundary and record a mark, as the reference hosts do.
-- The Responses API path is verified live only. The scripted offline model speaks Chat Completions.
+- The Responses API path was verified live only at 1.0.0, when the scripted offline model spoke Chat Completions only. Since roadmap item 1.1.2 a scripted Responses stand-in covers it offline ([integrations](../integrations.md#chat-completions-and-the-responses-api)).

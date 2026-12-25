@@ -32,7 +32,7 @@ Perturb tells you how an agent behaved under faults you chose, in an environment
 | Area | Limit |
 |---|---|
 | Frameworks | Adapters exist for Microsoft Agent Framework (both languages) and Microsoft.Extensions.AI (.NET). LangGraph, LangChain, OpenAI Agents SDK, Semantic Kernel and hosted agent services are untested. See [integrations](integrations.md). |
-| Responses API | Exercised only against a live model. The scripted model used in CI speaks Chat Completions. |
+| Responses API | Covered offline by a scripted stand-in that stores responses and follows `previous_response_id`, and live by the 1.0.0 batch. Streaming, background responses and conversation objects are not covered offline. On this API Agent Framework Python makes one more model call than .NET after a failed model request; see [integrations](integrations.md#chat-completions-and-the-responses-api). |
 | OpenAI .NET | The keyless `ChatClient` and `ResponsesClient` constructors used by the reference host are marked evaluation-only (`OPENAI001`) in OpenAI 2.15. The Perturb packages do not use them. |
 | Protocols | MCP was tested in memory only. No Streamable HTTP, A2A, gRPC or proxy support. |
 | Telemetry | Perturb does not export OpenTelemetry. The OpenTelemetry integration test shows only that a host can tag its own spans with the injected fault. |

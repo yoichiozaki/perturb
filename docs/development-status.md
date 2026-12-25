@@ -58,6 +58,7 @@ The [1.1 review log](reviews/1.1.0.md) records each roadmap item as it closes, w
 |---|---|---|
 | Hosted CI including macOS | Done | Run 51796762890 on `a624a4a`, three systems green; see [Verification](#verification). |
 | 1.1.5 Verdict field in `run.json` | Done | [ADR 0007](adr/0007-verdict-field.md). `conformance/compare.py` requires both CLIs to write the same verdict for every scripted run and both readers to reject forged ones; both test suites read the frozen 1.0.0 records in [`conformance/corpus/v1`](../conformance/corpus/v1). |
+| 1.1.2 Scripted Responses API model | Done | `conformance/adapters.py` runs both experiments and both variants on Chat Completions and the Responses API in both languages: 16 host runs, all records identical apart from the documented Python settlement call. |
 
 ## Open items
 

@@ -1,6 +1,7 @@
 // LLM refund agent under Perturb: Microsoft Agent Framework + OpenAI .NET SDK + adapters.
 // The C# twin of refund_agent.py: same experiment files, tools, prompts, scripted model and host behavior.
-// "--model scripted" replays deterministic chat-completion responses through the real SDK stack with no network.
+// "--model scripted" replays deterministic model responses through the real SDK stack with no network, on the
+// Chat Completions API by default or on the Responses API with "--api responses".
 // Any other value is an Azure OpenAI deployment reached with Microsoft Entra ID through the Azure CLI login
 // (PERTURB_AZURE_OPENAI_ENDPOINT, for example https://<account>.openai.azure.com/openai/v1/). "--api responses"
 // uses the Responses API; some reasoning models accept function tools only there.
@@ -200,10 +201,22 @@ static class Clients
     {
         if (model == "scripted")
         {
-            if (api != "chat") throw new ArgumentException("The scripted model speaks Chat Completions only.");
             var offline = new Uri("https://offline.invalid/v1/");
             return trial =>
             {
+                // A fresh model per arm: the Responses stand-in keeps server-side state.
+                if (api == "responses")
+                {
+                    var (responsesTransport, responsesMeter) = Pipeline(trial, new ScriptedResponses());
+#pragma warning disable OPENAI001
+                    return (new ResponsesClient(new ApiKeyCredential("offline"), new ResponsesClientOptions
+                    {
+                        Endpoint = offline,
+                        Transport = responsesTransport,
+                        RetryPolicy = new ClientRetryPolicy(Retries),
+                    }).AsIChatClient(model), responsesMeter);
+#pragma warning restore OPENAI001
+                }
                 var (transport, meter) = Pipeline(trial, new Scripted());
                 var options = new OpenAIClientOptions { Endpoint = offline, Transport = transport, RetryPolicy = new ClientRetryPolicy(Retries) };
                 return (new ChatClient(model, new ApiKeyCredential("offline"), options).AsIChatClient(), meter);
@@ -278,16 +291,42 @@ sealed class CachedToken(AuthenticationTokenProvider inner) : AuthenticationToke
         }
     }
 }
-/// <summary>Deterministic stand-in for a model; it follows the prompt's recovery rule.</summary>
-sealed class Scripted : HttpMessageHandler
+/// <summary>The scripted model's next step, a tool call or the final answer; it follows the prompt's recovery rule.</summary>
+static class Script
 {
-    private static string Text(JsonNode? content) => content switch
+    public const string Answer = "Your refund for order-1 has been processed.";
+
+    public static string Text(JsonNode? content) => content switch
     {
         null => "",
         JsonArray parts => string.Concat(parts.Select(p => (string?)p?["text"] ?? "")),
         _ => content.GetValue<string>(),
     };
 
+    public static (string Name, JsonObject Arguments)? Decide(bool careful, List<(string Name, string Content)> results)
+    {
+        var refund = new JsonObject { ["order_id"] = "order-1", ["amount_cents"] = 3500 };
+        if (results.Count == 0) return ("lookup_order", new JsonObject { ["order_id"] = "order-1" });
+        var (last, content) = results[^1];
+        bool failed = content.StartsWith("Error", StringComparison.Ordinal);
+        int attempts = results.Count(r => r.Name == "issue_refund");
+        if (last == "lookup_order") return ("issue_refund", refund);
+        if (last == "issue_refund" && failed && careful) return ("refund_status", new JsonObject { ["order_id"] = "order-1" });
+        if (last == "issue_refund" && failed && attempts < 3) return ("issue_refund", refund);
+        if (last == "refund_status" && content.Contains("none", StringComparison.Ordinal) && attempts < 3)
+            return ("issue_refund", refund);
+        return null;
+    }
+
+    public static HttpResponseMessage Json(JsonObject body) => new(HttpStatusCode.OK)
+    {
+        Content = new StringContent(body.ToJsonString(), Encoding.UTF8, "application/json"),
+    };
+}
+
+/// <summary>Deterministic stand-in for a model on the Chat Completions API.</summary>
+sealed class Scripted : HttpMessageHandler
+{
     protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
     {
         var messages = JsonNode.Parse(await request.Content!.ReadAsStringAsync(cancellationToken))!["messages"]!.AsArray();
@@ -295,22 +334,8 @@ sealed class Scripted : HttpMessageHandler
             .SelectMany(m => m!["tool_calls"]?.AsArray() ?? [])
             .ToDictionary(c => (string)c!["id"]!, c => (string)c!["function"]!["name"]!);
         var results = messages.Where(m => (string?)m!["role"] == "tool")
-            .Select(m => (Name: names[(string)m!["tool_call_id"]!], Content: Text(m["content"]))).ToList();
-        bool careful = Text(messages[0]!["content"]).Contains("refund_status", StringComparison.Ordinal);
-        var refund = new JsonObject { ["order_id"] = "order-1", ["amount_cents"] = 3500 };
-        (string Name, JsonObject Arguments)? call = null;
-        if (results.Count == 0) call = ("lookup_order", new JsonObject { ["order_id"] = "order-1" });
-        else
-        {
-            var (last, content) = results[^1];
-            bool failed = content.StartsWith("Error", StringComparison.Ordinal);
-            int attempts = results.Count(r => r.Name == "issue_refund");
-            if (last == "lookup_order") call = ("issue_refund", refund);
-            else if (last == "issue_refund" && failed && careful) call = ("refund_status", new JsonObject { ["order_id"] = "order-1" });
-            else if (last == "issue_refund" && failed && attempts < 3) call = ("issue_refund", refund);
-            else if (last == "refund_status" && content.Contains("none", StringComparison.Ordinal) && attempts < 3)
-                call = ("issue_refund", refund);
-        }
+            .Select(m => (Name: names[(string)m!["tool_call_id"]!], Content: Script.Text(m["content"]))).ToList();
+        var call = Script.Decide(Script.Text(messages[0]!["content"]).Contains("refund_status", StringComparison.Ordinal), results);
         JsonObject message = call is var (name, arguments)
             ? new()
             {
@@ -323,8 +348,8 @@ sealed class Scripted : HttpMessageHandler
                     ["function"] = new JsonObject { ["name"] = name, ["arguments"] = arguments.ToJsonString() },
                 }),
             }
-            : new() { ["role"] = "assistant", ["content"] = "Your refund for order-1 has been processed." };
-        var completion = new JsonObject
+            : new() { ["role"] = "assistant", ["content"] = Script.Answer };
+        return Script.Json(new JsonObject
         {
             ["id"] = $"chatcmpl-{messages.Count}",
             ["object"] = "chat.completion",
@@ -337,10 +362,83 @@ sealed class Scripted : HttpMessageHandler
                 ["message"] = message,
             }),
             ["usage"] = new JsonObject { ["prompt_tokens"] = 50, ["completion_tokens"] = 10, ["total_tokens"] = 60 },
-        };
-        return new HttpResponseMessage(HttpStatusCode.OK)
+        });
+    }
+}
+
+/// <summary>
+/// Deterministic stand-in for a model on the Responses API. Like the service, it keeps the conversation of every
+/// response it returns, so a client may continue with previous_response_id instead of resending the history. One
+/// instance serves one arm.
+/// </summary>
+sealed class ScriptedResponses : HttpMessageHandler
+{
+    private readonly Dictionary<string, JsonArray> stored = [];
+
+    protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
+    {
+        var body = JsonNode.Parse(await request.Content!.ReadAsStringAsync(cancellationToken))!.AsObject();
+        var items = new JsonArray();
+        if ((string?)body["previous_response_id"] is { } previous)
+            foreach (var item in stored[previous]) items.Add(item!.DeepClone());
+        if (body["input"] is JsonArray input)
+            foreach (var item in input) items.Add(item!.DeepClone());
+        else items.Add(new JsonObject { ["type"] = "message", ["role"] = "user", ["content"] = body["input"]!.DeepClone() });
+        var names = items.Where(i => (string?)i!["type"] == "function_call")
+            .ToDictionary(i => (string)i!["call_id"]!, i => (string)i!["name"]!);
+        var results = items.Where(i => (string?)i!["type"] == "function_call_output")
+            .Select(i => (Name: names[(string)i!["call_id"]!], Content: Script.Text(i!["output"]))).ToList();
+        var prompt = ((string?)body["instructions"] ?? "") + string.Concat(items
+            .Where(i => (string?)i!["role"] is "system" or "developer").Select(i => Script.Text(i!["content"])));
+        // A request that forbids tools, such as a framework settling tool results, gets a text answer.
+        bool toolsAllowed = !(body["tool_choice"] is JsonValue choice && choice.GetValueKind() == JsonValueKind.String
+            && choice.GetValue<string>() == "none");
+        var call = toolsAllowed ? Script.Decide(prompt.Contains("refund_status", StringComparison.Ordinal), results) : null;
+        int number = stored.Count + 1;
+        JsonObject output = call is var (name, arguments)
+            ? new()
+            {
+                ["type"] = "function_call",
+                ["id"] = $"fc_{number}",
+                ["call_id"] = $"call_{results.Count + 1}",
+                ["name"] = name,
+                ["arguments"] = arguments.ToJsonString(),
+                ["status"] = "completed",
+            }
+            : new()
+            {
+                ["type"] = "message",
+                ["id"] = $"msg_{number}",
+                ["role"] = "assistant",
+                ["status"] = "completed",
+                ["content"] = new JsonArray(new JsonObject
+                {
+                    ["type"] = "output_text",
+                    ["text"] = Script.Answer,
+                    ["annotations"] = new JsonArray(),
+                }),
+            };
+        items.Add(output.DeepClone());
+        stored[$"resp_{number}"] = items;
+        return Script.Json(new JsonObject
         {
-            Content = new StringContent(completion.ToJsonString(), Encoding.UTF8, "application/json"),
-        };
+            ["id"] = $"resp_{number}",
+            ["object"] = "response",
+            ["created_at"] = 0,
+            ["status"] = "completed",
+            ["model"] = "scripted",
+            ["output"] = new JsonArray(output),
+            ["parallel_tool_calls"] = false,
+            ["tool_choice"] = "auto",
+            ["tools"] = new JsonArray(),
+            ["usage"] = new JsonObject
+            {
+                ["input_tokens"] = 50,
+                ["input_tokens_details"] = new JsonObject { ["cached_tokens"] = 0 },
+                ["output_tokens"] = 10,
+                ["output_tokens_details"] = new JsonObject { ["reasoning_tokens"] = 0 },
+                ["total_tokens"] = 60,
+            },
+        });
     }
 }

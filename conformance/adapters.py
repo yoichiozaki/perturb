@@ -120,33 +120,55 @@ def agents():
             ["dotnet", "build", base, "--no-restore", "-c", "Release"], check=True
         )
         native = base / "bin/Release/net10.0/RefundAgent.dll"
-        for experiment in ("ack-loss", "model-outage"):
+        experiments = ("ack-loss", "model-outage")
+        hosts = {
+            "python": [python, "-I", base / "refund_agent.py"],
+            "dotnet": ["dotnet", native],
+        }
+        # The model-outage runs spend most of their time in SDK retry backoff, so
+        # every host run starts at once.
+        runs = {}
+        for experiment in experiments:
+            for variant in ("broken", "fixed"):
+                for api in ("chat", "responses"):
+                    for lang, host in hosts.items():
+                        folder = OUT / "agents" / experiment / variant / api / lang
+                        command = [
+                            *host,
+                            base / f"{experiment}.json",
+                            "--variant",
+                            variant,
+                            "--api",
+                            api,
+                            "--out",
+                            folder,
+                        ]
+                        log = Path(scratch) / "-".join((experiment, variant, api, lang))
+                        with log.open("wb") as stdout:
+                            process = subprocess.Popen(command, stdout=stdout)
+                        runs[experiment, variant, api, lang] = (command, process, log)
+        records = {}
+        for key, (command, process, log) in runs.items():
+            process.wait(timeout=300)
+            if process.returncode != int(key[1] == "broken"):
+                raise RuntimeError(command, process.returncode, log.read_bytes())
+            folder = command[-1]
+            records[key] = json.loads((folder / "run.json").read_bytes())
+            assert records[key].pop("manifest")["perturb.sdk"] == key[3]
+        for experiment in experiments:
             before = None
             for variant in ("broken", "fixed"):
+                chat = records[experiment, variant, "chat", "python"]
+                assert chat == records[experiment, variant, "chat", "dotnet"]
+                responses = records[experiment, variant, "responses", "python"]
+                if experiment == "model-outage":
+                    responses = unsettled(responses)
+                # The Responses path continues a service-managed thread and yields
+                # the same evidence as Chat Completions, apart from the settlement.
+                assert responses == chat, (experiment, variant)
+                assert records[experiment, variant, "responses", "dotnet"] == chat
                 output = OUT / "agents" / experiment / variant
-                records = {}
-                for lang, host in (
-                    ("python", [python, "-I", base / "refund_agent.py"]),
-                    ("dotnet", ["dotnet", native]),
-                ):
-                    folder = output / lang
-                    command = [
-                        *host,
-                        base / f"{experiment}.json",
-                        "--variant",
-                        variant,
-                        "--out",
-                        folder,
-                    ]
-                    process = subprocess.run(
-                        command, stdout=subprocess.PIPE, timeout=300
-                    )
-                    if process.returncode != int(variant == "broken"):
-                        raise RuntimeError(command, process.returncode, process.stdout)
-                    records[lang] = json.loads((folder / "run.json").read_bytes())
-                    assert records[lang].pop("manifest")["perturb.sdk"] == lang
-                assert records["python"] == records["dotnet"], (experiment, variant)
-                run = read_record(output / "python/run.json")
+                run = read_record(output / "chat/python/run.json")
                 assert run.passed == (variant == "fixed"), (experiment, variant)
                 if before is not None:
                     report(run, output, before)
@@ -158,8 +180,36 @@ def agents():
                     experiment,
                     variant,
                     run.results[-1].outcome,
-                    "identical SDK evidence",
+                    "identical SDK evidence on chat and responses",
                 )
+
+
+SCRIPTED_TOKENS = 60
+
+
+def unsettled(record):
+    """Remove the settlement call Agent Framework Python adds on the Responses API.
+
+    When a model request fails after tools ran, the Python framework sends the tool
+    results that no request carried in one more model call, so the service-managed
+    thread stays usable (``_settle_service_results``). The C# framework does not. In
+    the model-outage experiment that is the first model call after the last injected
+    failure of each treatment trial; every such trial must have exactly one.
+    """
+    record = json.loads(json.dumps(record))
+    for result in record["results"]:
+        events = result["events"]
+        injected = [i for i, e in enumerate(events) if e["kind"] == "inject"]
+        if result["arm"] == "control":
+            assert not injected, result
+            continue
+        settlement = events[injected[-1] + 1]
+        assert (settlement["kind"], settlement["name"]) == ("call", "model"), result
+        del events[injected[-1] + 1]
+        for seq, event in enumerate(events, 1):
+            event["seq"] = seq
+        result["metrics"]["tokens"] -= SCRIPTED_TOKENS
+    return record
 
 
 if __name__ == "__main__":

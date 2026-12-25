@@ -10,7 +10,7 @@
 ## 1.1 — framework breadth
 
 1. **More frameworks, each with a real execution, a negative control and a parity fixture:** LangGraph and the OpenAI Agents SDK in Python, Semantic Kernel in C#. Exit test: the same refund experiment fails on the broken variant and passes on the fixed one through each framework.
-2. **Scripted Responses API model**, so the Responses path is covered offline in CI, not only live.
+2. ~~**Scripted Responses API model**~~ **Done.** A scripted Responses stand-in in both reference hosts stores each response and follows `previous_response_id`, and `conformance/adapters.py` runs every experiment on both APIs offline.
 3. **Hosted agent services** (Microsoft Foundry Agent Service): wrap client-side function tools and the client's HTTP traffic. Exit test: a live run on a test project, with the limits of what runs server-side documented.
 4. **Realistic `replace` payloads in the adapters.** Today an adapter replaces a result with a fixed label, so a stale or wrong answer that looks real needs an explicit hook. A per-operation fixture hook would let the adapters return a payload in the tool's own shape. Exit test: a live wrong-information experiment, run through an adapter in both languages, that the broken variant fails.
 5. ~~**A single verdict field in `run.json`**~~ **Done** ([ADR 0007](docs/adr/0007-verdict-field.md)). Both SDKs write `verdict` (`passed`, `violation` or `incomplete`), both readers verify it, and `conformance/compare.py` compares it across the languages and rejects forged values.

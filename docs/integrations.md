@@ -8,7 +8,7 @@ Perturb connects to an agent at two seams: the **tool call**, where side effects
 |---|---|---|---|
 | Microsoft Agent Framework agents with function tools | `PerturbMiddleware` + `FaultTransport` | `trial.Instrument` + `FaultHttpHandler` on `ChatClientAgent` | **Live** and offline. `agent-framework-core` 1.29.0 and `Microsoft.Agents.AI.OpenAI` 1.29.0. [Results below](#live-results). |
 | OpenAI SDK, Chat Completions | `FaultTransport` under `openai.AsyncOpenAI` | `FaultHttpHandler` under `HttpClientPipelineTransport` | **Live** and offline. `openai` 3.72.0 (Python), `OpenAI` 2.15.0 (.NET). |
-| OpenAI SDK, Responses API | Same transport | Same handler, `ResponsesClient` | **Live** only. The scripted model speaks Chat Completions. |
+| OpenAI SDK, Responses API | Same transport | Same handler, `ResponsesClient` | **Live** and offline. Offline, a scripted stand-in stores each response, so turns continue with `previous_response_id` as they do on the service. |
 | Azure OpenAI v1 endpoint with Microsoft Entra ID | Same transport | Same handler | **Live**, keyless (`AzureCliCredential`), deployments `gpt-5.4-nano` and `gpt-6-luna`. |
 | Microsoft.Extensions.AI `FunctionInvokingChatClient` | n/a | `trial.Instrument` | Offline, 10 adapter tests on `Microsoft.Extensions.AI` 11.0.1. |
 | Microsoft Agent Framework workflows | Explicit `session.read` inside an executor | Explicit `trial.ReadAsync` inside an executor | Offline, identical records in both languages ([`integrations/maf`](../integrations/maf)). |
@@ -59,7 +59,11 @@ python -m venv .venv-agents
 dotnet run --project integrations\agents -- integrations\agents\ack-loss.json --variant broken --out out\cs-broken
 ```
 
-For a live model, sign in with `az login`, set `PERTURB_AZURE_OPENAI_ENDPOINT` to your Azure OpenAI v1 endpoint (`https://<account>.openai.azure.com/openai/v1/`), grant yourself the *Cognitive Services OpenAI User* role on the account, and add `--model <deployment>`. Add `--api responses` for models that accept function tools only on the Responses API. `python conformance\adapters.py` runs the whole offline matrix and checks that the two languages produce identical records.
+For a live model, sign in with `az login`, set `PERTURB_AZURE_OPENAI_ENDPOINT` to your Azure OpenAI v1 endpoint (`https://<account>.openai.azure.com/openai/v1/`), grant yourself the *Cognitive Services OpenAI User* role on the account, and add `--model <deployment>`. Add `--api responses` for models that accept function tools only on the Responses API; with the scripted model it selects a scripted Responses stand-in. `python conformance\adapters.py` runs the whole offline matrix on both APIs and checks that the two languages produce identical records.
+
+### Chat Completions and the Responses API
+
+On the Responses API both frameworks continue a turn with `previous_response_id`, so the service holds the conversation. When a model request fails after tools have run, Agent Framework Python sends one more request with `tool_choice: "none"` that carries the pending tool results, so that the service will accept later requests on that conversation. Agent Framework .NET does not send it. The trace shows the extra request as one more `model` call after the last injected failure, and its tokens count toward the arm. Offline, `conformance/adapters.py` checks that this call is the only difference between the Chat Completions and Responses records: exactly one per model-outage treatment, in Python only. The live records show the same thing: each of the 40 Python model-outage treatments on `gpt-6-luna` has one more model call after the last 429 than every C# treatment of the same variant, while on `gpt-5.4-nano`, through Chat Completions, the two languages make the same number of calls there.
 
 If you have no endpoint, [`infra/main.bicep`](../infra/main.bicep) creates one in an existing resource group: an account with key authentication disabled, the two deployments used below on pay-per-token GlobalStandard capacity, and the *Cognitive Services OpenAI User* role for the principal you pass. Set `allowedIpRanges` to your public address to deny all other networks:
 
@@ -111,7 +115,7 @@ The table is generated from the records in [`integrations/agents/results`](../in
 
 ## Limits
 
-- The Responses API path has only been exercised live, so it is not covered by CI.
+- The scripted Responses stand-in implements what the reference hosts send: stored responses, `previous_response_id`, function calls and their outputs, and `tool_choice: "none"`. Streaming, background responses and conversation objects are covered only by what a live run exercises.
 - Keyless `ChatClient` and `ResponsesClient` constructors in OpenAI .NET 2.15 are marked evaluation-only (`OPENAI001`). Only the reference host uses them; the Perturb packages do not.
 - An injected HTTP fault reaches the scenario as the SDK's own exception. If that exception escapes the scenario, the arm ends as Infrastructure Error, not Failed. Catch provider errors at the host boundary and record a mark, as the reference hosts do.
 - Results from one model and prompt do not transfer to another. Re-run the experiment for each model, prompt or framework change, and compare runs with `perturb compare`.

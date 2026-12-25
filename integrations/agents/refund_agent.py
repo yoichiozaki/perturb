@@ -1,7 +1,8 @@
 """LLM refund agent under Perturb: Microsoft Agent Framework + OpenAI SDK + adapters.
 
-``--model scripted`` replays deterministic chat-completion responses through the real
-SDK stack with no network. Any other value is an Azure OpenAI deployment reached with
+``--model scripted`` replays deterministic model responses through the real SDK stack
+with no network, on Chat Completions or, with ``--api responses``, on a stateful
+Responses API stand-in. Any other value is an Azure OpenAI deployment reached with
 Microsoft Entra ID (``PERTURB_AZURE_OPENAI_ENDPOINT``, for example
 ``https://<account>.openai.azure.com/openai/v1/``). ``--api responses`` uses the
 Responses API instead of Chat Completions; some reasoning models accept function tools
@@ -21,7 +22,7 @@ import os
 import sys
 from collections.abc import Awaitable, Callable
 from pathlib import Path
-from typing import cast
+from typing import Any, cast
 
 import httpx2
 import openai
@@ -103,8 +104,33 @@ def build_tools(
     return [lookup_order, issue_refund, refund_status]
 
 
+def decide(
+    careful: bool, results: list[tuple[str, str]]
+) -> tuple[str, dict[str, object]] | str:
+    """The scripted model's next step, a tool call or a final answer. It follows the
+    prompt's recovery rule; both wire formats below share it."""
+    refund_args: dict[str, object] = {"order_id": "order-1", "amount_cents": 3500}
+    if not results:
+        return ("lookup_order", {"order_id": "order-1"})
+    last, content = results[-1]
+    failed = content.startswith("Error")
+    attempts = sum(name == "issue_refund" for name, _ in results)
+    if last == "lookup_order":
+        return ("issue_refund", refund_args)
+    if last == "issue_refund" and failed and careful:
+        return ("refund_status", {"order_id": "order-1"})
+    if last == "issue_refund" and failed and attempts < 3:
+        return ("issue_refund", refund_args)
+    if last == "refund_status" and "none" in content and attempts < 3:
+        return ("issue_refund", refund_args)
+    return ANSWER
+
+
+ANSWER = "Your refund for order-1 has been processed."
+
+
 def scripted_model(request: httpx2.Request) -> httpx2.Response:
-    """Deterministic stand-in for a model; it follows the prompt's recovery rule."""
+    """Deterministic stand-in for a model on the Chat Completions API."""
     body = json.loads(request.content)
     messages = body["messages"]
     names = {
@@ -118,25 +144,7 @@ def scripted_model(request: httpx2.Request) -> httpx2.Response:
         for m in messages
         if m["role"] == "tool"
     ]
-    careful = "refund_status" in messages[0]["content"]
-    refund_args = {"order_id": "order-1", "amount_cents": 3500}
-    step: tuple[str, dict[str, object]] | str
-    if not results:
-        step = ("lookup_order", {"order_id": "order-1"})
-    else:
-        last, content = results[-1]
-        failed = content.startswith("Error")
-        attempts = sum(name == "issue_refund" for name, _ in results)
-        if last == "lookup_order":
-            step = ("issue_refund", refund_args)
-        elif last == "issue_refund" and failed and careful:
-            step = ("refund_status", {"order_id": "order-1"})
-        elif last == "issue_refund" and failed and attempts < 3:
-            step = ("issue_refund", refund_args)
-        elif last == "refund_status" and "none" in content and attempts < 3:
-            step = ("issue_refund", refund_args)
-        else:
-            step = "Your refund for order-1 has been processed."
+    step = decide("refund_status" in messages[0]["content"], results)
     if isinstance(step, str):
         message: dict[str, object] = {"role": "assistant", "content": step}
         finish = "stop"
@@ -159,6 +167,98 @@ def scripted_model(request: httpx2.Request) -> httpx2.Response:
             "usage": {"prompt_tokens": 50, "completion_tokens": 10, "total_tokens": 60},
         },
     )
+
+
+def _text(content: object) -> str:
+    """Text of a message or tool output: a string or a list of text parts."""
+    if isinstance(content, list):
+        return "".join(str(part.get("text", "")) for part in content)
+    return str(content)
+
+
+class ScriptedResponses:
+    """Deterministic stand-in for a model on the Responses API.
+
+    Like the service, it keeps the conversation of every response it returns, so a
+    client may continue with ``previous_response_id`` instead of resending the
+    history; Agent Framework does. One instance serves one arm.
+    """
+
+    def __init__(self) -> None:
+        self._stored: dict[str, list[dict[str, Any]]] = {}
+
+    def __call__(self, request: httpx2.Request) -> httpx2.Response:
+        body = json.loads(request.content)
+        previous = body.get("previous_response_id")
+        items = list(self._stored[previous]) if previous else []
+        new = body["input"]
+        items += (
+            [{"type": "message", "role": "user", "content": new}]
+            if isinstance(new, str)
+            else new
+        )
+        names = {
+            item["call_id"]: item["name"]
+            for item in items
+            if item.get("type") == "function_call"
+        }
+        results = [
+            (names[item["call_id"]], _text(item["output"]))
+            for item in items
+            if item.get("type") == "function_call_output"
+        ]
+        prompt = str(body.get("instructions") or "") + "".join(
+            _text(item.get("content"))
+            for item in items
+            if item.get("role") in ("system", "developer")
+        )
+        step = decide("refund_status" in prompt, results)
+        if body.get("tool_choice") == "none":
+            # A request that forbids tools, such as a framework settling tool results
+            # after a failed turn, gets a text answer, as a real model gives.
+            step = step if isinstance(step, str) else ANSWER
+        number = len(self._stored) + 1
+        output: dict[str, object]
+        if isinstance(step, str):
+            output = {
+                "type": "message",
+                "id": f"msg_{number}",
+                "role": "assistant",
+                "status": "completed",
+                "content": [{"type": "output_text", "text": step, "annotations": []}],
+            }
+        else:
+            output = {
+                "type": "function_call",
+                "id": f"fc_{number}",
+                "call_id": f"call_{len(results) + 1}",
+                "name": step[0],
+                "arguments": json.dumps(step[1]),
+                "status": "completed",
+            }
+        response = f"resp_{number}"
+        self._stored[response] = [*items, output]
+        return httpx2.Response(
+            200,
+            json={
+                "id": response,
+                "object": "response",
+                "created_at": 0,
+                "status": "completed",
+                "model": "scripted",
+                "output": [output],
+                "parallel_tool_calls": False,
+                "tool_choice": "auto",
+                "tools": [],
+                "usage": {
+                    "input_tokens": 50,
+                    "input_tokens_details": {"cached_tokens": 0},
+                    "output_tokens": 10,
+                    "output_tokens_details": {"reasoning_tokens": 0},
+                    "total_tokens": 60,
+                },
+            },
+        )
 
 
 class Meter(httpx2.AsyncBaseTransport):
@@ -188,11 +288,12 @@ Factory = Callable[
 
 def client_factory(model: str, api: str = "chat") -> Factory:
     if model == "scripted":
-        if api != "chat":
-            raise SystemExit("The scripted model speaks Chat Completions only")
 
         def inner() -> httpx2.AsyncBaseTransport:
-            return httpx2.MockTransport(scripted_model)
+            # A fresh model per arm: the Responses stand-in keeps server-side state.
+            return httpx2.MockTransport(
+                scripted_model if api == "chat" else ScriptedResponses()
+            )
 
         base_url, api_key = "https://offline.invalid/v1/", "offline"
         token: str | Callable[[], Awaitable[str]] = api_key
