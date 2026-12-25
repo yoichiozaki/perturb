@@ -372,14 +372,45 @@ def verify_explorations():
     assert varied["varied"] and any(
         c["treatments"]["missed"] for c in varied["candidates"]
     )
+    # Both SDKs' adapter tests explore a streamed answer through the HTTP seam and
+    # must write this document: the cut that the transport offers is its finding.
+    cut = json.loads(Path("conformance/explore-cut.json").read_bytes())
+    explorer().validate(cut)
+    assert [
+        cut["candidates"][n - 1]["faults"][-1]["kind"] for n in cut["findings"]
+    ] == ["cut"] * 3
     golden = json.loads(Path("conformance/explore.golden.json").read_bytes())
     safety = Path("experiments/explore/refund.json")
-    paths = [safety, *sorted(Path("experiments").glob("*.json"))]
+    orders = Path("experiments/explore/cart.json")
+    paths = [safety, orders, *sorted(Path("experiments").glob("*.json"))]
     findings = 0
     for path in paths:
         for variant in ("broken", "fixed"):
             document, folders = explore_both(path, variant)
             findings += len(document["findings"])
+            if path == orders:
+                # No defer is written down: exploration holds each call made
+                # inside the gather, and the first finding is the lost update.
+                first = [
+                    document["candidates"][n - 1]["faults"]
+                    for n in document["findings"][:1]
+                ]
+                assert first == (
+                    [
+                        [
+                            {
+                                "operation": "save",
+                                "kind": "defer",
+                                "agent": "add_tea",
+                                "invocation": 1,
+                            }
+                        ]
+                    ]
+                    if variant == "broken"
+                    else []
+                ), first
+                if variant == "broken":
+                    held = folders[0] / "finding-1.json"
             if path == safety:
                 assert [
                     [
@@ -393,21 +424,22 @@ def verify_explorations():
                 ] == golden[variant]
                 if variant == "broken":
                     finding = folders[0] / "finding-1.json"
-    # The finding rediscovers the hand-written experiment: it fails the broken agent
-    # and the reconciling agent passes it, in both languages.
+    # The findings rediscover the hand-written experiments: each fails the broken
+    # agent and the fixed agent passes it, in both languages.
     for cli in (PY, CS):
         for variant, expected in (("broken", 1), ("fixed", 0)):
-            with TemporaryDirectory() as directory:
-                invoke(
-                    cli,
-                    "run",
-                    finding,
-                    "--variant",
-                    variant,
-                    "--out",
-                    directory,
-                    expected=expected,
-                )
+            for reproduced in (finding, held):
+                with TemporaryDirectory() as directory:
+                    invoke(
+                        cli,
+                        "run",
+                        reproduced,
+                        "--variant",
+                        variant,
+                        "--out",
+                        directory,
+                        expected=expected,
+                    )
         invoke(cli, "explore", safety, "--depth", "0", expected=2)
         invoke(cli, "explore", safety, "--budget", "10001", expected=2)
     short, _ = explore_both(safety, "broken", "--budget", "4")

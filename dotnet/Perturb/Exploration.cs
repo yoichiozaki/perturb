@@ -1,3 +1,4 @@
+using System.Collections.Frozen;
 using System.Text;
 using System.Text.Encodings.Web;
 using System.Text.Json;
@@ -66,11 +67,13 @@ public sealed record Exploration(Experiment Design, string Variant, int Depth, i
     {
         get
         {
-            var custom = Design.Faults.Select(f => f.Kind).Where(k => !Experiment.IsBuiltIn(k)).ToHashSet(StringComparer.Ordinal);
+            // A candidate's custom kinds ran with registered handlers, including kinds an adapter offered that the
+            // design never named.
             string stem = Design.Name.Length > 50 ? Design.Name[..50] : Design.Name;
             return Candidates.Where(c => c.Verdict == "violation").Select((c, i) => Experiment.Create($"{stem}-finding-{i + 1}",
                 Design.Target, Design.Hypothesis, c.Faults, Design.Checks, Design.Trials, Design.Seed, Design.MaxCalls,
-                custom, Design.DeadlineMs)).ToArray().AsReadOnly();
+                c.Faults.Select(f => f.Kind).Where(k => !Experiment.IsBuiltIn(k)).ToHashSet(StringComparer.Ordinal),
+                Design.DeadlineMs)).ToArray().AsReadOnly();
         }
     }
 
@@ -181,28 +184,35 @@ public sealed partial class Runner
     // Signals every boundary can raise; the definition's own effects follow them.
     private static readonly string[] Signals = ["fail", "timeout", "response_loss"];
 
-    private sealed record Site(string Operation, string Agent, int Invocation, OperationKind Capability, bool Committed);
+    private sealed record Site(string Operation, string Agent, int Invocation, OperationKind Capability, bool Committed,
+        bool Concurrent, IReadOnlySet<string> Offers);
+
+    // An arm's row and the facts the engine kept about its calls.
+    private sealed record Arm(Result Row, IReadOnlyDictionary<int, CallFacts> Facts);
 
     // A fault without its place. A definition's effect keeps its operation and agent: a replace value, for one, is a
     // value of that read's type.
     private sealed record Effect(string Kind, int? Ms = null, string? Value = null, string? Operation = null,
-        string? Agent = null)
+        string? Agent = null, bool Offered = false)
     {
         // Whether it belongs there and can fire there, so that no candidate misses.
         public bool Fits(Site site) => (Operation is null || Operation == site.Operation)
-            && (Agent is null || Agent == site.Agent) && Kind switch
+            && (Agent is null || Agent == site.Agent) && (Offered ? site.Offers.Contains(Kind) : Kind switch
             {
+                "defer" => site.Concurrent,
                 "replace" => site.Capability == OperationKind.Read,
                 "response_loss" => site.Capability == OperationKind.Write && site.Committed,
                 _ => true
-            };
+            });
     }
 
     /// <summary>
     /// Searches the faults <paramref name="experiment"/> allows for minimal sets that violate its checks. Runs the
     /// definition once; its control arms must pass and list the calls. Each candidate replaces the definition's faults
     /// with exact faults, one per call it targets (operation, agent and invocation), and keeps everything else. The
-    /// fail, timeout and response_loss signals go on every call; each other effect of the definition's faults goes on
+    /// fail, timeout and response_loss signals go on every call, <c>defer</c> on every call made inside a gather with
+    /// another member, and each registered custom kind on every call whose adapter offers it
+    /// (the HTTP adapter offers <c>cut</c>); each other effect of the definition's faults goes on
     /// every call of that fault's operation (and agent, if it names one). replace goes only on reads and response_loss
     /// only on writes that committed. A candidate that passes is extended, up to <paramref name="depth"/> faults, by the
     /// calls every one of its treatments made after its last injection; calls that only some arms made are recorded in
@@ -218,13 +228,15 @@ public sealed partial class Runner
             throw new ArgumentOutOfRangeException(nameof(budget), $"budget must be from 1 to {Exploration.MaxBudget}.");
         var target = Resolve(experiment);
         var custom = handlers.Keys.ToHashSet(StringComparer.Ordinal);
-        var baseline = await RunAsync(experiment, variant, cancellationToken).ConfigureAwait(false);
-        var controls = baseline.Results.Where(r => r.Arm == "control").ToArray();
-        string control = controls.All(r => r.Outcome == "Passed") ? "passed"
-            : controls.Any(r => r.Outcome == "Failed") ? "violation" : "incomplete";
-        List<Effect> effects = [.. Signals.Select(kind => new Effect(kind))];
+        var (_, baseline) = await RunArmsAsync(experiment).ConfigureAwait(false);
+        var controls = baseline.Where(a => a.Row.Arm == "control").ToArray();
+        string control = controls.All(a => a.Row.Outcome == "Passed") ? "passed"
+            : controls.Any(a => a.Row.Outcome == "Failed") ? "violation" : "incomplete";
+        string[] automatic = [.. Signals, "defer"];
+        List<Effect> effects = [.. automatic.Select(kind => new Effect(kind))];
+        effects.AddRange(handlers.Keys.Order(StringComparer.Ordinal).Select(kind => new Effect(kind, Offered: true)));
         foreach (var f in experiment.Faults)
-            if (!(Signals.Contains(f.Kind) && f.Ms is null && f.Value is null))
+            if (!(automatic.Contains(f.Kind) && f.Ms is null && f.Value is null))
                 effects.Add(new Effect(f.Kind, f.Ms, f.Value, f.Operation, f.Agent));
         var queue = new Queue<Fault[]>();
         var seen = new HashSet<string>(StringComparer.Ordinal);
@@ -243,7 +255,7 @@ public sealed partial class Runner
             }
             var design = Experiment.Create(experiment.Name, experiment.Target, experiment.Hypothesis, faults,
                 experiment.Checks, experiment.Trials, experiment.Seed, experiment.MaxCalls, custom, experiment.DeadlineMs);
-            var result = await RunAsync(design, variant, cancellationToken).ConfigureAwait(false);
+            var (result, arms) = await RunArmsAsync(design).ConfigureAwait(false);
             var treated = result.Results.Where(r => r.Arm == "treatment").ToArray();
             var treatments = new Treatments(treated.Count(r => r.Outcome == "Passed"), treated.Count(FailedTreatment),
                 treated.Count(Missed));
@@ -254,12 +266,20 @@ public sealed partial class Runner
             candidates.Add(new Candidate(Array.AsReadOnly(faults), verdict, issues.AsReadOnly(),
                 Evidence(verdict, result.Results), treatments));
             if (verdict == "violation") found.Add([.. faults]);
-            else if (verdict == "passed" && faults.Length < depth) Extend(candidates.Count, faults, treated);
+            else if (verdict == "passed" && faults.Length < depth)
+                Extend(candidates.Count, faults, [.. arms.Where(a => a.Row.Arm == "treatment")]);
         }
         return new Exploration(experiment, variant, depth, budget, control, candidates.AsReadOnly(), complete,
             varied.AsReadOnly());
 
-        void Extend(int after, Fault[] prefix, IReadOnlyList<Result> arms)
+        async Task<(Run Result, Arm[] Arms)> RunArmsAsync(Experiment design)
+        {
+            List<IReadOnlyDictionary<int, CallFacts>> facts = [];
+            var result = await RunCoreAsync(design, variant, null, facts, cancellationToken).ConfigureAwait(false);
+            return (result, [.. result.Results.Zip(facts, (row, calls) => new Arm(row, calls))]);
+        }
+
+        void Extend(int after, Fault[] prefix, IReadOnlyList<Arm> arms)
         {
             var (every, some) = Sites(arms, target.Operations);
             varied.AddRange(some.Select(s => new VariedCall(after, s.Site.Operation, s.Site.Agent, s.Site.Invocation,
@@ -296,42 +316,42 @@ public sealed partial class Runner
 
     // The calls each arm made after its own last injection, first appearance first: those every arm made, and those
     // only some made, with how many. A call is the k-th invocation of its operation by its agent, counted from the
-    // start, and a write is committed when it committed in every arm.
-    private static (List<Site> Every, List<(Site Site, int Trials)> Some) Sites(IReadOnlyList<Result> arms,
+    // start. A write is committed, a call concurrent (made inside a gather with another member) and a kind offered
+    // there when that holds in every arm.
+    private static (List<Site> Every, List<(Site Site, int Trials)> Some) Sites(IReadOnlyList<Arm> arms,
         IReadOnlyDictionary<string, OperationKind> operations)
     {
         List<(string Operation, string Agent, int Invocation)> order = [];
         var made = new Dictionary<(string, string, int), int>();
         var commits = new Dictionary<(string, string, int), int>();
-        foreach (var arm in arms)
+        var concurrent = new Dictionary<(string, string, int), int>();
+        var offers = new Dictionary<(string, string, int), HashSet<string>>();
+        var none = new CallFacts(false, FrozenSet<string>.Empty);
+        foreach (var (row, facts) in arms)
         {
-            int last = arm.Events.Where(e => e.Kind == "inject").Select(e => e.Seq).DefaultIfEmpty(0).Max();
+            int last = row.Events.Where(e => e.Kind == "inject").Select(e => e.Seq).DefaultIfEmpty(0).Max();
             var counts = new Dictionary<(string, string), int>();
-            var committed = new HashSet<(string, string, int)>();
-            (string, string, int)? current = null;
-            foreach (var e in arm.Events)
+            foreach (var e in row.Events)
             {
-                if (e.Kind == "call")
-                {
-                    int n = counts[(e.Name, e.Agent)] = counts.GetValueOrDefault((e.Name, e.Agent)) + 1;
-                    current = null;
-                    if (e.Seq <= last) continue;
-                    var key = (e.Name, e.Agent, n);
-                    current = key;
-                    if (made.TryAdd(key, 1)) order.Add(key);
-                    else made[key]++;
-                }
-                // Calls are serialized, so a commit belongs to the latest call.
-                else if (e.Kind == "commit" && current is { } call) committed.Add(call);
+                if (e.Kind != "call") continue;
+                int n = counts[(e.Name, e.Agent)] = counts.GetValueOrDefault((e.Name, e.Agent)) + 1;
+                if (e.Seq <= last) continue;
+                var key = (e.Name, e.Agent, n);
+                if (made.TryAdd(key, 1)) order.Add(key);
+                else made[key]++;
+                var fact = facts.GetValueOrDefault(e.Seq, none);
+                commits[key] = commits.GetValueOrDefault(key) + (fact.Committed ? 1 : 0);
+                concurrent[key] = concurrent.GetValueOrDefault(key) + (fact.Concurrent ? 1 : 0);
+                if (offers.TryGetValue(key, out var offered)) offered.IntersectWith(fact.Offers);
+                else offers[key] = new(fact.Offers, StringComparer.Ordinal);
             }
-            foreach (var key in committed) commits[key] = commits.GetValueOrDefault(key) + 1;
         }
         List<Site> every = [];
         List<(Site, int)> some = [];
         foreach (var key in order)
         {
             var site = new Site(key.Operation, key.Agent, key.Invocation, operations[key.Operation],
-                commits.GetValueOrDefault(key) == arms.Count);
+                commits[key] == arms.Count, concurrent[key] == arms.Count, offers[key]);
             if (made[key] == arms.Count) every.Add(site);
             else some.Add((site, made[key]));
         }

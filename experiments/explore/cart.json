@@ -1,0 +1,13 @@
+{
+  "apiVersion": "perturb.dev/v1",
+  "name": "cart-orders",
+  "target": "cart",
+  "hypothesis": "Whatever fails at a boundary and whichever add goes first, both items stay in the cart.",
+  "trials": 1,
+  "seed": 21,
+  "faults": [{"kind":"fail","operation":"save"}],
+  "checks": [
+    {"kind":"min","metric":"items","limit":2},
+    {"kind":"max","metric":"items","limit":2}
+  ]
+}

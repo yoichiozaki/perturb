@@ -1,11 +1,12 @@
 """Systematic fault exploration.
 
-The fail, timeout and response_loss signals at every call the agent makes, and
-each other effect the definition names at every call of its operation, breadth
-first up to a depth. A violating fault set is reported once, as a minimal
-definition that reproduces it; its supersets never run. Only calls that every
-trial made are explored, so an agent that varies is searched where it is stable
-and the calls it makes only sometimes are listed instead.
+The fail, timeout and response_loss signals at every call the agent makes,
+``defer`` at every call made inside a gather, each kind an adapter offers at the
+calls it offers it for, and each other effect the definition names at every call
+of its operation, breadth first up to a depth. A violating fault set is reported
+once, as a minimal definition that reproduces it; its supersets never run. Only
+calls that every trial made are explored, so an agent that varies is searched
+where it is stable and the calls it makes only sometimes are listed instead.
 """
 
 from __future__ import annotations
@@ -14,7 +15,7 @@ from collections import deque
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import asdict, dataclass, replace
 
-from .engine import Evaluator, Intervention, Scenario, Trial, Verdict, run
+from .engine import Evaluator, Intervention, Scenario, Trial, Verdict, _Facts, _run
 from .model import VERSION, Capability, Experiment, Fault, integer
 
 MAX_DEPTH = 16
@@ -213,38 +214,54 @@ class _Site:
     invocation: int
     capability: Capability
     committed: bool
+    concurrent: bool = False
+    offers: frozenset[str] = frozenset()
+
+
+# An arm's row and the facts the engine kept about its calls.
+_Arm = tuple[Trial, Mapping[int, _Facts]]
 
 
 def _sites(
-    rows: Sequence[Trial], operations: Mapping[str, Capability]
+    arms: Sequence[_Arm], operations: Mapping[str, Capability]
 ) -> tuple[list[_Site], list[tuple[_Site, int]]]:
     """The calls each arm made after its own last injection, first appearance
     first: those every arm made, and those only some made, with how many. A call
-    is the k-th invocation of its operation by its agent, counted from the start,
-    and a write is committed when it committed in every arm."""
+    is the k-th invocation of its operation by its agent, counted from the start.
+    A write is committed, a call concurrent (made inside a gather with another
+    member) and a kind offered there when that holds in every arm."""
     made: dict[tuple[str, str, int], int] = {}
     commits: dict[tuple[str, str, int], int] = {}
-    for row in rows:
+    concurrent: dict[tuple[str, str, int], int] = {}
+    offers: dict[tuple[str, str, int], frozenset[str]] = {}
+    for row, facts in arms:
         last = max((e.seq for e in row.events if e.kind == "inject"), default=0)
         counts: dict[tuple[str, str], int] = {}
-        current: tuple[str, str, int] | None = None
-        committed: set[tuple[str, str, int]] = set()
         for e in row.events:
-            if e.kind == "call":
-                n = counts[e.name, e.agent] = counts.get((e.name, e.agent), 0) + 1
-                current = (e.name, e.agent, n) if e.seq > last else None
-                if current is not None:
-                    made[current] = made.get(current, 0) + 1
-            elif e.kind == "commit" and current is not None:
-                # Calls are serialized, so a commit belongs to the latest call.
-                committed.add(current)
-        for key in committed:
-            commits[key] = commits.get(key, 0) + 1
+            if e.kind != "call":
+                continue
+            n = counts[e.name, e.agent] = counts.get((e.name, e.agent), 0) + 1
+            if e.seq <= last:
+                continue
+            key = (e.name, e.agent, n)
+            made[key] = made.get(key, 0) + 1
+            fact = facts.get(e.seq, _Facts(False, frozenset()))
+            commits[key] = commits.get(key, 0) + fact.committed
+            concurrent[key] = concurrent.get(key, 0) + fact.concurrent
+            offers[key] = offers.get(key, fact.offers) & fact.offers
     every, some = [], []
     for key, count in made.items():
         op, agent, n = key
-        site = _Site(op, agent, n, operations[op], commits.get(key) == len(rows))
-        if count == len(rows):
+        site = _Site(
+            op,
+            agent,
+            n,
+            operations[op],
+            commits[key] == len(arms),
+            concurrent[key] == len(arms),
+            offers[key],
+        )
+        if count == len(arms):
             every.append(site)
         else:
             some.append((site, count))
@@ -261,6 +278,7 @@ class _Effect:
     value: str | None = None
     operation: str | None = None
     agent: str | None = None
+    offered: bool = False
 
     def fits(self, site: _Site) -> bool:
         """Whether it belongs there and can fire there, so no candidate misses."""
@@ -269,6 +287,10 @@ class _Effect:
             site.agent,
         ):
             return False
+        if self.offered:
+            return self.kind in site.offers
+        if self.kind == "defer":
+            return site.concurrent
         if self.kind == "replace":
             return site.capability == "read"
         if self.kind == "response_loss":
@@ -301,10 +323,12 @@ async def explore(
     Runs ``plan`` once; its control arms must pass and list the calls. Each
     candidate replaces the plan's faults with exact faults, one per call it
     targets (operation, agent and invocation), and keeps everything else. The
-    fail, timeout and response_loss signals go on every call; each other effect
-    of the plan's faults goes on every call of that fault's operation (and agent,
-    if it names one). replace goes only on reads and response_loss only on writes
-    that committed. A candidate that passes is extended, up to ``depth`` faults,
+    fail, timeout and response_loss signals go on every call, ``defer`` on every
+    call made inside a gather with another member, and each registered custom
+    kind on every call whose adapter offers it (the HTTP adapter offers
+    ``cut``); each other effect of the plan's faults goes on every call of that
+    fault's operation (and agent, if it names one). replace goes only on reads
+    and response_loss only on writes that committed. A candidate that passes is extended, up to ``depth`` faults,
     by the calls every one of its treatments made after its last injection. Calls
     that only some arms made are recorded in ``varied`` instead. At most
     ``budget`` candidates run; supersets of a violation are skipped.
@@ -312,8 +336,11 @@ async def explore(
     depth = _bounded("depth", depth, MAX_DEPTH)
     budget = _bounded("budget", budget, MAX_BUDGET)
 
-    async def execute(design: Experiment) -> tuple[Verdict, tuple[Trial, ...]]:
-        result = await run(
+    async def execute(
+        design: Experiment,
+    ) -> tuple[Verdict, tuple[Trial, ...], list[_Arm]]:
+        facts: list[Mapping[int, _Facts]] = []
+        result = await _run(
             design,
             scenario,
             target=target,
@@ -322,12 +349,14 @@ async def explore(
             stop=stop,
             evaluators=evaluators,
             interventions=interventions,
+            facts=facts,
         )
-        return result.verdict, result.results
+        arms = list(zip(result.results, facts, strict=True))
+        return result.verdict, result.results, arms
 
-    _, rows = await execute(plan)
-    controls = [row for row in rows if row.arm == "control"]
-    outcomes = {row.outcome for row in controls}
+    _, rows, arms = await execute(plan)
+    controls = [arm for arm in arms if arm[0].arm == "control"]
+    outcomes = {row.outcome for row, _ in controls}
     control: Verdict = (
         "passed"
         if outcomes == {"Passed"}
@@ -335,15 +364,16 @@ async def explore(
         if "Failed" in outcomes
         else "incomplete"
     )
-    effects: list[_Effect] = [_Effect(k) for k in _SIGNALS]
+    effects: list[_Effect] = [_Effect(k) for k in (*_SIGNALS, "defer")]
+    effects += [_Effect(k, offered=True) for k in sorted(interventions or {})]
     for f in plan.faults:
-        if not (f.kind in _SIGNALS and f.ms is None and f.value is None):
+        if not (f.kind in (*_SIGNALS, "defer") and f.ms is None and f.value is None):
             effects.append(_Effect(f.kind, f.ms, f.value, f.operation, f.agent))
     queue: deque[tuple[Fault, ...]] = deque()
     seen: set[frozenset[Fault]] = set()
     varied: list[VariedCall] = []
 
-    def extend(after: int, prefix: tuple[Fault, ...], arms: Sequence[Trial]) -> None:
+    def extend(after: int, prefix: tuple[Fault, ...], arms: Sequence[_Arm]) -> None:
         every, some = _sites(arms, operations)
         varied.extend(
             VariedCall(after, s.operation, s.agent, s.invocation, n) for s, n in some
@@ -377,7 +407,7 @@ async def explore(
         if len(candidates) >= budget or stop():
             complete = False
             break
-        outcome, rows = await execute(replace(plan, faults=faults))
+        outcome, rows, arms = await execute(replace(plan, faults=faults))
         treatments = _treatments(rows)
         verdict: Verdict = (
             "violation"
@@ -397,7 +427,7 @@ async def explore(
         if verdict == "violation":
             found.append(frozenset(faults))
         elif verdict == "passed" and len(faults) < depth:
-            treated = [row for row in rows if row.arm == "treatment"]
+            treated = [arm for arm in arms if arm[0].arm == "treatment"]
             extend(len(candidates), faults, treated)
     return Exploration(
         plan,

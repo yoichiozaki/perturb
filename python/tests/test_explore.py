@@ -20,6 +20,7 @@ from perturb.scenarios import builtin
 
 ROOT = Path(__file__).resolve().parents[2]
 SAFETY = Experiment.load(ROOT / "experiments/explore/refund.json")
+ORDERS = Experiment.load(ROOT / "experiments/explore/cart.json")
 # The exploration of the varying agent below; the .NET tests compare theirs to it.
 VARIED = ROOT / "conformance/explore-varied.json"
 
@@ -113,6 +114,90 @@ def test_explore_rediscovers_the_lost_acknowledgement_from_a_safety_check_alone(
         17,
     )
     assert fixed.findings == ()
+
+
+def named(exploration, verdict="violation"):
+    return [
+        [f"{f.kind} {f.operation} {f.agent} {f.invocation}" for f in c.faults]
+        for c in exploration.candidates
+        if c.verdict == verdict
+    ]
+
+
+def test_explore_finds_the_lost_update_by_holding_calls_inside_a_gather():
+    broken = search(ORDERS, "broken")
+    assert (broken.verdict, broken.complete, len(broken.candidates)) == (
+        "violation",
+        True,
+        123,
+    )
+    assert named(broken) == [
+        ["defer save add_tea 1"],
+        # Two holds make an order that one cannot: tea loads after milk loads.
+        ["defer load add_tea 1", "defer save add_milk 1"],
+        ["fail save add_tea 1", "defer save add_tea 2"],
+        ["timeout save add_tea 1", "defer save add_tea 2"],
+    ]
+    _, treatment = broken.candidates[6].evidence
+    assert [
+        (e.kind, e.name, e.agent) for e in treatment.events if e.kind != "mark"
+    ] == [
+        ("call", "load", "add_tea"),
+        ("call", "save", "add_tea"),
+        ("inject", "defer", "add_tea"),
+        ("call", "load", "add_milk"),
+        ("call", "save", "add_milk"),
+        ("commit", "save", "add_milk"),
+        ("commit", "save", "add_tea"),
+    ]
+    assert treatment.metrics == {"items": 1}
+    # The first finding is the hand-written experiment: it fails the blind save
+    # and the conditional save passes it.
+    assert broken.findings[0].faults == (
+        Fault("save", "defer", agent="add_tea", invocation=1),
+    )
+    for variant, verdict in (("broken", "violation"), ("fixed", "passed")):
+        workload, ops = builtin("cart", variant)
+        finding = broken.findings[0]
+        result = asyncio.run(run(finding, workload, target="cart", operations=ops))
+        assert result.verdict == verdict
+    fixed = search(ORDERS, "fixed")
+    assert (fixed.verdict, fixed.complete, len(fixed.candidates)) == (
+        "passed",
+        True,
+        140,
+    )
+
+
+def test_defer_goes_only_where_another_member_could_go_first():
+    async def scenario(s):
+        async def tell():
+            try:
+                await s.call("tell", lambda: asyncio.sleep(0))
+            except Injected:
+                pass
+
+        await tell()
+        await s.gather(tell)
+        await s.gather(tell, tell)
+        return {"done": 1}
+
+    # The definition's own defer adds nothing: exploration places defer itself.
+    found = probe(
+        scenario, (Fault("tell", "defer"),), (Check("min", "done", 1),), depth=1
+    )
+    assert short(found) == [
+        ["passed", "fail tell 1"],
+        ["passed", "timeout tell 1"],
+        ["passed", "fail tell 2"],
+        ["passed", "timeout tell 2"],
+        ["passed", "fail tell 3"],
+        ["passed", "timeout tell 3"],
+        ["passed", "defer tell 3"],
+        ["passed", "fail tell 4"],
+        ["passed", "timeout tell 4"],
+        ["passed", "defer tell 4"],
+    ]
 
 
 def test_a_finding_needs_the_depth_that_reveals_it():

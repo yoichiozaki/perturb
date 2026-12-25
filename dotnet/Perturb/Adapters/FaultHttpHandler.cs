@@ -1,3 +1,4 @@
+using System.Collections.Frozen;
 using System.Net;
 using System.Net.Http.Headers;
 using System.Text;
@@ -47,6 +48,10 @@ public sealed class FaultHttpHandler : DelegatingHandler
 
     private static readonly AsyncLocal<Flight?> Sending = new();
 
+    // Exploration tries these kinds at every request of a handler. The status kinds are left to the fail signal, which
+    // returns 500 at the same place.
+    private static readonly FrozenSet<string> Offers = FrozenSet.Create(StringComparer.Ordinal, "cut");
+
     /// <summary>Pass to the <see cref="Runner"/> to enable the custom HTTP fault kinds.</summary>
     public static IReadOnlyDictionary<string, FaultHandler> Faults { get; } = new Dictionary<string, FaultHandler>
     {
@@ -91,7 +96,7 @@ public sealed class FaultHttpHandler : DelegatingHandler
                 }
                 if (errorNote is not null && (int)response.StatusCode >= 400) trial.Note(errorNote, agent);
                 return response;
-            }, agent).ConfigureAwait(false);
+            }, agent, Offers).ConfigureAwait(false);
             return flight.Cut ? await CutAsync(response, cancellationToken).ConfigureAwait(false) : response;
         }
         catch (InjectedFault fault) when (fault.Kind == "timeout")

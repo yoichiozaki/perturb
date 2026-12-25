@@ -46,6 +46,8 @@ Each HTTP attempt is one invocation, so `limit: 3` on `rate_limit` rejects three
 
 The cut point is half the body's bytes, so it can fall inside an event; SDKs drop the partial event. Perturb reads the whole real body before it returns the first half, so the first chunks arrive when the real response has finished, not as the provider sent them. A cut changes what an agent receives, not when it receives it.
 
+Exploration tries `cut` on every request through `FaultTransport` or `FaultHttpHandler` when the HTTP kinds are registered, even if the definition never names it ([ADR 0012](adr/0012-exploring-cuts-and-orders.md)). The status kinds are left to the `fail` signal, which answers 500 at the same place; name them in the definition to search them too. Both adapter test suites explore an agent that answers with the words it has when its stream fails: the only findings end in a cut, because the SDK retries a failed or timed-out request before the stream starts, and both write [`conformance/explore-cut.json`](../conformance/explore-cut.json).
+
 `response_loss` needs a commit probe: a function returning the current version of the system of record, such as a ledger length. The adapter compares it before and after the tool call. Without a probe, Perturb cannot tell whether the write happened, so it refuses to construct the adapter.
 
 ## Reference hosts

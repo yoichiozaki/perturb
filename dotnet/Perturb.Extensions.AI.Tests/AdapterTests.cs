@@ -174,6 +174,72 @@ public sealed class AdapterTests
         Assert.All(run.Results, result => Assert.Equal("Passed", result.Outcome));
     }
 
+    // An agent that streams its answer. On an error the broken one answers with the words it has; the fixed one asks
+    // again, up to three times.
+    private static Body Answering(bool fixedAgent) => async (trial, ct) =>
+    {
+        var client = Sdk(trial, new Streamed());
+        List<string> words = [];
+        for (int attempt = 0; attempt < (fixedAgent ? 3 : 1); attempt++)
+        {
+            if (attempt > 0) trial.Mark("retry");
+            words = [];
+            try
+            {
+                await foreach (var update in client.CompleteChatStreamingAsync([new UserChatMessage("x")],
+                    cancellationToken: ct))
+                    words.AddRange(update.ContentUpdate.Select(part => part.Text));
+                break;
+            }
+            catch (Exception e) when (e is not ExperimentStoppedException && !ct.IsCancellationRequested) { }
+        }
+        return new Dictionary<string, int> { ["complete"] = string.Concat(words) == "one two three four" ? 1 : 0 };
+    };
+
+    private static string Conformance(string name)
+    {
+        for (var directory = new DirectoryInfo(AppContext.BaseDirectory); directory != null; directory = directory.Parent)
+        {
+            var path = Path.Combine(directory.FullName, "conformance", name);
+            if (File.Exists(path)) return path;
+        }
+        throw new FileNotFoundException($"conformance/{name}");
+    }
+
+    [Fact]
+    public async Task ExplorationCutsEveryModelCallWithoutAHandWrittenCut()
+    {
+        var registry = new ScenarioRegistry();
+        registry.Register("streamed", new Dictionary<string, OperationKind> { ["model"] = OperationKind.Call },
+            variant => new Lambda(Answering(variant == "fixed")));
+        var runner = new Runner(registry, FaultHttpHandler.Faults);
+        var plan = Experiment.Create("streamed-answer", "streamed",
+            "Whatever happens to a model call, the agent answers with the whole text.", [new Fault("model", "fail")],
+            [new Check("min", "complete", 1)]);
+        var broken = await runner.ExploreAsync(plan, "broken");
+        // The SDK retries a failed or timed-out request before the stream starts, so only the cut, which the handler
+        // offers, reaches the agent.
+        Assert.Equal(
+        [
+            ["passed", "fail 1"],
+            ["passed", "timeout 1"],
+            ["violation", "cut 1"],
+            ["passed", "fail 1", "fail 2"],
+            ["passed", "fail 1", "timeout 2"],
+            ["violation", "fail 1", "cut 2"],
+            ["passed", "timeout 1", "fail 2"],
+            ["passed", "timeout 1", "timeout 2"],
+            ["violation", "timeout 1", "cut 2"]
+        ], broken.Candidates.Select(c => (string[])[c.Verdict, .. c.Faults.Select(f => $"{f.Kind} {f.Invocation}")]));
+        Assert.Equal([new Fault("model", "cut", "agent", Invocation: 1)], broken.Findings[0].Faults);
+        Assert.Equal(0, broken.Candidates[2].Evidence[1].Metrics["complete"]);
+        var fixedAgent = await runner.ExploreAsync(plan, "fixed");
+        Assert.Equal(("passed", 12), (fixedAgent.Verdict, fixedAgent.Candidates.Count));
+        // The Python adapter tests write the same document.
+        Assert.Equal(File.ReadAllText(Conformance("explore-cut.json")).ReplaceLineEndings("\n"),
+            broken.ToJson().ReplaceLineEndings("\n") + "\n");
+    }
+
     private static Func<JsonNode, JsonObject> ToolCall(string name, string arguments) => body =>
     {
         var results = body["messages"]!.AsArray().Where(m => (string?)m!["role"] == "tool").ToArray();

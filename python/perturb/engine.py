@@ -251,6 +251,19 @@ class _Schedule:
         return selected
 
 
+class _Facts:
+    """What exploration may place at one call, which its record does not show:
+    whether another member of its gather could go first, the custom kinds its
+    adapter offers, and whether it committed."""
+
+    __slots__ = ("committed", "concurrent", "offers")
+
+    def __init__(self, concurrent: bool, offers: frozenset[str]) -> None:
+        self.concurrent = concurrent
+        self.offers = offers
+        self.committed = False
+
+
 class _Group:
     """Turns for the members of one ``session.gather``.
 
@@ -325,6 +338,8 @@ class Session:
         )
         self._children: list[asyncio.Task[object]] = []
         self._members: list[asyncio.Task[object]] = []
+        # Facts about each call, by the seq of its call event, for exploration.
+        self._facts: dict[int, _Facts] = {}
 
     def spawn(
         self, work: Callable[[], Coroutine[object, object, T]]
@@ -478,6 +493,8 @@ class Session:
         action: Callable[[], Awaitable[T]],
         capability: Literal["read"],
         replacement: Callable[[str], T] | None = None,
+        *,
+        offers: frozenset[str] = frozenset(),
     ) -> T | str: ...
 
     @overload
@@ -487,6 +504,8 @@ class Session:
         agent: str,
         action: Callable[[], Awaitable[T]],
         capability: Literal["call", "write"],
+        *,
+        offers: frozenset[str] = frozenset(),
     ) -> T: ...
 
     async def _dispatch(
@@ -496,7 +515,11 @@ class Session:
         action: Callable[[], Awaitable[T]],
         capability: Capability,
         replacement: Callable[[str], T] | None = None,
+        *,
+        offers: frozenset[str] = frozenset(),
     ) -> T | str:
+        """Run one operation. ``offers`` names the custom fault kinds that the
+        calling adapter can apply to it, for exploration to try there."""
         registered = self._operations.get(name)
         if registered != capability:
             if registered is None:
@@ -531,7 +554,7 @@ class Session:
             held = [True]
             try:
                 return await self._admitted(
-                    name, agent, action, capability, replacement, member, held
+                    name, agent, action, capability, replacement, member, held, offers
                 )
             finally:
                 if held[0]:
@@ -561,6 +584,7 @@ class Session:
         replacement: Callable[[str], T] | None,
         member: tuple[_Group, int] | None,
         held: list[bool],
+        offers: frozenset[str],
     ) -> T | str:
         self._guard()
         if self._schedule.calls >= self._plan.max_calls or len(self._events) > 2028:
@@ -569,6 +593,11 @@ class Session:
         token = self._executing.set(True)
         try:
             self._emit("call", name, label(agent))
+            facts = _Facts(
+                member is not None and len(member[0].state) > 1,
+                frozenset(k for k in offers if k in self._interventions),
+            )
+            self._facts[len(self._events)] = facts
             rules = self._schedule.enter(name, agent)
             # A deferral waits after every injection of the call, right before
             # the call ends: its action, its replacement or its injected failure.
@@ -632,6 +661,7 @@ class Session:
                     )
                 if result.committed:
                     self._emit("commit", name, agent)
+                    facts.committed = True
                     for idx, f in rules:
                         if f.kind == "response_loss":
                             self._schedule.hits[idx] += 1
@@ -777,6 +807,33 @@ async def run(
     interventions: Mapping[str, Intervention] | None = None,
     manifest: Mapping[str, str] | None = None,
 ) -> Run:
+    return await _run(
+        plan,
+        scenario,
+        target=target,
+        operations=operations,
+        variant=variant,
+        stop=stop,
+        evaluators=evaluators,
+        interventions=interventions,
+        manifest=manifest,
+    )
+
+
+async def _run(
+    plan: Experiment,
+    scenario: Scenario,
+    *,
+    target: str,
+    operations: Mapping[str, Capability],
+    variant: str = "custom",
+    stop: Callable[[], bool] = lambda: False,
+    evaluators: Mapping[str, Evaluator] | None = None,
+    interventions: Mapping[str, Intervention] | None = None,
+    manifest: Mapping[str, str] | None = None,
+    facts: list[Mapping[int, _Facts]] | None = None,
+) -> Run:
+    """``run``; with ``facts``, also appends the facts of each row's calls."""
     if evaluators is not None and not isinstance(evaluators, Mapping):
         raise TypeError(
             "Pass evaluators as a mapping from the names used by the "
@@ -869,6 +926,8 @@ async def run(
                     error,
                 )
             )
+            if facts is not None:
+                facts.append(session._facts)
             if outcome in ("Aborted", "Infrastructure Error"):
                 return finished()
             if not treatment and outcome != "Passed":

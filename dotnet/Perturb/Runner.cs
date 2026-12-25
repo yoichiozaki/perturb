@@ -89,8 +89,14 @@ public sealed partial class Runner
     /// "perturb." namespace and values are 1 to 128 printable ASCII characters. Keys and values that look like
     /// credentials are refused; record <see cref="Experiment.Fingerprint"/> of a value instead.
     /// </param>
-    public async Task<Run> RunAsync(Experiment experiment, string variant = "fixed", CancellationToken cancellationToken = default,
-        IReadOnlyDictionary<string, string>? manifest = null)
+    public Task<Run> RunAsync(Experiment experiment, string variant = "fixed", CancellationToken cancellationToken = default,
+        IReadOnlyDictionary<string, string>? manifest = null) =>
+        RunCoreAsync(experiment, variant, manifest, null, cancellationToken);
+
+    // RunAsync; with facts, also adds the facts of each row's calls.
+    private async Task<Run> RunCoreAsync(Experiment experiment, string variant,
+        IReadOnlyDictionary<string, string>? manifest, List<IReadOnlyDictionary<int, CallFacts>>? facts,
+        CancellationToken cancellationToken)
     {
         Experiment.ValidateLabel(variant);
         var target = Resolve(experiment);
@@ -108,6 +114,7 @@ public sealed partial class Runner
                 var result = await ExecuteAsync(trial, experiment, () => target.Create(variant), cancellationToken).ConfigureAwait(false);
                 cancellationToken.ThrowIfCancellationRequested();
                 results.Add(result);
+                facts?.Add(trial.Facts);
                 if (result.Outcome is "Infrastructure Error" or "Aborted") return Finish();
                 if (result.Outcome != "Passed") break;
             }

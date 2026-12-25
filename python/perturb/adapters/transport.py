@@ -55,6 +55,10 @@ INTERVENTIONS: Mapping[str, Intervention] = {
 }
 """Pass to ``run(interventions=...)`` to enable the custom HTTP fault kinds."""
 
+# Exploration tries these kinds at every request of a FaultTransport. The status
+# kinds are left to the fail signal, which returns 500 at the same place.
+_OFFERS = frozenset({"cut"})
+
 
 RequestT = TypeVar("RequestT", contravariant=True)
 ResponseT = TypeVar("ResponseT", covariant=True)
@@ -120,10 +124,12 @@ class FaultTransport(Generic[Req, Resp]):
         flight = _Flight(self._operation)
         token = _SENDING.set(flight)
         try:
-            response = await self._session.call(
+            response = await self._session._dispatch(
                 self._operation,
+                self._agent,
                 lambda: self._send(request),
-                agent=self._agent,
+                "call",
+                offers=_OFFERS,
             )
             return await _cut(request, response) if flight.cut else response
         except Injected as fault:

@@ -1,3 +1,4 @@
+using System.Collections.Frozen;
 using System.Diagnostics.CodeAnalysis;
 
 namespace Perturb;
@@ -57,6 +58,19 @@ internal sealed class Schedule(Experiment experiment, int trial, bool enabled)
 internal sealed record Membership(Group Group, int Index);
 
 /// <summary>
+/// What exploration may place at one call, which its record does not show: whether another member of its gather could
+/// go first, the custom kinds its adapter offers, and whether it committed.
+/// </summary>
+internal sealed class CallFacts(bool concurrent, IReadOnlySet<string> offers)
+{
+    public bool Concurrent { get; } = concurrent;
+
+    public IReadOnlySet<string> Offers { get; } = offers;
+
+    public bool Committed { get; set; }
+}
+
+/// <summary>
 /// Turns for the members of one <see cref="Trial.GatherAsync{T}"/>. An operation of a member starts only when no member
 /// runs code: every member waits for an operation, is deferred or has finished. The lowest-numbered waiting member goes
 /// first; when none waits, deferred members resume in the order they were deferred. So the order of operations does
@@ -70,6 +84,8 @@ internal sealed class Group(int size)
     private readonly bool[] busy = new bool[size];
     private readonly TaskCompletionSource?[] turns = new TaskCompletionSource?[size];
     private readonly List<int> deferred = [];
+
+    internal int Size => state.Length;
 
     // Mark a member busy with an operation; false when it already runs or waits for one.
     internal bool Begin(int member)
@@ -139,6 +155,8 @@ public sealed class Trial
     private readonly CancellationToken cancellation;
     private readonly Schedule schedule;
     private readonly List<TraceEvent> events = [];
+    // Facts about each call, by the seq of its call event, for exploration.
+    private readonly Dictionary<int, CallFacts> facts = [];
     private readonly List<Task> children = [];
     private readonly SemaphoreSlim gate = new(1, 1);
     private readonly AsyncLocal<bool> executing = new();
@@ -300,11 +318,17 @@ public sealed class Trial
     public Task<T> CallAsync<T>(string operation, Func<CancellationToken, Task<T>> call, string agent = "agent") =>
         DispatchAsync(operation, OperationKind.Call, async ct => new Receipt<T>(await call(ct), false), agent);
 
+    // A call whose adapter can apply the custom fault kinds in offers, for exploration to try there.
+    internal Task<T> CallAsync<T>(string operation, Func<CancellationToken, Task<T>> call, string agent,
+        IReadOnlySet<string> offers) =>
+        DispatchAsync(operation, OperationKind.Call, async ct => new Receipt<T>(await call(ct), false), agent,
+            offers: offers);
+
     public Task<T> WriteAsync<T>(string operation, Func<CancellationToken, Task<Receipt<T>>> write, string agent = "agent") =>
         DispatchAsync(operation, OperationKind.Write, write, agent);
 
     private async Task<T> DispatchAsync<T>(string operation, OperationKind kind, Func<CancellationToken, Task<Receipt<T>>> invoke,
-        string agent, Func<string, T>? replace = null)
+        string agent, Func<string, T>? replace = null, IReadOnlySet<string>? offers = null)
     {
         if (executing.Value)
             throw Fail(new InvalidOperationException($"Operation '{operation}' was called inside another operation."));
@@ -346,7 +370,7 @@ public sealed class Trial
             executing.Value = true;
             try
             {
-                var eligible = Enter(operation, agent);
+                var (eligible, call) = Enter(operation, agent, membership is { Group.Size: > 1 }, offers);
                 int? loss = null;
                 foreach (var index in eligible)
                 {
@@ -412,6 +436,7 @@ public sealed class Trial
                     lock (events)
                     {
                         Record("commit", operation, agent);
+                        call.Committed = true;
                         if (loss is int index)
                         {
                             Apply(index, agent);
@@ -433,14 +458,18 @@ public sealed class Trial
         }
     }
 
-    private List<int> Enter(string operation, string agent)
+    private (List<int> Eligible, CallFacts Call) Enter(string operation, string agent, bool concurrent,
+        IReadOnlySet<string>? offers)
     {
         lock (events)
         {
             EnsureActive();
             if (schedule.Calls == experiment.MaxCalls || events.Count > 2028) Stop();
             Record("call", operation, agent);
-            return schedule.Enter(operation, agent);
+            var call = new CallFacts(concurrent, (offers ?? FrozenSet<string>.Empty).Where(handlers.ContainsKey)
+                .ToFrozenSet(StringComparer.Ordinal));
+            facts[events.Count] = call;
+            return (schedule.Enter(operation, agent), call);
         }
     }
 
@@ -523,4 +552,9 @@ public sealed class Trial
     }
 
     internal IReadOnlyList<TraceEvent> Events => final is { } snapshot ? Array.AsReadOnly(snapshot) : events.AsReadOnly();
+
+    internal IReadOnlyDictionary<int, CallFacts> Facts
+    {
+        get { lock (events) return new Dictionary<int, CallFacts>(facts); }
+    }
 }

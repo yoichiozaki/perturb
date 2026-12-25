@@ -36,14 +36,88 @@ public sealed class ExploreTests
 
     private static Task<string> Ok(CancellationToken _) => Task.FromResult("ok");
 
-    private static string Conformance(string name)
+    private static string Conformance(string name) => Repository("conformance", name);
+
+    private static string Repository(params string[] parts)
     {
         for (var directory = new DirectoryInfo(AppContext.BaseDirectory); directory != null; directory = directory.Parent)
         {
-            var path = Path.Combine(directory.FullName, "conformance", name);
+            var path = Path.Combine([directory.FullName, .. parts]);
             if (File.Exists(path)) return path;
         }
-        throw new FileNotFoundException($"conformance/{name}");
+        throw new FileNotFoundException(string.Join('/', parts));
+    }
+
+    private static string[] Named(Candidate c) =>
+        [.. c.Faults.Select(f => $"{f.Kind} {f.Operation} {f.Agent} {f.Invocation}")];
+
+    [Fact]
+    public async Task ExploreFindsTheLostUpdateByHoldingCallsInsideAGather()
+    {
+        var runner = new Runner(ScenarioRegistry.BuiltIns());
+        var plan = runner.Parse(File.ReadAllText(Repository("experiments", "explore", "cart.json")));
+        var broken = await runner.ExploreAsync(plan, "broken");
+        Assert.Equal(("violation", true, 123), (broken.Verdict, broken.Complete, broken.Candidates.Count));
+        Assert.Equal(
+        [
+            ["defer save add_tea 1"],
+            // Two holds make an order that one cannot: tea loads after milk loads.
+            ["defer load add_tea 1", "defer save add_milk 1"],
+            ["fail save add_tea 1", "defer save add_tea 2"],
+            ["timeout save add_tea 1", "defer save add_tea 2"]
+        ], broken.Candidates.Where(c => c.Verdict == "violation").Select(Named));
+        var treatment = broken.Candidates[6].Evidence[1];
+        Assert.Equal(
+        [
+            ("call", "load", "add_tea"),
+            ("call", "save", "add_tea"),
+            ("inject", "defer", "add_tea"),
+            ("call", "load", "add_milk"),
+            ("call", "save", "add_milk"),
+            ("commit", "save", "add_milk"),
+            ("commit", "save", "add_tea")
+        ], treatment.Events.Where(e => e.Kind != "mark").Select(e => (e.Kind, e.Name, e.Agent)));
+        Assert.Equal(1, treatment.Metrics["items"]);
+        // The first finding is the hand-written experiment: it fails the blind save and the conditional save passes it.
+        var finding = broken.Findings[0];
+        Assert.Equal([new Fault("save", "defer", "add_tea", Invocation: 1)], finding.Faults);
+        foreach (var (variant, verdict) in new[] { ("broken", "violation"), ("fixed", "passed") })
+            Assert.Equal(verdict, (await runner.RunAsync(finding, variant)).Verdict);
+        var fixedCart = await runner.ExploreAsync(plan, "fixed");
+        Assert.Equal(("passed", true, 140), (fixedCart.Verdict, fixedCart.Complete, fixedCart.Candidates.Count));
+    }
+
+    [Fact]
+    public async Task DeferGoesOnlyWhereAnotherMemberCouldGoFirst()
+    {
+        var runner = Probe(async t =>
+        {
+            async Task Tell(CancellationToken _)
+            {
+                try { await t.CallAsync("tell", Ok); }
+                catch (InjectedFault) { }
+            }
+            await Tell(default);
+            await t.GatherAsync(Tell);
+            await t.GatherAsync(Tell, Tell);
+            return Count("done", 1);
+        });
+        // The definition's own defer adds nothing: exploration places defer itself.
+        var found = await runner.ExploreAsync(Plan(new Check("min", "done", 1), new Fault("tell", "defer")), "custom",
+            depth: 1);
+        Assert.Equal(
+        [
+            ["passed", "fail tell 1"],
+            ["passed", "timeout tell 1"],
+            ["passed", "fail tell 2"],
+            ["passed", "timeout tell 2"],
+            ["passed", "fail tell 3"],
+            ["passed", "timeout tell 3"],
+            ["passed", "defer tell 3"],
+            ["passed", "fail tell 4"],
+            ["passed", "timeout tell 4"],
+            ["passed", "defer tell 4"]
+        ], found.Candidates.Select(Short));
     }
 
     // A scripted model that takes another path in some trials. It checks the policy (tell) in trial 2; it answers from

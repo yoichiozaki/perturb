@@ -5,13 +5,14 @@ from __future__ import annotations
 import asyncio
 import json
 from dataclasses import replace
+from pathlib import Path
 
 import httpx2
 import openai
 import pytest
 from agent_framework import Agent
 from agent_framework.openai import OpenAIChatCompletionClient
-from perturb import Check, Experiment, Fault, Session, run
+from perturb import Check, Experiment, Fault, Session, explore, run
 from perturb.adapters.agent_framework import PerturbMiddleware
 from perturb.adapters.transport import INTERVENTIONS, FaultTransport
 
@@ -158,6 +159,86 @@ def test_a_cut_stream_yields_its_first_chunks_then_the_transport_error():
         ("inject", "cut"),
     ]
     assert control.outcome == treated.outcome == "Passed"
+
+
+# Exploration of the streamed answer below; the .NET adapter tests compare theirs to it.
+EXPLORE_CUT = Path(__file__).resolve().parents[2] / "conformance/explore-cut.json"
+ANSWER = Experiment(
+    "streamed-answer",
+    "streamed",
+    "Whatever happens to a model call, the agent answers with the whole text.",
+    (Fault("model", "fail"),),
+    (Check("min", "complete", 1),),
+)
+
+
+def answering(fixed: bool):
+    """An agent that streams its answer. On an error the broken one answers
+    with the words it has; the fixed one asks again, up to three times."""
+
+    async def scenario(session):
+        client = sdk(session, streamed)
+        words: list[str] = []
+        for attempt in range(3 if fixed else 1):
+            if attempt:
+                session.mark("retry")
+            words = []
+            try:
+                stream = await client.chat.completions.create(
+                    model="m", messages=[{"role": "user", "content": "x"}], stream=True
+                )
+                async for chunk in stream:
+                    words.append(chunk.choices[0].delta.content or "")
+                break
+            except openai.APIError:
+                continue
+        return {"complete": int("".join(words) == "one two three four")}
+
+    return scenario
+
+
+def test_exploration_cuts_every_model_call_without_a_hand_written_cut():
+    def search(fixed: bool):
+        return asyncio.run(
+            explore(
+                ANSWER,
+                answering(fixed),
+                target="streamed",
+                operations={"model": "call"},
+                variant="fixed" if fixed else "broken",
+                interventions=INTERVENTIONS,
+            )
+        )
+
+    def short(exploration):
+        return [
+            [c.verdict, *(f"{f.kind} {f.invocation}" for f in c.faults)]
+            for c in exploration.candidates
+        ]
+
+    broken = search(False)
+    # The SDK retries a failed or timed-out request before the stream starts, so
+    # only the cut, which the transport offers, reaches the agent.
+    assert short(broken) == [
+        ["passed", "fail 1"],
+        ["passed", "timeout 1"],
+        ["violation", "cut 1"],
+        ["passed", "fail 1", "fail 2"],
+        ["passed", "fail 1", "timeout 2"],
+        ["violation", "fail 1", "cut 2"],
+        ["passed", "timeout 1", "fail 2"],
+        ["passed", "timeout 1", "timeout 2"],
+        ["violation", "timeout 1", "cut 2"],
+    ]
+    assert broken.findings[0].faults == (
+        Fault("model", "cut", agent="agent", invocation=1),
+    )
+    _, treatment = broken.candidates[2].evidence
+    assert treatment.metrics == {"complete": 0}
+    fixed = search(True)
+    assert (fixed.verdict, len(fixed.candidates)) == ("passed", 12)
+    document = json.dumps(broken.document(), indent=2) + "\n"
+    assert document == EXPLORE_CUT.read_text(encoding="utf-8")
 
 
 def test_transport_notes_real_provider_errors_but_not_injected_ones():
