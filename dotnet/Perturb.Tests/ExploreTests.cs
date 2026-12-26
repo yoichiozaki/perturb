@@ -4,6 +4,12 @@ using Xunit;
 
 namespace Perturb.Tests;
 
+/// <summary>Tests that change process-wide state, such as <c>PERTURB_STOP</c>, which every runner in the process
+/// reads. They run alone, after the parallel collections, so no other test's runner sees the change.</summary>
+[CollectionDefinition(nameof(ProcessEnvironment), DisableParallelization = true)]
+public sealed class ProcessEnvironment;
+
+[Collection(nameof(ProcessEnvironment))]
 public sealed class ExploreTests
 {
     private sealed class Body(Func<Trial, Task<IReadOnlyDictionary<string, int>>> body) : IScenario
