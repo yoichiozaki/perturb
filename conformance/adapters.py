@@ -266,6 +266,10 @@ def agents():
             manifest = record.pop("manifest")
             assert manifest["perturb.sdk"] == host.split("/")[1], (host, manifest)
             assert manifest["framework"].startswith(FRAMEWORKS[host.split("/")[0]])
+            if host == "foundry/python":
+                assert (
+                    manifest["agent.version"] == "1" and manifest["model"] == "scripted"
+                )
             assert ("mcp" in manifest) == (host in MCP), (host, manifest)
             assert ("a2a" in manifest) == (host in A2A), (host, manifest)
             side = (

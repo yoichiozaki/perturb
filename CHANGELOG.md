@@ -58,6 +58,7 @@
 
 ### Fixed
 
+- The [live batch](docs/integrations.md#live-batches) used to exit successfully when a host crashed without producing any records. It now checks Azure CLI authentication and verifies fresh records against each invocation. `--experiment stale-status` selects the wrong-information experiment alone; `--foundry-versions` runs pinned Foundry prompt agents separately from the Azure OpenAI hosts. Both live acceptance tests remain pending.
 - C# `Exploration.Findings` threw for a finding whose faults used a custom kind that the explored definition did not name; each finding is now checked against the custom kinds of its own faults.
 - Timeline markers in the report were drawn half outside their event's box, and the browser clipped them at the box's edge. Each event now draws its marker and its section of the connecting line inside its own box.
 - Python could write a record that no reader accepted: with long labels and traces near the event cap, its indented `run.json` passed the 96 MiB limit (110 MB in one test).

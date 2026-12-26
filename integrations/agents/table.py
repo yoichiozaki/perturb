@@ -19,6 +19,7 @@ from perturb.reporting import exit_code, read_record, statistics
 
 HERE = Path(__file__).resolve().parent
 BEGIN, END = "<!-- live-table:begin -->", "<!-- live-table:end -->"
+HOSTS = {"python": "Python", "dotnet": "C#", "foundry": "Python (Foundry)"}
 ORDER = {
     ("ack-loss", "broken"): 0,
     ("ack-loss", "guarded"): 1,
@@ -61,7 +62,7 @@ def rows(results: Path) -> list[str]:
                     [
                         experiment,
                         variant,
-                        "Python" if language == "python" else "C#",
+                        HOSTS[language],
                         model,
                         f"{run.verdict} ({exit_code(run)})",
                         f"{stats['failed']} of {stats['evaluated']}"

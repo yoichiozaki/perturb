@@ -15,7 +15,7 @@ host's scripted model does, and rejects what the service rejects: tool declarati
 instructions or ``tool_choice`` sent with an agent reference. Any other value is a
 Foundry project endpoint reached with the Azure CLI login; ``--provision <model
 deployment>`` creates a version of each variant's agent there and exits. The live
-path has not been run.
+batch pins each version and checks its definition before sending any messages.
 """
 
 from __future__ import annotations
@@ -208,7 +208,7 @@ class ScriptedFoundry:
             return self._error(400, "Not allowed when agent is specified.")
         reference = body.get("agent_reference") or {}
         agent = self._agents.get(str(reference.get("name")))
-        if agent is None:
+        if agent is None or reference.get("version") != "1":
             return self._error(404, "Agent not found.")
         instructions, declared = agent
         previous = body.get("previous_response_id")
@@ -377,7 +377,7 @@ def project_factory(project: str) -> Factory:
 
 
 def scenario(
-    variant: str, create: Factory
+    variant: str, create: Factory, version: str | None
 ) -> Callable[[Session], Awaitable[dict[str, int]]]:
     async def arm(session: Session) -> dict[str, int]:
         ledger = Ledger()
@@ -385,6 +385,7 @@ def scenario(
         agent = FoundryAgent(
             project_client=project,
             agent_name=agent_name(variant),
+            agent_version=version,
             tools=build_tools(session, ledger, variant),
             middleware=[
                 PerturbMiddleware(
@@ -437,11 +438,33 @@ async def provision(endpoint: str, model: str) -> None:
             print(f"{created.name} version {created.version}")
 
 
+async def verify_version(endpoint: str, variant: str, version: str, model: str) -> None:
+    """Do not attribute another deployment, prompt or tool schema to this host."""
+    from azure.identity.aio import AzureCliCredential
+
+    async with (
+        AzureCliCredential() as credential,
+        AIProjectClient(endpoint, credential) as project,
+    ):
+        agent = await project.agents.get_version(agent_name(variant), version)
+    expected = definition(variant, model).as_dict()
+    actual = agent.definition.as_dict()
+    if (
+        agent.name != agent_name(variant)
+        or agent.version != version
+        or any(actual.get(k) != v for k, v in expected.items())
+    ):
+        raise ValueError(f"Foundry version does not match the {variant} definition")
+
+
 async def main() -> int:
     parser = argparse.ArgumentParser()
     parser.add_argument("experiment", type=Path, nargs="?")
     parser.add_argument("--variant", choices=("broken", "guarded", "fixed"))
     parser.add_argument("--project", default="scripted")
+    parser.add_argument("--agent-version")
+    parser.add_argument("--model", help="expected deployment of the pinned version")
+    parser.add_argument("--commit", help="source commit to record in the manifest")
     parser.add_argument("--api", choices=("responses",), default="responses")
     parser.add_argument("--out", type=Path)
     parser.add_argument("--provision", metavar="DEPLOYMENT")
@@ -460,13 +483,26 @@ async def main() -> int:
         return 0
     if args.experiment is None or args.variant is None or args.out is None:
         parser.error("an experiment, --variant and --out are required")
+    if (args.agent_version is None) != (args.model is None):
+        parser.error("supply --agent-version and --model together")
+    version = args.agent_version
+    model = args.model if args.model is not None else "foundry"
+    if args.project == "scripted":
+        if version is not None or args.model is not None:
+            parser.error("a pinned deployment needs a Foundry project endpoint")
+        version, model = "1", "scripted"
+    elif version is not None:
+        if not version.strip() or not model.strip() or model == "scripted":
+            parser.error("a live version and deployment are required")
+        await verify_version(args.project, args.variant, version, model)
     # FoundryAgent warns on every turn that the local tools are not sent; by design.
     logging.getLogger("agent_framework.foundry").setLevel(logging.ERROR)
     plan = Experiment.load(args.experiment, custom=frozenset(INTERVENTIONS))
+    arm = scenario(args.variant, project_factory(args.project), version)
     if args.explore:
         found = await explore(
             plan,
-            scenario(args.variant, project_factory(args.project)),
+            arm,
             target="agent-refund",
             operations=OPERATIONS,
             variant=args.variant,
@@ -488,15 +524,17 @@ async def main() -> int:
         return exit_code(found)
     result = await run(
         plan,
-        scenario(args.variant, project_factory(args.project)),
+        arm,
         target="agent-refund",
         operations=OPERATIONS,
         variant=args.variant,
         interventions=INTERVENTIONS,
         manifest={
-            "model": "scripted" if args.project == "scripted" else "foundry",
+            "model": model,
             "api": "responses",
             "agent": agent_name(args.variant),
+            **({"agent.version": version} if version else {}),
+            **({"commit": args.commit} if args.commit else {}),
             "prompt": fingerprint(PROMPTS[args.variant]),
             "tools": fingerprint(json.dumps(sorted(OPERATIONS.items()))),
             "framework": f"agent-framework-foundry {metadata.version('agent-framework-foundry')}",

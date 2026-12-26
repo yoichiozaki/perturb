@@ -329,14 +329,17 @@ A Foundry prompt agent keeps its instructions and tool declarations in the servi
 
 [`integrations/foundry`](../integrations/foundry) runs the refund agent this way. Each variant is its own prompt agent, `perturb-refund-broken`, `-guarded` and `-fixed`, whose definition the host builds from its own prompts and tool schemas. Offline, a scripted stand-in for the project's `/openai/v1/responses` endpoint holds those definitions, stores responses for `previous_response_id`, and rejects what the service rejects: tool declarations, instructions or `tool_choice` sent with an agent reference. `conformance/adapters.py` requires the records to equal the Agent Framework Python host's on the Responses API, including its settlement call after a failed model request. The stand-in does not model authentication, conversation objects, hosted agents or server-side tools.
 
-The live path has not been run. With a Foundry project and a model deployment in it, create `.venv-foundry` from `integrations\foundry\requirements.lock` as shown above, sign in with `az login`, then:
+The live path has not been run. It needs a **test** project with a deployment that supports function tools on the Responses API. Create `.venv-foundry` from `integrations\foundry\requirements.lock` as shown above, sign in with `az login` and set `AZURE_AI_PROJECT_ENDPOINT` to the project URL (`https://<resource>.services.ai.azure.com/api/projects/<project>`). If the agents do not yet exist for this revision, the following command **creates a version of each of the three prompt agents** in that project. Replace the example deployment name with yours:
 
 ```powershell
-.\.venv-foundry\Scripts\python integrations\foundry\refund_foundry.py --project https://<resource>.services.ai.azure.com/api/projects/<project> --provision <deployment>
-.\.venv-foundry\Scripts\python integrations\foundry\refund_foundry.py integrations\agents\ack-loss.json --variant broken --project https://<resource>.services.ai.azure.com/api/projects/<project> --out out\foundry-broken
+.\.venv-foundry\Scripts\python integrations\foundry\refund_foundry.py --project $env:AZURE_AI_PROJECT_ENDPOINT --provision gpt-6-luna
 ```
 
-`--provision` creates a version of each variant's agent. The manifest records the agent name, but not its version or model deployment, which live in the service.
+For a [live batch](#live-batches), supply the versions printed for **broken, guarded, fixed**, in that order (here `7 8 9` are examples). The batch does not create agents. Before each run the host reads the specified version, checks its deployment, instructions and tool declarations against the local definition, and pins that version in every `agent_reference`. The manifest records `agent`, `agent.version`, `model` and `commit`, not the endpoint. Results go under `foundry` rather than `python` to keep the two hosts separate.
+
+```powershell
+.\.venv-foundry\Scripts\python integrations\agents\live.py --language python --model gpt-6-luna:responses --foundry-versions 7 8 9 --out artifacts\live
+```
 
 The Python hosts wrap their tool functions with `perturb.adapters.tools.instrument`, which keeps each function's name, signature and docstring, so the framework builds the same tool schema. The Semantic Kernel host wraps `AIFunction` tools with `trial.Instrument` and turns them into kernel functions with `AsKernelFunction`. The frameworks differ where it matters to an experiment:
 
@@ -351,7 +354,9 @@ The scripted model treats every one of these error texts as a failed tool. A liv
 
 When a stop rule ends an arm, `Instrument` sets `Terminate` on the `FunctionInvokingChatClient` loop. Semantic Kernel runs its own loop, so it carries on: it returns the stop notice to the model as the tool result and requests the next model turn, which Perturb refuses before it reaches the network. Nothing more is recorded, and the arm ends Aborted with the same record as on the other frameworks.
 
-If you have no endpoint, [`infra/main.bicep`](../infra/main.bicep) creates one in an existing resource group: an account with key authentication disabled, the two deployments used below on pay-per-token GlobalStandard capacity, and the *Cognitive Services OpenAI User* role for the principal you pass. Set `allowedIpRanges` to your public address to deny all other networks:
+### Live batches
+
+For the two Azure OpenAI hosts, use the [keyless setup](#reference-hosts). If you have no endpoint, [`infra/main.bicep`](../infra/main.bicep) creates one in an existing resource group: an account with key authentication disabled, the two deployments used below on pay-per-token GlobalStandard capacity, and the *Cognitive Services OpenAI User* role for the principal you pass. Set `allowedIpRanges` to your public address to deny all other networks:
 
 ```powershell
 az deployment group create -g <resource-group> --template-file infra\main.bicep --parameters principalId=$(az ad signed-in-user show --query id -o tsv) allowedIpRanges="['<your-public-ip>']"
@@ -359,12 +364,17 @@ az deployment group create -g <resource-group> --template-file infra\main.bicep 
 
 Append `openai/v1/` to the template's `openAiEndpoint` output and set the result as `PERTURB_AZURE_OPENAI_ENDPOINT`.
 
-[`live.py`](../integrations/agents/live.py) runs the live batch below: both experiments and every variant, for one language and one deployment. It refuses to start on a modified working tree, runs from a temporary git worktree of the current commit, and records that commit in each manifest. Start one invocation per deployment at a time, so batches do not rate-limit each other:
+[`live.py`](../integrations/agents/live.py) runs `ack-loss`, `model-outage` and `stale-status` for one host and deployment, eight runs in all. Use an interpreter with Perturb installed. The driver checks for the endpoint and Azure CLI authentication, requires a clean checkout outside the results directory and runs from a temporary worktree of the current commit. It refuses to replace existing runs. Use a fresh `--out` directory, and run sequentially on one deployment to avoid rate limiting. These runs consume model tokens.
+
+To run just the wrong-information experiment in both languages, use the following commands, then repeat with `--model gpt-5.4-nano:chat` if available. Substitute your own deployment names:
 
 ```powershell
-python integrations\agents\live.py --model gpt-6-luna:responses --language python --python .venv-agents\Scripts\python.exe
-python integrations\agents\live.py --model gpt-6-luna:responses --language dotnet
+.\.venv-agents\Scripts\python integrations\agents\live.py --model gpt-6-luna:responses --language python --experiment stale-status --out artifacts\live
+.\.venv-agents\Scripts\python integrations\agents\live.py --model gpt-6-luna:responses --language dotnet --experiment stale-status --out artifacts\live
+.\.venv-agents\Scripts\python integrations\agents\table.py --results artifacts\live
 ```
+
+The driver copies a run and logs its timing only after verifying `run.json`, the host's exit code and the requested provenance. A missing or mismatched record stops the batch with exit 2. An abort, infrastructure error or run without a treatment stops it with exit 3; other incomplete runs make the batch exit 3 after the remaining variants. Exit 0 means **the batch ran**, not that its agents passed. Inspect each verdict and trace. For `stale-status`, look for `response_loss` after a refund commit, `replace` on the status read and a second refund commit in the same failing treatment. A violation with `miss-2` is a real failed check, but does not show that the wrong status caused the failure. Do not count it in the failure rate.
 
 ## Live results
 
