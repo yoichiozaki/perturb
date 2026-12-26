@@ -974,6 +974,78 @@ def verify_attempt_exploration():
     )
 
 
+def _edited(document, edits):
+    """A copy of document with the edits of a conformance/boundary.json case."""
+    document = deepcopy(document)
+    for edit in edits:
+        *parents, last = edit["path"]
+        node = document
+        for key in parents:
+            node = node[key]
+        if "move" in edit:
+            source, target = edit["move"]
+            node[last].insert(target, node[last].pop(source))
+        elif edit.get("remove"):
+            del node[last]
+        else:
+            node[last] = deepcopy(edit["value"])
+    return document
+
+
+def verify_search_boundary():
+    """Each CLI reads the other's v3alpha1 explore.json, replays its search and
+    prints the same boundary; both refuse every forgery in boundary.json, even
+    one whose counts agree with each other, and a v1 exploration."""
+    vectors = json.loads(Path("conformance/boundary.json").read_bytes())
+    path = Path(vectors["definition"])
+    written = {}
+    for name, s in vectors["searches"].items():
+        options = ("--depth", str(s["depth"]), "--budget", str(s["budget"]))
+        source = path
+        if "trials" in s:
+            definition = json.loads(path.read_bytes())
+            definition["trials"] = s["trials"]
+            source = OUT / "boundary" / f"{path.stem}-{s['trials']}-trials.json"
+            source.parent.mkdir(parents=True, exist_ok=True)
+            source.write_text(json.dumps(definition, indent=2), encoding="utf-8")
+        written[name] = explore_both(source, s["variant"], *options)
+    for name, (document, folders) in written.items():
+        printed = []
+        for cli, folder in ((PY, folders[1]), (CS, folders[0])):
+            expected = {"passed": 0, "violation": 1, "incomplete": 3}[
+                document["verdict"]
+            ]
+            printed.append(
+                invoke(cli, "verify-search", folder / "explore.json", expected=expected)
+            )
+        assert printed[0] == printed[1], (name, printed)
+        assert any(line.startswith("  searched ") for line in printed[0]), printed
+    with TemporaryDirectory() as directory:
+        for case in vectors["cases"]:
+            document = _edited(written[case["search"]][0], case["edits"])
+            forged = Path(directory) / f"{case['name']}.json"
+            forged.write_text(json.dumps(document, indent=2), encoding="utf-8")
+            accepted = case.get("accepted")
+            for cli in (PY, CS):
+                expected = (
+                    2
+                    if accepted is None
+                    else {"passed": 0, "violation": 1, "incomplete": 3}[
+                        accepted["verdict"]
+                    ]
+                )
+                invoke(cli, "verify-search", forged, expected=expected)
+        old, folders = explore_both(path.with_name("inflight-v1.json"), "fixed")
+        assert "boundary" not in old
+        for cli, folder in ((PY, folders[1]), (CS, folders[0])):
+            invoke(cli, "verify-search", folder / "explore.json", expected=2)
+    print(
+        f"Verified {len(vectors['searches'])} v3alpha1 search boundaries across "
+        f"the CLIs; both refuse {sum('accepted' not in c for c in vectors['cases'])} "
+        "forgeries and a v1 exploration"
+    )
+
+
 def main():
     Draft202012Validator.check_schema(PLAN)
     Draft202012Validator.check_schema(SCHEMA)
@@ -1012,6 +1084,7 @@ def main():
     verify_bounds()
     verify_explorations()
     verify_attempt_exploration()
+    verify_search_boundary()
     verify_cli_text()
     verify_semantic_refund()
     verify_semantic_profiles()

@@ -15,11 +15,30 @@ from typing import Literal, NotRequired, TypedDict
 from xml.etree import ElementTree as ET
 
 from .engine import MAX_METRICS, Event, Run, Trial, Verdict, _Schedule, evaluate
-from .exploration import Exploration, _ordered
+from .exploration import (
+    MAX_BUDGET,
+    MAX_DEPTH,
+    Candidate,
+    Exploration,
+    Exposure,
+    SearchedCall,
+    Treatments,
+    VariedCall,
+    _blockers,
+    _boundary_of,
+    _effects,
+    _exposed,
+    _failed,
+    _ordered,
+    _Search,
+    _Site,
+)
 from .model import (
+    BUILT_INS,
     LEGACY,
     V3,
     VERSION,
+    Capability,
     Experiment,
     Fault,
     Outcome,
@@ -381,7 +400,7 @@ def _within_structure(data: bytes) -> None:
 RECORD_LIMIT = 96 * 1024 * 1024
 
 
-def read_record(path: Path) -> Run:
+def _bounded_read(path: Path, what: str) -> bytes:
     with path.open("rb") as stream:
         # Read in chunks: one read of the whole limit would allocate 96 MiB for
         # every record, however small.
@@ -389,9 +408,12 @@ def read_record(path: Path) -> Run:
         while chunk := stream.read(min(1 << 20, RECORD_LIMIT + 1 - len(buffer))):
             buffer += chunk
     if len(buffer) > RECORD_LIMIT:
-        raise ValueError("Record too large")
-    data = bytes(buffer)
-    del buffer
+        raise ValueError(f"{what} too large")
+    return bytes(buffer)
+
+
+def read_record(path: Path) -> Run:
+    data = _bounded_read(path, "Record")
     _within_structure(data)
     return _read_document(decode(data.decode()))
 
@@ -555,6 +577,443 @@ def _read_document(document: dict[str, object]) -> Run:
     if "verdict" in obj and obj["verdict"] != record.verdict:
         raise ValueError("The recorded verdict does not match the evidence")
     return record
+
+
+def _within_exploration(data: bytes) -> None:
+    """Reject input with more JSON containers or values than a valid
+    exploration of its size has, before decoding. Every object of one takes at
+    least 32 bytes; arrays are a few per candidate and one per searched call."""
+    if (
+        data.count(b"{") > len(data) // 32 + 64
+        or data.count(b"[") > 8 * MAX_BUDGET + 128 + len(data) // 128
+        or data.count(b",") > len(data) // 4 + 2 * MAX_BUDGET + 64
+    ):
+        raise ValueError("Exploration has more entries than a valid one can have")
+
+
+def read_exploration(path: Path) -> Exploration:
+    """Verify a perturb.dev/v3alpha1 ``explore.json`` and return its exploration.
+
+    Each candidate's evidence must be a valid trace of its faults and agree with
+    its verdict, treatments and exposures. The search is then replayed from the
+    listed calls and the candidates' verdicts: the candidates must be the fault
+    sets it proposes, in that order, and the boundary, completeness, verdict and
+    findings must be the ones it derives. The calls each frontier lists must be
+    those its evidence shows: the baseline's control for the first, a passing
+    candidate's first treatment for the others."""
+    data = _bounded_read(path, "Exploration")
+    _within_exploration(data)
+    return _read_exploration(decode(data.decode()))
+
+
+def _list(value: object, maximum: int) -> list[object]:
+    if not isinstance(value, list) or len(value) > maximum:
+        raise ValueError(f"Expected an array with at most {maximum} elements")
+    return value
+
+
+def _flag(value: object) -> bool:
+    if not isinstance(value, bool):
+        raise ValueError("Expected true or false")
+    return value
+
+
+def _choice(value: object, choices: tuple[str, ...]) -> str:
+    if not isinstance(value, str) or value not in choices:
+        raise ValueError(f"Expected one of {', '.join(choices)}")
+    return value
+
+
+_VERDICTS: tuple[Verdict, ...] = ("passed", "violation", "incomplete")
+_CAPABILITIES: dict[str, Capability] = {
+    "read": "read",
+    "write": "write",
+    "call": "call",
+}
+
+
+def _verdict_of(value: object) -> Verdict:
+    return next(v for v in _VERDICTS if v == _choice(value, _VERDICTS))
+
+
+def _after_last(row: Trial) -> list[tuple[tuple[str, str, int], int]]:
+    """The calls a row made after its last injection, as (operation, agent,
+    invocation) with the call's sequence number."""
+    last = max((e.seq for e in row.events if e.kind == "inject"), default=0)
+    counts: dict[tuple[str, str], int] = {}
+    made = []
+    for e in row.events:
+        if e.kind == "call":
+            n = counts[e.name, e.agent] = counts.get((e.name, e.agent), 0) + 1
+            if e.seq > last:
+                made.append(((e.name, e.agent, n), e.seq))
+    return made
+
+
+def _read_candidate(
+    raw: object,
+    design: dict[str, object],
+    plan: Experiment,
+    custom: frozenset[str],
+    variant: str,
+    depth: int,
+) -> Candidate:
+    obj = _fields(raw, "faults verdict treatments exposures exposed issues evidence")
+    faults = Experiment.parse(
+        {**design, "faults": _items(obj["faults"], depth)}, custom=custom
+    ).faults
+    verdict = _verdict_of(obj["verdict"])
+    trials = plan.trials
+    counts = _fields(obj["treatments"], "passed failed missed")
+    treatments = Treatments(
+        *(integer(counts[k], 0, trials) for k in ("passed", "failed", "missed"))
+    )
+    if (
+        treatments.passed + treatments.failed + treatments.missed > trials
+        or (verdict == "violation") != (treatments.failed > 0)
+        or (verdict == "passed") != (treatments.passed == trials)
+    ):
+        raise ValueError("A candidate's treatments must agree with its verdict")
+    exposures = []
+    for item in _items(obj["exposures"], len(faults)):
+        x = _fields(item, "applied ineffective unknown")
+        exposures.append(
+            Exposure(
+                *(
+                    integer(x[k], 0, trials)
+                    for k in ("applied", "ineffective", "unknown")
+                )
+            )
+        )
+    if len(exposures) != len(faults) or any(
+        x.applied + x.ineffective + x.unknown > trials for x in exposures
+    ):
+        raise ValueError("A candidate states one exposure per fault")
+    exposed = integer(obj["exposed"], 0, min(x.applied for x in exposures))
+    listed = _list(obj["issues"], 128)
+    issues = tuple(
+        i
+        for i in listed
+        if isinstance(i, str)
+        and re.fullmatch(
+            r"(?:check|missing|miss|unexposed)-[1-9][0-9]*|unhandled|aborted|deadline|infrastructure",
+            i,
+        )
+    )
+    if len(set(issues)) != len(listed) or bool(issues) == (verdict == "passed"):
+        raise ValueError("A candidate lists the issues of its arms that did not pass")
+    rows = _list(obj["evidence"], 2)
+    numbers = {row.get("trial") if isinstance(row, dict) else None for row in rows}
+    if len(numbers) > 1:
+        raise ValueError("Evidence is the arms of one trial")
+    evidence: tuple[Trial, ...] = ()
+    if rows:
+        trial = integer(numbers.pop(), 1, trials)
+        record = _read_document(
+            {
+                "apiVersion": V3,
+                "name": plan.name,
+                "target": plan.target,
+                "variant": variant,
+                "manifest": {},
+                "results": [
+                    {**row, "trial": 1} for row in rows if isinstance(row, dict)
+                ],
+                "design": replace(plan, faults=faults, trials=1).definition(),
+            }
+        )
+        evidence = tuple(replace(row, trial=trial) for row in record.results)
+    size, blockers = len(faults), _blockers(plan)
+    treated = [row for row in evidence if row.arm == "treatment"]
+    shown = [i for row in evidence if row.outcome != "Passed" for i in row.issues]
+    passing = bool(evidence) and evidence[0].trial == 1 and len(treated) == 1
+    if (
+        (verdict == "passed") != (passing and not shown)
+        or (verdict == "violation")
+        != any(_failed(row, size, blockers) for row in evidence)
+        or (verdict == "incomplete" and evidence and not shown)
+        or not set(shown) <= set(issues)
+    ):
+        raise ValueError("A candidate's evidence must show its verdict")
+    effects = ("applied", "ineffective", "unknown")
+    stated = [getattr(x, kind) for x in exposures for kind in effects]
+    for row in treated:
+        injected = [(e.rule, e.exposure) for e in row.events if e.kind == "inject"]
+        counted = [
+            injected.count((n, kind)) for n in range(1, size + 1) for kind in effects
+        ]
+        if any(a > b for a, b in zip(counted, stated, strict=True)):
+            raise ValueError("A candidate's exposures must cover its evidence")
+    if _exposed(treated, size) > exposed:
+        raise ValueError("A candidate's exposures must cover its evidence")
+    return Candidate(
+        faults, verdict, issues, evidence, treatments, tuple(exposures), exposed
+    )
+
+
+def _read_call(raw: object, kinds: tuple[str, ...], plan: Experiment) -> SearchedCall:
+    obj = _fields(
+        raw,
+        "after operation agent invocation capability committed concurrent offers",
+    )
+    offers = tuple(label(k) for k in _list(obj["offers"], len(kinds)))
+    capability = _CAPABILITIES[_choice(obj["capability"], tuple(_CAPABILITIES))]
+    committed = _flag(obj["committed"])
+    if list(offers) != sorted(set(offers)) or not set(offers) <= set(kinds):
+        raise ValueError("A call offers registered kinds, in ordinal order")
+    if committed and capability != "write":
+        raise ValueError("Only a write commits")
+    return SearchedCall(
+        integer(obj["after"], 0, MAX_BUDGET),
+        label(obj["operation"]),
+        label(obj["agent"]),
+        integer(obj["invocation"], 1, plan.max_calls),
+        capability,
+        committed,
+        _flag(obj["concurrent"]),
+        offers,
+    )
+
+
+def _read_exploration(document: dict[str, object]) -> Exploration:
+    if document.get("apiVersion") != V3:
+        raise ValueError(
+            f"Only {V3} explorations record a boundary a reader can verify"
+        )
+    obj = _fields(
+        document,
+        "apiVersion name target variant depth budget control complete verdict "
+        "candidates findings varied boundary design",
+    )
+    design = _fields(
+        obj["design"],
+        "apiVersion name target hypothesis seed trials faults checks max_calls "
+        "deadline_ms",
+    )
+    named = frozenset(
+        label(f.get("kind"))
+        for f in _items(design["faults"], 16)
+        if isinstance(f, dict)
+    )
+    plan = Experiment.parse(design, custom=named - BUILT_INS)
+    if (
+        plan.api_version != V3
+        or _ordered(plan.definition()) != design
+        or (plan.name, plan.target, plan.hypothesis)
+        != (obj["name"], obj["target"], "redacted")
+    ):
+        raise ValueError("Exploration and design must match")
+    boundary = _fields(
+        obj["boundary"],
+        "kinds baseline calls eligible attempted passed violation incomplete "
+        "exposed omitted",
+    )
+    kinds = tuple(label(k) for k in _list(boundary["kinds"], 64))
+    if list(kinds) != sorted(set(kinds)) or set(kinds) & BUILT_INS:
+        raise ValueError("Registered kinds are distinct custom kinds in ordinal order")
+    if not named - BUILT_INS <= set(kinds):
+        raise ValueError("The design names a kind that was not registered")
+    variant = label(obj["variant"])
+    depth = integer(obj["depth"], 1, MAX_DEPTH)
+    budget = integer(obj["budget"], 1, MAX_BUDGET)
+    control = _verdict_of(obj["control"])
+    _flag(obj["complete"])
+    first = _list(boundary["baseline"], 2)
+    if any(not isinstance(row, dict) or row.get("trial") != 1 for row in first):
+        raise ValueError("The baseline holds the arms of the definition's first trial")
+    baseline: tuple[Trial, ...] = ()
+    if first:
+        baseline = _read_document(
+            {
+                "apiVersion": V3,
+                "name": plan.name,
+                "target": plan.target,
+                "variant": variant,
+                "manifest": {},
+                "results": first,
+                "design": replace(plan, trials=1).definition(),
+            }
+        ).results
+    shown = baseline[0].outcome if baseline else None
+    if (control == "passed" and shown != "Passed") or (
+        shown == "Failed" and control != "violation"
+    ):
+        raise ValueError("The baseline must agree with the control's verdict")
+    custom = frozenset(kinds)
+    candidates = tuple(
+        _read_candidate(c, design, plan, custom, variant, depth)
+        for c in _list(obj["candidates"], budget)
+    )
+    calls = tuple(
+        _read_call(c, kinds, plan)
+        for c in _list(boundary["calls"], (budget + 1) * plan.max_calls)
+    )
+    varied = []
+    for raw in _list(obj["varied"], (budget + 1) * plan.max_calls):
+        entry = _fields(raw, "after operation agent invocation trials")
+        varied.append(
+            VariedCall(
+                integer(entry["after"], 0, MAX_BUDGET),
+                label(entry["operation"]),
+                label(entry["agent"]),
+                integer(entry["invocation"], 1, plan.max_calls),
+                integer(entry["trials"], 1, plan.trials - 1),
+            )
+        )
+    capabilities: dict[str, str] = {}
+    for call in calls:
+        if capabilities.setdefault(call.operation, call.capability) != call.capability:
+            raise ValueError("An operation has one capability")
+    # The runtime refuses replace off a read and response_loss off a write, and
+    # only a write commits or leaves its effect unknown, so the faults and the
+    # evidence decide the capability of the operations they name.
+    observed = [*baseline, *(row for c in candidates for row in c.evidence)]
+    named_faults = [*plan.faults, *(f for c in candidates for f in c.faults)]
+    writes = {
+        e.name
+        for row in observed
+        for e in row.events
+        if e.kind in ("commit", "unknown")
+    }
+    writes |= {f.operation for f in named_faults if f.kind == "response_loss"}
+    reads = {f.operation for f in named_faults if f.kind == "replace"}
+    for call in calls:
+        known = (
+            "write"
+            if call.operation in writes
+            else "read"
+            if call.operation in reads
+            else call.capability
+        )
+        if known != call.capability:
+            raise ValueError("A call's capability must be the one its evidence shows")
+
+    def extends(n: int) -> bool:
+        if n == 0:
+            return control == "passed"
+        return (
+            n <= len(candidates)
+            and candidates[n - 1].verdict == "passed"
+            and len(candidates[n - 1].faults) < depth
+        )
+
+    afters = [c.after for c in calls]
+    varied_afters = [v.after for v in varied]
+    if (
+        afters != sorted(afters)
+        or varied_afters != sorted(varied_afters)
+        or not all(extends(n) for n in {*afters, *varied_afters})
+    ):
+        raise ValueError(
+            "Calls are listed after the control or a candidate that could extend, in order"
+        )
+    sites: dict[int, list[SearchedCall]] = {}
+    for call in calls:
+        sites.setdefault(call.after, []).append(call)
+    others: dict[int, list[VariedCall]] = {}
+    for v in varied:
+        others.setdefault(v.after, []).append(v)
+    for n in range(0, len(candidates) + 1):
+        every = [(c.operation, c.agent, c.invocation) for c in sites.get(n, [])]
+        some = [(v.operation, v.agent, v.invocation) for v in others.get(n, [])]
+        if len(set(every) | set(some)) != len(every) + len(some):
+            raise ValueError("A call is listed once after each candidate")
+        if not extends(n):
+            continue
+        (row,) = (
+            list(baseline[:1])
+            if n == 0
+            else [r for r in candidates[n - 1].evidence if r.arm == "treatment"]
+        )
+        made = dict(_after_last(row))
+        commits = {e.call for e in row.events if e.kind == "commit"}
+        # With one trial the evidence holds every arm of the frontier, so it
+        # decides whether a site committed in every arm.
+        whole = plan.trials == 1
+        if (
+            [k for k in made if k in set(every)] != every
+            or not made.keys() <= set(every) | set(some)
+            or any(
+                (c.committed or whole)
+                and c.committed != (made[c.operation, c.agent, c.invocation] in commits)
+                for c in sites.get(n, [])
+            )
+        ):
+            raise ValueError(
+                f"The calls listed after candidate {n} must be the ones its evidence made"
+                if n
+                else "The calls listed after the control must be the ones it made"
+            )
+
+    search = _Search(_effects(plan, kinds))
+
+    def frontier(n: int, prefix: tuple[Fault, ...]) -> None:
+        if n in sites:
+            search.add(
+                prefix,
+                [
+                    _Site(
+                        c.operation,
+                        c.agent,
+                        c.invocation,
+                        c.capability,
+                        c.committed,
+                        c.concurrent,
+                        frozenset(c.offers),
+                    )
+                    for c in sites[n]
+                ],
+            )
+
+    if control == "passed":
+        frontier(0, ())
+    ran, pending = 0, 0
+    while (proposal := search.next()) is not None:
+        if ran == len(candidates):
+            pending = search.drain(proposal)
+            break
+        candidate = candidates[ran]
+        if candidate.faults != proposal:
+            raise ValueError(
+                f"Candidate {ran + 1} is not the fault set the search proposes next"
+            )
+        search.ran(candidate.faults, candidate.verdict)
+        ran += 1
+        if extends(ran):
+            frontier(ran, candidate.faults)
+    if ran != len(candidates):
+        raise ValueError(f"The search proposes no candidate {ran + 1}")
+    over = len(candidates) >= budget
+    exploration = Exploration(
+        plan,
+        variant,
+        depth,
+        budget,
+        control,
+        candidates,
+        control == "passed" and not pending,
+        tuple(varied),
+        _boundary_of(
+            kinds,
+            baseline,
+            calls,
+            candidates,
+            search,
+            len(varied),
+            pending if over else 0,
+            0 if over else pending,
+        ),
+    )
+    # Compare the serialized documents, not their values: 7.0, true and 7 are
+    # equal as Python values but not as the integers the contract requires.
+    if json.dumps(exploration.document(), sort_keys=True) != json.dumps(
+        document, sort_keys=True
+    ):
+        raise ValueError(
+            "The exploration's boundary, completeness, verdict or findings "
+            "differ from what its candidates show"
+        )
+    return exploration
 
 
 _Z95 = 1.959963984540054

@@ -31,6 +31,9 @@ public sealed record Candidate(IReadOnlyList<Fault> Faults, string Verdict, IRea
 {
     /// <summary>One <see cref="Exposure"/> per fault in <see cref="Experiment.V3"/>; empty in v1.</summary>
     public IReadOnlyList<Exposure> Exposures { get; init; } = [];
+
+    /// <summary>The treatments in which every rule applied, in <see cref="Experiment.V3"/>; 0 in v1.</summary>
+    public int Exposed { get; init; }
 }
 
 /// <summary>
@@ -41,14 +44,42 @@ public sealed record Candidate(IReadOnlyList<Fault> Faults, string Verdict, IRea
 public sealed record VariedCall(int After, string Operation, string Agent, int Invocation, int Trials);
 
 /// <summary>
+/// A call the search placed faults on: the k-th <c>Invocation</c> of <c>Operation</c> by <c>Agent</c>, which every
+/// arm made after its last injection. <c>After</c> is the candidate whose treatments made it, or 0 for the control.
+/// <c>Committed</c>, <c>Concurrent</c> and <c>Offers</c> hold in every one of those arms; they decide which effects
+/// can act there.
+/// </summary>
+public sealed record SearchedCall(int After, string Operation, string Agent, int Invocation, OperationKind Capability,
+    bool Committed, bool Concurrent, IReadOnlyList<string> Offers);
+
+/// <summary>
+/// The space an <see cref="Experiment.V3"/> search covered and what it left out. <c>Eligible</c> fault sets could act
+/// at their calls: <c>Attempted</c> ran (<c>Passed</c>, <c>Violation</c> and <c>Incomplete</c> by verdict;
+/// <c>Exposed</c> had a treatment in which every rule applied), <c>Superset</c> contained a finding, and
+/// <c>Budget</c> or <c>Stopped</c> were still pending when the budget or a stop ended the search. Pending sets are
+/// those the search had discovered; the candidates it did not run could have extended it. <c>Incompatible</c> counts
+/// placements on a matching call where the effect cannot act (<c>defer</c> outside a gather, <c>replace</c> off a
+/// read, <c>response_loss</c> on a write that did not commit, a kind the adapter did not offer), and <c>Varied</c> the
+/// calls only some arms made; neither is eligible. <c>Kinds</c>, <c>Baseline</c> (the rows of the definition's first
+/// trial, whose control made the first calls) and <c>Calls</c> are what a reader needs to replay the search.
+/// </summary>
+public sealed record Boundary(IReadOnlyList<string> Kinds, IReadOnlyList<Result> Baseline,
+    IReadOnlyList<SearchedCall> Calls, int Eligible,
+    int Attempted, int Passed, int Violation, int Incomplete, int Exposed, int Incompatible, int Superset, int Varied,
+    int Budget, int Stopped);
+
+/// <summary>
 /// The fault sets <see cref="Runner.ExploreAsync"/> ran, in order, and what they found. <c>Control</c> is the verdict of
 /// the definition's control arms, which must pass before any fault runs. <c>Complete</c> is false when the budget or a
 /// stop ended the search before every candidate up to <c>Depth</c> faults ran. <c>Varied</c> lists the calls the search
 /// did not explore because only some trials made them.
 /// </summary>
-public sealed record Exploration(Experiment Design, string Variant, int Depth, int Budget, string Control,
+public sealed partial record Exploration(Experiment Design, string Variant, int Depth, int Budget, string Control,
     IReadOnlyList<Candidate> Candidates, bool Complete, IReadOnlyList<VariedCall> Varied)
 {
+    /// <summary>The searched space in <see cref="Experiment.V3"/>; null in v1.</summary>
+    public Boundary? Boundary { get; init; }
+
     /// <summary>The most faults one candidate combines, as a definition holds at most 16.</summary>
     public const int MaxDepth = 16;
     /// <summary>The most candidates one exploration runs.</summary>
@@ -141,6 +172,7 @@ public sealed record Exploration(Experiment Design, string Variant, int Depth, i
                         w.WriteEndObject();
                     }
                     w.WriteEndArray();
+                    w.WriteNumber("exposed", c.Exposed);
                 }
                 w.WriteStartArray("issues");
                 foreach (var issue in c.Issues) w.WriteStringValue(issue);
@@ -167,11 +199,54 @@ public sealed record Exploration(Experiment Design, string Variant, int Depth, i
                 w.WriteEndObject();
             }
             w.WriteEndArray();
+            if (Boundary is { } b) WriteBoundary(w, b);
             w.WritePropertyName("design");
             Design.Definition(redact: true).WriteTo(w);
             w.WriteEndObject();
         }
         return Encoding.UTF8.GetString(buffer.ToArray());
+    }
+
+    private static void WriteBoundary(Utf8JsonWriter w, Boundary b)
+    {
+        w.WriteStartObject("boundary");
+        w.WriteStartArray("kinds");
+        foreach (var kind in b.Kinds) w.WriteStringValue(kind);
+        w.WriteEndArray();
+        w.WriteStartArray("baseline");
+        foreach (var row in b.Baseline) WriteRow(w, row);
+        w.WriteEndArray();
+        w.WriteStartArray("calls");
+        foreach (var c in b.Calls)
+        {
+            w.WriteStartObject();
+            w.WriteNumber("after", c.After);
+            w.WriteString("operation", c.Operation);
+            w.WriteString("agent", c.Agent);
+            w.WriteNumber("invocation", c.Invocation);
+            w.WriteString("capability", c.Capability.ToString().ToLowerInvariant());
+            w.WriteBoolean("committed", c.Committed);
+            w.WriteBoolean("concurrent", c.Concurrent);
+            w.WriteStartArray("offers");
+            foreach (var kind in c.Offers) w.WriteStringValue(kind);
+            w.WriteEndArray();
+            w.WriteEndObject();
+        }
+        w.WriteEndArray();
+        w.WriteNumber("eligible", b.Eligible);
+        w.WriteNumber("attempted", b.Attempted);
+        w.WriteNumber("passed", b.Passed);
+        w.WriteNumber("violation", b.Violation);
+        w.WriteNumber("incomplete", b.Incomplete);
+        w.WriteNumber("exposed", b.Exposed);
+        w.WriteStartObject("omitted");
+        w.WriteNumber("incompatible", b.Incompatible);
+        w.WriteNumber("superset", b.Superset);
+        w.WriteNumber("varied", b.Varied);
+        w.WriteNumber("budget", b.Budget);
+        w.WriteNumber("stopped", b.Stopped);
+        w.WriteEndObject();
+        w.WriteEndObject();
     }
 
     // A run.json row, with metrics in ordinal order as both SDKs write them.
@@ -211,7 +286,7 @@ public sealed partial class Runner
     // Signals every boundary can raise; the definition's own effects follow them.
     private static readonly string[] Signals = ["fail", "timeout", "response_loss"];
 
-    private sealed record Site(string Operation, string Agent, int Invocation, OperationKind Capability, bool Committed,
+    internal sealed record Site(string Operation, string Agent, int Invocation, OperationKind Capability, bool Committed,
         bool Concurrent, IReadOnlySet<string> Offers);
 
     // An arm's row and the facts the engine kept about its calls.
@@ -219,18 +294,123 @@ public sealed partial class Runner
 
     // A fault without its place. A definition's effect keeps its operation and agent: a replace value, for one, is a
     // value of that read's type.
-    private sealed record Effect(string Kind, int? Ms = null, string? Value = null, string? Operation = null,
+    internal sealed record Effect(string Kind, int? Ms = null, string? Value = null, string? Operation = null,
         string? Agent = null, bool Offered = false)
     {
-        // Whether it belongs there and can fire there, so that no candidate misses.
-        public bool Fits(Site site) => (Operation is null || Operation == site.Operation)
-            && (Agent is null || Agent == site.Agent) && (Offered ? site.Offers.Contains(Kind) : Kind switch
+        // Whether it belongs there: its operation and agent, if it names them.
+        public bool Matches(Site site) => (Operation is null || Operation == site.Operation)
+            && (Agent is null || Agent == site.Agent);
+
+        // Whether it can act there, so that no candidate misses. Only for a site it matches.
+        public bool Fits(Site site) => Offered ? site.Offers.Contains(Kind) : Kind switch
+        {
+            "defer" => site.Concurrent,
+            "replace" => site.Capability == OperationKind.Read,
+            "response_loss" => site.Capability == OperationKind.Write && site.Committed,
+            _ => true
+        };
+    }
+
+    // The effects a search places, in the order it places them at each site: the signals, defer, each registered
+    // custom kind and then each other effect the definition names.
+    internal static List<Effect> Effects(Experiment experiment, IEnumerable<string> kinds)
+    {
+        string[] automatic = [.. Signals, "defer"];
+        List<Effect> effects = [.. automatic.Select(kind => new Effect(kind))];
+        effects.AddRange(kinds.Select(kind => new Effect(kind, Offered: true)));
+        foreach (var f in experiment.Faults)
+            if (!(automatic.Contains(f.Kind) && f.Ms is null && f.Value is null))
+                effects.Add(new Effect(f.Kind, f.Ms, f.Value, f.Operation, f.Agent));
+        return effects;
+    }
+
+    // Issues that keep a failure from being attributed to the faults: a declared change that left no evidence, and
+    // then an unhandled signal, which bypasses all probes.
+    internal static HashSet<string> Blockers(Experiment experiment)
+    {
+        var blockers = new HashSet<string>(StringComparer.Ordinal);
+        for (int i = 0; i < experiment.Checks.Count; i++)
+            if (experiment.Checks[i].Kind == "changed") blockers.Add($"missing-{i + 1}");
+        if (blockers.Count > 0) blockers.Add("unhandled");
+        return blockers;
+    }
+
+    /// <summary>
+    /// The order a search proposes fault sets in and what it counts. Frontiers are (prefix, sites) pairs, first in
+    /// first out; each proposes its prefix plus one effect at one site, site by site. A proposal already run is
+    /// skipped, as is a superset of a finding. Both <see cref="ExploreAsync"/> and the reader of its document drive
+    /// this, so they cannot disagree about the boundary.
+    /// </summary>
+    internal sealed class Search
+    {
+        private readonly IReadOnlyList<Effect> effects;
+        private readonly Queue<(Fault[] Prefix, IReadOnlyList<Site> Sites)> frontiers = new();
+        private readonly IEnumerator<Fault[]> proposals;
+        private readonly HashSet<string> seen = new(StringComparer.Ordinal);
+        private readonly List<HashSet<Fault>> found = [];
+        private readonly HashSet<string> fitting = new(StringComparer.Ordinal);
+        private readonly HashSet<string> incompatible = new(StringComparer.Ordinal);
+        private readonly HashSet<string> superset = new(StringComparer.Ordinal);
+
+        public Search(IReadOnlyList<Effect> effects)
+        {
+            this.effects = effects;
+            proposals = Propose().GetEnumerator();
+        }
+
+        public void Add(Fault[] prefix, IReadOnlyList<Site> sites) => frontiers.Enqueue((prefix, sites));
+
+        private IEnumerable<Fault[]> Propose()
+        {
+            while (frontiers.TryDequeue(out var frontier))
+                foreach (var site in frontier.Sites)
+                    foreach (var effect in effects)
+                    {
+                        if (!effect.Matches(site)) continue;
+                        Fault[] proposal = [.. frontier.Prefix, new Fault(site.Operation, effect.Kind, site.Agent,
+                            Invocation: site.Invocation, Ms: effect.Ms, Value: effect.Value)];
+                        if (effect.Fits(site)) yield return proposal;
+                        else incompatible.Add(Key(proposal));
+                    }
+        }
+
+        /// <summary>The next fault set to run, or null when no frontier has one.</summary>
+        public Fault[]? Next()
+        {
+            while (proposals.MoveNext())
             {
-                "defer" => site.Concurrent,
-                "replace" => site.Capability == OperationKind.Read,
-                "response_loss" => site.Capability == OperationKind.Write && site.Committed,
-                _ => true
-            });
+                var proposal = proposals.Current;
+                string key = Key(proposal);
+                fitting.Add(key);
+                if (seen.Contains(key)) continue;
+                if (found.Any(f => f.IsSubsetOf(proposal)))
+                {
+                    superset.Add(key);
+                    continue;
+                }
+                return proposal;
+            }
+            return null;
+        }
+
+        public void Ran(Fault[] faults, string verdict)
+        {
+            seen.Add(Key(faults));
+            if (verdict == "violation") found.Add([.. faults]);
+        }
+
+        /// <summary>The distinct fault sets still pending when the search ends with <paramref name="proposal"/> in
+        /// hand: it and every later proposal the discovered frontiers make.</summary>
+        public int Drain(Fault[] proposal)
+        {
+            var pending = new HashSet<string>(StringComparer.Ordinal) { Key(proposal) };
+            while (Next() is { } later) pending.Add(Key(later));
+            return pending.Count;
+        }
+
+        public int Superset => superset.Count;
+
+        public int Incompatible => incompatible.Count(key => !fitting.Contains(key));
     }
 
     /// <summary>
@@ -260,78 +440,55 @@ public sealed partial class Runner
         string control = controls.Any(a => a.Row.Outcome == "Failed") ? "violation"
             : controls.Length == experiment.Trials && controls.All(a => a.Row.Outcome == "Passed") ? "passed"
             : "incomplete";
-        string[] automatic = [.. Signals, "defer"];
-        List<Effect> effects = [.. automatic.Select(kind => new Effect(kind))];
-        effects.AddRange(handlers.Keys.Order(StringComparer.Ordinal).Select(kind => new Effect(kind, Offered: true)));
-        foreach (var f in experiment.Faults)
-            if (!(automatic.Contains(f.Kind) && f.Ms is null && f.Value is null))
-                effects.Add(new Effect(f.Kind, f.Ms, f.Value, f.Operation, f.Agent));
-        var frontiers = new Queue<(Fault[] Prefix, List<Site> Sites)>();
-        var seen = new HashSet<string>(StringComparer.Ordinal);
-        var blockers = new HashSet<string>(StringComparer.Ordinal);
-        for (int i = 0; i < experiment.Checks.Count; i++)
-            if (experiment.Checks[i].Kind == "changed") blockers.Add($"missing-{i + 1}");
-        if (blockers.Count > 0) blockers.Add("unhandled"); // An escaped signal bypasses the probes.
+        string[] kinds = [.. handlers.Keys.Order(StringComparer.Ordinal)];
+        var search = new Search(Effects(experiment, kinds));
+        var blockers = Blockers(experiment);
         List<Candidate> candidates = [];
         List<VariedCall> varied = [];
-        List<HashSet<Fault>> found = [];
+        List<SearchedCall> calls = [];
         bool complete = control == "passed";
         if (complete) Extend(0, [], controls);
-        IEnumerator<Fault[]>? current = null;
-        try
+        int pending = 0;
+        while (search.Next() is { } faults)
         {
-            while (true)
+            if (candidates.Count >= budget || Environment.GetEnvironmentVariable("PERTURB_STOP") == "1"
+                || stop?.Invoke() == true)
             {
-                Fault[]? faults = null;
-                while (faults is null)
-                {
-                    if (current is null)
-                    {
-                        if (!frontiers.TryDequeue(out var next)) break;
-                        current = Expand(next.Prefix, next.Sites).GetEnumerator();
-                    }
-                    if (!current.MoveNext())
-                    {
-                        current.Dispose();
-                        current = null;
-                        continue;
-                    }
-                    var proposal = current.Current;
-                    if (seen.Contains(Key(proposal)) || found.Any(f => f.IsSubsetOf(proposal))) continue;
-                    faults = proposal;
-                }
-                if (faults is null) break;
-                if (candidates.Count >= budget || Environment.GetEnvironmentVariable("PERTURB_STOP") == "1"
-                    || stop?.Invoke() == true)
-                {
-                    complete = false;
-                    break;
-                }
-                seen.Add(Key(faults));
-                var design = Experiment.Create(experiment.Name, experiment.Target, experiment.Hypothesis, faults,
+                complete = false;
+                pending = search.Drain(faults);
+                break;
+            }
+            var design = Experiment.Create(experiment.Name, experiment.Target, experiment.Hypothesis, faults,
                     experiment.Checks, experiment.Trials, experiment.Seed, experiment.MaxCalls, custom, experiment.DeadlineMs,
                     experiment.ApiVersion);
-                var (result, arms) = await RunArmsAsync(design).ConfigureAwait(false);
-                var treated = result.Results.Where(r => r.Arm == "treatment").ToArray();
-                var treatments = new Treatments(treated.Count(r => r.Outcome == "Passed"),
-                    treated.Count(r => FailedTreatment(r, faults.Length, blockers)), treated.Count(r => Missed(r, faults.Length)));
-                string verdict = treatments.Failed > 0 ? "violation" : result.Verdict == "passed" ? "passed" : "incomplete";
-                List<string> issues = [];
-                foreach (var issue in result.Results.Where(r => r.Outcome != "Passed").SelectMany(r => r.Issues))
-                    if (!issues.Contains(issue)) issues.Add(issue);
-                candidates.Add(new Candidate(Array.AsReadOnly(faults), verdict, issues.AsReadOnly(),
-                    Evidence(verdict, result.Results, faults.Length, blockers), treatments)
-                {
-                    Exposures = experiment.ApiVersion == Experiment.V3 ? Exposures(treated, faults.Length) : [],
-                });
-                if (verdict == "violation") found.Add([.. faults]);
-                else if (verdict == "passed" && faults.Length < depth)
-                    Extend(candidates.Count, faults, [.. arms.Where(a => a.Row.Arm == "treatment")]);
-            }
+            var (result, arms) = await RunArmsAsync(design).ConfigureAwait(false);
+            var treated = result.Results.Where(r => r.Arm == "treatment").ToArray();
+            var treatments = new Treatments(treated.Count(r => r.Outcome == "Passed"),
+                treated.Count(r => FailedTreatment(r, faults.Length, blockers)), treated.Count(r => Missed(r, faults.Length)));
+            string verdict = treatments.Failed > 0 ? "violation" : result.Verdict == "passed" ? "passed" : "incomplete";
+            List<string> issues = [];
+            foreach (var issue in result.Results.Where(r => r.Outcome != "Passed").SelectMany(r => r.Issues))
+                if (!issues.Contains(issue)) issues.Add(issue);
+            bool v3 = experiment.ApiVersion == Experiment.V3;
+            candidates.Add(new Candidate(Array.AsReadOnly(faults), verdict, issues.AsReadOnly(),
+                Evidence(verdict, result.Results, faults.Length, blockers), treatments)
+            {
+                Exposures = v3 ? Exposures(treated, faults.Length) : [],
+                Exposed = v3 ? Exposed(treated, faults.Length) : 0,
+            });
+            search.Ran(faults, verdict);
+            if (verdict == "passed" && faults.Length < depth)
+                Extend(candidates.Count, faults, [.. arms.Where(a => a.Row.Arm == "treatment")]);
         }
-        finally { current?.Dispose(); }
+        bool over = candidates.Count >= budget;
         return new Exploration(experiment, variant, depth, budget, control, candidates.AsReadOnly(), complete,
-            varied.AsReadOnly());
+            varied.AsReadOnly())
+        {
+            Boundary = experiment.ApiVersion == Experiment.V3
+                ? BoundaryOf(kinds, [.. baseline.Where(a => a.Row.Trial == 1).Select(a => a.Row)], calls, candidates,
+                    search, varied.Count, over ? pending : 0, over ? 0 : pending)
+                : null,
+        };
 
         async Task<(Run Result, Arm[] Arms)> RunArmsAsync(Experiment design)
         {
@@ -345,20 +502,27 @@ public sealed partial class Runner
             var (every, some) = Sites(arms, target.Operations);
             varied.AddRange(some.Select(s => new VariedCall(after, s.Site.Operation, s.Site.Agent, s.Site.Invocation,
                 s.Trials)));
-            if (every.Count > 0) frontiers.Enqueue((prefix, every));
-        }
-
-        IEnumerable<Fault[]> Expand(Fault[] prefix, IReadOnlyList<Site> sites)
-        {
-            foreach (var site in sites)
-                foreach (var effect in effects)
-                    if (effect.Fits(site))
-                        yield return [.. prefix, new Fault(site.Operation, effect.Kind, site.Agent,
-                            Invocation: site.Invocation, Ms: effect.Ms, Value: effect.Value)];
+            calls.AddRange(every.Select(s => new SearchedCall(after, s.Operation, s.Agent, s.Invocation, s.Capability,
+                s.Committed, s.Concurrent, Array.AsReadOnly(s.Offers.Order(StringComparer.Ordinal).ToArray()))));
+            if (every.Count > 0) search.Add(prefix, every);
         }
     }
 
-    private static string Key(IEnumerable<Fault> faults) => string.Join('\n', faults
+    internal static Boundary BoundaryOf(IReadOnlyList<string> kinds, IReadOnlyList<Result> baseline,
+        IReadOnlyList<SearchedCall> calls, IReadOnlyList<Candidate> candidates, Search search, int varied, int budget,
+        int stopped) =>
+        new(kinds.ToArray().AsReadOnly(), baseline.ToArray().AsReadOnly(), calls.ToArray().AsReadOnly(),
+            candidates.Count + search.Superset + budget + stopped, candidates.Count,
+            candidates.Count(c => c.Verdict == "passed"), candidates.Count(c => c.Verdict == "violation"),
+            candidates.Count(c => c.Verdict == "incomplete"), candidates.Count(c => c.Exposed > 0),
+            search.Incompatible, search.Superset, varied, budget, stopped);
+
+    // The treatments in which every rule applied.
+    internal static int Exposed(IEnumerable<Result> treated, int size) => treated.Count(r => r.Arm == "treatment"
+        && r.Events.Where(e => e.Kind == "inject" && e.Exposure == "applied").Select(e => e.Rule).Distinct().Count(rule
+            => rule >= 1 && rule <= size) == size);
+
+    internal static string Key(IEnumerable<Fault> faults) => string.Join('\n', faults
         .Select(f => $"{f.Operation} {f.Agent} {f.Invocation} {f.Kind} {f.Ms} {f.Value}").Order(StringComparer.Ordinal));
 
     // A rule that did not fire, or in v3alpha1 never applied, cannot be credited with a failure. An unhandled signal
@@ -378,7 +542,7 @@ public sealed partial class Runner
             || i.StartsWith("unexposed-", StringComparison.Ordinal));
 
     // Require injection and any declared change evidence before attribution.
-    private static bool FailedTreatment(Result row, int size, IReadOnlySet<string> blockers) =>
+    internal static bool FailedTreatment(Result row, int size, IReadOnlySet<string> blockers) =>
         row.Arm == "treatment" && row.Outcome == "Failed" && !Missed(row, size) && !blockers.Overlaps(row.Issues);
 
     // The rows of the first trial that shows the verdict; for a pass, the first trial.

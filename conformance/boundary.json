@@ -1,0 +1,273 @@
+{
+  "description": "perturb.dev/v3alpha1 search boundaries. Each search explores the definition against the built-in simulation of its target with the variant, depth and budget given, and with trials in place of the definition's when a search names them. A case applies its edits, in order, to that search's explore.json: path names object keys and array indices; value replaces what is there, remove deletes it and move takes the array element at the first index and inserts it at the second. Without edits the document must be accepted with the verdict and counts given; every forgery must be refused, even when its counts are consistent with each other.",
+  "definition": "experiments/attempts/inflight.json",
+  "searches": {
+    "cut": {"variant": "fixed", "depth": 1, "budget": 2},
+    "full": {"variant": "fixed", "depth": 1, "budget": 256},
+    "deep": {"variant": "fixed", "depth": 2, "budget": 256},
+    "broken": {"variant": "broken", "depth": 2, "budget": 256},
+    "single": {"variant": "fixed", "depth": 1, "budget": 256, "trials": 1}
+  },
+  "cases": [
+    {
+      "name": "budget-cut",
+      "search": "cut",
+      "edits": [],
+      "accepted": {
+        "verdict": "incomplete",
+        "complete": false,
+        "eligible": 9,
+        "attempted": 2,
+        "passed": 2,
+        "violation": 0,
+        "incomplete": 0,
+        "exposed": 2,
+        "omitted": {"incompatible": 3, "superset": 0, "varied": 0, "budget": 7, "stopped": 0}
+      }
+    },
+    {
+      "name": "complete-at-depth-1",
+      "search": "full",
+      "edits": [],
+      "accepted": {
+        "verdict": "violation",
+        "complete": true,
+        "eligible": 9,
+        "attempted": 9,
+        "passed": 6,
+        "violation": 2,
+        "incomplete": 1,
+        "exposed": 8,
+        "omitted": {"incompatible": 3, "superset": 0, "varied": 0, "budget": 0, "stopped": 0}
+      }
+    },
+    {
+      "name": "complete-at-depth-2",
+      "search": "deep",
+      "edits": [],
+      "accepted": {
+        "verdict": "violation",
+        "complete": true,
+        "eligible": 36,
+        "attempted": 24,
+        "passed": 14,
+        "violation": 6,
+        "incomplete": 4,
+        "exposed": 20,
+        "omitted": {"incompatible": 16, "superset": 12, "varied": 0, "budget": 0, "stopped": 0}
+      }
+    },
+    {
+      "name": "broken-agent",
+      "search": "broken",
+      "edits": [],
+      "accepted": {
+        "verdict": "violation",
+        "complete": true,
+        "eligible": 10,
+        "attempted": 10,
+        "passed": 5,
+        "violation": 3,
+        "incomplete": 2,
+        "exposed": 8,
+        "omitted": {"incompatible": 2, "superset": 0, "varied": 0, "budget": 0, "stopped": 0}
+      }
+    },
+    {
+      "name": "single-trial",
+      "search": "single",
+      "edits": [],
+      "accepted": {
+        "verdict": "violation",
+        "complete": true,
+        "eligible": 9,
+        "attempted": 9,
+        "passed": 6,
+        "violation": 2,
+        "incomplete": 1,
+        "exposed": 8,
+        "omitted": {"incompatible": 3, "superset": 0, "varied": 0, "budget": 0, "stopped": 0}
+      }
+    },
+    {
+      "name": "balanced-forgery",
+      "search": "cut",
+      "edits": [
+        {"path": ["complete"], "value": true},
+        {"path": ["verdict"], "value": "passed"},
+        {"path": ["boundary", "eligible"], "value": 2},
+        {"path": ["boundary", "omitted", "budget"], "value": 0}
+      ]
+    },
+    {
+      "name": "claims-complete",
+      "search": "cut",
+      "edits": [{"path": ["complete"], "value": true}]
+    },
+    {
+      "name": "inflated-eligible",
+      "search": "cut",
+      "edits": [{"path": ["boundary", "eligible"], "value": 10}]
+    },
+    {
+      "name": "budget-called-a-stop",
+      "search": "cut",
+      "edits": [
+        {"path": ["boundary", "omitted", "budget"], "value": 0},
+        {"path": ["boundary", "omitted", "stopped"], "value": 7}
+      ]
+    },
+    {
+      "name": "supersets-unreported",
+      "search": "deep",
+      "edits": [
+        {"path": ["boundary", "eligible"], "value": 24},
+        {"path": ["boundary", "omitted", "superset"], "value": 0}
+      ]
+    },
+    {
+      "name": "incompatible-unreported",
+      "search": "deep",
+      "edits": [{"path": ["boundary", "omitted", "incompatible"], "value": 0}]
+    },
+    {
+      "name": "hidden-control-call",
+      "search": "full",
+      "edits": [
+        {"path": ["boundary", "calls", 2], "remove": true},
+        {"path": ["candidates", 8], "remove": true},
+        {"path": ["candidates", 7], "remove": true},
+        {"path": ["findings"], "value": []},
+        {"path": ["verdict"], "value": "incomplete"},
+        {"path": ["boundary", "eligible"], "value": 7},
+        {"path": ["boundary", "attempted"], "value": 7},
+        {"path": ["boundary", "violation"], "value": 0},
+        {"path": ["boundary", "exposed"], "value": 6},
+        {"path": ["boundary", "omitted", "incompatible"], "value": 1}
+      ]
+    },
+    {
+      "name": "hidden-extension-call",
+      "search": "deep",
+      "edits": [{"path": ["boundary", "calls", 4], "remove": true}]
+    },
+    {
+      "name": "baseline-dropped",
+      "search": "full",
+      "edits": [{"path": ["boundary", "baseline"], "value": []}]
+    },
+    {
+      "name": "control-not-passed",
+      "search": "full",
+      "edits": [{"path": ["control"], "value": "incomplete"}]
+    },
+    {
+      "name": "candidates-reordered",
+      "search": "full",
+      "edits": [{"path": ["candidates"], "move": [0, 1]}]
+    },
+    {
+      "name": "last-candidate-dropped",
+      "search": "full",
+      "edits": [
+        {"path": ["candidates", 8], "remove": true},
+        {"path": ["findings"], "value": [8]}
+      ]
+    },
+    {
+      "name": "exposed-above-applied",
+      "search": "full",
+      "edits": [{"path": ["candidates", 0, "exposed"], "value": 3}, {"path": ["candidates", 0, "exposures", 0, "applied"], "value": 2}]
+    },
+    {
+      "name": "exposure-hidden",
+      "search": "full",
+      "edits": [{"path": ["candidates", 0, "exposed"], "value": 0}, {"path": ["boundary", "exposed"], "value": 7}]
+    },
+    {
+      "name": "read-committed",
+      "search": "full",
+      "edits": [{"path": ["boundary", "calls", 2, "committed"], "value": true}]
+    },
+    {
+      "name": "write-claimed-committed",
+      "search": "full",
+      "edits": [{"path": ["boundary", "calls", 1, "committed"], "value": true}]
+    },
+    {
+      "name": "capability-changed",
+      "search": "full",
+      "edits": [{"path": ["boundary", "calls", 1, "capability"], "value": "call"}]
+    },
+    {
+      "name": "unregistered-offer",
+      "search": "full",
+      "edits": [{"path": ["boundary", "calls", 0, "offers"], "value": ["cut"]}]
+    },
+    {
+      "name": "kinds-out-of-order",
+      "search": "full",
+      "edits": [{"path": ["boundary", "kinds"], "value": ["gate", "cut"]}]
+    },
+    {
+      "name": "unknown-field",
+      "search": "full",
+      "edits": [{"path": ["boundary", "searched"], "value": 9}]
+    },
+    {
+      "name": "candidate-without-exposed",
+      "search": "full",
+      "edits": [{"path": ["candidates", 0, "exposed"], "remove": true}]
+    },
+    {
+      "name": "v1-document",
+      "search": "full",
+      "edits": [{"path": ["apiVersion"], "value": "perturb.dev/v1"}]
+    },
+    {
+      "name": "committed-write-called-a-call",
+      "search": "full",
+      "edits": [
+        {"path": ["boundary", "calls", 0, "capability"], "value": "call"},
+        {"path": ["boundary", "calls", 0, "committed"], "value": false},
+        {"path": ["boundary", "calls", 1, "capability"], "value": "call"},
+        {"path": ["candidates", 2], "remove": true},
+        {"path": ["findings"], "value": [7, 8]},
+        {"path": ["boundary", "eligible"], "value": 8},
+        {"path": ["boundary", "attempted"], "value": 8},
+        {"path": ["boundary", "passed"], "value": 5},
+        {"path": ["boundary", "exposed"], "value": 7},
+        {"path": ["boundary", "omitted", "incompatible"], "value": 4}
+      ]
+    },
+    {
+      "name": "commit-unclaimed",
+      "search": "single",
+      "edits": [
+        {"path": ["boundary", "calls", 0, "committed"], "value": false},
+        {"path": ["candidates", 2], "remove": true},
+        {"path": ["findings"], "value": [7, 8]},
+        {"path": ["boundary", "eligible"], "value": 8},
+        {"path": ["boundary", "attempted"], "value": 8},
+        {"path": ["boundary", "passed"], "value": 5},
+        {"path": ["boundary", "exposed"], "value": 7},
+        {"path": ["boundary", "omitted", "incompatible"], "value": 4}
+      ]
+    },
+    {
+      "name": "count-as-decimal",
+      "search": "full",
+      "edits": [{"path": ["boundary", "eligible"], "value": 9.0}]
+    },
+    {
+      "name": "finding-as-decimal",
+      "search": "full",
+      "edits": [{"path": ["findings", 0], "value": 8.0}]
+    },
+    {
+      "name": "count-as-boolean",
+      "search": "full",
+      "edits": [{"path": ["boundary", "omitted", "varied"], "value": false}]
+    }
+  ]
+}

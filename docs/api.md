@@ -583,6 +583,37 @@ Reports.WriteExploration(found, "found");
 
 The exit code is 1 when there is a finding (or the control has a Failed arm), 3 when the control or a candidate is incomplete, no candidate ran or the search ended early, and 0 otherwise. `exploration.verdict` / `Exploration.Verdict` give the same word. A queue can be `complete` but empty: no call occurred in every control. An `unhandled` treatment with only part of a candidate's rules recorded counts as missed, not as a finding. It remains a failure of the run.
 
+### What a search covered
+
+Explore a `perturb.dev/v3alpha1` definition and `explore.json` also states its boundary ([ADR 0025](adr/0025-search-boundary.md)): how many fault sets were eligible, how many ran and with which verdicts, in how many every fault applied, and what the search left out by reason: `superset` (contains a finding), `budget` or `stopped` (left unrun), and, outside the eligible count, `incompatible` placements where an effect cannot act and `varied` calls. `explore.html` and the CLI print it:
+
+```text
+  searched 2 of 9 eligible fault sets: 2 passed, 0 violation, 0 incomplete; every fault applied in 2
+  omitted 0 superset, 7 over budget, 0 stopped; not eligible: 3 incompatible placements, 0 varied calls
+```
+
+The counts are derived, not claimed: verify an `explore.json` that someone else wrote before trusting it.
+
+```powershell
+perturb verify-search found\explore.json
+```
+
+```python
+from perturb.reporting import read_exploration
+
+found = read_exploration(Path("found/explore.json"))
+print(found.boundary.eligible, found.boundary.budget, found.complete)
+```
+
+```csharp
+var found = Exploration.Parse(File.ReadAllBytes("found/explore.json"));
+Console.WriteLine($"{found.Boundary!.Eligible} {found.Boundary.Budget} {found.Complete}");
+```
+
+The reader checks every candidate's evidence against its faults and verdict, checks that the calls each frontier lists are the ones its evidence made (the control of the definition's first trial, stored as `boundary.baseline`, or a passed candidate's treatment), replays the search, and refuses the file (exit 2) unless the candidates are the fault sets it proposes in that order and the counts, `complete`, verdict and findings are the ones it derives. Otherwise it prints the findings and exits by the verdict, like `explore`. It refuses a `v1` `explore.json`, which has no boundary.
+
+What it cannot check yet: the replay starts from the calls the file lists, and no record shows whether a call ran in a gather or which kinds its adapter offered. With several trials, the file also cannot show whether every trial made and committed a call. A file edited to misstate those facts can drop placements, and findings with them, and still verify ([#42](https://github.com/yoichiozaki/perturb/issues/42)). `verify-search` catches inconsistent summaries and disagreeing writers, not a forger who controls the file; it authenticates nothing.
+
 Check safety rules, such as "at most one refund", rather than liveness rules such as "a refund happens", which fail under every fault that rightly ends in a handoff. An agent whose model varies is explored only at the calls every trial made ([ADR 0010](adr/0010-exploring-agents-that-vary.md)). Give such an agent several `trials` and inspect `varied`. Always run the original definition separately: a search does not judge the original treatments or generate two effects at the same site. See [the search boundary](architecture/domain.md#search-is-not-a-proof-of-completeness).
 
 ## Add a custom fault

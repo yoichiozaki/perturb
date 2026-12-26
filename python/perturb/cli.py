@@ -23,6 +23,7 @@ from .reporting import (
     exit_code,
     explain,
     pool,
+    read_exploration,
     read_record,
     report,
     report_exploration,
@@ -227,6 +228,11 @@ def main() -> int:
     exploring.add_argument(
         "--out", action=_Once, type=Path, default=Path("perturb-explore")
     )
+    commands.add_parser(
+        "verify-search",
+        allow_abbrev=False,
+        help="verify a perturb.dev/v3alpha1 explore.json and print the space it searched",
+    ).add_argument("path", type=Path)
     args = parser.parse_args()
     try:
         if args.command == "semantic":
@@ -250,6 +256,11 @@ def main() -> int:
             for line in _findings(found):
                 print(line)
             print(args.out / "explore.html")
+            return EXIT[found.verdict]
+        if args.command == "verify-search":
+            found = read_exploration(args.path)
+            for line in _findings(found):
+                print(line)
             return EXIT[found.verdict]
         if args.command == "pool":
             if not 1 <= len(args.paths) <= MAX_POOL:
@@ -521,6 +532,17 @@ def _findings(found: Exploration) -> list[str]:
         c = found.candidates[number - 1]
         faults = " then ".join(_fault(f) for f in c.faults)
         lines.append(f"  finding-{n}.json: {faults}: {' '.join(c.issues)}")
+    if (b := found.boundary) is not None:
+        lines.append(
+            f"  searched {b.attempted} of {b.eligible} eligible fault sets: "
+            f"{b.passed} passed, {b.violation} violation, {b.incomplete} incomplete; "
+            f"every fault applied in {b.exposed}"
+        )
+        lines.append(
+            f"  omitted {b.superset} superset, {b.budget} over budget, "
+            f"{b.stopped} stopped; not eligible: {b.incompatible} incompatible "
+            f"placements, {b.varied} varied calls"
+        )
     return lines
 
 

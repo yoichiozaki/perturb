@@ -71,7 +71,8 @@ class Candidate:
     shows the verdict: one whose treatment failed for a violation, one with an
     arm that did not pass for an incomplete candidate, and the first trial for a
     pass. ``exposures`` holds one :class:`Exposure` per fault in
-    perturb.dev/v3alpha1 and is empty in v1."""
+    perturb.dev/v3alpha1 and is empty in v1; ``exposed`` counts the treatments
+    in which every rule applied (0 in v1)."""
 
     faults: tuple[Fault, ...]
     verdict: Verdict
@@ -79,6 +80,7 @@ class Candidate:
     evidence: tuple[Trial, ...] = ()
     treatments: Treatments = Treatments()
     exposures: tuple[Exposure, ...] = ()
+    exposed: int = 0
 
 
 @dataclass(frozen=True)
@@ -96,6 +98,57 @@ class VariedCall:
 
 
 @dataclass(frozen=True)
+class SearchedCall:
+    """A call the search placed faults on: the k-th ``invocation`` of
+    ``operation`` by ``agent``, which every arm made after its last injection.
+    ``after`` is the candidate whose treatments made it, or 0 for the control.
+    ``committed``, ``concurrent`` and ``offers`` hold in every one of those arms;
+    they decide which effects can act there."""
+
+    after: int
+    operation: str
+    agent: str
+    invocation: int
+    capability: Capability
+    committed: bool
+    concurrent: bool
+    offers: tuple[str, ...]
+
+
+@dataclass(frozen=True)
+class Boundary:
+    """The space a perturb.dev/v3alpha1 search covered and what it left out.
+
+    ``eligible`` fault sets could act at their calls: ``attempted`` ran
+    (``passed``, ``violation`` and ``incomplete`` by verdict; ``exposed`` had a
+    treatment in which every rule applied), ``superset`` contained a finding,
+    and ``budget`` or ``stopped`` were still pending when the budget or a stop
+    ended the search. Pending sets are those the search had discovered; the
+    candidates it did not run could have extended it. ``incompatible`` counts
+    placements on a matching call where the effect cannot act (``defer``
+    outside a gather, ``replace`` off a read, ``response_loss`` on a write
+    that did not commit, a kind the adapter did not offer), and ``varied`` the
+    calls only some arms made; neither is eligible. ``kinds``, ``baseline`` (the
+    rows of the definition's first trial, whose control made the first calls)
+    and ``calls`` are what a reader needs to replay the search."""
+
+    kinds: tuple[str, ...]
+    baseline: tuple[Trial, ...]
+    calls: tuple[SearchedCall, ...]
+    eligible: int
+    attempted: int
+    passed: int
+    violation: int
+    incomplete: int
+    exposed: int
+    incompatible: int
+    superset: int
+    varied: int
+    budget: int
+    stopped: int
+
+
+@dataclass(frozen=True)
 class Exploration:
     """The fault sets ``explore`` ran, in order, and what they found.
 
@@ -103,7 +156,8 @@ class Exploration:
     before any fault runs. ``complete`` is false when the budget or a stop ended
     the search before every candidate up to ``depth`` faults ran. ``varied``
     lists the calls the search did not explore because only some trials made
-    them.
+    them. ``boundary`` is the searched space in perturb.dev/v3alpha1 and None
+    in v1.
     """
 
     design: Experiment
@@ -114,6 +168,7 @@ class Exploration:
     candidates: tuple[Candidate, ...]
     complete: bool
     varied: tuple[VariedCall, ...] = ()
+    boundary: Boundary | None = None
 
     @property
     def verdict(self) -> Verdict:
@@ -158,7 +213,10 @@ class Exploration:
                     "verdict": c.verdict,
                     "treatments": asdict(c.treatments),
                     **(
-                        {"exposures": [asdict(x) for x in c.exposures]}
+                        {
+                            "exposures": [asdict(x) for x in c.exposures],
+                            "exposed": c.exposed,
+                        }
                         if self.design.api_version == V3
                         else {}
                     ),
@@ -173,10 +231,36 @@ class Exploration:
                 n for n, c in enumerate(self.candidates, 1) if c.verdict == "violation"
             ],
             "varied": [asdict(v) for v in self.varied],
+            **(
+                {"boundary": _boundary(self.boundary)}
+                if self.boundary is not None
+                else {}
+            ),
             "design": _ordered(
                 replace(self.design, hypothesis="redacted").definition()
             ),
         }
+
+
+def _boundary(b: Boundary) -> dict[str, object]:
+    return {
+        "kinds": list(b.kinds),
+        "baseline": [_row(row, True) for row in b.baseline],
+        "calls": [{**asdict(c), "offers": list(c.offers)} for c in b.calls],
+        "eligible": b.eligible,
+        "attempted": b.attempted,
+        "passed": b.passed,
+        "violation": b.violation,
+        "incomplete": b.incomplete,
+        "exposed": b.exposed,
+        "omitted": {
+            "incompatible": b.incompatible,
+            "superset": b.superset,
+            "varied": b.varied,
+            "budget": b.budget,
+            "stopped": b.stopped,
+        },
+    }
 
 
 def _ordered(definition: dict[str, object]) -> dict[str, object]:
@@ -257,6 +341,18 @@ def _exposures(rows: Sequence[Trial], size: int) -> tuple[Exposure, ...]:
                 if e.kind == "inject" and e.exposure is not None:
                     counts[e.rule - 1][e.exposure] += 1
     return tuple(Exposure(**c) for c in counts)
+
+
+def _exposed(rows: Sequence[Trial], size: int) -> int:
+    """The treatments in which every rule applied."""
+    return sum(
+        row.arm == "treatment"
+        and {
+            e.rule for e in row.events if e.kind == "inject" and e.exposure == "applied"
+        }
+        >= set(range(1, size + 1))
+        for row in rows
+    )
 
 
 def _evidence(
@@ -344,13 +440,16 @@ class _Effect:
     agent: str | None = None
     offered: bool = False
 
-    def fits(self, site: _Site) -> bool:
-        """Whether it belongs there and can fire there, so no candidate misses."""
-        if self.operation not in (None, site.operation) or self.agent not in (
+    def matches(self, site: _Site) -> bool:
+        """Whether it belongs there: its operation and agent, if it names them."""
+        return self.operation in (None, site.operation) and self.agent in (
             None,
             site.agent,
-        ):
-            return False
+        )
+
+    def fits(self, site: _Site) -> bool:
+        """Whether it can act there, so no candidate misses. Only for a site it
+        matches."""
         if self.offered:
             return self.kind in site.offers
         if self.kind == "defer":
@@ -360,6 +459,108 @@ class _Effect:
         if self.kind == "response_loss":
             return site.capability == "write" and site.committed
         return True
+
+
+def _blockers(plan: Experiment) -> frozenset[str]:
+    """Issues that keep a failure from being attributed to the faults: a
+    declared change that left no evidence, and then an unhandled signal, which
+    bypasses all probes."""
+    blockers = frozenset(
+        f"missing-{n}" for n, c in enumerate(plan.checks, 1) if c.kind == "changed"
+    )
+    return blockers.union(("unhandled",)) if blockers else blockers
+
+
+def _effects(plan: Experiment, kinds: Sequence[str]) -> list[_Effect]:
+    """The effects a search places, in the order it places them at each site:
+    the signals, ``defer``, each registered custom kind and then each other
+    effect the definition names."""
+    effects = [_Effect(k) for k in (*_SIGNALS, "defer")]
+    effects += [_Effect(k, offered=True) for k in kinds]
+    for f in plan.faults:
+        if not (f.kind in (*_SIGNALS, "defer") and f.ms is None and f.value is None):
+            effects.append(_Effect(f.kind, f.ms, f.value, f.operation, f.agent))
+    return effects
+
+
+class _Search:
+    """The order a search proposes fault sets in and what it counts.
+
+    Frontiers are (prefix, sites) pairs, first in first out; each proposes its
+    prefix plus one effect at one site, site by site. A proposal already run is
+    skipped, as is a superset of a finding. Both ``explore`` and the reader of
+    its document drive this, so they cannot disagree about the boundary."""
+
+    def __init__(self, effects: Sequence[_Effect]) -> None:
+        self._effects = effects
+        self._frontiers: deque[tuple[tuple[Fault, ...], Sequence[_Site]]] = deque()
+        self._proposals = self._propose()
+        self._seen: set[frozenset[Fault]] = set()
+        self._found: list[frozenset[Fault]] = []
+        self._fitting: set[frozenset[Fault]] = set()
+        self._incompatible: set[frozenset[Fault]] = set()
+        self._superset: set[frozenset[Fault]] = set()
+
+    def add(self, prefix: tuple[Fault, ...], sites: Sequence[_Site]) -> None:
+        self._frontiers.append((prefix, sites))
+
+    def _propose(self) -> Iterator[tuple[Fault, ...]]:
+        while self._frontiers:
+            prefix, sites = self._frontiers.popleft()
+            for site in sites:
+                for e in self._effects:
+                    if not e.matches(site):
+                        continue
+                    proposal = (
+                        *prefix,
+                        Fault(
+                            site.operation,
+                            e.kind,
+                            agent=site.agent,
+                            invocation=site.invocation,
+                            ms=e.ms,
+                            value=e.value,
+                        ),
+                    )
+                    if e.fits(site):
+                        yield proposal
+                    else:
+                        self._incompatible.add(frozenset(proposal))
+
+    def next(self) -> tuple[Fault, ...] | None:
+        """The next fault set to run, or None when no frontier has one."""
+        for proposal in self._proposals:
+            key = frozenset(proposal)
+            self._fitting.add(key)
+            if key in self._seen:
+                continue
+            if any(f <= key for f in self._found):
+                self._superset.add(key)
+                continue
+            return proposal
+        return None
+
+    def ran(self, faults: tuple[Fault, ...], verdict: Verdict) -> None:
+        self._seen.add(frozenset(faults))
+        if verdict == "violation":
+            self._found.append(frozenset(faults))
+
+    def drain(self, proposal: tuple[Fault, ...]) -> int:
+        """The distinct fault sets still pending when the search ends with
+        ``proposal`` in hand: it and every later proposal the discovered
+        frontiers make."""
+        pending = {frozenset(proposal)}
+        while (later := self.next()) is not None:
+            pending.add(frozenset(later))
+        return len(pending)
+
+    @property
+    def superset(self) -> int:
+        return len(self._superset)
+
+    @property
+    def incompatible(self) -> int:
+        return len(self._incompatible - self._fitting)
 
 
 def _bounded(name: str, value: int, maximum: int) -> int:
@@ -418,7 +619,7 @@ async def explore(
         arms = list(zip(result.results, facts, strict=True))
         return result.verdict, result.results, arms
 
-    _, rows, arms = await execute(plan)
+    _, baseline, arms = await execute(plan)
     controls = [arm for arm in arms if arm[0].arm == "control"]
     outcomes = {row.outcome for row, _ in controls}
     control: Verdict = (
@@ -428,77 +629,43 @@ async def explore(
         if len(controls) == plan.trials and outcomes == {"Passed"}
         else "incomplete"
     )
-    effects: list[_Effect] = [_Effect(k) for k in (*_SIGNALS, "defer")]
-    effects += [_Effect(k, offered=True) for k in sorted(interventions or {})]
-    for f in plan.faults:
-        if not (f.kind in (*_SIGNALS, "defer") and f.ms is None and f.value is None):
-            effects.append(_Effect(f.kind, f.ms, f.value, f.operation, f.agent))
-    frontiers: deque[tuple[tuple[Fault, ...], list[_Site]]] = deque()
-    seen: set[frozenset[Fault]] = set()
+    kinds = tuple(sorted(interventions or {}))
+    search = _Search(_effects(plan, kinds))
     varied: list[VariedCall] = []
+    calls: list[SearchedCall] = []
 
     def extend(after: int, prefix: tuple[Fault, ...], arms: Sequence[_Arm]) -> None:
         every, some = _sites(arms, operations)
         varied.extend(
             VariedCall(after, s.operation, s.agent, s.invocation, n) for s, n in some
         )
+        calls.extend(
+            SearchedCall(
+                after,
+                s.operation,
+                s.agent,
+                s.invocation,
+                s.capability,
+                s.committed,
+                s.concurrent,
+                tuple(sorted(s.offers)),
+            )
+            for s in every
+        )
         if every:
-            frontiers.append((prefix, every))
+            search.add(prefix, every)
 
-    def expand(
-        prefix: tuple[Fault, ...], sites: Sequence[_Site]
-    ) -> Iterator[tuple[Fault, ...]]:
-        for site in sites:
-            for e in effects:
-                if not e.fits(site):
-                    continue
-                yield (
-                    *prefix,
-                    Fault(
-                        site.operation,
-                        e.kind,
-                        agent=site.agent,
-                        invocation=site.invocation,
-                        ms=e.ms,
-                        value=e.value,
-                    ),
-                )
-
-    blockers = frozenset(
-        f"missing-{n}" for n, c in enumerate(plan.checks, 1) if c.kind == "changed"
-    )
-    if blockers:
-        # An unhandled signal bypasses all probes.
-        blockers = blockers.union(("unhandled",))
+    blockers = _blockers(plan)
     candidates: list[Candidate] = []
-    found: list[frozenset[Fault]] = []
     complete = control == "passed"
     if complete:
         extend(0, (), controls)
-    current: Iterator[tuple[Fault, ...]] | None = None
-    while True:
-        faults: tuple[Fault, ...] | None = None
-        while faults is None:
-            if current is None:
-                if not frontiers:
-                    break
-                prefix, sites = frontiers.popleft()
-                current = expand(prefix, sites)
-            try:
-                proposal = next(current)
-            except StopIteration:
-                current = None
-                continue
-            key = frozenset(proposal)
-            if key in seen or any(f <= key for f in found):
-                continue
-            faults = proposal
-        if faults is None:
-            break
+    pending = 0
+    while (faults := search.next()) is not None:
         if len(candidates) >= budget or _killed() or stop():
             complete = False
+            pending = search.drain(faults)
             break
-        seen.add(frozenset(faults))
         outcome, rows, arms = await execute(replace(plan, faults=faults))
         treatments = _treatments(rows, len(faults), blockers)
         verdict: Verdict = (
@@ -521,13 +688,25 @@ async def explore(
                 _evidence(verdict, rows, len(faults), blockers),
                 treatments,
                 _exposures(rows, len(faults)) if plan.api_version == V3 else (),
+                _exposed(rows, len(faults)) if plan.api_version == V3 else 0,
             )
         )
-        if verdict == "violation":
-            found.append(frozenset(faults))
-        elif verdict == "passed" and len(faults) < depth:
+        search.ran(faults, verdict)
+        if verdict == "passed" and len(faults) < depth:
             treated = [arm for arm in arms if arm[0].arm == "treatment"]
             extend(len(candidates), faults, treated)
+    boundary = None
+    if plan.api_version == V3:
+        boundary = _boundary_of(
+            kinds,
+            tuple(row for row in baseline if row.trial == 1),
+            tuple(calls),
+            tuple(candidates),
+            search,
+            len(varied),
+            pending if len(candidates) >= budget else 0,
+            0 if len(candidates) >= budget else pending,
+        )
     return Exploration(
         plan,
         variant,
@@ -537,4 +716,34 @@ async def explore(
         tuple(candidates),
         complete,
         tuple(varied),
+        boundary,
+    )
+
+
+def _boundary_of(
+    kinds: tuple[str, ...],
+    baseline: tuple[Trial, ...],
+    calls: tuple[SearchedCall, ...],
+    candidates: Sequence[Candidate],
+    search: _Search,
+    varied: int,
+    budget: int,
+    stopped: int,
+) -> Boundary:
+    verdicts = [c.verdict for c in candidates]
+    return Boundary(
+        kinds,
+        baseline,
+        calls,
+        len(candidates) + search.superset + budget + stopped,
+        len(candidates),
+        verdicts.count("passed"),
+        verdicts.count("violation"),
+        verdicts.count("incomplete"),
+        sum(c.exposed > 0 for c in candidates),
+        search.incompatible,
+        search.superset,
+        varied,
+        budget,
+        stopped,
     )

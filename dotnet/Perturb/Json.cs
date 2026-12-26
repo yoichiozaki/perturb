@@ -7,6 +7,7 @@ namespace Perturb;
 // Generated contracts keep the SDK working where reflection-based serialization is off: trimmed and Native AOT apps,
 // and any app that sets JsonSerializerIsReflectionEnabledByDefault to false.
 [JsonSerializable(typeof(Experiment.Document))]
+[JsonSerializable(typeof(Exploration.Document), TypeInfoPropertyName = "ExplorationDocument")]
 [JsonSerializable(typeof(Run))]
 [JsonSerializable(typeof(Run.Row))]
 [JsonSerializable(typeof(Run.Record))]

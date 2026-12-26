@@ -69,7 +69,8 @@ run.AssertPassed();
 `Comparison.Compute(before, after)` returns the same comparison as `perturb compare`,
 `Pool.Compute(runs)` and `Reports.WritePool(after, directory, before)` the same pool as `perturb pool`, and
 `runner.ExploreAsync(plan, variant, depth, budget)` and `Reports.WriteExploration(exploration, directory)` the same
-search as `perturb explore`.
+search as `perturb explore`, and `Exploration.Parse(bytes)` verifies a `perturb.dev/v3alpha1` `explore.json` by
+replaying its search, as `perturb verify-search` does.
 `Experiment.Fingerprint(content)` returns a short SHA-256 label for a prompt or model
 configuration to record in the manifest instead of the content itself.
 

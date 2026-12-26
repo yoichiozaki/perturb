@@ -79,6 +79,17 @@ def check():
             "counts[e.rule - 1][e.exposure] += 1",
             "counts[0][e.exposure] += 1",
         ),
+        # A search reports the eligible sets it left unrun, and a reader checks
+        # every frontier's calls against evidence, the control's included.
+        (
+            "exploration.py",
+            "len(candidates) + search.superset + budget + stopped",
+            "len(candidates) + search.superset + stopped",
+        ),
+        ("exploration.py", "pending = {frozenset(proposal)}", "pending = set()"),
+        ("reporting.py", "if not extends(n):", "if n == 0 or not extends(n):"),
+        ("reporting.py", "if known != call.capability:", "if False:"),
+        ("reporting.py", "(c.committed or whole)", "c.committed"),
     ]
     with TemporaryDirectory() as scratch:
         package = Path(scratch) / "perturb"
@@ -102,6 +113,7 @@ def check():
                     str(ROOT / "python/tests/test_attempts.py"),
                     str(ROOT / "python/tests/test_phases.py"),
                     str(ROOT / "python/tests/test_port.py"),
+                    str(ROOT / "python/tests/test_boundary.py"),
                 ],
                 cwd=scratch,
                 env={**os.environ, "PYTHONPATH": scratch},
@@ -211,6 +223,27 @@ def check_dotnet():
             "counts[e.Rule - 1, exposure switch",
             "counts[0, exposure switch",
         ),
+        (
+            "Exploration.cs",
+            "candidates.Count + search.Superset + budget + stopped",
+            "candidates.Count + search.Superset + stopped",
+        ),
+        (
+            "Exploration.cs",
+            "new HashSet<string>(StringComparer.Ordinal) { Key(proposal) };",
+            "new HashSet<string>(StringComparer.Ordinal) { };",
+        ),
+        (
+            "ExplorationReader.cs",
+            "if (!Extends(n)) continue;",
+            "if (n == 0 || !Extends(n)) continue;",
+        ),
+        (
+            "ExplorationReader.cs",
+            "if (known != call.Capability)",
+            "if (known != call.Capability && plan.Trials < 0)",
+        ),
+        ("ExplorationReader.cs", "(c.Committed || whole)", "c.Committed"),
     ]
     with TemporaryDirectory() as scratch:
         root = Path(scratch)
@@ -229,6 +262,7 @@ def check_dotnet():
             "conformance/attempts.json",
             "conformance/fault-pairs.json",
             "conformance/phases.json",
+            "conformance/boundary.json",
             "experiments/attempts/inflight.json",
             "experiments/attempts/inflight-v1.json",
             "experiments/attempts/inflight-late.json",
@@ -253,7 +287,7 @@ def check_dotnet():
                     "-c",
                     "Release",
                     "--filter",
-                    "FullyQualifiedName~RefundReconcilesAnActualLostAcknowledgement|FullyQualifiedName~WrongPredicateFailsOnlySupportAndQueueDriftFailsOnlyPair|FullyQualifiedName~GlobalApprovalAndOnePostingCannotDistinguishWrongSubject|FullyQualifiedName~AttemptTests|FullyQualifiedName~PhaseTests|FullyQualifiedName~PortTests",
+                    "FullyQualifiedName~RefundReconcilesAnActualLostAcknowledgement|FullyQualifiedName~WrongPredicateFailsOnlySupportAndQueueDriftFailsOnlyPair|FullyQualifiedName~GlobalApprovalAndOnePostingCannotDistinguishWrongSubject|FullyQualifiedName~AttemptTests|FullyQualifiedName~PhaseTests|FullyQualifiedName~PortTests|FullyQualifiedName~BoundaryTests",
                     "--logger",
                     "trx;LogFileName=oracle.trx",
                     "--results-directory",
@@ -264,10 +298,10 @@ def check_dotnet():
             )
             assert trx.exists(), (process.stdout, process.stderr)
             results = ET.parse(trx).findall(".//{*}UnitTestResult")
-            assert len(results) == 32
+            assert len(results) == 66
             return process.returncode, [r.get("outcome") for r in results]
 
-        assert verify() == (0, ["Passed"] * 32)
+        assert verify() == (0, ["Passed"] * 66)
         for file, old, new in cases:
             path = root / "dotnet/Perturb" / file
             content = path.read_text(encoding="utf-8")

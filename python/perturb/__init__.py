@@ -17,9 +17,11 @@ from .engine import (
 )
 from .evidence import Decision, Fact, Tape
 from .exploration import (
+    Boundary,
     Candidate,
     Exploration,
     Exposure,
+    SearchedCall,
     Treatments,
     VariedCall,
     explore,
@@ -29,6 +31,7 @@ from .semantic_search import SemanticSearch, explore_semantic
 from .semantics import SemanticPlan, SemanticRun, run_semantic
 
 __all__ = [
+    "Boundary",
     "Candidate",
     "Capability",
     "Check",
@@ -48,6 +51,7 @@ __all__ = [
     "Receipt",
     "Run",
     "Scenario",
+    "SearchedCall",
     "SemanticPlan",
     "SemanticRun",
     "SemanticSearch",

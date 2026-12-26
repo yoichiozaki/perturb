@@ -31,6 +31,8 @@
               "ineffective":{"type":"integer","minimum":0,"maximum":100},
               "unknown":{"type":"integer","minimum":0,"maximum":100}
             }}},
+        "exposed":{"type":"integer","minimum":0,"maximum":100,
+          "description":"v3alpha1 only: the treatments in which every rule's injection was applied."},
         "issues":{"type":"array","items":{"type":"string","pattern":"^((check|missing|miss|unexposed)-[1-9][0-9]*|unhandled|aborted|deadline|infrastructure)(?!\\n)$"},
           "description":"The issues of the candidate's arms that did not pass, first occurrence first."},
         "evidence":{"type":"array","maxItems":2,"items":{"$ref":"run.schema.json#/$defs/row"},
@@ -48,6 +50,42 @@
         "trials":{"type":"integer","minimum":1,"maximum":99,"description":"How many of the trials made it."}
       }
     }},
+    "boundary":{"type":"object","additionalProperties":false,
+      "required":["kinds","baseline","calls","eligible","attempted","passed","violation","incomplete","exposed","omitted"],
+      "description":"v3alpha1 only: the space the search covered and what it left out. eligible = attempted + omitted.superset + omitted.budget + omitted.stopped; omitted.incompatible and omitted.varied are not eligible. A reader replays the search from kinds, baseline, calls and the candidates' verdicts and refuses a document whose counts, completeness, verdict or findings differ from the replay.",
+      "properties":{
+        "kinds":{"type":"array","maxItems":64,"uniqueItems":true,"items":{"$ref":"#/$defs/label"},
+          "description":"The registered custom kinds, in ordinal order: the effects an adapter may offer at a call."},
+        "baseline":{"type":"array","maxItems":2,"items":{"$ref":"run.schema.json#/$defs/row"},
+          "description":"The rows of the definition's first trial. Its control arm made the calls the search starts from."},
+        "calls":{"type":"array","items":{
+          "type":"object","additionalProperties":false,
+          "required":["after","operation","agent","invocation","capability","committed","concurrent","offers"],
+          "description":"A call every arm made after its last injection, where the search placed faults; listed by after, then in the order the first arm made them.",
+          "properties":{
+            "after":{"type":"integer","minimum":0,"maximum":10000,"description":"The candidate whose treatments made the call, or 0 for the control."},
+            "operation":{"$ref":"#/$defs/label"},"agent":{"$ref":"#/$defs/label"},
+            "invocation":{"type":"integer","minimum":1,"maximum":256},
+            "capability":{"enum":["read","write","call"]},
+            "committed":{"type":"boolean","description":"A write that committed in every arm; only there can response_loss act."},
+            "concurrent":{"type":"boolean","description":"Made inside a gather with another member in every arm; only there can defer act."},
+            "offers":{"type":"array","uniqueItems":true,"items":{"$ref":"#/$defs/label"},"description":"The registered kinds the adapter offered there in every arm, in ordinal order."}
+          }}},
+        "eligible":{"type":"integer","minimum":0,"description":"Fault sets the search found that could act at their calls."},
+        "attempted":{"type":"integer","minimum":0,"maximum":10000,"description":"The candidates that ran."},
+        "passed":{"type":"integer","minimum":0,"maximum":10000},
+        "violation":{"type":"integer","minimum":0,"maximum":10000},
+        "incomplete":{"type":"integer","minimum":0,"maximum":10000},
+        "exposed":{"type":"integer","minimum":0,"maximum":10000,"description":"Candidates with a treatment in which every rule applied."},
+        "omitted":{"type":"object","additionalProperties":false,"required":["incompatible","superset","varied","budget","stopped"],
+          "properties":{
+            "incompatible":{"type":"integer","minimum":0,"description":"Fault sets that place an effect on a matching call where it cannot act: defer outside a gather, replace off a read, response_loss on a write that did not commit, a kind the adapter did not offer."},
+            "superset":{"type":"integer","minimum":0,"description":"Eligible sets skipped because they contain a finding."},
+            "varied":{"type":"integer","minimum":0,"description":"Calls only some arms made; the same as the length of varied."},
+            "budget":{"type":"integer","minimum":0,"description":"Eligible sets the search had found but not run when the budget ended it."},
+            "stopped":{"type":"integer","minimum":0,"description":"Eligible sets the search had found but not run when a stop ended it."}
+          }}
+      }},
     "design":{"$ref":"experiment.schema.json","properties":{"hypothesis":{"const":"redacted"}}}
   },
   "allOf":[
@@ -59,13 +97,14 @@
        "candidates":{"minItems":1,"items":{"properties":{"verdict":{"const":"passed"}}}}
      }}},
     {"if":{"properties":{"apiVersion":{"const":"perturb.dev/v1"}}},
-     "then":{"properties":{
+     "then":{"not":{"required":["boundary"]},"properties":{
        "design":{"properties":{"apiVersion":{"const":"perturb.dev/v1"}}},
-       "candidates":{"items":{"not":{"required":["exposures"]},"properties":{"evidence":{"items":{"properties":{"events":{"items":{"not":{"anyOf":[{"required":["call"]},{"required":["stop"]},{"required":["exposure"]},{"required":["kind"],"properties":{"kind":{"const":"unknown"}}}]}}}}}}}}}
+       "candidates":{"items":{"not":{"anyOf":[{"required":["exposures"]},{"required":["exposed"]}]},"properties":{"evidence":{"items":{"properties":{"events":{"items":{"not":{"anyOf":[{"required":["call"]},{"required":["stop"]},{"required":["exposure"]},{"required":["kind"],"properties":{"kind":{"const":"unknown"}}}]}}}}}}}}}
      }},
-     "else":{"properties":{
+     "else":{"required":["boundary"],"properties":{
        "design":{"properties":{"apiVersion":{"const":"perturb.dev/v3alpha1"}}},
-       "candidates":{"items":{"required":["exposures"],"properties":{"evidence":{"items":{"properties":{"events":{"items":{"$ref":"run.schema.json#/$defs/attempt"}}}}}}}}
+       "boundary":{"properties":{"baseline":{"items":{"properties":{"events":{"items":{"$ref":"run.schema.json#/$defs/attempt"}}}}}}},
+       "candidates":{"items":{"required":["exposures","exposed"],"properties":{"evidence":{"items":{"properties":{"events":{"items":{"$ref":"run.schema.json#/$defs/attempt"}}}}}}}}
      }}}
   ],
   "$defs":{

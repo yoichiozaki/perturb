@@ -32,6 +32,7 @@ namespace Perturb.Cli
             perturb compare <before.json> <after.json> [--out directory]
             perturb pool <run.json>... [--before <run.json>...] [--out directory] [--bound BP [--confidence BP]]
             perturb explore <file> [--variant broken|fixed] [--depth N] [--budget N] [--out directory]
+            perturb verify-search <explore.json>   verify a v3alpha1 exploration and print the space it searched
             perturb semantic run|explore <file> [--variant broken|fixed] [--out directory] [--stop-file PATH]
             perturb semantic verify|verify-search <record>   recompute v2 evidence; semantic explore accepts --budget 1|2
 
@@ -98,6 +99,12 @@ namespace Perturb.Cli
                                 + (e.Exposure is { } exposure && exposure != "applied" ? $" {exposure}" : ""));
                     }
                     return run.ExitCode;
+                }
+                if (args is ["verify-search", var searched])
+                {
+                    var found = Exploration.Parse(Read(searched, Exploration.ByteLimit));
+                    foreach (var line in Findings(found)) Console.WriteLine(line);
+                    return found.ExitCode;
                 }
                 if (args is ["pool", ..]) return PoolRecords(args);
                 if (args is ["semantic", ..]) return await SemanticAsync(args, token, stopRequested);
@@ -347,6 +354,13 @@ namespace Perturb.Cli
             {
                 var c = found.Candidates[number - 1];
                 yield return $"  finding-{++k}.json: {string.Join(" then ", c.Faults.Select(FaultText))}: {string.Join(' ', c.Issues)}";
+            }
+            if (found.Boundary is { } b)
+            {
+                yield return $"  searched {b.Attempted} of {b.Eligible} eligible fault sets: {b.Passed} passed, " +
+                    $"{b.Violation} violation, {b.Incomplete} incomplete; every fault applied in {b.Exposed}";
+                yield return $"  omitted {b.Superset} superset, {b.Budget} over budget, {b.Stopped} stopped; " +
+                    $"not eligible: {b.Incompatible} incompatible placements, {b.Varied} varied calls";
             }
         }
 

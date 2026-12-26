@@ -74,7 +74,7 @@ public sealed record Run(string ApiVersion, string Name, string Target, string V
             (i % 2 == 0 || r.Events.Any(e => e.Kind == "inject")) &&
             r.Arm == (i % 2 == 0 ? "control" : "treatment")).All(valid => valid);
 
-    private static readonly JsonSerializerOptions Json = new JsonSerializerOptions
+    internal static readonly JsonSerializerOptions Json = new JsonSerializerOptions
     {
         PropertyNamingPolicy = JsonNamingPolicy.CamelCase,
         AllowDuplicateProperties = false,

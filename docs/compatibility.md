@@ -85,6 +85,12 @@ Definitions, records and verdicts do not change. The shipped adapters now drive 
 
 Public API changes, all additive: Python `Port` with `operations`, `read`, `call`, `write`, `defect`, `expose` and `note`; C# `Port` with `Operations`, `CallAsync`, `ReadAsync`, `WriteAsync`, `Defect`, `Expose`, `Note` and the static `Interrupted`.
 
+### Search boundary (unreleased)
+
+`v1` explorations are unchanged byte for byte, and `spec/explore.schema.json` forbids the new fields there. A `v3alpha1` `explore.json` now has `boundary`, after `varied`, and each candidate `exposed`, after `exposures` ([ADR 0025](adr/0025-search-boundary.md)); the schema requires both, so a `v3alpha1` `explore.json` written before this change no longer validates: explore again. The search itself is unchanged: the same definitions propose the same candidates in the same order. A new top-level command, `perturb verify-search <explore.json>`, verifies a `v3alpha1` exploration by replaying it (`perturb semantic verify-search` is unchanged).
+
+Public API changes, all additive: Python `Boundary`, `SearchedCall`, the last `Candidate` field `exposed` (default 0), the last `Exploration` field `boundary` (default `None`) and `perturb.reporting.read_exploration(path)`; C# `Boundary`, `SearchedCall`, init-only `Candidate.Exposed` and `Exploration.Boundary`, `Exploration.Parse(ReadOnlySpan<byte>)` and `Exploration.ByteLimit`.
+
 ## Migrating from 0.1.0
 
 1. Old definitions run unchanged. A `v1alpha1` definition executes under v1 with the default 300,000 ms deadline and produces a v1 record. `perturb validate` marks it as legacy.
