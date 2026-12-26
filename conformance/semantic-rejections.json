@@ -1,0 +1,23 @@
+[
+  ["apiVersion", "perturb.dev/v1"],
+  ["design.profile", "refund.v2"],
+  ["design.apiVersion", "perturb.dev/v1alpha1"],
+  ["results.1.facts.0.slot", 1],
+  ["results.1.facts.1.fact.role", "posting"],
+  ["results.1.facts.1.fact.complete", 1],
+  ["results.1.facts.1.fact.value", true],
+  ["results.1.facts.2.fact.anchor", 6],
+  ["results.1.facts.3.fact.anchor", 4],
+  ["results.1.facts.3.fact.revision", 1],
+  ["results.1.facts.4.fact.subject", 2],
+  ["results.1.facts.4.fact.value", 0],
+  ["results.1.facts.4.fact.source", 255],
+  ["results.1.facts.4.fact.payload", "PRIVATE_SENTINEL"],
+  ["results.1.events.4.name", "foreign"],
+  ["results.1.events.1", null],
+  ["results.1.decisions.0.passed", 1],
+  ["results.1.decisions.1.reference", 2],
+  ["results.1.decisions.2.reason", "forged"],
+  ["results.1.issues", ["check-1"]],
+  ["verdict", "violation"]
+]

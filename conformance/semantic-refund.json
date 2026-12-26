@@ -1,0 +1,9 @@
+[
+  ["stale", "broken", "violation", "truth"],
+  ["stale", "fixed", "passed", ""],
+  ["guess", "broken", "violation", "unsupported"],
+  ["late", "broken", "violation", "unsupported"],
+  ["wrong-subject", "broken", "violation", "scope"],
+  ["missing", "fixed", "incomplete", "unknown"],
+  ["unchanged", "fixed", "incomplete", "unchanged"]
+]

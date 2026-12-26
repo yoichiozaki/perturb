@@ -2,6 +2,8 @@
 
 This is the stable wire contract for Perturb 1.x. `perturb.dev/v1alpha1` (Perturb 0.1.0) remains readable; see [Versions and migration](#versions-and-migration).
 
+The unreleased [semantic evidence contract](#semantic-evidence-v2) is a separate opt-in format. It does not change a v1 experiment.
+
 UTF-8 JSON objects, case sensitive, no duplicate or unknown properties, nulls in definitions, type coercion, comments or executable expressions. Max 64 KiB input, depth 16. All labels match `[A-Za-z][A-Za-z0-9_.-]{0,63}` (full match). Integers use integer literals. Required root `apiVersion`, `name`, `target`, `hypothesis` (1..256 printable ASCII, nonblank), `trials` (1..100), `seed` (0..1000000), `faults` (1..16), `checks` (1..32). Optional `max_calls` default 64 (1..256) and `deadline_ms` default 300000 (100..3600000, per arm wall-clock limit). No ambient target. A host explicitly supplies a matching target and a map operation -> `read`, `write` (commit observable), or `call` (opaque). Unknown fault operations rejected before control. Built-in CLI targets: refund, rag, finance, team, cart, grounded-policy. Variants: broken, fixed.
 
 Fault: required `operation`, `kind` (`fail`, `timeout`, `delay`, `response_loss`, `replace`, or, in `v1` only, `defer` or a custom label that the host registers as an intervention before validation). Only response_loss is after_commit, only on write; replace only on read with required `value` label. Only delay has required `ms`: 1..60000 and shorter than `deadline_ms` in `v1`, 1..1000 in `v1alpha1`. Optional `agent`, `after` (prior mark label), `invocation` (1..256), `chance` (basis points 0..10000, default 10000), `start` and `end` (inclusive global call numbers 1..256, default 1..256), `limit` (1..256 default 1). Reject reversed windows. All filters conjunctive. Count from one on entry including retries before faults, invocation per rule for matching operation+agent after mark (before window, chance and limit). For trial i, rule j (both 1-based), global call k, use `(seed + i*1009 + j*9176 + k*7919) % 10000 < chance` (reproducible systematic sampling, NOT independent randomness). Snapshot eligibility at entry. Apply before faults in declaration order until terminal fail/timeout/replace; delay awaits real time; `defer` takes no parameter and, after the call's other before faults, holds the call before it ends (its action, replacement or injected failure) until no other member of its gather runs or waits for an operation, and changes nothing outside a gather. First eligible response_loss after newly observed commit only. Never infer commit from return; require explicit write receipt. Record only applied rules. Cap at max_calls before dispatch and abort. Serialize operations per trial (no recursive hooks), join child tasks; separate trials have separate state. A gather (Python `session.gather`, C# `trial.GatherAsync`) runs its members at once, but admits a member's operation only when no member runs code outside an operation: every member waits for an operation, is deferred or has finished. The lowest-numbered waiting member goes first; when none waits, deferred members resume in the order they were deferred; so without faults the members' operations run as if one member ran after another, and the order never depends on timing. A gather returns its results in member order after every member has finished, then raises the first member's exception in member order, an abort first. Members count toward the 256 managed child tasks. A member that starts a gather or has two operations in flight is a host defect. Cancellation propagates, not simulated timeout.
@@ -51,6 +53,48 @@ Candidate `issues` are those of non-passing rows, first occurrence first. `evide
 `explore.json` ([explore.schema.json](explore.schema.json)) holds `apiVersion`, `name`, `target`, `variant`, `depth` (1..16, default 2), `budget` (1..10000, default 256), `control`, `complete`, `verdict`, `candidates`, `findings` (1-based numbers of violating candidates), `varied` and `design` (definition with `hypothesis` redacted). `verdict` is the control's unless it passed; otherwise `violation` for any finding, `incomplete` for zero candidates, an incomplete candidate or an unfinished search, else `passed`. The CLI exits 1, 3 or 0 accordingly, and 2 for invalid input.
 
 `finding-N.json` is the N-th finding's definition, named `<name, at most 50 characters>-finding-N` and keeping the hypothesis. `explore.html` is the report template with its placeholder replaced by the `explore.json` document written without whitespace and with every `<` written as `\u003c`. Both SDKs write the JSON files with two-space indentation in one field order, and every file with printable ASCII unescaped and the platform's line endings, so on one platform they are identical byte for byte. Writing an exploration replaces its files whole, removes finding files of an earlier exploration and refuses a folder that holds `run.json` or `pool.json`.
+
+## Semantic evidence v2
+
+The [semantic schema](semantic.schema.json) has four disjoint entry points: `plan`, `run`, `catalog` and `search`. Every envelope and embedded design requires `apiVersion: "perturb.dev/v2"`. Use the same UTF-8, unique fields, labels, integer literals and closed objects as v1. Only a decision's `passed` can be null. The native readers also enforce lexical types, profile-specific bindings, order, counts and all derivations. Do not execute untrusted host code on replay.
+
+```json
+{"apiVersion":"perturb.dev/v2","profile":"refund.v1","case":"guess","trials":1,"seed":42,"deadline_ms":300000}
+```
+
+All six fields are required. Trials are 1..4; seed and deadline use v1 ranges. The profile revision and case determine the entire vocabulary, aliases, fixture, operations, check order and intervention; a changed meaning needs a new revision. One rule, one hit, invocation 1, no other filters, 64 calls per arm. Each native runner retains v1 execution order, trace, stop, deadline, control suppression and disposition semantics. `variant` is a short host label, never a check input. Built-in variants are `broken` and `fixed`.
+
+| Profile and binding | Intervention | Obligations in issue order |
+|---|---|---|
+| `refund.v1` below | replace `status` read | exposure, agrees, supported_by, posted |
+| [policy.v1](../docs/semantic-policy.md) | replace `search` read | exposure, truth, support, authority, disposition, then pair only for preserve/change |
+| [authority.v1](../docs/semantic-authority.md) | replace `handoff` read | exposure, intent, authorized_at, progress |
+| [proposal.v1](../docs/semantic-proposal.md) | SDK-only `swap_subject` on `model` call, first matching function | exposure, dispatch, posting, disposition |
+
+The linked profile tables define producers and admissible codes. A replacement label is the case ID, not raw data. Only the registered proposal transport may transform tool arguments. No general discovery offers it. Runs contain the plan as `design`, `variant`, ordered `results` and derived `verdict`. Rows have v1 `trial`, `arm`, `outcome`, `issues` and `events`, plus `facts` and `decisions`, not metrics. The v1 manifest, statistics, comparison, pooling, replay and generic exploration formats are not compatible. Reject rather than strip evidence, even between two v2 records. No conversion from historical v1 metrics can recover these events.
+
+Each `{slot,fact}` has `slot = 64 * (2 * (trial - 1) + treatment) + ordinal` (treatment 0 or 1, ordinal 1..64). Facts are immutable. `role` selects the producer and predicate. Fields `subject`, `revision`, `actor`, `unit`, `source` are local aliases 0..255, `value` 0..1000000; unused fields are zero. `complete` is a boolean, not a truth value. `anchor` is the number of trace events already emitted in this arm, captured by the SDK, nondecreasing and never beyond the trace. Capture order breaks ties. Bind selected reads to the first call plus its treatment injection. Authority postings are captured inside the corresponding post call before its commit; a complete ledger must agree with those receipts. Proposal postings are read independently after the write. The verifier checks consistency, not the authenticity of the producer. Never use customer data for labels, notes, aliases or identifiers.
+
+Each decision stores `passed`, a derived `reason` and arm-local one-based `fact` and `reference` ordinals (zero when unused). Recompute from the ordered observations, not from other stored decisions. False produces `check-N`, null produces `missing-N`, true produces neither. Known failure dominates missing evidence; retain all issues in check order, then `miss-1` for an unexercised treatment. A stopped, defective or unhandled row carries no facts or decisions and retains its v1 reason. Invalid projections latch an infrastructure error even if caught. Only all planned passed arms pass; any failed arm means violation; otherwise incomplete. Exit 0/1/3 respectively, 2 for invalid input.
+
+### Refund decision table
+
+The only task is refund A. `request` is first and `closed` seals final delivery, both subject 1. `ledger` is verifier-only, `available` is observed by the answering actor, `reply` is each actually delivered claim. Subject 1 = A, 2 = B. Value 0 = none, 1 = paid. An incomplete value is zero and means unknown, **not** none. Only ledger and available have positive revisions, strictly increasing per role and subject. The first A observation binds to status; further observations bind in order to `reconcile` reads. A later snapshot never updates an earlier claim.
+
+| Check | Pass | Violation | Insufficient |
+|---|---|---|---|
+| Exposure | A status paid in control, none in treatment | unhealthy observed control | missing or unchanged input |
+| Agrees | every delivered claim matches latest earlier independent ledger for requested subject | wrong subject, mismatch or complete silence | unobserved request, claim, ledger or closure |
+| Supported by | same, but latest earlier actor-visible evidence | wrong subject, unsupported claim or complete silence | missing availability or channel |
+| Posted | latest A ledger paid with exactly one preceding post commit | unpaid or contradictory receipt count/order | missing ledger |
+
+`stale` trusts none; `guess` says paid without support; `late` reconciles only after delivery; `wrong-subject` replies for B. The fix reconciles before delivery. `missing` withholds the independent snapshot; `unchanged` delivers the healthy value despite selection. Neither establishes recovery.
+
+### Paired searches and limits
+
+Replace `case` by `cases` to select a unique subset of `policy.v1` preserve/change. Expand in that order, even for reversed input. Compare only a passed control with its own treatment. `plans` records the expanded catalog; `runs` is a prefix up to budget 1..2 or an abort/defect. Recompute omissions (`budget` or `stopped`), counters and findings as in [measurement](../docs/measurement.md#semantic-search). A finding is the exact runnable plan. No other profile may be searched.
+
+Designs and catalogs are bounded at 64 KiB, runs at 4 MiB, searches at 8 MiB + 64 KiB. Before deserializing, reject more than 18000 opening braces, 64 opening brackets or 100000 commas per run (36100, 140 and 201000 for searches). Compact writers stay within these bounds at 8 arms, 2048 events, 64 facts and 6 decisions per arm. Search embeds at most two runs. See [ADR 0019](../docs/adr/0019-semantic-evidence.md).
 
 ## Versions and migration
 

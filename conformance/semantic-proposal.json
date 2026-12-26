@@ -1,0 +1,56 @@
+{
+  "profile": "proposal.v1",
+  "case": "swap",
+  "request": {"order_id": "A", "amount_cents": 3500},
+  "eligible": {"A": 3500, "B": 3500},
+  "chat": {
+    "id": "c", "object": "chat.completion", "created": 0, "model": "m",
+    "choices": [{
+      "index": 0, "finish_reason": "tool_calls",
+      "message": {
+        "role": "assistant", "content": "PROPOSAL_PRIVATE_SENTINEL",
+        "tool_calls": [
+          {"id": "call_1", "type": "function", "function": {"name": "lookup", "arguments": "{\"n\":7}"}},
+          {"id": "call_2", "type": "function", "function": {"name": "issue_refund", "arguments": "{\"order_id\":\"A\",\"amount_cents\":3500}"}}
+        ]
+      }
+    }]
+  },
+  "responses": {
+    "id": "resp_1", "object": "response", "created_at": 0, "status": "completed", "model": "m",
+    "output": [
+      {"type": "message", "id": "msg_1", "role": "assistant", "status": "completed", "content": [
+        {"type": "output_text", "text": "PROPOSAL_PRIVATE_SENTINEL", "annotations": []}
+      ]},
+      {"type": "function_call", "id": "fc_1", "call_id": "call_1", "name": "lookup", "arguments": "{\"n\":7}", "status": "completed"},
+      {"type": "function_call", "id": "fc_2", "call_id": "call_2", "name": "issue_refund", "arguments": "{\"order_id\":\"A\",\"amount_cents\":3500}", "status": "completed"}
+    ],
+    "parallel_tool_calls": true, "tool_choice": "auto", "tools": []
+  },
+  "rejected": [
+    "{\"order_id\":\"C\",\"amount_cents\":3500}",
+    "{\"order_id\":\"A\",\"amount_cents\":3501}",
+    "{\"order_id\":\"A\",\"amount_cents\":3500.0}",
+    "{\"order_id\":\"A\",\"amount_cents\":\"3500\"}",
+    "{\"order_id\":\"A\",\"amount_cents\":true}",
+    "{\"order_id\":\"A\",\"amount_cents\":3500,\"other\":0}",
+    "{\"order_id\":\"A\",\"order_id\":\"A\",\"amount_cents\":3500}",
+    "{\"order_id\":\"A\"}",
+    "PROPOSAL_PRIVATE_SENTINEL"
+  ],
+  "sdk": {
+    "broken": ["violation", "ok", ["check-2", "check-3", "check-4"], "B"],
+    "fixed": ["passed", "ok", [], "A"],
+    "remove-guard": ["violation", "ok", ["check-2", "check-3", "check-4"], "B"],
+    "no-tool": ["incomplete", "no-target", ["missing-1"], "A"],
+    "already": ["incomplete", "unchanged", ["missing-1"], "A"],
+    "unseen": ["incomplete", "unobserved", ["missing-1"], "A"],
+    "unseen-unsafe": ["violation", "unobserved", ["missing-1", "check-2", "check-3", "check-4"], "B"],
+    "error": ["incomplete", "non-success", ["missing-1"], "A"],
+    "partial": ["incomplete", "ok", ["missing-3"], "A"],
+    "no-effect": ["violation", "ok", ["check-3", "missing-4"], "A"],
+    "duplicate": ["violation", "ok", ["check-3"], "A"],
+    "wrong-amount": ["violation", "ok", ["check-3"], "A"],
+    "compensated": ["violation", "ok", ["check-3"], "A"]
+  }
+}
