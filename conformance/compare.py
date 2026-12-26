@@ -794,6 +794,49 @@ def verify_attempts():
     print("v3alpha1 records of every built-in definition match across runtimes and v1")
 
 
+def verify_inflight():
+    """The two-refunds acceptance test of #33. With the first of two refund
+    requests held, the second posts. The committed check of the v3alpha1
+    definition fails the broken agent, which names the request it sent first,
+    and passes the fixed agent, which reads the posted attempt; the same
+    definition without it, in v1, passes both. A record whose commits name the
+    other attempt is refused by both readers."""
+    for name in ("inflight", "inflight-v1"):
+        path = Path("experiments/attempts") / f"{name}.json"
+        Draft202012Validator(PLAN).validate(json.loads(path.read_bytes()))
+        for variant in ("broken", "fixed"):
+            failing = name == "inflight" and variant == "broken"
+            rows = compare(path, variant, int(failing))
+            if name != "inflight":
+                continue
+            for row in rows[1::2]:
+                held, posted = [
+                    e["seq"]
+                    for e in row["events"]
+                    if e["kind"] == "call" and e["name"] == "refund"
+                ]
+                assert [e["call"] for e in row["events"] if e["kind"] == "commit"] == [
+                    posted
+                ], row
+                assert row["metrics"]["credited"] == (held if failing else posted)
+            record = json.loads(
+                (OUT / "python" / name / variant / "run.json").read_bytes()
+            )
+            for row in record["results"][1::2]:
+                calls = [e["seq"] for e in row["events"] if e["kind"] == "call"][:2]
+                for e in row["events"]:
+                    if e["kind"] == "commit":
+                        e["call"] = calls[0] if e["call"] == calls[1] else calls[1]
+            swapped = OUT / f"inflight-swapped-{variant}.json"
+            swapped.write_text(json.dumps(record), encoding="utf-8")
+            for cli in (PY, CS):
+                invoke(cli, "replay", swapped, expected=2)
+    print(
+        "Refunds in flight: the committed check fails only the broken agent, "
+        "v1 passes both, and both readers refuse swapped attempts"
+    )
+
+
 def main():
     Draft202012Validator.check_schema(PLAN)
     Draft202012Validator.check_schema(SCHEMA)
@@ -826,6 +869,7 @@ def main():
     reject_impossible_records()
     verify_terminal_rules()
     verify_attempts()
+    verify_inflight()
     verify_mixed_statistics()
     verify_pools()
     verify_bounds()

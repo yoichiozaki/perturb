@@ -195,12 +195,17 @@ class Check:
     steps: int | None = None
     name: str | None = None
     reference: str | None = None
+    # A committed check (v3alpha1): the write whose commits the metric names.
+    operation: str | None = None
 
     @classmethod
     def parse(cls, item: object, legacy: bool = False) -> Self:
         if not isinstance(item, dict):
             raise ValueError("Each check must be an object")
         kind = label(item.get("kind"))
+        if kind == "committed":
+            d = _fields(item, "kind operation metric")
+            return cls(kind, label(d["metric"]), operation=label(d["operation"]))
         if kind in ("agrees", "changed"):
             if legacy:
                 raise ValueError(f"Metric relations need apiVersion {VERSION}")
@@ -236,7 +241,7 @@ class Check:
             return cls(kind, name=label(_fields(item, "kind name")["name"]))
         raise ValueError(
             "Expected max, min, require, before, within"
-            + ("" if legacy else ", agrees, changed or evaluator")
+            + ("" if legacy else ", agrees, changed, evaluator or committed")
         )
 
 
@@ -292,6 +297,11 @@ class Experiment:
             Fault.parse(f, custom, legacy) for f in _items(obj["faults"], 16)
         )
         checks = tuple(Check.parse(c, legacy) for c in _items(obj["checks"], 32))
+        if obj["apiVersion"] != V3 and any(c.kind == "committed" for c in checks):
+            raise ValueError(
+                f"A committed check needs apiVersion {V3}: earlier records do not "
+                "name the call that committed"
+            )
         deadline_ms = integer(obj.get("deadline_ms", DEADLINE_MS), 100, 3600000)
         for n, f in enumerate(faults, 1):
             if f.ms is not None and f.ms >= deadline_ms:
@@ -409,6 +419,11 @@ class Experiment:
                 raise ValueError(
                     f"Check {n} uses evaluator {c.name!r}; register it with the SDK "
                     "(the CLIs cannot run evaluators)"
+                )
+            if c.kind == "committed" and operations.get(str(c.operation)) != "write":
+                raise ValueError(
+                    f"Check {n}: committed names {c.operation!r}, which must be a "
+                    "registered write"
                 )
         unused = sorted(evaluators - set(named))
         if unused:

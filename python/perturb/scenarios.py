@@ -309,6 +309,47 @@ async def cart(s: Session, *, fixed: bool) -> dict[str, int]:
     return {"items": len(store["items"])}
 
 
+async def inflight(s: Session, *, fixed: bool) -> dict[str, int]:
+    """One order's refund is in flight twice at once, as requests a and b. The
+    payment ledger posts at most one refund per order and keeps the attempt that
+    posted it; the agent then tells the customer which attempt went through.
+
+    The broken agent names the request it sent first. The fixed agent reads the
+    posted attempt from the ledger, so it stays right when the first request is
+    held and the second one posts.
+    """
+    ledger = {"refunds": 0, "attempt": 0}
+    sent: dict[str, int] = {}
+
+    async def submit(request: str) -> None:
+        async def post() -> Receipt[int]:
+            attempt = s.attempt or 0
+            sent[request] = attempt
+            if ledger["refunds"]:
+                return Receipt(0, False)
+            ledger["refunds"], ledger["attempt"] = 1, attempt
+            return Receipt(attempt, True)
+
+        try:
+            await s.write("refund", post)
+        except Injected:
+            s.mark("uncertain")
+
+    await s.gather(lambda: submit("a"), lambda: submit("b"))
+    if fixed:
+
+        async def status() -> int:
+            return ledger["attempt"]
+
+        posted = await s.read("refund_status", status)
+        # A replaced read says nothing about the ledger: name no attempt.
+        credited = posted if isinstance(posted, int) else 0
+    else:
+        credited = sent.get("a", 0)
+    s.mark("replied")
+    return {"refunds": ledger["refunds"], "credited": credited}
+
+
 _TARGETS: dict[str, tuple[Workload, dict[str, Capability]]] = {
     "refund": (refund, {"lookup": "read", "status": "read", "issue_refund": "write"}),
     "rag": (rag, {"search": "read", "reason": "call"}),
@@ -316,6 +357,7 @@ _TARGETS: dict[str, tuple[Workload, dict[str, Capability]]] = {
     "finance": (finance, {"refresh": "read", "transfer": "write", "status": "read"}),
     "team": (team, {"delegate": "call", "approval": "read", "execute": "write"}),
     "cart": (cart, {"load": "read", "save": "write"}),
+    "inflight": (inflight, {"refund": "write", "refund_status": "read"}),
 }
 
 

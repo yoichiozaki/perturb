@@ -1,0 +1,15 @@
+{
+  "apiVersion": "perturb.dev/v3alpha1",
+  "name": "refunds-in-flight",
+  "target": "inflight",
+  "hypothesis": "With two refund requests for one order in flight, the customer is told the attempt that posted, even when the first request is held.",
+  "trials": 3,
+  "seed": 33,
+  "faults": [{"kind":"defer","operation":"refund","invocation":1}],
+  "checks": [
+    {"kind":"min","metric":"refunds","limit":1},
+    {"kind":"max","metric":"refunds","limit":1},
+    {"kind":"require","event":"replied"},
+    {"kind":"committed","operation":"refund","metric":"credited"}
+  ]
+}

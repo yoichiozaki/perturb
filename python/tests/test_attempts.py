@@ -8,11 +8,13 @@ import pytest
 from perturb import Experiment, Injected, Receipt, explore, run
 from perturb.model import V3, VERSION
 from perturb.reporting import _read_document
+from perturb.scenarios import builtin
 
 ROOT = Path(__file__).resolve().parents[2]
 CASES = json.loads((ROOT / "conformance/attempts.json").read_bytes())["cases"]
 VALID = [c for c in CASES if c["valid"]]
 FORGED = [c for c in CASES if not c["valid"]]
+PAIRS = json.loads((ROOT / "conformance/fault-pairs.json").read_bytes())
 
 
 def _workload(commits: set[int]):
@@ -91,6 +93,74 @@ def test_the_reader_refuses_forged_attempts(case):
     assert not _accepted(case["record"])
 
 
+def _pair(capability: str, first: str, second: str, version: str) -> dict:
+    async def workload(s):
+        async def act():
+            return Receipt("fresh", True) if capability == "write" else "fresh"
+
+        try:
+            await getattr(s, capability)("op", act)
+        except Injected:
+            return {"done": 0}
+        return {"done": 1}
+
+    def handler(effect: str):
+        async def intervene(_context):
+            return effect
+
+        return intervene
+
+    faults = PAIRS["faults"]
+    plan = Experiment.parse(
+        {
+            "apiVersion": version,
+            "name": "pair",
+            "target": "pairs",
+            "hypothesis": "Both rules of a pair are verifiable.",
+            "trials": 1,
+            "seed": 0,
+            "faults": [
+                {"operation": "op", **faults[first]},
+                {"operation": "op", **faults[second]},
+            ],
+            "checks": [{"kind": "max", "metric": "done", "limit": 1}],
+        },
+        custom=frozenset(PAIRS["handlers"]),
+    )
+    result = asyncio.run(
+        run(
+            plan,
+            workload,
+            target="pairs",
+            operations={"op": capability},
+            interventions={k: handler(v) for k, v in PAIRS["handlers"].items()},
+        )
+    )
+    return json.loads(json.dumps(result.document()))
+
+
+def test_every_ordered_fault_pair_is_verifiable_in_v3alpha1():
+    pairs = [
+        (capability, first, second)
+        for capability, kinds in PAIRS["capabilities"].items()
+        for first in kinds
+        for second in kinds
+    ]
+    cases = PAIRS["cases"]
+    assert [(c["capability"], c["first"], c["second"]) for c in cases] == pairs
+    assert len(pairs) == 134
+    for case in cases:
+        pair = (case["capability"], case["first"], case["second"])
+        record = _pair(*pair, V3)
+        assert record["results"] == case["results"], pair
+        assert _accepted(record), pair
+        # Negative control: v1 cannot tell a custom stop from a missing injection.
+        assert _accepted(_pair(*pair, VERSION)) == case["v1"], pair
+    refused = [c for c in cases if not c["v1"]]
+    assert len(refused) == 19
+    assert {c["first"] for c in refused} == {"halt"}
+
+
 def test_the_schemas_state_which_events_name_their_call():
     from jsonschema import Draft202012Validator
     from referencing import Registry, Resource
@@ -156,3 +226,85 @@ def test_attempt_names_the_running_call_only():
     )
     assert result.results[0].events[1].kind == "call"
     assert seen[:3] == [None, 2, None]
+
+
+def _inflight(name: str, variant: str) -> dict:
+    plan = Experiment.load(ROOT / "experiments/attempts" / f"{name}.json")
+    workload, operations = builtin("inflight", variant)
+    result = asyncio.run(run(plan, workload, target="inflight", operations=operations))
+    return json.loads(json.dumps(result.document()))
+
+
+def test_refunds_in_flight_credit_the_attempt_that_posted():
+    # The first request is held, the second posts. Only the committed check,
+    # recomputed from the record's commits, tells the two agents apart.
+    for variant in ("broken", "fixed"):
+        document = _inflight("inflight", variant)
+        for row in document["results"][1::2]:
+            held, posted = [
+                e["seq"]
+                for e in row["events"]
+                if e["name"] == "refund" and e["kind"] == "call"
+            ]
+            assert [e["call"] for e in row["events"] if e["kind"] == "commit"] == [
+                posted
+            ]
+            if variant == "broken":
+                assert (row["outcome"], row["issues"]) == ("Failed", ["check-4"])
+                assert row["metrics"]["credited"] == held
+            else:
+                assert row["outcome"] == "Passed"
+                assert row["metrics"]["credited"] == posted
+        # A record whose commits name the other attempt is refused.
+        for row in document["results"][1::2]:
+            held, posted = [e["seq"] for e in row["events"] if e["kind"] == "call"][:2]
+            for e in row["events"]:
+                if e["kind"] == "commit":
+                    e["call"] = held
+        assert not _accepted(document)
+        # Negative control: v1 checks for one refund and one reply pass both.
+        assert {r["outcome"] for r in _inflight("inflight-v1", variant)["results"]} == {
+            "Passed"
+        }
+
+
+def test_a_committed_check_needs_v3alpha1_and_a_registered_write():
+    definition = json.loads((ROOT / "experiments/attempts/inflight.json").read_bytes())
+    with pytest.raises(ValueError, match="committed check needs"):
+        Experiment.parse({**definition, "apiVersion": VERSION})
+    plan = Experiment.parse(definition)
+    assert plan.definition()["checks"][3] == {
+        "kind": "committed",
+        "metric": "credited",
+        "operation": "refund",
+    }
+    with pytest.raises(ValueError, match="registered write"):
+        plan.validate("inflight", {"refund": "read", "refund_status": "read"})
+
+
+def test_a_committed_check_names_zero_when_nothing_committed():
+    async def workload(s):
+        async def refused():
+            return Receipt(None, False)
+
+        await s.write("post", refused)
+        return {"credited": 0, "wrong": 2}
+
+    definition = {
+        **VALID[-1]["definition"],
+        "faults": [{"operation": "post", "kind": "delay", "ms": 1}],
+        "checks": [
+            {"kind": "committed", "operation": "post", "metric": "credited"},
+            {"kind": "committed", "operation": "post", "metric": "wrong"},
+            {"kind": "committed", "operation": "post", "metric": "absent"},
+        ],
+    }
+    result = asyncio.run(
+        run(
+            Experiment.parse(definition),
+            workload,
+            target="ledger",
+            operations={"post": "write"},
+        )
+    )
+    assert result.results[0].issues == ("check-2", "missing-3")

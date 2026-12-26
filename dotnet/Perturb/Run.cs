@@ -119,7 +119,8 @@ public sealed record Run(string ApiVersion, string Name, string Target, string V
         const int rows = 200, events = 2048, text = 40 * 128;
         const int maxObjects = 64 + text + rows * (events + 2);
         const int maxArrays = 64 + text + rows * 2;
-        const int maxValues = 8192 + text + rows * (events * 5 + 320);
+        // Per row: 7 per event (6 between the fields of a v3alpha1 injection, 1 after it), then fields, issues and metrics.
+        const int maxValues = 8192 + text + rows * (events * 7 + 320);
         if (utf8.Count((byte)'{') > maxObjects || utf8.Count((byte)'[') > maxArrays || utf8.Count((byte)',') > maxValues)
             throw new FormatException("Record has more entries than a valid record can have.");
     }

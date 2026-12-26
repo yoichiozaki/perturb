@@ -343,6 +343,15 @@ await trial.WriteAsync("post", _ =>
 
 In code, `Experiment.parse` / `Experiment.Parse` keep the version, Python `Experiment(..., api_version=V3)` (with `perturb.model.V3`) and C# `Experiment.Create(..., apiVersion: Experiment.V3)` build one, and `definition()` / `Definition()` write it back. A definition never converts into or out of `v3alpha1`; pools and comparisons refuse to mix it with `v1`, and exploration refuses it for now. The contract is unreleased and may change until 2.0.0-rc1 ([contract](../spec/contract.md#attempt-evidence-v3alpha1), [#33](https://github.com/yoichiozaki/perturb/issues/33)).
 
+A `v3alpha1` definition can also check a claim about which attempt changed state. Report the attempt the agent named as a metric, and add `{"kind": "committed", "operation": "refund", "metric": "credited"}`: the check passes when the metric equals the `call` of a commit of `refund` in the arm, or is 0 and nothing committed it. The readers recompute it from the commits, so the evidence, not the host, decides which attempt posted. The built-in `inflight` scenario sends one order's refund twice at once; [`experiments/attempts/inflight.json`](../experiments/attempts/inflight.json) holds the first request back, the second posts, and the broken agent, which names the request it sent first, fails while the fixed agent, which reads the posted attempt from the ledger, passes:
+
+```powershell
+perturb run experiments/attempts/inflight.json --variant broken   # exit 1: committed refund names call credited=1, committed by 3
+perturb run experiments/attempts/inflight.json --variant fixed    # exit 0
+```
+
+[`inflight-v1.json`](../experiments/attempts/inflight-v1.json) has the same rules and the `v1` checks for one refund and one reply; both variants pass it.
+
 ## SDK retry defaults
 
 The Python `openai` SDK makes 3 attempts by default; the OpenAI .NET SDK makes 4. With `rate_limit` limited to 3 invocations, the Python agent gets an error and the .NET agent succeeds on its fourth attempt. To make one experiment mean the same thing in both languages, set the retry count explicitly (`max_retries=2` in Python, `new ClientRetryPolicy(2)` in .NET) and record it in the manifest.

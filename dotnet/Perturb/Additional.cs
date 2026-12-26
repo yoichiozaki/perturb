@@ -30,6 +30,53 @@ public sealed partial class ScenarioRegistry
             ["load"] = OperationKind.Read,
             ["save"] = OperationKind.Write
         }, variant => new CartScenario(variant == "fixed"));
+        registry.Register("inflight", new Dictionary<string, OperationKind>
+        {
+            ["refund"] = OperationKind.Write,
+            ["refund_status"] = OperationKind.Read
+        }, variant => new InflightScenario(variant == "fixed"));
+    }
+}
+
+/// <summary>
+/// One order's refund is in flight twice at once, as requests a and b. The payment ledger posts at most one refund per
+/// order and keeps the attempt that posted it; the agent then tells the customer which attempt went through. The broken
+/// agent names the request it sent first. The fixed agent reads the posted attempt from the ledger, so it stays right
+/// when the first request is held and the second one posts.
+/// </summary>
+internal sealed class InflightScenario(bool reconcile) : IScenario
+{
+    public async Task<IReadOnlyDictionary<string, int>> ExecuteAsync(Trial trial, CancellationToken cancellationToken)
+    {
+        int refunds = 0, posted = 0;
+        Dictionary<string, int> sent = [];
+
+        async Task Submit(string request)
+        {
+            try
+            {
+                await trial.WriteAsync("refund", _ =>
+                {
+                    int attempt = trial.Attempt ?? 0;
+                    sent[request] = attempt;
+                    if (refunds > 0) return Task.FromResult(new Receipt<int>(0, false));
+                    (refunds, posted) = (1, attempt);
+                    return Task.FromResult(new Receipt<int>(attempt, true));
+                });
+            }
+            catch (InjectedFault)
+            {
+                trial.Mark("uncertain");
+            }
+        }
+
+        await trial.GatherAsync(_ => Submit("a"), _ => Submit("b"));
+        // A replaced read says nothing about the ledger: name no attempt.
+        int credited = reconcile
+            ? await trial.ReadAsync("refund_status", _ => Task.FromResult(posted), _ => 0)
+            : sent.GetValueOrDefault("a");
+        trial.Mark("replied");
+        return new Dictionary<string, int> { ["refunds"] = refunds, ["credited"] = credited };
     }
 }
 

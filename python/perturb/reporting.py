@@ -339,8 +339,9 @@ def _within_structure(data: bytes) -> None:
     text = 40 * 128
     objects = 64 + text + rows * (events + 2)
     arrays = 64 + text + rows * 2
-    # Per row: 5 between fields, 47 between at most 48 issues, 255 between metrics.
-    values = 8192 + text + rows * (events * 5 + 320)
+    # Per row: 7 per event (6 between the fields of a v3alpha1 injection, 1 after
+    # it), 5 between fields, 47 between at most 48 issues, 255 between metrics.
+    values = 8192 + text + rows * (events * 7 + 320)
     if (
         data.count(b"{") > objects
         or data.count(b"[") > arrays
@@ -945,6 +946,17 @@ def explain(row: Trial, design: Experiment) -> str:
                     detail += ", no observed change"
             elif c.kind == "evaluator":
                 detail = f"evaluator {c.name}"
+            elif c.kind == "committed":
+                named = row.metrics.get(str(c.metric), "unknown")
+                calls = [
+                    e.call
+                    for e in row.events
+                    if e.kind == "commit" and e.name == c.operation
+                ]
+                detail = (
+                    f"committed {c.operation} names call {c.metric}={named}, "
+                    f"committed by {', '.join(map(str, calls)) or 'none'}"
+                )
             elif c.kind == "require":
                 detail = f"require {c.event}"
             elif c.kind == "before":

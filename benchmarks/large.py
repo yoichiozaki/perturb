@@ -1,6 +1,7 @@
 """Write or read the largest record a run can produce, and print what it cost as JSON.
 
   python benchmarks/large.py write DIR     run, then write the record and its report
+  python benchmarks/large.py write-v3 DIR  the same for the densest v3alpha1 record
   python benchmarks/large.py read RECORD   read a record back
 
 conformance/limits.py runs both with each SDK (dotnet/Bench large is the .NET
@@ -13,7 +14,8 @@ import sys
 import time
 from pathlib import Path
 
-from perturb import Check, Experiment, Fault, Session, run
+from perturb import Check, Experiment, Fault, Injected, Receipt, Session, run
+from perturb.model import V3
 from perturb.reporting import RECORD_LIMIT, read_record, report
 from soak import peak_resident
 
@@ -46,14 +48,60 @@ async def scenario(session: Session) -> dict[str, int]:
     return {**METRICS, "reads": int(value in ("primary", "v" * LONG))}
 
 
-def write(directory: Path) -> dict[str, object]:
+# v3alpha1 adds call and stop to injections, so its densest record injects on
+# almost every event: sixteen rules on one write, fifteen custom kinds whose
+# handlers continue, then a response_loss after each commit.
+KINDS = tuple(f"kind{i:02d}".ljust(LONG, "k") for i in range(15))
+POST = "p" * LONG
+PLAN_V3 = Experiment.parse(
+    {
+        "apiVersion": V3,
+        "name": "l" * LONG,
+        "target": "t" * LONG,
+        "hypothesis": "The largest record stays readable.",
+        "trials": 100,
+        "seed": 0,
+        "max_calls": 256,
+        "faults": [
+            {"operation": POST, "kind": kind, "limit": 256}
+            for kind in (*KINDS, "response_loss")
+        ],
+        "checks": [{"kind": "min", "metric": "reads", "limit": 1}],
+    },
+    custom=frozenset(KINDS),
+)
+
+
+async def proceed(_context) -> str:
+    return "continue"
+
+
+async def posting() -> Receipt[int]:
+    return Receipt(1, True)
+
+
+async def scenario_v3(session: Session) -> dict[str, int]:
+    # A treatment write records 18 events, a control write 2: 113 writes stay
+    # under the 2,028-event threshold at which the engine stops admitting calls.
+    for _ in range(113):
+        try:
+            await session.write(POST, posting, agent="a" * LONG)
+        except Injected:
+            pass
+    for _ in range(2048 - 113 * (18 if session.treatment else 2)):
+        session.mark("m" * LONG, agent="a" * LONG)
+    return {**METRICS, "reads": 1}
+
+
+def write(directory: Path, dense: bool = False) -> dict[str, object]:
     start = time.perf_counter()
     result = asyncio.run(
         run(
-            PLAN,
-            scenario,
+            PLAN_V3 if dense else PLAN,
+            scenario_v3 if dense else scenario,
             target=PLAN.target,
-            operations={"lookup": "read"},
+            operations={POST: "write"} if dense else {"lookup": "read"},
+            interventions=dict.fromkeys(KINDS, proceed) if dense else None,
             variant="w" * LONG,
             manifest=MANIFEST,
         )
@@ -82,7 +130,7 @@ def read(record: Path) -> dict[str, object]:
 
 def main() -> None:
     mode, path = sys.argv[1], Path(sys.argv[2])
-    cost = write(path) if mode == "write" else read(path)
+    cost = read(path) if mode == "read" else write(path, mode == "write-v3")
     print(
         json.dumps(
             {

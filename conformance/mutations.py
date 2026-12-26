@@ -32,6 +32,11 @@ def check():
             "and (not self.at_commit or self.hits[idx] < f.limit)",
             "and True",
         ),
+        (
+            "engine.py",
+            "return value in calls if value else not calls",
+            "return True",
+        ),
     ]
     with TemporaryDirectory() as scratch:
         package = Path(scratch) / "perturb"
@@ -101,6 +106,11 @@ def check_dotnet():
             "(!AtCommit || Applications[i] < experiment.Faults[i].Limit)",
             "(true)",
         ),
+        (
+            "Runner.cs",
+            "return named == 0 ? calls.Length == 0 : calls.Contains(named);",
+            "return true;",
+        ),
     ]
     with TemporaryDirectory() as scratch:
         root = Path(scratch)
@@ -117,6 +127,9 @@ def check_dotnet():
             "conformance/semantic-authority.json",
             "conformance/semantic-policy.json",
             "conformance/attempts.json",
+            "conformance/fault-pairs.json",
+            "experiments/attempts/inflight.json",
+            "experiments/attempts/inflight-v1.json",
         ):
             (root / resource).parent.mkdir(parents=True, exist_ok=True)
             shutil.copyfile(ROOT / resource, root / resource)
@@ -146,10 +159,10 @@ def check_dotnet():
             )
             assert trx.exists(), (process.stdout, process.stderr)
             results = ET.parse(trx).findall(".//{*}UnitTestResult")
-            assert len(results) == 9
+            assert len(results) == 13
             return process.returncode, [r.get("outcome") for r in results]
 
-        assert verify() == (0, ["Passed"] * 9)
+        assert verify() == (0, ["Passed"] * 13)
         for file, old, new in cases:
             path = root / "dotnet/Perturb" / file
             content = path.read_text(encoding="utf-8")

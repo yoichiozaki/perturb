@@ -104,6 +104,98 @@ public sealed class AttemptTests
             Assert.False(Accepted(c!["record"]!), c["name"]!.GetValue<string>());
     }
 
+    private static JsonNode Pairs()
+    {
+        var dir = new DirectoryInfo(AppContext.BaseDirectory);
+        while (dir != null && !File.Exists(Path.Combine(dir.FullName, "conformance", "fault-pairs.json"))) dir = dir.Parent;
+        Assert.NotNull(dir);
+        return JsonNode.Parse(File.ReadAllBytes(Path.Combine(dir.FullName, "conformance", "fault-pairs.json")))!;
+    }
+
+    private static async Task<JsonNode> PairAsync(JsonNode pairs, string capability, string first, string second,
+        string version)
+    {
+        var registry = new ScenarioRegistry();
+        var kind = capability switch
+        {
+            "call" => OperationKind.Call,
+            "read" => OperationKind.Read,
+            _ => OperationKind.Write,
+        };
+        registry.Register("pairs", new Dictionary<string, OperationKind> { ["op"] = kind },
+            _ => new Lambda(async (t, ct) =>
+            {
+                try
+                {
+                    _ = capability switch
+                    {
+                        "call" => await t.CallAsync("op", _ => Task.FromResult("fresh")),
+                        "read" => await t.ReadAsync("op", _ => Task.FromResult("fresh")),
+                        _ => await t.WriteAsync("op", _ => Task.FromResult(new Receipt<string>("fresh", true))),
+                    };
+                }
+                catch (InjectedFault)
+                {
+                    return new Dictionary<string, int> { ["done"] = 0 };
+                }
+                return new Dictionary<string, int> { ["done"] = 1 };
+            }));
+        var handlers = pairs["handlers"]!.AsObject().ToDictionary(h => h.Key, h =>
+        {
+            var effect = h.Value!.GetValue<string>() == "fail" ? FaultEffect.Fail : FaultEffect.Continue;
+            return (FaultHandler)((_, _) => ValueTask.FromResult(effect));
+        });
+        JsonObject Rule(string name)
+        {
+            var rule = pairs["faults"]![name]!.DeepClone().AsObject();
+            rule["operation"] = "op";
+            return rule;
+        }
+        var definition = new JsonObject
+        {
+            ["apiVersion"] = version,
+            ["name"] = "pair",
+            ["target"] = "pairs",
+            ["hypothesis"] = "Both rules of a pair are verifiable.",
+            ["trials"] = 1,
+            ["seed"] = 0,
+            ["faults"] = new JsonArray(Rule(first), Rule(second)),
+            ["checks"] = new JsonArray(new JsonObject { ["kind"] = "max", ["metric"] = "done", ["limit"] = 1 }),
+        };
+        var runner = new Runner(registry, handlers);
+        var run = await runner.RunAsync(runner.Parse(definition.ToJsonString()), "custom");
+        return JsonNode.Parse(run.ToJson())!;
+    }
+
+    [Fact]
+    public async Task EveryOrderedFaultPairIsVerifiableInV3Alpha1()
+    {
+        var pairs = Pairs();
+        var expected = pairs["capabilities"]!.AsObject()
+            .SelectMany(c => c.Value!.AsArray().SelectMany(a => c.Value!.AsArray()
+                .Select(b => (c.Key, a!.GetValue<string>(), b!.GetValue<string>()))))
+            .ToArray();
+        var cases = pairs["cases"]!.AsArray();
+        Assert.Equal(expected, cases.Select(c => (c!["capability"]!.GetValue<string>(),
+            c["first"]!.GetValue<string>(), c["second"]!.GetValue<string>())));
+        Assert.Equal(134, expected.Length);
+        foreach (var c in cases)
+        {
+            var (capability, first, second) = (c!["capability"]!.GetValue<string>(), c["first"]!.GetValue<string>(),
+                c["second"]!.GetValue<string>());
+            string pair = $"{capability} {first} {second}";
+            var record = await PairAsync(pairs, capability, first, second, Experiment.V3);
+            Assert.True(JsonNode.DeepEquals(c["results"], record["results"]), pair);
+            Assert.True(Accepted(record), pair);
+            // Negative control: v1 cannot tell a custom stop from a missing injection.
+            var old = await PairAsync(pairs, capability, first, second, Experiment.Version);
+            Assert.True(c["v1"]!.GetValue<bool>() == Accepted(old), pair);
+        }
+        var refused = cases.Where(c => !c!["v1"]!.GetValue<bool>()).ToArray();
+        Assert.Equal(19, refused.Length);
+        Assert.All(refused, c => Assert.Equal("halt", c!["first"]!.GetValue<string>()));
+    }
+
     [Fact]
     public void ADefinitionKeepsItsContract()
     {
@@ -151,5 +243,90 @@ public sealed class AttemptTests
         var run = await new Runner(registry).RunAsync(plan, "custom");
         Assert.Equal("call", run.Results[0].Events[1].Kind);
         Assert.Equal([null, 2, null], seen.Take(3));
+    }
+
+    private static string Experiments(string name)
+    {
+        var dir = new DirectoryInfo(AppContext.BaseDirectory);
+        while (dir != null && !Directory.Exists(Path.Combine(dir.FullName, "experiments", "attempts"))) dir = dir.Parent;
+        Assert.NotNull(dir);
+        return File.ReadAllText(Path.Combine(dir.FullName, "experiments", "attempts", $"{name}.json"));
+    }
+
+    private static async Task<JsonNode> InflightAsync(string name, string variant)
+    {
+        var runner = new Runner(ScenarioRegistry.BuiltIns());
+        var run = await runner.RunAsync(runner.Parse(Experiments(name)), variant);
+        return JsonNode.Parse(run.ToJson())!;
+    }
+
+    [Fact]
+    public async Task RefundsInFlightCreditTheAttemptThatPosted()
+    {
+        // The first request is held, the second posts. Only the committed check, recomputed from the record's commits,
+        // tells the two agents apart.
+        foreach (string variant in new[] { "broken", "fixed" })
+        {
+            var document = await InflightAsync("inflight", variant);
+            var treatments = document["results"]!.AsArray().Where((_, i) => i % 2 == 1).ToArray();
+            foreach (var row in treatments)
+            {
+                var events = row!["events"]!.AsArray();
+                int[] calls = [.. events.Where(e => e!["kind"]!.GetValue<string>() == "call"
+                    && e["name"]!.GetValue<string>() == "refund").Select(e => e!["seq"]!.GetValue<int>())];
+                Assert.Equal([calls[1]], events.Where(e => e!["kind"]!.GetValue<string>() == "commit")
+                    .Select(e => e!["call"]!.GetValue<int>()));
+                Assert.Equal(variant == "broken" ? "Failed" : "Passed", row["outcome"]!.GetValue<string>());
+                Assert.Equal(variant == "broken" ? calls[0] : calls[1], row["metrics"]!["credited"]!.GetValue<int>());
+                if (variant == "broken") Assert.Equal("check-4", row["issues"]![0]!.GetValue<string>());
+                // A record whose commits name the other attempt is refused.
+                foreach (var e in events.Where(e => e!["kind"]!.GetValue<string>() == "commit")) e!["call"] = calls[0];
+            }
+            Assert.False(Accepted(document), variant);
+            // Negative control: v1 checks for one refund and one reply pass both.
+            var old = await InflightAsync("inflight-v1", variant);
+            Assert.All(old["results"]!.AsArray(), r => Assert.Equal("Passed", r!["outcome"]!.GetValue<string>()));
+        }
+    }
+
+    [Fact]
+    public void ACommittedCheckNeedsV3Alpha1AndARegisteredWrite()
+    {
+        string definition = Experiments("inflight");
+        var error = Assert.Throws<FormatException>(() => Experiment.Parse(definition.Replace(Experiment.V3, Experiment.Version)));
+        Assert.Contains("committed check needs", error.Message);
+        var plan = Experiment.Parse(definition);
+        Assert.Equal("""{"kind":"committed","metric":"credited","operation":"refund"}""",
+            plan.Definition().GetProperty("checks")[3].GetRawText());
+        var registry = new ScenarioRegistry();
+        registry.Register("inflight", new Dictionary<string, OperationKind>
+        {
+            ["refund"] = OperationKind.Read,
+            ["refund_status"] = OperationKind.Read
+        }, _ => new Lambda((_, _) => Task.FromResult<IReadOnlyDictionary<string, int>>(new Dictionary<string, int>())));
+        var refused = Assert.Throws<FormatException>(() => new Runner(registry).Validate(plan));
+        Assert.Contains("registered write", refused.Message);
+    }
+
+    [Fact]
+    public async Task ACommittedCheckNamesZeroWhenNothingCommitted()
+    {
+        var registry = new ScenarioRegistry();
+        registry.Register("ledger", new Dictionary<string, OperationKind> { ["post"] = OperationKind.Write },
+            _ => new Lambda(async (t, _) =>
+            {
+                await t.WriteAsync("post", _ => Task.FromResult(new Receipt<bool>(false, false)));
+                return new Dictionary<string, int> { ["credited"] = 0, ["wrong"] = 2 };
+            }));
+        var definition = Cases().Where(c => c!["valid"]!.GetValue<bool>()).Last()!["definition"]!.DeepClone();
+        definition["faults"] = JsonNode.Parse("""[{"operation":"post","kind":"delay","ms":1}]""");
+        definition["checks"] = JsonNode.Parse("""
+            [{"kind":"committed","operation":"post","metric":"credited"},
+             {"kind":"committed","operation":"post","metric":"wrong"},
+             {"kind":"committed","operation":"post","metric":"absent"}]
+            """);
+        var runner = new Runner(registry);
+        var run = await runner.RunAsync(runner.Parse(definition.ToJsonString()), "custom");
+        Assert.Equal(["check-2", "missing-3"], run.Results[0].Issues);
     }
 }

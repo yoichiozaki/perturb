@@ -41,6 +41,7 @@
     "Perturb.Check.System.String Kind read:True write:True",
     "Perturb.Check.System.String Metric read:True write:True",
     "Perturb.Check.System.String Name read:True write:True",
+    "Perturb.Check.System.String Operation read:True write:True",
     "Perturb.Check.System.String Prior read:True write:True",
     "Perturb.Check.System.String Reference read:True write:True",
     "Perturb.Check.System.String Reset read:True write:True",
@@ -363,7 +364,8 @@
       "then: str | None = None",
       "steps: int | None = None",
       "name: str | None = None",
-      "reference: str | None = None"
+      "reference: str | None = None",
+      "operation: str | None = None"
     ],
     "Check.parse": "@classmethod\ndef parse(cls, item: object, legacy: bool=False) -> Self",
     "Decision": [

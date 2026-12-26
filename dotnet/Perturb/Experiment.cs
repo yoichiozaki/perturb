@@ -17,6 +17,12 @@ public sealed record Check(string Kind, string? Metric = null, int? Limit = null
 {
     /// <summary>The independent metric for an agrees or changed check.</summary>
     public string? Reference { get; init; }
+
+    /// <summary>
+    /// The write of a committed check (<see cref="Experiment.V3"/> only): its <see cref="Metric"/> names the call that
+    /// committed this operation, or 0 when none did.
+    /// </summary>
+    public string? Operation { get; init; }
 }
 
 /// <summary>An immutable, validated experiment definition. Bind its target with Runner.Validate before execution.</summary>
@@ -27,7 +33,7 @@ public sealed partial class Experiment
     public const string LegacyVersion = "perturb.dev/v1alpha1";
     /// <summary>
     /// The opt-in evidence contract for 2.0: every injection and commit names the call it belongs to. Its definitions
-    /// have the same fields as <see cref="Version"/>.
+    /// have the fields of <see cref="Version"/> and may add committed checks.
     /// </summary>
     public const string V3 = "perturb.dev/v3alpha1";
     /// <summary>The SDK release recorded as the perturb.version manifest entry.</summary>
@@ -164,6 +170,9 @@ public sealed partial class Experiment
         if (conflict is not null)
             throw new FormatException($"Operation '{conflict}' cannot use both replace (read) and response_loss (write).");
         Checks = Array.AsReadOnly(Items(root, "checks", 32).Select(c => ReadCheck(c, legacy)).ToArray());
+        if (version != V3 && Checks.Any(c => c.Kind == "committed"))
+            throw new FormatException(
+                $"A committed check needs apiVersion {V3}: earlier records do not name the call that committed.");
     }
 
     private static Fault ReadFault(JsonElement item, IReadOnlySet<string>? customFaults, bool legacy)
@@ -218,8 +227,12 @@ public sealed partial class Experiment
             case "within":
                 Fields(item, "kind", "event", "then", "steps");
                 return new(kind, Event: Label(item, "event"), Then: Label(item, "then"), Steps: Number(item, "steps", 1, 256));
+            case "committed":
+                Fields(item, "kind", "operation", "metric");
+                return new(kind, Label(item, "metric")) { Operation = Label(item, "operation") };
             default:
-                throw new FormatException($"Unknown check kind '{kind}': use max, min, require, before, within, agrees, changed or evaluator.");
+                throw new FormatException(
+                    $"Unknown check kind '{kind}': use max, min, require, before, within, agrees, changed, evaluator or committed.");
         }
     }
 

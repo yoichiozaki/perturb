@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <!-- CSP hashes cover the literal contents of the two executable scripts and style, with LF line endings. -->
-<meta http-equiv="Content-Security-Policy" content="default-src 'none'; base-uri 'none'; form-action 'none'; script-src 'sha256-sFb337aMZWuXnQCEek4c/nhZdYHvZafjKHGC+geaiig=' 'sha256-Li6XaOVatn9rW9wjQCQvuB9/pSYS0CxKAF3E/oLT9WQ='; style-src 'sha256-qMDa1Y9DzQw+C8KQ5sPY+SPTDYeKWhV6yL/AxRi8fFg='">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; base-uri 'none'; form-action 'none'; script-src 'sha256-sFb337aMZWuXnQCEek4c/nhZdYHvZafjKHGC+geaiig=' 'sha256-aABn7Tn2Xx7D9s+mCQqEDa86Qzj/xitOXBxmAbXMyqk='; style-src 'sha256-qMDa1Y9DzQw+C8KQ5sPY+SPTDYeKWhV6yL/AxRi8fFg='">
 <title>Exploration report · Perturb</title>
 <!--
 The visual design follows the Fluent 2 design system (https://fluent2.microsoft.design/).
@@ -484,7 +484,7 @@ const number = new Intl.NumberFormat("en");
 // Candidate numbers are 1-based, as in explore.json; findingOf maps one to its finding-N.json.
 const findingOf = new Map(data.findings.map((candidate, i) => [candidate, i + 1]));
 const signals = ["fail", "timeout", "response_loss", "defer"];
-const builtInTargets = new Set(["refund", "rag", "finance", "team", "cart", "grounded-policy"]);
+const builtInTargets = new Set(["refund", "rag", "finance", "team", "cart", "grounded-policy", "inflight"]);
 const builtInKinds = new Set(["fail", "timeout", "delay", "replace", "response_loss", "defer"]);
 
 function el(tag, text, className) {

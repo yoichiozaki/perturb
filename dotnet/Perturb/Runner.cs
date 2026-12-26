@@ -82,7 +82,12 @@ public sealed partial class Runner
         if (evaluators.Keys.Order(StringComparer.Ordinal).FirstOrDefault(k => !named.Contains(k)) is { } unused)
             throw new FormatException(
                 $"Evaluator '{unused}' is registered but no check uses it; add {{\"kind\": \"evaluator\", \"name\": \"{unused}\"}} to the checks.");
-        return registry.Resolve(experiment);
+        var target = registry.Resolve(experiment);
+        for (int i = 0; i < experiment.Checks.Count; i++)
+            if (experiment.Checks[i] is { Kind: "committed", Operation: { } operation }
+                && !(target.Operations.TryGetValue(operation, out var kind) && kind == OperationKind.Write))
+                throw new FormatException($"Check {i + 1}: committed names '{operation}', which must be a registered write.");
+        return target;
     }
 
     /// <param name="manifest">
@@ -309,6 +314,13 @@ public sealed partial class Runner
             case "min" or "max":
                 if (!metrics.TryGetValue(check.Metric!, out int value)) return null;
                 return check.Kind == "max" ? value <= check.Limit : value >= check.Limit;
+            case "committed":
+                // The metric names the attempt that changed state: a commit's call, or 0 when no call committed the
+                // operation.
+                if (!metrics.TryGetValue(check.Metric!, out int named)) return null;
+                var calls = observation.Events.Where(e => e.Kind == "commit" && e.Name == check.Operation)
+                    .Select(e => e.Call).ToArray();
+                return named == 0 ? calls.Length == 0 : calls.Contains(named);
             case "require":
                 return observation.Events.Any(e => e.Kind == "mark" && e.Name == check.Event);
             case "before":

@@ -4,9 +4,10 @@ Usage: python conformance/limits.py
 
 Each SDK writes that record and its report (benchmarks/large.py and dotnet/Bench
 large): 100 trials, every label at 64 characters, 256 metrics per arm and traces
-within one event of the 2,048-event cap. Each SDK then reads the other's record, and
-the two records must match apart from their provenance manifest. Needs the Release
-build of dotnet/Bench.
+within one event of the 2,048-event cap. It then writes the densest
+perturb.dev/v3alpha1 record, whose treatment arms inject on almost every event.
+Each SDK then reads the other's records, and the two SDKs' records must match apart
+from their provenance manifest. Needs the Release build of dotnet/Bench.
 """
 
 import asyncio
@@ -34,6 +35,7 @@ SDKS = {
 # development machine; this catches a reader whose memory grows out of proportion.
 PEAK = 2 * 1024**3
 EVENTS = 409_500
+EVENTS_V3 = 409_600
 
 
 def cost(sdk, *args):
@@ -107,24 +109,23 @@ def semantic_limits():
         print(f"Semantic {action}: both readers accepted {len(data)} of {limit} bytes")
 
 
-def main():
-    OUT.mkdir(parents=True, exist_ok=True)
-    semantic_limits()
+def limits(mode, out, events):
+    out.mkdir(parents=True, exist_ok=True)
     problems = []
-    written = {sdk: cost(sdk, "write", OUT / sdk) for sdk in SDKS}
+    written = {sdk: cost(sdk, mode, out / sdk) for sdk in SDKS}
     read = {
-        sdk: cost(sdk, "read", OUT / other / "run.json")
+        sdk: cost(sdk, "read", out / other / "run.json")
         for sdk, other in (("python", "dotnet"), ("dotnet", "python"))
     }
     documents = []
     for sdk in SDKS:
-        document = json.loads((OUT / sdk / "run.json").read_bytes())
+        document = json.loads((out / sdk / "run.json").read_bytes())
         del document["manifest"]
         documents.append(document)
-        print(f"{sdk} wrote {json.dumps(written[sdk])}")
+        print(f"{sdk} {mode} {json.dumps(written[sdk])}")
         print(f"{sdk} read the other record {json.dumps(read[sdk])}")
         for stage, measured in (("write", written[sdk]), ("read", read[sdk])):
-            if measured["events"] != EVENTS:
+            if measured["events"] != events:
                 problems.append(f"{sdk} {stage}: {measured['events']} events")
         if written[sdk]["record_bytes"] > written[sdk]["limit_bytes"]:
             problems.append(f"{sdk} wrote a record its readers refuse")
@@ -140,14 +141,26 @@ def main():
     for problem in problems:
         print("  problem:", problem)
     if problems:
-        return 1
+        return False
     largest = max(w["record_bytes"] for w in written.values())
     print(
-        f"The largest record ({largest / 2**20:.1f} MiB, "
+        f"The largest {documents[0]['apiVersion']} record ({largest / 2**20:.1f} MiB, "
         f"{largest / written['python']['limit_bytes']:.0%} of the limit) "
         "round-trips between the SDKs"
     )
-    return 0
+    return True
+
+
+def main():
+    OUT.mkdir(parents=True, exist_ok=True)
+    semantic_limits()
+    # v3alpha1 injections carry call and stop, so its densest record has more
+    # values per event than any v1 record.
+    passed = [
+        limits("write", OUT, EVENTS),
+        limits("write-v3", OUT / "v3", EVENTS_V3),
+    ]
+    return 0 if all(passed) else 1
 
 
 if __name__ == "__main__":

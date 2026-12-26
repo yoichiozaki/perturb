@@ -179,6 +179,9 @@ public static class Reports
                         ? $"{c.Kind} {c.Metric} {c.Limit}, observed {seen}" : $"{c.Kind} {c.Metric} {c.Limit}",
                     "agrees" or "changed" => $"{c.Kind} {c.Metric}={Metric(c.Metric!)}, reference {c.Reference}={Metric(c.Reference!)}",
                     "evaluator" => $"evaluator {c.Name}",
+                    "committed" => $"committed {c.Operation} names call {c.Metric}={Metric(c.Metric!)}, committed by "
+                        + (row.Events.Where(e => e.Kind == "commit" && e.Name == c.Operation).Select(e => e.Call.ToString())
+                            .DefaultIfEmpty("none").Aggregate((a, b) => $"{a}, {b}")),
                     "require" => $"require {c.Event}",
                     "before" => $"{c.Prior} before {c.Event}",
                     _ => $"{c.Then} within {c.Steps} steps of {c.Event}"

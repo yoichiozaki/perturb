@@ -15,9 +15,10 @@ internal static class Large
     {
         var cost = mode switch
         {
-            "write" => await WriteAsync(path),
+            "write" => await WriteAsync(path, dense: false),
+            "write-v3" => await WriteAsync(path, dense: true),
             "read" => Read(path),
-            _ => throw new ArgumentException("Use large write DIR or large read RECORD.", nameof(mode))
+            _ => throw new ArgumentException("Use large write DIR, large write-v3 DIR or large read RECORD.", nameof(mode))
         };
         using var process = Process.GetCurrentProcess();
         cost["limit_bytes"] = Run.ByteLimit;
@@ -27,14 +28,35 @@ internal static class Large
         return 0;
     }
 
-    private static async Task<Dictionary<string, object>> WriteAsync(string directory)
+    private static readonly string Post = new('p', Long);
+    private static readonly string[] Kinds = [.. Enumerable.Range(0, 15).Select(i => $"kind{i:00}".PadRight(Long, 'k'))];
+
+    private static async Task<Dictionary<string, object>> WriteAsync(string directory, bool dense)
     {
         var registry = new ScenarioRegistry();
-        registry.Register(new string('t', Long), new Dictionary<string, OperationKind> { ["lookup"] = OperationKind.Read },
-            _ => new Scenario());
-        var runner = new Runner(registry);
+        registry.Register(new string('t', Long), dense
+            ? new Dictionary<string, OperationKind> { [Post] = OperationKind.Write }
+            : new Dictionary<string, OperationKind> { ["lookup"] = OperationKind.Read },
+            _ => dense ? new Dense() : new Scenario());
+        var runner = new Runner(registry,
+            Kinds.ToDictionary(k => k, _ => (FaultHandler)((_, _) => ValueTask.FromResult(FaultEffect.Continue))));
+        // Mirrors PLAN_V3 in benchmarks/large.py: v3alpha1 adds call and stop to injections, so its densest record
+        // injects on almost every event.
+        var plan = runner.Parse(dense ? JsonSerializer.Serialize(new Dictionary<string, object>
+        {
+            ["apiVersion"] = Experiment.V3,
+            ["name"] = new string('l', Long),
+            ["target"] = new string('t', Long),
+            ["hypothesis"] = "The largest record stays readable.",
+            ["trials"] = 100,
+            ["seed"] = 0,
+            ["max_calls"] = 256,
+            ["faults"] = Kinds.Append("response_loss")
+                .Select(k => new Dictionary<string, object> { ["operation"] = Post, ["kind"] = k, ["limit"] = 256 }),
+            ["checks"] = new[] { new Dictionary<string, object> { ["kind"] = "min", ["metric"] = "reads", ["limit"] = 1 } }
+        })
         // Mirrors PLAN in benchmarks/large.py.
-        var plan = runner.Parse(JsonSerializer.Serialize(new Dictionary<string, object>
+        : JsonSerializer.Serialize(new Dictionary<string, object>
         {
             ["apiVersion"] = "perturb.dev/v1",
             ["name"] = new string('l', Long),
@@ -74,9 +96,28 @@ internal static class Large
         };
     }
 
+    private sealed class Dense : IScenario
+    {
+        public async Task<IReadOnlyDictionary<string, int>> ExecuteAsync(Trial trial, CancellationToken cancellationToken)
+        {
+            // A treatment write records 18 events, a control write 2: 113 writes stay under the 2,028-event threshold at
+            // which the engine stops admitting calls.
+            for (int i = 0; i < 113; i++)
+            {
+                try
+                {
+                    await trial.WriteAsync(Post, _ => Task.FromResult(new Receipt<int>(1, true)), Agent);
+                }
+                catch (InjectedFault) { }
+            }
+            for (int i = 0; i < 2048 - 113 * (trial.Arm == "treatment" ? 18 : 2); i++) trial.Mark(new string('m', Long), Agent);
+            return new Dictionary<string, int>(Scenario.Metrics) { ["reads"] = 1 };
+        }
+    }
+
     private sealed class Scenario : IScenario
     {
-        private static readonly Dictionary<string, int> Metrics = Enumerable.Range(0, 255)
+        internal static readonly Dictionary<string, int> Metrics = Enumerable.Range(0, 255)
             .ToDictionary(i => $"metric{i:000}".PadRight(Long, 'x'), _ => 1_000_000);
 
         public async Task<IReadOnlyDictionary<string, int>> ExecuteAsync(Trial trial, CancellationToken cancellationToken)

@@ -180,3 +180,5 @@ The machine was not quiet. For most of the two hours it also built and tested bo
 | Report | 79.4 MB; opened in 1.3 s | 79.4 MB; opened in 1.4 s |
 
 The record is 79% of the readers' 96 MiB limit. Both reports rendered in Chromium with an 86 MiB JavaScript heap. Before 1.2, Python indented `run.json`: a run with the same traces and no extra metrics took 110 MB, which no reader accepted.
+
+`perturb.dev/v3alpha1` injections carry `call` and `stop`, so the densest v3 record has more values per event than any v1 record. `limits.py` therefore also writes one in each SDK: sixteen rules with `limit: 256` on one write (fifteen custom kinds whose handlers continue, then `response_loss`), 113 writes per arm and marks up to 2,048 events, 409,600 events in all. Both SDKs wrote 83,972,405 and 83,972,402 bytes (80.1 MiB, 83% of the limit), identical apart from the manifest, and each read the other's in 3.8 s (Python) and 1.4 s (.NET). The record holds 2,485,627 commas. The readers' pre-decode allowance assumed five values per event (2,125,312 commas) and both refused it; it now allows seven per event, six between the fields of a v3 injection and one after it.

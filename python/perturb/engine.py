@@ -827,6 +827,14 @@ def _check(
         if c.kind == "changed" and treatment:
             return None if equal else True
         return equal
+    if c.kind == "committed":
+        # The metric names the attempt that changed state: a commit's call, or
+        # 0 when no call committed the operation.
+        if c.metric not in metrics:
+            return None
+        calls = {e.call for e in events if e.kind == "commit" and e.name == c.operation}
+        value = metrics[str(c.metric)]
+        return value in calls if value else not calls
     if c.metric is not None and c.limit is not None:
         if c.metric not in metrics:
             return None

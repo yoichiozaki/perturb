@@ -1,6 +1,6 @@
 {
   "$schema":"https://json-schema.org/draft/2020-12/schema",
-  "title":"Perturb experiment (perturb.dev/v1; perturb.dev/v1alpha1 accepted for migration; perturb.dev/v3alpha1 opts into attempt evidence)",
+  "title":"Perturb experiment (perturb.dev/v1; perturb.dev/v1alpha1 accepted for migration; perturb.dev/v3alpha1 opts into attempt evidence and committed checks)",
   "type":"object","additionalProperties":false,
   "required":["apiVersion","name","target","trials","seed","hypothesis","faults","checks"],
   "properties":{
@@ -21,6 +21,9 @@
       "checks":{"items":{"properties":{"kind":{"not":{"enum":["evaluator","agrees","changed"]}}}}}
     }
   },
+  "allOf":[
+    {"if":{"properties":{"apiVersion":{"const":"perturb.dev/v3alpha1"}}},"else":{"properties":{"checks":{"items":{"properties":{"kind":{"not":{"const":"committed"}}}}}}}}
+  ],
   "$defs":{
     "label":{"type":"string","pattern":"^[A-Za-z][A-Za-z0-9_.-]{0,63}(?!\\n)$"},
     "step":{"type":"integer","minimum":1,"maximum":256},
@@ -48,7 +51,8 @@
         {"properties":{"kind":{"const":"require"},"event":{"$ref":"#/$defs/label"}},"required":["event"]},
         {"properties":{"kind":{"const":"before"},"event":{"$ref":"#/$defs/label"},"prior":{"$ref":"#/$defs/label"},"reset":{"$ref":"#/$defs/label"}},"required":["event","prior"]},
         {"properties":{"kind":{"const":"within"},"event":{"$ref":"#/$defs/label"},"then":{"$ref":"#/$defs/label"},"steps":{"$ref":"#/$defs/step"}},"required":["event","then","steps"]},
-        {"properties":{"kind":{"const":"evaluator"},"name":{"$ref":"#/$defs/label","description":"A host-registered evaluator; CLIs cannot run it"}},"required":["name"]}
+        {"properties":{"kind":{"const":"evaluator"},"name":{"$ref":"#/$defs/label","description":"A host-registered evaluator; CLIs cannot run it"}},"required":["name"]},
+        {"properties":{"kind":{"const":"committed"},"operation":{"$ref":"#/$defs/label","description":"A registered write."},"metric":{"$ref":"#/$defs/label","description":"Names the call that committed the operation in the arm, or 0 when none did. perturb.dev/v3alpha1 only."}},"required":["operation","metric"]}
       ]
     }
   }
