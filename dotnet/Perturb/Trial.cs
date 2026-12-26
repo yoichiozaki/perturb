@@ -1,9 +1,21 @@
 using System.Collections.Frozen;
 using System.Diagnostics.CodeAnalysis;
+using System.Text.Json.Serialization;
 
 namespace Perturb;
 
-public sealed record TraceEvent(int Seq, string Kind, string Name, string Agent, int Rule);
+public sealed record TraceEvent(int Seq, string Kind, string Name, string Agent, int Rule)
+{
+    /// <summary>
+    /// In <see cref="Experiment.V3"/> records only: the seq of the call event an injection or commit belongs to.
+    /// </summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public int? Call { get; init; }
+
+    /// <summary>In <see cref="Experiment.V3"/> records only: whether an injection ended its call.</summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public bool? Stop { get; init; }
+}
 /// <summary>
 /// What a custom fault handler knows: the fault, the trial number, the 1-based rule index in the definition, the
 /// arm's global call number (counting every operation) and the agent. The handler runs inside the operation call.
@@ -33,6 +45,9 @@ internal sealed class Schedule(Experiment experiment, int trial, bool enabled)
     internal int[] Applications { get; } = new int[experiment.Faults.Count];
     internal HashSet<string> Marks { get; } = [];
     internal int Calls { get; private set; }
+    // v3alpha1 consumes a response_loss limit when the write commits, not when it is called, so deferred writes
+    // cannot exceed it.
+    internal bool AtCommit { get; } = experiment.ApiVersion == Experiment.V3;
 
     internal List<int> Enter(string operation, string agent)
     {
@@ -47,11 +62,20 @@ internal sealed class Schedule(Experiment experiment, int trial, bool enabled)
                 || (fault.After != null && !Marks.Contains(fault.After))) continue;
             int invocation = ++invocations[i];
             if ((fault.Invocation == null || invocation == fault.Invocation) && Calls >= fault.Start && Calls <= fault.End
-                && Applications[i] < fault.Limit
+                && (Applications[i] < fault.Limit || (AtCommit && fault.Kind == "response_loss"))
                 && (experiment.Seed + trial * 1009 + (i + 1) * 9176 + Calls * 7919) % 10000 < fault.Chance)
                 eligible.Add(i);
         }
         return eligible;
+    }
+
+    /// <summary>The response_loss rule a committing call applies, if any.</summary>
+    internal int? Lost(IEnumerable<int> eligible)
+    {
+        foreach (int i in eligible)
+            if (experiment.Faults[i].Kind == "response_loss" && (!AtCommit || Applications[i] < experiment.Faults[i].Limit))
+                return i;
+        return null;
     }
 }
 
@@ -175,7 +199,7 @@ public sealed class Trial
     private readonly List<Task> children = [];
     private readonly List<Task> memberTasks = [];
     private readonly SemaphoreSlim gate = new(1, 1);
-    private readonly AsyncLocal<bool> executing = new();
+    private readonly AsyncLocal<int> executing = new();
     private readonly AsyncLocal<Membership?> member = new();
     private int members;
     private bool stopped;
@@ -189,6 +213,12 @@ public sealed class Trial
 
     /// <summary>Registered boundaries, for adapters that route framework calls.</summary>
     public IReadOnlyDictionary<string, OperationKind> Operations => target.Operations;
+
+    /// <summary>
+    /// The attempt the current operation belongs to: the seq of its call event, or null outside an operation. A
+    /// simulator can store it with an effect so that a check can tell which attempt changed its state.
+    /// </summary>
+    public int? Attempt => executing.Value == 0 ? null : executing.Value;
 
     internal Trial(Experiment experiment, ScenarioRegistry.Target target, int number, string arm,
         IReadOnlyDictionary<string, FaultHandler> handlers, Func<bool>? stop, CancellationToken token,
@@ -376,7 +406,7 @@ public sealed class Trial
         string agent, Func<string, T>? replace = null, IReadOnlySet<string>? offers = null,
         CancellationToken requestToken = default)
     {
-        if (executing.Value)
+        if (executing.Value != 0)
             throw Fail(new InvalidOperationException($"Operation '{operation}' was called inside another operation."));
         if (!target.Operations.TryGetValue(operation, out var registered))
             throw Fail(new InvalidOperationException(
@@ -419,20 +449,15 @@ public sealed class Trial
                 effective.ThrowIfCancellationRequested();
             }
 
-            executing.Value = true;
             try
             {
-                var (eligible, call) = Enter(operation, agent, membership is { Group.Size: > 1 }, offers);
-                int? loss = null;
+                var (eligible, call, attempt) = Enter(operation, agent, membership is { Group.Size: > 1 }, offers);
+                executing.Value = attempt;
                 foreach (var index in eligible)
                 {
                     var fault = experiment.Faults[index];
-                    if (fault.Kind == "response_loss")
-                    {
-                        loss ??= index;
-                        continue;
-                    }
-                    Apply(index, agent);
+                    if (fault.Kind == "response_loss") continue;
+                    int injection = Apply(index, agent, attempt);
                     switch (fault.Kind)
                     {
                         case "defer":
@@ -479,6 +504,7 @@ public sealed class Trial
                             if (effect != FaultEffect.Continue)
                                 throw Fail(new InvalidOperationException(
                                     $"The handler for '{fault.Kind}' must return FaultEffect.Continue or FaultEffect.Fail."));
+                            Resume(injection);
                             break;
                     }
                     EnsureActive();
@@ -491,11 +517,11 @@ public sealed class Trial
                 {
                     lock (events)
                     {
-                        Record("commit", operation, agent);
+                        Record("commit", operation, agent, call: attempt);
                         call.Committed = true;
-                        if (loss is int index)
+                        if (schedule.Lost(eligible) is int index)
                         {
-                            Apply(index, agent);
+                            Apply(index, agent, attempt);
                             throw new InjectedFault("response_loss");
                         }
                     }
@@ -504,7 +530,7 @@ public sealed class Trial
             }
             finally
             {
-                executing.Value = false;
+                executing.Value = 0;
                 if (held) gate.Release();
             }
         }
@@ -514,7 +540,7 @@ public sealed class Trial
         }
     }
 
-    private (List<int> Eligible, CallFacts Call) Enter(string operation, string agent, bool concurrent,
+    private (List<int> Eligible, CallFacts Call, int Attempt) Enter(string operation, string agent, bool concurrent,
         IReadOnlySet<string>? offers)
     {
         lock (events)
@@ -525,22 +551,37 @@ public sealed class Trial
             var call = new CallFacts(concurrent, (offers ?? FrozenSet<string>.Empty).Where(handlers.ContainsKey)
                 .ToFrozenSet(StringComparer.Ordinal));
             facts[events.Count] = call;
-            return (schedule.Enter(operation, agent), call);
+            return (schedule.Enter(operation, agent), call, events.Count);
         }
     }
 
-    private void Apply(int index, string agent)
+    // Records an injection and returns its index in the trace. A custom effect ends the call unless its handler
+    // returns Continue, which Resume then records.
+    private int Apply(int index, string agent, int attempt)
     {
         schedule.Applications[index]++;
-        Record("inject", experiment.Faults[index].Kind, agent, index + 1);
+        string kind = experiment.Faults[index].Kind;
+        lock (events)
+        {
+            Record("inject", kind, agent, index + 1, attempt, kind is not ("delay" or "defer"));
+            return events.Count - 1;
+        }
     }
 
-    private void Record(string kind, string name, string agent, int rule = 0)
+    private void Resume(int injection)
+    {
+        lock (events)
+            if (schedule.AtCommit) events[injection] = events[injection] with { Stop = false };
+    }
+
+    private void Record(string kind, string name, string agent, int rule = 0, int call = 0, bool? stop = null)
     {
         lock (events)
         {
             if (events.Count == 2048) Stop();
-            events.Add(new(events.Count + 1, kind, name, agent, rule));
+            events.Add(schedule.AtCommit && kind is "inject" or "commit"
+                ? new(events.Count + 1, kind, name, agent, rule) { Call = call, Stop = kind == "inject" ? stop : null }
+                : new(events.Count + 1, kind, name, agent, rule));
         }
     }
 

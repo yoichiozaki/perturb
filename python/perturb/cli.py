@@ -338,7 +338,15 @@ def main() -> int:
                 for row in result.results:
                     print(row.trial, row.arm, row.outcome, *row.issues)
                     for e in row.events:
-                        print(e.seq, e.agent, e.kind, e.name, e.rule)
+                        print(
+                            e.seq,
+                            e.agent,
+                            e.kind,
+                            e.name,
+                            e.rule,
+                            *(("call", e.call) if e.call else ()),
+                            *(("stop",) if e.stop else ()),
+                        )
                 return exit_code(result)
             if args.command == "compare":
                 before = read_record(args.before)

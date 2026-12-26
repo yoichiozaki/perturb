@@ -1,0 +1,2579 @@
+{
+  "description": "perturb.dev/v3alpha1 attempt evidence. Valid records are written by the runtimes for the workload in the tests; v1 states what the same definition does under perturb.dev/v1. Invalid records are hand-made and must be rejected.",
+  "cases": [
+    {
+      "name": "loss-limit-counts-commits",
+      "valid": true,
+      "commits": [
+        1,
+        2
+      ],
+      "handler": null,
+      "definition": {
+        "apiVersion": "perturb.dev/v3alpha1",
+        "name": "attempts",
+        "target": "ledger",
+        "hypothesis": "Every injection and commit names its attempt.",
+        "trials": 1,
+        "seed": 0,
+        "faults": [
+          {
+            "operation": "post",
+            "kind": "defer",
+            "agent": "worker"
+          },
+          {
+            "operation": "post",
+            "kind": "response_loss",
+            "limit": 1
+          }
+        ],
+        "checks": [
+          {
+            "kind": "max",
+            "metric": "postings",
+            "limit": 2
+          }
+        ]
+      },
+      "record": {
+        "apiVersion": "perturb.dev/v3alpha1",
+        "name": "attempts",
+        "target": "ledger",
+        "variant": "custom",
+        "results": [
+          {
+            "trial": 1,
+            "arm": "control",
+            "outcome": "Passed",
+            "issues": [],
+            "metrics": {
+              "postings": 2,
+              "first": 1
+            },
+            "events": [
+              {
+                "seq": 1,
+                "kind": "call",
+                "name": "post",
+                "agent": "worker",
+                "rule": 0
+              },
+              {
+                "seq": 2,
+                "kind": "commit",
+                "name": "post",
+                "agent": "worker",
+                "rule": 0,
+                "call": 1
+              },
+              {
+                "seq": 3,
+                "kind": "call",
+                "name": "post",
+                "agent": "worker",
+                "rule": 0
+              },
+              {
+                "seq": 4,
+                "kind": "commit",
+                "name": "post",
+                "agent": "worker",
+                "rule": 0,
+                "call": 3
+              }
+            ]
+          },
+          {
+            "trial": 1,
+            "arm": "treatment",
+            "outcome": "Passed",
+            "issues": [],
+            "metrics": {
+              "postings": 2,
+              "first": 3
+            },
+            "events": [
+              {
+                "seq": 1,
+                "kind": "call",
+                "name": "post",
+                "agent": "worker",
+                "rule": 0
+              },
+              {
+                "seq": 2,
+                "kind": "inject",
+                "name": "defer",
+                "agent": "worker",
+                "rule": 1,
+                "call": 1,
+                "stop": false
+              },
+              {
+                "seq": 3,
+                "kind": "call",
+                "name": "post",
+                "agent": "worker",
+                "rule": 0
+              },
+              {
+                "seq": 4,
+                "kind": "commit",
+                "name": "post",
+                "agent": "worker",
+                "rule": 0,
+                "call": 3
+              },
+              {
+                "seq": 5,
+                "kind": "inject",
+                "name": "response_loss",
+                "agent": "worker",
+                "rule": 2,
+                "call": 3,
+                "stop": true
+              },
+              {
+                "seq": 6,
+                "kind": "commit",
+                "name": "post",
+                "agent": "worker",
+                "rule": 0,
+                "call": 1
+              }
+            ]
+          }
+        ],
+        "design": {
+          "name": "attempts",
+          "target": "ledger",
+          "hypothesis": "redacted",
+          "faults": [
+            {
+              "operation": "post",
+              "kind": "defer",
+              "agent": "worker",
+              "chance": 10000,
+              "start": 1,
+              "end": 256,
+              "limit": 1
+            },
+            {
+              "operation": "post",
+              "kind": "response_loss",
+              "chance": 10000,
+              "start": 1,
+              "end": 256,
+              "limit": 1
+            }
+          ],
+          "checks": [
+            {
+              "kind": "max",
+              "metric": "postings",
+              "limit": 2
+            }
+          ],
+          "trials": 1,
+          "seed": 0,
+          "max_calls": 64,
+          "deadline_ms": 300000,
+          "apiVersion": "perturb.dev/v3alpha1"
+        },
+        "verdict": "passed",
+        "manifest": {}
+      },
+      "v1": {
+        "accepted": true,
+        "losses": 2
+      }
+    },
+    {
+      "name": "custom-stop-ends-the-call",
+      "valid": true,
+      "commits": [
+        1,
+        2
+      ],
+      "handler": "fail",
+      "definition": {
+        "apiVersion": "perturb.dev/v3alpha1",
+        "name": "attempts",
+        "target": "ledger",
+        "hypothesis": "Every injection and commit names its attempt.",
+        "trials": 1,
+        "seed": 0,
+        "faults": [
+          {
+            "operation": "post",
+            "kind": "throttle"
+          },
+          {
+            "operation": "post",
+            "kind": "fail"
+          }
+        ],
+        "checks": [
+          {
+            "kind": "max",
+            "metric": "postings",
+            "limit": 2
+          }
+        ]
+      },
+      "record": {
+        "apiVersion": "perturb.dev/v3alpha1",
+        "name": "attempts",
+        "target": "ledger",
+        "variant": "custom",
+        "results": [
+          {
+            "trial": 1,
+            "arm": "control",
+            "outcome": "Passed",
+            "issues": [],
+            "metrics": {
+              "postings": 2,
+              "first": 1
+            },
+            "events": [
+              {
+                "seq": 1,
+                "kind": "call",
+                "name": "post",
+                "agent": "worker",
+                "rule": 0
+              },
+              {
+                "seq": 2,
+                "kind": "commit",
+                "name": "post",
+                "agent": "worker",
+                "rule": 0,
+                "call": 1
+              },
+              {
+                "seq": 3,
+                "kind": "call",
+                "name": "post",
+                "agent": "worker",
+                "rule": 0
+              },
+              {
+                "seq": 4,
+                "kind": "commit",
+                "name": "post",
+                "agent": "worker",
+                "rule": 0,
+                "call": 3
+              }
+            ]
+          },
+          {
+            "trial": 1,
+            "arm": "treatment",
+            "outcome": "Passed",
+            "issues": [],
+            "metrics": {
+              "postings": 0,
+              "first": 0
+            },
+            "events": [
+              {
+                "seq": 1,
+                "kind": "call",
+                "name": "post",
+                "agent": "worker",
+                "rule": 0
+              },
+              {
+                "seq": 2,
+                "kind": "inject",
+                "name": "throttle",
+                "agent": "worker",
+                "rule": 1,
+                "call": 1,
+                "stop": true
+              },
+              {
+                "seq": 3,
+                "kind": "call",
+                "name": "post",
+                "agent": "worker",
+                "rule": 0
+              },
+              {
+                "seq": 4,
+                "kind": "inject",
+                "name": "fail",
+                "agent": "worker",
+                "rule": 2,
+                "call": 3,
+                "stop": true
+              }
+            ]
+          }
+        ],
+        "design": {
+          "name": "attempts",
+          "target": "ledger",
+          "hypothesis": "redacted",
+          "faults": [
+            {
+              "operation": "post",
+              "kind": "throttle",
+              "chance": 10000,
+              "start": 1,
+              "end": 256,
+              "limit": 1
+            },
+            {
+              "operation": "post",
+              "kind": "fail",
+              "chance": 10000,
+              "start": 1,
+              "end": 256,
+              "limit": 1
+            }
+          ],
+          "checks": [
+            {
+              "kind": "max",
+              "metric": "postings",
+              "limit": 2
+            }
+          ],
+          "trials": 1,
+          "seed": 0,
+          "max_calls": 64,
+          "deadline_ms": 300000,
+          "apiVersion": "perturb.dev/v3alpha1"
+        },
+        "verdict": "passed",
+        "manifest": {}
+      },
+      "v1": {
+        "accepted": false,
+        "losses": 0
+      }
+    },
+    {
+      "name": "custom-continue-then-fail",
+      "valid": true,
+      "commits": [
+        1,
+        2
+      ],
+      "handler": "continue",
+      "definition": {
+        "apiVersion": "perturb.dev/v3alpha1",
+        "name": "attempts",
+        "target": "ledger",
+        "hypothesis": "Every injection and commit names its attempt.",
+        "trials": 1,
+        "seed": 0,
+        "faults": [
+          {
+            "operation": "post",
+            "kind": "throttle"
+          },
+          {
+            "operation": "post",
+            "kind": "fail"
+          }
+        ],
+        "checks": [
+          {
+            "kind": "max",
+            "metric": "postings",
+            "limit": 2
+          }
+        ]
+      },
+      "record": {
+        "apiVersion": "perturb.dev/v3alpha1",
+        "name": "attempts",
+        "target": "ledger",
+        "variant": "custom",
+        "results": [
+          {
+            "trial": 1,
+            "arm": "control",
+            "outcome": "Passed",
+            "issues": [],
+            "metrics": {
+              "postings": 2,
+              "first": 1
+            },
+            "events": [
+              {
+                "seq": 1,
+                "kind": "call",
+                "name": "post",
+                "agent": "worker",
+                "rule": 0
+              },
+              {
+                "seq": 2,
+                "kind": "commit",
+                "name": "post",
+                "agent": "worker",
+                "rule": 0,
+                "call": 1
+              },
+              {
+                "seq": 3,
+                "kind": "call",
+                "name": "post",
+                "agent": "worker",
+                "rule": 0
+              },
+              {
+                "seq": 4,
+                "kind": "commit",
+                "name": "post",
+                "agent": "worker",
+                "rule": 0,
+                "call": 3
+              }
+            ]
+          },
+          {
+            "trial": 1,
+            "arm": "treatment",
+            "outcome": "Passed",
+            "issues": [],
+            "metrics": {
+              "postings": 1,
+              "first": 4
+            },
+            "events": [
+              {
+                "seq": 1,
+                "kind": "call",
+                "name": "post",
+                "agent": "worker",
+                "rule": 0
+              },
+              {
+                "seq": 2,
+                "kind": "inject",
+                "name": "throttle",
+                "agent": "worker",
+                "rule": 1,
+                "call": 1,
+                "stop": false
+              },
+              {
+                "seq": 3,
+                "kind": "inject",
+                "name": "fail",
+                "agent": "worker",
+                "rule": 2,
+                "call": 1,
+                "stop": true
+              },
+              {
+                "seq": 4,
+                "kind": "call",
+                "name": "post",
+                "agent": "worker",
+                "rule": 0
+              },
+              {
+                "seq": 5,
+                "kind": "commit",
+                "name": "post",
+                "agent": "worker",
+                "rule": 0,
+                "call": 4
+              }
+            ]
+          }
+        ],
+        "design": {
+          "name": "attempts",
+          "target": "ledger",
+          "hypothesis": "redacted",
+          "faults": [
+            {
+              "operation": "post",
+              "kind": "throttle",
+              "chance": 10000,
+              "start": 1,
+              "end": 256,
+              "limit": 1
+            },
+            {
+              "operation": "post",
+              "kind": "fail",
+              "chance": 10000,
+              "start": 1,
+              "end": 256,
+              "limit": 1
+            }
+          ],
+          "checks": [
+            {
+              "kind": "max",
+              "metric": "postings",
+              "limit": 2
+            }
+          ],
+          "trials": 1,
+          "seed": 0,
+          "max_calls": 64,
+          "deadline_ms": 300000,
+          "apiVersion": "perturb.dev/v3alpha1"
+        },
+        "verdict": "passed",
+        "manifest": {}
+      },
+      "v1": {
+        "accepted": true,
+        "losses": 0
+      }
+    },
+    {
+      "name": "younger-commits-and-loses-reply",
+      "valid": true,
+      "commits": [
+        2
+      ],
+      "handler": null,
+      "definition": {
+        "apiVersion": "perturb.dev/v3alpha1",
+        "name": "attempts",
+        "target": "ledger",
+        "hypothesis": "Every injection and commit names its attempt.",
+        "trials": 1,
+        "seed": 0,
+        "faults": [
+          {
+            "operation": "post",
+            "kind": "defer",
+            "agent": "worker"
+          },
+          {
+            "operation": "post",
+            "kind": "response_loss",
+            "invocation": 2
+          }
+        ],
+        "checks": [
+          {
+            "kind": "max",
+            "metric": "postings",
+            "limit": 2
+          }
+        ]
+      },
+      "record": {
+        "apiVersion": "perturb.dev/v3alpha1",
+        "name": "attempts",
+        "target": "ledger",
+        "variant": "custom",
+        "results": [
+          {
+            "trial": 1,
+            "arm": "control",
+            "outcome": "Passed",
+            "issues": [],
+            "metrics": {
+              "postings": 1,
+              "first": 2
+            },
+            "events": [
+              {
+                "seq": 1,
+                "kind": "call",
+                "name": "post",
+                "agent": "worker",
+                "rule": 0
+              },
+              {
+                "seq": 2,
+                "kind": "call",
+                "name": "post",
+                "agent": "worker",
+                "rule": 0
+              },
+              {
+                "seq": 3,
+                "kind": "commit",
+                "name": "post",
+                "agent": "worker",
+                "rule": 0,
+                "call": 2
+              }
+            ]
+          },
+          {
+            "trial": 1,
+            "arm": "treatment",
+            "outcome": "Passed",
+            "issues": [],
+            "metrics": {
+              "postings": 1,
+              "first": 3
+            },
+            "events": [
+              {
+                "seq": 1,
+                "kind": "call",
+                "name": "post",
+                "agent": "worker",
+                "rule": 0
+              },
+              {
+                "seq": 2,
+                "kind": "inject",
+                "name": "defer",
+                "agent": "worker",
+                "rule": 1,
+                "call": 1,
+                "stop": false
+              },
+              {
+                "seq": 3,
+                "kind": "call",
+                "name": "post",
+                "agent": "worker",
+                "rule": 0
+              },
+              {
+                "seq": 4,
+                "kind": "commit",
+                "name": "post",
+                "agent": "worker",
+                "rule": 0,
+                "call": 3
+              },
+              {
+                "seq": 5,
+                "kind": "inject",
+                "name": "response_loss",
+                "agent": "worker",
+                "rule": 2,
+                "call": 3,
+                "stop": true
+              }
+            ]
+          }
+        ],
+        "design": {
+          "name": "attempts",
+          "target": "ledger",
+          "hypothesis": "redacted",
+          "faults": [
+            {
+              "operation": "post",
+              "kind": "defer",
+              "agent": "worker",
+              "chance": 10000,
+              "start": 1,
+              "end": 256,
+              "limit": 1
+            },
+            {
+              "operation": "post",
+              "kind": "response_loss",
+              "invocation": 2,
+              "chance": 10000,
+              "start": 1,
+              "end": 256,
+              "limit": 1
+            }
+          ],
+          "checks": [
+            {
+              "kind": "max",
+              "metric": "postings",
+              "limit": 2
+            }
+          ],
+          "trials": 1,
+          "seed": 0,
+          "max_calls": 64,
+          "deadline_ms": 300000,
+          "apiVersion": "perturb.dev/v3alpha1"
+        },
+        "verdict": "passed",
+        "manifest": {}
+      },
+      "v1": {
+        "accepted": true,
+        "losses": 1
+      }
+    },
+    {
+      "name": "deferred-call-commits-after-the-current-one",
+      "valid": true,
+      "commits": [
+        1,
+        2
+      ],
+      "handler": null,
+      "definition": {
+        "apiVersion": "perturb.dev/v3alpha1",
+        "name": "attempts",
+        "target": "ledger",
+        "hypothesis": "Every injection and commit names its attempt.",
+        "trials": 1,
+        "seed": 0,
+        "faults": [
+          {
+            "operation": "post",
+            "kind": "defer",
+            "agent": "worker"
+          }
+        ],
+        "checks": [
+          {
+            "kind": "max",
+            "metric": "postings",
+            "limit": 2
+          }
+        ]
+      },
+      "record": {
+        "apiVersion": "perturb.dev/v3alpha1",
+        "name": "attempts",
+        "target": "ledger",
+        "variant": "custom",
+        "results": [
+          {
+            "trial": 1,
+            "arm": "control",
+            "outcome": "Passed",
+            "issues": [],
+            "metrics": {
+              "postings": 2,
+              "first": 1
+            },
+            "events": [
+              {
+                "seq": 1,
+                "kind": "call",
+                "name": "post",
+                "agent": "worker",
+                "rule": 0
+              },
+              {
+                "seq": 2,
+                "kind": "commit",
+                "name": "post",
+                "agent": "worker",
+                "rule": 0,
+                "call": 1
+              },
+              {
+                "seq": 3,
+                "kind": "call",
+                "name": "post",
+                "agent": "worker",
+                "rule": 0
+              },
+              {
+                "seq": 4,
+                "kind": "commit",
+                "name": "post",
+                "agent": "worker",
+                "rule": 0,
+                "call": 3
+              }
+            ]
+          },
+          {
+            "trial": 1,
+            "arm": "treatment",
+            "outcome": "Passed",
+            "issues": [],
+            "metrics": {
+              "postings": 2,
+              "first": 3
+            },
+            "events": [
+              {
+                "seq": 1,
+                "kind": "call",
+                "name": "post",
+                "agent": "worker",
+                "rule": 0
+              },
+              {
+                "seq": 2,
+                "kind": "inject",
+                "name": "defer",
+                "agent": "worker",
+                "rule": 1,
+                "call": 1,
+                "stop": false
+              },
+              {
+                "seq": 3,
+                "kind": "call",
+                "name": "post",
+                "agent": "worker",
+                "rule": 0
+              },
+              {
+                "seq": 4,
+                "kind": "commit",
+                "name": "post",
+                "agent": "worker",
+                "rule": 0,
+                "call": 3
+              },
+              {
+                "seq": 5,
+                "kind": "commit",
+                "name": "post",
+                "agent": "worker",
+                "rule": 0,
+                "call": 1
+              }
+            ]
+          }
+        ],
+        "design": {
+          "name": "attempts",
+          "target": "ledger",
+          "hypothesis": "redacted",
+          "faults": [
+            {
+              "operation": "post",
+              "kind": "defer",
+              "agent": "worker",
+              "chance": 10000,
+              "start": 1,
+              "end": 256,
+              "limit": 1
+            }
+          ],
+          "checks": [
+            {
+              "kind": "max",
+              "metric": "postings",
+              "limit": 2
+            }
+          ],
+          "trials": 1,
+          "seed": 0,
+          "max_calls": 64,
+          "deadline_ms": 300000,
+          "apiVersion": "perturb.dev/v3alpha1"
+        },
+        "verdict": "passed",
+        "manifest": {}
+      },
+      "v1": {
+        "accepted": true,
+        "losses": 0
+      }
+    },
+    {
+      "name": "commit-names-a-non-call-event",
+      "valid": false,
+      "reason": "The commit names the seq of an injection, not of a call.",
+      "record": {
+        "apiVersion": "perturb.dev/v3alpha1",
+        "name": "attempts",
+        "target": "ledger",
+        "variant": "custom",
+        "results": [
+          {
+            "trial": 1,
+            "arm": "control",
+            "outcome": "Passed",
+            "issues": [],
+            "metrics": {
+              "postings": 2,
+              "first": 1
+            },
+            "events": [
+              {
+                "seq": 1,
+                "kind": "call",
+                "name": "post",
+                "agent": "worker",
+                "rule": 0
+              },
+              {
+                "seq": 2,
+                "kind": "commit",
+                "name": "post",
+                "agent": "worker",
+                "rule": 0,
+                "call": 1
+              },
+              {
+                "seq": 3,
+                "kind": "call",
+                "name": "post",
+                "agent": "worker",
+                "rule": 0
+              },
+              {
+                "seq": 4,
+                "kind": "commit",
+                "name": "post",
+                "agent": "worker",
+                "rule": 0,
+                "call": 3
+              }
+            ]
+          },
+          {
+            "trial": 1,
+            "arm": "treatment",
+            "outcome": "Passed",
+            "issues": [],
+            "metrics": {
+              "postings": 2,
+              "first": 3
+            },
+            "events": [
+              {
+                "seq": 1,
+                "kind": "call",
+                "name": "post",
+                "agent": "worker",
+                "rule": 0
+              },
+              {
+                "seq": 2,
+                "kind": "inject",
+                "name": "defer",
+                "agent": "worker",
+                "rule": 1,
+                "call": 1,
+                "stop": false
+              },
+              {
+                "seq": 3,
+                "kind": "call",
+                "name": "post",
+                "agent": "worker",
+                "rule": 0
+              },
+              {
+                "seq": 4,
+                "kind": "commit",
+                "name": "post",
+                "agent": "worker",
+                "rule": 0,
+                "call": 2
+              },
+              {
+                "seq": 5,
+                "kind": "commit",
+                "name": "post",
+                "agent": "worker",
+                "rule": 0,
+                "call": 1
+              }
+            ]
+          }
+        ],
+        "design": {
+          "name": "attempts",
+          "target": "ledger",
+          "hypothesis": "redacted",
+          "faults": [
+            {
+              "operation": "post",
+              "kind": "defer",
+              "agent": "worker",
+              "chance": 10000,
+              "start": 1,
+              "end": 256,
+              "limit": 1
+            }
+          ],
+          "checks": [
+            {
+              "kind": "max",
+              "metric": "postings",
+              "limit": 2
+            }
+          ],
+          "trials": 1,
+          "seed": 0,
+          "max_calls": 64,
+          "deadline_ms": 300000,
+          "apiVersion": "perturb.dev/v3alpha1"
+        },
+        "verdict": "passed",
+        "manifest": {}
+      }
+    },
+    {
+      "name": "call-commits-twice",
+      "valid": false,
+      "reason": "Both commits name the first call; a call commits at most once.",
+      "record": {
+        "apiVersion": "perturb.dev/v3alpha1",
+        "name": "attempts",
+        "target": "ledger",
+        "variant": "custom",
+        "results": [
+          {
+            "trial": 1,
+            "arm": "control",
+            "outcome": "Passed",
+            "issues": [],
+            "metrics": {
+              "postings": 2,
+              "first": 1
+            },
+            "events": [
+              {
+                "seq": 1,
+                "kind": "call",
+                "name": "post",
+                "agent": "worker",
+                "rule": 0
+              },
+              {
+                "seq": 2,
+                "kind": "commit",
+                "name": "post",
+                "agent": "worker",
+                "rule": 0,
+                "call": 1
+              },
+              {
+                "seq": 3,
+                "kind": "call",
+                "name": "post",
+                "agent": "worker",
+                "rule": 0
+              },
+              {
+                "seq": 4,
+                "kind": "commit",
+                "name": "post",
+                "agent": "worker",
+                "rule": 0,
+                "call": 1
+              }
+            ]
+          },
+          {
+            "trial": 1,
+            "arm": "treatment",
+            "outcome": "Passed",
+            "issues": [],
+            "metrics": {
+              "postings": 2,
+              "first": 3
+            },
+            "events": [
+              {
+                "seq": 1,
+                "kind": "call",
+                "name": "post",
+                "agent": "worker",
+                "rule": 0
+              },
+              {
+                "seq": 2,
+                "kind": "inject",
+                "name": "defer",
+                "agent": "worker",
+                "rule": 1,
+                "call": 1,
+                "stop": false
+              },
+              {
+                "seq": 3,
+                "kind": "call",
+                "name": "post",
+                "agent": "worker",
+                "rule": 0
+              },
+              {
+                "seq": 4,
+                "kind": "commit",
+                "name": "post",
+                "agent": "worker",
+                "rule": 0,
+                "call": 3
+              },
+              {
+                "seq": 5,
+                "kind": "commit",
+                "name": "post",
+                "agent": "worker",
+                "rule": 0,
+                "call": 1
+              }
+            ]
+          }
+        ],
+        "design": {
+          "name": "attempts",
+          "target": "ledger",
+          "hypothesis": "redacted",
+          "faults": [
+            {
+              "operation": "post",
+              "kind": "defer",
+              "agent": "worker",
+              "chance": 10000,
+              "start": 1,
+              "end": 256,
+              "limit": 1
+            }
+          ],
+          "checks": [
+            {
+              "kind": "max",
+              "metric": "postings",
+              "limit": 2
+            }
+          ],
+          "trials": 1,
+          "seed": 0,
+          "max_calls": 64,
+          "deadline_ms": 300000,
+          "apiVersion": "perturb.dev/v3alpha1"
+        },
+        "verdict": "passed",
+        "manifest": {}
+      }
+    },
+    {
+      "name": "commit-after-the-call-ended",
+      "valid": false,
+      "reason": "The first call did not defer, so it ended when the second call started.",
+      "record": {
+        "apiVersion": "perturb.dev/v3alpha1",
+        "name": "attempts",
+        "target": "ledger",
+        "variant": "custom",
+        "results": [
+          {
+            "trial": 1,
+            "arm": "control",
+            "outcome": "Passed",
+            "issues": [],
+            "metrics": {
+              "postings": 1,
+              "first": 2
+            },
+            "events": [
+              {
+                "seq": 1,
+                "kind": "call",
+                "name": "post",
+                "agent": "worker",
+                "rule": 0
+              },
+              {
+                "seq": 2,
+                "kind": "call",
+                "name": "post",
+                "agent": "worker",
+                "rule": 0
+              },
+              {
+                "seq": 3,
+                "kind": "commit",
+                "name": "post",
+                "agent": "worker",
+                "rule": 0,
+                "call": 1
+              }
+            ]
+          },
+          {
+            "trial": 1,
+            "arm": "treatment",
+            "outcome": "Passed",
+            "issues": [],
+            "metrics": {
+              "postings": 1,
+              "first": 3
+            },
+            "events": [
+              {
+                "seq": 1,
+                "kind": "call",
+                "name": "post",
+                "agent": "worker",
+                "rule": 0
+              },
+              {
+                "seq": 2,
+                "kind": "inject",
+                "name": "defer",
+                "agent": "worker",
+                "rule": 1,
+                "call": 1,
+                "stop": false
+              },
+              {
+                "seq": 3,
+                "kind": "call",
+                "name": "post",
+                "agent": "worker",
+                "rule": 0
+              },
+              {
+                "seq": 4,
+                "kind": "commit",
+                "name": "post",
+                "agent": "worker",
+                "rule": 0,
+                "call": 3
+              },
+              {
+                "seq": 5,
+                "kind": "inject",
+                "name": "response_loss",
+                "agent": "worker",
+                "rule": 2,
+                "call": 3,
+                "stop": true
+              }
+            ]
+          }
+        ],
+        "design": {
+          "name": "attempts",
+          "target": "ledger",
+          "hypothesis": "redacted",
+          "faults": [
+            {
+              "operation": "post",
+              "kind": "defer",
+              "agent": "worker",
+              "chance": 10000,
+              "start": 1,
+              "end": 256,
+              "limit": 1
+            },
+            {
+              "operation": "post",
+              "kind": "response_loss",
+              "invocation": 2,
+              "chance": 10000,
+              "start": 1,
+              "end": 256,
+              "limit": 1
+            }
+          ],
+          "checks": [
+            {
+              "kind": "max",
+              "metric": "postings",
+              "limit": 2
+            }
+          ],
+          "trials": 1,
+          "seed": 0,
+          "max_calls": 64,
+          "deadline_ms": 300000,
+          "apiVersion": "perturb.dev/v3alpha1"
+        },
+        "verdict": "passed",
+        "manifest": {}
+      }
+    },
+    {
+      "name": "fail-that-does-not-stop",
+      "valid": false,
+      "reason": "A fail injection always ends its call.",
+      "record": {
+        "apiVersion": "perturb.dev/v3alpha1",
+        "name": "attempts",
+        "target": "ledger",
+        "variant": "custom",
+        "results": [
+          {
+            "trial": 1,
+            "arm": "control",
+            "outcome": "Passed",
+            "issues": [],
+            "metrics": {
+              "postings": 2,
+              "first": 1
+            },
+            "events": [
+              {
+                "seq": 1,
+                "kind": "call",
+                "name": "post",
+                "agent": "worker",
+                "rule": 0
+              },
+              {
+                "seq": 2,
+                "kind": "commit",
+                "name": "post",
+                "agent": "worker",
+                "rule": 0,
+                "call": 1
+              },
+              {
+                "seq": 3,
+                "kind": "call",
+                "name": "post",
+                "agent": "worker",
+                "rule": 0
+              },
+              {
+                "seq": 4,
+                "kind": "commit",
+                "name": "post",
+                "agent": "worker",
+                "rule": 0,
+                "call": 3
+              }
+            ]
+          },
+          {
+            "trial": 1,
+            "arm": "treatment",
+            "outcome": "Passed",
+            "issues": [],
+            "metrics": {
+              "postings": 1,
+              "first": 4
+            },
+            "events": [
+              {
+                "seq": 1,
+                "kind": "call",
+                "name": "post",
+                "agent": "worker",
+                "rule": 0
+              },
+              {
+                "seq": 2,
+                "kind": "inject",
+                "name": "throttle",
+                "agent": "worker",
+                "rule": 1,
+                "call": 1,
+                "stop": false
+              },
+              {
+                "seq": 3,
+                "kind": "inject",
+                "name": "fail",
+                "agent": "worker",
+                "rule": 2,
+                "call": 1,
+                "stop": false
+              },
+              {
+                "seq": 4,
+                "kind": "call",
+                "name": "post",
+                "agent": "worker",
+                "rule": 0
+              },
+              {
+                "seq": 5,
+                "kind": "commit",
+                "name": "post",
+                "agent": "worker",
+                "rule": 0,
+                "call": 4
+              }
+            ]
+          }
+        ],
+        "design": {
+          "name": "attempts",
+          "target": "ledger",
+          "hypothesis": "redacted",
+          "faults": [
+            {
+              "operation": "post",
+              "kind": "throttle",
+              "chance": 10000,
+              "start": 1,
+              "end": 256,
+              "limit": 1
+            },
+            {
+              "operation": "post",
+              "kind": "fail",
+              "chance": 10000,
+              "start": 1,
+              "end": 256,
+              "limit": 1
+            }
+          ],
+          "checks": [
+            {
+              "kind": "max",
+              "metric": "postings",
+              "limit": 2
+            }
+          ],
+          "trials": 1,
+          "seed": 0,
+          "max_calls": 64,
+          "deadline_ms": 300000,
+          "apiVersion": "perturb.dev/v3alpha1"
+        },
+        "verdict": "passed",
+        "manifest": {}
+      }
+    },
+    {
+      "name": "injection-names-a-later-call",
+      "valid": false,
+      "reason": "The defer injection follows the first call but names the second.",
+      "record": {
+        "apiVersion": "perturb.dev/v3alpha1",
+        "name": "attempts",
+        "target": "ledger",
+        "variant": "custom",
+        "results": [
+          {
+            "trial": 1,
+            "arm": "control",
+            "outcome": "Passed",
+            "issues": [],
+            "metrics": {
+              "postings": 2,
+              "first": 1
+            },
+            "events": [
+              {
+                "seq": 1,
+                "kind": "call",
+                "name": "post",
+                "agent": "worker",
+                "rule": 0
+              },
+              {
+                "seq": 2,
+                "kind": "commit",
+                "name": "post",
+                "agent": "worker",
+                "rule": 0,
+                "call": 1
+              },
+              {
+                "seq": 3,
+                "kind": "call",
+                "name": "post",
+                "agent": "worker",
+                "rule": 0
+              },
+              {
+                "seq": 4,
+                "kind": "commit",
+                "name": "post",
+                "agent": "worker",
+                "rule": 0,
+                "call": 3
+              }
+            ]
+          },
+          {
+            "trial": 1,
+            "arm": "treatment",
+            "outcome": "Passed",
+            "issues": [],
+            "metrics": {
+              "postings": 2,
+              "first": 3
+            },
+            "events": [
+              {
+                "seq": 1,
+                "kind": "call",
+                "name": "post",
+                "agent": "worker",
+                "rule": 0
+              },
+              {
+                "seq": 2,
+                "kind": "inject",
+                "name": "defer",
+                "agent": "worker",
+                "rule": 1,
+                "call": 3,
+                "stop": false
+              },
+              {
+                "seq": 3,
+                "kind": "call",
+                "name": "post",
+                "agent": "worker",
+                "rule": 0
+              },
+              {
+                "seq": 4,
+                "kind": "commit",
+                "name": "post",
+                "agent": "worker",
+                "rule": 0,
+                "call": 3
+              },
+              {
+                "seq": 5,
+                "kind": "inject",
+                "name": "response_loss",
+                "agent": "worker",
+                "rule": 2,
+                "call": 3,
+                "stop": true
+              },
+              {
+                "seq": 6,
+                "kind": "commit",
+                "name": "post",
+                "agent": "worker",
+                "rule": 0,
+                "call": 1
+              }
+            ]
+          }
+        ],
+        "design": {
+          "name": "attempts",
+          "target": "ledger",
+          "hypothesis": "redacted",
+          "faults": [
+            {
+              "operation": "post",
+              "kind": "defer",
+              "agent": "worker",
+              "chance": 10000,
+              "start": 1,
+              "end": 256,
+              "limit": 1
+            },
+            {
+              "operation": "post",
+              "kind": "response_loss",
+              "chance": 10000,
+              "start": 1,
+              "end": 256,
+              "limit": 1
+            }
+          ],
+          "checks": [
+            {
+              "kind": "max",
+              "metric": "postings",
+              "limit": 2
+            }
+          ],
+          "trials": 1,
+          "seed": 0,
+          "max_calls": 64,
+          "deadline_ms": 300000,
+          "apiVersion": "perturb.dev/v3alpha1"
+        },
+        "verdict": "passed",
+        "manifest": {}
+      }
+    },
+    {
+      "name": "loss-names-another-call",
+      "valid": false,
+      "reason": "The response_loss follows the commit of the second call but names the first.",
+      "record": {
+        "apiVersion": "perturb.dev/v3alpha1",
+        "name": "attempts",
+        "target": "ledger",
+        "variant": "custom",
+        "results": [
+          {
+            "trial": 1,
+            "arm": "control",
+            "outcome": "Passed",
+            "issues": [],
+            "metrics": {
+              "postings": 2,
+              "first": 1
+            },
+            "events": [
+              {
+                "seq": 1,
+                "kind": "call",
+                "name": "post",
+                "agent": "worker",
+                "rule": 0
+              },
+              {
+                "seq": 2,
+                "kind": "commit",
+                "name": "post",
+                "agent": "worker",
+                "rule": 0,
+                "call": 1
+              },
+              {
+                "seq": 3,
+                "kind": "call",
+                "name": "post",
+                "agent": "worker",
+                "rule": 0
+              },
+              {
+                "seq": 4,
+                "kind": "commit",
+                "name": "post",
+                "agent": "worker",
+                "rule": 0,
+                "call": 3
+              }
+            ]
+          },
+          {
+            "trial": 1,
+            "arm": "treatment",
+            "outcome": "Passed",
+            "issues": [],
+            "metrics": {
+              "postings": 2,
+              "first": 3
+            },
+            "events": [
+              {
+                "seq": 1,
+                "kind": "call",
+                "name": "post",
+                "agent": "worker",
+                "rule": 0
+              },
+              {
+                "seq": 2,
+                "kind": "inject",
+                "name": "defer",
+                "agent": "worker",
+                "rule": 1,
+                "call": 1,
+                "stop": false
+              },
+              {
+                "seq": 3,
+                "kind": "call",
+                "name": "post",
+                "agent": "worker",
+                "rule": 0
+              },
+              {
+                "seq": 4,
+                "kind": "commit",
+                "name": "post",
+                "agent": "worker",
+                "rule": 0,
+                "call": 3
+              },
+              {
+                "seq": 5,
+                "kind": "inject",
+                "name": "response_loss",
+                "agent": "worker",
+                "rule": 2,
+                "call": 1,
+                "stop": true
+              },
+              {
+                "seq": 6,
+                "kind": "commit",
+                "name": "post",
+                "agent": "worker",
+                "rule": 0,
+                "call": 1
+              }
+            ]
+          }
+        ],
+        "design": {
+          "name": "attempts",
+          "target": "ledger",
+          "hypothesis": "redacted",
+          "faults": [
+            {
+              "operation": "post",
+              "kind": "defer",
+              "agent": "worker",
+              "chance": 10000,
+              "start": 1,
+              "end": 256,
+              "limit": 1
+            },
+            {
+              "operation": "post",
+              "kind": "response_loss",
+              "chance": 10000,
+              "start": 1,
+              "end": 256,
+              "limit": 1
+            }
+          ],
+          "checks": [
+            {
+              "kind": "max",
+              "metric": "postings",
+              "limit": 2
+            }
+          ],
+          "trials": 1,
+          "seed": 0,
+          "max_calls": 64,
+          "deadline_ms": 300000,
+          "apiVersion": "perturb.dev/v3alpha1"
+        },
+        "verdict": "passed",
+        "manifest": {}
+      }
+    },
+    {
+      "name": "loss-beyond-its-limit",
+      "valid": false,
+      "reason": "A second response_loss after the second commit exceeds limit 1, as v1 records it.",
+      "record": {
+        "apiVersion": "perturb.dev/v3alpha1",
+        "name": "attempts",
+        "target": "ledger",
+        "variant": "custom",
+        "results": [
+          {
+            "trial": 1,
+            "arm": "control",
+            "outcome": "Passed",
+            "issues": [],
+            "metrics": {
+              "postings": 2,
+              "first": 1
+            },
+            "events": [
+              {
+                "seq": 1,
+                "kind": "call",
+                "name": "post",
+                "agent": "worker",
+                "rule": 0
+              },
+              {
+                "seq": 2,
+                "kind": "commit",
+                "name": "post",
+                "agent": "worker",
+                "rule": 0,
+                "call": 1
+              },
+              {
+                "seq": 3,
+                "kind": "call",
+                "name": "post",
+                "agent": "worker",
+                "rule": 0
+              },
+              {
+                "seq": 4,
+                "kind": "commit",
+                "name": "post",
+                "agent": "worker",
+                "rule": 0,
+                "call": 3
+              }
+            ]
+          },
+          {
+            "trial": 1,
+            "arm": "treatment",
+            "outcome": "Passed",
+            "issues": [],
+            "metrics": {
+              "postings": 2,
+              "first": 3
+            },
+            "events": [
+              {
+                "seq": 1,
+                "kind": "call",
+                "name": "post",
+                "agent": "worker",
+                "rule": 0
+              },
+              {
+                "seq": 2,
+                "kind": "inject",
+                "name": "defer",
+                "agent": "worker",
+                "rule": 1,
+                "call": 1,
+                "stop": false
+              },
+              {
+                "seq": 3,
+                "kind": "call",
+                "name": "post",
+                "agent": "worker",
+                "rule": 0
+              },
+              {
+                "seq": 4,
+                "kind": "commit",
+                "name": "post",
+                "agent": "worker",
+                "rule": 0,
+                "call": 3
+              },
+              {
+                "seq": 5,
+                "kind": "inject",
+                "name": "response_loss",
+                "agent": "worker",
+                "rule": 2,
+                "call": 3,
+                "stop": true
+              },
+              {
+                "seq": 6,
+                "kind": "commit",
+                "name": "post",
+                "agent": "worker",
+                "rule": 0,
+                "call": 1
+              },
+              {
+                "seq": 7,
+                "kind": "inject",
+                "name": "response_loss",
+                "agent": "worker",
+                "rule": 2,
+                "call": 1,
+                "stop": true
+              }
+            ]
+          }
+        ],
+        "design": {
+          "name": "attempts",
+          "target": "ledger",
+          "hypothesis": "redacted",
+          "faults": [
+            {
+              "operation": "post",
+              "kind": "defer",
+              "agent": "worker",
+              "chance": 10000,
+              "start": 1,
+              "end": 256,
+              "limit": 1
+            },
+            {
+              "operation": "post",
+              "kind": "response_loss",
+              "chance": 10000,
+              "start": 1,
+              "end": 256,
+              "limit": 1
+            }
+          ],
+          "checks": [
+            {
+              "kind": "max",
+              "metric": "postings",
+              "limit": 2
+            }
+          ],
+          "trials": 1,
+          "seed": 0,
+          "max_calls": 64,
+          "deadline_ms": 300000,
+          "apiVersion": "perturb.dev/v3alpha1"
+        },
+        "verdict": "passed",
+        "manifest": {}
+      }
+    },
+    {
+      "name": "custom-continue-without-the-next-injection",
+      "valid": false,
+      "reason": "A custom effect that let the call continue must be followed by the selected fail.",
+      "record": {
+        "apiVersion": "perturb.dev/v3alpha1",
+        "name": "attempts",
+        "target": "ledger",
+        "variant": "custom",
+        "results": [
+          {
+            "trial": 1,
+            "arm": "control",
+            "outcome": "Passed",
+            "issues": [],
+            "metrics": {
+              "postings": 2,
+              "first": 1
+            },
+            "events": [
+              {
+                "seq": 1,
+                "kind": "call",
+                "name": "post",
+                "agent": "worker",
+                "rule": 0
+              },
+              {
+                "seq": 2,
+                "kind": "commit",
+                "name": "post",
+                "agent": "worker",
+                "rule": 0,
+                "call": 1
+              },
+              {
+                "seq": 3,
+                "kind": "call",
+                "name": "post",
+                "agent": "worker",
+                "rule": 0
+              },
+              {
+                "seq": 4,
+                "kind": "commit",
+                "name": "post",
+                "agent": "worker",
+                "rule": 0,
+                "call": 3
+              }
+            ]
+          },
+          {
+            "trial": 1,
+            "arm": "treatment",
+            "outcome": "Passed",
+            "issues": [],
+            "metrics": {
+              "postings": 0,
+              "first": 0
+            },
+            "events": [
+              {
+                "seq": 1,
+                "kind": "call",
+                "name": "post",
+                "agent": "worker",
+                "rule": 0
+              },
+              {
+                "seq": 2,
+                "kind": "inject",
+                "name": "throttle",
+                "agent": "worker",
+                "rule": 1,
+                "call": 1,
+                "stop": false
+              },
+              {
+                "seq": 3,
+                "kind": "call",
+                "name": "post",
+                "agent": "worker",
+                "rule": 0
+              },
+              {
+                "seq": 4,
+                "kind": "inject",
+                "name": "fail",
+                "agent": "worker",
+                "rule": 2,
+                "call": 3,
+                "stop": true
+              }
+            ]
+          }
+        ],
+        "design": {
+          "name": "attempts",
+          "target": "ledger",
+          "hypothesis": "redacted",
+          "faults": [
+            {
+              "operation": "post",
+              "kind": "throttle",
+              "chance": 10000,
+              "start": 1,
+              "end": 256,
+              "limit": 1
+            },
+            {
+              "operation": "post",
+              "kind": "fail",
+              "chance": 10000,
+              "start": 1,
+              "end": 256,
+              "limit": 1
+            }
+          ],
+          "checks": [
+            {
+              "kind": "max",
+              "metric": "postings",
+              "limit": 2
+            }
+          ],
+          "trials": 1,
+          "seed": 0,
+          "max_calls": 64,
+          "deadline_ms": 300000,
+          "apiVersion": "perturb.dev/v3alpha1"
+        },
+        "verdict": "passed",
+        "manifest": {}
+      }
+    },
+    {
+      "name": "commit-without-a-call",
+      "valid": false,
+      "reason": "A v3alpha1 commit names its call.",
+      "record": {
+        "apiVersion": "perturb.dev/v3alpha1",
+        "name": "attempts",
+        "target": "ledger",
+        "variant": "custom",
+        "results": [
+          {
+            "trial": 1,
+            "arm": "control",
+            "outcome": "Passed",
+            "issues": [],
+            "metrics": {
+              "postings": 2,
+              "first": 1
+            },
+            "events": [
+              {
+                "seq": 1,
+                "kind": "call",
+                "name": "post",
+                "agent": "worker",
+                "rule": 0
+              },
+              {
+                "seq": 2,
+                "kind": "commit",
+                "name": "post",
+                "agent": "worker",
+                "rule": 0,
+                "call": 1
+              },
+              {
+                "seq": 3,
+                "kind": "call",
+                "name": "post",
+                "agent": "worker",
+                "rule": 0
+              },
+              {
+                "seq": 4,
+                "kind": "commit",
+                "name": "post",
+                "agent": "worker",
+                "rule": 0,
+                "call": 3
+              }
+            ]
+          },
+          {
+            "trial": 1,
+            "arm": "treatment",
+            "outcome": "Passed",
+            "issues": [],
+            "metrics": {
+              "postings": 2,
+              "first": 3
+            },
+            "events": [
+              {
+                "seq": 1,
+                "kind": "call",
+                "name": "post",
+                "agent": "worker",
+                "rule": 0
+              },
+              {
+                "seq": 2,
+                "kind": "inject",
+                "name": "defer",
+                "agent": "worker",
+                "rule": 1,
+                "call": 1,
+                "stop": false
+              },
+              {
+                "seq": 3,
+                "kind": "call",
+                "name": "post",
+                "agent": "worker",
+                "rule": 0
+              },
+              {
+                "seq": 4,
+                "kind": "commit",
+                "name": "post",
+                "agent": "worker",
+                "rule": 0
+              },
+              {
+                "seq": 5,
+                "kind": "commit",
+                "name": "post",
+                "agent": "worker",
+                "rule": 0,
+                "call": 1
+              }
+            ]
+          }
+        ],
+        "design": {
+          "name": "attempts",
+          "target": "ledger",
+          "hypothesis": "redacted",
+          "faults": [
+            {
+              "operation": "post",
+              "kind": "defer",
+              "agent": "worker",
+              "chance": 10000,
+              "start": 1,
+              "end": 256,
+              "limit": 1
+            }
+          ],
+          "checks": [
+            {
+              "kind": "max",
+              "metric": "postings",
+              "limit": 2
+            }
+          ],
+          "trials": 1,
+          "seed": 0,
+          "max_calls": 64,
+          "deadline_ms": 300000,
+          "apiVersion": "perturb.dev/v3alpha1"
+        },
+        "verdict": "passed",
+        "manifest": {}
+      }
+    },
+    {
+      "name": "call-with-a-stop",
+      "valid": false,
+      "reason": "Only injections state whether they ended their call.",
+      "record": {
+        "apiVersion": "perturb.dev/v3alpha1",
+        "name": "attempts",
+        "target": "ledger",
+        "variant": "custom",
+        "results": [
+          {
+            "trial": 1,
+            "arm": "control",
+            "outcome": "Passed",
+            "issues": [],
+            "metrics": {
+              "postings": 2,
+              "first": 1
+            },
+            "events": [
+              {
+                "seq": 1,
+                "kind": "call",
+                "name": "post",
+                "agent": "worker",
+                "rule": 0
+              },
+              {
+                "seq": 2,
+                "kind": "commit",
+                "name": "post",
+                "agent": "worker",
+                "rule": 0,
+                "call": 1
+              },
+              {
+                "seq": 3,
+                "kind": "call",
+                "name": "post",
+                "agent": "worker",
+                "rule": 0
+              },
+              {
+                "seq": 4,
+                "kind": "commit",
+                "name": "post",
+                "agent": "worker",
+                "rule": 0,
+                "call": 3
+              }
+            ]
+          },
+          {
+            "trial": 1,
+            "arm": "treatment",
+            "outcome": "Passed",
+            "issues": [],
+            "metrics": {
+              "postings": 2,
+              "first": 3
+            },
+            "events": [
+              {
+                "seq": 1,
+                "kind": "call",
+                "name": "post",
+                "agent": "worker",
+                "rule": 0,
+                "stop": false
+              },
+              {
+                "seq": 2,
+                "kind": "inject",
+                "name": "defer",
+                "agent": "worker",
+                "rule": 1,
+                "call": 1,
+                "stop": false
+              },
+              {
+                "seq": 3,
+                "kind": "call",
+                "name": "post",
+                "agent": "worker",
+                "rule": 0
+              },
+              {
+                "seq": 4,
+                "kind": "commit",
+                "name": "post",
+                "agent": "worker",
+                "rule": 0,
+                "call": 3
+              },
+              {
+                "seq": 5,
+                "kind": "commit",
+                "name": "post",
+                "agent": "worker",
+                "rule": 0,
+                "call": 1
+              }
+            ]
+          }
+        ],
+        "design": {
+          "name": "attempts",
+          "target": "ledger",
+          "hypothesis": "redacted",
+          "faults": [
+            {
+              "operation": "post",
+              "kind": "defer",
+              "agent": "worker",
+              "chance": 10000,
+              "start": 1,
+              "end": 256,
+              "limit": 1
+            }
+          ],
+          "checks": [
+            {
+              "kind": "max",
+              "metric": "postings",
+              "limit": 2
+            }
+          ],
+          "trials": 1,
+          "seed": 0,
+          "max_calls": 64,
+          "deadline_ms": 300000,
+          "apiVersion": "perturb.dev/v3alpha1"
+        },
+        "verdict": "passed",
+        "manifest": {}
+      }
+    },
+    {
+      "name": "design-in-another-contract",
+      "valid": false,
+      "reason": "A v3alpha1 record holds a v3alpha1 design.",
+      "record": {
+        "apiVersion": "perturb.dev/v3alpha1",
+        "name": "attempts",
+        "target": "ledger",
+        "variant": "custom",
+        "results": [
+          {
+            "trial": 1,
+            "arm": "control",
+            "outcome": "Passed",
+            "issues": [],
+            "metrics": {
+              "postings": 2,
+              "first": 1
+            },
+            "events": [
+              {
+                "seq": 1,
+                "kind": "call",
+                "name": "post",
+                "agent": "worker",
+                "rule": 0
+              },
+              {
+                "seq": 2,
+                "kind": "commit",
+                "name": "post",
+                "agent": "worker",
+                "rule": 0,
+                "call": 1
+              },
+              {
+                "seq": 3,
+                "kind": "call",
+                "name": "post",
+                "agent": "worker",
+                "rule": 0
+              },
+              {
+                "seq": 4,
+                "kind": "commit",
+                "name": "post",
+                "agent": "worker",
+                "rule": 0,
+                "call": 3
+              }
+            ]
+          },
+          {
+            "trial": 1,
+            "arm": "treatment",
+            "outcome": "Passed",
+            "issues": [],
+            "metrics": {
+              "postings": 2,
+              "first": 3
+            },
+            "events": [
+              {
+                "seq": 1,
+                "kind": "call",
+                "name": "post",
+                "agent": "worker",
+                "rule": 0
+              },
+              {
+                "seq": 2,
+                "kind": "inject",
+                "name": "defer",
+                "agent": "worker",
+                "rule": 1,
+                "call": 1,
+                "stop": false
+              },
+              {
+                "seq": 3,
+                "kind": "call",
+                "name": "post",
+                "agent": "worker",
+                "rule": 0
+              },
+              {
+                "seq": 4,
+                "kind": "commit",
+                "name": "post",
+                "agent": "worker",
+                "rule": 0,
+                "call": 3
+              },
+              {
+                "seq": 5,
+                "kind": "commit",
+                "name": "post",
+                "agent": "worker",
+                "rule": 0,
+                "call": 1
+              }
+            ]
+          }
+        ],
+        "design": {
+          "name": "attempts",
+          "target": "ledger",
+          "hypothesis": "redacted",
+          "faults": [
+            {
+              "operation": "post",
+              "kind": "defer",
+              "agent": "worker",
+              "chance": 10000,
+              "start": 1,
+              "end": 256,
+              "limit": 1
+            }
+          ],
+          "checks": [
+            {
+              "kind": "max",
+              "metric": "postings",
+              "limit": 2
+            }
+          ],
+          "trials": 1,
+          "seed": 0,
+          "max_calls": 64,
+          "deadline_ms": 300000,
+          "apiVersion": "perturb.dev/v1"
+        },
+        "verdict": "passed",
+        "manifest": {}
+      }
+    },
+    {
+      "name": "v1-record-with-call-fields",
+      "valid": false,
+      "reason": "A v1 record has no call or stop fields.",
+      "record": {
+        "apiVersion": "perturb.dev/v1",
+        "name": "attempts",
+        "target": "ledger",
+        "variant": "custom",
+        "results": [
+          {
+            "trial": 1,
+            "arm": "control",
+            "outcome": "Passed",
+            "issues": [],
+            "metrics": {
+              "postings": 2,
+              "first": 1
+            },
+            "events": [
+              {
+                "seq": 1,
+                "kind": "call",
+                "name": "post",
+                "agent": "worker",
+                "rule": 0
+              },
+              {
+                "seq": 2,
+                "kind": "commit",
+                "name": "post",
+                "agent": "worker",
+                "rule": 0,
+                "call": 1
+              },
+              {
+                "seq": 3,
+                "kind": "call",
+                "name": "post",
+                "agent": "worker",
+                "rule": 0
+              },
+              {
+                "seq": 4,
+                "kind": "commit",
+                "name": "post",
+                "agent": "worker",
+                "rule": 0,
+                "call": 3
+              }
+            ]
+          },
+          {
+            "trial": 1,
+            "arm": "treatment",
+            "outcome": "Passed",
+            "issues": [],
+            "metrics": {
+              "postings": 2,
+              "first": 3
+            },
+            "events": [
+              {
+                "seq": 1,
+                "kind": "call",
+                "name": "post",
+                "agent": "worker",
+                "rule": 0
+              },
+              {
+                "seq": 2,
+                "kind": "inject",
+                "name": "defer",
+                "agent": "worker",
+                "rule": 1,
+                "call": 1,
+                "stop": false
+              },
+              {
+                "seq": 3,
+                "kind": "call",
+                "name": "post",
+                "agent": "worker",
+                "rule": 0
+              },
+              {
+                "seq": 4,
+                "kind": "commit",
+                "name": "post",
+                "agent": "worker",
+                "rule": 0,
+                "call": 3
+              },
+              {
+                "seq": 5,
+                "kind": "commit",
+                "name": "post",
+                "agent": "worker",
+                "rule": 0,
+                "call": 1
+              }
+            ]
+          }
+        ],
+        "design": {
+          "name": "attempts",
+          "target": "ledger",
+          "hypothesis": "redacted",
+          "faults": [
+            {
+              "operation": "post",
+              "kind": "defer",
+              "agent": "worker",
+              "chance": 10000,
+              "start": 1,
+              "end": 256,
+              "limit": 1
+            }
+          ],
+          "checks": [
+            {
+              "kind": "max",
+              "metric": "postings",
+              "limit": 2
+            }
+          ],
+          "trials": 1,
+          "seed": 0,
+          "max_calls": 64,
+          "deadline_ms": 300000,
+          "apiVersion": "perturb.dev/v1"
+        },
+        "verdict": "passed",
+        "manifest": {}
+      }
+    }
+  ]
+}

@@ -321,6 +321,28 @@ await trial.GatherAsync(ct => Add("tea", ct), ct => Add("milk", ct));
 
 The built-in `cart` scenario and [`experiments/cart.json`](../experiments/cart.json) are a complete example: the broken agent saves blindly and loses an item; the fixed agent saves only if the cart is still the version it loaded and otherwise loads again. [ADR 0011](adr/0011-concurrent-calls.md) records the design.
 
+## Name the attempt (opt-in v3alpha1)
+
+A `v1` record does not say which call a commit or an injection belongs to, or whether a custom fault ended its call. Set `"apiVersion": "perturb.dev/v3alpha1"` in a definition (the fields are the same) and its runs record both: every `inject` and `commit` event has `call`, the `seq` of its `call` event, and every `inject` has `stop`. A deferred write that commits after a later call is attributed exactly, a custom handler that fails its call no longer makes the readers expect the call's later rules, and a `response_loss` rule's `limit` is consumed when the write commits, so two deferred writes cannot both lose their reply under `limit: 1`. Inside an operation, `session.attempt` (Python) and `trial.Attempt` (C#) return that `call` value, so a simulator can store which attempt changed its state:
+
+```python
+async def post():
+    ledger.append(session.attempt)
+    return Receipt(None, True)
+
+await session.write("post", post, agent="worker")
+```
+
+```csharp
+await trial.WriteAsync("post", _ =>
+{
+    ledger.Add(trial.Attempt!.Value);
+    return Task.FromResult(new Receipt<bool>(true, true));
+}, "worker");
+```
+
+In code, `Experiment.parse` / `Experiment.Parse` keep the version, Python `Experiment(..., api_version=V3)` (with `perturb.model.V3`) and C# `Experiment.Create(..., apiVersion: Experiment.V3)` build one, and `definition()` / `Definition()` write it back. A definition never converts into or out of `v3alpha1`; pools and comparisons refuse to mix it with `v1`, and exploration refuses it for now. The contract is unreleased and may change until 2.0.0-rc1 ([contract](../spec/contract.md#attempt-evidence-v3alpha1), [#33](https://github.com/yoichiozaki/perturb/issues/33)).
+
 ## SDK retry defaults
 
 The Python `openai` SDK makes 3 attempts by default; the OpenAI .NET SDK makes 4. With `rate_limit` limited to 3 invocations, the Python agent gets an error and the .NET agent succeeds on its fourth attempt. To make one experiment mean the same thing in both languages, set the retry count explicitly (`max_retries=2` in Python, `new ClientRetryPolicy(2)` in .NET) and record it in the manifest.

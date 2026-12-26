@@ -433,7 +433,7 @@ def verify_bounds():
             assurance = left["assurance"]
             assert reason in (assurance["verdict"], assurance["reason"]), assurance
             print("Bound 5%:", records[0], json.dumps(assurance))
-        for name, cli in (("python", PY), ("dotnet", CS)):
+        for cli in (PY, CS):
             for bad in (("--bound", "9"), ("--bound", "0.5"), ("--confidence", "9900")):
                 invoke(
                     cli,
@@ -751,6 +751,49 @@ def verify_semantic_profiles():
     )
 
 
+def verify_attempts():
+    """Run every built-in definition as perturb.dev/v3alpha1 in both CLIs.
+
+    The records must match across runtimes and, without their call and stop
+    fields, match the v1 records of the same definition: the built-in scenarios
+    never let deferred writes exceed a response_loss limit.
+    """
+    for path in sorted(Path("experiments").glob("*.json")):
+        plan = json.loads(path.read_bytes())
+        plan["apiVersion"] = "perturb.dev/v3alpha1"
+        target = OUT / f"attempts-{path.stem}.json"
+        target.write_text(json.dumps(plan), encoding="utf-8")
+        for variant in ("broken", "fixed"):
+            rows = compare(target, variant, int(variant == "broken"))
+            before = json.loads(
+                (OUT / "python" / path.stem / variant / "run.json").read_bytes()
+            )["results"]
+            stripped = [
+                {
+                    **row,
+                    "events": [
+                        {k: v for k, v in e.items() if k not in ("call", "stop")}
+                        for e in row["events"]
+                    ],
+                }
+                for row in rows
+            ]
+            assert stripped == before, (path, variant)
+            owned = [
+                e
+                for r in rows
+                for e in r["events"]
+                if e["kind"] in ("inject", "commit")
+            ]
+            assert owned and all(
+                r["events"][e["call"] - 1]["kind"] == "call"
+                for r in rows
+                for e in r["events"]
+                if "call" in e
+            ), (path, variant)
+    print("v3alpha1 records of every built-in definition match across runtimes and v1")
+
+
 def main():
     Draft202012Validator.check_schema(PLAN)
     Draft202012Validator.check_schema(SCHEMA)
@@ -782,6 +825,7 @@ def main():
         )
     reject_impossible_records()
     verify_terminal_rules()
+    verify_attempts()
     verify_mixed_statistics()
     verify_pools()
     verify_bounds()

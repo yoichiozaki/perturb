@@ -25,7 +25,7 @@ from .engine import (
     _killed,
     _run,
 )
-from .model import VERSION, Capability, Experiment, Fault, integer
+from .model import V3, VERSION, Capability, Experiment, Fault, integer
 
 MAX_DEPTH = 16
 MAX_BUDGET = 10000
@@ -185,7 +185,7 @@ def _row(row: Trial) -> dict[str, object]:
         "outcome": row.outcome,
         "issues": list(row.issues),
         "metrics": dict(sorted(row.metrics.items())),
-        "events": [asdict(e) for e in row.events],
+        "events": [e.document() for e in row.events],
     }
 
 
@@ -357,6 +357,10 @@ async def explore(
     """
     depth = _bounded("depth", depth, MAX_DEPTH)
     budget = _bounded("budget", budget, MAX_BUDGET)
+    if plan.api_version == V3:
+        raise ValueError(
+            f"Exploration does not support {V3} yet; explore the v1 definition"
+        )
 
     async def execute(
         design: Experiment,

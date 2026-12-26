@@ -19,6 +19,7 @@ The wire format has its own version, separate from the package version:
 | `perturb.dev/v1alpha1` | 0.1.0 | 0.1.0 and 1.x |
 | `perturb.dev/v1` | 1.x | 1.x |
 | `perturb.dev/v2` | Unreleased, explicit semantic API only | Matching semantic readers only |
+| `perturb.dev/v3alpha1` | Unreleased, definitions that opt in | Readers from this change on |
 
 To adopt [v2](../spec/contract.md#semantic-evidence-v2), retain historical records and run a new experiment with a versioned profile, instrumented producers and a fresh control. Do not relabel old metrics. Use `semantic verify` for a run and `semantic verify-search` for a catalog result. V1 statistics, comparison and pooling do not consume these files. A profile change is a new design even when trial counts and host labels match. The only changed existing Python signature adds an optional keyword-only `proposal` to `FaultTransport`; .NET adds an opt-in property without changing its constructor.
 
@@ -56,7 +57,13 @@ Regenerate derived explorations rather than editing them. With passing controls 
 
 ### Commit binding (unreleased)
 
-No definition, event, outcome, signature or record shape changes. Readers now accept a valid record in which a younger held call of an operation and agent committed, or in which the current call did not commit and a held call did; earlier readers refused it. They bind a commit to the call whose `response_loss` selection matches the following event. A record accepted before is judged identically: the binding chosen for every commit is the same. Two calls with the same operation, agent and selection remain indistinguishable in v1; [`perturb.dev/v3alpha1`](adr/0020-road-to-2.md) will record the attempt.
+No definition, event, outcome, signature or record shape changes. Readers now accept a valid record in which a younger held call of an operation and agent committed, or in which the current call did not commit and a held call did; earlier readers refused it. They bind a commit to the call whose `response_loss` selection matches the following event. A record accepted before is judged identically: the binding chosen for every commit is the same. Two calls with the same operation, agent and selection remain indistinguishable in v1; [`perturb.dev/v3alpha1`](#attempt-evidence-unreleased) records the attempt.
+
+### Attempt evidence (unreleased)
+
+`perturb.dev/v3alpha1` is opt-in: a `v1` definition, record, event or verdict does not change, and `v1` records are written byte for byte as before. A definition that states `v3alpha1` has the same fields; its records add `call` to `inject` and `commit` events and `stop` to `inject` events ([contract](../spec/contract.md#attempt-evidence-v3alpha1)). One execution rule differs: a `response_loss` rule's `limit` is consumed at commit, so deferred writes that all selected a `limit: 1` rule lose one reply instead of one each. Earlier readers reject `v3alpha1` definitions and records as unknown versions. To migrate a definition, change its `apiVersion` and run it again; never relabel a record. Pools and comparisons refuse to mix the two versions.
+
+Public API changes, all additive except one: Python `Experiment` gains a last field `api_version` (default `perturb.dev/v1`), `Event` gains `call` and `stop` with defaults and a `document()` method, `Session` gains `attempt`, and `perturb.model` gains `V3`. C# `Experiment` gains `V3` and `ApiVersion`, `Experiment.Create` an overload with a last optional `apiVersion` parameter (the 1.x signature remains, so compiled callers keep binding to it), `TraceEvent` init-only `Call` and `Stop`, and `Trial` gains `Attempt`. `Experiment.Definition(redact, version)` now takes `string? version = null`, meaning the definition's own version: source compatible, but a compiled caller that relied on the old default passes `perturb.dev/v1` explicitly, which a `v3alpha1` definition refuses. Python `Experiment.definition(version=None)` changed the same way. Exploration (`explore`, `Runner.ExploreAsync`) refuses `v3alpha1` definitions until it can carry the attempt into findings.
 
 ## Migrating from 0.1.0
 

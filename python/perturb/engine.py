@@ -8,7 +8,7 @@ import platform
 import time
 from collections.abc import Awaitable, Callable, Coroutine, Mapping
 from contextvars import ContextVar
-from dataclasses import asdict, dataclass, field, replace
+from dataclasses import dataclass, field, replace
 from functools import wraps
 from types import MappingProxyType
 from typing import (
@@ -25,6 +25,7 @@ from typing import (
 from .model import (
     LEGACY,
     SDK_VERSION,
+    V3,
     VERSION,
     Capability,
     Check,
@@ -70,6 +71,24 @@ class Event:
     name: str
     agent: str
     rule: int = 0
+    # perturb.dev/v3alpha1 only: the seq of the call an injection or commit
+    # belongs to, and whether an injection ended that call.
+    call: int = 0
+    stop: bool | None = None
+
+    def document(self, attempts: bool = False) -> dict[str, object]:
+        doc: dict[str, object] = {
+            "seq": self.seq,
+            "kind": self.kind,
+            "name": self.name,
+            "agent": self.agent,
+            "rule": self.rule,
+        }
+        if attempts and self.kind in ("inject", "commit"):
+            doc["call"] = self.call
+            if self.kind == "inject":
+                doc["stop"] = self.stop
+        return doc
 
 
 @dataclass(frozen=True)
@@ -109,7 +128,7 @@ class Run:
                     "outcome": row.outcome,
                     "issues": list(row.issues),
                     "metrics": dict(row.metrics),
-                    "events": [asdict(e) for e in row.events],
+                    "events": [e.document(self.api_version == V3) for e in row.events],
                 }
                 for row in self.results
             ],
@@ -227,6 +246,9 @@ class _Schedule:
         self._counts = [0] * len(self.faults)
         self.hits = [0] * len(self.faults)
         self.calls = 0
+        # v3alpha1 consumes a response_loss limit when the write commits, not
+        # when it is called, so deferred writes cannot exceed it.
+        self.at_commit = plan.api_version == V3
 
     def enter(self, name: str, agent: str) -> list[tuple[int, Fault]]:
         self.calls += 1
@@ -245,11 +267,26 @@ class _Schedule:
             if (
                 fault.invocation in (None, self._counts[idx])
                 and fault.start <= self.calls <= fault.end
-                and self.hits[idx] < fault.limit
+                and (
+                    self.hits[idx] < fault.limit
+                    or (self.at_commit and fault.kind == "response_loss")
+                )
                 and sample < fault.chance
             ):
                 selected.append((idx, fault))
         return selected
+
+    def lost(self, rules: list[tuple[int, Fault]]) -> int | None:
+        """The response_loss rule a committing call applies, if any."""
+        return next(
+            (
+                idx
+                for idx, f in rules
+                if f.kind == "response_loss"
+                and (not self.at_commit or self.hits[idx] < f.limit)
+            ),
+            None,
+        )
 
 
 class _Facts:
@@ -343,7 +380,7 @@ class Session:
         self._aborted = False
         self._failure: BaseException | None = None
         self._lock = asyncio.Lock()
-        self._executing = ContextVar("dispatch", default=False)
+        self._executing: ContextVar[int] = ContextVar("dispatch", default=0)
         self._member: ContextVar[tuple[_Group, int] | None] = ContextVar(
             "member", default=None
         )
@@ -410,6 +447,13 @@ class Session:
     @property
     def treatment(self) -> bool:
         return bool(self._schedule.faults)
+
+    @property
+    def attempt(self) -> int | None:
+        """The attempt the current operation belongs to: the seq of its call
+        event, or None outside an operation. A simulator can store it with an
+        effect so that a check can tell which attempt changed its state."""
+        return self._executing.get() or None
 
     @property
     def number(self) -> int:
@@ -500,10 +544,22 @@ class Session:
             raise ExperimentStopped
         return self._close()
 
-    def _emit(self, kind: str, name: str, agent: str, rule: int = 0) -> None:
+    def _emit(
+        self,
+        kind: str,
+        name: str,
+        agent: str,
+        rule: int = 0,
+        call: int = 0,
+        stop: bool | None = None,
+    ) -> None:
         if len(self._events) >= 2048:
             self.stop()
-        self._events.append(Event(len(self._events) + 1, kind, name, agent, rule))
+        if not self._schedule.at_commit:
+            call, stop = 0, None
+        self._events.append(
+            Event(len(self._events) + 1, kind, name, agent, rule, call, stop)
+        )
 
     def mark(self, name: str, *, agent: str = "agent") -> None:
         """Record a state that rules (``after``) and checks can refer to."""
@@ -621,7 +677,8 @@ class Session:
         self._guard()
         if self._schedule.calls >= self._plan.max_calls or len(self._events) > 2028:
             self.stop()
-        token = self._executing.set(True)
+        call = len(self._events) + 1
+        token = self._executing.set(call)
         try:
             self._emit("call", name, label(agent))
             facts = _Facts(
@@ -637,10 +694,19 @@ class Session:
                 if f.kind == "response_loss":
                     continue
                 self._schedule.hits[idx] += 1
-                self._emit("inject", f.kind, agent, idx + 1)
+                # A custom effect ends the call unless its handler says continue.
+                self._emit(
+                    "inject",
+                    f.kind,
+                    agent,
+                    idx + 1,
+                    call,
+                    f.kind not in ("delay", "defer"),
+                )
                 if f.kind == "defer":
                     deferred = True
                 elif f.kind in self._interventions:
+                    injection = len(self._events) - 1
                     context = FaultContext(
                         f, self._trial, idx + 1, self._schedule.calls, agent
                     )
@@ -659,6 +725,10 @@ class Session:
                                 f"The handler for {f.kind!r} must return "
                                 f"'continue' or 'fail', not {effect!r}"
                             )
+                        )
+                    if self._schedule.at_commit:
+                        self._events[injection] = replace(
+                            self._events[injection], stop=False
                         )
                 elif f.ms is not None:
                     await asyncio.sleep(f.ms / 1000)
@@ -691,13 +761,15 @@ class Session:
                         )
                     )
                 if result.committed:
-                    self._emit("commit", name, agent)
+                    self._emit("commit", name, agent, call=call)
                     facts.committed = True
-                    for idx, f in rules:
-                        if f.kind == "response_loss":
-                            self._schedule.hits[idx] += 1
-                            self._emit("inject", f.kind, agent, idx + 1)
-                            raise Injected(f.kind)
+                    lost = self._schedule.lost(rules)
+                    if lost is not None:
+                        self._schedule.hits[lost] += 1
+                        self._emit(
+                            "inject", "response_loss", agent, lost + 1, call, True
+                        )
+                        raise Injected("response_loss")
             return result
         finally:
             self._executing.reset(token)
@@ -895,7 +967,15 @@ async def _run(
     design = replace(plan, hypothesis="redacted")
 
     def finished() -> Run:
-        return Run(plan.name, target, variant, tuple(rows), design, provenance)
+        return Run(
+            plan.name,
+            target,
+            variant,
+            tuple(rows),
+            design,
+            provenance,
+            plan.api_version,
+        )
 
     for number in range(1, plan.trials + 1):
         for arm in ("control", "treatment"):

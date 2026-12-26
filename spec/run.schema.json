@@ -3,21 +3,40 @@
   "title":"Perturb built-in run",
   "type":"object","additionalProperties":false,
   "required":["apiVersion","name","target","variant","design","results"],
-  "if":{"properties":{"apiVersion":{"const":"perturb.dev/v1"}}},
-  "then":{"required":["manifest"],"properties":{"design":{"required":["deadline_ms"],"properties":{"apiVersion":{"const":"perturb.dev/v1"}}}}},
-  "else":{"not":{"anyOf":[{"required":["manifest"]},{"required":["verdict"]}]},"properties":{
-    "design":{"properties":{"apiVersion":{"const":"perturb.dev/v1alpha1"}}},
-    "results":{"items":{"properties":{"events":{"items":{"properties":{"kind":{"not":{"const":"note"}}}}}}}}
-  }},
+  "allOf":[
+    {"if":{"properties":{"apiVersion":{"const":"perturb.dev/v1alpha1"}}},
+     "then":{"not":{"anyOf":[{"required":["manifest"]},{"required":["verdict"]}]},"properties":{
+       "design":{"properties":{"apiVersion":{"const":"perturb.dev/v1alpha1"}}},
+       "results":{"items":{"properties":{"events":{"items":{"properties":{"kind":{"not":{"const":"note"}}}}}}}}
+     }},
+     "else":{"required":["manifest"],"properties":{"design":{"required":["deadline_ms"]}}}},
+    {"if":{"properties":{"apiVersion":{"const":"perturb.dev/v1"}}},
+     "then":{"properties":{"design":{"properties":{"apiVersion":{"const":"perturb.dev/v1"}}}}}},
+    {"if":{"properties":{"apiVersion":{"const":"perturb.dev/v3alpha1"}}},
+     "then":{"properties":{
+       "design":{"properties":{"apiVersion":{"const":"perturb.dev/v3alpha1"}}},
+       "results":{"items":{"properties":{"events":{"items":{"$ref":"#/$defs/attempt"}}}}}
+     }},
+     "else":{"properties":{"results":{"items":{"properties":{"events":{"items":{"not":{"anyOf":[{"required":["call"]},{"required":["stop"]}]}}}}}}}}}
+  ],
   "properties":{
-    "apiVersion":{"enum":["perturb.dev/v1","perturb.dev/v1alpha1"]},
-    "verdict":{"enum":["passed","violation","incomplete"],"description":"v1 only. Derived from the rows and verified by readers: passed (exit 0), violation (an arm is Failed, exit 1) or incomplete (exit 3). Records written by 1.0.0 omit it."},
+    "apiVersion":{"enum":["perturb.dev/v1","perturb.dev/v1alpha1","perturb.dev/v3alpha1"]},
+    "verdict":{"enum":["passed","violation","incomplete"],"description":"v1 and v3alpha1. Derived from the rows and verified by readers: passed (exit 0), violation (an arm is Failed, exit 1) or incomplete (exit 3). Records written by 1.0.0 omit it."},
     "manifest":{"type":"object","maxProperties":40,"propertyNames":{"$ref":"#/$defs/label"},"additionalProperties":{"type":"string","pattern":"^[ -~]{1,128}(?!\\n)$"},"description":"Provenance labels. Keys starting with perturb. are written by the SDK."},
     "name":{"$ref":"#/$defs/label"},"target":{"$ref":"#/$defs/label"},"variant":{"$ref":"#/$defs/label"},
     "design":{"$ref":"experiment.schema.json","required":["max_calls"],"properties":{"hypothesis":{"const":"redacted"},"faults":{"items":{"required":["chance","start","end","limit"]}}}},
     "results":{"type":"array","minItems":1,"maxItems":200,"items":{"$ref":"#/$defs/row"}}
   },
   "$defs":{
+    "attempt":{
+      "if":{"properties":{"kind":{"const":"inject"}}},
+      "then":{"required":["call","stop"]},
+      "else":{
+        "if":{"properties":{"kind":{"const":"commit"}}},
+        "then":{"required":["call"],"not":{"required":["stop"]}},
+        "else":{"not":{"anyOf":[{"required":["call"]},{"required":["stop"]}]}}
+      }
+    },
     "label":{"type":"string","pattern":"^[A-Za-z][A-Za-z0-9_.-]{0,63}(?!\\n)$"},
     "row":{
       "type":"object","additionalProperties":false,"required":["trial","arm","outcome","issues","metrics","events"],
@@ -38,7 +57,9 @@
             "seq":{"type":"integer","minimum":1,"maximum":2048},
             "kind":{"enum":["mark","call","commit","inject","note"],"description":"note (v1 only) is a diagnostic that rules and checks ignore"},
             "name":{"$ref":"#/$defs/label"},"agent":{"$ref":"#/$defs/label"},
-            "rule":{"type":"integer","minimum":0,"maximum":16}
+            "rule":{"type":"integer","minimum":0,"maximum":16},
+            "call":{"type":"integer","minimum":1,"maximum":2047,"description":"v3alpha1 only: the seq of the call event an inject or commit belongs to"},
+            "stop":{"type":"boolean","description":"v3alpha1 only: whether an inject ended its call"}
           }
         }}
       }

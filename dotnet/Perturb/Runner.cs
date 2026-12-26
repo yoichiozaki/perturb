@@ -122,7 +122,7 @@ public sealed partial class Runner
         }
         return Finish();
 
-        Run Finish() => new(Experiment.Version, experiment.Name, experiment.Target, variant, results.AsReadOnly(),
+        Run Finish() => new(experiment.ApiVersion, experiment.Name, experiment.Target, variant, results.AsReadOnly(),
             experiment.Definition(redact: true))
         {
             Manifest = provenance

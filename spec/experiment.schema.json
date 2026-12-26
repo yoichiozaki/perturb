@@ -1,10 +1,10 @@
 {
   "$schema":"https://json-schema.org/draft/2020-12/schema",
-  "title":"Perturb experiment (perturb.dev/v1; perturb.dev/v1alpha1 accepted for migration)",
+  "title":"Perturb experiment (perturb.dev/v1; perturb.dev/v1alpha1 accepted for migration; perturb.dev/v3alpha1 opts into attempt evidence)",
   "type":"object","additionalProperties":false,
   "required":["apiVersion","name","target","trials","seed","hypothesis","faults","checks"],
   "properties":{
-    "apiVersion":{"enum":["perturb.dev/v1","perturb.dev/v1alpha1"]},
+    "apiVersion":{"enum":["perturb.dev/v1","perturb.dev/v1alpha1","perturb.dev/v3alpha1"]},
     "name":{"$ref":"#/$defs/label"},"target":{"$ref":"#/$defs/label"},
     "hypothesis":{"type":"string","pattern":"^[ -~]*[!-~][ -~]*(?!\\n)$","maxLength":256},
     "trials":{"type":"integer","minimum":1,"maximum":100},

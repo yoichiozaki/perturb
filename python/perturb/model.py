@@ -12,6 +12,9 @@ from typing import Literal, Self
 
 VERSION = "perturb.dev/v1"
 LEGACY = "perturb.dev/v1alpha1"
+# Opt-in evidence contract for 2.0: every injection and commit names the call
+# it belongs to. The fields of a definition are the same as in v1.
+V3 = "perturb.dev/v3alpha1"
 SDK_VERSION = "1.0.0"
 DEADLINE_MS = 300000
 LEGACY_BUILT_INS = frozenset({"fail", "timeout", "delay", "response_loss", "replace"})
@@ -254,6 +257,9 @@ class Experiment:
     seed: int = 0
     max_calls: int = 64
     deadline_ms: int = DEADLINE_MS
+    # The evidence contract that runs of this definition record: VERSION
+    # (also for a legacy definition) or V3.
+    api_version: str = VERSION
 
     @classmethod
     def load(cls, path: str | Path, *, custom: frozenset[str] = frozenset()) -> Self:
@@ -271,7 +277,7 @@ class Experiment:
             "apiVersion name target hypothesis trials seed faults checks",
             "max_calls" if legacy else "max_calls deadline_ms",
         )
-        if obj["apiVersion"] not in (VERSION, LEGACY):
+        if obj["apiVersion"] not in (VERSION, LEGACY, V3):
             raise ValueError(f"Use apiVersion {VERSION}")
         hypothesis = obj["hypothesis"]
         if (
@@ -311,17 +317,26 @@ class Experiment:
             integer(obj["seed"], 0, 1000000),
             integer(obj.get("max_calls", 64), 1, 256),
             deadline_ms,
+            V3 if obj["apiVersion"] == V3 else VERSION,
         )
 
-    def definition(self, version: str = VERSION) -> dict[str, object]:
-        """Expanded form. The legacy form omits fields its contract did not have.
+    def definition(self, version: str | None = None) -> dict[str, object]:
+        """Expanded form, in the definition's own contract unless ``version``
+        names another. The legacy form omits fields its contract did not have.
 
         It refuses a design it cannot express: a non-default deadline, a custom
-        fault kind, a delay over 1,000 ms, metric relations or an evaluator check.
+        fault kind, a delay over 1,000 ms, metric relations or an evaluator check
+        in the legacy form, and any change into or out of v3alpha1, whose runs
+        record different evidence.
         """
-        if version not in (VERSION, LEGACY):
+        version = self.api_version if version is None else version
+        if version not in (VERSION, LEGACY, V3):
             raise ValueError(f"Unsupported apiVersion {version!r}")
-        fields = dict(vars(self))
+        if (version == V3) != (self.api_version == V3):
+            raise ValueError(
+                f"A {self.api_version} definition cannot be written as {version}"
+            )
+        fields = {k: v for k, v in vars(self).items() if k != "api_version"}
         if version == LEGACY:
             if (
                 self.deadline_ms != DEADLINE_MS

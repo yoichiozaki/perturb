@@ -25,6 +25,11 @@ public sealed partial class Experiment
     public const string Version = "perturb.dev/v1";
     /// <summary>The Perturb 0.1.0 contract. Definitions and records in it remain readable.</summary>
     public const string LegacyVersion = "perturb.dev/v1alpha1";
+    /// <summary>
+    /// The opt-in evidence contract for 2.0: every injection and commit names the call it belongs to. Its definitions
+    /// have the same fields as <see cref="Version"/>.
+    /// </summary>
+    public const string V3 = "perturb.dev/v3alpha1";
     /// <summary>The SDK release recorded as the perturb.version manifest entry.</summary>
     public const string SdkVersion = "1.0.0";
     public const int ByteLimit = 65536;
@@ -39,6 +44,11 @@ public sealed partial class Experiment
     public int DeadlineMs { get; }
     public IReadOnlyList<Fault> Faults { get; }
     public IReadOnlyList<Check> Checks { get; }
+    /// <summary>
+    /// The evidence contract that runs of this definition record: <see cref="Version"/>, also for a legacy
+    /// definition, or <see cref="V3"/>.
+    /// </summary>
+    public string ApiVersion { get; }
 
     private static readonly JsonSerializerOptions DefinitionJson = new JsonSerializerOptions
     {
@@ -58,22 +68,33 @@ public sealed partial class Experiment
         [property: JsonPropertyName("faults")] IReadOnlyList<Fault> Faults,
         [property: JsonPropertyName("checks")] IReadOnlyList<Check> Checks);
 
+    /// <summary>Keeps the 1.x binary signature; source callers bind to the overload with <c>apiVersion</c>.</summary>
+    [System.ComponentModel.EditorBrowsable(System.ComponentModel.EditorBrowsableState.Never)]
+    public static Experiment Create(string name, string target, string hypothesis, IReadOnlyList<Fault> faults,
+        IReadOnlyList<Check> checks, int trials, int seed, int maxCalls, IReadOnlySet<string>? customFaults,
+        int deadlineMs) =>
+        Create(name, target, hypothesis, faults, checks, trials, seed, maxCalls, customFaults, deadlineMs, Version);
+
     public static Experiment Create(string name, string target, string hypothesis, IReadOnlyList<Fault> faults,
         IReadOnlyList<Check> checks, int trials = 1, int seed = 0, int maxCalls = 64,
-        IReadOnlySet<string>? customFaults = null, int deadlineMs = DefaultDeadlineMs) =>
+        IReadOnlySet<string>? customFaults = null, int deadlineMs = DefaultDeadlineMs, string apiVersion = Version) =>
         Parse(JsonSerializer.Serialize(
-            new Document(Version, name, target, hypothesis, trials, seed, maxCalls, deadlineMs, faults, checks),
+            new Document(apiVersion, name, target, hypothesis, trials, seed, maxCalls, deadlineMs, faults, checks),
             DefinitionJson.Contract<Document>()), customFaults);
 
     /// <summary>
-    /// The expanded definition. The legacy form omits fields its contract did not have and refuses a design it
-    /// cannot express: a non-default deadline, a custom fault kind, a delay over 1,000 ms, metric relations or an evaluator check.
+    /// The expanded definition, in its own contract unless <paramref name="version"/> names another. The legacy form
+    /// omits fields its contract did not have and refuses a design it cannot express: a non-default deadline, a custom
+    /// fault kind, a delay over 1,000 ms, metric relations or an evaluator check. No definition changes into or out of
+    /// <see cref="V3"/>, whose runs record different evidence.
     /// </summary>
-    public JsonElement Definition(bool redact = false, string version = Version) => JsonSerializer.SerializeToElement(
+    public JsonElement Definition(bool redact = false, string? version = null) => JsonSerializer.SerializeToElement(
         new Document(
-            version switch
+            (version ??= ApiVersion) switch
             {
-                Version => version,
+                _ when (version == V3) != (ApiVersion == V3) => throw new ArgumentException(
+                    $"A {ApiVersion} definition cannot be written as {version}.", nameof(version)),
+                Version or V3 => version,
                 LegacyVersion when DeadlineMs == DefaultDeadlineMs && Faults.All(f => IsLegacyBuiltIn(f.Kind) && (f.Ms ?? 0) <= 1000)
                     && Checks.All(c => c.Kind is not ("evaluator" or "agrees" or "changed")) => version,
                 LegacyVersion => throw new ArgumentException(
@@ -119,7 +140,8 @@ public sealed partial class Experiment
     private Experiment(JsonElement root, IReadOnlySet<string>? customFaults)
     {
         var version = Text(root, "apiVersion");
-        if (version is not (Version or LegacyVersion)) throw new FormatException("Unsupported apiVersion.");
+        if (version is not (Version or LegacyVersion or V3)) throw new FormatException("Unsupported apiVersion.");
+        ApiVersion = version == V3 ? V3 : Version;
         Fields(root, "apiVersion", "name", "target", "hypothesis", "trials", "seed", "max_calls", "faults", "checks",
             version == LegacyVersion ? null : "deadline_ms");
         Name = Label(root, "name");

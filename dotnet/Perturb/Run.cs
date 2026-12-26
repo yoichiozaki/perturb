@@ -134,7 +134,8 @@ public sealed record Run(string ApiVersion, string Name, string Target, string V
 
     internal static Run FromRecord(Record run)
     {
-        if (run.ApiVersion is not (Experiment.Version or Experiment.LegacyVersion) || run.Results.Count is < 1 or > 200)
+        if (run.ApiVersion is not (Experiment.Version or Experiment.LegacyVersion or Experiment.V3)
+            || run.Results.Count is < 1 or > 200)
             throw new FormatException("Invalid run version or result count.");
         bool legacy = run.ApiVersion == Experiment.LegacyVersion;
         if (legacy != (run.Manifest.ValueKind == JsonValueKind.Undefined)) throw new FormatException("Invalid manifest.");
@@ -152,6 +153,7 @@ public sealed record Run(string ApiVersion, string Name, string Target, string V
         }
         var plan = Experiment.ParseElement(run.Design, kinds);
         if (plan.Name != run.Name || plan.Target != run.Target || plan.Hypothesis != "redacted"
+            || (plan.ApiVersion == Experiment.V3) != (run.ApiVersion == Experiment.V3)
             || !JsonElement.DeepEquals(plan.Definition(version: run.ApiVersion), run.Design)) throw new FormatException("Invalid design.");
         var manifest = new Dictionary<string, string>(StringComparer.Ordinal);
         if (!legacy)
@@ -205,6 +207,142 @@ public sealed record Run(string ApiVersion, string Name, string Target, string V
             if (value is < 0 or > 1_000_000) throw new FormatException("Invalid metric.");
         }
         if (row.Events.Count > 2048) throw new FormatException("Too many events.");
+        var (injected, unfinished) = plan.ApiVersion == Experiment.V3 ? Attempts(row, plan) : Trace(row, plan, legacy);
+
+        if (row.Issues is ["aborted"] or ["deadline"] or ["infrastructure"] or ["unhandled"])
+        {
+            string outcome = row.Issues[0] switch
+            {
+                "aborted" or "deadline" => "Aborted",
+                "infrastructure" => "Infrastructure Error",
+                _ => "Failed"
+            };
+            if (row.Outcome != outcome || row.Metrics.Count != 0) throw new FormatException("Invalid incomplete row.");
+            if (row.Issues is ["deadline"] && legacy)
+                throw new FormatException("Legacy v1alpha1 records cannot contain deadline aborts.");
+            if (row.Issues is ["unhandled"] && (row.Arm != "treatment" || !injected))
+                throw new FormatException("Unhandled signal requires an injected treatment arm.");
+            return;
+        }
+        if (unfinished) throw new FormatException("A completed arm cannot end before its selected injections.");
+        ValidateOutcome(row, plan, legacy, injected);
+    }
+
+    // Whether a built-in effect ends the call it is injected into. A custom effect ends it when its handler returns
+    // Fail.
+    private static readonly FrozenDictionary<string, bool> Ends = new Dictionary<string, bool>(StringComparer.Ordinal)
+    {
+        ["fail"] = true,
+        ["timeout"] = true,
+        ["replace"] = true,
+        ["response_loss"] = true,
+        ["delay"] = false,
+        ["defer"] = false,
+    }.ToFrozenDictionary(StringComparer.Ordinal);
+
+    /// <summary>
+    /// Replays a v3alpha1 trace, where every injection and commit names its call. Returns whether the arm injected and
+    /// whether a selected injection is still owed at the end. A call runs alone until it defers or ends, so its
+    /// injections follow it before any other call or commit; a deferred call can commit later, after calls it let pass.
+    /// </summary>
+    private static (bool Injected, bool Unfinished) Attempts(Result row, Experiment plan)
+    {
+        var schedule = new Schedule(plan, row.Trial, row.Arm == "treatment");
+        var reads = plan.Faults.Where(f => f.Kind == "replace").Select(f => f.Operation).ToFrozenSet(StringComparer.Ordinal);
+        var calls = new Dictionary<int, (TraceEvent Event, List<int> Losses)>();
+        // A call may commit while it is eligible: it is current or deferred, it has recorded every selected injection,
+        // no injection ended it and it has not committed yet. The current call holds the arm's gate; it ends when
+        // another call starts or another call commits, unless it deferred.
+        var eligible = new HashSet<int>();
+        var deferred = new HashSet<int>();
+        int current = 0, sequence = 0;
+        Queue<int> pending = new();
+        (int Call, int Rule)? owed = null;
+        bool injected = false;
+
+        void Leave()
+        {
+            if (!deferred.Contains(current)) eligible.Remove(current);
+        }
+
+        foreach (var e in row.Events)
+        {
+            if (e == null || e.Seq != ++sequence || e.Kind is not ("call" or "commit" or "inject" or "mark" or "note"))
+                throw new FormatException("Invalid event.");
+            Experiment.ValidateLabel(e.Agent);
+            Experiment.ValidateLabel(e.Name);
+            bool owner = e.Kind is "inject" or "commit";
+            if (owner != (e.Call != null) || (e.Kind == "inject") != (e.Stop != null)
+                || (e.Call is int named && (named < 1 || named >= e.Seq || row.Events[named - 1].Kind != "call")))
+                throw new FormatException("An injection or commit must name a call event.");
+            if (e.Kind == "inject" ? row.Arm == "control" || e.Rule < 1 || e.Rule > plan.Faults.Count : e.Rule != 0)
+                throw new FormatException("Invalid injection.");
+            if (owed is { } due && (e.Kind != "inject" || e.Call != due.Call))
+                throw new FormatException("A selected response_loss must follow its commit.");
+            if (e.Kind == "note") continue;
+            if (e.Kind == "mark")
+            {
+                schedule.Marks.Add(e.Name);
+                continue;
+            }
+            if (e.Kind != "inject" && pending.Count != 0) throw new FormatException("Selected injection missing after its call.");
+            if (e.Kind == "call")
+            {
+                if (schedule.Calls >= plan.MaxCalls || sequence > 2029)
+                    throw new FormatException("Recorded call exceeds the arm budget.");
+                Leave();
+                current = e.Seq;
+                List<int> losses = [];
+                foreach (var index in schedule.Enter(e.Name, e.Agent))
+                {
+                    if (plan.Faults[index].Kind == "response_loss") losses.Add(index);
+                    else pending.Enqueue(index);
+                }
+                calls[current] = (e, losses);
+                eligible.Add(current);
+            }
+            else if (e.Kind == "commit")
+            {
+                int target = e.Call!.Value;
+                if (!eligible.Contains(target) || calls[target].Event.Name != e.Name || calls[target].Event.Agent != e.Agent
+                    || reads.Contains(e.Name))
+                    throw new FormatException("Commit must match an open call.");
+                if (current != target) Leave();
+                eligible.Remove(target);
+                current = 0;
+                if (schedule.Lost(calls[target].Losses) is int lost) owed = (target, lost);
+            }
+            else
+            {
+                int index = e.Rule - 1;
+                var rule = plan.Faults[index];
+                int? expected;
+                int source;
+                if (owed is { } loss)
+                    (expected, source) = (loss.Rule, loss.Call);
+                else
+                    (expected, source) = (pending.TryDequeue(out var next) ? next : null, current);
+                if (source == 0 || e.Call != source || expected != index || calls[source].Event.Agent != e.Agent
+                    || rule.Kind != e.Name || (Ends.TryGetValue(rule.Kind, out bool ends) && e.Stop != ends))
+                    throw new FormatException("Injection does not match schedule or phase.");
+                schedule.Applications[index]++;
+                injected = true;
+                owed = null;
+                if (rule.Kind == "defer") deferred.Add(source);
+                if (e.Stop == true)
+                {
+                    pending.Clear();
+                    eligible.Remove(source);
+                    if (current == source) current = 0;
+                }
+            }
+        }
+        return (injected, pending.Count != 0 || owed != null);
+    }
+
+    /// <summary>Replays a v1 or v1alpha1 trace; returns what <see cref="Attempts"/> returns.</summary>
+    private static (bool Injected, bool Unfinished) Trace(Result row, Experiment plan, bool legacy)
+    {
         int sequence = 0;
         TraceEvent? call = null;
         var schedule = new Schedule(plan, row.Trial, row.Arm == "treatment");
@@ -222,7 +360,7 @@ public sealed record Run(string ApiVersion, string Name, string Target, string V
         foreach (var e in row.Events)
         {
             if (e == null || e.Seq != ++sequence || e.Kind is not ("call" or "commit" or "inject" or "mark" or "note")
-                || (legacy && e.Kind == "note"))
+                || (legacy && e.Kind == "note") || e.Call != null || e.Stop != null)
                 throw new FormatException("Invalid event.");
             Experiment.ValidateLabel(e.Agent);
             Experiment.ValidateLabel(e.Name);
@@ -304,24 +442,11 @@ public sealed record Run(string ApiVersion, string Name, string Target, string V
             }
             else if (e.Rule != 0) throw new FormatException("Unexpected rule.");
         }
+        return (injected, pending.Count != 0 || owed);
+    }
 
-        if (row.Issues is ["aborted"] or ["deadline"] or ["infrastructure"] or ["unhandled"])
-        {
-            string outcome = row.Issues[0] switch
-            {
-                "aborted" or "deadline" => "Aborted",
-                "infrastructure" => "Infrastructure Error",
-                _ => "Failed"
-            };
-            if (row.Outcome != outcome || row.Metrics.Count != 0) throw new FormatException("Invalid incomplete row.");
-            if (row.Issues is ["deadline"] && legacy)
-                throw new FormatException("Legacy v1alpha1 records cannot contain deadline aborts.");
-            if (row.Issues is ["unhandled"] && (row.Arm != "treatment" || !injected))
-                throw new FormatException("Unhandled signal requires an injected treatment arm.");
-            return;
-        }
-        if (pending.Count != 0 || owed) throw new FormatException("A completed arm cannot end before its selected injections.");
-
+    private static void ValidateOutcome(Result row, Experiment plan, bool legacy, bool injected)
+    {
         bool failed = false, missing = false, missed = false;
         var observation = new Observation(row.Trial, row.Arm, row.Metrics, row.Events);
         var expectedIssues = new List<string>();

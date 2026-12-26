@@ -92,7 +92,9 @@ namespace Perturb.Cli
                     foreach (var row in run.Results)
                     {
                         Console.WriteLine($"{row.Trial} {row.Arm} {row.Outcome} {string.Join(' ', row.Issues)}".TrimEnd());
-                        foreach (var e in row.Events) Console.WriteLine($"{e.Seq} {e.Agent} {e.Kind} {e.Name} {e.Rule}");
+                        foreach (var e in row.Events)
+                            Console.WriteLine($"{e.Seq} {e.Agent} {e.Kind} {e.Name} {e.Rule}"
+                                + (e.Call is int call ? $" call {call}" : "") + (e.Stop == true ? " stop" : ""));
                     }
                     return run.ExitCode;
                 }

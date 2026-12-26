@@ -226,6 +226,9 @@ public sealed partial class Runner
             throw new ArgumentOutOfRangeException(nameof(depth), $"depth must be from 1 to {Exploration.MaxDepth}.");
         if (budget is < 1 or > Exploration.MaxBudget)
             throw new ArgumentOutOfRangeException(nameof(budget), $"budget must be from 1 to {Exploration.MaxBudget}.");
+        if (experiment.ApiVersion == Experiment.V3)
+            throw new ArgumentException($"Exploration does not support {Experiment.V3} yet; explore the v1 definition.",
+                nameof(experiment));
         var target = Resolve(experiment);
         var custom = handlers.Keys.ToHashSet(StringComparer.Ordinal);
         var (_, baseline) = await RunArmsAsync(experiment).ConfigureAwait(false);

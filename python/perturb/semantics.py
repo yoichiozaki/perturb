@@ -280,7 +280,7 @@ class SemanticRun:
                     "arm": r.arm,
                     "outcome": r.outcome,
                     "issues": list(r.issues),
-                    "events": [asdict(e) for e in r.events],
+                    "events": [e.document() for e in r.events],
                     "facts": [
                         {"slot": _slot(r.trial, r.arm, i), "fact": asdict(f)}
                         for i, f in enumerate(fs, 1)

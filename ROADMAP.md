@@ -122,8 +122,8 @@ Planned from three independent architecture reviews ([synthesis](docs/reviews/2.
 
 | Milestone | Delivers | Breaking change |
 |---|---|---|
-| 1.12 | Commit binding in v1 readers (done); themes 1 and 5 on `pool` | None. Accepts valid records that both readers refused. |
-| 1.13 | Theme 2 in `perturb.dev/v3alpha1`; the two-refunds acceptance test | Opt-in contract only. |
+| 1.12 | Commit binding in v1 readers (done); themes 1 and 5 on `pool` (`pool --bound` done) | None. Accepts valid records that both readers refused. |
+| 1.13 | Theme 2 in `perturb.dev/v3alpha1` (attempts on injections and commits done); the two-refunds acceptance test | Opt-in contract only. |
 | 1.14 | Theme 3 and the boundary report of theme 7 | Opt-in contract only. |
 | 1.15 | Theme 4; theme 5 in definitions | Semantic API moves into `Run`; `v2` readers stay. |
 | 1.16 | Themes 6 and 8 | Additive. Theme 6 may move to 2.1. |

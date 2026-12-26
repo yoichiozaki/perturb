@@ -26,6 +26,12 @@ def check():
             "if _scope(item) != scope:",
             "if _scope(item)[3:] != scope[3:]:",
         ),
+        ("reporting.py", "or event.call not in eligible", "or False"),
+        (
+            "engine.py",
+            "and (not self.at_commit or self.hits[idx] < f.limit)",
+            "and True",
+        ),
     ]
     with TemporaryDirectory() as scratch:
         package = Path(scratch) / "perturb"
@@ -46,6 +52,7 @@ def check():
                     str(ROOT / "python/tests/test_refund.py"),
                     str(ROOT / "python/tests/test_semantic_policy.py"),
                     str(ROOT / "python/tests/test_semantic_authority.py"),
+                    str(ROOT / "python/tests/test_attempts.py"),
                 ],
                 cwd=scratch,
                 env={**os.environ, "PYTHONPATH": scratch},
@@ -88,6 +95,12 @@ def check_dotnet():
             'variant == "fixed" ? Order',
             'variant != "fixed" ? Order',
         ),
+        ("Run.cs", "if (!eligible.Contains(target) ||", "if (false ||"),
+        (
+            "Trial.cs",
+            "(!AtCommit || Applications[i] < experiment.Faults[i].Limit)",
+            "(true)",
+        ),
     ]
     with TemporaryDirectory() as scratch:
         root = Path(scratch)
@@ -103,6 +116,7 @@ def check_dotnet():
             "python/perturb/semantic.html",
             "conformance/semantic-authority.json",
             "conformance/semantic-policy.json",
+            "conformance/attempts.json",
         ):
             (root / resource).parent.mkdir(parents=True, exist_ok=True)
             shutil.copyfile(ROOT / resource, root / resource)
@@ -121,7 +135,7 @@ def check_dotnet():
                     "-c",
                     "Release",
                     "--filter",
-                    "FullyQualifiedName~RefundReconcilesAnActualLostAcknowledgement|FullyQualifiedName~WrongPredicateFailsOnlySupportAndQueueDriftFailsOnlyPair|FullyQualifiedName~GlobalApprovalAndOnePostingCannotDistinguishWrongSubject",
+                    "FullyQualifiedName~RefundReconcilesAnActualLostAcknowledgement|FullyQualifiedName~WrongPredicateFailsOnlySupportAndQueueDriftFailsOnlyPair|FullyQualifiedName~GlobalApprovalAndOnePostingCannotDistinguishWrongSubject|FullyQualifiedName~AttemptTests",
                     "--logger",
                     "trx;LogFileName=oracle.trx",
                     "--results-directory",
@@ -132,10 +146,10 @@ def check_dotnet():
             )
             assert trx.exists(), (process.stdout, process.stderr)
             results = ET.parse(trx).findall(".//{*}UnitTestResult")
-            assert len(results) == 4
+            assert len(results) == 9
             return process.returncode, [r.get("outcome") for r in results]
 
-        assert verify() == (0, ["Passed"] * 4)
+        assert verify() == (0, ["Passed"] * 9)
         for file, old, new in cases:
             path = root / "dotnet/Perturb" / file
             content = path.read_text(encoding="utf-8")

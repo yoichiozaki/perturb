@@ -18,8 +18,10 @@ from .engine import MAX_METRICS, Event, Run, Trial, Verdict, _Schedule, evaluate
 from .exploration import Exploration, _ordered
 from .model import (
     LEGACY,
+    V3,
     VERSION,
     Experiment,
+    Fault,
     Outcome,
     _fields,
     _items,
@@ -40,6 +42,135 @@ _STATUS: tuple[Outcome, ...] = (
 
 
 def _verify(row: Trial, plan: Experiment, legacy: bool = False) -> None:
+    injected, unfinished = (_attempts if plan.api_version == V3 else _trace)(row, plan)
+    incomplete = {
+        ("aborted",): "Aborted",
+        ("deadline",): "Aborted",
+        ("infrastructure",): "Infrastructure Error",
+        ("unhandled",): "Failed",
+    }
+    if row.issues in incomplete:
+        if row.outcome != incomplete[row.issues] or row.metrics:
+            raise ValueError("Invalid incomplete result")
+        if row.issues == ("deadline",) and legacy:
+            raise ValueError("Legacy v1alpha1 records cannot contain deadline aborts")
+        if row.issues == ("unhandled",) and (row.arm != "treatment" or not injected):
+            raise ValueError("Unhandled signal requires an injected treatment arm")
+        return
+    if unfinished:
+        raise ValueError("A completed arm cannot end before its selected injections")
+    _verdict(row, plan, legacy)
+
+
+def _attempts(row: Trial, plan: Experiment) -> tuple[bool, bool]:
+    """Replay a v3alpha1 trace, where every injection and commit names its call.
+
+    Returns whether the arm injected and whether a selected injection is still
+    owed at the end. A call runs alone until it defers or ends, so its
+    injections follow it before any other call or commit; a deferred call can
+    commit later, after calls it let pass.
+    """
+    schedule = _Schedule(plan, row.trial, row.arm == "treatment")
+    reads = frozenset(f.operation for f in plan.faults if f.kind == "replace")
+    calls: dict[int, Event] = {}
+    losses: dict[int, list[tuple[int, Fault]]] = {}
+    # A call may commit while it is eligible: it is current or deferred, it has
+    # recorded every selected injection, no injection ended it and it has not
+    # committed yet. The current call holds the arm's lock; it ends when
+    # another call starts or another call commits, unless it deferred.
+    eligible: set[int] = set()
+    deferred: set[int] = set()
+    current = 0
+    pending: list[int] = []
+    owed: tuple[int, int] | None = None
+    injected = False
+
+    def leave() -> None:
+        if current not in deferred:
+            eligible.discard(current)
+
+    for event in row.events:
+        if owed is not None and (event.kind, event.call) != ("inject", owed[0]):
+            raise ValueError("A selected response_loss must follow its commit")
+        if event.kind == "note":
+            continue
+        if event.kind == "mark":
+            schedule.marks.add(event.name)
+            continue
+        if event.kind != "inject" and pending:
+            raise ValueError("Selected injection missing after its call")
+        if event.kind == "call":
+            if schedule.calls >= plan.max_calls or event.seq > 2029:
+                raise ValueError("Recorded call exceeds the arm budget")
+            leave()
+            current = event.seq
+            calls[current] = event
+            rules = schedule.enter(event.name, event.agent)
+            pending = [i for i, f in rules if f.kind != "response_loss"]
+            losses[current] = [(i, f) for i, f in rules if f.kind == "response_loss"]
+            eligible.add(current)
+        elif event.kind == "commit":
+            target = calls.get(event.call)
+            if (
+                target is None
+                or event.call not in eligible
+                or (target.name, target.agent) != (event.name, event.agent)
+                or event.name in reads
+            ):
+                raise ValueError("Commit must match an open call")
+            if current != event.call:
+                leave()
+            eligible.discard(event.call)
+            current = 0
+            lost = schedule.lost(losses[event.call])
+            if lost is not None:
+                owed = (event.call, lost)
+        else:
+            index = integer(event.rule, 1, len(plan.faults)) - 1
+            fault = plan.faults[index]
+            expected: int | None
+            source: Event | None
+            if owed is not None:
+                expected, source = owed[1], calls[owed[0]]
+            else:
+                expected = pending.pop(0) if pending else None
+                source = calls.get(current)
+            if (
+                source is None
+                or event.call != source.seq
+                or expected != index
+                or source.agent != event.agent
+                or fault.kind != event.name
+                or event.stop != _ENDS.get(fault.kind, event.stop)
+            ):
+                raise ValueError("Injection does not match schedule or phase")
+            schedule.hits[index] += 1
+            injected = True
+            owed = None
+            if fault.kind == "defer":
+                deferred.add(source.seq)
+            if event.stop:
+                pending.clear()
+                eligible.discard(source.seq)
+                if current == source.seq:
+                    current = 0
+    return injected, bool(pending) or owed is not None
+
+
+# Whether a built-in effect ends the call it is injected into. A custom effect
+# ends it when its handler returns "fail".
+_ENDS = {
+    "fail": True,
+    "timeout": True,
+    "replace": True,
+    "response_loss": True,
+    "delay": False,
+    "defer": False,
+}
+
+
+def _trace(row: Trial, plan: Experiment) -> tuple[bool, bool]:
+    """Replay a v1 or v1alpha1 trace; returns what ``_attempts`` returns."""
     schedule = _Schedule(plan, row.trial, row.arm == "treatment")
     reads = frozenset(f.operation for f in plan.faults if f.kind == "replace")
     call = None
@@ -150,22 +281,10 @@ def _verify(row: Trial, plan: Experiment, legacy: bool = False) -> None:
                 pending.clear()
                 call, deferred = None, False
         last_commit = event if event.kind == "commit" else None
-    incomplete = {
-        ("aborted",): "Aborted",
-        ("deadline",): "Aborted",
-        ("infrastructure",): "Infrastructure Error",
-        ("unhandled",): "Failed",
-    }
-    if row.issues in incomplete:
-        if row.outcome != incomplete[row.issues] or row.metrics:
-            raise ValueError("Invalid incomplete result")
-        if row.issues == ("deadline",) and legacy:
-            raise ValueError("Legacy v1alpha1 records cannot contain deadline aborts")
-        if row.issues == ("unhandled",) and (row.arm != "treatment" or not injected):
-            raise ValueError("Unhandled signal requires an injected treatment arm")
-        return
-    if pending or owed_loss:
-        raise ValueError("A completed arm cannot end before its selected injections")
+    return injected, bool(pending) or owed_loss
+
+
+def _verdict(row: Trial, plan: Experiment, legacy: bool) -> None:
     _, expected = evaluate(
         plan, row.events, row.metrics, treatment=row.arm == "treatment"
     )
@@ -250,9 +369,10 @@ def read_record(path: Path) -> Run:
 
 def _read_document(document: dict[str, object]) -> Run:
     version = document.get("apiVersion")
-    if version not in (VERSION, LEGACY):
+    if version not in (VERSION, LEGACY, V3):
         raise ValueError("Unsupported record version")
     legacy = version == LEGACY
+    attempts = version == V3
     # 1.0.0 wrote v1 records without the derived verdict; 1.1 always writes it.
     obj = _fields(
         document,
@@ -303,7 +423,14 @@ def _read_document(document: dict[str, object]) -> Run:
         if not isinstance(trace, list) or len(trace) > 2048:
             raise ValueError("Invalid trace length")
         for seq, raw_event in enumerate(trace, 1):
-            event = _fields(raw_event, "seq kind name agent rule")
+            named = raw_event.get("kind") if isinstance(raw_event, dict) else None
+            owner = attempts and named in ("inject", "commit")
+            event = _fields(
+                raw_event,
+                "seq kind name agent rule"
+                + (" call" if owner else "")
+                + (" stop" if owner and named == "inject" else ""),
+            )
             kind = label(event["kind"])
             if (
                 kind not in ("call", "commit", "mark", "inject", "note")
@@ -318,8 +445,22 @@ def _read_document(document: dict[str, object]) -> Run:
             )
             if rule and arm == "control":
                 raise ValueError("Control cannot contain injections")
+            call = integer(event["call"], 1, seq - 1) if owner else 0
+            stop = event.get("stop") if owner and kind == "inject" else None
+            if owner and kind == "inject" and not isinstance(stop, bool):
+                raise ValueError("An injection states whether it ended its call")
+            if call and events[call - 1].kind != "call":
+                raise ValueError("An injection or commit must name a call event")
             events.append(
-                Event(seq, kind, label(event["name"]), label(event["agent"]), rule)
+                Event(
+                    seq,
+                    kind,
+                    label(event["name"]),
+                    label(event["agent"]),
+                    rule,
+                    call,
+                    stop if isinstance(stop, bool) else None,
+                )
             )
         status, issues, metrics = row["outcome"], row["issues"], row["metrics"]
         if (

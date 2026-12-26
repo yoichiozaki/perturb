@@ -2,7 +2,7 @@
 
 This is the stable wire contract for Perturb 1.x. `perturb.dev/v1alpha1` (Perturb 0.1.0) remains readable; see [Versions and migration](#versions-and-migration).
 
-The unreleased [semantic evidence contract](#semantic-evidence-v2) is a separate opt-in format. It does not change a v1 experiment.
+The unreleased [semantic evidence contract](#semantic-evidence-v2) is a separate opt-in format. It does not change a v1 experiment. The unreleased [attempt evidence contract](#attempt-evidence-v3alpha1) opts a definition into records that name the call of every injection and commit.
 
 UTF-8 JSON objects, case sensitive, no duplicate or unknown properties, nulls in definitions, type coercion, comments or executable expressions. Max 64 KiB input, depth 16. All labels match `[A-Za-z][A-Za-z0-9_.-]{0,63}` (full match). Integers use integer literals. Required root `apiVersion`, `name`, `target`, `hypothesis` (1..256 printable ASCII, nonblank), `trials` (1..100), `seed` (0..1000000), `faults` (1..16), `checks` (1..32). Optional `max_calls` default 64 (1..256) and `deadline_ms` default 300000 (100..3600000, per arm wall-clock limit). No ambient target. A host explicitly supplies a matching target and a map operation -> `read`, `write` (commit observable), or `call` (opaque). Unknown fault operations rejected before control. Built-in CLI targets: refund, rag, finance, team, cart, grounded-policy. Variants: broken, fixed.
 
@@ -96,9 +96,26 @@ Replace `case` by `cases` to select a unique subset of `policy.v1` preserve/chan
 
 Designs and catalogs are bounded at 64 KiB, runs at 4 MiB, searches at 8 MiB + 64 KiB. Before deserializing, reject more than 18000 opening braces, 64 opening brackets or 100000 commas per run (36100, 140 and 201000 for searches). Compact writers stay within these bounds at 8 arms, 2048 events, 64 facts and 6 decisions per arm. Search embeds at most two runs. See [ADR 0019](../docs/adr/0019-semantic-evidence.md).
 
+## Attempt evidence v3alpha1
+
+`perturb.dev/v3alpha1` is unreleased and opt-in ([ADR 0020](../docs/adr/0020-road-to-2.md), [#33](https://github.com/yoichiozaki/perturb/issues/33)). It will be frozen as `perturb.dev/v3` at 2.0.0-rc1; until then its shape may change. A definition has exactly the fields of a `v1` definition and states `"apiVersion": "perturb.dev/v3alpha1"`; its runs write `v3alpha1` records. A definition migrates by changing its `apiVersion` and running again; the SDKs never convert one into or out of `v3alpha1` (`definition(version)` / `Definition(version: ...)` refuses), and pools and comparisons refuse to mix it with `v1`. Exploration refuses `v3alpha1` definitions for now.
+
+Execution differs from `v1` in one rule: a `response_loss` rule's `limit` is consumed when the write commits. At entry a `response_loss` rule is selected whatever its applications (all other filters apply as in `v1`); on commit the call applies the first selected `response_loss` rule whose applications are still below its `limit`, if any. So two deferred writes that both selected a rule with `limit: 1` lose one reply, not two.
+
+Records are `v1` records with two event fields. Every `inject` and `commit` has `call`, the `seq` of the `call` event it belongs to (1 ≤ `call` < `seq`, and that event's kind is `call`). Every `inject` has `stop`, a boolean that states whether the injection ended its call: always true for `fail`, `timeout`, `replace` and `response_loss`, always false for `delay` and `defer`, and for a custom kind true unless its handler returned continue (a handler that throws leaves it true; the arm then ends as Infrastructure Error). `call`, `mark` and `note` events have neither field; `v1` and `v1alpha1` events have neither. `session.attempt` / `trial.Attempt` returns the `call` value of the running operation (null outside one), so a simulator can store which attempt changed its state.
+
+Readers replay a `v3alpha1` trace with these rules, in addition to the `v1` checks of record order, budgets, eligibility, verdicts and issues:
+
+- The selected pre-dispatch injections of a call follow it in rule order, each naming that call, before any other `call` or `commit`; only `mark` and `note` events may come between. An injection with `stop` true ends its call: later selected rules on that call are not owed. A `defer` injection makes its call deferred.
+- A call can commit at most once, while it is eligible: it is the current call or a deferred one, all its selected injections are recorded, no injection ended it, and its operation and agent equal the commit's. The current call ends, unless it deferred, when another call starts or another call commits. A commit cannot name an operation that has a `replace` rule.
+- After a commit, the response_loss the schedule applies at that moment (above) must follow at once, naming the same call, with `stop` true; when it applies none, none may follow.
+- A completed arm cannot end with an owed injection. Aborted and Infrastructure Error arms can.
+
+[`conformance/attempts.json`](../conformance/attempts.json) holds five records that both runtimes write byte for byte, with what the same definitions do under `v1`, and twelve forgeries that both readers refuse. [run.schema.json](run.schema.json) states which events carry `call` and `stop`.
+
 ## Versions and migration
 
-Readers accept `perturb.dev/v1` and `perturb.dev/v1alpha1`.
+Readers accept `perturb.dev/v1` and `perturb.dev/v1alpha1`, and the unreleased `perturb.dev/v3alpha1` ([attempt evidence](#attempt-evidence-v3alpha1)).
 
 - **Definitions.** A `v1alpha1` definition has the same fields minus `deadline_ms`, which it must not contain. It is parsed into the current model with the default deadline; running it produces a `v1` record whose `design` is the migrated definition. `validate` reports the legacy version.
 - **Records.** A `v1alpha1` record has no `manifest` and its design has no `deadline_ms`. Readers verify it under the same rules and keep its version: re-emitting it (`report`, `replay`) writes the original shape, never a relabelled record. Old evidence ran without a deadline; do not present it as if it had one. Comparing a `v1alpha1` record with a `v1` record is allowed when the migrated designs match.
