@@ -210,15 +210,27 @@ public sealed class AttemptTests
     }
 
     [Fact]
-    public async Task ExplorationRefusesV3Alpha1ForNow()
+    public async Task ExplorationFindsTheHeldRefundOnlyWithAttemptEvidence()
     {
-        var registry = new ScenarioRegistry();
-        registry.Register("ledger", new Dictionary<string, OperationKind> { ["post"] = OperationKind.Write },
-            _ => new Lambda((_, _) => Task.FromResult<IReadOnlyDictionary<string, int>>(new Dictionary<string, int>())));
-        var runner = new Runner(registry);
-        var plan = Experiment.Parse(Cases()[0]!["definition"]!.ToJsonString());
-        var error = await Assert.ThrowsAsync<ArgumentException>(() => runner.ExploreAsync(plan, "custom"));
-        Assert.Contains("v3alpha1", error.Message);
+        var runner = new Runner(ScenarioRegistry.BuiltIns());
+        static string[] Faults(Candidate c) => [.. c.Faults.Select(f => $"{f.Kind} {f.Operation} {f.Invocation}")];
+        var broken = await runner.ExploreAsync(runner.Parse(Experiments("inflight")), "broken");
+        var violations = broken.Candidates.Where(c => c.Verdict == "violation").ToArray();
+        Assert.Equal([["fail refund 1"], ["timeout refund 1"], ["defer refund 1"]], violations.Select(Faults));
+        Assert.All(violations, c => Assert.Equal(["check-4"], c.Issues));
+        Assert.All(broken.Findings, f => Assert.Equal(Experiment.V3, f.ApiVersion));
+        var document = JsonNode.Parse(broken.ToJson())!;
+        Assert.Equal(Experiment.V3, document["apiVersion"]!.GetValue<string>());
+        var evidence = document["candidates"]![0]!["evidence"]!.AsArray().SelectMany(r => r!["events"]!.AsArray());
+        Assert.Contains(evidence, e => e!["kind"]!.GetValue<string>() == "inject" && e["call"] is not null && e["stop"] is not null);
+        // The fixed agent names the posted attempt under every fault.
+        var fixedAgent = await runner.ExploreAsync(runner.Parse(Experiments("inflight")), "fixed");
+        Assert.DoesNotContain(fixedAgent.Candidates, c => c.Issues.Contains("check-4"));
+        // Negative control: the v1 checks pass every single fault on the first refund.
+        var old = await runner.ExploreAsync(runner.Parse(Experiments("inflight-v1")), "broken");
+        Assert.All(old.Candidates.Where(c => c.Faults.Count == 1 && c.Faults[0] is { Operation: "refund", Invocation: 1 }),
+            c => Assert.Equal("passed", c.Verdict));
+        Assert.Equal(Experiment.Version, JsonNode.Parse(old.ToJson())!["apiVersion"]!.GetValue<string>());
     }
 
     [Fact]

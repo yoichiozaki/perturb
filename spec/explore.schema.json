@@ -4,7 +4,7 @@
   "type":"object","additionalProperties":false,
   "required":["apiVersion","name","target","variant","depth","budget","control","complete","verdict","candidates","findings","varied","design"],
   "properties":{
-    "apiVersion":{"const":"perturb.dev/v1"},
+    "apiVersion":{"enum":["perturb.dev/v1","perturb.dev/v3alpha1"],"description":"The explored design's apiVersion; a v3alpha1 search records attempt evidence in its rows."},
     "name":{"$ref":"#/$defs/label"},"target":{"$ref":"#/$defs/label"},"variant":{"$ref":"#/$defs/label"},
     "depth":{"type":"integer","minimum":1,"maximum":16,"description":"The most faults one candidate combines."},
     "budget":{"type":"integer","minimum":1,"maximum":10000,"description":"The most candidates the search runs."},
@@ -42,13 +42,24 @@
     }},
     "design":{"$ref":"experiment.schema.json","properties":{"hypothesis":{"const":"redacted"}}}
   },
-  "if":{"properties":{"verdict":{"const":"passed"}}},
-  "then":{"properties":{
-    "control":{"const":"passed"},
-    "complete":{"const":true},
-    "findings":{"maxItems":0},
-    "candidates":{"minItems":1,"items":{"properties":{"verdict":{"const":"passed"}}}}
-  }},
+  "allOf":[
+    {"if":{"properties":{"verdict":{"const":"passed"}}},
+     "then":{"properties":{
+       "control":{"const":"passed"},
+       "complete":{"const":true},
+       "findings":{"maxItems":0},
+       "candidates":{"minItems":1,"items":{"properties":{"verdict":{"const":"passed"}}}}
+     }}},
+    {"if":{"properties":{"apiVersion":{"const":"perturb.dev/v1"}}},
+     "then":{"properties":{
+       "design":{"properties":{"apiVersion":{"const":"perturb.dev/v1"}}},
+       "candidates":{"items":{"properties":{"evidence":{"items":{"properties":{"events":{"items":{"not":{"anyOf":[{"required":["call"]},{"required":["stop"]}]}}}}}}}}}
+     }},
+     "else":{"properties":{
+       "design":{"properties":{"apiVersion":{"const":"perturb.dev/v3alpha1"}}},
+       "candidates":{"items":{"properties":{"evidence":{"items":{"properties":{"events":{"items":{"$ref":"run.schema.json#/$defs/attempt"}}}}}}}}
+     }}}
+  ],
   "$defs":{
     "label":{"type":"string","pattern":"^[A-Za-z][A-Za-z0-9_.-]{0,63}(?!\\n)$"},
     "verdict":{"enum":["passed","violation","incomplete"]},

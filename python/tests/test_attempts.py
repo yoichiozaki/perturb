@@ -192,17 +192,51 @@ def test_a_definition_keeps_its_contract():
         Experiment.parse({**definition, "apiVersion": VERSION}).definition(V3)
 
 
-def test_exploration_refuses_v3alpha1_for_now():
-    plan = Experiment.parse(VALID[0]["definition"])
-    with pytest.raises(ValueError, match="v3alpha1"):
-        asyncio.run(
-            explore(
-                plan,
-                _workload({1, 2}),
-                target="ledger",
-                operations={"post": "write"},
-            )
+def _search(name: str, variant: str):
+    plan = Experiment.load(ROOT / "experiments/attempts" / f"{name}.json")
+    workload, operations = builtin("inflight", variant)
+    return asyncio.run(
+        explore(
+            plan,
+            workload,
+            target="inflight",
+            operations=operations,
+            variant=variant,
         )
+    )
+
+
+def test_exploration_finds_the_held_refund_only_with_attempt_evidence():
+    def faults(c):
+        return [f"{f.kind} {f.operation} {f.invocation}" for f in c.faults]
+
+    broken = _search("inflight", "broken")
+    violations = [c for c in broken.candidates if c.verdict == "violation"]
+    assert [faults(c) for c in violations] == [
+        ["fail refund 1"],
+        ["timeout refund 1"],
+        ["defer refund 1"],
+    ]
+    assert all(c.issues == ("check-4",) for c in violations)
+    assert all(f.api_version == V3 for f in broken.findings)
+    document = json.loads(json.dumps(broken.document()))
+    assert document["apiVersion"] == V3
+    evidence = [
+        e for row in document["candidates"][0]["evidence"] for e in row["events"]
+    ]
+    assert any(e["kind"] == "inject" and "call" in e and "stop" in e for e in evidence)
+    # The fixed agent names the posted attempt under every fault.
+    fixed = _search("inflight", "fixed")
+    assert not any("check-4" in c.issues for c in fixed.candidates)
+    # Negative control: the v1 checks pass every single fault on the first refund.
+    old = _search("inflight-v1", "broken")
+    assert all(
+        c.verdict == "passed"
+        for c in old.candidates
+        if len(c.faults) == 1
+        and (c.faults[0].operation, c.faults[0].invocation) == ("refund", 1)
+    )
+    assert old.document()["apiVersion"] == VERSION
 
 
 def test_attempt_names_the_running_call_only():

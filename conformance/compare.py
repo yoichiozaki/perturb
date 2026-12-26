@@ -837,6 +837,62 @@ def verify_inflight():
     )
 
 
+def verify_attempt_exploration():
+    """Exploring the v3alpha1 refunds-in-flight definition from its checks finds
+    every way the broken agent names an attempt that did not post, in both CLIs
+    alike; the fixed agent never fails the committed check, and the v1
+    definition passes every single fault on the first request."""
+
+    def faults(candidate):
+        return [
+            f"{f['kind']} {f['operation']} {f['invocation']}"
+            for f in candidate["faults"]
+        ]
+
+    path = Path("experiments/attempts/inflight.json")
+    broken, folders = explore_both(path, "broken")
+    violations = [c for c in broken["candidates"] if c["verdict"] == "violation"]
+    assert [faults(c) for c in violations] == [
+        ["fail refund 1"],
+        ["timeout refund 1"],
+        ["defer refund 1"],
+    ], broken["findings"]
+    assert all(c["issues"] == ["check-4"] for c in violations)
+    assert (
+        broken["apiVersion"] == broken["design"]["apiVersion"] == "perturb.dev/v3alpha1"
+    )
+    events = [e for row in violations[2]["evidence"] for e in row["events"]]
+    assert any(e["kind"] == "inject" and e["stop"] is False for e in events), events
+    held = folders[0] / "finding-3.json"
+    assert json.loads(held.read_bytes())["apiVersion"] == "perturb.dev/v3alpha1"
+    for cli in (PY, CS):
+        for variant, expected in (("broken", 1), ("fixed", 0)):
+            with TemporaryDirectory() as directory:
+                invoke(
+                    cli,
+                    "run",
+                    held,
+                    "--variant",
+                    variant,
+                    "--out",
+                    directory,
+                    expected=expected,
+                )
+    fixed, _ = explore_both(path, "fixed")
+    assert not any("check-4" in c["issues"] for c in fixed["candidates"])
+    # Negative control: without attempt evidence the held request is no finding.
+    old, _ = explore_both(path.with_name("inflight-v1.json"), "broken")
+    assert old["apiVersion"] == "perturb.dev/v1"
+    singles = [c for c in old["candidates"] if len(c["faults"]) == 1]
+    assert all(
+        c["verdict"] == "passed" for c in singles if c["faults"][0]["invocation"] == 1
+    )
+    print(
+        "Explored refunds in flight in both CLIs: v3alpha1 finds the held, failed "
+        "and timed-out first request in the broken agent only; v1 finds none of them"
+    )
+
+
 def main():
     Draft202012Validator.check_schema(PLAN)
     Draft202012Validator.check_schema(SCHEMA)
@@ -874,6 +930,7 @@ def main():
     verify_pools()
     verify_bounds()
     verify_explorations()
+    verify_attempt_exploration()
     verify_cli_text()
     verify_semantic_refund()
     verify_semantic_profiles()

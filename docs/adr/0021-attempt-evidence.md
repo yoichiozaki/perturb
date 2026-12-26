@@ -60,6 +60,13 @@ writes that both selected a `limit: 1` rule lost two replies.
 - [`experiments/attempts/inflight.json`](../../experiments/attempts/inflight.json)
   fails the broken agent and passes the fixed one; the v1 checks for one
   refund and one reply pass both.
+- Exploration keeps the definition's contract: a v3 search writes a v3
+  `explore.json` with attempt evidence and v3 findings. Explored from its
+  checks, `inflight.json` finds that the broken agent names an attempt that
+  did not post when the first request fails, times out or is held, and never
+  fails the fixed agent's `committed` check. Explored as v1, the broken agent
+  has fewer findings than the fixed one (4 against 6), all of them shared:
+  without attempt evidence the search ranks the agents the wrong way round.
 
 ## Limits
 
@@ -70,7 +77,7 @@ writes that both selected a `limit: 1` rule lost two replies.
 - Facts in semantic evidence do not carry the attempt yet; theme 4 of the
   [roadmap](../../ROADMAP.md#200--proof-not-agreement) moves facts into the
   run record. `Receipt.unknown` (a write whose effect the simulator cannot
-  determine) and exploration over v3 definitions remain open in
+  determine) remains open in
   [#33](https://github.com/yoichiozaki/perturb/issues/33).
 - An attempt is a call inside one arm. Retries across arms, processes or
   machines are out of scope.

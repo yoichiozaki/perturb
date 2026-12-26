@@ -73,7 +73,7 @@ public sealed record Exploration(Experiment Design, string Variant, int Depth, i
             return Candidates.Where(c => c.Verdict == "violation").Select((c, i) => Experiment.Create($"{stem}-finding-{i + 1}",
                 Design.Target, Design.Hypothesis, c.Faults, Design.Checks, Design.Trials, Design.Seed, Design.MaxCalls,
                 c.Faults.Select(f => f.Kind).Where(k => !Experiment.IsBuiltIn(k)).ToHashSet(StringComparer.Ordinal),
-                Design.DeadlineMs)).ToArray().AsReadOnly();
+                Design.DeadlineMs, Design.ApiVersion)).ToArray().AsReadOnly();
         }
     }
 
@@ -86,7 +86,7 @@ public sealed record Exploration(Experiment Design, string Variant, int Depth, i
         using (var w = new Utf8JsonWriter(buffer, FileOptions with { Indented = indented }))
         {
             w.WriteStartObject();
-            w.WriteString("apiVersion", Experiment.Version);
+            w.WriteString("apiVersion", Design.ApiVersion);
             w.WriteString("name", Design.Name);
             w.WriteString("target", Design.Target);
             w.WriteString("variant", Variant);
@@ -172,6 +172,8 @@ public sealed record Exploration(Experiment Design, string Variant, int Depth, i
             w.WriteString("name", e.Name);
             w.WriteString("agent", e.Agent);
             w.WriteNumber("rule", e.Rule);
+            if (e.Call is { } call) w.WriteNumber("call", call);
+            if (e.Stop is { } stop) w.WriteBoolean("stop", stop);
             w.WriteEndObject();
         }
         w.WriteEndArray();
@@ -226,9 +228,6 @@ public sealed partial class Runner
             throw new ArgumentOutOfRangeException(nameof(depth), $"depth must be from 1 to {Exploration.MaxDepth}.");
         if (budget is < 1 or > Exploration.MaxBudget)
             throw new ArgumentOutOfRangeException(nameof(budget), $"budget must be from 1 to {Exploration.MaxBudget}.");
-        if (experiment.ApiVersion == Experiment.V3)
-            throw new ArgumentException($"Exploration does not support {Experiment.V3} yet; explore the v1 definition.",
-                nameof(experiment));
         var target = Resolve(experiment);
         var custom = handlers.Keys.ToHashSet(StringComparer.Ordinal);
         var (_, baseline) = await RunArmsAsync(experiment).ConfigureAwait(false);
@@ -285,7 +284,8 @@ public sealed partial class Runner
                 }
                 seen.Add(Key(faults));
                 var design = Experiment.Create(experiment.Name, experiment.Target, experiment.Hypothesis, faults,
-                    experiment.Checks, experiment.Trials, experiment.Seed, experiment.MaxCalls, custom, experiment.DeadlineMs);
+                    experiment.Checks, experiment.Trials, experiment.Seed, experiment.MaxCalls, custom, experiment.DeadlineMs,
+                    experiment.ApiVersion);
                 var (result, arms) = await RunArmsAsync(design).ConfigureAwait(false);
                 var treated = result.Results.Where(r => r.Arm == "treatment").ToArray();
                 var treatments = new Treatments(treated.Count(r => r.Outcome == "Passed"),

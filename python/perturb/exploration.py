@@ -25,7 +25,7 @@ from .engine import (
     _killed,
     _run,
 )
-from .model import V3, VERSION, Capability, Experiment, Fault, integer
+from .model import V3, Capability, Experiment, Fault, integer
 
 MAX_DEPTH = 16
 MAX_BUDGET = 10000
@@ -127,7 +127,7 @@ class Exploration:
     def document(self) -> dict[str, object]:
         """The ``explore.json`` object."""
         return {
-            "apiVersion": VERSION,
+            "apiVersion": self.design.api_version,
             "name": self.design.name,
             "target": self.design.target,
             "variant": self.variant,
@@ -142,7 +142,9 @@ class Exploration:
                     "verdict": c.verdict,
                     "treatments": asdict(c.treatments),
                     "issues": list(c.issues),
-                    "evidence": [_row(row) for row in c.evidence],
+                    "evidence": [
+                        _row(row, self.design.api_version == V3) for row in c.evidence
+                    ],
                 }
                 for c in self.candidates
             ],
@@ -177,7 +179,7 @@ def _exact(fault: Fault) -> dict[str, object]:
     return exact
 
 
-def _row(row: Trial) -> dict[str, object]:
+def _row(row: Trial, attempts: bool = False) -> dict[str, object]:
     """A run.json row, with metrics in ordinal order as both SDKs write them."""
     return {
         "trial": row.trial,
@@ -185,7 +187,7 @@ def _row(row: Trial) -> dict[str, object]:
         "outcome": row.outcome,
         "issues": list(row.issues),
         "metrics": dict(sorted(row.metrics.items())),
-        "events": [e.document() for e in row.events],
+        "events": [e.document(attempts) for e in row.events],
     }
 
 
@@ -357,10 +359,6 @@ async def explore(
     """
     depth = _bounded("depth", depth, MAX_DEPTH)
     budget = _bounded("budget", budget, MAX_BUDGET)
-    if plan.api_version == V3:
-        raise ValueError(
-            f"Exploration does not support {V3} yet; explore the v1 definition"
-        )
 
     async def execute(
         design: Experiment,
