@@ -44,6 +44,15 @@ writes that both selected a `limit: 1` rule lost two replies.
   posted contradicts its recorded outcome and is refused. A host metric such
   as `posted` with an `agrees` check would also fail the broken agent, but it
   would trust the host for the very fact the record is meant to establish.
+- **An unknown effect is its own event.** A host that cannot tell whether a
+  write changed state returns `Receipt.unknown(value)` /
+  `Receipt<T>.Unknown(value)`, and the call records `unknown` where a commit
+  would go. It takes the call's one commit and no `response_loss` follows it.
+  The `committed` check is open, not violated, when the claim rests on an
+  unknown effect, so zero, one and unknown stay three outcomes. A flag on the
+  commit event was rejected: a reader that ignores the flag would count the
+  effect as a commit. A `v1` run cannot record it and ends the arm as
+  Infrastructure Error rather than guessing.
 - **No conversion.** A definition does not convert into or out of
   `v3alpha1`, and v1 and v3 records do not pool or compare, because the same
   definition can lose a different number of replies under the two contracts.
@@ -53,7 +62,7 @@ writes that both selected a `limit: 1` rule lost two replies.
 - Both runtimes write identical v3 records for the five
   [attempt vectors](../../conformance/attempts.json), for all 134
   [fault pairs](../../conformance/fault-pairs.json) and for every built-in
-  definition. Both readers accept all 134 pairs and refuse twelve forgeries.
+  definition. Both readers accept all 134 pairs and refuse fifteen forgeries.
 - The densest v3 record has seven values per event; the readers' pre-decode
   allowance grew from five to seven, and `conformance/limits.py` writes that
   record (80.1 MiB) in both SDKs.
@@ -76,8 +85,8 @@ writes that both selected a `limit: 1` rule lost two replies.
   consistent unless a check depends on it.
 - Facts in semantic evidence do not carry the attempt yet; theme 4 of the
   [roadmap](../../ROADMAP.md#200--proof-not-agreement) moves facts into the
-  run record. `Receipt.unknown` (a write whose effect the simulator cannot
-  determine) remains open in
-  [#33](https://github.com/yoichiozaki/perturb/issues/33).
+  run record.
+- A partial effect (some of a batch posted) is not a receipt state: the
+  host commits and reports what posted as metrics.
 - An attempt is a call inside one arm. Retries across arms, processes or
   machines are out of scope.

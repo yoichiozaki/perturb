@@ -791,7 +791,40 @@ def verify_attempts():
                 for e in r["events"]
                 if "call" in e
             ), (path, variant)
-    print("v3alpha1 records of every built-in definition match across runtimes and v1")
+    # Both CLIs replay the shared vectors that both test suites write: each valid
+    # record exits by its verdict and each forgery exits 2.
+    exits = {v: k for k, v in VERDICT.items()}
+    cases = json.loads(Path("conformance/attempts.json").read_bytes())["cases"]
+    for case in cases:
+        source = OUT / f"attempt-{case['name']}.json"
+        source.write_text(json.dumps(case["record"]), encoding="utf-8")
+        if case["valid"]:
+            RECORD.validate(case["record"])
+        expected = exits[case["record"]["verdict"]] if case["valid"] else 2
+        lines = [invoke(cli, "replay", source, expected=expected) for cli in (PY, CS)]
+        assert lines[0] == lines[1], case["name"]
+        if case["valid"]:
+            # The report explains each arm that did not pass, unknown effects
+            # included, in the same words.
+            outputs = []
+            for name, cli in (("python", PY), ("dotnet", CS)):
+                folder = OUT / "attempt-reports" / name / case["name"]
+                text = invoke(cli, "report", source, "--out", folder, expected=expected)
+                outputs.append([line for line in text if line.startswith("  ")])
+            assert outputs[0] == outputs[1], case["name"]
+        if (
+            any(
+                e["kind"] == "unknown"
+                for r in case["record"]["results"]
+                for e in r["events"]
+            )
+            and case["valid"]
+        ):
+            assert any(" unknown post 0 call " in line + " " for line in lines[0])
+    print(
+        "v3alpha1 records of every built-in definition match across runtimes and v1;",
+        f"both CLIs replay the {len(cases)} attempt vectors alike",
+    )
 
 
 def verify_inflight():

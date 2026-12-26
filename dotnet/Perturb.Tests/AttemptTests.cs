@@ -21,8 +21,10 @@ public sealed class AttemptTests
         return JsonNode.Parse(File.ReadAllBytes(Path.Combine(dir.FullName, "conformance", "attempts.json")))!["cases"]!.AsArray();
     }
 
-    // Two writers in one gather; each posting records the attempt that made it.
-    private static async Task<JsonNode> ExecuteAsync(JsonNode definition, IReadOnlySet<int> commits, string? effect)
+    // Two writers in one gather; each posting records the attempt that made it. A writer in unknown cannot tell
+    // whether it posted.
+    private static async Task<JsonNode> ExecuteAsync(JsonNode definition, IReadOnlySet<int> commits, string? effect,
+        IReadOnlySet<int>? unknown = null)
     {
         var registry = new ScenarioRegistry();
         registry.Register("ledger", new Dictionary<string, OperationKind> { ["post"] = OperationKind.Write },
@@ -35,6 +37,11 @@ public sealed class AttemptTests
                     {
                         await t.WriteAsync("post", _ =>
                         {
+                            if (unknown?.Contains(n) == true)
+                            {
+                                lock (postings) postings.Add(t.Attempt!.Value);
+                                return Task.FromResult(Receipt<bool>.Unknown(true));
+                            }
                             if (!commits.Contains(n)) return Task.FromResult(new Receipt<bool>(false, false));
                             lock (postings) postings.Add(t.Attempt!.Value);
                             return Task.FromResult(new Receipt<bool>(true, true));
@@ -71,13 +78,14 @@ public sealed class AttemptTests
     public async Task TheRuntimeWritesTheSharedRecordsAndTheReaderAcceptsThem()
     {
         var valid = Cases().Where(c => c!["valid"]!.GetValue<bool>()).ToArray();
-        Assert.Equal(5, valid.Length);
+        Assert.Equal(7, valid.Length);
         foreach (var c in valid)
         {
             string name = c!["name"]!.GetValue<string>();
             var commits = c["commits"]!.AsArray().Select(n => n!.GetValue<int>()).ToHashSet();
+            var unknown = c["unknown"]?.AsArray().Select(n => n!.GetValue<int>()).ToHashSet();
             string? effect = c["handler"]?.GetValue<string>();
-            var document = await ExecuteAsync(c["definition"]!, commits, effect);
+            var document = await ExecuteAsync(c["definition"]!, commits, effect, unknown);
             Assert.Equal(Experiment.V3, document["apiVersion"]!.GetValue<string>());
             Assert.True(JsonNode.DeepEquals(c["record"]!["design"], document["design"]), name);
             Assert.True(JsonNode.DeepEquals(c["record"]!["results"], document["results"]), name);
@@ -87,11 +95,14 @@ public sealed class AttemptTests
             // own reader refuses.
             var definition = c["definition"]!.DeepClone();
             definition["apiVersion"] = Experiment.Version;
-            var old = await ExecuteAsync(definition, commits, effect);
-            int losses = old["results"]!.AsArray()[^1]!["events"]!.AsArray()
-                .Count(e => e!["name"]!.GetValue<string>() == "response_loss");
-            Assert.Equal((c["v1"]!["losses"]!.GetValue<int>(), c["v1"]!["accepted"]!.GetValue<bool>()),
-                (losses, Accepted(old)));
+            // v1 has no committed check; the rest of the definition still runs.
+            definition["checks"] = new JsonArray([.. definition["checks"]!.AsArray()
+                .Where(k => k!["kind"]!.GetValue<string>() != "committed").Select(k => k!.DeepClone())]);
+            var old = await ExecuteAsync(definition, commits, effect, unknown);
+            var last = old["results"]!.AsArray()[^1]!;
+            int losses = last["events"]!.AsArray().Count(e => e!["name"]!.GetValue<string>() == "response_loss");
+            Assert.Equal((c["v1"]!["losses"]!.GetValue<int>(), c["v1"]!["accepted"]!.GetValue<bool>(),
+                c["v1"]!["outcome"]!.GetValue<string>()), (losses, Accepted(old), last["outcome"]!.GetValue<string>()));
         }
     }
 
@@ -99,7 +110,7 @@ public sealed class AttemptTests
     public void TheReaderRefusesForgedAttempts()
     {
         var forged = Cases().Where(c => !c!["valid"]!.GetValue<bool>()).ToArray();
-        Assert.Equal(12, forged.Length);
+        Assert.Equal(15, forged.Length);
         foreach (var c in forged)
             Assert.False(Accepted(c!["record"]!), c["name"]!.GetValue<string>());
     }
@@ -340,5 +351,46 @@ public sealed class AttemptTests
         var runner = new Runner(registry);
         var run = await runner.RunAsync(runner.Parse(definition.ToJsonString()), "custom");
         Assert.Equal(["check-2", "missing-3"], run.Results[0].Issues);
+    }
+
+    [Fact]
+    public async Task AnUnknownEffectIsNeitherZeroNorACommit()
+    {
+        var registry = new ScenarioRegistry();
+        registry.Register("ledger", new Dictionary<string, OperationKind> { ["post"] = OperationKind.Write },
+            _ => new Lambda(async (t, _) =>
+            {
+                await t.WriteAsync("post", _ => Task.FromResult(Receipt<bool>.Unknown(false)));
+                return new Dictionary<string, int> { ["zero"] = 0, ["named"] = 1, ["other"] = 5 };
+            }));
+        var runner = new Runner(registry);
+        async Task<Run> ExecuteAsync(string version, string checks)
+        {
+            var definition = Cases().Where(c => c!["valid"]!.GetValue<bool>()).Last()!["definition"]!.DeepClone();
+            definition["apiVersion"] = version;
+            definition["faults"] = JsonNode.Parse("""[{"operation":"post","kind":"delay","ms":1}]""");
+            definition["checks"] = JsonNode.Parse(checks);
+            return await runner.RunAsync(runner.Parse(definition.ToJsonString()), "custom");
+        }
+        var run = await ExecuteAsync(Experiment.V3, """
+            [{"kind":"committed","operation":"post","metric":"zero"},
+             {"kind":"committed","operation":"post","metric":"named"},
+             {"kind":"committed","operation":"post","metric":"other"}]
+            """);
+        var row = run.Results[0];
+        Assert.Equal([("call", (int?)null), ("unknown", 1)], row.Events.Select(e => (e.Kind, e.Call)));
+        Assert.Equal("Failed", row.Outcome);
+        Assert.Equal(["missing-1", "missing-2", "check-3"], row.Issues);
+        var document = JsonNode.Parse(run.ToJson())!;
+        Assert.True(Accepted(document));
+        // The reader recomputes the checks from the unknown effect: as a commit, the second check would pass and the
+        // record contradicts itself.
+        foreach (var e in document["results"]!.AsArray().SelectMany(r => r!["events"]!.AsArray()))
+            if (e!["kind"]!.GetValue<string>() == "unknown") e["kind"] = "commit";
+        Assert.False(Accepted(document));
+        // Negative control: v1 cannot record an unknown effect, so the host defect ends the arm.
+        var old = await ExecuteAsync(Experiment.Version, """[{"kind":"max","metric":"zero","limit":0}]""");
+        Assert.Equal("Infrastructure Error", old.Results[0].Outcome);
+        Assert.Contains("needs apiVersion perturb.dev/v3alpha1", old.Results[0].Error!.Message);
     }
 }

@@ -210,6 +210,8 @@
     "Perturb.Pool.Void .ctor(Int32, System.Collections.Generic.IReadOnlyList`1[System.Int32], System.Collections.Generic.IReadOnlyList`1[System.String], System.String, Perturb.Statistics, System.Collections.Generic.IReadOnlyList`1[System.String]) Runs,Seeds,Verdicts,Verdict,Statistics,Warnings",
     "Perturb.Pool: System.Object System.IEquatable`1[Perturb.Pool]",
     "Perturb.Receipt`1[T].Boolean Committed read:True write:True",
+    "Perturb.Receipt`1[T].Boolean IsUnknown read:True write:True",
+    "Perturb.Receipt`1[T].Perturb.Receipt`1[T] Unknown(T) value",
     "Perturb.Receipt`1[T].T Value read:True write:True",
     "Perturb.Receipt`1[T].Void .ctor(T, Boolean) Value,Committed",
     "Perturb.Receipt`1[T]: System.ValueType System.IEquatable`1[Perturb.Receipt`1[T]]",
@@ -456,8 +458,9 @@
     "Observation.arm": "@property\ndef arm(self) -> Literal['control', 'treatment']",
     "Receipt": [
       "value: T",
-      "committed: bool"
+      "committed: bool | None"
     ],
+    "Receipt.unknown": "@classmethod\ndef unknown(cls, value: T) -> Receipt[T]",
     "Run": [
       "name: str",
       "target: str",

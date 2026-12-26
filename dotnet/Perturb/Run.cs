@@ -268,11 +268,12 @@ public sealed record Run(string ApiVersion, string Name, string Target, string V
 
         foreach (var e in row.Events)
         {
-            if (e == null || e.Seq != ++sequence || e.Kind is not ("call" or "commit" or "inject" or "mark" or "note"))
+            if (e == null || e.Seq != ++sequence
+                || e.Kind is not ("call" or "commit" or "unknown" or "inject" or "mark" or "note"))
                 throw new FormatException("Invalid event.");
             Experiment.ValidateLabel(e.Agent);
             Experiment.ValidateLabel(e.Name);
-            bool owner = e.Kind is "inject" or "commit";
+            bool owner = e.Kind is "inject" or "commit" or "unknown";
             if (owner != (e.Call != null) || (e.Kind == "inject") != (e.Stop != null)
                 || (e.Call is int named && (named < 1 || named >= e.Seq || row.Events[named - 1].Kind != "call")))
                 throw new FormatException("An injection or commit must name a call event.");
@@ -302,8 +303,9 @@ public sealed record Run(string ApiVersion, string Name, string Target, string V
                 calls[current] = (e, losses);
                 eligible.Add(current);
             }
-            else if (e.Kind == "commit")
+            else if (e.Kind is "commit" or "unknown")
             {
+                // An unknown effect ends its call where a commit would, but no response_loss follows it.
                 int target = e.Call!.Value;
                 if (!eligible.Contains(target) || calls[target].Event.Name != e.Name || calls[target].Event.Agent != e.Agent
                     || reads.Contains(e.Name))
@@ -311,7 +313,7 @@ public sealed record Run(string ApiVersion, string Name, string Target, string V
                 if (current != target) Leave();
                 eligible.Remove(target);
                 current = 0;
-                if (schedule.Lost(calls[target].Losses) is int lost) owed = (target, lost);
+                if (e.Kind == "commit" && schedule.Lost(calls[target].Losses) is int lost) owed = (target, lost);
             }
             else
             {

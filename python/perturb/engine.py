@@ -60,8 +60,19 @@ class ExperimentStopped(BaseException):
 
 @dataclass(frozen=True)
 class Receipt(Generic[T]):
+    """What a write did: its value for the agent and whether it changed state.
+    ``committed`` is None when the host cannot tell; only perturb.dev/v3alpha1
+    definitions record that, as an ``unknown`` event."""
+
     value: T
-    committed: bool
+    committed: bool | None
+
+    @classmethod
+    def unknown(cls, value: T) -> Receipt[T]:
+        """A receipt for a write whose effect the host cannot determine, such
+        as a request that timed out at a remote service after it may have
+        posted."""
+        return cls(value, None)
 
 
 @dataclass(frozen=True)
@@ -84,7 +95,7 @@ class Event:
             "agent": self.agent,
             "rule": self.rule,
         }
-        if attempts and self.kind in ("inject", "commit"):
+        if attempts and self.kind in ("inject", "commit", "unknown"):
             doc["call"] = self.call
             if self.kind == "inject":
                 doc["stop"] = self.stop
@@ -752,7 +763,7 @@ class Session:
             result = await action()
             if capability == "write":
                 if not isinstance(result, Receipt) or not isinstance(
-                    result.committed, bool
+                    result.committed, (bool, type(None))
                 ):
                     raise self._fail(
                         TypeError(
@@ -760,7 +771,16 @@ class Session:
                             "Receipt(value, committed)"
                         )
                     )
-                if result.committed:
+                if result.committed is None:
+                    if self._plan.api_version != V3:
+                        raise self._fail(
+                            ValueError(
+                                f"Receipt.unknown for write {name!r} needs "
+                                f"apiVersion {V3}"
+                            )
+                        )
+                    self._emit("unknown", name, agent, call=call)
+                elif result.committed:
                     self._emit("commit", name, agent, call=call)
                     facts.committed = True
                     lost = self._schedule.lost(rules)
@@ -829,12 +849,22 @@ def _check(
         return equal
     if c.kind == "committed":
         # The metric names the attempt that changed state: a commit's call, or
-        # 0 when no call committed the operation.
+        # 0 when no call committed the operation. A call whose effect is
+        # unknown leaves the answer open unless the metric names a commit.
         if c.metric not in metrics:
             return None
         calls = {e.call for e in events if e.kind == "commit" and e.name == c.operation}
+        unknown = {
+            e.call for e in events if e.kind == "unknown" and e.name == c.operation
+        }
         value = metrics[str(c.metric)]
-        return value in calls if value else not calls
+        if value in calls:
+            return True
+        if value in unknown:
+            return None
+        if value:
+            return False
+        return None if unknown and not calls else not calls
     if c.metric is not None and c.limit is not None:
         if c.metric not in metrics:
             return None

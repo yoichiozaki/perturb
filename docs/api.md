@@ -130,7 +130,7 @@ async def scenario(session: Session) -> dict[str, int]:
     return {"refunds": len(ledger)}
 ```
 
-- `session.read(name, fn)`, `session.write(name, fn)` and `session.call(name, fn)` run one invocation of an operation. `fn` is a coroutine function with no arguments. For `write`, `fn` returns `Receipt(value, committed)`, and `committed` must reflect a real change, because `response_loss` fires only after a committed write. A `replace` fault makes `read` return the fault's label instead of calling `fn`; with `read(name, fn, replacement=f)` it returns `f(label)`, so the host can turn a label such as `stale` into a realistic but wrong value. A `replacement` that raises ends the arm as Infrastructure Error, even if the exception is caught.
+- `session.read(name, fn)`, `session.write(name, fn)` and `session.call(name, fn)` run one invocation of an operation. `fn` is a coroutine function with no arguments. For `write`, `fn` returns `Receipt(value, committed)`, and `committed` must reflect a real change, because `response_loss` fires only after a committed write; a `v3alpha1` definition also accepts [`Receipt.unknown(value)`](#name-the-attempt-opt-in-v3alpha1) when the host cannot tell. A `replace` fault makes `read` return the fault's label instead of calling `fn`; with `read(name, fn, replacement=f)` it returns `f(label)`, so the host can turn a label such as `stale` into a realistic but wrong value. A `replacement` that raises ends the arm as Infrastructure Error, even if the exception is caught.
 - `@session.instrument(name)` decorates an async function as a `call` operation.
 - One arm runs one operation at a time. Concurrent operations wait for each other; outside a gather they go in the order they arrive.
 - An armed fault raises `Injected`, with `kind` set to the fault kind. Catch it where your application would handle a dependency failure.
@@ -140,7 +140,7 @@ async def scenario(session: Session) -> dict[str, int]:
 - `session.stop()` ends the arm as Aborted. It raises `ExperimentStopped`, a `BaseException`, so a framework that turns `Exception` into a tool error cannot swallow it. If something swallows it anyway, the arm still ends Aborted.
 - `session.treatment`, `session.number` and `session.operations` identify the arm and its registered operations. Do not branch the agent's behavior on them; adapters use `operations` to route calls.
 
-These mistakes end the arm as **Infrastructure Error**, even if your code or the framework catches the exception: calling an operation that is not registered, calling it through the wrong method (for example `session.read` for a `write`), calling an operation inside another, a write action that does not return a `Receipt`, a custom fault handler that raises, and a handler that returns something other than `"continue"` or `"fail"`. The error message names the operation and the fix.
+These mistakes end the arm as **Infrastructure Error**, even if your code or the framework catches the exception: calling an operation that is not registered, calling it through the wrong method (for example `session.read` for a `write`), calling an operation inside another, a write action that does not return a `Receipt`, an unknown receipt in a `v1` run, a custom fault handler that raises, and a handler that returns something other than `"continue"` or `"fail"`. The error message names the operation and the fix.
 
 An exception that escapes the scenario also ends the arm as Infrastructure Error, because Perturb cannot tell an agent bug from a broken harness. When an adapter turns a fault into the client library's own error, such as a 429 response, decide in the scenario what your application does with that error, and record the outcome as a mark or metric that a check reads.
 
@@ -351,6 +351,24 @@ perturb run experiments/attempts/inflight.json --variant fixed    # exit 0
 ```
 
 [`inflight-v1.json`](../experiments/attempts/inflight-v1.json) has the same rules and the `v1` checks for one refund and one reply; both variants pass it.
+
+When the host cannot tell whether a write changed state, for example because a sandbox service timed out after it may have posted, return `Receipt.unknown(value)` (Python) or `Receipt<T>.Unknown(value)` (C#). The agent still receives `value`; a `v3alpha1` run records an `unknown` event for the call instead of a commit, and no `response_loss` applies to it. A `committed` check whose metric names that call, or is 0 while nothing committed and something is unknown, is open (`missing-N`, Inconclusive) rather than passed or violated, so an unknown effect is never read as zero or as one. A `v1` run cannot record it, and the arm ends as Infrastructure Error:
+
+```python
+async def post():
+    try:
+        return Receipt(await sandbox.post(order), True)
+    except TimeoutError:
+        return Receipt.unknown(None)
+```
+
+```csharp
+await trial.WriteAsync("post", async ct =>
+{
+    try { return new Receipt<string?>(await sandbox.PostAsync(order, ct), true); }
+    catch (TimeoutException) { return Receipt<string?>.Unknown(null); }
+});
+```
 
 ## SDK retry defaults
 

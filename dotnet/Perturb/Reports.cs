@@ -181,7 +181,9 @@ public static class Reports
                     "evaluator" => $"evaluator {c.Name}",
                     "committed" => $"committed {c.Operation} names call {c.Metric}={Metric(c.Metric!)}, committed by "
                         + (row.Events.Where(e => e.Kind == "commit" && e.Name == c.Operation).Select(e => e.Call.ToString())
-                            .DefaultIfEmpty("none").Aggregate((a, b) => $"{a}, {b}")),
+                            .DefaultIfEmpty("none").Aggregate((a, b) => $"{a}, {b}"))
+                        + string.Concat(row.Events.Where(e => e.Kind == "unknown" && e.Name == c.Operation)
+                            .Select((e, i) => (i == 0 ? ", unknown " : ", ") + e.Call)),
                     "require" => $"require {c.Event}",
                     "before" => $"{c.Prior} before {c.Event}",
                     _ => $"{c.Then} within {c.Steps} steps of {c.Event}"

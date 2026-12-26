@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <!-- CSP hashes cover the literal contents of the two executable scripts and style, with LF line endings. -->
-<meta http-equiv="Content-Security-Policy" content="default-src 'none'; base-uri 'none'; form-action 'none'; script-src 'sha256-sFb337aMZWuXnQCEek4c/nhZdYHvZafjKHGC+geaiig=' 'sha256-4XPouawotRcHFPP51DIvEehuI4ohjXjP2jYNC6Sata4='; style-src 'sha256-YpyBMGU1eAGiaIps/9iuKO4iJklRtCyoUrnfFJ0LgwQ='">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; base-uri 'none'; form-action 'none'; script-src 'sha256-sFb337aMZWuXnQCEek4c/nhZdYHvZafjKHGC+geaiig=' 'sha256-tbjH73HixoEkMHZHNPw4SYn0AhfPrVF5oWH6Klroz+E='; style-src 'sha256-Z6vdRJAkZ7p0sguhIZ+a1X8ybkCl8fFM0ABGTMKsj9k='">
 <title>Experiment report · Perturb</title>
 <!--
 The visual design follows the Fluent 2 design system (https://fluent2.microsoft.design/).
@@ -279,11 +279,11 @@ li::after {
 li small { display: block; color: var(--colorNeutralForeground3) }
 li small strong { color: var(--colorNeutralForeground1); font-weight: 600 }
 li code { display: block; overflow-wrap: anywhere }
-li.commit::after { background: var(--colorNeutralForeground1); border-radius: 1px }
+li:is(.commit, .unknown)::after { background: var(--colorNeutralForeground1); border-radius: 1px }
 li.inject { background: var(--colorBrandBackground2) }
 li.inject::after { background: var(--colorBrandForeground1) }
 li.inject small strong { color: var(--colorBrandForeground1) }
-li:is(.commit, .inject, .milestone) code { font-weight: 700 }
+li:is(.commit, .unknown, .inject, .milestone) code { font-weight: 700 }
 li.milestone::after { background: var(--colorNeutralBackground1); border: 2px solid var(--colorNeutralForeground1) }
 li.diagnostic, li.diagnostic small strong { color: var(--colorNeutralForeground3) }
 li.diagnostic::after { background: var(--colorNeutralBackground1); border: 1px dashed var(--colorNeutralStrokeAccessible) }
@@ -607,10 +607,11 @@ function trace(row, arm) {
     if (event.kind === "inject") injected = true;
     if (filter === "after" && !injected) continue;
     if (filter === "actor" && !changed) continue;
-    if (filter === "boundary" && !["commit", "inject"].includes(event.kind)) continue;
+    if (filter === "boundary" && !["commit", "unknown", "inject"].includes(event.kind)) continue;
     if (filter === "mark" && event.kind !== "mark") continue;
     const kind = event.kind === "mark" ? "State" : event.kind === "inject" ? `Inject #${event.rule}`
-      : event.kind === "commit" ? "Commit" : event.kind === "note" ? "Note" : "Call";
+      : event.kind === "commit" ? "Commit" : event.kind === "unknown" ? "Unknown effect"
+      : event.kind === "note" ? "Note" : "Call";
     const milestone = event.kind === "mark" && ["recovered", "propagated", "handoff"].includes(event.name);
     const item = el("li", null, milestone ? "milestone" : event.kind === "note" ? "diagnostic" : event.kind);
     const actor = changed ? `${previous} → ${event.agent}` : event.agent;

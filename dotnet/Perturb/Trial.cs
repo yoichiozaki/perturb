@@ -513,7 +513,17 @@ public sealed class Trial
                 await HoldAsync().ConfigureAwait(false);
                 effective.ThrowIfCancellationRequested();
                 var receipt = await invoke(effective).ConfigureAwait(false);
-                if (receipt.Committed)
+                if (receipt.IsUnknown)
+                {
+                    if (receipt.Committed)
+                        throw Fail(new InvalidOperationException(
+                            $"The receipt of write '{operation}' cannot be both committed and unknown."));
+                    if (experiment.ApiVersion != Experiment.V3)
+                        throw Fail(new InvalidOperationException(
+                            $"Receipt.Unknown for write '{operation}' needs apiVersion {Experiment.V3}."));
+                    lock (events) Record("unknown", operation, agent, call: attempt);
+                }
+                else if (receipt.Committed)
                 {
                     lock (events)
                     {
@@ -579,7 +589,7 @@ public sealed class Trial
         lock (events)
         {
             if (events.Count == 2048) Stop();
-            events.Add(schedule.AtCommit && kind is "inject" or "commit"
+            events.Add(schedule.AtCommit && kind is "inject" or "commit" or "unknown"
                 ? new(events.Count + 1, kind, name, agent, rule) { Call = call, Stop = kind == "inject" ? stop : null }
                 : new(events.Count + 1, kind, name, agent, rule));
         }

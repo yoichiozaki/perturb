@@ -83,7 +83,8 @@ Implement `Task<IReadOnlyDictionary<string,int>> ExecuteAsync(Trial trial,
 CancellationToken cancellationToken)`. Use `trial.Mark` for business milestones.
 `ReadAsync` accepts a string-producing delegate, or a typed delegate and replacement
 converter. `WriteAsync` requires `Task<Receipt<T>>`: set `Committed` only for a
-newly observed commit, not a successful retry. `CallAsync<T>` is an opaque boundary.
+newly observed commit, not a successful retry, and return `Receipt<T>.Unknown(value)`
+when the host cannot tell (`perturb.dev/v3alpha1` only). `CallAsync<T>` is an opaque boundary.
 Await all tasks, never nest operations in a hook, and pass the supplied cancellation
 token to the underlying action. Catch `InjectedFault` for simulated disruptions;
 do not swallow real cancellation or `ExperimentStoppedException`. An adapter should

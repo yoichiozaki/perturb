@@ -17,13 +17,17 @@ FORGED = [c for c in CASES if not c["valid"]]
 PAIRS = json.loads((ROOT / "conformance/fault-pairs.json").read_bytes())
 
 
-def _workload(commits: set[int]):
+def _workload(commits: set[int], unknown: frozenset[int] = frozenset()):
     # Two writers in one gather; each posting records the attempt that made it.
+    # A writer in unknown cannot tell whether it posted.
     async def workload(s):
         postings: list[int] = []
 
         async def attempt(n: int) -> None:
             async def post():
+                if n in unknown:
+                    postings.append(s.attempt)
+                    return Receipt.unknown(True)
                 if n not in commits:
                     return Receipt(False, False)
                 postings.append(s.attempt)
@@ -40,7 +44,12 @@ def _workload(commits: set[int]):
     return workload
 
 
-def _execute(definition: dict, commits: list[int], effect: str | None) -> dict:
+def _execute(
+    definition: dict,
+    commits: list[int],
+    effect: str | None,
+    unknown: list[int] | None = None,
+) -> dict:
     async def throttle(_context):
         return effect
 
@@ -50,7 +59,7 @@ def _execute(definition: dict, commits: list[int], effect: str | None) -> dict:
     result = asyncio.run(
         run(
             plan,
-            _workload(set(commits)),
+            _workload(set(commits), frozenset(unknown or ())),
             target="ledger",
             operations={"post": "write"},
             interventions={"throttle": throttle} if effect else None,
@@ -69,22 +78,27 @@ def _accepted(document: dict) -> bool:
 
 @pytest.mark.parametrize("case", VALID, ids=[c["name"] for c in VALID])
 def test_the_runtime_writes_the_shared_record_and_the_reader_accepts_it(case):
-    document = _execute(case["definition"], case["commits"], case["handler"])
+    unknown = case.get("unknown")
+    document = _execute(case["definition"], case["commits"], case["handler"], unknown)
     assert document["apiVersion"] == V3
     assert document["design"] == case["record"]["design"]
     assert document["results"] == case["record"]["results"]
     assert _read_document(case["record"]).api_version == V3
     # Negative control: the same definition under v1 loses a reply past the
     # rule's limit or writes a record its own reader refuses.
+    # v1 has no committed check; the rest of the definition still runs.
+    checks = [c for c in case["definition"]["checks"] if c["kind"] != "committed"]
     old = _execute(
-        {**case["definition"], "apiVersion": VERSION},
+        {**case["definition"], "apiVersion": VERSION, "checks": checks},
         case["commits"],
         case["handler"],
+        unknown,
     )
     losses = sum(e["name"] == "response_loss" for e in old["results"][-1]["events"])
-    assert (losses, _accepted(old)) == (
+    assert (losses, _accepted(old), old["results"][-1]["outcome"]) == (
         case["v1"]["losses"],
         case["v1"]["accepted"],
+        case["v1"]["outcome"],
     )
 
 
@@ -342,3 +356,50 @@ def test_a_committed_check_names_zero_when_nothing_committed():
         )
     )
     assert result.results[0].issues == ("check-2", "missing-3")
+
+
+def test_an_unknown_effect_is_neither_zero_nor_a_commit():
+    async def workload(s):
+        async def timed_out():
+            return Receipt.unknown(None)
+
+        await s.write("post", timed_out)
+        return {"zero": 0, "named": 1, "other": 5}
+
+    definition = {
+        **VALID[-1]["definition"],
+        "faults": [{"operation": "post", "kind": "delay", "ms": 1}],
+        "checks": [
+            {"kind": "committed", "operation": "post", "metric": "zero"},
+            {"kind": "committed", "operation": "post", "metric": "named"},
+            {"kind": "committed", "operation": "post", "metric": "other"},
+        ],
+    }
+
+    def execute(version: str, checks: list[dict]):
+        plan = Experiment.parse({**definition, "apiVersion": version, "checks": checks})
+        return asyncio.run(
+            run(plan, workload, target="ledger", operations={"post": "write"})
+        )
+
+    result = execute(V3, definition["checks"])
+    row = result.results[0]
+    assert [(e.kind, e.call) for e in row.events] == [("call", 0), ("unknown", 1)]
+    assert (row.outcome, row.issues) == (
+        "Failed",
+        ("missing-1", "missing-2", "check-3"),
+    )
+    document = json.loads(json.dumps(result.document()))
+    assert _accepted(document)
+    # The reader recomputes the checks from the unknown effect: as a commit, the
+    # second check would pass and the record contradicts itself.
+    for r in document["results"]:
+        for e in r["events"]:
+            if e["kind"] == "unknown":
+                e["kind"] = "commit"
+    assert not _accepted(document)
+    # Negative control: v1 cannot record an unknown effect, so the host defect
+    # ends the arm.
+    old = execute(VERSION, [{"kind": "max", "metric": "zero", "limit": 0}])
+    assert old.results[0].outcome == "Infrastructure Error"
+    assert "needs apiVersion perturb.dev/v3alpha1" in str(old.results[0].error)

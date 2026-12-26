@@ -316,11 +316,16 @@ public sealed partial class Runner
                 return check.Kind == "max" ? value <= check.Limit : value >= check.Limit;
             case "committed":
                 // The metric names the attempt that changed state: a commit's call, or 0 when no call committed the
-                // operation.
+                // operation. A call whose effect is unknown leaves the answer open unless the metric names a commit.
                 if (!metrics.TryGetValue(check.Metric!, out int named)) return null;
                 var calls = observation.Events.Where(e => e.Kind == "commit" && e.Name == check.Operation)
                     .Select(e => e.Call).ToArray();
-                return named == 0 ? calls.Length == 0 : calls.Contains(named);
+                var unknown = observation.Events.Where(e => e.Kind == "unknown" && e.Name == check.Operation)
+                    .Select(e => e.Call).ToArray();
+                if (calls.Contains(named)) return true;
+                if (unknown.Contains(named)) return null;
+                if (named != 0) return false;
+                return calls.Length == 0 && unknown.Length != 0 ? null : calls.Length == 0;
             case "require":
                 return observation.Events.Any(e => e.Kind == "mark" && e.Name == check.Event);
             case "before":

@@ -32,10 +32,12 @@ def check():
             "and (not self.at_commit or self.hits[idx] < f.limit)",
             "and True",
         ),
+        ("engine.py", "if value in calls:", "if True:"),
+        ("engine.py", "if value in unknown:", "if False:"),
         (
-            "engine.py",
-            "return value in calls if value else not calls",
-            "return True",
+            "reporting.py",
+            'losses[event.call]) if event.kind == "commit" else None',
+            "losses[event.call]) if True else None",
         ),
     ]
     with TemporaryDirectory() as scratch:
@@ -93,7 +95,7 @@ def check_dotnet():
             "if (Scope(item) != scope) continue;",
             "if (item.Actor != scope.Item4) continue;",
         ),
-        ("Trial.cs", "if (receipt.Committed)", "if (!receipt.Committed)"),
+        ("Trial.cs", "else if (receipt.Committed)", "else if (!receipt.Committed)"),
         ("Runner.cs", "value <= check.Limit", "value < check.Limit"),
         (
             "RefundScenario.cs",
@@ -108,8 +110,18 @@ def check_dotnet():
         ),
         (
             "Runner.cs",
-            "return named == 0 ? calls.Length == 0 : calls.Contains(named);",
-            "return true;",
+            "if (calls.Contains(named)) return true;",
+            "if (named >= 0) return true;",
+        ),
+        (
+            "Runner.cs",
+            "if (unknown.Contains(named)) return null;",
+            "if (unknown.Length < 0) return null;",
+        ),
+        (
+            "Run.cs",
+            'if (e.Kind == "commit" && schedule.Lost(',
+            "if (true && schedule.Lost(",
         ),
     ]
     with TemporaryDirectory() as scratch:
@@ -159,10 +171,10 @@ def check_dotnet():
             )
             assert trx.exists(), (process.stdout, process.stderr)
             results = ET.parse(trx).findall(".//{*}UnitTestResult")
-            assert len(results) == 13
+            assert len(results) == 14
             return process.returncode, [r.get("outcome") for r in results]
 
-        assert verify() == (0, ["Passed"] * 13)
+        assert verify() == (0, ["Passed"] * 14)
         for file, old, new in cases:
             path = root / "dotnet/Perturb" / file
             content = path.read_text(encoding="utf-8")

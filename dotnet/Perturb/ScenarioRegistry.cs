@@ -4,7 +4,19 @@ namespace Perturb;
 
 public enum OperationKind { Read, Write, Call }
 
-public readonly record struct Receipt<T>(T Value, bool Committed);
+/// <summary>
+/// What a write did: its value for the agent and whether it changed state. <see cref="Unknown"/> says the host cannot
+/// tell; only <see cref="Experiment.V3"/> definitions record that, as an <c>unknown</c> event.
+/// </summary>
+public readonly record struct Receipt<T>(T Value, bool Committed)
+{
+    /// <summary>The host cannot tell whether the write changed state. <see cref="Committed"/> is then false.</summary>
+    public bool IsUnknown { get; init; }
+
+    /// <summary>A receipt for a write whose effect the host cannot determine, such as a request that timed out at a
+    /// remote service after it may have posted.</summary>
+    public static Receipt<T> Unknown(T value) => new(value, false) { IsUnknown = true };
+}
 
 /// <summary>One isolated arm. Await all child operations before returning independent measurements.</summary>
 public interface IScenario : IAsyncDisposable

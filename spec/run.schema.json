@@ -17,7 +17,7 @@
        "design":{"properties":{"apiVersion":{"const":"perturb.dev/v3alpha1"}}},
        "results":{"items":{"properties":{"events":{"items":{"$ref":"#/$defs/attempt"}}}}}
      }},
-     "else":{"properties":{"results":{"items":{"properties":{"events":{"items":{"not":{"anyOf":[{"required":["call"]},{"required":["stop"]}]}}}}}}}}}
+     "else":{"properties":{"results":{"items":{"properties":{"events":{"items":{"not":{"anyOf":[{"required":["call"]},{"required":["stop"]},{"required":["kind"],"properties":{"kind":{"const":"unknown"}}}]}}}}}}}}}
   ],
   "properties":{
     "apiVersion":{"enum":["perturb.dev/v1","perturb.dev/v1alpha1","perturb.dev/v3alpha1"]},
@@ -32,7 +32,7 @@
       "if":{"properties":{"kind":{"const":"inject"}}},
       "then":{"required":["call","stop"]},
       "else":{
-        "if":{"properties":{"kind":{"const":"commit"}}},
+        "if":{"properties":{"kind":{"enum":["commit","unknown"]}}},
         "then":{"required":["call"],"not":{"required":["stop"]}},
         "else":{"not":{"anyOf":[{"required":["call"]},{"required":["stop"]}]}}
       }
@@ -55,10 +55,10 @@
           "else":{"properties":{"rule":{"const":0}}},
           "properties":{
             "seq":{"type":"integer","minimum":1,"maximum":2048},
-            "kind":{"enum":["mark","call","commit","inject","note"],"description":"note (v1 only) is a diagnostic that rules and checks ignore"},
+            "kind":{"enum":["mark","call","commit","unknown","inject","note"],"description":"note (v1 only) is a diagnostic that rules and checks ignore; unknown (v3alpha1 only) is a write whose effect its host could not determine"},
             "name":{"$ref":"#/$defs/label"},"agent":{"$ref":"#/$defs/label"},
             "rule":{"type":"integer","minimum":0,"maximum":16},
-            "call":{"type":"integer","minimum":1,"maximum":2047,"description":"v3alpha1 only: the seq of the call event an inject or commit belongs to"},
+            "call":{"type":"integer","minimum":1,"maximum":2047,"description":"v3alpha1 only: the seq of the call event an inject, commit or unknown belongs to"},
             "stop":{"type":"boolean","description":"v3alpha1 only: whether an inject ended its call"}
           }
         }}

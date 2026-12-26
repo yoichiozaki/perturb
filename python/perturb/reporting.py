@@ -109,7 +109,9 @@ def _attempts(row: Trial, plan: Experiment) -> tuple[bool, bool]:
             pending = [i for i, f in rules if f.kind != "response_loss"]
             losses[current] = [(i, f) for i, f in rules if f.kind == "response_loss"]
             eligible.add(current)
-        elif event.kind == "commit":
+        elif event.kind in ("commit", "unknown"):
+            # An unknown effect ends its call where a commit would, but no
+            # response_loss follows it.
             target = calls.get(event.call)
             if (
                 target is None
@@ -122,7 +124,7 @@ def _attempts(row: Trial, plan: Experiment) -> tuple[bool, bool]:
                 leave()
             eligible.discard(event.call)
             current = 0
-            lost = schedule.lost(losses[event.call])
+            lost = schedule.lost(losses[event.call]) if event.kind == "commit" else None
             if lost is not None:
                 owed = (event.call, lost)
         else:
@@ -425,7 +427,7 @@ def _read_document(document: dict[str, object]) -> Run:
             raise ValueError("Invalid trace length")
         for seq, raw_event in enumerate(trace, 1):
             named = raw_event.get("kind") if isinstance(raw_event, dict) else None
-            owner = attempts and named in ("inject", "commit")
+            owner = attempts and named in ("inject", "commit", "unknown")
             event = _fields(
                 raw_event,
                 "seq kind name agent rule"
@@ -434,8 +436,9 @@ def _read_document(document: dict[str, object]) -> Run:
             )
             kind = label(event["kind"])
             if (
-                kind not in ("call", "commit", "mark", "inject", "note")
+                kind not in ("call", "commit", "mark", "inject", "note", "unknown")
                 or (kind == "note" and legacy)
+                or (kind == "unknown" and not attempts)
                 or integer(event["seq"], 1, 2048) != seq
             ):
                 raise ValueError("Invalid event sequence")
@@ -953,9 +956,15 @@ def explain(row: Trial, design: Experiment) -> str:
                     for e in row.events
                     if e.kind == "commit" and e.name == c.operation
                 ]
+                unknown = [
+                    e.call
+                    for e in row.events
+                    if e.kind == "unknown" and e.name == c.operation
+                ]
                 detail = (
                     f"committed {c.operation} names call {c.metric}={named}, "
                     f"committed by {', '.join(map(str, calls)) or 'none'}"
+                    + (f", unknown {', '.join(map(str, unknown))}" if unknown else "")
                 )
             elif c.kind == "require":
                 detail = f"require {c.event}"
