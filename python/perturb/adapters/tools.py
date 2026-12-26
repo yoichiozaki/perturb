@@ -17,7 +17,7 @@ import inspect
 from collections.abc import Awaitable, Callable, Iterable, Mapping
 from typing import Any
 
-from ..engine import ExperimentStopped, Receipt, Session
+from ..engine import ExperimentStopped, Port, Receipt, Session
 from ..model import label
 
 Probe = Callable[[], object]
@@ -103,6 +103,7 @@ def _wrap(
 ) -> Tool:
     name = tool.__name__
     kind = session.operations[name]
+    port = Port(session)
     signature = inspect.signature(tool)
 
     @functools.wraps(tool)
@@ -128,9 +129,9 @@ def _wrap(
         assert probe is not None
 
         async def write() -> Receipt[Any]:
-            before = await _observe(session, probe)
+            before = await _observe(port, probe)
             result = await invoke()
-            committed = await _changed(session, probe, before)
+            committed = await _changed(port, probe, before)
             return Receipt(result, committed)
 
         return await session.write(name, write, agent=agent)
@@ -138,7 +139,7 @@ def _wrap(
     return call
 
 
-async def _observe(session: Session, probe: Probe) -> object:
+async def _observe(port: Port, probe: Probe) -> object:
     try:
         value = probe()
         if inspect.isawaitable(value):
@@ -147,12 +148,12 @@ async def _observe(session: Session, probe: Probe) -> object:
     except (asyncio.CancelledError, ExperimentStopped):
         raise
     except Exception as exc:
-        raise session._fail(exc) from None
+        raise port.defect(exc) from None
 
 
-async def _changed(session: Session, probe: Probe, before: object) -> bool:
-    after = await _observe(session, probe)
+async def _changed(port: Port, probe: Probe, before: object) -> bool:
+    after = await _observe(port, probe)
     try:
         return bool(after != before)
     except Exception as exc:
-        raise session._fail(exc) from None
+        raise port.defect(exc) from None

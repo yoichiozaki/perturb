@@ -29,6 +29,7 @@ from ..engine import (
     FaultContext,
     Injected,
     Intervention,
+    Port,
     Receipt,
     Session,
     phased,
@@ -144,7 +145,7 @@ def _library(request: object) -> Any:
     return importlib.import_module(type(request).__module__.partition(".")[0])
 
 
-async def _observe(session: Session, probe: Probe) -> object:
+async def _observe(port: Port, probe: Probe) -> object:
     try:
         value = probe()
         if inspect.isawaitable(value):
@@ -153,15 +154,15 @@ async def _observe(session: Session, probe: Probe) -> object:
     except (asyncio.CancelledError, ExperimentStopped):
         raise
     except Exception as exc:
-        raise session._fail(exc) from None
+        raise port.defect(exc) from None
 
 
-async def _changed(session: Session, probe: Probe, before: object) -> bool:
-    after = await _observe(session, probe)
+async def _changed(port: Port, probe: Probe, before: object) -> bool:
+    after = await _observe(port, probe)
     try:
         return bool(after != before)
     except Exception as exc:
-        raise session._fail(exc) from None
+        raise port.defect(exc) from None
 
 
 # The tool call in flight in this async context. The session_lost handler marks
@@ -250,6 +251,7 @@ class WireTransport(Generic[Req, Resp]):
                 state = "is not registered" if kind is None else f"is a {kind}"
                 raise ValueError(f"A fixture needs a read operation; {name!r} {state}")
         self._session = session
+        self._port = Port(session)
         self._inner = inner
         self._commits = commits
         self._fixtures = fixtures
@@ -260,13 +262,13 @@ class WireTransport(Generic[Req, Resp]):
         if call is None:
             return await self._inner.handle_async_request(request)
         if call == "batch":
-            raise self._session._fail(
+            raise self._port.defect(
                 ValueError("A JSON-RPC batch that calls a tool is not supported")
             )
         rpc_id, name, arguments = call
         capability = self._session.operations.get(name)
         if capability is None:
-            raise self._session._fail(
+            raise self._port.defect(
                 ValueError(f"Register MCP tool {name!r} with the Perturb scenario")
             )
         flight = _Call(name)
@@ -314,7 +316,7 @@ class WireTransport(Generic[Req, Resp]):
         capability: Capability,
         arguments: dict[str, Any],
     ) -> Resp:
-        session, agent = self._session, self._agent
+        port, agent = self._port, self._agent
 
         async def send() -> Resp:
             return await _whole(
@@ -325,19 +327,16 @@ class WireTransport(Generic[Req, Resp]):
             probe = self._commits[name]
 
             async def write() -> Receipt[Resp]:
-                before = await _observe(session, probe)
+                before = await _observe(port, probe)
                 response = await send()
                 try:
-                    committed = await _changed(session, probe, before)
+                    committed = await _changed(port, probe, before)
                 except BaseException:
                     await cast(Any, response).aclose()
                     raise
                 return Receipt(response, committed)
 
-            receipt = await session._dispatch(
-                name, agent, write, "write", offers=_OFFERS
-            )
-            return receipt.value
+            return await port.write(name, write, agent=agent, offers=_OFFERS)
         if capability == "read":
             fixture = self._fixtures.get(name)
 
@@ -347,11 +346,11 @@ class WireTransport(Generic[Req, Resp]):
 
             return cast(
                 Resp,
-                await session._dispatch(
-                    name, agent, send, "read", replacement, offers=_OFFERS
+                await port.read(
+                    name, send, agent=agent, replacement=replacement, offers=_OFFERS
                 ),
             )
-        return await session._dispatch(name, agent, send, "call", offers=_OFFERS)
+        return await port.call(name, send, agent=agent, offers=_OFFERS)
 
     async def __aenter__(self) -> WireTransport[Req, Resp]:
         enter = getattr(self._inner, "__aenter__", None)

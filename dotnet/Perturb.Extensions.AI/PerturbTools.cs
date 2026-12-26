@@ -74,11 +74,12 @@ public static class PerturbTools
             .Order(StringComparer.Ordinal).ToArray();
         if (missing.Length > 0)
             throw new ArgumentException($"Provide a commit probe for {string.Join(", ", missing)}.", nameof(commits));
-        return list.Select(tool => (AIFunction)new PerturbFunction(trial, tool, trial.Operations[tool.Name],
+        var port = new Port(trial);
+        return list.Select(tool => (AIFunction)new PerturbFunction(port, tool, trial.Operations[tool.Name],
             commits.GetValueOrDefault(tool.Name), fixtures.GetValueOrDefault(tool.Name), agent)).ToArray();
     }
 
-    private sealed class PerturbFunction(Trial trial, AIFunction inner, OperationKind kind, CommitProbe? probe,
+    private sealed class PerturbFunction(Port port, AIFunction inner, OperationKind kind, CommitProbe? probe,
         ToolFixture? fixture, string agent) : DelegatingAIFunction(inner)
     {
         protected override async ValueTask<object?> InvokeCoreAsync(AIFunctionArguments arguments,
@@ -88,11 +89,13 @@ public static class PerturbTools
             {
                 return kind switch
                 {
-                    OperationKind.Call => await trial.CallAsync(Name, Invoke, agent, null, cancellationToken)
+                    OperationKind.Call => await port.CallAsync(Name, Invoke, agent, cancellationToken: cancellationToken)
                         .ConfigureAwait(false),
-                    OperationKind.Read => await trial.ReadAsync(Name, Invoke, Replacement, agent, null, cancellationToken)
+                    OperationKind.Read => await port.ReadAsync(Name, Invoke, Replacement, agent,
+                            cancellationToken: cancellationToken)
                         .ConfigureAwait(false),
-                    _ => await trial.WriteAsync(Name, Write, agent, null, cancellationToken).ConfigureAwait(false),
+                    _ => await port.WriteAsync(Name, Write, agent, cancellationToken: cancellationToken)
+                        .ConfigureAwait(false),
                 };
             }
             catch (ExperimentStoppedException)
@@ -123,7 +126,7 @@ public static class PerturbTools
                 try { return await probe!(token).ConfigureAwait(false); }
                 catch (OperationCanceledException) when (token.IsCancellationRequested) { throw; }
                 catch (ExperimentStoppedException) { throw; }
-                catch (Exception error) { throw trial.Fail(error); }
+                catch (Exception error) { throw port.Defect(error); }
             }
 
             async Task<Receipt<object?>> Write(CancellationToken token)
@@ -133,7 +136,7 @@ public static class PerturbTools
                 var after = await Observe(token).ConfigureAwait(false);
                 bool committed;
                 try { committed = !Equals(before, after); }
-                catch (Exception error) { throw trial.Fail(error); }
+                catch (Exception error) { throw port.Defect(error); }
                 return new(result, committed);
             }
         }

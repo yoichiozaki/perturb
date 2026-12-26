@@ -77,6 +77,12 @@ Public API changes, all additive: Python `Event` gains `exposure` (default `None
 
 Public API changes, all additive: Python `Phase`, `phased(phase, handler)`, `phase_of(handler)` and the keyword `phases` of `Experiment.validate`; C# `FaultPhase` and `FaultPhases.Phased(FaultPhase, FaultHandler)` / `FaultPhases.Of(FaultHandler)`.
 
+### Adapter port (unreleased)
+
+Definitions, records and verdicts do not change. The shipped adapters now drive the session or trial through a public `Port` ([ADR 0024](adr/0024-port.md)) instead of private members, and `Perturb.Extensions.AI` no longer sees the core's internals. An adapter that called Python `Session._dispatch` or `Session._fail` should use `Port(session).read`, `call` or `write` with `offers`, and `Port(session).defect(error)`; the private members remain but are not supported. C# adapters cannot reach the internal overloads, `Trial.Fail` or `Trial.Interrupted` outside the core; use `new Port(trial)` and `Port.Interrupted`.
+
+Public API changes, all additive: Python `Port` with `operations`, `read`, `call`, `write`, `defect`, `expose` and `note`; C# `Port` with `Operations`, `CallAsync`, `ReadAsync`, `WriteAsync`, `Defect`, `Expose`, `Note` and the static `Interrupted`.
+
 ## Migrating from 0.1.0
 
 1. Old definitions run unchanged. A `v1alpha1` definition executes under v1 with the default 300,000 ms deadline and produces a v1 record. `perturb validate` marks it as legacy.

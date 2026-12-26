@@ -117,13 +117,50 @@ def py_contract():
     return api
 
 
+def _core_privates() -> set[str]:
+    """The private members of the core's classes: methods and ``self._name`` attributes."""
+    names: set[str] = set()
+    for stem in sorted(CORE | {"evidence"}):
+        tree = ast.parse((PY / f"{stem}.py").read_text(encoding="utf-8"))
+        for cls in (n for n in ast.walk(tree) if isinstance(n, ast.ClassDef)):
+            for node in ast.walk(cls):
+                if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+                    names.add(node.name)
+                elif (
+                    isinstance(node, ast.Attribute)
+                    and isinstance(node.value, ast.Name)
+                    and node.value.id == "self"
+                ):
+                    names.add(node.attr)
+    return {n for n in names if n.startswith("_") and not n.startswith("__")}
+
+
+def _reaches_in(tree: ast.AST, privates: set[str]) -> list[str]:
+    """Accesses to a core object's private members. An adapter drives a session through
+    ``perturb.Port``; it may use private names only on itself."""
+    return [
+        ast.unparse(node)
+        for node in ast.walk(tree)
+        if isinstance(node, ast.Attribute)
+        and node.attr in privates
+        and not (isinstance(node.value, ast.Name) and node.value.id in {"self", "cls"})
+    ]
+
+
 def py_adapters():
     api: dict[str, object] = {}
     found = {p.stem for p in (PY / "adapters").glob("*.py")} - {"__init__"}
     assert found == ADAPTERS.keys(), f"Declare adapter dependencies for {found}"
+    privates = _core_privates()
+    # The rule must see the reach-ins it exists to refuse.
+    for probe in ("session._fail(error)", "self._session._dispatch(name)"):
+        assert _reaches_in(ast.parse(probe), privates), probe
+    assert not _reaches_in(ast.parse("self._dispatch(name)"), privates)
     for name, vendors in sorted(ADAPTERS.items()):
         path = PY / "adapters" / f"{name}.py"
         tree = ast.parse(path.read_text(encoding="utf-8"))
+        reached = _reaches_in(tree, privates)
+        assert not reached, f"{path} reaches into the core: {reached}"
         for node in ast.walk(tree):
             if isinstance(node, ast.ImportFrom) and node.level:
                 # Two dots reach the core; one dot would reach a sibling adapter.
@@ -193,6 +230,10 @@ def dotnet_layers():
             assert all(
                 (u == "Perturb" or u.split(".")[0] == "System") for u in usings
             ), (path, usings)
+            # An adapter checks the registered operations when it is built and then drives
+            # the trial through a Port, as an adapter outside the assembly must.
+            reached = re.findall(r"\b[Tt]rial\.(?!Operations\b)\w+", code)
+            assert not reached, f"{path} uses the trial instead of a Port: {reached}"
             others = all_adapter_types - adapter_types[adapter_groups[path.name]]
             for other in others:
                 assert not re.search(rf"\b{re.escape(other)}\b", code), (
@@ -219,6 +260,9 @@ def dotnet_contract():
         packages = {n.attrib["Include"] for n in project.iter("PackageReference")}
         if path.stem == "Perturb":
             assert not refs and not packages
+            # A published adapter builds on the public Port, as a third-party adapter does.
+            visible = {n.attrib["Include"] for n in project.iter("InternalsVisibleTo")}
+            assert not visible & PUBLISHED_ADAPTERS.keys(), (path, visible)
         if path.stem in PUBLISHED_ADAPTERS:
             # An adapter package depends on the core and its own vendor, never another adapter.
             assert refs == ["Perturb"], path

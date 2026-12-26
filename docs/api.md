@@ -425,6 +425,72 @@ var faults = new Dictionary<string, FaultHandler>(FaultHttpHandler.Faults)
 
 A kind that always fails its call acts before the call is sent and needs no phase. `acknowledge` belongs to `response_loss`, which applies when the write commits; a custom kind cannot declare it.
 
+## Write an adapter
+
+An adapter turns a framework's traffic into operations. Build it on a `Port`, the surface the shipped adapters use ([ADR 0024](adr/0024-port.md)). A port adds what only an adapter knows to the scenario API:
+
+- `offers`, the custom kinds it can apply at a call, so `explore` tries them there. A kind no handler is registered for is dropped.
+- `defect(error)` / `Defect(error)`, which ends the arm as Infrastructure Error even if the framework swallows the exception. Raise or throw what it returns.
+- `expose(attempt, rule, applied)` / `Expose(...)`, its report of what a continued effect did ([above](#a-fault-that-changed-nothing)).
+- In C#, the request's own `CancellationToken`, and `Port.Interrupted(error, token)` to leave a cancelled or stopped request's effects unknown. In Python, cancellation and the arm's stop derive from `BaseException`, so `except Exception` never sees them.
+
+```python
+from contextvars import ContextVar
+from perturb import FaultContext, Port, Session, phased
+
+FLIGHT: ContextVar[list[FaultContext] | None] = ContextVar("flight", default=None)
+
+async def garble(context: FaultContext):
+    flight = FLIGHT.get()
+    if flight is None:
+        return "fail"
+    flight.append(context)
+    return "continue"
+
+INTERVENTIONS = {"garble": phased("response", garble)}
+
+class Garbler:
+    def __init__(self, session: Session):
+        self._port = Port(session)
+
+    async def lookup(self, source):
+        flight: list[FaultContext] = []
+        token = FLIGHT.set(flight)
+        try:
+            text = await self._port.call("lookup", source, offers={"garble"})
+        finally:
+            FLIGHT.reset(token)
+        for context in flight:
+            self._port.expose(context.attempt, context.rule, text[::-1] != text)
+            text = text[::-1]
+        return text
+```
+
+```csharp
+sealed class Garbler(Trial trial)
+{
+    private readonly Port port = new(trial);
+
+    public async Task<string> LookupAsync(Func<CancellationToken, Task<string>> source, CancellationToken ct)
+    {
+        var flight = new List<FaultContext>();
+        Flight.Value = flight;   // an AsyncLocal the garble handler appends to
+        string text;
+        try { text = await port.CallAsync("lookup", source, offers: Offered, cancellationToken: ct); }
+        finally { Flight.Value = null; }
+        foreach (var context in flight)
+        {
+            var garbled = new string(text.Reverse().ToArray());
+            port.Expose(context.Attempt, context.Rule, garbled != text);
+            text = garbled;
+        }
+        return text;
+    }
+}
+```
+
+The complete adapters, with their negative controls, are in [`python/tests/test_port.py`](../python/tests/test_port.py) and [`dotnet/Perturb.Tests/PortTests.cs`](../dotnet/Perturb.Tests/PortTests.cs).
+
 ## SDK retry defaults
 
 The Python `openai` SDK makes 3 attempts by default; the OpenAI .NET SDK makes 4. With `rate_limit` limited to 3 invocations, the Python agent gets an error and the .NET agent succeeds on its fourth attempt. To make one experiment mean the same thing in both languages, set the retry count explicitly (`max_retries=2` in Python, `new ClientRetryPolicy(2)` in .NET) and record it in the manifest.

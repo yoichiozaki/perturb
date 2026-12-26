@@ -58,7 +58,7 @@ public sealed class A2AWireHandler : DelegatingHandler
         [TaskFailed] = FailTask,
     };
 
-    private readonly Trial trial;
+    private readonly Port port;
     private readonly Dictionary<string, string> endpoints = new(StringComparer.Ordinal);
     private readonly IReadOnlyDictionary<string, Func<CancellationToken, ValueTask<object?>>> commits;
     private readonly IReadOnlyDictionary<string, Func<string, JsonElement, JsonNode?>> fixtures;
@@ -104,7 +104,7 @@ public sealed class A2AWireHandler : DelegatingHandler
             if (kind != OperationKind.Read)
                 throw new ArgumentException($"A fixture needs a Read operation; '{name}' is a {kind}.", nameof(fixtures));
         }
-        this.trial = trial;
+        port = new Port(trial);
         this.commits = commits;
         this.fixtures = fixtures;
         this.agent = Experiment.ValidateLabel(agent);
@@ -128,7 +128,7 @@ public sealed class A2AWireHandler : DelegatingHandler
     }
 
     protected override HttpResponseMessage Send(HttpRequestMessage request, CancellationToken cancellationToken) =>
-        throw trial.Fail(new InvalidOperationException(
+        throw port.Defect(new InvalidOperationException(
             "A2AWireHandler supports asynchronous requests only; use SendAsync."));
 
     protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request,
@@ -140,9 +140,9 @@ public sealed class A2AWireHandler : DelegatingHandler
         if (found is null) return await base.SendAsync(request, cancellationToken).ConfigureAwait(false);
         var (id, method, message, shape) = found.Value;
         if (shape == Shape.Batch)
-            throw trial.Fail(new InvalidOperationException("A JSON-RPC batch that sends an A2A message is not supported."));
+            throw port.Defect(new InvalidOperationException("A JSON-RPC batch that sends an A2A message is not supported."));
         if (shape == Shape.Legacy)
-            throw trial.Fail(new InvalidOperationException("A2A protocol 0.3 is not supported; send messages with " +
+            throw port.Defect(new InvalidOperationException("A2A protocol 0.3 is not supported; send messages with " +
                 "protocol 1.0's SendMessage or SendStreamingMessage."));
         Calling.Value = new Call(name);
         try
@@ -195,14 +195,14 @@ public sealed class A2AWireHandler : DelegatingHandler
             return response;
         }
 
-        switch (trial.Operations[name])
+        switch (port.Operations[name])
         {
             case OperationKind.Write:
                 var probe = commits[name];
                 HttpResponseMessage? captured = null;
                 try
                 {
-                    var result = await trial.WriteAsync(name, async token =>
+                    var result = await port.WriteAsync(name, async token =>
                     {
                         var before = await ObserveAsync(probe, token).ConfigureAwait(false);
                         var response = await Send(token).ConfigureAwait(false);
@@ -210,7 +210,7 @@ public sealed class A2AWireHandler : DelegatingHandler
                         var after = await ObserveAsync(probe, token).ConfigureAwait(false);
                         bool committed;
                         try { committed = !Equals(before, after); }
-                        catch (Exception error) { throw trial.Fail(error); }
+                        catch (Exception error) { throw port.Defect(error); }
                         return new Receipt<HttpResponseMessage>(response, committed);
                     }, agent, Offers, cancellationToken).ConfigureAwait(false);
                     captured = null;
@@ -222,11 +222,11 @@ public sealed class A2AWireHandler : DelegatingHandler
                 }
             case OperationKind.Read:
                 var fixture = fixtures.GetValueOrDefault(name);
-                return await trial.ReadAsync(name, Send, label => Reply(request, id, method,
+                return await port.ReadAsync(name, Send, label => Reply(request, id, method,
                     Answer(message, fixture is null ? JsonValue.Create(label) : fixture(label, message))), agent,
                     Offers, cancellationToken).ConfigureAwait(false);
             default:
-                return await trial.CallAsync(name, Send, agent, Offers, cancellationToken).ConfigureAwait(false);
+                return await port.CallAsync(name, Send, agent, Offers, cancellationToken).ConfigureAwait(false);
         }
     }
 
@@ -236,7 +236,7 @@ public sealed class A2AWireHandler : DelegatingHandler
         try { return await probe(token).ConfigureAwait(false); }
         catch (OperationCanceledException) when (token.IsCancellationRequested) { throw; }
         catch (ExperimentStoppedException) { throw; }
-        catch (Exception error) { throw trial.Fail(error); }
+        catch (Exception error) { throw port.Defect(error); }
     }
 
     private static ValueTask<FaultEffect> FailTask(FaultContext context, CancellationToken cancellationToken)

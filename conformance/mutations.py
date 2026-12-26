@@ -67,6 +67,12 @@ def check():
             'if shared == "admit":',
         ),
         ("model.py", "and a.after == b.after", ""),
+        # An adapter outside the core reaches exploration only through its port.
+        (
+            "engine.py",
+            'name, agent, action, "call", offers=self._offers(offers)',
+            'name, agent, action, "call", offers=frozenset()',
+        ),
     ]
     with TemporaryDirectory() as scratch:
         package = Path(scratch) / "perturb"
@@ -89,6 +95,7 @@ def check():
                     str(ROOT / "python/tests/test_semantic_authority.py"),
                     str(ROOT / "python/tests/test_attempts.py"),
                     str(ROOT / "python/tests/test_phases.py"),
+                    str(ROOT / "python/tests/test_port.py"),
                 ],
                 cwd=scratch,
                 env={**os.environ, "PYTHONPATH": scratch},
@@ -188,6 +195,11 @@ def check_dotnet():
             "if (shared == FaultPhase.Admit) continue;",
         ),
         ("Phases.cs", "&& a.After == b.After;", ";"),
+        (
+            "Port.cs",
+            "trial.CallAsync(operation, call, agent, offers, cancellationToken);",
+            "trial.CallAsync(operation, call, agent, null, cancellationToken);",
+        ),
     ]
     with TemporaryDirectory() as scratch:
         root = Path(scratch)
@@ -230,7 +242,7 @@ def check_dotnet():
                     "-c",
                     "Release",
                     "--filter",
-                    "FullyQualifiedName~RefundReconcilesAnActualLostAcknowledgement|FullyQualifiedName~WrongPredicateFailsOnlySupportAndQueueDriftFailsOnlyPair|FullyQualifiedName~GlobalApprovalAndOnePostingCannotDistinguishWrongSubject|FullyQualifiedName~AttemptTests|FullyQualifiedName~PhaseTests",
+                    "FullyQualifiedName~RefundReconcilesAnActualLostAcknowledgement|FullyQualifiedName~WrongPredicateFailsOnlySupportAndQueueDriftFailsOnlyPair|FullyQualifiedName~GlobalApprovalAndOnePostingCannotDistinguishWrongSubject|FullyQualifiedName~AttemptTests|FullyQualifiedName~PhaseTests|FullyQualifiedName~PortTests",
                     "--logger",
                     "trx;LogFileName=oracle.trx",
                     "--results-directory",
@@ -241,10 +253,10 @@ def check_dotnet():
             )
             assert trx.exists(), (process.stdout, process.stderr)
             results = ET.parse(trx).findall(".//{*}UnitTestResult")
-            assert len(results) == 25
+            assert len(results) == 31
             return process.returncode, [r.get("outcome") for r in results]
 
-        assert verify() == (0, ["Passed"] * 25)
+        assert verify() == (0, ["Passed"] * 31)
         for file, old, new in cases:
             path = root / "dotnet/Perturb" / file
             content = path.read_text(encoding="utf-8")

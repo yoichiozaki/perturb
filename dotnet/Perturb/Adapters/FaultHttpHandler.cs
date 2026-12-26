@@ -45,7 +45,7 @@ public sealed class FaultHttpHandler : DelegatingHandler
         ["overloaded"] = HttpStatusCode.ServiceUnavailable,
     };
 
-    private readonly Trial trial;
+    private readonly Port port;
     private readonly string operation;
     private readonly string agent;
     private readonly string? errorNote;
@@ -111,14 +111,14 @@ public sealed class FaultHttpHandler : DelegatingHandler
         ArgumentNullException.ThrowIfNull(trial);
         if (!trial.Operations.TryGetValue(operation, out var kind) || kind != OperationKind.Call)
             throw new ArgumentException($"Register {operation} as a call operation.", nameof(operation));
-        this.trial = trial;
+        port = new Port(trial);
         this.operation = operation;
         this.agent = Experiment.ValidateLabel(agent);
         this.errorNote = errorNote is null ? null : Experiment.ValidateLabel(errorNote);
     }
 
     protected override HttpResponseMessage Send(HttpRequestMessage request, CancellationToken cancellationToken) =>
-        throw trial.Fail(new InvalidOperationException(
+        throw port.Defect(new InvalidOperationException(
             "FaultHttpHandler supports asynchronous requests only; use SendAsync."));
 
     protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request,
@@ -138,7 +138,7 @@ public sealed class FaultHttpHandler : DelegatingHandler
             }
             catch (Exception error) when (error is not OperationCanceledException and not ExperimentStoppedException)
             {
-                throw trial.Fail(new InvalidOperationException("Expected a non-streaming model request."));
+                throw port.Defect(new InvalidOperationException("Expected a non-streaming model request."));
             }
         }
         Sending.Value = flight;
@@ -147,7 +147,7 @@ public sealed class FaultHttpHandler : DelegatingHandler
             HttpResponseMessage response;
             try
             {
-                response = await trial.CallAsync(operation, async token =>
+                response = await port.CallAsync(operation, async token =>
             {
                 HttpResponseMessage response;
                 try
@@ -156,15 +156,15 @@ public sealed class FaultHttpHandler : DelegatingHandler
                 }
                 catch (Exception ex) when (errorNote is not null && ex is not OperationCanceledException)
                 {
-                    trial.Note(errorNote, agent);
+                    port.Note(errorNote, agent);
                     throw;
                 }
-                if (errorNote is not null && (int)response.StatusCode >= 400) trial.Note(errorNote, agent);
+                if (errorNote is not null && (int)response.StatusCode >= 400) port.Note(errorNote, agent);
                 return response;
             }, agent, Proposal is not null ? FrozenSet<string>.Empty : flight.Api is null ? Offers : ModelOffers,
                 cancellationToken).ConfigureAwait(false);
             }
-            catch (Exception error) when (flight.Injections.Count != 0 && !Trial.Interrupted(error, cancellationToken))
+            catch (Exception error) when (flight.Injections.Count != 0 && !Port.Interrupted(error, cancellationToken))
             {
                 // A later rule or the real exchange ended the call first. A stop or a cancellation leaves the effect
                 // unknown, as in Python, where neither is an Exception.
@@ -223,7 +223,7 @@ public sealed class FaultHttpHandler : DelegatingHandler
     private void Expose(Flight flight, bool changed)
     {
         for (int n = 0; n < flight.Injections.Count; n++)
-            trial.Expose(flight.Injections[n].Attempt, flight.Injections[n].Rule, changed && n == flight.Injections.Count - 1);
+            port.Expose(flight.Injections[n].Attempt, flight.Injections[n].Rule, changed && n == flight.Injections.Count - 1);
         flight.Injections.Clear();
     }
 
@@ -280,7 +280,7 @@ public sealed class FaultHttpHandler : DelegatingHandler
         catch (Exception ex)
         {
             response.Dispose();
-            if (errorNote is not null && ex is not OperationCanceledException) trial.Note(errorNote, agent);
+            if (errorNote is not null && ex is not OperationCanceledException) port.Note(errorNote, agent);
             throw;
         }
         byte[] rewritten;
@@ -296,12 +296,12 @@ public sealed class FaultHttpHandler : DelegatingHandler
         {
             response.Dispose();
             if (error is OperationCanceledException or ExperimentStoppedException) throw;
-            throw trial.Fail(new InvalidOperationException("Invalid proposal fixture."));
+            throw port.Defect(new InvalidOperationException("Invalid proposal fixture."));
         }
         catch (Exception e) when (e is FormatException or InvalidDataException)
         {
             response.Dispose();
-            throw trial.Fail(new InvalidOperationException(
+            throw port.Defect(new InvalidOperationException(
                 $"Fault kind '{flight.Effect}' cannot rewrite this response: {e.Message}", e));
         }
         // The body is decoded and has a new length.
@@ -350,7 +350,7 @@ public sealed class FaultHttpHandler : DelegatingHandler
         catch (Exception ex)
         {
             response.Dispose();
-            if (errorNote is not null && ex is not OperationCanceledException) trial.Note(errorNote, agent);
+            if (errorNote is not null && ex is not OperationCanceledException) port.Note(errorNote, agent);
             throw;
         }
         var content = new StreamContent(new CutStream(body.AsMemory(0, body.Length / 2)));

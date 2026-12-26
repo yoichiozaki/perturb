@@ -1,0 +1,167 @@
+"""A third-party adapter needs nothing but the public port (#34)."""
+
+import asyncio
+from contextvars import ContextVar
+
+import pytest
+from perturb import Experiment, FaultContext, Port, Session, explore, phased, run
+from perturb.model import V3
+
+# The injections of the call in flight, which the handler appends to.
+_FLIGHT: ContextVar[list[FaultContext] | None] = ContextVar("flight", default=None)
+
+
+async def _garble(context: FaultContext) -> str:
+    flight = _FLIGHT.get()
+    if flight is None:
+        return "fail"
+    flight.append(context)
+    return "continue"
+
+
+GARBLE = {"garble": phased("response", _garble)}
+
+
+class Garbler:
+    """An adapter for a text source, written as a third party would write it."""
+
+    def __init__(self, session: Session, *, offers=("garble",)) -> None:
+        self._port = Port(session)
+        self._offers = offers
+
+    async def lookup(self, source) -> str:
+        flight: list[FaultContext] = []
+        token = _FLIGHT.set(flight)
+        try:
+            text = await self._port.call("lookup", source, offers=self._offers)
+        finally:
+            _FLIGHT.reset(token)
+        for context in flight:
+            garbled = text[::-1]
+            self._port.expose(context.attempt, context.rule, garbled != text)
+            text = garbled
+        return text
+
+
+def _plan(faults, *, version=V3, trials=1):
+    return Experiment.parse(
+        {
+            "apiVersion": version,
+            "name": "port",
+            "target": "port",
+            "hypothesis": "The agent notices a garbled answer.",
+            "trials": trials,
+            "seed": 0,
+            "faults": faults,
+            "checks": [{"kind": "max", "metric": "garbled", "limit": 0}],
+        },
+        custom=frozenset(GARBLE),
+    )
+
+
+def _scenario(answer, *, offers=("garble",)):
+    async def scenario(session):
+        async def source():
+            return answer
+
+        text = await Garbler(session, offers=offers).lookup(source)
+        return {"garbled": int(text != answer)}
+
+    return scenario
+
+
+def _run(faults, answer="refund 42"):
+    return asyncio.run(
+        run(
+            _plan(faults),
+            _scenario(answer),
+            target="port",
+            operations={"lookup": "call"},
+            interventions=GARBLE,
+        )
+    )
+
+
+def test_a_port_adapter_reports_what_its_effect_did():
+    treated = _run([{"operation": "lookup", "kind": "garble"}]).results[1]
+    exposures = [e.exposure for e in treated.events if e.kind == "inject"]
+    assert (exposures, treated.outcome) == (["applied"], "Failed")
+    # Negative control: a palindrome is unchanged, so the fault was not exercised.
+    treated = _run([{"operation": "lookup", "kind": "garble"}], "level").results[1]
+    exposures = [e.exposure for e in treated.events if e.kind == "inject"]
+    assert (exposures, treated.outcome) == (["ineffective"], "Not Exercised")
+
+
+def test_exploration_tries_what_a_port_adapter_offers():
+    def kinds(offers):
+        found = asyncio.run(
+            explore(
+                _plan([{"operation": "lookup", "kind": "fail"}], trials=2),
+                _scenario("refund 42", offers=offers),
+                target="port",
+                operations={"lookup": "call"},
+                interventions=GARBLE,
+                depth=1,
+            )
+        )
+        return {c.faults[0].kind: c.verdict for c in found.candidates}
+
+    offered = kinds(("garble",))
+    assert offered.get("garble") == "violation", offered
+    # Negative control: a kind the adapter does not offer is not tried there.
+    assert "garble" not in kinds(()), kinds(())
+
+
+def _control(scenario):
+    result = asyncio.run(
+        run(
+            _plan([{"operation": "lookup", "kind": "fail"}]),
+            scenario,
+            target="port",
+            operations={"lookup": "call"},
+            interventions=GARBLE,
+        )
+    )
+    (control,) = [row for row in result.results if row.arm == "control"]
+    return control.outcome
+
+
+@pytest.mark.parametrize(
+    ("report", "outcome"), [(True, "Infrastructure Error"), (False, "Passed")]
+)
+def test_a_defect_reported_through_the_port_ends_the_arm(report, outcome):
+    async def scenario(session):
+        port = Port(session)
+
+        async def source():
+            try:
+                raise ValueError("unparseable reply")
+            except ValueError as error:
+                # A framework that swallows the error cannot hide a reported defect.
+                if report:
+                    port.defect(error)
+            return "refund 42"
+
+        await port.call("lookup", source)
+        return {"garbled": 0}
+
+    assert _control(scenario) == outcome
+
+
+@pytest.mark.parametrize(
+    ("offers", "outcome"), [("garble", "Infrastructure Error"), (("garble",), "Passed")]
+)
+def test_a_port_needs_a_collection_of_offers(offers, outcome):
+    async def scenario(session):
+        async def source():
+            return "refund 42"
+
+        await Port(session).call("lookup", source, offers=offers)
+        return {"garbled": 0}
+
+    assert _control(scenario) == outcome
+
+
+def test_a_port_needs_a_session():
+    with pytest.raises(TypeError):
+        Port(object())  # type: ignore[arg-type]

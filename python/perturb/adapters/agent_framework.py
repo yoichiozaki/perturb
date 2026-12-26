@@ -9,7 +9,7 @@ from typing import Any
 
 from agent_framework import FunctionInvocationContext, FunctionMiddleware, FunctionTool
 
-from ..engine import ExperimentStopped, Receipt, Session
+from ..engine import ExperimentStopped, Port, Receipt, Session
 from ..model import label
 
 Probe = Callable[[], object]
@@ -43,6 +43,7 @@ class PerturbMiddleware(FunctionMiddleware):
         fixtures: Mapping[str, Fixture] | None = None,
     ):
         self._session = session
+        self._port = Port(session)
         self._commits = dict(commits or {})
         self._fixtures = dict(fixtures or {})
         self._agent = label(agent)
@@ -95,15 +96,15 @@ class PerturbMiddleware(FunctionMiddleware):
             probe = self._commits[name]
 
             async def write() -> Receipt[object]:
-                before = await _observe(self._session, probe)
+                before = await _observe(self._port, probe)
                 result = await invoke()
-                committed = await _changed(self._session, probe, before)
+                committed = await _changed(self._port, probe, before)
                 return Receipt(result, committed)
 
             context.result = await self._session.write(name, write, agent=self._agent)
 
 
-async def _observe(session: Session, probe: Probe) -> object:
+async def _observe(port: Port, probe: Probe) -> object:
     try:
         value = probe()
         if inspect.isawaitable(value):
@@ -112,15 +113,15 @@ async def _observe(session: Session, probe: Probe) -> object:
     except (asyncio.CancelledError, ExperimentStopped):
         raise
     except Exception as exc:
-        raise session._fail(exc) from None
+        raise port.defect(exc) from None
 
 
-async def _changed(session: Session, probe: Probe, before: object) -> bool:
-    after = await _observe(session, probe)
+async def _changed(port: Port, probe: Probe, before: object) -> bool:
+    after = await _observe(port, probe)
     try:
         return bool(after != before)
     except Exception as exc:
-        raise session._fail(exc) from None
+        raise port.defect(exc) from None
 
 
 def _arguments(arguments: Any) -> Mapping[str, Any]:

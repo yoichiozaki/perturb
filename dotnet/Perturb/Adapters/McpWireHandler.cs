@@ -56,7 +56,7 @@ public sealed class McpWireHandler : DelegatingHandler
         [SessionLost] = FaultPhases.Phased(FaultPhase.Dispatch, Lose),
     };
 
-    private readonly Trial trial;
+    private readonly Port port;
     private readonly IReadOnlyDictionary<string, Func<CancellationToken, ValueTask<object?>>> commits;
     private readonly IReadOnlyDictionary<string, Func<string, JsonElement, JsonNode?>> fixtures;
     private readonly string agent;
@@ -87,14 +87,14 @@ public sealed class McpWireHandler : DelegatingHandler
             if (kind != OperationKind.Read)
                 throw new ArgumentException($"A fixture needs a Read operation; '{name}' is a {kind}.", nameof(fixtures));
         }
-        this.trial = trial;
+        port = new Port(trial);
         this.commits = commits;
         this.fixtures = fixtures;
         this.agent = Experiment.ValidateLabel(agent);
     }
 
     protected override HttpResponseMessage Send(HttpRequestMessage request, CancellationToken cancellationToken) =>
-        throw trial.Fail(new InvalidOperationException(
+        throw port.Defect(new InvalidOperationException(
             "McpWireHandler supports asynchronous requests only; use SendAsync."));
 
     protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request,
@@ -103,9 +103,9 @@ public sealed class McpWireHandler : DelegatingHandler
         var call = await ToolCallAsync(request, cancellationToken).ConfigureAwait(false);
         if (call is null) return await base.SendAsync(request, cancellationToken).ConfigureAwait(false);
         var (id, name, arguments, batch) = call.Value;
-        if (batch) throw trial.Fail(new InvalidOperationException("A JSON-RPC batch that calls a tool is not supported."));
-        if (!trial.Operations.TryGetValue(name, out var kind))
-            throw trial.Fail(new InvalidOperationException($"Register MCP tool '{name}' with the Perturb scenario."));
+        if (batch) throw port.Defect(new InvalidOperationException("A JSON-RPC batch that calls a tool is not supported."));
+        if (!port.Operations.TryGetValue(name, out var kind))
+            throw port.Defect(new InvalidOperationException($"Register MCP tool '{name}' with the Perturb scenario."));
         var flight = new Call(name);
         Calling.Value = flight;
         HttpResponseMessage response;
@@ -115,11 +115,11 @@ public sealed class McpWireHandler : DelegatingHandler
             {
                 response = await DispatchAsync(request, id, name, kind, arguments, cancellationToken).ConfigureAwait(false);
             }
-            catch (Exception error) when (flight.Lost is { } lost && !Trial.Interrupted(error, cancellationToken))
+            catch (Exception error) when (flight.Lost is { } lost && !Port.Interrupted(error, cancellationToken))
             {
                 // A later rule or the exchange ended the call before the 404. A stop or a cancellation leaves it
                 // unknown.
-                trial.Expose(lost.Attempt, lost.Rule, false);
+                port.Expose(lost.Attempt, lost.Rule, false);
                 throw;
             }
         }
@@ -147,7 +147,7 @@ public sealed class McpWireHandler : DelegatingHandler
         }
         if (flight.Lost is not { } reported) return response;
         response.Dispose();
-        trial.Expose(reported.Attempt, reported.Rule, true);
+        port.Expose(reported.Attempt, reported.Rule, true);
         return new HttpResponseMessage(HttpStatusCode.NotFound) { RequestMessage = request };
     }
 
@@ -176,7 +176,7 @@ public sealed class McpWireHandler : DelegatingHandler
                 HttpResponseMessage? captured = null;
                 try
                 {
-                    var result = await trial.WriteAsync(name, async token =>
+                    var result = await port.WriteAsync(name, async token =>
                     {
                         var before = await ObserveAsync(probe, token).ConfigureAwait(false);
                         var response = await Send(token).ConfigureAwait(false);
@@ -184,7 +184,7 @@ public sealed class McpWireHandler : DelegatingHandler
                         var after = await ObserveAsync(probe, token).ConfigureAwait(false);
                         bool committed;
                         try { committed = !Equals(before, after); }
-                        catch (Exception error) { throw trial.Fail(error); }
+                        catch (Exception error) { throw port.Defect(error); }
                         return new Receipt<HttpResponseMessage>(response, committed);
                     }, agent, Offers, cancellationToken).ConfigureAwait(false);
                     captured = null;
@@ -196,11 +196,11 @@ public sealed class McpWireHandler : DelegatingHandler
                 }
             case OperationKind.Read:
                 var fixture = fixtures.GetValueOrDefault(name);
-                return await trial.ReadAsync(name, Send, label => Answer(request, id,
+                return await port.ReadAsync(name, Send, label => Answer(request, id,
                     fixture is null ? JsonValue.Create(label) : fixture(label, arguments)), agent, Offers,
                     cancellationToken).ConfigureAwait(false);
             default:
-                return await trial.CallAsync(name, Send, agent, Offers, cancellationToken).ConfigureAwait(false);
+                return await port.CallAsync(name, Send, agent, Offers, cancellationToken).ConfigureAwait(false);
         }
     }
 
@@ -210,7 +210,7 @@ public sealed class McpWireHandler : DelegatingHandler
         try { return await probe(token).ConfigureAwait(false); }
         catch (OperationCanceledException) when (token.IsCancellationRequested) { throw; }
         catch (ExperimentStoppedException) { throw; }
-        catch (Exception error) { throw trial.Fail(error); }
+        catch (Exception error) { throw port.Defect(error); }
     }
 
     private static ValueTask<FaultEffect> Lose(FaultContext context, CancellationToken cancellationToken)

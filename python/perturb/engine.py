@@ -6,7 +6,7 @@ import asyncio
 import os
 import platform
 import time
-from collections.abc import Awaitable, Callable, Coroutine, Mapping
+from collections.abc import Awaitable, Callable, Coroutine, Iterable, Mapping
 from contextvars import ContextVar
 from dataclasses import dataclass, field, replace
 from functools import wraps
@@ -925,6 +925,95 @@ class Session:
     ) -> T:
         result = await self._dispatch(name, agent, action, "write")
         return result.value
+
+
+class Port:
+    """The session as an adapter drives it.
+
+    A scenario calls ``session.read``, ``call`` and ``write``; an adapter that
+    turns a framework's traffic into operations uses a port instead, which adds
+    what only an adapter knows: ``offers``, the custom kinds it can apply at
+    that call, for exploration to try there; ``defect``, which ends the arm as
+    Infrastructure Error even if a framework swallows the exception; and
+    ``expose``, its report of what a continued effect did. The shipped adapters
+    use nothing else from the core. ``ExperimentStopped`` and
+    ``asyncio.CancelledError`` derive from ``BaseException``, so an adapter's
+    ``except Exception`` never mistakes the arm's stop or a cancelled request
+    for an outcome of the exchange.
+    """
+
+    __slots__ = ("_session",)
+
+    def __init__(self, session: Session) -> None:
+        if not isinstance(session, Session):
+            raise TypeError("A port drives a Session")
+        self._session = session
+
+    @property
+    def operations(self) -> Mapping[str, Capability]:
+        """The registered operations and their capabilities."""
+        return self._session.operations
+
+    def _offers(self, offers: Iterable[str]) -> frozenset[str]:
+        # A kind no handler is registered for is dropped at the call, as the
+        # adapter cannot apply it in this experiment.
+        if isinstance(offers, str):
+            raise self.defect(TypeError("offers is a collection of fault kinds"))
+        return frozenset(offers)
+
+    async def read(
+        self,
+        name: str,
+        action: Callable[[], Awaitable[T]],
+        *,
+        agent: str = "agent",
+        replacement: Callable[[str], T] | None = None,
+        offers: Iterable[str] = (),
+    ) -> T | str:
+        """``session.read``, offering ``offers`` at this call."""
+        return await self._session._dispatch(
+            name, agent, action, "read", replacement, offers=self._offers(offers)
+        )
+
+    async def call(
+        self,
+        name: str,
+        action: Callable[[], Awaitable[T]],
+        *,
+        agent: str = "agent",
+        offers: Iterable[str] = (),
+    ) -> T:
+        """``session.call``, offering ``offers`` at this call."""
+        return await self._session._dispatch(
+            name, agent, action, "call", offers=self._offers(offers)
+        )
+
+    async def write(
+        self,
+        name: str,
+        action: Callable[[], Awaitable[Receipt[T]]],
+        *,
+        agent: str = "agent",
+        offers: Iterable[str] = (),
+    ) -> T:
+        """``session.write``, offering ``offers`` at this call."""
+        receipt = await self._session._dispatch(
+            name, agent, action, "write", offers=self._offers(offers)
+        )
+        return receipt.value
+
+    def defect(self, error: BaseException) -> BaseException:
+        """Latch an adapter or host defect and return ``error`` to raise: the
+        arm ends as Infrastructure Error even if a framework swallows it."""
+        return self._session._fail(error)
+
+    def expose(self, attempt: int, rule: int, applied: bool) -> None:
+        """``session.expose``: what a continued effect did."""
+        self._session.expose(attempt, rule, applied)
+
+    def note(self, name: str, *, agent: str = "agent") -> None:
+        """``session.note``: a diagnostic observation that no rule or check reads."""
+        self._session.note(name, agent=agent)
 
 
 def _check(

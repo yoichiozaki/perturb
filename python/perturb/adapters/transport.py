@@ -14,7 +14,7 @@ from contextvars import ContextVar
 from types import TracebackType
 from typing import Any, Generic, Literal, NamedTuple, Protocol, TypeVar, cast
 
-from ..engine import FaultContext, Injected, Intervention, Session, phased
+from ..engine import FaultContext, Injected, Intervention, Port, Session, phased
 from ..evidence import Fact, Tape
 from ..model import decode, integer, label
 
@@ -250,6 +250,7 @@ class FaultTransport(Generic[Req, Resp]):
         if session.operations.get(operation) != "call":
             raise ValueError(f"Register {operation!r} as a call operation")
         self._session = session
+        self._port = Port(session)
         self._inner = inner
         self._operation = operation
         self._agent = label(agent)
@@ -283,17 +284,16 @@ class FaultTransport(Generic[Req, Resp]):
                 ):
                     raise ValueError
             except Exception:
-                raise self._session._fail(
+                raise self._port.defect(
                     RuntimeError("Expected a non-streaming model request")
                 ) from None
         token = _SENDING.set(flight)
         try:
             try:
-                response = await self._session._dispatch(
+                response = await self._port.call(
                     self._operation,
-                    self._agent,
                     lambda: self._send(request),
-                    "call",
+                    agent=self._agent,
                     offers=(
                         frozenset()
                         if flight.proposal is not None
@@ -404,12 +404,12 @@ class FaultTransport(Generic[Req, Resp]):
             changed = body != _rewritten(None, flight.api, media, real.content)
         except Exception as error:
             if flight.proposal is not None:
-                raise self._session._fail(
+                raise self._port.defect(
                     RuntimeError("Invalid proposal fixture")
                 ) from None
             if not isinstance(error, ValueError):
                 raise
-            raise self._session._fail(
+            raise self._port.defect(
                 RuntimeError(
                     f"Fault kind {flight.effect!r} cannot rewrite this response: "
                     f"{error}"
