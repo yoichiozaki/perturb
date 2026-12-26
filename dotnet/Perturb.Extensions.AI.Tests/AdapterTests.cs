@@ -32,9 +32,11 @@ public sealed class AdapterTests
         public ValueTask DisposeAsync() => default;
     }
 
-    private static Experiment Plan(params Fault[] faults) => Experiment.Create("adapters", "adapters",
+    private static Experiment Plan(params Fault[] faults) => Plan(Experiment.Version, faults);
+
+    private static Experiment Plan(string version, params Fault[] faults) => Experiment.Create("adapters", "adapters",
         "Adapters surface faults natively.", faults.Length > 0 ? faults : [new Fault("model", "rate_limit", Limit: 3)],
-        [new Check("min", "done", 1)], customFaults: FaultHttpHandler.Faults.Keys.ToHashSet());
+        [new Check("min", "done", 1)], customFaults: FaultHttpHandler.Faults.Keys.ToHashSet(), apiVersion: version);
 
     private static Task<Run> Execute(Experiment plan, Dictionary<string, OperationKind> operations, Body body)
     {
@@ -259,8 +261,8 @@ public sealed class AdapterTests
         var media = (string)@case["type"]!;
         var status = (int?)@case["status"] ?? 200;
         var seen = new Dictionary<string, (int Status, JsonNode? Body)>();
-        var run = await Execute(Plan(new Fault("model", kind)), new() { ["model"] = OperationKind.Call },
-            async (trial, ct) =>
+        Task<Run> Rewrite(string version) => Execute(Plan(version, new Fault("model", kind)),
+            new() { ["model"] = OperationKind.Call }, async (trial, ct) =>
             {
                 using var client = new HttpClient(new FaultHttpHandler(trial, new Served(@case)));
                 try
@@ -273,6 +275,7 @@ public sealed class AdapterTests
                 catch (InvalidOperationException) { }
                 return new Dictionary<string, int> { ["done"] = 1 };
             });
+        var run = await Rewrite(Experiment.Version);
         Assert.Equal("Passed", run.Results[0].Outcome);
         Assert.Equal(status, seen["control"].Status);
         SameJson(@case["body"], seen["control"].Body);
@@ -284,6 +287,32 @@ public sealed class AdapterTests
         Assert.Equal("Passed", run.Results[1].Outcome);
         Assert.Equal(status, seen["treatment"].Status);
         SameJson(@case["rewritten"], seen["treatment"].Body);
+        // v3alpha1 records whether the rewrite changed the response; one that changed nothing cannot pass, though v1
+        // above passes it.
+        seen.Clear();
+        var treated = (await Rewrite(Experiment.V3)).Results[1];
+        var exposure = (string)@case["exposure"]!;
+        Assert.Equal(exposure, Assert.Single(treated.Events, e => e.Kind == "inject").Exposure);
+        SameJson(@case["rewritten"], seen["treatment"].Body);
+        Assert.Equal(exposure == "applied" ? "Passed" : "Not Exercised", treated.Outcome);
+        Assert.Equal(exposure == "applied" ? [] : ["unexposed-1"], treated.Issues);
+    }
+
+    [Fact]
+    public async Task TwoResponseEffectsOnOneRequestRecordWhichOneActed()
+    {
+        // The last effect wins, as before; v3alpha1 shows that the first changed nothing, so the arm cannot pass on it.
+        var run = await Execute(
+            Plan(Experiment.V3, new Fault("model", "malformed_arguments"), new Fault("model", "truncate")),
+            new() { ["model"] = OperationKind.Call }, async (trial, ct) =>
+            {
+                await Sdk(trial, new Scripted(Text)).CompleteChatAsync([new UserChatMessage("x")], cancellationToken: ct);
+                return new Dictionary<string, int> { ["done"] = 1 };
+            });
+        var treated = run.Results[1];
+        Assert.Equal(["ineffective", "applied"], treated.Events.Where(e => e.Kind == "inject").Select(e => e.Exposure));
+        Assert.Equal("Not Exercised", treated.Outcome);
+        Assert.Equal(["unexposed-1"], treated.Issues);
     }
 
 #pragma warning disable OPENAI001

@@ -144,6 +144,8 @@ def _attempts(row: Trial, plan: Experiment) -> tuple[bool, bool]:
                 or source.agent != event.agent
                 or fault.kind != event.name
                 or event.stop != _ENDS.get(fault.kind, event.stop)
+                or event.exposure not in _EXPOSURES.get(fault.kind, _CUSTOM)
+                or (event.stop and event.exposure != "applied")
             ):
                 raise ValueError("Injection does not match schedule or phase")
             schedule.hits[index] += 1
@@ -158,6 +160,20 @@ def _attempts(row: Trial, plan: Experiment) -> tuple[bool, bool]:
                     current = 0
     return injected, bool(pending) or owed is not None
 
+
+# What each effect may record that it did. A built-in effect that ends the call
+# or waits is applied; a deferral is applied only when another call went first;
+# a custom effect that its handler continued is whatever its adapter reported,
+# or unknown. The runtime attests deferrals and reports; readers check the set.
+_EXPOSURES = {
+    "fail": ("applied",),
+    "timeout": ("applied",),
+    "replace": ("applied",),
+    "response_loss": ("applied",),
+    "delay": ("applied",),
+    "defer": ("applied", "ineffective"),
+}
+_CUSTOM = ("applied", "ineffective", "unknown")
 
 # Whether a built-in effect ends the call it is injected into. A custom effect
 # ends it when its handler returns "fail".
@@ -296,11 +312,12 @@ def _verdict(row: Trial, plan: Experiment, legacy: bool) -> None:
     last_miss = 0
     for issue in row.issues:
         kind, _, suffix = issue.partition("-")
-        if kind not in ("miss", "check", "missing"):
+        if kind not in ("miss", "unexposed", "check", "missing"):
             raise ValueError("Unrecognized issue")
-        count = len(plan.faults) if kind == "miss" else len(plan.checks)
+        rule = kind in ("miss", "unexposed")
+        count = len(plan.faults) if rule else len(plan.checks)
         number = int(suffix)
-        if kind == "miss":
+        if rule:
             if row.arm != "treatment" or number > count or number <= last_miss:
                 raise ValueError(f"Invalid or out-of-order issue {issue}")
             seen_miss = True
@@ -315,9 +332,7 @@ def _verdict(row: Trial, plan: Experiment, legacy: bool) -> None:
                 raise ValueError(f"Issue {issue} refers to no declared rule or check")
             last_check = number
         # Evaluator verdicts are attested by the host that ran them.
-        if kind == "miss" or (
-            number <= count and plan.checks[number - 1].kind != "evaluator"
-        ):
+        if rule or (number <= count and plan.checks[number - 1].kind != "evaluator"):
             declared.append(issue)
     status = (
         "Failed"
@@ -341,9 +356,9 @@ def _within_structure(data: bytes) -> None:
     text = 40 * 128
     objects = 64 + text + rows * (events + 2)
     arrays = 64 + text + rows * 2
-    # Per row: 7 per event (6 between the fields of a v3alpha1 injection, 1 after
+    # Per row: 8 per event (7 between the fields of a v3alpha1 injection, 1 after
     # it), 5 between fields, 47 between at most 48 issues, 255 between metrics.
-    values = 8192 + text + rows * (events * 7 + 320)
+    values = 8192 + text + rows * (events * 8 + 320)
     if (
         data.count(b"{") > objects
         or data.count(b"[") > arrays
@@ -432,7 +447,7 @@ def _read_document(document: dict[str, object]) -> Run:
                 raw_event,
                 "seq kind name agent rule"
                 + (" call" if owner else "")
-                + (" stop" if owner and named == "inject" else ""),
+                + (" stop exposure" if owner and named == "inject" else ""),
             )
             kind = label(event["kind"])
             if (
@@ -453,6 +468,9 @@ def _read_document(document: dict[str, object]) -> Run:
             stop = event.get("stop") if owner and kind == "inject" else None
             if owner and kind == "inject" and not isinstance(stop, bool):
                 raise ValueError("An injection states whether it ended its call")
+            exposure = event.get("exposure") if owner and kind == "inject" else None
+            if owner and kind == "inject" and exposure not in _CUSTOM:
+                raise ValueError("An injection states what it did to its call")
             if call and events[call - 1].kind != "call":
                 raise ValueError("An injection or commit must name a call event")
             events.append(
@@ -464,6 +482,7 @@ def _read_document(document: dict[str, object]) -> Run:
                     rule,
                     call,
                     stop if isinstance(stop, bool) else None,
+                    exposure if isinstance(exposure, str) else None,
                 )
             )
         status, issues, metrics = row["outcome"], row["issues"], row["metrics"]
@@ -476,7 +495,7 @@ def _read_document(document: dict[str, object]) -> Run:
             or any(
                 not isinstance(i, str)
                 or not re.fullmatch(
-                    r"(?:check|missing|miss)-[1-9][0-9]*|unhandled|aborted|deadline|infrastructure",
+                    r"(?:check|missing|miss|unexposed)-[1-9][0-9]*|unhandled|aborted|deadline|infrastructure",
                     i,
                 )
                 for i in issues
@@ -976,6 +995,19 @@ def explain(row: Trial, design: Experiment) -> str:
         elif kind == "miss":
             f = design.faults[int(suffix) - 1]
             parts.append(f"{issue} ({f.kind} on {f.operation} never fired)")
+        elif kind == "unexposed":
+            f = design.faults[int(suffix) - 1]
+            states = [
+                e.exposure
+                for e in row.events
+                if e.kind == "inject" and e.rule == int(suffix)
+            ]
+            counts = ", ".join(
+                f"{states.count(state)} {state}"
+                for state in ("ineffective", "unknown")
+                if state in states
+            )
+            parts.append(f"{issue} ({f.kind} on {f.operation} never applied: {counts})")
         else:
             parts.append(issue)
     return " ".join(parts)

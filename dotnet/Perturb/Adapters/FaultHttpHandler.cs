@@ -61,6 +61,9 @@ public sealed class FaultHttpHandler : DelegatingHandler
         public ProposalSwap? Proposal { get; } = proposal;
 
         public string? Effect { get; set; }
+
+        // The attempt and rule of every effect a handler continued; only the last of them acts.
+        public List<(int Attempt, int Rule)> Injections { get; } = [];
     }
 
     private static readonly AsyncLocal<Flight?> Sending = new();
@@ -138,7 +141,10 @@ public sealed class FaultHttpHandler : DelegatingHandler
         Sending.Value = flight;
         try
         {
-            var response = await trial.CallAsync(operation, async token =>
+            HttpResponseMessage response;
+            try
+            {
+                response = await trial.CallAsync(operation, async token =>
             {
                 HttpResponseMessage response;
                 try
@@ -154,13 +160,26 @@ public sealed class FaultHttpHandler : DelegatingHandler
                 return response;
             }, agent, Proposal is not null ? FrozenSet<string>.Empty : flight.Api is null ? Offers : ModelOffers,
                 cancellationToken).ConfigureAwait(false);
-            return flight.Effect switch
+            }
+            catch (Exception) when (flight.Injections.Count != 0)
             {
-                "cut" => await CutAsync(response, cancellationToken).ConfigureAwait(false),
-                { } kind when kind == Swap || ModelResponses.Kinds.Contains(kind) =>
-                    await RewriteAsync(response, flight, cancellationToken).ConfigureAwait(false),
-                _ => response,
-            };
+                // A later rule or the real exchange ended the call first.
+                Expose(flight, false);
+                throw;
+            }
+            if (flight.Effect == "cut")
+            {
+                var cut = await CutAsync(response, cancellationToken).ConfigureAwait(false);
+                Expose(flight, true);
+                return cut;
+            }
+            if (flight.Effect is { } kind && (kind == Swap || ModelResponses.Kinds.Contains(kind)))
+            {
+                var (rewritten, changed) = await RewriteAsync(response, flight, cancellationToken).ConfigureAwait(false);
+                Expose(flight, changed);
+                return rewritten;
+            }
+            return response;
         }
         catch (InjectedFault fault) when (fault.Kind == "timeout")
         {
@@ -196,6 +215,14 @@ public sealed class FaultHttpHandler : DelegatingHandler
         }
     }
 
+    // Report each continued effect: only the last one acts, and it is applied when it changed the response.
+    private void Expose(Flight flight, bool changed)
+    {
+        for (int n = 0; n < flight.Injections.Count; n++)
+            trial.Expose(flight.Injections[n].Attempt, flight.Injections[n].Rule, changed && n == flight.Injections.Count - 1);
+        flight.Injections.Clear();
+    }
+
     private static ValueTask<FaultEffect> Signal(FaultContext context, CancellationToken cancellationToken)
     {
         var flight = Sending.Value;
@@ -210,6 +237,7 @@ public sealed class FaultHttpHandler : DelegatingHandler
                 throw new InvalidOperationException("Expected the registered proposal.v1 model call.");
             flight.Proposal.Record("selected");
             flight.Effect = kind;
+            flight.Injections.Add((context.Attempt, context.Rule));
             return ValueTask.FromResult(FaultEffect.Continue);
         }
         if (flight.Proposal is not null)
@@ -219,12 +247,14 @@ public sealed class FaultHttpHandler : DelegatingHandler
                 "request, and this request calls neither.");
         if (kind != "cut" && !ModelResponses.Kinds.Contains(kind)) return ValueTask.FromResult(FaultEffect.Fail);
         flight.Effect = context.Fault.Kind;
+        flight.Injections.Add((context.Attempt, context.Rule));
         return ValueTask.FromResult(FaultEffect.Continue);
     }
 
-    // The real response, rewritten by the flight's fault.
-    private async Task<HttpResponseMessage> RewriteAsync(HttpResponseMessage response, Flight flight,
-        CancellationToken cancellationToken)
+    // The real response, rewritten by the flight's fault, and whether the rewrite changed what the client parses. A real
+    // error passes unchanged.
+    private async Task<(HttpResponseMessage Response, bool Changed)> RewriteAsync(HttpResponseMessage response,
+        Flight flight, CancellationToken cancellationToken)
     {
         if (!response.IsSuccessStatusCode || flight.Api is null)
         {
@@ -234,7 +264,7 @@ public sealed class FaultHttpHandler : DelegatingHandler
                 response.Dispose();
                 throw;
             }
-            return response;
+            return (response, false);
         }
         var real = response.Content;
         byte[] body;
@@ -249,11 +279,13 @@ public sealed class FaultHttpHandler : DelegatingHandler
             throw;
         }
         byte[] rewritten;
+        bool changed;
         try
         {
             body = Decompress(body, real.Headers.ContentEncoding);
             rewritten = ModelResponses.Rewrite(flight.Effect!, flight.Api, real.Headers.ContentType?.MediaType, body,
                 flight.Proposal);
+            changed = !rewritten.AsSpan().SequenceEqual(ModelResponses.Canonical(real.Headers.ContentType?.MediaType, body));
         }
         catch (Exception error) when (flight.Proposal is not null)
         {
@@ -274,7 +306,7 @@ public sealed class FaultHttpHandler : DelegatingHandler
                 content.Headers.TryAddWithoutValidation(header.Key, header.Value);
         response.Content = content;
         real.Dispose();
-        return response;
+        return (response, changed);
     }
 
     private static byte[] Decompress(byte[] body, ICollection<string> encodings)

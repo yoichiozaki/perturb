@@ -198,6 +198,14 @@ public static class Reports
                 var f = design.Faults[n - 1];
                 parts.Add($"{issue} ({f.Kind} on {f.Operation} never fired)");
             }
+            else if (kind == "unexposed" && n >= 1 && n <= design.Faults.Count)
+            {
+                var f = design.Faults[n - 1];
+                var states = row.Events.Where(e => e.Kind == "inject" && e.Rule == n).Select(e => e.Exposure).ToList();
+                string counts = string.Join(", ", new[] { "ineffective", "unknown" }
+                    .Where(states.Contains).Select(state => $"{states.Count(s => s == state)} {state}"));
+                parts.Add($"{issue} ({f.Kind} on {f.Operation} never applied: {counts})");
+            }
             else parts.Add(issue);
         }
         return string.Join(' ', parts);

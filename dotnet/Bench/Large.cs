@@ -38,10 +38,14 @@ internal static class Large
             ? new Dictionary<string, OperationKind> { [Post] = OperationKind.Write }
             : new Dictionary<string, OperationKind> { ["lookup"] = OperationKind.Read },
             _ => dense ? new Dense() : new Scenario());
-        var runner = new Runner(registry,
-            Kinds.ToDictionary(k => k, _ => (FaultHandler)((_, _) => ValueTask.FromResult(FaultEffect.Continue))));
-        // Mirrors PLAN_V3 in benchmarks/large.py: v3alpha1 adds call and stop to injections, so its densest record
-        // injects on almost every event.
+        var runner = new Runner(registry, Kinds.ToDictionary(k => k, _ => (FaultHandler)((context, _) =>
+        {
+            Pending.Value!.Add((context.Attempt, context.Rule));
+            return ValueTask.FromResult(FaultEffect.Continue);
+        })));
+        // Mirrors PLAN_V3 in benchmarks/large.py: v3alpha1 adds call, stop and exposure to injections, so its densest
+        // record injects on almost every event, and the workload reports every custom effect as ineffective, the
+        // longest exposure.
         var plan = runner.Parse(dense ? JsonSerializer.Serialize(new Dictionary<string, object>
         {
             ["apiVersion"] = Experiment.V3,
@@ -72,7 +76,15 @@ internal static class Large
         var manifest = Enumerable.Range(0, 32).ToDictionary(i => $"host{i:00}", i => new string("{[,"[i % 3], 128));
         var run = await runner.RunAsync(plan, new string('w', Long), manifest: manifest);
         double ran = Stopwatch.GetElapsedTime(start).TotalSeconds;
-        run.AssertPassed();
+        if (dense)
+        {
+            string[] unexposed = [.. Enumerable.Range(1, Kinds.Length).Select(n => $"unexposed-{n}")];
+            if (!run.Results.All(row => row.Arm == "control"
+                    ? row.Outcome == "Passed" && row.Issues.Count == 0
+                    : row.Outcome == "Not Exercised" && row.Issues.SequenceEqual(unexposed)))
+                throw new InvalidOperationException("The densest record's arms did not end as designed.");
+        }
+        else run.AssertPassed();
         start = Stopwatch.GetTimestamp();
         Reports.Write(run, directory);
         return new()
@@ -96,12 +108,16 @@ internal static class Large
         };
     }
 
+    private static readonly AsyncLocal<List<(int Attempt, int Rule)>> Pending = new();
+
     private sealed class Dense : IScenario
     {
         public async Task<IReadOnlyDictionary<string, int>> ExecuteAsync(Trial trial, CancellationToken cancellationToken)
         {
             // A treatment write records 18 events, a control write 2: 113 writes stay under the 2,028-event threshold at
             // which the engine stops admitting calls.
+            List<(int Attempt, int Rule)> pending = [];
+            Pending.Value = pending;
             for (int i = 0; i < 113; i++)
             {
                 try
@@ -109,6 +125,8 @@ internal static class Large
                     await trial.WriteAsync(Post, _ => Task.FromResult(new Receipt<int>(1, true)), Agent);
                 }
                 catch (InjectedFault) { }
+                foreach (var (attempt, rule) in pending) trial.Expose(attempt, rule, false);
+                pending.Clear();
             }
             for (int i = 0; i < 2048 - 113 * (trial.Arm == "treatment" ? 18 : 2); i++) trial.Mark(new string('m', Long), Agent);
             return new Dictionary<string, int>(Scenario.Metrics) { ["reads"] = 1 };

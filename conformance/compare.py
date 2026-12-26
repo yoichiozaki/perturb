@@ -772,7 +772,11 @@ def verify_attempts():
                 {
                     **row,
                     "events": [
-                        {k: v for k, v in e.items() if k not in ("call", "stop")}
+                        {
+                            k: v
+                            for k, v in e.items()
+                            if k not in ("call", "stop", "exposure")
+                        }
                         for e in row["events"]
                     ],
                 }

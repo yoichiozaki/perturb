@@ -17,7 +17,7 @@
        "design":{"properties":{"apiVersion":{"const":"perturb.dev/v3alpha1"}}},
        "results":{"items":{"properties":{"events":{"items":{"$ref":"#/$defs/attempt"}}}}}
      }},
-     "else":{"properties":{"results":{"items":{"properties":{"events":{"items":{"not":{"anyOf":[{"required":["call"]},{"required":["stop"]},{"required":["kind"],"properties":{"kind":{"const":"unknown"}}}]}}}}}}}}}
+     "else":{"properties":{"results":{"items":{"properties":{"events":{"items":{"not":{"anyOf":[{"required":["call"]},{"required":["stop"]},{"required":["exposure"]},{"required":["kind"],"properties":{"kind":{"const":"unknown"}}}]}}}}}}}}}
   ],
   "properties":{
     "apiVersion":{"enum":["perturb.dev/v1","perturb.dev/v1alpha1","perturb.dev/v3alpha1"]},
@@ -30,11 +30,11 @@
   "$defs":{
     "attempt":{
       "if":{"properties":{"kind":{"const":"inject"}}},
-      "then":{"required":["call","stop"]},
+      "then":{"required":["call","stop","exposure"],"if":{"properties":{"stop":{"const":true}}},"then":{"properties":{"exposure":{"const":"applied"}}}},
       "else":{
         "if":{"properties":{"kind":{"enum":["commit","unknown"]}}},
-        "then":{"required":["call"],"not":{"required":["stop"]}},
-        "else":{"not":{"anyOf":[{"required":["call"]},{"required":["stop"]}]}}
+        "then":{"required":["call"],"not":{"anyOf":[{"required":["stop"]},{"required":["exposure"]}]}},
+        "else":{"not":{"anyOf":[{"required":["call"]},{"required":["stop"]},{"required":["exposure"]}]}}
       }
     },
     "label":{"type":"string","pattern":"^[A-Za-z][A-Za-z0-9_.-]{0,63}(?!\\n)$"},
@@ -46,7 +46,7 @@
         "trial":{"type":"integer","minimum":1,"maximum":100},
         "arm":{"enum":["control","treatment"]},
         "outcome":{"enum":["Passed","Failed","Aborted","Not Exercised","Inconclusive","Infrastructure Error"]},
-        "issues":{"type":"array","items":{"type":"string","pattern":"^((check|missing|miss)-[1-9][0-9]*|unhandled|aborted|deadline|infrastructure)(?!\\n)$"}},
+        "issues":{"type":"array","items":{"type":"string","pattern":"^((check|missing|miss|unexposed)-[1-9][0-9]*|unhandled|aborted|deadline|infrastructure)(?!\\n)$","description":"unexposed-N (v3alpha1 only): rule N fired but none of its injections applied"}},
         "metrics":{"type":"object","maxProperties":256,"propertyNames":{"$ref":"#/$defs/label"},"additionalProperties":{"type":"integer","minimum":0,"maximum":1000000}},
         "events":{"type":"array","maxItems":2048,"items":{
           "type":"object","additionalProperties":false,"required":["seq","kind","name","agent","rule"],
@@ -59,7 +59,8 @@
             "name":{"$ref":"#/$defs/label"},"agent":{"$ref":"#/$defs/label"},
             "rule":{"type":"integer","minimum":0,"maximum":16},
             "call":{"type":"integer","minimum":1,"maximum":2047,"description":"v3alpha1 only: the seq of the call event an inject, commit or unknown belongs to"},
-            "stop":{"type":"boolean","description":"v3alpha1 only: whether an inject ended its call"}
+            "stop":{"type":"boolean","description":"v3alpha1 only: whether an inject ended its call"},
+            "exposure":{"enum":["applied","ineffective","unknown"],"description":"v3alpha1 only: what an inject did to its call. applied: it changed what the agent received or when; ineffective: it was reached and changed nothing; unknown: a custom effect its handler continued that no adapter reported. An inject that stopped its call is applied."}
           }
         }}
       }

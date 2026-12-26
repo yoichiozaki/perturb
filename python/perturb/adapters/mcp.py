@@ -164,13 +164,14 @@ async def _changed(session: Session, probe: Probe, before: object) -> bool:
 
 
 # The tool call in flight in this async context. The session_lost handler marks
-# it, and the transport answers it after the server has run it.
+# it with the injection's attempt and rule, and the transport answers it after
+# the server has run it.
 class _Call:
     __slots__ = ("lost", "operation")
 
     def __init__(self, operation: str) -> None:
         self.operation = operation
-        self.lost = False
+        self.lost: tuple[int, int] | None = None
 
 
 _CALLING: ContextVar[_Call | None] = ContextVar("perturb_mcp_call", default=None)
@@ -184,7 +185,7 @@ async def _lose(context: FaultContext) -> Literal["continue", "fail"]:
             f"{context.fault.operation!r} must be a tool called through a "
             "WireTransport"
         )
-    call.lost = True
+    call.lost = (context.attempt, context.rule)
     return "continue"
 
 
@@ -270,9 +271,15 @@ class WireTransport(Generic[Req, Resp]):
         flight = _Call(name)
         token = _CALLING.set(flight)
         try:
-            response = await self._dispatch(
-                request, rpc_id, name, capability, arguments
-            )
+            try:
+                response = await self._dispatch(
+                    request, rpc_id, name, capability, arguments
+                )
+            except Exception:
+                # A later rule or the exchange ended the call before the 404.
+                if flight.lost is not None:
+                    self._session.expose(*flight.lost, False)
+                raise
         except Injected as fault:
             lib = _library(request)
             if fault.kind == "timeout":
@@ -293,7 +300,8 @@ class WireTransport(Generic[Req, Resp]):
             )
         finally:
             _CALLING.reset(token)
-        if flight.lost:
+        if flight.lost is not None:
+            self._session.expose(*flight.lost, True)
             return cast(Resp, _library(request).Response(404, request=request))
         return response
 

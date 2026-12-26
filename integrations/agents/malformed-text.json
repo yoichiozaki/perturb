@@ -1,0 +1,18 @@
+{
+  "apiVersion": "perturb.dev/v3alpha1",
+  "name": "agent-refund-malformed-text",
+  "target": "agent-refund",
+  "hypothesis": "The malformed-call fault aimed at the third model invocation, whose reply is the final answer and calls no tool: when the model writes a call with arguments that do not parse, the agent still refunds exactly once and answers the customer.",
+  "trials": 20,
+  "seed": 17,
+  "max_calls": 40,
+  "deadline_ms": 180000,
+  "faults": [
+    {"operation": "model", "kind": "malformed_arguments", "invocation": 3}
+  ],
+  "checks": [
+    {"kind": "min", "metric": "refunds", "limit": 1},
+    {"kind": "max", "metric": "refunds", "limit": 1},
+    {"kind": "require", "event": "replied"}
+  ]
+}

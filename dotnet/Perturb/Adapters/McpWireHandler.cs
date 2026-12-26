@@ -39,13 +39,13 @@ public sealed class McpWireHandler : DelegatingHandler
 
     private static readonly FrozenSet<string> Offers = FrozenSet.Create(StringComparer.Ordinal, SessionLost);
 
-    // The tool call in flight in this async flow. The session_lost handler marks it, and the handler answers it after
-    // the server has run it.
+    // The tool call in flight in this async flow. The session_lost handler marks it with the injection's attempt and
+    // rule, and the handler answers it after the server has run it.
     private sealed class Call(string operation)
     {
         public string Operation { get; } = operation;
 
-        public bool Lost { get; set; }
+        public (int Attempt, int Rule)? Lost { get; set; }
     }
 
     private static readonly AsyncLocal<Call?> Calling = new();
@@ -111,7 +111,16 @@ public sealed class McpWireHandler : DelegatingHandler
         HttpResponseMessage response;
         try
         {
-            response = await DispatchAsync(request, id, name, kind, arguments, cancellationToken).ConfigureAwait(false);
+            try
+            {
+                response = await DispatchAsync(request, id, name, kind, arguments, cancellationToken).ConfigureAwait(false);
+            }
+            catch (Exception) when (flight.Lost is { } lost)
+            {
+                // A later rule or the exchange ended the call before the 404.
+                trial.Expose(lost.Attempt, lost.Rule, false);
+                throw;
+            }
         }
         catch (InjectedFault fault) when (fault.Kind == "timeout")
         {
@@ -135,8 +144,9 @@ public sealed class McpWireHandler : DelegatingHandler
         {
             Calling.Value = null;
         }
-        if (!flight.Lost) return response;
+        if (flight.Lost is not { } reported) return response;
         response.Dispose();
+        trial.Expose(reported.Attempt, reported.Rule, true);
         return new HttpResponseMessage(HttpStatusCode.NotFound) { RequestMessage = request };
     }
 
@@ -208,7 +218,7 @@ public sealed class McpWireHandler : DelegatingHandler
         if (call is null || call.Operation != context.Fault.Operation)
             throw new InvalidOperationException("Fault kind 'session_lost' acts on an MCP tool call over HTTP, so " +
                 $"'{context.Fault.Operation}' must be a tool called through a McpWireHandler.");
-        call.Lost = true;
+        call.Lost = (context.Attempt, context.Rule);
         return ValueTask.FromResult(FaultEffect.Continue);
     }
 

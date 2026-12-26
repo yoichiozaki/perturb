@@ -21,9 +21,9 @@
           "properties":{
             "passed":{"type":"integer","minimum":0,"maximum":100},
             "failed":{"type":"integer","minimum":0,"maximum":100,"description":"Treatments that failed with every fault fired and every declared changed check confirmed."},
-            "missed":{"type":"integer","minimum":0,"maximum":100,"description":"Treatments with miss-N issues or an unhandled signal before all candidate rules were recorded."}
+            "missed":{"type":"integer","minimum":0,"maximum":100,"description":"Treatments with miss-N or unexposed-N issues, or an unhandled signal before every candidate rule was recorded (and, in v3alpha1, applied)."}
           }},
-        "issues":{"type":"array","items":{"type":"string","pattern":"^((check|missing|miss)-[1-9][0-9]*|unhandled|aborted|deadline|infrastructure)(?!\\n)$"},
+        "issues":{"type":"array","items":{"type":"string","pattern":"^((check|missing|miss|unexposed)-[1-9][0-9]*|unhandled|aborted|deadline|infrastructure)(?!\\n)$"},
           "description":"The issues of the candidate's arms that did not pass, first occurrence first."},
         "evidence":{"type":"array","maxItems":2,"items":{"$ref":"run.schema.json#/$defs/row"},
           "description":"The rows of the first trial that shows the verdict: one counted in failed for a violation, one with an arm that did not pass for incomplete, the first trial for passed. Metrics are in ordinal key order."}
@@ -53,7 +53,7 @@
     {"if":{"properties":{"apiVersion":{"const":"perturb.dev/v1"}}},
      "then":{"properties":{
        "design":{"properties":{"apiVersion":{"const":"perturb.dev/v1"}}},
-       "candidates":{"items":{"properties":{"evidence":{"items":{"properties":{"events":{"items":{"not":{"anyOf":[{"required":["call"]},{"required":["stop"]},{"required":["kind"],"properties":{"kind":{"const":"unknown"}}}]}}}}}}}}}
+       "candidates":{"items":{"properties":{"evidence":{"items":{"properties":{"events":{"items":{"not":{"anyOf":[{"required":["call"]},{"required":["stop"]},{"required":["exposure"]},{"required":["kind"],"properties":{"kind":{"const":"unknown"}}}]}}}}}}}}}
      }},
      "else":{"properties":{
        "design":{"properties":{"apiVersion":{"const":"perturb.dev/v3alpha1"}}},

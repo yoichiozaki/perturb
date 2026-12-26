@@ -39,6 +39,24 @@ def check():
             'losses[event.call]) if event.kind == "commit" else None',
             "losses[event.call]) if True else None",
         ),
+        # A fault that changed nothing must not pass, and only the runtime and
+        # the adapter decide whether it did.
+        ("engine.py", "elif n not in applied:", "elif False:"),
+        (
+            "engine.py",
+            'self._exposed(index, "applied" if applied else "ineffective")',
+            'self._exposed(index, "applied")',
+        ),
+        (
+            "engine.py",
+            'if any(e.kind != "note" for e in self._events[start:]):',
+            "if True:",
+        ),
+        (
+            "reporting.py",
+            'or (event.stop and event.exposure != "applied")',
+            "or False",
+        ),
     ]
     with TemporaryDirectory() as scratch:
         package = Path(scratch) / "perturb"
@@ -123,6 +141,26 @@ def check_dotnet():
             'if (e.Kind == "commit" && schedule.Lost(',
             "if (true && schedule.Lost(",
         ),
+        (
+            "Runner.cs",
+            'else if (!applied.Contains(i)) yield return $"unexposed-{i}";',
+            'else if (applied.Count < 0) yield return $"unexposed-{i}";',
+        ),
+        (
+            "Trial.cs",
+            'Exposed(index, applied ? "applied" : "ineffective");',
+            'Exposed(index, "applied");',
+        ),
+        (
+            "Trial.cs",
+            'if (events.Skip(start).Any(e => e.Kind != "note"))',
+            "if (start >= 0)",
+        ),
+        (
+            "Run.cs",
+            '|| (e.Stop == true && e.Exposure != "applied"))',
+            "|| (e.Stop == null))",
+        ),
     ]
     with TemporaryDirectory() as scratch:
         root = Path(scratch)
@@ -175,10 +213,10 @@ def check_dotnet():
             )
             assert trx.exists(), (process.stdout, process.stderr)
             results = ET.parse(trx).findall(".//{*}UnitTestResult")
-            assert len(results) == 15
+            assert len(results) == 22
             return process.returncode, [r.get("outcome") for r in results]
 
-        assert verify() == (0, ["Passed"] * 15)
+        assert verify() == (0, ["Passed"] * 22)
         for file, old, new in cases:
             path = root / "dotnet/Perturb" / file
             content = path.read_text(encoding="utf-8")

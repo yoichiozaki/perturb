@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <!-- CSP hashes cover the literal contents of the two executable scripts and style, with LF line endings. -->
-<meta http-equiv="Content-Security-Policy" content="default-src 'none'; base-uri 'none'; form-action 'none'; script-src 'sha256-sFb337aMZWuXnQCEek4c/nhZdYHvZafjKHGC+geaiig=' 'sha256-VFmY2o6dwkArI6U3bVr7Zb4HwGoUy0esOxvUXyDIQbY='; style-src 'sha256-JRTCeOyHY+VTM351EVfmQNdCvodYOHEmUJ9ZAwpsmoU='">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; base-uri 'none'; form-action 'none'; script-src 'sha256-sFb337aMZWuXnQCEek4c/nhZdYHvZafjKHGC+geaiig=' 'sha256-uefBEf/Q5CBfKWTawcK2hCklNaaXaq3NAW7aDW+wEpg='; style-src 'sha256-JRTCeOyHY+VTM351EVfmQNdCvodYOHEmUJ9ZAwpsmoU='">
 <title>Exploration report · Perturb</title>
 <!--
 The visual design follows the Fluent 2 design system (https://fluent2.microsoft.design/).
@@ -808,7 +808,8 @@ function trace(row, arm) {
     const item = el("li", null, milestone ? "milestone" : event.kind === "note" ? "diagnostic" : event.kind);
     const actor = changed ? `${previous} → ${event.agent}` : event.agent;
     const meta = el("small", `${event.seq} · `);
-    meta.append(el("strong", kind), ` · ${actor}`, event.call ? ` · call ${event.call}` : "");
+    meta.append(el("strong", kind), ` · ${actor}`, event.call ? ` · call ${event.call}` : "",
+      event.exposure && event.exposure !== "applied" ? ` · ${event.exposure}` : "");
     item.append(meta, el("code", event.name));
     list.append(item);
   }

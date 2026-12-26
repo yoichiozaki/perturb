@@ -119,8 +119,8 @@ public sealed record Run(string ApiVersion, string Name, string Target, string V
         const int rows = 200, events = 2048, text = 40 * 128;
         const int maxObjects = 64 + text + rows * (events + 2);
         const int maxArrays = 64 + text + rows * 2;
-        // Per row: 7 per event (6 between the fields of a v3alpha1 injection, 1 after it), then fields, issues and metrics.
-        const int maxValues = 8192 + text + rows * (events * 7 + 320);
+        // Per row: 8 per event (7 between the fields of a v3alpha1 injection, 1 after it), then fields, issues and metrics.
+        const int maxValues = 8192 + text + rows * (events * 8 + 320);
         if (utf8.Count((byte)'{') > maxObjects || utf8.Count((byte)'[') > maxArrays || utf8.Count((byte)',') > maxValues)
             throw new FormatException("Record has more entries than a valid record can have.");
     }
@@ -241,6 +241,20 @@ public sealed record Run(string ApiVersion, string Name, string Target, string V
         ["defer"] = false,
     }.ToFrozenDictionary(StringComparer.Ordinal);
 
+    // What each effect may record that it did. A built-in effect that ends the call or waits is applied; a deferral is
+    // applied only when another call went first; a custom effect that its handler continued is whatever its adapter
+    // reported, or unknown. The runtime attests deferrals and reports; readers check the set.
+    private static readonly FrozenDictionary<string, string[]> Exposures = new Dictionary<string, string[]>(StringComparer.Ordinal)
+    {
+        ["fail"] = ["applied"],
+        ["timeout"] = ["applied"],
+        ["replace"] = ["applied"],
+        ["response_loss"] = ["applied"],
+        ["delay"] = ["applied"],
+        ["defer"] = ["applied", "ineffective"],
+    }.ToFrozenDictionary(StringComparer.Ordinal);
+    private static readonly string[] Custom = ["applied", "ineffective", "unknown"];
+
     /// <summary>
     /// Replays a v3alpha1 trace, where every injection and commit names its call. Returns whether the arm injected and
     /// whether a selected injection is still owed at the end. A call runs alone until it defers or ends, so its
@@ -275,6 +289,7 @@ public sealed record Run(string ApiVersion, string Name, string Target, string V
             Experiment.ValidateLabel(e.Name);
             bool owner = e.Kind is "inject" or "commit" or "unknown";
             if (owner != (e.Call != null) || (e.Kind == "inject") != (e.Stop != null)
+                || (e.Kind == "inject") != (e.Exposure != null) || (e.Exposure != null && !Custom.Contains(e.Exposure))
                 || (e.Call is int named && (named < 1 || named >= e.Seq || row.Events[named - 1].Kind != "call")))
                 throw new FormatException("An injection or commit must name a call event.");
             if (e.Kind == "inject" ? row.Arm == "control" || e.Rule < 1 || e.Rule > plan.Faults.Count : e.Rule != 0)
@@ -326,7 +341,9 @@ public sealed record Run(string ApiVersion, string Name, string Target, string V
                 else
                     (expected, source) = (pending.TryDequeue(out var next) ? next : null, current);
                 if (source == 0 || e.Call != source || expected != index || calls[source].Event.Agent != e.Agent
-                    || rule.Kind != e.Name || (Ends.TryGetValue(rule.Kind, out bool ends) && e.Stop != ends))
+                    || rule.Kind != e.Name || (Ends.TryGetValue(rule.Kind, out bool ends) && e.Stop != ends)
+                    || !Exposures.GetValueOrDefault(rule.Kind, Custom).Contains(e.Exposure)
+                    || (e.Stop == true && e.Exposure != "applied"))
                     throw new FormatException("Injection does not match schedule or phase.");
                 schedule.Applications[index]++;
                 injected = true;
@@ -363,7 +380,7 @@ public sealed record Run(string ApiVersion, string Name, string Target, string V
         foreach (var e in row.Events)
         {
             if (e == null || e.Seq != ++sequence || e.Kind is not ("call" or "commit" or "inject" or "mark" or "note")
-                || (legacy && e.Kind == "note") || e.Call != null || e.Stop != null)
+                || (legacy && e.Kind == "note") || e.Call != null || e.Stop != null || e.Exposure != null)
                 throw new FormatException("Invalid event.");
             Experiment.ValidateLabel(e.Agent);
             Experiment.ValidateLabel(e.Name);
@@ -460,9 +477,7 @@ public sealed record Run(string ApiVersion, string Name, string Target, string V
             bool? ok = Runner.Evaluate(plan.Checks[i], observation);
             if (ok != true) expectedIssues.Add(ok == false ? $"check-{i + 1}" : $"missing-{i + 1}");
         }
-        if (row.Arm == "treatment")
-            for (int i = 1; i <= plan.Faults.Count; i++)
-                if (!row.Events.Any(e => e.Rule == i)) expectedIssues.Add($"miss-{i}");
+        if (row.Arm == "treatment") expectedIssues.AddRange(Runner.RuleIssues(plan, row.Events));
         var declared = new List<string>();
         bool seenMiss = false;
         int lastCheck = 0, lastMiss = 0;
@@ -471,8 +486,9 @@ public sealed record Run(string ApiVersion, string Name, string Target, string V
             if (issue == null || issue.Split('-') is not [var kind, var text] || text.StartsWith('0')
                 || !int.TryParse(text, System.Globalization.NumberStyles.None, null, out int n) || n <= 0)
                 throw new FormatException("Invalid issue.");
-            int count = kind == "miss" ? plan.Faults.Count : plan.Checks.Count;
-            if (kind == "miss")
+            bool rule = kind is "miss" or "unexposed";
+            int count = rule ? plan.Faults.Count : plan.Checks.Count;
+            if (rule)
             {
                 if (row.Arm != "treatment" || n > count || n <= lastMiss)
                     throw new FormatException($"Invalid or out-of-order issue {issue}.");
@@ -492,7 +508,7 @@ public sealed record Run(string ApiVersion, string Name, string Target, string V
                 else missing = true;
             }
             else throw new FormatException("Unknown issue.");
-            if (kind == "miss" || (n <= count && plan.Checks[n - 1].Kind != "evaluator")) declared.Add(issue);
+            if (rule || (n <= count && plan.Checks[n - 1].Kind != "evaluator")) declared.Add(issue);
         }
         var expected = failed ? "Failed" : missing ? "Inconclusive" : missed ? "Not Exercised" : "Passed";
         if (!declared.SequenceEqual(expectedIssues) || row.Outcome != expected || (row.Arm == "treatment" && !injected && !missed))

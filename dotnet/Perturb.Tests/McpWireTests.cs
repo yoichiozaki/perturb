@@ -39,10 +39,14 @@ public sealed class McpWireTests
         public ValueTask DisposeAsync() => default;
     }
 
-    private static Task<Run> Execute(Fault fault, IReadOnlyDictionary<string, OperationKind> operations, Body body)
+    private static Task<Run> Execute(Fault fault, IReadOnlyDictionary<string, OperationKind> operations, Body body) =>
+        Execute([fault], operations, body, Experiment.Version);
+
+    private static Task<Run> Execute(Fault[] faults, IReadOnlyDictionary<string, OperationKind> operations, Body body,
+        string version)
     {
-        var plan = Experiment.Create("adapters", "adapters", "Adapters surface faults natively.", [fault],
-            [new Check("min", "done", 1)], customFaults: McpWireHandler.Faults.Keys.ToHashSet());
+        var plan = Experiment.Create("adapters", "adapters", "Adapters surface faults natively.", faults,
+            [new Check("min", "done", 1)], customFaults: McpWireHandler.Faults.Keys.ToHashSet(), apiVersion: version);
         var registry = new ScenarioRegistry();
         registry.Register("adapters", operations, _ => new Lambda(body));
         return new Runner(registry, McpWireHandler.Faults).RunAsync(plan);
@@ -183,5 +187,32 @@ public sealed class McpWireTests
             });
         Assert.Equal("Infrastructure Error", outside.Results[1].Outcome);
         Assert.Contains("McpWireHandler", Assert.IsType<InvalidOperationException>(outside.Results[1].Error).Message);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task ALostSessionRecordsWhetherTheClientSawIt(bool failToo)
+    {
+        Fault[] faults = failToo
+            ? [new Fault("pay", "session_lost"), new Fault("pay", "fail")]
+            : [new Fault("pay", "session_lost")];
+        var statuses = new List<int>();
+        var run = await Execute(faults, new Dictionary<string, OperationKind> { ["pay"] = OperationKind.Call },
+            async (trial, ct) =>
+            {
+                using var http = new HttpClient(new McpWireHandler(trial, new Server([], [])));
+                using var response = await http.PostAsync("http://127.0.0.1/mcp", new StringContent(
+                    """{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"pay","arguments":{}}}""",
+                    Encoding.UTF8, "application/json"), ct);
+                statuses.Add((int)response.StatusCode);
+            }, Experiment.V3);
+        var treated = run.Results[1];
+        // A later rule fails the call before the 404, so the lost session never reaches the client.
+        Assert.Equal(failToo ? ["ineffective", "applied"] : ["applied"],
+            treated.Events.Where(e => e.Kind == "inject").Select(e => e.Exposure));
+        Assert.Equal(failToo ? 500 : 404, statuses[^1]);
+        Assert.Equal(failToo ? "Not Exercised" : "Passed", treated.Outcome);
+        Assert.Equal(failToo ? ["unexposed-1"] : [], treated.Issues);
     }
 }

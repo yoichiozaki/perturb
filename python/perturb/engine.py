@@ -83,9 +83,11 @@ class Event:
     agent: str
     rule: int = 0
     # perturb.dev/v3alpha1 only: the seq of the call an injection or commit
-    # belongs to, and whether an injection ended that call.
+    # belongs to, whether an injection ended that call, and what it did to the
+    # call: applied, ineffective or unknown.
     call: int = 0
     stop: bool | None = None
+    exposure: str | None = None
 
     def document(self, attempts: bool = False) -> dict[str, object]:
         doc: dict[str, object] = {
@@ -99,6 +101,7 @@ class Event:
             doc["call"] = self.call
             if self.kind == "inject":
                 doc["stop"] = self.stop
+                doc["exposure"] = self.exposure
         return doc
 
 
@@ -220,9 +223,12 @@ class FaultContext:
     """What a custom fault handler knows about the injection it performs.
 
     ``trial`` is the trial number, ``rule`` the 1-based fault index in the
-    definition and ``call`` the arm's global call number. The handler runs inside
-    the operation call, in the scenario's async context, so a ``ContextVar`` set
-    by the scenario is visible to it.
+    definition and ``call`` the arm's global call number. ``attempt`` is the
+    call's attempt, ``session.attempt`` inside it: a handler that returns
+    ``continue`` leaves the effect to an adapter, which reports with
+    ``session.expose(attempt, rule, applied)`` whether it changed anything. The
+    handler runs inside the operation call, in the scenario's async context, so
+    a ``ContextVar`` set by the scenario is visible to it.
     """
 
     fault: Fault
@@ -230,6 +236,7 @@ class FaultContext:
     rule: int
     call: int
     agent: str
+    attempt: int = 0
 
 
 Evaluator = Callable[[Observation], bool | None]
@@ -399,6 +406,9 @@ class Session:
         self._members: list[asyncio.Task[object]] = []
         # Facts about each call, by the seq of its call event, for exploration.
         self._facts: dict[int, _Facts] = {}
+        # Injections whose handler continued, by (attempt, rule): the index of
+        # the inject event that waits for an adapter to report its exposure.
+        self._open: dict[tuple[int, int], int] = {}
 
     def spawn(
         self, work: Callable[[], Coroutine[object, object, T]]
@@ -563,14 +573,41 @@ class Session:
         rule: int = 0,
         call: int = 0,
         stop: bool | None = None,
+        exposure: str | None = None,
     ) -> None:
         if len(self._events) >= 2048:
             self.stop()
         if not self._schedule.at_commit:
-            call, stop = 0, None
+            call, stop, exposure = 0, None, None
         self._events.append(
-            Event(len(self._events) + 1, kind, name, agent, rule, call, stop)
+            Event(len(self._events) + 1, kind, name, agent, rule, call, stop, exposure)
         )
+
+    def _exposed(self, index: int, exposure: str) -> None:
+        if self._schedule.at_commit:
+            self._events[index] = replace(self._events[index], exposure=exposure)
+
+    def expose(self, attempt: int, rule: int, applied: bool) -> None:
+        """Report what a custom effect did after its handler returned
+        ``continue``: ``applied`` if it changed what the agent received, False if
+        it changed nothing, as a rewrite of a response that has nothing to
+        rewrite. ``attempt`` and ``rule`` name the injection, as its
+        ``FaultContext`` does. A perturb.dev/v3alpha1 record states the answer;
+        an injection nobody reports stays ``unknown``. Reporting an injection
+        that does not wait for a report is a host defect: the arm ends as
+        Infrastructure Error."""
+        self._guard()
+        if not isinstance(applied, bool):
+            raise self._fail(TypeError("applied must be True or False"))
+        index = self._open.pop((attempt, rule), None)
+        if index is None:
+            raise self._fail(
+                ValueError(
+                    f"No injection of rule {rule} into attempt {attempt} "
+                    "waits for its exposure"
+                )
+            )
+        self._exposed(index, "applied" if applied else "ineffective")
 
     def mark(self, name: str, *, agent: str = "agent") -> None:
         """Record a state that rules (``after``) and checks can refer to."""
@@ -662,16 +699,24 @@ class Session:
             if member is not None:
                 member[0].busy[member[1]] = False
 
-    async def _defer(self, member: tuple[_Group, int] | None, held: list[bool]) -> None:
+    async def _defer(
+        self, member: tuple[_Group, int] | None, held: list[bool], deferrals: list[int]
+    ) -> None:
         """Let the other members of the group go first, releasing the lock so
-        that they can. Outside a gather nothing else is in flight."""
-        if member is None:
+        that they can. Outside a gather nothing else is in flight. The deferral
+        is applied when another call, mark or commit was recorded while it
+        waited; notes never count, so observing cannot change exposure."""
+        if member is None or not deferrals:
             return
         self._lock.release()
         held[0] = False
+        start = len(self._events)
         await member[0].wait(member[1], "deferred")
         await self._lock.acquire()
         held[0] = True
+        if any(e.kind != "note" for e in self._events[start:]):
+            for index in deferrals:
+                self._exposed(index, "applied")
         self._guard()
 
     async def _admitted(
@@ -700,12 +745,15 @@ class Session:
             rules = self._schedule.enter(name, agent)
             # A deferral waits after every injection of the call, right before
             # the call ends: its action, its replacement or its injected failure.
-            deferred = False
+            deferrals: list[int] = []
             for idx, f in rules:
                 if f.kind == "response_loss":
                     continue
                 self._schedule.hits[idx] += 1
+                custom = f.kind != "defer" and f.kind in self._interventions
                 # A custom effect ends the call unless its handler says continue.
+                # A deferral changes nothing until another call goes first; a
+                # custom effect is unknown until it fails or an adapter reports.
                 self._emit(
                     "inject",
                     f.kind,
@@ -713,13 +761,18 @@ class Session:
                     idx + 1,
                     call,
                     f.kind not in ("delay", "defer"),
+                    "ineffective"
+                    if f.kind == "defer"
+                    else "unknown"
+                    if custom
+                    else "applied",
                 )
+                injection = len(self._events) - 1
                 if f.kind == "defer":
-                    deferred = True
-                elif f.kind in self._interventions:
-                    injection = len(self._events) - 1
+                    deferrals.append(injection)
+                elif custom:
                     context = FaultContext(
-                        f, self._trial, idx + 1, self._schedule.calls, agent
+                        f, self._trial, idx + 1, self._schedule.calls, agent, call
                     )
                     try:
                         effect = await self._interventions[f.kind](context)
@@ -727,8 +780,8 @@ class Session:
                         self._fail(exc)
                         raise
                     if effect == "fail":
-                        if deferred:
-                            await self._defer(member, held)
+                        self._exposed(injection, "applied")
+                        await self._defer(member, held, deferrals)
                         raise Injected(f.kind)
                     if effect != "continue":
                         raise self._fail(
@@ -741,11 +794,11 @@ class Session:
                         self._events[injection] = replace(
                             self._events[injection], stop=False
                         )
+                    self._open[(call, idx + 1)] = injection
                 elif f.ms is not None:
                     await asyncio.sleep(f.ms / 1000)
                 elif f.value is not None:
-                    if deferred:
-                        await self._defer(member, held)
+                    await self._defer(member, held, deferrals)
                     if replacement is None:
                         return f.value
                     try:
@@ -754,12 +807,11 @@ class Session:
                         self._fail(exc)
                         raise
                 else:
-                    if deferred:
-                        await self._defer(member, held)
+                    await self._defer(member, held, deferrals)
                     raise Injected(f.kind)
                 self._guard()
-            if deferred:
-                await self._defer(member, held)
+            if deferrals:
+                await self._defer(member, held, deferrals)
             result = await action()
             if capability == "write":
                 if not isinstance(result, Receipt) or not isinstance(
@@ -787,7 +839,13 @@ class Session:
                     if lost is not None:
                         self._schedule.hits[lost] += 1
                         self._emit(
-                            "inject", "response_loss", agent, lost + 1, call, True
+                            "inject",
+                            "response_loss",
+                            agent,
+                            lost + 1,
+                            call,
+                            True,
+                            "applied",
                         )
                         raise Injected("response_loss")
             return result
@@ -923,10 +981,21 @@ def evaluate(
         elif result is None:
             issues.append(f"missing-{n}")
     if treatment:
+        # A rule that never fired is missed. In perturb.dev/v3alpha1 a rule
+        # that fired but never applied (it changed nothing, or nobody reported
+        # what it did) is unexposed: neither can show what the agent does
+        # under the fault. v1 records carry no exposure.
         hits = {e.rule for e in events if e.kind == "inject"}
-        issues.extend(
-            f"miss-{n}" for n in range(1, len(plan.faults) + 1) if n not in hits
-        )
+        applied = {
+            e.rule
+            for e in events
+            if e.kind == "inject" and e.exposure in (None, "applied")
+        }
+        for n in range(1, len(plan.faults) + 1):
+            if n not in hits:
+                issues.append(f"miss-{n}")
+            elif n not in applied:
+                issues.append(f"unexposed-{n}")
     if False in verdicts:
         return "Failed", tuple(issues)
     if None in verdicts:

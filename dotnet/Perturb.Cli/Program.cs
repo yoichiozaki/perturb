@@ -94,7 +94,8 @@ namespace Perturb.Cli
                         Console.WriteLine($"{row.Trial} {row.Arm} {row.Outcome} {string.Join(' ', row.Issues)}".TrimEnd());
                         foreach (var e in row.Events)
                             Console.WriteLine($"{e.Seq} {e.Agent} {e.Kind} {e.Name} {e.Rule}"
-                                + (e.Call is int call ? $" call {call}" : "") + (e.Stop == true ? " stop" : ""));
+                                + (e.Call is int call ? $" call {call}" : "") + (e.Stop == true ? " stop" : "")
+                                + (e.Exposure is { } exposure && exposure != "applied" ? $" {exposure}" : ""));
                     }
                     return run.ExitCode;
                 }

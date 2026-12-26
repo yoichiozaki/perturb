@@ -174,6 +174,7 @@ public sealed record Exploration(Experiment Design, string Variant, int Depth, i
             w.WriteNumber("rule", e.Rule);
             if (e.Call is { } call) w.WriteNumber("call", call);
             if (e.Stop is { } stop) w.WriteBoolean("stop", stop);
+            if (e.Exposure is { } exposure) w.WriteString("exposure", exposure);
             w.WriteEndObject();
         }
         w.WriteEndArray();
@@ -333,10 +334,12 @@ public sealed partial class Runner
     private static string Key(IEnumerable<Fault> faults) => string.Join('\n', faults
         .Select(f => $"{f.Operation} {f.Agent} {f.Invocation} {f.Kind} {f.Ms} {f.Value}").Order(StringComparer.Ordinal));
 
-    // An unhandled signal ends the arm before evaluation can add miss-N issues.
+    // A rule that did not fire, or in v3alpha1 never applied, cannot be credited with a failure. An unhandled signal
+    // ends the arm before evaluation can add miss-N or unexposed-N issues.
     private static bool Missed(Result row, int size) => row.Issues is ["unhandled"]
-        ? row.Events.Where(e => e.Kind == "inject").Select(e => e.Rule).Distinct().Count() < size
-        : row.Issues.Any(i => i.StartsWith("miss-", StringComparison.Ordinal));
+        ? row.Events.Where(e => e.Kind == "inject" && e.Exposure is null or "applied").Select(e => e.Rule).Distinct().Count() < size
+        : row.Issues.Any(i => i.StartsWith("miss-", StringComparison.Ordinal)
+            || i.StartsWith("unexposed-", StringComparison.Ordinal));
 
     // Require injection and any declared change evidence before attribution.
     private static bool FailedTreatment(Result row, int size, IReadOnlySet<string> blockers) =>

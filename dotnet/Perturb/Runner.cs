@@ -287,16 +287,27 @@ public sealed partial class Runner
             if (!passed.HasValue) issues.Add($"missing-{i + 1}");
             else if (!passed.Value) issues.Add($"check-{i + 1}");
         }
-        if (observation.Arm == "treatment")
-        {
-            var injected = observation.Events.Where(e => e.Kind == "inject").Select(e => e.Rule).ToHashSet();
-            for (int i = 1; i <= experiment.Faults.Count; i++)
-                if (!injected.Contains(i)) issues.Add($"miss-{i}");
-        }
+        if (observation.Arm == "treatment") issues.AddRange(RuleIssues(experiment, observation.Events));
         string outcome = issues.Any(i => i.StartsWith("check-", StringComparison.Ordinal)) ? "Failed"
             : issues.Any(i => i.StartsWith("missing-", StringComparison.Ordinal)) ? "Inconclusive"
             : issues.Count > 0 ? "Not Exercised" : "Passed";
         return new(observation.Trial, observation.Arm, outcome, issues.AsReadOnly(), observation.Metrics, observation.Events);
+    }
+
+    /// <summary>
+    /// A rule that never fired is missed. In <see cref="Experiment.V3"/> a rule that fired but never applied (it changed
+    /// nothing, or nobody reported what it did) is unexposed: neither can show what the agent does under the fault. v1
+    /// records carry no exposure.
+    /// </summary>
+    internal static IEnumerable<string> RuleIssues(Experiment experiment, IReadOnlyList<TraceEvent> events)
+    {
+        var injected = events.Where(e => e.Kind == "inject").Select(e => e.Rule).ToHashSet();
+        var applied = events.Where(e => e.Kind == "inject" && e.Exposure is null or "applied").Select(e => e.Rule).ToHashSet();
+        for (int i = 1; i <= experiment.Faults.Count; i++)
+        {
+            if (!injected.Contains(i)) yield return $"miss-{i}";
+            else if (!applied.Contains(i)) yield return $"unexposed-{i}";
+        }
     }
 
     /// <summary>A declared check over one arm. Evaluator checks need host code and are not evaluated here.</summary>

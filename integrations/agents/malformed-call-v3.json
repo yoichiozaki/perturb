@@ -1,0 +1,18 @@
+{
+  "apiVersion": "perturb.dev/v3alpha1",
+  "name": "agent-refund-malformed-call-v3",
+  "target": "agent-refund",
+  "hypothesis": "When the model writes the refund call with arguments that do not parse, the agent still refunds exactly once and answers the customer.",
+  "trials": 20,
+  "seed": 17,
+  "max_calls": 40,
+  "deadline_ms": 180000,
+  "faults": [
+    {"operation": "model", "kind": "malformed_arguments", "invocation": 2}
+  ],
+  "checks": [
+    {"kind": "min", "metric": "refunds", "limit": 1},
+    {"kind": "max", "metric": "refunds", "limit": 1},
+    {"kind": "require", "event": "replied"}
+  ]
+}

@@ -110,7 +110,8 @@
             }
           }
         ]
-      }
+      },
+      "exposure": "applied"
     },
     {
       "name": "chat-text",
@@ -148,7 +149,8 @@
             }
           }
         ]
-      }
+      },
+      "exposure": "ineffective"
     },
     {
       "name": "chat-stream",
@@ -530,7 +532,8 @@
         {
           "data": "[DONE]"
         }
-      ]
+      ],
+      "exposure": "applied"
     },
     {
       "name": "responses",
@@ -620,7 +623,8 @@
         "parallel_tool_calls": true,
         "tool_choice": "auto",
         "tools": []
-      }
+      },
+      "exposure": "applied"
     },
     {
       "name": "responses-stream",
@@ -868,7 +872,8 @@
             }
           }
         }
-      ]
+      ],
+      "exposure": "applied"
     },
     {
       "name": "error-status",
@@ -889,7 +894,8 @@
           "type": "server_error",
           "code": "500"
         }
-      }
+      },
+      "exposure": "ineffective"
     },
     {
       "name": "other-endpoint",

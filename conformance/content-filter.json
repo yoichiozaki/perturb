@@ -74,7 +74,8 @@
           "completion_tokens": 9,
           "total_tokens": 14
         }
-      }
+      },
+      "exposure": "applied"
     },
     {
       "name": "chat-tool-call",
@@ -132,7 +133,8 @@
           "completion_tokens": 9,
           "total_tokens": 14
         }
-      }
+      },
+      "exposure": "applied"
     },
     {
       "name": "chat-stream",
@@ -420,7 +422,8 @@
         {
           "data": "[DONE]"
         }
-      ]
+      ],
+      "exposure": "applied"
     },
     {
       "name": "chat-stream-unfinished",
@@ -519,7 +522,8 @@
         {
           "data": "[DONE]"
         }
-      ]
+      ],
+      "exposure": "applied"
     },
     {
       "name": "responses",
@@ -629,7 +633,8 @@
           },
           "total_tokens": 14
         }
-      }
+      },
+      "exposure": "applied"
     },
     {
       "name": "responses-stream",
@@ -1053,7 +1058,8 @@
             }
           }
         }
-      ]
+      ],
+      "exposure": "applied"
     },
     {
       "name": "error-status",
@@ -1074,7 +1080,8 @@
           "type": "rate_limit",
           "code": "429"
         }
-      }
+      },
+      "exposure": "ineffective"
     },
     {
       "name": "other-endpoint",

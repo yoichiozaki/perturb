@@ -38,7 +38,8 @@ class Treatments:
     """A candidate's treatment arms by what they showed. ``failed`` counts those
     that failed with every fault fired and every declared change confirmed.
     ``missed`` counts those in which a fault did
-    not fire; a trial whose control did not pass has no treatment. The observed
+    not fire or, in perturb.dev/v3alpha1, never applied; a trial whose control
+    did not pass has no treatment. The observed
     failure rate is ``failed / (passed + failed)``."""
 
     passed: int = 0
@@ -192,10 +193,17 @@ def _row(row: Trial, attempts: bool = False) -> dict[str, object]:
 
 
 def _missed(row: Trial, size: int) -> bool:
-    # An unhandled signal ends the arm before evaluation can add miss-N issues.
+    # A rule that did not fire, or in v3alpha1 never applied, cannot be credited
+    # with a failure. An unhandled signal ends the arm before evaluation can add
+    # miss-N or unexposed-N issues.
     if row.issues == ("unhandled",):
-        return len({e.rule for e in row.events if e.kind == "inject"}) < size
-    return any(i.startswith("miss-") for i in row.issues)
+        applied = {
+            e.rule
+            for e in row.events
+            if e.kind == "inject" and e.exposure in (None, "applied")
+        }
+        return len(applied) < size
+    return any(i.startswith(("miss-", "unexposed-")) for i in row.issues)
 
 
 def _failed(row: Trial, size: int, blockers: frozenset[str]) -> bool:

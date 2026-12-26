@@ -38,6 +38,7 @@ from perturb.adapters.transport import (
     FaultTransport,
     ProposalSwap,
 )
+from perturb.model import V3
 from perturb.reporting import report
 from reply_fixture import (
     FIXTURES,
@@ -592,6 +593,46 @@ def test_rewriting_faults_change_each_response_as_the_conformance_files_say(kind
             "Passed",
             (status, case["rewritten"]),
         )
+    # v3alpha1 records whether the rewrite changed the response; one that changed
+    # nothing cannot pass, though v1 above passes it.
+    seen.clear()
+    _, treated = execute(
+        replace(plan, api_version=V3), scenario, {"model": "call"}
+    ).results
+    if case["rewritten"] is None:
+        assert treated.outcome == "Infrastructure Error"
+        return
+    (injection,) = [e for e in treated.events if e.kind == "inject"]
+    assert injection.exposure == case["exposure"]
+    assert seen["treatment"] == (status, case["rewritten"])
+    assert (treated.outcome, treated.issues) == (
+        ("Passed", ())
+        if case["exposure"] == "applied"
+        else ("Not Exercised", ("unexposed-1",))
+    )
+
+
+def test_two_response_effects_on_one_request_record_which_one_acted():
+    async def scenario(session):
+        async with sdk(session) as client:
+            await client.chat.completions.create(
+                model="m", messages=[{"role": "user", "content": "x"}]
+            )
+        return {"done": 1}
+
+    # The last effect wins, as before; v3alpha1 shows that the first changed
+    # nothing, so the arm cannot pass on it.
+    plan = replace(
+        PLAN,
+        faults=(Fault("model", "malformed_arguments"), Fault("model", "truncate")),
+        api_version=V3,
+    )
+    _, treated = execute(plan, scenario, {"model": "call"}).results
+    assert [e.exposure for e in treated.events if e.kind == "inject"] == [
+        "ineffective",
+        "applied",
+    ]
+    assert (treated.outcome, treated.issues) == ("Not Exercised", ("unexposed-1",))
 
 
 def stopped(response) -> str:
@@ -1223,6 +1264,56 @@ def test_wire_transport_needs_probes_and_read_fixtures_and_session_lost_needs_it
     ).results[1]
     assert treated.outcome == "Infrastructure Error"
     assert "WireTransport" in str(treated.error)
+
+
+@pytest.mark.parametrize(
+    ("faults", "exposures", "outcome"),
+    [
+        ((Fault("pay", "session_lost"),), ["applied"], ("Passed", ())),
+        # A later rule fails the call before the 404, so the lost session never
+        # reaches the client.
+        (
+            (Fault("pay", "session_lost"), Fault("pay", "fail")),
+            ["ineffective", "applied"],
+            ("Not Exercised", ("unexposed-1",)),
+        ),
+    ],
+)
+def test_a_lost_session_records_whether_the_client_saw_it(faults, exposures, outcome):
+    statuses: list[int] = []
+
+    def server(request: httpx2.Request) -> httpx2.Response:
+        message = json.loads(request.content)
+        return httpx2.Response(
+            200, json={"jsonrpc": "2.0", "id": message["id"], "result": {}}
+        )
+
+    async def scenario(session):
+        wire = WireTransport(session, httpx2.MockTransport(server))
+        request = {
+            "jsonrpc": "2.0",
+            "id": 1,
+            "method": "tools/call",
+            "params": {"name": "pay", "arguments": {}},
+        }
+        async with httpx2.AsyncClient(transport=wire) as http:
+            response = await http.post("http://127.0.0.1/mcp", json=request)
+        statuses.append(response.status_code)
+        return {"done": 1}
+
+    plan = replace(PLAN, faults=faults, api_version=V3)
+    _, treated = asyncio.run(
+        run(
+            plan,
+            scenario,
+            target="adapters",
+            operations={"pay": "call"},
+            interventions=WIRE,
+        )
+    ).results
+    assert [e.exposure for e in treated.events if e.kind == "inject"] == exposures
+    assert statuses[-1] == (404 if len(faults) == 1 else 500)
+    assert (treated.outcome, treated.issues) == outcome
 
 
 A2A_CASES = json.loads(

@@ -15,12 +15,27 @@ public sealed record TraceEvent(int Seq, string Kind, string Name, string Agent,
     /// <summary>In <see cref="Experiment.V3"/> records only: whether an injection ended its call.</summary>
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public bool? Stop { get; init; }
+
+    /// <summary>
+    /// In <see cref="Experiment.V3"/> records only: what an injection did to its call, <c>applied</c>,
+    /// <c>ineffective</c> or <c>unknown</c>.
+    /// </summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? Exposure { get; init; }
 }
 /// <summary>
 /// What a custom fault handler knows: the fault, the trial number, the 1-based rule index in the definition, the
 /// arm's global call number (counting every operation) and the agent. The handler runs inside the operation call.
 /// </summary>
-public sealed record FaultContext(Fault Fault, int Trial, int Rule, int Call, string Agent);
+public sealed record FaultContext(Fault Fault, int Trial, int Rule, int Call, string Agent)
+{
+    /// <summary>
+    /// The call's attempt, <see cref="Perturb.Trial.Attempt"/> inside it. A handler that returns
+    /// <see cref="FaultEffect.Continue"/> leaves the effect to an adapter, which reports with
+    /// <see cref="Perturb.Trial.Expose"/> whether it changed anything.
+    /// </summary>
+    public int Attempt { get; init; }
+}
 public enum FaultEffect { Continue, Fail }
 public delegate ValueTask<FaultEffect> FaultHandler(FaultContext context, CancellationToken cancellationToken);
 
@@ -196,6 +211,9 @@ public sealed class Trial
     private readonly List<TraceEvent> events = [];
     // Facts about each call, by the seq of its call event, for exploration.
     private readonly Dictionary<int, CallFacts> facts = [];
+    // Injections whose handler continued, by attempt and rule: the index of the inject event that waits for an adapter
+    // to report its exposure.
+    private readonly Dictionary<(int Attempt, int Rule), int> open = [];
     private readonly List<Task> children = [];
     private readonly List<Task> memberTasks = [];
     private readonly SemaphoreSlim gate = new(1, 1);
@@ -249,6 +267,32 @@ public sealed class Trial
             schedule.Marks.Add(name);
             Record("mark", name, agent);
         }
+    }
+
+    /// <summary>
+    /// Report what a custom effect did after its handler returned <see cref="FaultEffect.Continue"/>:
+    /// <paramref name="applied"/> if it changed what the agent received, false if it changed nothing, as a rewrite of a
+    /// response that has nothing to rewrite. <paramref name="attempt"/> and <paramref name="rule"/> name the injection,
+    /// as its <see cref="FaultContext"/> does. A <see cref="Experiment.V3"/> record states the answer; an injection
+    /// nobody reports stays <c>unknown</c>. Reporting an injection that does not wait for a report is a host defect:
+    /// the arm ends as Infrastructure Error.
+    /// </summary>
+    public void Expose(int attempt, int rule, bool applied)
+    {
+        lock (events)
+        {
+            EnsureActive();
+            if (!open.Remove((attempt, rule), out int index))
+                throw Fail(new InvalidOperationException(
+                    $"No injection of rule {rule} into attempt {attempt} waits for its exposure."));
+            Exposed(index, applied ? "applied" : "ineffective");
+        }
+    }
+
+    private void Exposed(int index, string exposure)
+    {
+        lock (events)
+            if (schedule.AtCommit) events[index] = events[index] with { Exposure = exposure };
     }
 
     /// <summary>
@@ -433,18 +477,24 @@ public sealed class Trial
             bool held = true;
             // A deferral waits after every injection of the call, right before the call ends: its action, its
             // replacement or its injected failure.
-            bool deferred = false;
+            List<int> deferrals = [];
 
             // Let the other members of the group go first, releasing the gate so that they can. Outside a gather
-            // nothing else is in flight.
+            // nothing else is in flight. The deferral is applied when another call, mark or commit was recorded while
+            // it waited; notes never count, so observing cannot change exposure.
             async Task HoldAsync()
             {
-                if (!deferred || membership is not { } later) return;
+                if (deferrals.Count == 0 || membership is not { } later) return;
                 gate.Release();
                 held = false;
+                int start;
+                lock (events) start = events.Count;
                 await later.Group.WaitAsync(later.Index, defer: true, effective).ConfigureAwait(false);
                 await gate.WaitAsync(effective).ConfigureAwait(false);
                 held = true;
+                lock (events)
+                    if (events.Skip(start).Any(e => e.Kind != "note"))
+                        foreach (int deferral in deferrals) Exposed(deferral, "applied");
                 EnsureActive();
                 effective.ThrowIfCancellationRequested();
             }
@@ -461,7 +511,7 @@ public sealed class Trial
                     switch (fault.Kind)
                     {
                         case "defer":
-                            deferred = true;
+                            deferrals.Add(injection);
                             break;
                         case "delay":
                             await Task.Delay(fault.Ms!.Value, effective).ConfigureAwait(false);
@@ -483,7 +533,10 @@ public sealed class Trial
                             effective.ThrowIfCancellationRequested();
                             throw new InjectedFault(fault.Kind);
                         default:
-                            var context = new FaultContext(fault, Number, index + 1, schedule.Calls, agent);
+                            var context = new FaultContext(fault, Number, index + 1, schedule.Calls, agent)
+                            {
+                                Attempt = attempt
+                            };
                             FaultEffect effect;
                             try
                             {
@@ -497,6 +550,7 @@ public sealed class Trial
                             }
                             if (effect == FaultEffect.Fail)
                             {
+                                Exposed(injection, "applied");
                                 await HoldAsync().ConfigureAwait(false);
                                 effective.ThrowIfCancellationRequested();
                                 throw new InjectedFault(fault.Kind);
@@ -505,6 +559,7 @@ public sealed class Trial
                                 throw Fail(new InvalidOperationException(
                                     $"The handler for '{fault.Kind}' must return FaultEffect.Continue or FaultEffect.Fail."));
                             Resume(injection);
+                            lock (events) open[(attempt, index + 1)] = injection;
                             break;
                     }
                     EnsureActive();
@@ -566,14 +621,21 @@ public sealed class Trial
     }
 
     // Records an injection and returns its index in the trace. A custom effect ends the call unless its handler
-    // returns Continue, which Resume then records.
+    // returns Continue, which Resume then records. A deferral changes nothing until another call goes first; a custom
+    // effect is unknown until it fails or an adapter reports.
     private int Apply(int index, string agent, int attempt)
     {
         schedule.Applications[index]++;
         string kind = experiment.Faults[index].Kind;
+        string exposure = kind switch
+        {
+            "defer" => "ineffective",
+            "delay" or "replace" or "timeout" or "fail" or "response_loss" => "applied",
+            _ => "unknown"
+        };
         lock (events)
         {
-            Record("inject", kind, agent, index + 1, attempt, kind is not ("delay" or "defer"));
+            Record("inject", kind, agent, index + 1, attempt, kind is not ("delay" or "defer"), exposure);
             return events.Count - 1;
         }
     }
@@ -584,13 +646,19 @@ public sealed class Trial
             if (schedule.AtCommit) events[injection] = events[injection] with { Stop = false };
     }
 
-    private void Record(string kind, string name, string agent, int rule = 0, int call = 0, bool? stop = null)
+    private void Record(string kind, string name, string agent, int rule = 0, int call = 0, bool? stop = null,
+        string? exposure = null)
     {
         lock (events)
         {
             if (events.Count == 2048) Stop();
             events.Add(schedule.AtCommit && kind is "inject" or "commit" or "unknown"
-                ? new(events.Count + 1, kind, name, agent, rule) { Call = call, Stop = kind == "inject" ? stop : null }
+                ? new(events.Count + 1, kind, name, agent, rule)
+                {
+                    Call = call,
+                    Stop = kind == "inject" ? stop : null,
+                    Exposure = kind == "inject" ? exposure : null
+                }
                 : new(events.Count + 1, kind, name, agent, rule));
         }
     }

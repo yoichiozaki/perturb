@@ -88,9 +88,11 @@ class ProposalSwap:
 
 # The request in flight in this async context: its operation, the model API it
 # calls, if any, and the fault that rewrites its response (cut or a rewriting
-# kind). A fault handler marks that fault on this object.
+# kind). A fault handler marks that fault on this object, with the attempt and
+# rule of every effect it continued, so that the transport can report which
+# one changed the response. Only the last of them acts.
 class _Flight:
-    __slots__ = ("api", "effect", "operation", "proposal")
+    __slots__ = ("api", "effect", "injections", "operation", "proposal")
 
     def __init__(
         self, operation: str, api: str | None, proposal: ProposalSwap | None
@@ -99,6 +101,7 @@ class _Flight:
         self.api = api
         self.proposal = proposal
         self.effect: str | None = None
+        self.injections: list[tuple[int, int]] = []
 
 
 _SENDING: ContextVar[_Flight | None] = ContextVar("perturb_http_flight", default=None)
@@ -125,6 +128,7 @@ async def _signal(context: FaultContext) -> Literal["continue", "fail"]:
             raise RuntimeError("Expected the registered proposal.v1 model call")
         flight.proposal._record("selected")
         flight.effect = kind
+        flight.injections.append((context.attempt, context.rule))
         return "continue"
     if flight.proposal is not None:
         raise RuntimeError("Cannot combine proposal.v1 with another HTTP fault")
@@ -135,6 +139,7 @@ async def _signal(context: FaultContext) -> Literal["continue", "fail"]:
         )
     if kind == "cut" or kind in _REWRITES:
         flight.effect = kind
+        flight.injections.append((context.attempt, context.rule))
         return "continue"
     return "fail"
 
@@ -280,23 +285,32 @@ class FaultTransport(Generic[Req, Resp]):
                 ) from None
         token = _SENDING.set(flight)
         try:
-            response = await self._session._dispatch(
-                self._operation,
-                self._agent,
-                lambda: self._send(request),
-                "call",
-                offers=(
-                    frozenset()
-                    if flight.proposal is not None
-                    else _OFFERS
-                    if flight.api is None
-                    else _MODEL_OFFERS
-                ),
-            )
+            try:
+                response = await self._session._dispatch(
+                    self._operation,
+                    self._agent,
+                    lambda: self._send(request),
+                    "call",
+                    offers=(
+                        frozenset()
+                        if flight.proposal is not None
+                        else _OFFERS
+                        if flight.api is None
+                        else _MODEL_OFFERS
+                    ),
+                )
+            except Exception:
+                # A later rule or the real exchange ended the call first.
+                self._expose(flight, False)
+                raise
             if flight.effect == "cut":
-                return await self._cut(request, response)
+                cut = await self._cut(request, response)
+                self._expose(flight, True)
+                return cut
             if flight.effect == "swap_subject" or flight.effect in _REWRITES:
-                return await self._rewrite(request, response, flight)
+                rewritten, changed = await self._rewrite(request, response, flight)
+                self._expose(flight, changed)
+                return rewritten
             return response
         except Injected as fault:
             lib = _library(request)
@@ -348,8 +362,19 @@ class FaultTransport(Generic[Req, Resp]):
     async def aclose(self) -> None:
         await self._inner.aclose()
 
-    async def _rewrite(self, request: Req, response: Resp, flight: _Flight) -> Resp:
-        """The real response, rewritten by the flight's fault."""
+    def _expose(self, flight: _Flight, changed: bool) -> None:
+        """Report each continued effect: only the last one acts, and it is
+        applied when it changed the response."""
+        last = len(flight.injections) - 1
+        for n, (attempt, rule) in enumerate(flight.injections):
+            self._session.expose(attempt, rule, changed and n == last)
+        flight.injections.clear()
+
+    async def _rewrite(
+        self, request: Req, response: Resp, flight: _Flight
+    ) -> tuple[Resp, bool]:
+        """The real response, rewritten by the flight's fault, and whether the
+        rewrite changed what the client parses. A real error passes unchanged."""
         real: Any = response
         if not 200 <= real.status_code < 300 or flight.api is None:
             if flight.proposal is not None:
@@ -358,7 +383,7 @@ class FaultTransport(Generic[Req, Resp]):
                 except BaseException:
                     await real.aclose()
                     raise
-            return response
+            return response, False
         try:
             try:
                 await real.aread()
@@ -373,6 +398,7 @@ class FaultTransport(Generic[Req, Resp]):
             body = _rewritten(
                 str(flight.effect), flight.api, media, real.content, flight.proposal
             )
+            changed = body != _rewritten(None, flight.api, media, real.content)
         except Exception as error:
             if flight.proposal is not None:
                 raise self._session._fail(
@@ -393,15 +419,18 @@ class FaultTransport(Generic[Req, Resp]):
             if name.lower()
             not in ("content-length", "content-encoding", "transfer-encoding")
         ]
-        return cast(
-            Resp,
-            _library(request).Response(
-                real.status_code,
-                headers=headers,
-                content=body,
-                request=request,
-                extensions=real.extensions,
+        return (
+            cast(
+                Resp,
+                _library(request).Response(
+                    real.status_code,
+                    headers=headers,
+                    content=body,
+                    request=request,
+                    extensions=real.extensions,
+                ),
             ),
+            changed,
         )
 
     async def _cut(self, request: Req, response: Resp) -> Resp:
@@ -467,15 +496,22 @@ def _api(path: str) -> str | None:
 
 
 def _rewritten(
-    fault: str,
+    fault: str | None,
     api: str,
     media: str,
     body: bytes,
     proposal: ProposalSwap | None = None,
 ) -> bytes:
     """The body as ``fault`` rewrites it; ValueError if it is not a result of
-    ``api``."""
+    ``api``. Without a fault, the body as a rewrite serializes it unchanged, to
+    tell whether a rewrite changed anything."""
     media = media.partition(";")[0].strip().lower()
+    if fault is None:
+        if media == "application/json":
+            return json.dumps(_object(json.loads(body))).encode()
+        return "".join(
+            f"{_Block(text)}\n\n" for text in _split(body.decode("utf-8"))
+        ).encode()
     if fault == "swap_subject":
         if proposal is None or media != "application/json":
             raise ValueError("Expected a non-streaming proposal fixture")

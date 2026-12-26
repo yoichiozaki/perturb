@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <!-- CSP hashes cover the literal contents of the two executable scripts and style, with LF line endings. -->
-<meta http-equiv="Content-Security-Policy" content="default-src 'none'; base-uri 'none'; form-action 'none'; script-src 'sha256-sFb337aMZWuXnQCEek4c/nhZdYHvZafjKHGC+geaiig=' 'sha256-tbjH73HixoEkMHZHNPw4SYn0AhfPrVF5oWH6Klroz+E='; style-src 'sha256-Z6vdRJAkZ7p0sguhIZ+a1X8ybkCl8fFM0ABGTMKsj9k='">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; base-uri 'none'; form-action 'none'; script-src 'sha256-sFb337aMZWuXnQCEek4c/nhZdYHvZafjKHGC+geaiig=' 'sha256-W2a4N6kbQ67B2X3tKoFWU27ypu4KzIAkFizVXHXw1PU='; style-src 'sha256-Z6vdRJAkZ7p0sguhIZ+a1X8ybkCl8fFM0ABGTMKsj9k='">
 <title>Experiment report · Perturb</title>
 <!--
 The visual design follows the Fluent 2 design system (https://fluent2.microsoft.design/).
@@ -567,7 +567,7 @@ function overview(run) {
   if (findings.length) card.append(message(`Violations · ${findings.join(" · ")}`, "error"));
   if (excluded) {
     const reasons = [];
-    for (const [prefix, label] of [["miss-", "missed rules"], ["missing-", "missing evidence"], ["unhandled", "unhandled signals"]]) {
+    for (const [prefix, label] of [["miss-", "missed rules"], ["unexposed-", "unexposed rules"], ["missing-", "missing evidence"], ["unhandled", "unhandled signals"]]) {
       const count = pairs.filter(([, row]) => row?.issues.some(issue => issue.startsWith(prefix))).length;
       if (count) reasons.push(`${label}: ${count}`);
     }
@@ -581,10 +581,11 @@ function issues(row) {
   if (!row) return "—";
   if (!row.issues.length) return "None";
   for (const code of row.issues) {
+    const fault = code.startsWith("miss-") || code.startsWith("unexposed-");
     const label = code.startsWith("check-") ? "Violation" : code.startsWith("miss-") ? "Rule missed"
-      : code.startsWith("missing-") ? "Evidence missing" : "Issue";
+      : code.startsWith("unexposed-") ? "Rule unexposed" : code.startsWith("missing-") ? "Evidence missing" : "Issue";
     const index = Number(code.split("-")[1]) - 1;
-    const rule = code.startsWith("miss-") ? after.design.faults[index] : after.design.checks[index];
+    const rule = fault ? after.design.faults[index] : after.design.checks[index];
     const detail = rule ? Object.entries(rule).map(([key, value]) => `${key}: ${value}`).join(", ") : "";
     cell.append(el("div", `${label}: ${code} ${detail}`, "fail"));
   }
@@ -616,7 +617,8 @@ function trace(row, arm) {
     const item = el("li", null, milestone ? "milestone" : event.kind === "note" ? "diagnostic" : event.kind);
     const actor = changed ? `${previous} → ${event.agent}` : event.agent;
     const meta = el("small", `${event.seq} · `);
-    meta.append(el("strong", kind), ` · ${actor}`, event.call ? ` · call ${event.call}` : "");
+    meta.append(el("strong", kind), ` · ${actor}`, event.call ? ` · call ${event.call}` : "",
+      event.exposure && event.exposure !== "applied" ? ` · ${event.exposure}` : "");
     item.append(meta, el("code", event.name));
     list.append(item);
   }

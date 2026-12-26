@@ -78,7 +78,7 @@ public sealed class AttemptTests
     public async Task TheRuntimeWritesTheSharedRecordsAndTheReaderAcceptsThem()
     {
         var valid = Cases().Where(c => c!["valid"]!.GetValue<bool>()).ToArray();
-        Assert.Equal(7, valid.Length);
+        Assert.Equal(8, valid.Length);
         foreach (var c in valid)
         {
             string name = c!["name"]!.GetValue<string>();
@@ -110,7 +110,7 @@ public sealed class AttemptTests
     public void TheReaderRefusesForgedAttempts()
     {
         var forged = Cases().Where(c => !c!["valid"]!.GetValue<bool>()).ToArray();
-        Assert.Equal(15, forged.Length);
+        Assert.Equal(19, forged.Length);
         foreach (var c in forged)
             Assert.False(Accepted(c!["record"]!), c["name"]!.GetValue<string>());
     }
@@ -450,5 +450,113 @@ public sealed class AttemptTests
         var old = await ExecuteAsync(Experiment.Version, """[{"kind":"max","metric":"zero","limit":0}]""");
         Assert.Equal("Infrastructure Error", old.Results[0].Outcome);
         Assert.Contains("needs apiVersion perturb.dev/v3alpha1", old.Results[0].Error!.Message);
+    }
+
+    // A custom kind that continues: the workload stands in for its adapter.
+    private static async Task<(string?[] Exposures, string Outcome, IReadOnlyList<string> Issues)> ExposedAsync(
+        Action<Trial> report)
+    {
+        var registry = new ScenarioRegistry();
+        registry.Register("exposure", new Dictionary<string, OperationKind> { ["price"] = OperationKind.Read },
+            _ => new Lambda(async (t, ct) =>
+            {
+                await t.ReadAsync("price", _ => Task.FromResult("fresh"));
+                if (t.Arm == "treatment") report(t);
+                return new Dictionary<string, int> { ["done"] = 1 };
+            }));
+        var runner = new Runner(registry, new Dictionary<string, FaultHandler>
+        {
+            ["stale"] = (_, _) => ValueTask.FromResult(FaultEffect.Continue),
+        });
+        var definition = new JsonObject
+        {
+            ["apiVersion"] = Experiment.V3,
+            ["name"] = "exposure",
+            ["target"] = "exposure",
+            ["hypothesis"] = "A stale price is noticed.",
+            ["trials"] = 1,
+            ["seed"] = 0,
+            ["faults"] = new JsonArray(new JsonObject { ["operation"] = "price", ["kind"] = "stale" }),
+            ["checks"] = new JsonArray(new JsonObject { ["kind"] = "max", ["metric"] = "done", ["limit"] = 1 }),
+        };
+        var run = await runner.RunAsync(runner.Parse(definition.ToJsonString()), "custom");
+        Assert.True(Accepted(JsonNode.Parse(run.ToJson())!));
+        var treated = run.Results[1];
+        return (treated.Events.Where(e => e.Kind == "inject").Select(e => e.Exposure).ToArray(), treated.Outcome,
+            treated.Issues);
+    }
+
+    [Theory]
+    [InlineData("applied", "applied", "Passed")]
+    [InlineData("ineffective", "ineffective", "Not Exercised")]
+    [InlineData("unreported", "unknown", "Not Exercised")]
+    public async Task AnAdapterReportsWhatACustomEffectDid(string report, string exposure, string outcome)
+    {
+        var (exposures, actual, issues) = await ExposedAsync(t =>
+        {
+            if (report != "unreported") t.Expose(1, 1, report == "applied");
+        });
+        Assert.Equal(exposure, Assert.Single(exposures));
+        Assert.Equal(outcome, actual);
+        Assert.Equal(outcome == "Passed" ? [] : ["unexposed-1"], issues);
+    }
+
+    [Theory]
+    [InlineData("other-attempt")]
+    [InlineData("other-rule")]
+    [InlineData("twice")]
+    public async Task ReportingAnInjectionThatWaitsForNothingIsAHostDefect(string report)
+    {
+        var (_, outcome, issues) = await ExposedAsync(t =>
+        {
+            switch (report)
+            {
+                case "other-attempt": t.Expose(2, 1, true); break;
+                case "other-rule": t.Expose(1, 2, true); break;
+                default: t.Expose(1, 1, true); t.Expose(1, 1, true); break;
+            }
+        });
+        Assert.Equal("Infrastructure Error", outcome);
+        Assert.Equal(["infrastructure"], issues);
+    }
+
+    [Fact]
+    public async Task ExplorationCountsAnUnreportedCustomEffectAsMissed()
+    {
+        async Task<Candidate> SearchAsync(string version)
+        {
+            var registry = new ScenarioRegistry();
+            registry.Register("exposure", new Dictionary<string, OperationKind> { ["price"] = OperationKind.Read },
+                _ => new Lambda(async (t, ct) =>
+                {
+                    await t.ReadAsync("price", _ => Task.FromResult("fresh"));
+                    return new Dictionary<string, int> { ["done"] = 1 };
+                }));
+            var runner = new Runner(registry, new Dictionary<string, FaultHandler>
+            {
+                ["stale"] = (_, _) => ValueTask.FromResult(FaultEffect.Continue),
+            });
+            var definition = new JsonObject
+            {
+                ["apiVersion"] = version,
+                ["name"] = "exposure",
+                ["target"] = "exposure",
+                ["hypothesis"] = "A stale price is noticed.",
+                ["trials"] = 2,
+                ["seed"] = 0,
+                ["faults"] = new JsonArray(new JsonObject { ["operation"] = "price", ["kind"] = "stale" }),
+                ["checks"] = new JsonArray(new JsonObject { ["kind"] = "max", ["metric"] = "done", ["limit"] = 1 }),
+            };
+            var found = await runner.ExploreAsync(runner.Parse(definition.ToJsonString()), "custom", depth: 1);
+            return Assert.Single(found.Candidates, c => c.Faults[0].Kind == "stale");
+        }
+
+        var candidate = await SearchAsync(Experiment.V3);
+        Assert.Equal("incomplete", candidate.Verdict);
+        Assert.Equal(["unexposed-1"], candidate.Issues);
+        Assert.Equal((0, 2), (candidate.Treatments.Passed, candidate.Treatments.Missed));
+        // Negative control: v1 cannot tell that the effect changed nothing.
+        candidate = await SearchAsync(Experiment.Version);
+        Assert.Equal(("passed", 2), (candidate.Verdict, candidate.Treatments.Passed));
     }
 }

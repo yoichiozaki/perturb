@@ -175,6 +175,127 @@ def test_every_ordered_fault_pair_is_verifiable_in_v3alpha1():
     assert {c["first"] for c in refused} == {"halt"}
 
 
+def _exposed(report):
+    # A custom kind that continues: the workload stands in for its adapter.
+    async def stale(_context):
+        return "continue"
+
+    async def workload(s):
+        async def read():
+            return "fresh"
+
+        await s.read("price", read)
+        if s.treatment:
+            report(s)
+        return {"done": 1}
+
+    plan = Experiment.parse(
+        {
+            "apiVersion": V3,
+            "name": "exposure",
+            "target": "exposure",
+            "hypothesis": "A stale price is noticed.",
+            "trials": 1,
+            "seed": 0,
+            "faults": [{"operation": "price", "kind": "stale"}],
+            "checks": [{"kind": "max", "metric": "done", "limit": 1}],
+        },
+        custom=frozenset({"stale"}),
+    )
+    result = asyncio.run(
+        run(
+            plan,
+            workload,
+            target="exposure",
+            operations={"price": "read"},
+            interventions={"stale": stale},
+        )
+    )
+    treated = result.results[1]
+    exposures = [e.exposure for e in treated.events if e.kind == "inject"]
+    assert _accepted(json.loads(json.dumps(result.document())))
+    return exposures, treated.outcome, treated.issues
+
+
+@pytest.mark.parametrize(
+    ("report", "exposure", "outcome", "issues"),
+    [
+        (lambda s: s.expose(1, 1, True), "applied", "Passed", ()),
+        (
+            lambda s: s.expose(1, 1, False),
+            "ineffective",
+            "Not Exercised",
+            ("unexposed-1",),
+        ),
+        (lambda s: None, "unknown", "Not Exercised", ("unexposed-1",)),
+    ],
+    ids=["applied", "ineffective", "unreported"],
+)
+def test_an_adapter_reports_what_a_custom_effect_did(report, exposure, outcome, issues):
+    assert _exposed(report) == ([exposure], outcome, issues)
+
+
+@pytest.mark.parametrize(
+    "report",
+    [
+        lambda s: s.expose(2, 1, True),
+        lambda s: s.expose(1, 2, True),
+        lambda s: (s.expose(1, 1, True), s.expose(1, 1, True)),
+        lambda s: s.expose(1, 1, "yes"),
+    ],
+    ids=["other-attempt", "other-rule", "twice", "not-a-bool"],
+)
+def test_reporting_an_injection_that_waits_for_nothing_is_a_host_defect(report):
+    _, outcome, issues = _exposed(report)
+    assert (outcome, issues) == ("Infrastructure Error", ("infrastructure",))
+
+
+def test_exploration_counts_an_unreported_custom_effect_as_missed():
+    async def stale(_context):
+        return "continue"
+
+    async def workload(s):
+        async def read():
+            return "fresh"
+
+        await s.read("price", read)
+        return {"done": 1}
+
+    def search(version: str):
+        plan = Experiment.parse(
+            {
+                "apiVersion": version,
+                "name": "exposure",
+                "target": "exposure",
+                "hypothesis": "A stale price is noticed.",
+                "trials": 2,
+                "seed": 0,
+                "faults": [{"operation": "price", "kind": "stale"}],
+                "checks": [{"kind": "max", "metric": "done", "limit": 1}],
+            },
+            custom=frozenset({"stale"}),
+        )
+        found = asyncio.run(
+            explore(
+                plan,
+                workload,
+                target="exposure",
+                operations={"price": "read"},
+                interventions={"stale": stale},
+                depth=1,
+            )
+        )
+        (candidate,) = [c for c in found.candidates if c.faults[0].kind == "stale"]
+        return candidate
+
+    candidate = search(V3)
+    assert (candidate.verdict, candidate.issues) == ("incomplete", ("unexposed-1",))
+    assert (candidate.treatments.passed, candidate.treatments.missed) == (0, 2)
+    # Negative control: v1 cannot tell that the effect changed nothing.
+    candidate = search(VERSION)
+    assert (candidate.verdict, candidate.treatments.passed) == ("passed", 2)
+
+
 def test_the_schemas_state_which_events_name_their_call():
     from jsonschema import Draft202012Validator
     from referencing import Registry, Resource
@@ -188,7 +309,13 @@ def test_the_schemas_state_which_events_name_their_call():
     for case in VALID:
         assert not list(Draft202012Validator(plan).iter_errors(case["definition"]))
         assert not list(records.iter_errors(case["record"])), case["name"]
-    shapes = {"v1-record-with-call-fields", "commit-without-a-call", "call-with-a-stop"}
+    shapes = {
+        "v1-record-with-call-fields",
+        "commit-without-a-call",
+        "call-with-a-stop",
+        "injection-without-exposure",
+        "custom-stop-with-unknown-exposure",
+    }
     for case in FORGED:
         if case["name"] in shapes:
             assert list(records.iter_errors(case["record"])), case["name"]

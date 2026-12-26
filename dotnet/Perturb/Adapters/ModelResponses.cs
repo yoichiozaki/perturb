@@ -159,6 +159,15 @@ internal static class ModelResponses
         throw new FormatException($"a {(media.Length > 0 ? media : "untyped")} body is not a {api} result");
     }
 
+    /// <summary>
+    /// The body as a rewrite serializes it unchanged, to tell whether a rewrite changed anything. Call it only on a body
+    /// that <see cref="Rewrite"/> accepted.
+    /// </summary>
+    internal static byte[] Canonical(string? mediaType, byte[] body) =>
+        (mediaType ?? "").Trim().ToLowerInvariant() == "application/json"
+            ? Encoding.UTF8.GetBytes(Object(JsonNode.Parse(body)).ToJsonString())
+            : Encoding.UTF8.GetBytes(string.Concat(Split(StrictUtf8.GetString(body)).Select(text => new Block(text) + "\n\n")));
+
     private static JsonObject Object(JsonNode? node) =>
         node as JsonObject ?? throw new FormatException("the body is not a JSON object");
 

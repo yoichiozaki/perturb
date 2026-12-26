@@ -372,6 +372,33 @@ await trial.WriteAsync("post", async ct =>
 });
 ```
 
+### A fault that changed nothing
+
+A `v3alpha1` injection also states its `exposure`: `applied` when the effect changed what the agent received, `ineffective` when it changed nothing, `unknown` when nobody reported ([ADR 0022](adr/0022-exposure.md)). A treatment whose rule fired but never applied is Not Exercised with `unexposed-N` (exit 3), like a rule that never fired, unless a check failed. The engine attests the built-in kinds; `defer` applies only when another call, mark or commit happened while it waited. The HTTP and MCP adapters report their custom kinds: `malformed_arguments` on an answer without tool calls, or `truncate` on an HTTP 503, is `ineffective`, and of two response effects on one request every one but the last is. `replay` prints any exposure that is not `applied`, and the HTML report shows it on the injection.
+
+```sh
+# The reference Agent Framework host, offline with the scripted model.
+python integrations/agents/refund_agent.py integrations/agents/malformed-text-v1.json --variant broken --out out/v1   # exit 0
+python integrations/agents/refund_agent.py integrations/agents/malformed-text.json --variant broken --out out/v3      # exit 3: unexposed-1
+```
+
+A custom kind whose handler returns continue is `unknown` until the code that performs the effect reports it with the `attempt` and `rule` of the handler's `FaultContext`:
+
+```python
+async def stale(context: FaultContext) -> Literal["continue", "fail"]:
+    pending.set((context.attempt, context.rule))
+    return "continue"
+
+# ...after the agent received the answer:
+session.expose(*pending.get(), applied=answer != original)
+```
+
+```csharp
+trial.Expose(context.Attempt, context.Rule, applied: answer != original);
+```
+
+Reporting an injection that waits for no report, or reporting one twice, ends the arm as Infrastructure Error. A `v1` run accepts the reports and records nothing.
+
 ## SDK retry defaults
 
 The Python `openai` SDK makes 3 attempts by default; the OpenAI .NET SDK makes 4. With `rate_limit` limited to 3 invocations, the Python agent gets an error and the .NET agent succeeds on its fourth attempt. To make one experiment mean the same thing in both languages, set the retry count explicitly (`max_retries=2` in Python, `new ClientRetryPolicy(2)` in .NET) and record it in the manifest.
@@ -472,10 +499,10 @@ Check safety rules, such as "at most one refund", rather than liveness rules suc
 2. Choose a kind name that is not built in, and write a handler.
    - Python: `async def handler(ctx: FaultContext) -> Literal["continue", "fail"]`, passed as `run(interventions={"stale_quote": handler})`. Load the definition with `Experiment.load(path, custom=frozenset({"stale_quote"}))`.
    - C#: a `FaultHandler` delegate returning `FaultEffect.Continue` or `FaultEffect.Fail`, passed to `new Runner(registry, faults)`.
-3. The handler receives a `FaultContext`: the `Fault`, the trial number, the 1-based `rule` index in the definition, `call` (the arm's global call number, counting every operation) and the agent. It runs inside the operation call, so in Python a `ContextVar` set by the scenario is visible to it. `fail` raises `Injected` at the operation; `continue` runs the real operation after the handler's side effect.
-4. A custom `inject` is emitted before invoking the handler. It does not prove that the handler finished, changed anything or reached the client. Pair it with a [check of the intended effect](architecture/domain.md#what-a-rule-proves). Avoid overlapping a custom kind that can stop dispatch with another pre-dispatch rule. The v1 reader cannot tell that stop from a missing injection.
+3. The handler receives a `FaultContext`: the `Fault`, the trial number, the 1-based `rule` index in the definition, `call` (the arm's global call number, counting every operation), the agent and `attempt` (the running call's `seq`, as `session.attempt` gives it). It runs inside the operation call, so in Python a `ContextVar` set by the scenario is visible to it. `fail` raises `Injected` at the operation; `continue` runs the real operation after the handler's side effect.
+4. A custom `inject` is emitted before invoking the handler. It does not prove that the handler finished, changed anything or reached the client. Pair it with a [check of the intended effect](architecture/domain.md#what-a-rule-proves). Avoid overlapping a custom kind that can stop dispatch with another pre-dispatch rule. The v1 reader cannot tell that stop from a missing injection. In `perturb.dev/v3alpha1` the injection records `stop`, and a continued one stays `unknown` until you [report its exposure](#a-fault-that-changed-nothing); until then the treatment cannot pass.
 
-Custom kinds need `apiVersion` `perturb.dev/v1`. The CLIs reject them in `run` and `explore`, because they cannot load your code; `validate` reports the unknown kind, and `replay`, `report`, `compare` and `pool` accept records that contain them. `explore()` and `ExploreAsync` in the SDKs take the same handlers as a run and place a custom fault on every call of its operation, and on every call whose adapter offers its kind. The JSON Schema accepts any label as a kind and cannot check that a host registers it.
+Custom kinds need `apiVersion` `perturb.dev/v1` or `perturb.dev/v3alpha1`. The CLIs reject them in `run` and `explore`, because they cannot load your code; `validate` reports the unknown kind, and `replay`, `report`, `compare` and `pool` accept records that contain them. `explore()` and `ExploreAsync` in the SDKs take the same handlers as a run and place a custom fault on every call of its operation, and on every call whose adapter offers its kind. The JSON Schema accepts any label as a kind and cannot check that a host registers it.
 
 ## Add an evaluator
 

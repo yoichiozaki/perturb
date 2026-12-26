@@ -152,6 +152,7 @@
     "Perturb.Fault.System.String Value read:True write:True",
     "Perturb.Fault.Void .ctor(System.String, System.String, System.String, System.String, System.Nullable`1[System.Int32], Int32, Int32, Int32, Int32, System.Nullable`1[System.Int32], System.String) Operation,Kind,Agent=,After=,Invocation=,Chance=10000,Start=1,End=256,Limit=1,Ms=,Value=",
     "Perturb.Fault: System.Object System.IEquatable`1[Perturb.Fault]",
+    "Perturb.FaultContext.Int32 Attempt read:True write:True",
     "Perturb.FaultContext.Int32 Call read:True write:True",
     "Perturb.FaultContext.Int32 Rule read:True write:True",
     "Perturb.FaultContext.Int32 Trial read:True write:True",
@@ -314,6 +315,7 @@
     "Perturb.TraceEvent.System.Nullable`1[System.Boolean] Stop read:True write:True",
     "Perturb.TraceEvent.System.Nullable`1[System.Int32] Call read:True write:True",
     "Perturb.TraceEvent.System.String Agent read:True write:True",
+    "Perturb.TraceEvent.System.String Exposure read:True write:True",
     "Perturb.TraceEvent.System.String Kind read:True write:True",
     "Perturb.TraceEvent.System.String Name read:True write:True",
     "Perturb.TraceEvent.Void .ctor(Int32, System.String, System.String, System.String, Int32) Seq,Kind,Name,Agent,Rule",
@@ -336,6 +338,7 @@
     "Perturb.Trial.System.Threading.Tasks.Task`1[T] CallAsync[T](System.String, System.Func`2[System.Threading.CancellationToken,System.Threading.Tasks.Task`1[T]], System.String) operation,call,agent=agent",
     "Perturb.Trial.System.Threading.Tasks.Task`1[T] ReadAsync[T](System.String, System.Func`2[System.Threading.CancellationToken,System.Threading.Tasks.Task`1[T]], System.Func`2[System.String,T], System.String) operation,read,replacement,agent=agent",
     "Perturb.Trial.System.Threading.Tasks.Task`1[T] WriteAsync[T](System.String, System.Func`2[System.Threading.CancellationToken,System.Threading.Tasks.Task`1[Perturb.Receipt`1[T]]], System.String) operation,write,agent=agent",
+    "Perturb.Trial.Void Expose(Int32, Int32, Boolean) attempt,rule,applied",
     "Perturb.Trial.Void Mark(System.String, System.String) name,agent=agent",
     "Perturb.Trial.Void Note(System.String, System.String) name,agent=agent",
     "Perturb.Trial.Void Stop()",
@@ -383,7 +386,8 @@
       "agent: str",
       "rule: int = 0",
       "call: int = 0",
-      "stop: bool | None = None"
+      "stop: bool | None = None",
+      "exposure: str | None = None"
     ],
     "Event.document": "def document(self, attempts: bool=False) -> dict[str, object]",
     "Experiment": [
@@ -446,7 +450,8 @@
       "trial: int",
       "rule: int",
       "call: int",
-      "agent: str"
+      "agent: str",
+      "attempt: int = 0"
     ],
     "Injected": [],
     "Observation": [
@@ -508,6 +513,7 @@
     "Session": [],
     "Session.attempt": "@property\ndef attempt(self) -> int | None",
     "Session.call": "async def call(self, name: str, action: Callable[[], Awaitable[T]], *, agent: str='agent') -> T",
+    "Session.expose": "def expose(self, attempt: int, rule: int, applied: bool) -> None",
     "Session.gather": "async def gather(self, *works: Callable[[], Awaitable[T]]) -> list[T]",
     "Session.instrument": "def instrument(self, name: str, *, agent: str='agent') -> Callable[[Callable[P, Awaitable[T]]], Callable[P, Awaitable[T]]]",
     "Session.mark": "def mark(self, name: str, *, agent: str='agent') -> None",

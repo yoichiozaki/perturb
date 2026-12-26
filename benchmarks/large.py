@@ -12,6 +12,7 @@ import asyncio
 import json
 import sys
 import time
+from contextvars import ContextVar
 from pathlib import Path
 
 from perturb import Check, Experiment, Fault, Injected, Receipt, Session, run
@@ -48,9 +49,11 @@ async def scenario(session: Session) -> dict[str, int]:
     return {**METRICS, "reads": int(value in ("primary", "v" * LONG))}
 
 
-# v3alpha1 adds call and stop to injections, so its densest record injects on
-# almost every event: sixteen rules on one write, fifteen custom kinds whose
-# handlers continue, then a response_loss after each commit.
+# v3alpha1 adds call, stop and exposure to injections, so its densest record
+# injects on almost every event: sixteen rules on one write, fifteen custom kinds
+# whose handlers continue, then a response_loss after each commit. The workload
+# reports every custom effect as ineffective, the longest exposure, so each
+# treatment is Not Exercised with all fifteen rules unexposed.
 KINDS = tuple(f"kind{i:02d}".ljust(LONG, "k") for i in range(15))
 POST = "p" * LONG
 PLAN_V3 = Experiment.parse(
@@ -72,7 +75,11 @@ PLAN_V3 = Experiment.parse(
 )
 
 
-async def proceed(_context) -> str:
+_PENDING: ContextVar[list[tuple[int, int]]] = ContextVar("large_pending")
+
+
+async def proceed(context) -> str:
+    _PENDING.get().append((context.attempt, context.rule))
     return "continue"
 
 
@@ -83,11 +90,16 @@ async def posting() -> Receipt[int]:
 async def scenario_v3(session: Session) -> dict[str, int]:
     # A treatment write records 18 events, a control write 2: 113 writes stay
     # under the 2,028-event threshold at which the engine stops admitting calls.
+    pending: list[tuple[int, int]] = []
+    _PENDING.set(pending)
     for _ in range(113):
         try:
             await session.write(POST, posting, agent="a" * LONG)
         except Injected:
             pass
+        for attempt, rule in pending:
+            session.expose(attempt, rule, False)
+        pending.clear()
     for _ in range(2048 - 113 * (18 if session.treatment else 2)):
         session.mark("m" * LONG, agent="a" * LONG)
     return {**METRICS, "reads": 1}
@@ -107,7 +119,17 @@ def write(directory: Path, dense: bool = False) -> dict[str, object]:
         )
     )
     ran = time.perf_counter() - start
-    result.assert_passed()
+    if dense:
+        unexposed = tuple(f"unexposed-{n}" for n in range(1, len(KINDS) + 1))
+        expected = {
+            "control": ("Passed", ()),
+            "treatment": ("Not Exercised", unexposed),
+        }
+        assert all(
+            (row.outcome, row.issues) == expected[row.arm] for row in result.results
+        ), "the densest record's arms did not end as designed"
+    else:
+        result.assert_passed()
     start = time.perf_counter()
     report(result, directory)
     return {

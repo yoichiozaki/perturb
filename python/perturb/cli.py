@@ -346,6 +346,11 @@ def main() -> int:
                             e.rule,
                             *(("call", e.call) if e.call else ()),
                             *(("stop",) if e.stop else ()),
+                            *(
+                                (e.exposure,)
+                                if e.exposure not in (None, "applied")
+                                else ()
+                            ),
                         )
                 return exit_code(result)
             if args.command == "compare":
