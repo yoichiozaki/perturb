@@ -879,4 +879,213 @@ public sealed class EngineTests
         Assert.Equal("Infrastructure Error", overlapping.Results[0].Outcome);
         Assert.Equal("Passed", failing.Results[0].Outcome);
     }
+
+    private sealed class ThrowingDisposeScenario(Func<Trial, CancellationToken, Task<IReadOnlyDictionary<string, int>>> body)
+        : IScenario
+    {
+        public Task<IReadOnlyDictionary<string, int>> ExecuteAsync(Trial trial, CancellationToken cancellationToken) =>
+            body(trial, cancellationToken);
+
+        public ValueTask DisposeAsync() => ValueTask.FromException(new InvalidOperationException("dispose failed"));
+    }
+
+    [Fact]
+    public async Task SynchronousOverrunAndCancellationCallbacksPreserveDeadlineAndAbortPrecedence()
+    {
+        var registry = new ScenarioRegistry();
+        registry.Register("sync", new Dictionary<string, OperationKind> { ["get"] = OperationKind.Read },
+            _ => new Lambda(async (t, _) =>
+            {
+                try { await t.ReadAsync("get", _ => Task.FromResult("ok")); }
+                catch (InjectedFault) { }
+                if (t.Arm == "treatment") Thread.Sleep(160);
+                return new Dictionary<string, int> { ["ok"] = 1 };
+            }));
+        var plan = Experiment.Create("sync-deadline", "sync", "Synchronous overruns cannot pass a deadline.",
+            [new Fault("get", "fail")], [new Check("min", "ok", 1)], trials: 1, deadlineMs: 100);
+        var overrun = await new Runner(registry).RunAsync(plan);
+        Assert.Equal("Aborted", overrun.Results[1].Outcome);
+        Assert.Equal(["deadline"], overrun.Results[1].Issues);
+
+        // Throwing cancellation callback during deadline expiration still yields deadline, not Infrastructure Error.
+        var cbRegistry = new ScenarioRegistry();
+        cbRegistry.Register("cb", new Dictionary<string, OperationKind> { ["get"] = OperationKind.Read },
+            _ => new Lambda(async (t, ct) =>
+            {
+                t.Mark("started");
+                using var _ = ct.Register(() => throw new InvalidOperationException("callback boom"));
+                await Task.Delay(5000, ct);
+                return new Dictionary<string, int> { ["ok"] = 1 };
+            }));
+        var cbRun = await new Runner(cbRegistry).RunAsync(Experiment.Create("cb-deadline", "cb",
+            "Throwing cancellation callback cannot hide deadline.",
+            [new Fault("get", "fail")], [new Check("min", "ok", 1)], trials: 1, deadlineMs: 100));
+        Assert.Equal("Aborted", cbRun.Results[0].Outcome);
+        Assert.Equal(["deadline"], cbRun.Results[0].Issues);
+        Assert.Contains(cbRun.Results[0].Events, e => e.Kind == "mark" && e.Name == "started");
+
+        // Explicit Stop followed by throwing DisposeAsync preserves Aborted over Infrastructure Error.
+        var disposeRegistry = new ScenarioRegistry();
+        disposeRegistry.Register("disp", new Dictionary<string, OperationKind> { ["get"] = OperationKind.Read },
+            _ => new ThrowingDisposeScenario((t, _) => { t.Stop(); return Task.FromResult<IReadOnlyDictionary<string, int>>(new Dictionary<string, int>()); }));
+        var dispRun = await new Runner(disposeRegistry).RunAsync(Experiment.Create("disp-abort", "disp",
+            "Stop wins over dispose failures.",
+            [new Fault("get", "fail")], [new Check("min", "ok", 1)], trials: 1));
+        Assert.Equal("Aborted", dispRun.Results[0].Outcome);
+        Assert.Equal(["aborted"], dispRun.Results[0].Issues);
+    }
+
+    [Fact]
+    public async Task UnjoinedGatherForkInjectedAndDeferredWriteLimitMatchPython()
+    {
+        // Unjoined GatherAsync member fails the arm as Infrastructure Error.
+        var unjoinedReg = new ScenarioRegistry();
+        unjoinedReg.Register("probe", new Dictionary<string, OperationKind> { ["get"] = OperationKind.Read },
+            _ => new Lambda(async (t, ct) =>
+            {
+                var bg = t.GatherAsync(
+                    async c => { await Task.Delay(250, c); return "late"; },
+                    _ => Task.FromResult("fast"));
+                await Task.Delay(10, ct);
+                try { await t.ReadAsync("get", _ => Task.FromResult("ok")); }
+                catch (InjectedFault) { }
+                GC.KeepAlive(bg);
+                return new Dictionary<string, int> { ["ok"] = 1 };
+            }));
+        var plan = Experiment.Create("probe", "probe", "Concurrency lifecycle.",
+            [new Fault("get", "fail")], [new Check("min", "ok", 1)], trials: 1);
+        var leaked = await new Runner(unjoinedReg).RunAsync(plan);
+        Assert.Equal("Infrastructure Error", leaked.Results[0].Outcome);
+
+        // Fork child raising InjectedFault handled by scenario passes.
+        var caughtReg = new ScenarioRegistry();
+        caughtReg.Register("probe", new Dictionary<string, OperationKind> { ["get"] = OperationKind.Read },
+            _ => new Lambda(async (t, ct) =>
+            {
+                var child = t.Fork(async inner => { _ = await t.ReadAsync("get", _ => Task.FromResult("ok")); });
+                try { await child; }
+                catch (InjectedFault) { return new Dictionary<string, int> { ["ok"] = 1 }; }
+                return new Dictionary<string, int> { ["ok"] = 1 };
+            }));
+        var handled = await new Runner(caughtReg).RunAsync(plan);
+        Assert.Equal(["Passed", "Passed"], handled.Results.Select(r => r.Outcome));
+
+        // Unhandled InjectedFault with a pending Fork child stays Failed ["unhandled"].
+        var unhandledReg = new ScenarioRegistry();
+        unhandledReg.Register("probe", new Dictionary<string, OperationKind> { ["get"] = OperationKind.Read },
+            variant => new Lambda(async (t, ct) =>
+            {
+                if (t.Arm == "treatment") _ = t.Fork(inner => Task.Delay(1000, inner));
+                _ = await t.ReadAsync("get", inner => Task.FromResult("ok"));
+                return new Dictionary<string, int> { ["ok"] = 1 };
+            }));
+        var unhandled = await new Runner(unhandledReg).RunAsync(plan);
+        Assert.Equal("Failed", unhandled.Results[1].Outcome);
+        Assert.Equal(["unhandled"], unhandled.Results[1].Issues);
+
+        // Documents v1 entry-snapshotting parity with Python (issue #11 / ASTRA-01).
+        var cartPlan = Experiment.Create("deferred-limit", "cart",
+            "Deferred writes retain entry-snapshotted response_loss eligibility in v1.",
+            [new Fault("save", "defer", "add_tea"), new Fault("save", "response_loss", Limit: 1)],
+            [new Check("min", "items", 2)], trials: 1);
+        var cartRun = await new Runner(ScenarioRegistry.BuiltIns()).RunAsync(cartPlan, "broken");
+        var losses = cartRun.Results[1].Events.Where(e => e.Kind == "inject" && e.Name == "response_loss").ToArray();
+        Assert.Equal(2, losses.Length);
+        Assert.Equal(["add_milk", "add_tea"], losses.Select(e => e.Agent));
+    }
+
+    [Fact]
+    public async Task ReadersEnforceStructuralCapStrictDtoDelayDeadlineAndTraceInvariants()
+    {
+        // Pre-decode structural amplification cap (NEON-02).
+        byte[] bomb = Encoding.UTF8.GetBytes("[" + string.Join(",", Enumerable.Repeat("{}", 420_000)) + "]");
+        Assert.Throws<FormatException>(() => Run.Parse(bomb));
+
+        // Delay >= deadline_ms and replace + response_loss conflict rejected at parse.
+        Assert.Throws<FormatException>(() => Experiment.Create("bad", "probe", "Delay vs deadline.",
+            [new Fault("op", "delay", Ms: 100)], [new Check("require", Event: "ok")], deadlineMs: 100));
+        Assert.Throws<FormatException>(() => Experiment.Create("bad", "probe", "Read/write conflict.",
+            [new Fault("op", "replace", Value: "v"), new Fault("op", "response_loss")],
+            [new Check("require", Event: "ok")]));
+
+        var reg = new ScenarioRegistry();
+        reg.Register("probe", new Dictionary<string, OperationKind> { ["op"] = OperationKind.Read },
+            variant => new Lambda(async (t, ct) =>
+            {
+                try { _ = await t.ReadAsync("op", inner => Task.FromResult("ok")); }
+                catch (InjectedFault) { }
+                t.Mark("ok");
+                return new Dictionary<string, int> { ["m"] = 1 };
+            }));
+        var plan = Experiment.Create("reader-check", "probe", "Verify strict record reading.",
+            [new Fault("op", "replace", Value: "v")],
+            [new Check("evaluator", Name: "ev"), new Check("max", "m", 1)], trials: 1);
+        var runner = new Runner(reg, evaluators: new Dictionary<string, Evaluator>
+        {
+            ["ev"] = (_, _) => ValueTask.FromResult<bool?>(true)
+        });
+        string json = (await runner.RunAsync(plan)).ToJson();
+
+        // Embedded design whitespace > 64 KiB still parses cleanly (ASTRA-19).
+        string padded = json.Replace("\"hypothesis\":\"redacted\"", "\"hypothesis\":\"redacted\"" + new string(' ', 66_000));
+        Assert.Equal("passed", Run.Parse(Encoding.UTF8.GetBytes(padded)).Verdict);
+
+        // Undeclared Result.error property is rejected by strict wire DTO (ASTRA-18).
+        string withError = json.Replace("\"outcome\":\"Passed\"", "\"error\":\"secret\",\"outcome\":\"Passed\"");
+        Assert.Throws<JsonException>(() => Run.Parse(Encoding.UTF8.GetBytes(withError)));
+
+        // Commit on operation proven to be read by replace is rejected (ASTRA-14).
+        var node = JsonNode.Parse(json)!.AsObject();
+        var readCommit = JsonNode.Parse(json)!.AsObject();
+        readCommit["results"]![0]!["events"] = JsonNode.Parse(
+            """[{"seq":1,"kind":"call","name":"op","agent":"agent","rule":0},{"seq":2,"kind":"commit","name":"op","agent":"agent","rule":0},{"seq":3,"kind":"mark","name":"ok","agent":"agent","rule":0}]""");
+        Assert.Throws<FormatException>(() => Run.Parse(Encoding.UTF8.GetBytes(readCommit.ToJsonString())));
+
+        // Duplicate, conflicting, and out-of-order evaluator issues are rejected (ASTRA-16 / NEON-03).
+        foreach (string issues in new[] { """["check-1","check-1"]""", """["check-1","missing-1"]""", """["miss-1","check-1"]""" })
+        {
+            var badEv = JsonNode.Parse(json)!.AsObject();
+            badEv["verdict"] = "violation";
+            badEv["results"]![1]!["outcome"] = "Failed";
+            badEv["results"]![1]!["issues"] = JsonNode.Parse(issues);
+            Assert.Throws<FormatException>(() => Run.Parse(Encoding.UTF8.GetBytes(badEv.ToJsonString())));
+        }
+
+        // Control unhandled and uninjected treatment unhandled are rejected (ASTRA-17 / NEON-04).
+        foreach (int idx in new[] { 0, 1 })
+        {
+            var badUnh = JsonNode.Parse(json)!.AsObject();
+            badUnh["verdict"] = "violation";
+            var targetRow = badUnh["results"]![idx]!.AsObject();
+            targetRow["outcome"] = "Failed";
+            targetRow["issues"] = JsonNode.Parse("""["unhandled"]""");
+            targetRow["metrics"] = new JsonObject();
+            targetRow["events"] = new JsonArray();
+            if (idx == 0) badUnh["results"] = new JsonArray(targetRow.DeepClone());
+            Assert.Throws<FormatException>(() => Run.Parse(Encoding.UTF8.GetBytes(badUnh.ToJsonString())));
+        }
+
+        // Impossible reordered commit across distinct actors is rejected (ASTRA-08).
+        var deferPlan = Experiment.Create("order", "probe", "redacted",
+            [new Fault("w", "defer", "a")], [new Check("max", "m", 1)], trials: 1);
+        string reordered = $$"""
+            {
+              "apiVersion":"perturb.dev/v1","verdict":"passed","name":"order","target":"probe","variant":"custom",
+              "manifest":{"perturb.sdk":"dotnet"},
+              "design":{{deferPlan.Definition(redact: true).GetRawText()}},
+              "results":[
+                {"trial":1,"arm":"control","outcome":"Passed","issues":[],"metrics":{"m":1},"events":[]},
+                {"trial":1,"arm":"treatment","outcome":"Passed","issues":[],"metrics":{"m":1},"events":[
+                  {"seq":1,"kind":"call","name":"w","agent":"a","rule":0},
+                  {"seq":2,"kind":"inject","name":"defer","agent":"a","rule":1},
+                  {"seq":3,"kind":"call","name":"w","agent":"b","rule":0},
+                  {"seq":4,"kind":"commit","name":"w","agent":"a","rule":0},
+                  {"seq":5,"kind":"commit","name":"w","agent":"b","rule":0}
+                ]}
+              ]
+            }
+            """;
+        Assert.Throws<FormatException>(() => Run.Parse(Encoding.UTF8.GetBytes(reordered)));
+        _ = node;
+    }
 }

@@ -15,6 +15,7 @@ the C# ``McpTools.Operations`` and ``McpWireHandler``, and need no MCP package.
 
 from __future__ import annotations
 
+import asyncio
 import importlib
 import inspect
 import json
@@ -23,7 +24,14 @@ from contextvars import ContextVar
 from types import TracebackType
 from typing import Any, Generic, Literal, Protocol, TypeVar, cast
 
-from ..engine import FaultContext, Injected, Intervention, Receipt, Session
+from ..engine import (
+    ExperimentStopped,
+    FaultContext,
+    Injected,
+    Intervention,
+    Receipt,
+    Session,
+)
 from ..model import Capability, label
 
 # The adapters do not depend on each other, so these repeat those of the tool and
@@ -135,11 +143,24 @@ def _library(request: object) -> Any:
     return importlib.import_module(type(request).__module__.partition(".")[0])
 
 
-async def _observe(probe: Probe) -> object:
-    value = probe()
-    if inspect.isawaitable(value):
-        return await value
-    return value
+async def _observe(session: Session, probe: Probe) -> object:
+    try:
+        value = probe()
+        if inspect.isawaitable(value):
+            return await value
+        return value
+    except (asyncio.CancelledError, ExperimentStopped):
+        raise
+    except Exception as exc:
+        raise session._fail(exc) from None
+
+
+async def _changed(session: Session, probe: Probe, before: object) -> bool:
+    after = await _observe(session, probe)
+    try:
+        return bool(after != before)
+    except Exception as exc:
+        raise session._fail(exc) from None
 
 
 # The tool call in flight in this async context. The session_lost handler marks
@@ -230,7 +251,7 @@ class WireTransport(Generic[Req, Resp]):
         self._inner = inner
         self._commits = commits
         self._fixtures = fixtures
-        self._agent = agent
+        self._agent = label(agent)
 
     async def handle_async_request(self, request: Req) -> Resp:
         call = await _tool_call(request)
@@ -295,9 +316,14 @@ class WireTransport(Generic[Req, Resp]):
             probe = self._commits[name]
 
             async def write() -> Receipt[Resp]:
-                before = await _observe(probe)
+                before = await _observe(session, probe)
                 response = await send()
-                return Receipt(response, await _observe(probe) != before)
+                try:
+                    committed = await _changed(session, probe, before)
+                except BaseException:
+                    await cast(Any, response).aclose()
+                    raise
+                return Receipt(response, committed)
 
             receipt = await session._dispatch(
                 name, agent, write, "write", offers=_OFFERS

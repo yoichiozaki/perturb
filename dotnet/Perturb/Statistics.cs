@@ -138,8 +138,8 @@ public sealed record Pool(
             && JsonElement.DeepEquals(p.First.Value, p.Second.Value)) && Executable(a).Count() == Executable(b).Count();
     }
 
-    // A repeated seed repeats every chance draw, so those trials are copies of one schedule rather than new samples.
-    private static bool Repeats(IReadOnlyList<Run> runs) => runs.Select(Seed).Distinct().Count() < runs.Count
+    // Draws depend on seed % 10000, so congruent seeds repeat every chance draw.
+    private static bool Repeats(IReadOnlyList<Run> runs) => runs.Select(r => Seed(r) % 10000).Distinct().Count() < runs.Count
         && runs[0].Plan().Faults.Any(f => f.Chance < 10000);
 
     internal static IReadOnlyList<string> Cautions(IReadOnlyList<IReadOnlyList<Run>> sides, IReadOnlyList<Statistics> statistics)
@@ -229,9 +229,11 @@ public sealed record Paired(
             tail += term;
             term = term * (n - i) / (i + 1);
         }
-        // p = tail * 2^(1 - n). Round tail to 53 bits, half to even, then scale by the power of two.
+        // p = tail * 2^(1 - n). Round once to IEEE 754 binary64 (accounting for subnormal exponent -1074), half to even.
         long bits = (long)tail.GetBitLength();
-        int shift = (int)Math.Max(0, bits - 53);
+        long shiftLong = Math.Max(0L, Math.Max(bits - 53, (long)n - 1075));
+        if (shiftLong > bits) return 0.0;
+        int shift = (int)shiftLong;
         BigInteger mantissa = tail >> shift;
         if (shift > 0)
         {

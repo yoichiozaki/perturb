@@ -109,6 +109,9 @@ public sealed partial class Experiment
         return new Experiment(doc.RootElement, customFaults);
     }
 
+    internal static Experiment ParseElement(JsonElement root, IReadOnlySet<string>? customFaults = null) =>
+        new(root, customFaults);
+
     private Experiment(JsonElement root, IReadOnlySet<string>? customFaults)
     {
         var version = Text(root, "apiVersion");
@@ -126,6 +129,14 @@ public sealed partial class Experiment
         DeadlineMs = Number(root, "deadline_ms", 100, 3_600_000, DefaultDeadlineMs);
         bool legacy = version == LegacyVersion;
         Faults = Array.AsReadOnly(Items(root, "faults", 16).Select(f => ReadFault(f, customFaults, legacy)).ToArray());
+        for (int i = 0; i < Faults.Count; i++)
+            if (Faults[i].Ms is int ms && ms >= DeadlineMs)
+                throw new FormatException($"Fault {i + 1}: the delay must be shorter than deadline_ms.");
+        string? conflict = Faults.Where(f => f.Kind == "replace").Select(f => f.Operation)
+            .Intersect(Faults.Where(f => f.Kind == "response_loss").Select(f => f.Operation), StringComparer.Ordinal)
+            .Order(StringComparer.Ordinal).FirstOrDefault();
+        if (conflict is not null)
+            throw new FormatException($"Operation '{conflict}' cannot use both replace (read) and response_loss (write).");
         Checks = Array.AsReadOnly(Items(root, "checks", 32).Select(c => ReadCheck(c, legacy)).ToArray());
     }
 

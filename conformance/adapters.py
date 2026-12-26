@@ -2,6 +2,7 @@
 
 import json
 import os
+import shutil
 import subprocess
 import sys
 from concurrent.futures import ThreadPoolExecutor
@@ -243,6 +244,9 @@ def agents():
         def launch(key):
             experiment, variant, api, host = key
             folder = OUT / "agents" / experiment / variant / api / host
+            if folder.exists():
+                shutil.rmtree(folder)
+            folder.mkdir(parents=True, exist_ok=True)
             command = [
                 *commands[host],
                 definitions[experiment],
@@ -257,12 +261,35 @@ def agents():
                 command += ["--explore", "--depth", "1"]
             if experiment in (SERVED, LOST, FAILED_TASK):
                 command += ["--transcript", folder / "transcript.json"]
-            process = subprocess.run(command, stdout=subprocess.PIPE, timeout=300)
+            process = subprocess.run(
+                command,
+                stdin=subprocess.DEVNULL,
+                capture_output=True,
+                timeout=300,
+            )
             if process.returncode != code(experiment, variant, host):
-                raise RuntimeError(command, process.returncode, process.stdout)
+                raise RuntimeError(
+                    command, process.returncode, process.stdout, process.stderr
+                )
             if experiment == SAFETY:
-                return json.loads((folder / "explore.json").read_bytes())
-            record = json.loads((folder / "run.json").read_bytes())
+                explore_path = folder / "explore.json"
+                assert explore_path.exists(), (key, "missing explore.json")
+                doc = json.loads(explore_path.read_bytes())
+                assert doc["variant"] == variant, (key, doc["variant"])
+                assert {"passed": 0, "violation": 1, "incomplete": 3}[
+                    doc["verdict"]
+                ] == process.returncode
+                return doc
+            run_path = folder / "run.json"
+            assert run_path.exists(), (key, "missing run.json")
+            verified = read_record(run_path)
+            assert verified.variant == variant, (key, verified.variant)
+            assert exit_code(verified) == process.returncode, (
+                key,
+                verified.verdict,
+                process.returncode,
+            )
+            record = json.loads(run_path.read_bytes())
             manifest = record.pop("manifest")
             assert manifest["perturb.sdk"] == host.split("/")[1], (host, manifest)
             assert manifest["framework"].startswith(FRAMEWORKS[host.split("/")[0]])
@@ -300,7 +327,8 @@ def agents():
         waiting = sum(key[0] == "model-outage" for key in runs)
         served = {}
         transcripts = {}
-        with ThreadPoolExecutor(max_workers=waiting + 4) as pool:
+        workers = min(waiting + 4, 16)
+        with ThreadPoolExecutor(max_workers=workers) as pool:
             records = dict(zip(runs, pool.map(launch, runs), strict=True))
         # The operations of the MCP hosts come from the server's annotations, and
         # their fingerprint is the function-tool host's, also for the server
@@ -479,7 +507,7 @@ def agents():
                 continue
             assert record == records[e, variant, "chat", host], (variant, api, host)
             read = first_reads(transcripts[e, variant, api, host])
-            assert len(read) == 2 and TOLD[host] in read, (variant, api, host, read)
+            assert read == {CONTROL_TOLD[host], TOLD[host]}, (variant, api, host, read)
         for host, told in TOLD.items():
             print("agents", FAILED_TASK, host, "read", told, "exit", DECLINED[host])
 
@@ -769,6 +797,10 @@ LOSSES = {
 # refunds. The .NET client passes on the status message, which the model reads as a
 # failure, so every variant refunds once.
 FAILED_TASK = "task-failed"
+CONTROL_TOLD = {
+    "agent-framework-a2a/python": "rf-1",
+    "agent-framework-a2a/dotnet": '"rf-1"',
+}
 TOLD = {
     "agent-framework-a2a/python": '{"order_id":"order-1","amount_cents":3500}',
     "agent-framework-a2a/dotnet": '"Perturb injected task_failed"',
@@ -786,12 +818,19 @@ def first_reads(conversations):
 
 
 def after_loss(record, conversations):
-    """What followed a lost session: the call sent again before the model's next
-    step, only errors for the rest of the run, or an error and then a working call."""
-    events = next(r["events"] for r in record["results"] if r["arm"] == "treatment")
-    at = next(i for i, e in enumerate(events) if e["kind"] == "inject")
-    following = [e["name"] for e in events[at + 1 :] if e["kind"] == "call"]
-    if following[0] == "issue_refund":
+    """What followed a lost session across every treatment: the call sent again
+    before the model's next step, only errors for the rest of the run, or an error
+    and then a working call."""
+    treated = [r for r in record["results"] if r["arm"] == "treatment"]
+    assert treated, record
+    kinds = set()
+    for row in treated:
+        events = row["events"]
+        at = next(i for i, e in enumerate(events) if e["kind"] == "inject")
+        following = [e["name"] for e in events[at + 1 :] if e["kind"] == "call"]
+        kinds.add("resent" if following and following[0] == "issue_refund" else "other")
+    assert len(kinds) == 1, kinds
+    if kinds == {"resent"}:
         return "resent"
     (failed,) = [c for c in conversations if any(t.startswith("Error") for _, t in c)]
     first = next(i for i, (_, t) in enumerate(failed) if t.startswith("Error"))

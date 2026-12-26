@@ -188,4 +188,24 @@ public sealed class CliTests : IDisposable
         Assert.Equal(Experiment.LegacyVersion, rewritten.RootElement.GetProperty("apiVersion").GetString());
         Assert.False(rewritten.RootElement.TryGetProperty("manifest", out _));
     }
+
+    [Fact]
+    public async Task StrictDryRunPoolCardinalityAndExploreDirectoryGuardsMatchPython()
+    {
+        var input = Input();
+        // --dry-run validates manifest labels/secrets before returning 0.
+        Assert.Equal(2, await Commands.ExecuteAsync(["run", input, "--dry-run", "--manifest", "invalid label=yes"]));
+        Assert.Equal(2, await Commands.ExecuteAsync(["run", input, "--dry-run", "--manifest", "api_key=abc"]));
+        // pool rejects >100 paths before reading any file.
+        string[] tooMany = ["pool", .. Enumerable.Range(0, 101).Select(i => Path.Combine(root, $"missing-{i}.json"))];
+        Assert.Equal(2, await Commands.ExecuteAsync(tooMany));
+        // Reports.Write and Reports.WritePool refuse a folder holding explore.json.
+        var exploreDir = Path.Combine(root, "explored");
+        Directory.CreateDirectory(exploreDir);
+        await File.WriteAllTextAsync(Path.Combine(exploreDir, "explore.json"), "{}");
+        var runner = new Runner(ScenarioRegistry.BuiltIns());
+        var run = await runner.RunAsync(Experiment.Parse(await File.ReadAllTextAsync(input)), "fixed");
+        Assert.Throws<ArgumentException>(() => { Reports.Write(run, exploreDir); });
+        Assert.Throws<ArgumentException>(() => { Reports.WritePool([run], exploreDir); });
+    }
 }

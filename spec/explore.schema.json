@@ -10,7 +10,7 @@
     "budget":{"type":"integer","minimum":1,"maximum":10000,"description":"The most candidates the search runs."},
     "control":{"$ref":"#/$defs/verdict","description":"The verdict of the definition's control arms; candidates run only when it is passed."},
     "complete":{"type":"boolean","description":"False when the budget or a stop ended the search before every candidate up to depth faults ran."},
-    "verdict":{"$ref":"#/$defs/verdict","description":"The control's verdict unless it passed; else violation (a finding, exit 1), incomplete (exit 3) or passed (exit 0)."},
+    "verdict":{"$ref":"#/$defs/verdict","description":"The control's verdict unless it passed; else violation (a finding, exit 1), incomplete (including zero candidates, exit 3) or passed (exit 0)."},
     "candidates":{"type":"array","maxItems":10000,"items":{
       "type":"object","additionalProperties":false,"required":["faults","verdict","treatments","issues","evidence"],
       "properties":{
@@ -21,9 +21,9 @@
           "properties":{
             "passed":{"type":"integer","minimum":0,"maximum":100},
             "failed":{"type":"integer","minimum":0,"maximum":100,"description":"Treatments that failed with every fault fired."},
-            "missed":{"type":"integer","minimum":0,"maximum":100,"description":"Treatments in which a fault did not fire."}
+            "missed":{"type":"integer","minimum":0,"maximum":100,"description":"Treatments with miss-N issues or an unhandled signal before all candidate rules were recorded."}
           }},
-        "issues":{"type":"array","items":{"type":"string","pattern":"^((check|missing|miss)-[1-9][0-9]*|unhandled|aborted|deadline|infrastructure)$"},
+        "issues":{"type":"array","items":{"type":"string","pattern":"^((check|missing|miss)-[1-9][0-9]*|unhandled|aborted|deadline|infrastructure)(?!\\n)$"},
           "description":"The issues of the candidate's arms that did not pass, first occurrence first."},
         "evidence":{"type":"array","maxItems":2,"items":{"$ref":"run.schema.json#/$defs/row"},
           "description":"The rows of the first trial that shows the verdict: one whose treatment failed with every fault fired for a violation, one with an arm that did not pass for incomplete, the first trial for passed. Metrics are in ordinal key order."}
@@ -42,8 +42,15 @@
     }},
     "design":{"$ref":"experiment.schema.json","properties":{"hypothesis":{"const":"redacted"}}}
   },
+  "if":{"properties":{"verdict":{"const":"passed"}}},
+  "then":{"properties":{
+    "control":{"const":"passed"},
+    "complete":{"const":true},
+    "findings":{"maxItems":0},
+    "candidates":{"minItems":1,"items":{"properties":{"verdict":{"const":"passed"}}}}
+  }},
   "$defs":{
-    "label":{"type":"string","pattern":"^[A-Za-z][A-Za-z0-9_.-]{0,63}$"},
+    "label":{"type":"string","pattern":"^[A-Za-z][A-Za-z0-9_.-]{0,63}(?!\\n)$"},
     "verdict":{"enum":["passed","violation","incomplete"]},
     "fault":{
       "type":"object","additionalProperties":false,"required":["operation","kind","agent","invocation"],
@@ -53,7 +60,11 @@
         "invocation":{"type":"integer","minimum":1,"maximum":256},
         "ms":{"type":"integer","minimum":1,"maximum":60000},
         "value":{"$ref":"#/$defs/label"}
-      }
+      },
+      "allOf":[
+        {"if":{"properties":{"kind":{"const":"delay"}}},"then":{"required":["ms"]},"else":{"not":{"required":["ms"]}}},
+        {"if":{"properties":{"kind":{"const":"replace"}}},"then":{"required":["value"]},"else":{"not":{"required":["value"]}}}
+      ]
     }
   }
 }

@@ -161,7 +161,8 @@ sealed class RefundScenario(string variant) : IScenario
     public async Task<IReadOnlyDictionary<string, int>> ExecuteAsync(Trial trial, CancellationToken cancellationToken)
     {
         var ledger = new Ledger();
-        var (service, meter) = Clients.Create(trial);
+        var (service, meter, http) = Clients.Create(trial);
+        using var owned = http;
         var tools = trial.Instrument(Tools(trial, ledger, variant),
             new Dictionary<string, CommitProbe> { ["issue_refund"] = _ => new(ledger.Entries.Count) },
             new Dictionary<string, ToolFixture> { ["refund_status"] = StaleStatus });
@@ -225,7 +226,7 @@ static class Clients
     public static string Version(Type type) =>
         type.Assembly.GetCustomAttribute<AssemblyInformationalVersionAttribute>()!.InformationalVersion.Split('+')[0];
 
-    public static (IChatCompletionService, Meter) Create(Trial trial)
+    public static (IChatCompletionService, Meter, HttpClient) Create(Trial trial)
     {
         var meter = new Meter(new Scripted());
         var http = new HttpClient(new FaultHttpHandler(trial, meter, errorNote: "provider_error"))
@@ -238,7 +239,7 @@ static class Clients
             Transport = new HttpClientPipelineTransport(http),
             RetryPolicy = new ClientRetryPolicy(Retries),
         });
-        return (new OpenAIChatCompletionService("scripted", client), meter);
+        return (new OpenAIChatCompletionService("scripted", client), meter, http);
     }
 }
 

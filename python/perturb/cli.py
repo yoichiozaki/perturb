@@ -1,6 +1,7 @@
 import argparse
 import asyncio
 import json
+import re
 import signal
 import sys
 from collections.abc import Callable, Coroutine
@@ -11,8 +12,9 @@ from typing import Any, TypeVar
 
 from .engine import run
 from .exploration import Exploration, explore
-from .model import LEGACY, Experiment, Fault, decode, integer
+from .model import LEGACY, Experiment, Fault, check_manifest, decode, integer
 from .reporting import (
+    MAX_POOL,
     comparison,
     exit_code,
     explain,
@@ -27,17 +29,72 @@ from .scenarios import builtin
 
 T = TypeVar("T")
 EXIT = {"passed": 0, "violation": 1, "incomplete": 3}
+_INT = re.compile(r"\A-?[0-9]+\Z")
+
+
+def _strict_int(text: str) -> int:
+    if not _INT.match(text):
+        raise argparse.ArgumentTypeError(f"invalid integer: {text!r}")
+    return int(text)
+
+
+class _Once(argparse.Action):
+    """Reject repeated single-value options, matching the .NET CLI."""
+
+    def __call__(
+        self,
+        parser: argparse.ArgumentParser,
+        namespace: argparse.Namespace,
+        values: Any,
+        option_string: str | None = None,
+    ) -> None:
+        seen = getattr(namespace, "_seen_options", None)
+        if seen is None:
+            seen = set()
+            namespace._seen_options = seen
+        if self.dest in seen:
+            parser.error(
+                f"option {option_string or self.dest} specified more than once"
+            )
+        seen.add(self.dest)
+        setattr(namespace, self.dest, values)
+
+
+class _OnceTrue(argparse.Action):
+    def __init__(self, option_strings: list[str], dest: str, **kwargs: Any) -> None:
+        super().__init__(option_strings, dest, nargs=0, default=False, **kwargs)
+
+    def __call__(
+        self,
+        parser: argparse.ArgumentParser,
+        namespace: argparse.Namespace,
+        values: Any,
+        option_string: str | None = None,
+    ) -> None:
+        seen = getattr(namespace, "_seen_options", None)
+        if seen is None:
+            seen = set()
+            namespace._seen_options = seen
+        if self.dest in seen:
+            parser.error(
+                f"option {option_string or self.dest} specified more than once"
+            )
+        seen.add(self.dest)
+        setattr(namespace, self.dest, True)
 
 
 def main() -> int:
     parser = argparse.ArgumentParser(
         prog="perturb",
+        allow_abbrev=False,
         description="Run Perturb experiments on the built-in simulations and read records.",
         epilog="Exit codes: 0 passed, 1 a check was violated, "
         "2 invalid input, 3 evidence incomplete.",
     )
     commands = parser.add_subparsers(dest="command", required=True)
-    commands.add_parser("init", help="write experiments/refund.json to start from")
+    commands.add_parser(
+        "init", allow_abbrev=False, help="write experiments/refund.json to start from"
+    )
     helps = {
         "validate": "check definitions in a file or directory",
         "run": "run a definition against a built-in simulation",
@@ -46,21 +103,25 @@ def main() -> int:
         "compare": "compare two records of the same definition",
     }
     for command in ("validate", "run", "replay", "report", "compare"):
-        child = commands.add_parser(command, help=helps[command])
+        child = commands.add_parser(command, allow_abbrev=False, help=helps[command])
         if command == "compare":
             child.add_argument("before", type=Path)
         child.add_argument("path", type=Path)
         if command == "run":
             child.add_argument(
-                "--variant", choices=("fixed", "broken"), default="fixed"
+                "--variant",
+                action=_Once,
+                choices=("fixed", "broken"),
+                default="fixed",
             )
             child.add_argument(
                 "--dry-run",
-                action="store_true",
+                action=_OnceTrue,
                 help="validate and print the resolved injection plan without running",
             )
             child.add_argument(
                 "--stop-file",
+                action=_Once,
                 type=Path,
                 metavar="PATH",
                 help="stop at the next operation once this file exists "
@@ -75,47 +136,59 @@ def main() -> int:
             )
             child.add_argument(
                 "--seed",
-                type=int,
+                action=_Once,
+                type=_strict_int,
                 metavar="N",
                 help="use seed N (0 to 1000000) instead of the definition's, "
                 "for example to pool several runs",
             )
         if command in ("run", "report", "compare"):
-            child.add_argument("--out", type=Path, default=Path("perturb-out"))
+            child.add_argument(
+                "--out", action=_Once, type=Path, default=Path("perturb-out")
+            )
     pooling = commands.add_parser(
         "pool",
+        allow_abbrev=False,
         help="pool records of one definition, optionally against a before pool",
     )
     pooling.add_argument("paths", nargs="+", type=Path, metavar="RECORD")
     pooling.add_argument(
         "--before",
+        action=_Once,
         nargs="+",
         type=Path,
         metavar="RECORD",
         help="records of the earlier variant to compare the pool with",
     )
-    pooling.add_argument("--out", type=Path, default=Path("perturb-pool"))
+    pooling.add_argument("--out", action=_Once, type=Path, default=Path("perturb-pool"))
     exploring = commands.add_parser(
         "explore",
+        allow_abbrev=False,
         help="search the faults a definition allows for minimal sets that violate it",
     )
     exploring.add_argument("path", type=Path)
-    exploring.add_argument("--variant", choices=("fixed", "broken"), default="fixed")
+    exploring.add_argument(
+        "--variant", action=_Once, choices=("fixed", "broken"), default="fixed"
+    )
     exploring.add_argument(
         "--depth",
-        type=int,
+        action=_Once,
+        type=_strict_int,
         default=2,
         metavar="N",
         help="at most N faults per candidate (1 to 16)",
     )
     exploring.add_argument(
         "--budget",
-        type=int,
+        action=_Once,
+        type=_strict_int,
         default=256,
         metavar="N",
         help="run at most N candidates (1 to 10000)",
     )
-    exploring.add_argument("--out", type=Path, default=Path("perturb-explore"))
+    exploring.add_argument(
+        "--out", action=_Once, type=Path, default=Path("perturb-explore")
+    )
     args = parser.parse_args()
     try:
         if args.command == "explore":
@@ -139,6 +212,10 @@ def main() -> int:
             print(args.out / "explore.html")
             return EXIT[found.verdict]
         if args.command == "pool":
+            if not 1 <= len(args.paths) <= MAX_POOL:
+                raise ValueError(f"Pool 1 to {MAX_POOL} records")
+            if args.before is not None and not 1 <= len(args.before) <= MAX_POOL:
+                raise ValueError(f"Pool 1 to {MAX_POOL} records")
             after = [read_record(path) for path in args.paths]
             earlier = [read_record(path) for path in args.before or ()]
             summary = report_pool(after, args.out, earlier or None)
@@ -178,6 +255,7 @@ def main() -> int:
             return 0
         before = None
         if args.command == "run":
+            manifest = check_manifest(dict(_pair(item) for item in args.manifest))
             plan = Experiment.load(args.path)
             if args.seed is not None:
                 plan = replace(plan, seed=integer(args.seed, 0, 1000000))
@@ -195,7 +273,7 @@ def main() -> int:
                     operations=ops,
                     variant=args.variant,
                     stop=stop,
-                    manifest=dict(_pair(item) for item in args.manifest),
+                    manifest=manifest,
                 ),
                 args.stop_file,
             )

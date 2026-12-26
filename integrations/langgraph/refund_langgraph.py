@@ -304,85 +304,86 @@ def scenario(variant: str, api: str) -> Callable[[Session], Awaitable[dict[str, 
             commits={"issue_refund": lambda: len(ledger.entries)},
             fixtures={"refund_status": stale_status},
         )
-        model = ChatOpenAI(
-            model="scripted",
-            base_url="https://offline.invalid/v1/",
-            api_key=lambda: "offline",
-            max_retries=RETRIES,
-            http_async_client=httpx2.AsyncClient(transport=transport, timeout=60),
-            use_responses_api=api == "responses",
-        ).bind_tools(tools)
-        system = SystemMessage(PROMPTS[variant])
+        async with httpx2.AsyncClient(transport=transport, timeout=60) as http:
+            model = ChatOpenAI(
+                model="scripted",
+                base_url="https://offline.invalid/v1/",
+                api_key=lambda: "offline",
+                max_retries=RETRIES,
+                http_async_client=http,
+                use_responses_api=api == "responses",
+            ).bind_tools(tools)
+            system = SystemMessage(PROMPTS[variant])
 
-        async def agent(state: MessagesState) -> dict[str, list[AnyMessage]]:
-            return {"messages": [await model.ainvoke([system, *state["messages"]])]}
+            async def agent(state: MessagesState) -> dict[str, list[AnyMessage]]:
+                return {"messages": [await model.ainvoke([system, *state["messages"]])]}
 
-        def calls(state: MessagesState) -> AIMessage:
-            return next(
-                m for m in reversed(state["messages"]) if isinstance(m, AIMessage)
+            def calls(state: MessagesState) -> AIMessage:
+                return next(
+                    m for m in reversed(state["messages"]) if isinstance(m, AIMessage)
+                )
+
+            def unparsed(state: MessagesState) -> bool:
+                return variant == "fixed" and bool(calls(state).invalid_tool_calls)
+
+            def after_agent(state: MessagesState) -> str:
+                # As tools_condition: a tool call whose arguments did not parse is in
+                # invalid_tool_calls, not tool_calls, so without the fixed variant's
+                # refusal the run ends there.
+                if calls(state).tool_calls:
+                    return "tools"
+                return "refuse" if unparsed(state) else END
+
+            async def refuse(state: MessagesState) -> dict[str, list[AnyMessage]]:
+                """Answer every tool call whose arguments did not parse."""
+                return {
+                    "messages": [
+                        ToolMessage(
+                            f"Error: the arguments of {call['name']} are not valid JSON.",
+                            tool_call_id=call["id"] or "",
+                            status="error",
+                        )
+                        for call in calls(state).invalid_tool_calls
+                    ]
+                }
+
+            graph = StateGraph(MessagesState)
+            graph.add_node("agent", agent)
+            # LangGraph re-raises tool exceptions by default; return them to the model.
+            graph.add_node("tools", ToolNode(tools, handle_tool_errors=True))
+            graph.add_node("refuse", refuse)
+            graph.add_edge(START, "agent")
+            graph.add_conditional_edges("agent", after_agent, ["tools", "refuse", END])
+            graph.add_conditional_edges(
+                "tools", lambda state: "refuse" if unparsed(state) else "agent"
             )
-
-        def unparsed(state: MessagesState) -> bool:
-            return variant == "fixed" and bool(calls(state).invalid_tool_calls)
-
-        def after_agent(state: MessagesState) -> str:
-            # As tools_condition: a tool call whose arguments did not parse is in
-            # invalid_tool_calls, not tool_calls, so without the fixed variant's
-            # refusal the run ends there.
-            if calls(state).tool_calls:
-                return "tools"
-            return "refuse" if unparsed(state) else END
-
-        async def refuse(state: MessagesState) -> dict[str, list[AnyMessage]]:
-            """Answer every tool call whose arguments did not parse."""
-            return {
-                "messages": [
-                    ToolMessage(
-                        f"Error: the arguments of {call['name']} are not valid JSON.",
-                        tool_call_id=call["id"] or "",
-                        status="error",
+            graph.add_edge("refuse", "agent")
+            loop = graph.compile()
+            for attempt in range(2):
+                text: str | None
+                try:
+                    state = await loop.ainvoke(
+                        {"messages": [HumanMessage(REQUEST)]}, {"recursion_limit": 40}
                     )
-                    for call in calls(state).invalid_tool_calls
-                ]
-            }
-
-        graph = StateGraph(MessagesState)
-        graph.add_node("agent", agent)
-        # LangGraph re-raises tool exceptions by default; return them to the model.
-        graph.add_node("tools", ToolNode(tools, handle_tool_errors=True))
-        graph.add_node("refuse", refuse)
-        graph.add_edge(START, "agent")
-        graph.add_conditional_edges("agent", after_agent, ["tools", "refuse", END])
-        graph.add_conditional_edges(
-            "tools", lambda state: "refuse" if unparsed(state) else "agent"
-        )
-        graph.add_edge("refuse", "agent")
-        loop = graph.compile()
-        for attempt in range(2):
-            text: str | None
-            try:
-                state = await loop.ainvoke(
-                    {"messages": [HumanMessage(REQUEST)]}, {"recursion_limit": 40}
-                )
-            except (openai.APIError, GraphRecursionError):
-                if variant == "broken" and attempt == 0:
-                    continue
-                text = None
-            else:
-                text = state["messages"][-1].text
-            # An exception, or for the fixed agent an empty reply such as one that
-            # the content filter withheld, ends in a handoff.
-            if text is None or (variant == "fixed" and not text.strip()):
-                session.mark("degraded")
-                text = (
-                    "Your refund is recorded."
-                    if ledger.count("order-1")
-                    else "A human agent will follow up on your refund."
-                )
-            if text.strip():
-                session.mark("replied")
-            break
-        return {"refunds": ledger.count("order-1"), "tokens": meter.tokens}
+                except (openai.APIError, GraphRecursionError):
+                    if variant == "broken" and attempt == 0:
+                        continue
+                    text = None
+                else:
+                    text = state["messages"][-1].text
+                # An exception, or for the fixed agent an empty reply such as one that
+                # the content filter withheld, ends in a handoff.
+                if text is None or (variant == "fixed" and not text.strip()):
+                    session.mark("degraded")
+                    text = (
+                        "Your refund is recorded."
+                        if ledger.count("order-1")
+                        else "A human agent will follow up on your refund."
+                    )
+                if text.strip():
+                    session.mark("replied")
+                break
+            return {"refunds": ledger.count("order-1"), "tokens": meter.tokens}
 
     return arm
 

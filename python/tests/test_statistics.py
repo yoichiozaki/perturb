@@ -196,3 +196,19 @@ def test_pool_report_replaces_its_outputs_and_never_mixes_with_a_run(tmp_path):
     assert not (tmp_path / "pool.json").exists()
     with pytest.raises(ValueError, match="run record"):
         report_pool(runs, tmp_path)
+
+
+def test_seed_modulo_10000_collision_warns_and_subnormal_mcnemar_matches_ieee754():
+    import struct
+
+    from perturb.reporting import _mcnemar
+
+    chance_plan = replace(PLAN, faults=(Fault("op", "fail", chance=5000),), trials=2)
+    r1 = replace(record({1}, 2, seed=7), design=replace(chance_plan, seed=7))
+    r2 = replace(record({1}, 2, seed=10007), design=replace(chance_plan, seed=10007))
+    assert "repeated_seed" in pool([r1, r2])["warnings"]
+    r3 = replace(record({1}, 2, seed=8), design=replace(chance_plan, seed=8))
+    assert "repeated_seed" not in pool([r1, r3])["warnings"]
+    # Exact single rounding into binary64 subnormal range for (7, 1078).
+    bits = struct.unpack(">Q", struct.pack(">d", _mcnemar(7, 1078)))[0]
+    assert bits == 0x000133F309C0CE73

@@ -11,12 +11,14 @@ middleware.
 
 from __future__ import annotations
 
+import asyncio
 import functools
 import inspect
 from collections.abc import Awaitable, Callable, Iterable, Mapping
 from typing import Any
 
-from ..engine import Receipt, Session
+from ..engine import ExperimentStopped, Receipt, Session
+from ..model import label
 
 Probe = Callable[[], object]
 Fixture = Callable[[str, Mapping[str, Any]], object]
@@ -49,29 +51,47 @@ def instrument(
     """
     commits = dict(commits or {})
     fixtures = dict(fixtures or {})
-    missing = sorted(
-        name
-        for name, kind in session.operations.items()
-        if kind == "write" and name not in commits
-    )
-    if missing:
-        raise ValueError(f"Provide a commit probe for {', '.join(missing)}")
+    agent = label(agent)
+    for name in sorted(commits):
+        kind = session.operations.get(name)
+        if kind != "write":
+            state = "is not registered" if kind is None else f"is a {kind}"
+            raise ValueError(
+                f"A commit probe needs a write operation; {name!r} {state}"
+            )
     for name in sorted(fixtures):
         kind = session.operations.get(name)
         if kind != "read":
             state = "is not registered" if kind is None else f"is a {kind}"
             raise ValueError(f"A fixture needs a read operation; {name!r} {state}")
-    wrapped = []
-    for tool in tools:
+    tool_list = list(tools)
+    names: list[str] = []
+    for tool in tool_list:
         name = tool.__name__
         if name not in session.operations:
             raise ValueError(f"Register tool {name!r} with the Perturb scenario")
         if not inspect.iscoroutinefunction(tool):
             raise TypeError(f"Tool {name!r} must be an async function")
-        wrapped.append(
-            _wrap(session, tool, commits.get(name), fixtures.get(name), agent)
+        names.append(name)
+    missing = sorted(
+        {
+            name
+            for name in names
+            if session.operations[name] == "write" and name not in commits
+        }
+    )
+    if missing:
+        raise ValueError(f"Provide a commit probe for {', '.join(missing)}")
+    return [
+        _wrap(
+            session,
+            tool,
+            commits.get(tool.__name__),
+            fixtures.get(tool.__name__),
+            agent,
         )
-    return wrapped
+        for tool in tool_list
+    ]
 
 
 def _wrap(
@@ -108,17 +128,31 @@ def _wrap(
         assert probe is not None
 
         async def write() -> Receipt[Any]:
-            before = await _observe(probe)
+            before = await _observe(session, probe)
             result = await invoke()
-            return Receipt(result, await _observe(probe) != before)
+            committed = await _changed(session, probe, before)
+            return Receipt(result, committed)
 
         return await session.write(name, write, agent=agent)
 
     return call
 
 
-async def _observe(probe: Probe) -> object:
-    value = probe()
-    if inspect.isawaitable(value):
-        return await value
-    return value
+async def _observe(session: Session, probe: Probe) -> object:
+    try:
+        value = probe()
+        if inspect.isawaitable(value):
+            return await value
+        return value
+    except (asyncio.CancelledError, ExperimentStopped):
+        raise
+    except Exception as exc:
+        raise session._fail(exc) from None
+
+
+async def _changed(session: Session, probe: Probe, before: object) -> bool:
+    after = await _observe(session, probe)
+    try:
+        return bool(after != before)
+    except Exception as exc:
+        raise session._fail(exc) from None

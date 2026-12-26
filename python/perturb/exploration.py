@@ -12,10 +12,19 @@ where it is stable and the calls it makes only sometimes are listed instead.
 from __future__ import annotations
 
 from collections import deque
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Callable, Iterator, Mapping, Sequence
 from dataclasses import asdict, dataclass, replace
 
-from .engine import Evaluator, Intervention, Scenario, Trial, Verdict, _Facts, _run
+from .engine import (
+    Evaluator,
+    Intervention,
+    Scenario,
+    Trial,
+    Verdict,
+    _Facts,
+    _killed,
+    _run,
+)
 from .model import VERSION, Capability, Experiment, Fault, integer
 
 MAX_DEPTH = 16
@@ -91,15 +100,15 @@ class Exploration:
 
     @property
     def verdict(self) -> Verdict:
-        """``violation`` when a candidate (or the control) has a Failed arm,
-        ``incomplete`` when the search or a candidate did not finish, else
+        """``violation`` for a finding or a failing control, ``incomplete``
+        for an empty or incomplete search or an incomplete candidate, else
         ``passed``. They match the CLI exit codes 1, 3 and 0."""
         if self.control != "passed":
             return self.control
         verdicts = {c.verdict for c in self.candidates}
         if "violation" in verdicts:
             return "violation"
-        if "incomplete" in verdicts or not self.complete:
+        if not verdicts or "incomplete" in verdicts or not self.complete:
             return "incomplete"
         return "passed"
 
@@ -179,28 +188,31 @@ def _row(row: Trial) -> dict[str, object]:
     }
 
 
-def _missed(row: Trial) -> bool:
+def _missed(row: Trial, size: int) -> bool:
+    # An unhandled signal ends the arm before evaluation can add miss-N issues.
+    if row.issues == ("unhandled",):
+        return len({e.rule for e in row.events if e.kind == "inject"}) < size
     return any(i.startswith("miss-") for i in row.issues)
 
 
-def _failed(row: Trial) -> bool:
+def _failed(row: Trial, size: int) -> bool:
     """A treatment that failed with every fault fired: evidence against them."""
-    return row.arm == "treatment" and row.outcome == "Failed" and not _missed(row)
+    return row.arm == "treatment" and row.outcome == "Failed" and not _missed(row, size)
 
 
-def _treatments(rows: Sequence[Trial]) -> Treatments:
+def _treatments(rows: Sequence[Trial], size: int) -> Treatments:
     treated = [row for row in rows if row.arm == "treatment"]
     return Treatments(
         sum(row.outcome == "Passed" for row in treated),
-        sum(_failed(row) for row in treated),
-        sum(_missed(row) for row in treated),
+        sum(_failed(row, size) for row in treated),
+        sum(_missed(row, size) for row in treated),
     )
 
 
-def _evidence(verdict: Verdict, rows: Sequence[Trial]) -> tuple[Trial, ...]:
+def _evidence(verdict: Verdict, rows: Sequence[Trial], size: int) -> tuple[Trial, ...]:
     def shows(row: Trial) -> bool:
         if verdict == "violation":
-            return _failed(row)
+            return _failed(row, size)
         return verdict == "passed" or row.outcome != "Passed"
 
     trial = next((r.trial for r in rows if shows(r)), None)
@@ -358,10 +370,10 @@ async def explore(
     controls = [arm for arm in arms if arm[0].arm == "control"]
     outcomes = {row.outcome for row, _ in controls}
     control: Verdict = (
-        "passed"
-        if outcomes == {"Passed"}
-        else "violation"
+        "violation"
         if "Failed" in outcomes
+        else "passed"
+        if len(controls) == plan.trials and outcomes == {"Passed"}
         else "incomplete"
     )
     effects: list[_Effect] = [_Effect(k) for k in (*_SIGNALS, "defer")]
@@ -369,7 +381,7 @@ async def explore(
     for f in plan.faults:
         if not (f.kind in (*_SIGNALS, "defer") and f.ms is None and f.value is None):
             effects.append(_Effect(f.kind, f.ms, f.value, f.operation, f.agent))
-    queue: deque[tuple[Fault, ...]] = deque()
+    frontiers: deque[tuple[tuple[Fault, ...], list[_Site]]] = deque()
     seen: set[frozenset[Fault]] = set()
     varied: list[VariedCall] = []
 
@@ -378,37 +390,59 @@ async def explore(
         varied.extend(
             VariedCall(after, s.operation, s.agent, s.invocation, n) for s, n in some
         )
-        for site in every:
+        if every:
+            frontiers.append((prefix, every))
+
+    def expand(
+        prefix: tuple[Fault, ...], sites: Sequence[_Site]
+    ) -> Iterator[tuple[Fault, ...]]:
+        for site in sites:
             for e in effects:
                 if not e.fits(site):
                     continue
-                fault = Fault(
-                    site.operation,
-                    e.kind,
-                    agent=site.agent,
-                    invocation=site.invocation,
-                    ms=e.ms,
-                    value=e.value,
+                yield (
+                    *prefix,
+                    Fault(
+                        site.operation,
+                        e.kind,
+                        agent=site.agent,
+                        invocation=site.invocation,
+                        ms=e.ms,
+                        value=e.value,
+                    ),
                 )
-                key = frozenset((*prefix, fault))
-                if key not in seen:
-                    seen.add(key)
-                    queue.append((*prefix, fault))
 
     candidates: list[Candidate] = []
     found: list[frozenset[Fault]] = []
     complete = control == "passed"
     if complete:
         extend(0, (), controls)
-    while queue:
-        faults = queue.popleft()
-        if any(f <= frozenset(faults) for f in found):
-            continue
-        if len(candidates) >= budget or stop():
+    current: Iterator[tuple[Fault, ...]] | None = None
+    while True:
+        faults: tuple[Fault, ...] | None = None
+        while faults is None:
+            if current is None:
+                if not frontiers:
+                    break
+                prefix, sites = frontiers.popleft()
+                current = expand(prefix, sites)
+            try:
+                proposal = next(current)
+            except StopIteration:
+                current = None
+                continue
+            key = frozenset(proposal)
+            if key in seen or any(f <= key for f in found):
+                continue
+            faults = proposal
+        if faults is None:
+            break
+        if len(candidates) >= budget or _killed() or stop():
             complete = False
             break
+        seen.add(frozenset(faults))
         outcome, rows, arms = await execute(replace(plan, faults=faults))
-        treatments = _treatments(rows)
+        treatments = _treatments(rows, len(faults))
         verdict: Verdict = (
             "violation"
             if treatments.failed
@@ -422,7 +456,13 @@ async def explore(
             )
         )
         candidates.append(
-            Candidate(faults, verdict, issues, _evidence(verdict, rows), treatments)
+            Candidate(
+                faults,
+                verdict,
+                issues,
+                _evidence(verdict, rows, len(faults)),
+                treatments,
+            )
         )
         if verdict == "violation":
             found.append(frozenset(faults))

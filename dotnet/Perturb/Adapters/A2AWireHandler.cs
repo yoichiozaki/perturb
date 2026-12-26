@@ -110,9 +110,26 @@ public sealed class A2AWireHandler : DelegatingHandler
         this.agent = Experiment.ValidateLabel(agent);
     }
 
-    // An endpoint as the scheme, host, port and path, without a trailing slash.
+    // An endpoint as the scheme, host, port and canonical path, without a trailing slash.
     private static string Endpoint(Uri uri) =>
-        $"{uri.Scheme}://{uri.Host.ToLowerInvariant()}:{uri.Port}{uri.AbsolutePath.TrimEnd('/')}";
+        $"{uri.Scheme}://{uri.Host.ToLowerInvariant()}:{uri.Port}{NormalizePercent(uri.AbsolutePath.TrimEnd('/'))}";
+
+    private static string NormalizePercent(string path)
+    {
+        if (!path.Contains('%', StringComparison.Ordinal)) return path;
+        var chars = path.ToCharArray();
+        for (int i = 0; i + 2 < chars.Length; i++)
+            if (chars[i] == '%' && char.IsAsciiHexDigit(chars[i + 1]) && char.IsAsciiHexDigit(chars[i + 2]))
+            {
+                chars[i + 1] = char.ToUpperInvariant(chars[i + 1]);
+                chars[i + 2] = char.ToUpperInvariant(chars[i + 2]);
+            }
+        return new string(chars);
+    }
+
+    protected override HttpResponseMessage Send(HttpRequestMessage request, CancellationToken cancellationToken) =>
+        throw trial.Fail(new InvalidOperationException(
+            "A2AWireHandler supports asynchronous requests only; use SendAsync."));
 
     protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request,
         CancellationToken cancellationToken)
@@ -160,16 +177,15 @@ public sealed class A2AWireHandler : DelegatingHandler
         }
     }
 
-    private Task<HttpResponseMessage> DispatchAsync(HttpRequestMessage request, JsonElement id, string method,
+    private async Task<HttpResponseMessage> DispatchAsync(HttpRequestMessage request, JsonElement id, string method,
         string name, JsonElement message, CancellationToken cancellationToken)
     {
         async Task<HttpResponseMessage> Send(CancellationToken token)
         {
-            using var linked = CancellationTokenSource.CreateLinkedTokenSource(token, cancellationToken);
-            var response = await base.SendAsync(request, linked.Token).ConfigureAwait(false);
+            var response = await base.SendAsync(request, token).ConfigureAwait(false);
             try
             {
-                await response.Content.LoadIntoBufferAsync(linked.Token).ConfigureAwait(false);
+                await response.Content.LoadIntoBufferAsync(token).ConfigureAwait(false);
             }
             catch
             {
@@ -183,20 +199,44 @@ public sealed class A2AWireHandler : DelegatingHandler
         {
             case OperationKind.Write:
                 var probe = commits[name];
-                return trial.WriteAsync(name, async token =>
+                HttpResponseMessage? captured = null;
+                try
                 {
-                    var before = await probe(token).ConfigureAwait(false);
-                    var response = await Send(token).ConfigureAwait(false);
-                    var after = await probe(token).ConfigureAwait(false);
-                    return new Receipt<HttpResponseMessage>(response, !Equals(before, after));
-                }, agent, Offers);
+                    var result = await trial.WriteAsync(name, async token =>
+                    {
+                        var before = await ObserveAsync(probe, token).ConfigureAwait(false);
+                        var response = await Send(token).ConfigureAwait(false);
+                        captured = response;
+                        var after = await ObserveAsync(probe, token).ConfigureAwait(false);
+                        bool committed;
+                        try { committed = !Equals(before, after); }
+                        catch (Exception error) { throw trial.Fail(error); }
+                        return new Receipt<HttpResponseMessage>(response, committed);
+                    }, agent, Offers, cancellationToken).ConfigureAwait(false);
+                    captured = null;
+                    return result;
+                }
+                finally
+                {
+                    captured?.Dispose();
+                }
             case OperationKind.Read:
                 var fixture = fixtures.GetValueOrDefault(name);
-                return trial.ReadAsync(name, Send, label => Reply(request, id, method,
-                    Answer(message, fixture is null ? JsonValue.Create(label) : fixture(label, message))), agent, Offers);
+                return await trial.ReadAsync(name, Send, label => Reply(request, id, method,
+                    Answer(message, fixture is null ? JsonValue.Create(label) : fixture(label, message))), agent,
+                    Offers, cancellationToken).ConfigureAwait(false);
             default:
-                return trial.CallAsync(name, Send, agent, Offers);
+                return await trial.CallAsync(name, Send, agent, Offers, cancellationToken).ConfigureAwait(false);
         }
+    }
+
+    private async ValueTask<object?> ObserveAsync(Func<CancellationToken, ValueTask<object?>> probe,
+        CancellationToken token)
+    {
+        try { return await probe(token).ConfigureAwait(false); }
+        catch (OperationCanceledException) when (token.IsCancellationRequested) { throw; }
+        catch (ExperimentStoppedException) { throw; }
+        catch (Exception error) { throw trial.Fail(error); }
     }
 
     private static ValueTask<FaultEffect> FailTask(FaultContext context, CancellationToken cancellationToken)
@@ -224,7 +264,7 @@ public sealed class A2AWireHandler : DelegatingHandler
         JsonElement root;
         try
         {
-            using var document = JsonDocument.Parse(body);
+            using var document = JsonDocument.Parse(body, new JsonDocumentOptions { MaxDepth = 1024 });
             root = document.RootElement.Clone();
         }
         catch (JsonException)

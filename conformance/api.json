@@ -369,6 +369,7 @@
     "Run.passed": "@property\ndef passed(self) -> bool",
     "Run.verdict": "@property\ndef verdict(self) -> Verdict",
     "Scenario": [],
+    "Scenario.__call__": "def __call__(self, session: Session, /) -> Awaitable[Mapping[str, int]]",
     "Session": [],
     "Session.call": "async def call(self, name: str, action: Callable[[], Awaitable[T]], *, agent: str='agent') -> T",
     "Session.gather": "async def gather(self, *works: Callable[[], Awaitable[T]]) -> list[T]",
@@ -403,11 +404,13 @@
       "invocation: int",
       "trials: int"
     ],
+    "adapters.a2a.INTERVENTIONS": "Mapping[str, Intervention]",
     "adapters.a2a.WireTransport.__init__": "def __init__(self, session: Session, inner: _AsyncTransport[Req, Resp], *, agents: Mapping[str, str], commits: Mapping[str, Probe] | None=None, fixtures: Mapping[str, Fixture] | None=None, agent: str='agent')",
     "adapters.a2a.WireTransport.aclose": "async def aclose(self) -> None",
     "adapters.a2a.WireTransport.handle_async_request": "async def handle_async_request(self, request: Req) -> Resp",
     "adapters.agent_framework.PerturbMiddleware.__init__": "def __init__(self, session: Session, *, commits: Mapping[str, Probe] | None=None, agent: str='agent', fixtures: Mapping[str, Fixture] | None=None)",
     "adapters.agent_framework.PerturbMiddleware.process": "async def process(self, context: FunctionInvocationContext, call_next: Callable[[], Awaitable[None]]) -> None",
+    "adapters.mcp.INTERVENTIONS": "Mapping[str, Intervention]",
     "adapters.mcp.WireTransport.__init__": "def __init__(self, session: Session, inner: _AsyncTransport[Req, Resp], *, commits: Mapping[str, Probe] | None=None, fixtures: Mapping[str, Fixture] | None=None, agent: str='agent')",
     "adapters.mcp.WireTransport.aclose": "async def aclose(self) -> None",
     "adapters.mcp.WireTransport.handle_async_request": "async def handle_async_request(self, request: Req) -> Resp",
@@ -420,6 +423,8 @@
     "adapters.transport.FaultTransport.__init__": "def __init__(self, session: Session, inner: AsyncTransport[Req, Resp], *, operation: str='model', agent: str='agent', error_note: str | None=None)",
     "adapters.transport.FaultTransport.aclose": "async def aclose(self) -> None",
     "adapters.transport.FaultTransport.handle_async_request": "async def handle_async_request(self, request: Req) -> Resp",
+    "adapters.transport.INTERVENTIONS": "Mapping[str, Intervention]",
+    "adapters.transport.STATUS": "Mapping[str, int]",
     "evaluate": "def evaluate(plan: Experiment, events: tuple[Event, ...], metrics: Mapping[str, int], *, treatment: bool, trial: int=1, evaluators: Mapping[str, Evaluator] | None=None) -> tuple[Outcome, tuple[str, ...]]",
     "explore": "async def explore(plan: Experiment, scenario: Scenario, *, target: str, operations: Mapping[str, Capability], variant: str='custom', depth: int=2, budget: int=256, stop: Callable[[], bool]=lambda: False, evaluators: Mapping[str, Evaluator] | None=None, interventions: Mapping[str, Intervention] | None=None) -> Exploration",
     "exports": [
@@ -447,6 +452,18 @@
       "run"
     ],
     "fingerprint": "def fingerprint(content: str) -> str",
-    "run": "async def run(plan: Experiment, scenario: Scenario, *, target: str, operations: Mapping[str, Capability], variant: str='custom', stop: Callable[[], bool]=lambda: False, evaluators: Mapping[str, Evaluator] | None=None, interventions: Mapping[str, Intervention] | None=None, manifest: Mapping[str, str] | None=None) -> Run"
+    "reporting.MAX_POOL": "constant",
+    "reporting.RECORD_LIMIT": "constant",
+    "reporting.comparison": "def comparison(before: Run | Sequence[Run], after: Run | Sequence[Run]) -> dict[str, object]",
+    "reporting.exit_code": "def exit_code(run: Run | Exploration) -> int",
+    "reporting.explain": "def explain(row: Trial, design: Experiment) -> str",
+    "reporting.pool": "def pool(runs: Sequence[Run]) -> Pool",
+    "reporting.read_record": "def read_record(path: Path) -> Run",
+    "reporting.report": "def report(after: Run, directory: Path, before: Run | None=None) -> None",
+    "reporting.report_exploration": "def report_exploration(exploration: Exploration, directory: Path) -> None",
+    "reporting.report_pool": "def report_pool(after: Sequence[Run], directory: Path, before: Sequence[Run] | None=None) -> Pool",
+    "reporting.statistics": "def statistics(run: Run) -> Statistics",
+    "run": "async def run(plan: Experiment, scenario: Scenario, *, target: str, operations: Mapping[str, Capability], variant: str='custom', stop: Callable[[], bool]=lambda: False, evaluators: Mapping[str, Evaluator] | None=None, interventions: Mapping[str, Intervention] | None=None, manifest: Mapping[str, str] | None=None) -> Run",
+    "scenarios.builtin": "def builtin(target: str, variant: str) -> tuple[Scenario, dict[str, Capability]]"
   }
 }

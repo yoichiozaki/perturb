@@ -29,16 +29,17 @@ def refund_agent(check_before_retry: bool) -> Scenario:
             ledger.append("order-1")
             return Receipt(len(ledger), committed=True)
 
-        async def refund_status() -> bool:
-            return "order-1" in ledger
+        async def refund_status() -> str:
+            return "refunded" if "order-1" in ledger else "none"
 
         for _ in range(2):  # retry once when the refund call fails
             try:
                 await session.write("issue_refund", issue_refund)
                 break
             except Injected:
-                if check_before_retry and await session.read(
-                    "refund_status", refund_status
+                if (
+                    check_before_retry
+                    and await session.read("refund_status", refund_status) == "refunded"
                 ):
                     break
         return {"refunds": len(ledger)}

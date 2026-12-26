@@ -1015,3 +1015,488 @@ def test_gather_fails_closed_when_nested_or_when_a_member_overlaps_itself():
     assert outcome(overlapping).outcome == "Infrastructure Error"
     # A failing member does not stop the others; the gather raises its error after.
     assert outcome(failing).outcome == "Passed"
+
+
+def test_synchronous_overrun_hits_deadline_and_unjoined_gather_is_rejected():
+    async def blocking(s):
+        try:
+            await s.read("get", lambda: asyncio.sleep(0, "ok"))
+        except Injected:
+            pass
+        if s.treatment:
+            time.sleep(0.16)  # noqa: ASYNC251 - deliberate synchronous overrun test
+        return {"ok": 1}
+
+    plan = Experiment(
+        "sync-deadline",
+        "probe",
+        "Synchronous overruns cannot pass a deadline.",
+        (Fault("get", "fail"),),
+        (Check("min", "ok", 1),),
+        trials=1,
+        deadline_ms=100,
+    )
+    overrun = asyncio.run(
+        run(plan, blocking, target="probe", operations={"get": "read"})
+    )
+    assert overrun.results[1].outcome == "Aborted"
+    assert overrun.results[1].issues == ("deadline",)
+
+    mutated = []
+
+    async def unjoined_gather(s):
+        async def slow():
+            await asyncio.sleep(0.15)
+            mutated.append(s.treatment)
+            return "late"
+
+        async def fast():
+            return "fast"
+
+        bg = asyncio.create_task(s.gather(slow, fast))
+        await asyncio.sleep(0.01)
+        try:
+            await s.read("get", lambda: asyncio.sleep(0, "ok"))
+        except Injected:
+            pass
+        # Return without awaiting bg.
+        _ = bg
+        return {"ok": 1}
+
+    leaked = asyncio.run(
+        run(
+            Experiment(
+                "unjoined-gather",
+                "probe",
+                "Unjoined gather members fail the arm.",
+                (Fault("get", "fail"),),
+                (Check("min", "ok", 1),),
+                trials=1,
+            ),
+            unjoined_gather,
+            target="probe",
+            operations={"get": "read"},
+        )
+    )
+    assert leaked.results[0].outcome == "Infrastructure Error"
+    assert not mutated
+
+
+def test_spawn_injected_gather_abort_cancel_retry_and_exception_values():
+    async def caught_child_injected(s):
+        async def worker():
+            return await s.read("get", lambda: asyncio.sleep(0, "ok"))
+
+        task = s.spawn(worker)
+        try:
+            await task
+        except Injected:
+            return {"ok": 1}
+        return {"ok": 1}
+
+    plan = Experiment(
+        "child-injected",
+        "probe",
+        "Handled injected faults in spawned children do not become infrastructure errors.",
+        (Fault("get", "fail"),),
+        (Check("min", "ok", 1),),
+        trials=1,
+    )
+    handled = asyncio.run(
+        run(plan, caught_child_injected, target="probe", operations={"get": "read"})
+    )
+    assert [r.outcome for r in handled.results] == ["Passed", "Passed"]
+
+    async def unhandled_with_child(s):
+        s.spawn(lambda: asyncio.sleep(1))
+        await s.read("get", lambda: asyncio.sleep(0, "ok"))
+        return {"ok": 1}
+
+    unhandled = asyncio.run(
+        run(plan, unhandled_with_child, target="probe", operations={"get": "read"})
+    )
+    assert unhandled.results[0].outcome == "Infrastructure Error"
+
+    async def unhandled_treatment_with_child(s):
+        if s.treatment:
+            s.spawn(lambda: asyncio.sleep(1))
+        await s.read("get", lambda: asyncio.sleep(0, "ok"))
+        return {"ok": 1}
+
+    unhandled_t = asyncio.run(
+        run(
+            plan,
+            unhandled_treatment_with_child,
+            target="probe",
+            operations={"get": "read"},
+        )
+    )
+    assert unhandled_t.results[1].outcome == "Failed"
+    assert unhandled_t.results[1].issues == ("unhandled",)
+
+    # Cap abort inside gather cancels sibling immediately (aborted, not deadline).
+    async def cap_in_gather(s):
+        async def m1():
+            for _ in range(2050):
+                s.mark("tick")
+
+        async def m2():
+            await asyncio.sleep(5)
+
+        await s.gather(m1, m2)
+        return {"ok": 1}
+
+    capped = asyncio.run(
+        run(
+            Experiment(
+                "cap-gather",
+                "probe",
+                "Cap abort cancels gather siblings immediately.",
+                (Fault("get", "fail"),),
+                (Check("min", "ok", 1),),
+                trials=1,
+                deadline_ms=500,
+            ),
+            cap_in_gather,
+            target="probe",
+            operations={"get": "read"},
+        )
+    )
+    assert capped.results[0].outcome == "Aborted"
+    assert capped.results[0].issues == ("aborted",)
+
+    # Cancelled gather admission unwinds state so a retry succeeds.
+    async def cancelled_admission(s):
+        async def slow_first():
+            await asyncio.sleep(0.04)
+            return await s.read("get", lambda: asyncio.sleep(0, "ok"))
+
+        async def timed_second():
+            try:
+                async with asyncio.timeout(0.01):
+                    return await s.read("get", lambda: asyncio.sleep(0, "ok"))
+            except TimeoutError:
+                return await s.read("get", lambda: asyncio.sleep(0, "ok"))
+
+        try:
+            await s.gather(slow_first, timed_second)
+        except Injected:
+            pass
+        return {"ok": 1}
+
+    retried = asyncio.run(
+        run(plan, cancelled_admission, target="probe", operations={"get": "read"})
+    )
+    assert [r.outcome for r in retried.results] == ["Passed", "Passed"]
+
+    # Returning Exception instances as values in gather/spawn is not a failure.
+    async def exception_values(s):
+        async def make():
+            return ValueError("data")
+
+        t = s.spawn(make)
+        v1 = await t
+        v2, v3 = await s.gather(make, make)
+        try:
+            await s.read("get", lambda: asyncio.sleep(0, "ok"))
+        except Injected:
+            pass
+        assert all(isinstance(v, ValueError) for v in (v1, v2, v3))
+        return {"ok": 1}
+
+    valued = asyncio.run(
+        run(plan, exception_values, target="probe", operations={"get": "read"})
+    )
+    assert [r.outcome for r in valued.results] == ["Passed", "Passed"]
+
+
+def test_deferred_write_response_loss_v1_entry_snapshot_behavior():
+    # Documents v1 entry-snapshotting parity with C# (issue #11 / ASTRA-01).
+    from perturb.scenarios import builtin
+
+    plan = Experiment(
+        "deferred-limit",
+        "cart",
+        "Deferred writes retain entry-snapshotted response_loss eligibility in v1.",
+        (
+            Fault("save", "defer", agent="add_tea"),
+            Fault("save", "response_loss", limit=1),
+        ),
+        (Check("min", "items", 2),),
+        trials=1,
+    )
+    workload, ops = builtin("cart", "broken")
+    result = asyncio.run(run(plan, workload, target="cart", operations=ops))
+    losses = [
+        e
+        for e in result.results[1].events
+        if e.kind == "inject" and e.name == "response_loss"
+    ]
+    assert len(losses) == 2
+    assert [e.agent for e in losses] == ["add_milk", "add_tea"]
+
+
+def test_readers_reject_impossible_commits_evaluators_unhandled_and_schema_violations(
+    tmp_path,
+):
+    from jsonschema import Draft202012Validator
+    from referencing import Registry, Resource
+
+    # 1. Delay >= deadline_ms and replace + response_loss on same operation rejected at parse.
+    base_def = {
+        "apiVersion": "perturb.dev/v1",
+        "name": "bad",
+        "target": "probe",
+        "hypothesis": "Check parse rules.",
+        "trials": 1,
+        "seed": 0,
+        "deadline_ms": 100,
+        "faults": [{"operation": "op", "kind": "delay", "ms": 100}],
+        "checks": [{"kind": "require", "event": "ok"}],
+    }
+    with pytest.raises(ValueError, match="shorter than deadline_ms"):
+        Experiment.parse(base_def)
+    conflict_def = {
+        **base_def,
+        "deadline_ms": 1000,
+        "faults": [
+            {"operation": "op", "kind": "replace", "value": "v"},
+            {"operation": "op", "kind": "response_loss"},
+        ],
+    }
+    with pytest.raises(ValueError, match="both replace"):
+        Experiment.parse(conflict_def)
+
+    # 2. Record reader checks: impossible reordered commit, read commit, malformed evaluator issues,
+    #    impossible unhandled/deadline, legacy evaluator index bound, and large formatted design.
+    async def good_scenario(s):
+        try:
+            await s.read("op", lambda: asyncio.sleep(0, "ok"))
+        except Injected:
+            pass
+        s.mark("ok")
+        return {"m": 1}
+
+    plan = Experiment(
+        "reader-check",
+        "probe",
+        "Verify strict record reading.",
+        (Fault("op", "replace", value="v"),),
+        (Check("evaluator", name="ev"), Check("max", "m", 1)),
+        trials=1,
+    )
+    good = asyncio.run(
+        run(
+            plan,
+            good_scenario,
+            target="probe",
+            operations={"op": "read"},
+            evaluators={"ev": lambda obs: True},
+        )
+    )
+    raw = good.document()
+
+    # Large formatted whitespace in embedded design stays readable.
+    padded = json.dumps(raw).replace(
+        '"hypothesis":"redacted"', '"hypothesis":"redacted"' + " " * 66000
+    )
+    (tmp_path / "padded.json").write_text(padded, encoding="utf-8")
+    assert read_record(tmp_path / "padded.json").verdict == "passed"
+
+    # Commit on operation proven to be read by replace is rejected.
+    bad_read_commit = json.loads(json.dumps(raw))
+    bad_read_commit["results"][0]["events"] = [
+        {"seq": 1, "kind": "call", "name": "op", "agent": "agent", "rule": 0},
+        {"seq": 2, "kind": "commit", "name": "op", "agent": "agent", "rule": 0},
+        {"seq": 3, "kind": "mark", "name": "ok", "agent": "agent", "rule": 0},
+    ]
+    (tmp_path / "read-commit.json").write_text(
+        json.dumps(bad_read_commit), encoding="utf-8"
+    )
+    with pytest.raises(ValueError, match="read"):
+        read_record(tmp_path / "read-commit.json")
+
+    # Duplicate, conflicting, and out-of-order evaluator issues are rejected.
+    for bad_issues, outcome in [
+        (["check-1", "check-1"], "Failed"),
+        (["check-1", "missing-1"], "Failed"),
+        (["miss-1", "check-1"], "Failed"),
+    ]:
+        bad_ev = json.loads(json.dumps(raw))
+        bad_ev["verdict"] = "violation"
+        bad_ev["results"][1]["outcome"] = outcome
+        bad_ev["results"][1]["issues"] = bad_issues
+        (tmp_path / "ev.json").write_text(json.dumps(bad_ev), encoding="utf-8")
+        with pytest.raises(ValueError):
+            read_record(tmp_path / "ev.json")
+
+    # Control unhandled and uninjected treatment unhandled are rejected.
+    for idx in (0, 1):
+        bad_unh = json.loads(json.dumps(raw))
+        bad_unh["verdict"] = "violation"
+        bad_unh["results"][idx]["outcome"] = "Failed"
+        bad_unh["results"][idx]["issues"] = ["unhandled"]
+        bad_unh["results"][idx]["metrics"] = {}
+        bad_unh["results"][idx]["events"] = []
+        if idx == 0:
+            bad_unh["results"] = [bad_unh["results"][0]]
+        (tmp_path / "unh.json").write_text(json.dumps(bad_unh), encoding="utf-8")
+        with pytest.raises(ValueError, match="Unhandled"):
+            read_record(tmp_path / "unh.json")
+
+    # Impossible reordered commit across distinct actors (call A, defer A, call B, commit A, commit B).
+    reordered = {
+        "apiVersion": "perturb.dev/v1",
+        "verdict": "passed",
+        "name": "order",
+        "target": "probe",
+        "variant": "custom",
+        "manifest": {"perturb.sdk": "python"},
+        "design": Experiment(
+            "order",
+            "probe",
+            "redacted",
+            (Fault("w", "defer", agent="a"),),
+            (Check("max", "m", 1),),
+            trials=1,
+        ).definition(),
+        "results": [
+            {
+                "trial": 1,
+                "arm": "control",
+                "outcome": "Passed",
+                "issues": [],
+                "metrics": {"m": 1},
+                "events": [],
+            },
+            {
+                "trial": 1,
+                "arm": "treatment",
+                "outcome": "Passed",
+                "issues": [],
+                "metrics": {"m": 1},
+                "events": [
+                    {"seq": 1, "kind": "call", "name": "w", "agent": "a", "rule": 0},
+                    {
+                        "seq": 2,
+                        "kind": "inject",
+                        "name": "defer",
+                        "agent": "a",
+                        "rule": 1,
+                    },
+                    {"seq": 3, "kind": "call", "name": "w", "agent": "b", "rule": 0},
+                    {"seq": 4, "kind": "commit", "name": "w", "agent": "a", "rule": 0},
+                    {"seq": 5, "kind": "commit", "name": "w", "agent": "b", "rule": 0},
+                ],
+            },
+        ],
+    }
+    (tmp_path / "reorder.json").write_text(json.dumps(reordered), encoding="utf-8")
+    with pytest.raises(ValueError, match="Commit"):
+        read_record(tmp_path / "reorder.json")
+
+    # Legacy v1alpha1 rejects deadline and huge unnamed evaluator index.
+    legacy_path = ROOT / "conformance/corpus/v1alpha1/records/python-refund-fixed.json"
+    legacy_raw = json.loads(legacy_path.read_bytes())
+    bad_deadline = json.loads(json.dumps(legacy_raw))
+    bad_deadline["results"] = [
+        {
+            **bad_deadline["results"][0],
+            "outcome": "Aborted",
+            "issues": ["deadline"],
+            "metrics": {},
+        }
+    ]
+    (tmp_path / "legacy-dl.json").write_text(json.dumps(bad_deadline), encoding="utf-8")
+    with pytest.raises(ValueError, match="deadline"):
+        read_record(tmp_path / "legacy-dl.json")
+
+    bad_big = json.loads(json.dumps(legacy_raw))
+    bad_big["results"][0]["outcome"] = "Failed"
+    bad_big["results"][0]["issues"] = ["check-999999999999999999999"]
+    bad_big["results"] = [bad_big["results"][0]]
+    (tmp_path / "legacy-big.json").write_text(json.dumps(bad_big), encoding="utf-8")
+    with pytest.raises(ValueError):
+        read_record(tmp_path / "legacy-big.json")
+
+    # 3. JSON Schema checks (issue #17): trailing newline, unexpanded run design, contradictory passed exploration.
+    exp_schema = json.loads((ROOT / "spec/experiment.schema.json").read_bytes())
+    run_schema = json.loads((ROOT / "spec/run.schema.json").read_bytes())
+    explore_schema = json.loads((ROOT / "spec/explore.schema.json").read_bytes())
+    reg = Registry().with_resources(
+        [
+            ("experiment.schema.json", Resource.from_contents(exp_schema)),
+            ("run.schema.json", Resource.from_contents(run_schema)),
+        ]
+    )
+    exp_val = Draft202012Validator(exp_schema)
+    run_val = Draft202012Validator(run_schema, registry=reg)
+    explore_val = Draft202012Validator(explore_schema, registry=reg)
+
+    assert list(exp_val.iter_errors({**base_def, "deadline_ms": 1000, "name": "bad\n"}))
+    bad_run = json.loads(json.dumps(raw))
+    del bad_run["design"]["max_calls"]
+    assert list(run_val.iter_errors(bad_run))
+    bad_run2 = json.loads(json.dumps(raw))
+    bad_run2["results"][0]["events"][0]["rule"] = 1
+    assert list(run_val.iter_errors(bad_run2))
+
+    ex_doc = json.loads((ROOT / "conformance/explore-model.json").read_bytes())
+    assert not list(explore_val.iter_errors(ex_doc))
+    assert list(
+        explore_val.iter_errors({**ex_doc, "verdict": "passed", "complete": False})
+    )
+    bad_delay_cand = json.loads(json.dumps(ex_doc))
+    bad_delay_cand["candidates"][0]["faults"][0]["kind"] = "delay"
+    assert list(explore_val.iter_errors(bad_delay_cand))
+
+
+def test_cli_strict_dry_run_pool_cardinality_and_report_directory_guards(tmp_path):
+    import subprocess
+    import sys
+
+    from perturb.reporting import report, report_pool
+    from perturb.scenarios import builtin
+
+    refund_path = ROOT / "experiments/refund.json"
+    for bad_args in (
+        [
+            "run",
+            str(refund_path),
+            "--dry-run",
+            "--variant",
+            "broken",
+            "--variant",
+            "fixed",
+        ],
+        ["run", str(refund_path), "--dry-run", "--var", "fixed"],
+        ["run", str(refund_path), "--dry-run", "--seed", "1_0"],
+        ["run", str(refund_path), "--dry-run", "--manifest", "bad"],
+        ["run", str(refund_path), "--dry-run", "--manifest", "invalid label=yes"],
+        ["pool", *[str(tmp_path / f"missing-{i}.json") for i in range(101)]],
+    ):
+        proc = subprocess.run(
+            [sys.executable, "-m", "perturb.cli", *bad_args],
+            capture_output=True,
+            text=True,
+        )
+        assert proc.returncode == 2, (
+            bad_args,
+            proc.returncode,
+            proc.stdout,
+            proc.stderr,
+        )
+        if bad_args[0] == "pool":
+            assert "1 to 100" in proc.stderr
+
+    # Both report() and report_pool() refuse a folder that holds explore.json.
+    plan = Experiment.load(refund_path)
+    workload, ops = builtin("refund", "fixed")
+    res = asyncio.run(run(plan, workload, target="refund", operations=ops))
+    explore_dir = tmp_path / "explored"
+    explore_dir.mkdir()
+    (explore_dir / "explore.json").write_text("{}", encoding="utf-8")
+    with pytest.raises(ValueError, match="explore.json"):
+        report(res, explore_dir)
+    with pytest.raises(ValueError, match="exploration"):
+        report_pool([res], explore_dir)

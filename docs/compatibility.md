@@ -41,6 +41,12 @@ Readers use case-sensitive keys and reject unknown fields. A new required field,
 
 1.9 adds Python's `perturb.adapters.a2a.WireTransport` and C#'s `Perturb.Adapters.A2AWireHandler`, which fail the messages of an Agent2Agent client to named remote agents on its HTTP traffic, and their custom kind `task_failed`, enabled with `perturb.adapters.a2a.INTERVENTIONS` or `A2AWireHandler.Faults` ([ADR 0017](adr/0017-faults-on-a2a-traffic.md)). Exploration offers `task_failed` on every message through them. Definitions, records and `explore.json` keep their shape, and nothing existing changed signature. The scripted models of the reference Agent Framework hosts, which are not shipped, now also read a tool result that contains `failed` as a failure, and the hosts pin `a2a-sdk` 1.4.1, `agent-framework-a2a` 1.0.0b261215 and `httpx` 0.29.0 in Python, and `Microsoft.Agents.AI.A2A` 1.29.0-rc1 and `A2A.AspNetCore` 1.0.0-preview4 in .NET.
 
+### Evidence corrections after 1.9 (unreleased)
+
+No experiment definition, run outcome, event, public signature or record shape changes. Readers accept records where a built-in `fail`, `timeout` or `replace` prevented later eligible rules on that call from firing. They still enforce the required prefix. A custom handler's return cannot be reconstructed; see [known limitations](known-limitations.md).
+
+Regenerate derived explorations rather than editing them. With passing controls but no candidates, `complete` can be true but the verdict changes from `passed` to `incomplete` (exit 3). The exploration schema rejects an empty pass. If a signal escaped before all candidate rules fired, that treatment now counts as missed, not failed for the combination. This can remove a finding and expose candidates previously pruned. The underlying failed arm remains `unhandled`. CI must check the verdict, not just `complete` or the absence of findings.
+
 ## Migrating from 0.1.0
 
 1. Old definitions run unchanged. A `v1alpha1` definition executes under v1 with the default 300,000 ms deadline and produces a v1 record. `perturb validate` marks it as legacy.

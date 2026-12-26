@@ -2,13 +2,15 @@
 
 from __future__ import annotations
 
+import asyncio
 import inspect
 from collections.abc import Awaitable, Callable, Mapping
 from typing import Any
 
 from agent_framework import FunctionInvocationContext, FunctionMiddleware, FunctionTool
 
-from ..engine import Receipt, Session
+from ..engine import ExperimentStopped, Receipt, Session
+from ..model import label
 
 Probe = Callable[[], object]
 Fixture = Callable[[str, Mapping[str, Any]], object]
@@ -43,7 +45,7 @@ class PerturbMiddleware(FunctionMiddleware):
         self._session = session
         self._commits = dict(commits or {})
         self._fixtures = dict(fixtures or {})
-        self._agent = agent
+        self._agent = label(agent)
         missing = sorted(
             name
             for name, kind in session.operations.items()
@@ -93,18 +95,32 @@ class PerturbMiddleware(FunctionMiddleware):
             probe = self._commits[name]
 
             async def write() -> Receipt[object]:
-                before = await _observe(probe)
+                before = await _observe(self._session, probe)
                 result = await invoke()
-                return Receipt(result, await _observe(probe) != before)
+                committed = await _changed(self._session, probe, before)
+                return Receipt(result, committed)
 
             context.result = await self._session.write(name, write, agent=self._agent)
 
 
-async def _observe(probe: Probe) -> object:
-    value = probe()
-    if inspect.isawaitable(value):
-        return await value
-    return value
+async def _observe(session: Session, probe: Probe) -> object:
+    try:
+        value = probe()
+        if inspect.isawaitable(value):
+            return await value
+        return value
+    except (asyncio.CancelledError, ExperimentStopped):
+        raise
+    except Exception as exc:
+        raise session._fail(exc) from None
+
+
+async def _changed(session: Session, probe: Probe, before: object) -> bool:
+    after = await _observe(session, probe)
+    try:
+        return bool(after != before)
+    except Exception as exc:
+        raise session._fail(exc) from None
 
 
 def _arguments(arguments: Any) -> Mapping[str, Any]:

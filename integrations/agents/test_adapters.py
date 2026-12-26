@@ -1121,3 +1121,260 @@ def test_a2a_wire_transport_checks_its_agents_probes_and_fixtures():
     ).results[1]
     assert treated.outcome == "Infrastructure Error"
     assert "WireTransport" in str(treated.error)
+
+
+def test_wave3_probe_latching_sse_utf8_gzip_stream_cleanup_and_a2a_url_parity():
+    import gzip
+
+    from perturb.adapters.mcp import INTERVENTIONS as MCP_INTERVENTIONS
+    from perturb.adapters.tools import instrument
+
+    # 1. Commit probe failure is latched even if caught by caller; tools.instrument allows unrelated writes.
+    async def probe_boom(session):
+        async def pay() -> str:
+            return "ok"
+
+        async def quote() -> str:
+            return "q"
+
+        # Wrapping read-only tool alone succeeds even though 'pay' is a write in operations.
+        [wrapped_quote] = instrument(session, [quote])
+        assert await wrapped_quote() == "q"
+
+        calls = 0
+
+        def bad_probe():
+            nonlocal calls
+            calls += 1
+            if calls == 2:
+                raise RuntimeError("ledger unavailable")
+            return 0
+
+        [wrapped_pay] = instrument(session, [pay], commits={"pay": bad_probe})
+        try:
+            await wrapped_pay()
+        except RuntimeError:
+            pass
+        return {"done": 1}
+
+    plan = replace(PLAN, faults=(Fault("pay", "delay", ms=1),))
+    res = asyncio.run(
+        run(
+            plan,
+            probe_boom,
+            target="adapters",
+            operations={"pay": "write", "quote": "read"},
+        )
+    )
+    assert res.results[0].outcome == "Infrastructure Error"
+
+    # 2. Non-model 200 text/event-stream and invalid UTF-8 fail closed; gzipped JSON rewrites cleanly.
+    for kind in ("truncate", "content_filter", "malformed_arguments"):
+        for path in ("/v1/chat/completions", "/v1/responses"):
+            for raw_body in (b"data: unrelated\n\n", b"data: \xff\xfe\n\n"):
+
+                async def bad_sse(session, p=path, body=raw_body):
+                    def handler(request: httpx2.Request) -> httpx2.Response:
+                        return httpx2.Response(
+                            200,
+                            headers={"content-type": "text/event-stream"},
+                            content=body,
+                            request=request,
+                        )
+
+                    transport = FaultTransport(session, httpx2.MockTransport(handler))
+                    async with httpx2.AsyncClient(transport=transport) as client:
+                        try:
+                            await client.post(f"https://offline.invalid{p}", json={})
+                        except Exception:  # noqa: BLE001
+                            pass
+                    return {"done": 1}
+
+                r = execute(
+                    replace(PLAN, faults=(Fault("model", kind),)),
+                    bad_sse,
+                    {"model": "call"},
+                )
+                assert r.results[1].outcome == "Infrastructure Error", (
+                    kind,
+                    path,
+                    raw_body,
+                )
+
+    async def gzipped_json(session):
+        payload = json.dumps(
+            {
+                "choices": [
+                    {
+                        "message": {"role": "assistant", "content": "abcd"},
+                        "finish_reason": "stop",
+                    }
+                ]
+            }
+        ).encode()
+
+        def handler(request: httpx2.Request) -> httpx2.Response:
+            return httpx2.Response(
+                200,
+                headers={
+                    "content-type": "application/json",
+                    "content-encoding": "gzip",
+                },
+                content=gzip.compress(payload),
+                request=request,
+            )
+
+        transport = FaultTransport(session, httpx2.MockTransport(handler))
+        async with httpx2.AsyncClient(transport=transport) as client:
+            resp = await client.post(
+                "https://offline.invalid/v1/chat/completions", json={}
+            )
+            text = resp.json()["choices"][0]["message"]["content"]
+            return {"done": int(text == ("ab" if session.treatment else "abcd"))}
+
+    gz = execute(
+        replace(PLAN, faults=(Fault("model", "truncate"),)),
+        gzipped_json,
+        {"model": "call"},
+    )
+    assert gz.verdict == "passed"
+
+    # 3. Cut stream body read failure closes stream and records error_note.
+    closed: list[bool] = []
+
+    class BrokenStream(httpx2.AsyncByteStream):
+        async def __aiter__(self):
+            raise httpx2.ReadError("broken body")
+            yield b""  # pragma: no cover
+
+        async def aclose(self) -> None:
+            closed.append(True)
+
+    async def broken_cut(session):
+        def handler(request: httpx2.Request) -> httpx2.Response:
+            return httpx2.Response(200, stream=BrokenStream(), request=request)
+
+        transport = FaultTransport(
+            session, httpx2.MockTransport(handler), error_note="provider_error"
+        )
+        async with httpx2.AsyncClient(transport=transport) as client:
+            try:
+                response = await client.post(
+                    "https://offline.invalid/v1/chat/completions", json={}
+                )
+                await response.aread()
+            except httpx2.ReadError:
+                pass
+        return {"done": 1}
+
+    cut_err = execute(
+        replace(PLAN, faults=(Fault("model", "cut"),)), broken_cut, {"model": "call"}
+    )
+    assert cut_err.verdict == "passed"
+    assert len(closed) >= 2
+    assert any(
+        e.kind == "note" and e.name == "provider_error"
+        for e in cut_err.results[1].events
+    )
+
+    # 4. Eager agent validation + A2A URL normalization (non-ASCII, dot-segments, non-HTTP passthrough).
+    async def a2a_urls(session):
+        with pytest.raises(ValueError):
+            FaultTransport(
+                session,
+                httpx2.MockTransport(lambda r: httpx2.Response(200)),
+                agent="bad agent",
+            )
+        with pytest.raises(ValueError):
+            WireTransport(
+                session,
+                httpx2.MockTransport(lambda r: httpx2.Response(200)),
+                agent="bad agent",
+            )
+        with pytest.raises(ValueError):
+            A2AWireTransport(
+                session,
+                httpx2.MockTransport(lambda r: httpx2.Response(200)),
+                agents={"http://agents.test/pay": "pay"},
+                agent="bad agent",
+            )
+
+        def inner(request: httpx2.Request) -> httpx2.Response:
+            return httpx2.Response(200, json={"jsonrpc": "2.0", "id": 1, "result": {}})
+
+        wire = A2AWireTransport(
+            session,
+            httpx2.MockTransport(inner),
+            agents={
+                "http://agents.test/\u30ab\u30fc\u30c8": "pay",
+                "http://agents.test/stage/../quote": "quote",
+            },
+        )
+        body = {
+            "jsonrpc": "2.0",
+            "id": 1,
+            "method": "SendMessage",
+            "params": {"message": {"role": "ROLE_USER", "parts": []}},
+        }
+        async with httpx2.AsyncClient(transport=wire) as client:
+            r1 = await client.post("http://agents.test/\u30ab\u30fc\u30c8", json=body)
+            r2 = await client.post("http://agents.test/stage/../quote", json=body)
+            # Non-HTTP scheme passes unobserved without ValueError.
+            dummy = httpx2.Request("POST", "ftp://other.invalid/x")
+            r3 = await wire.handle_async_request(dummy)
+            assert r3.status_code == 200
+            if session.treatment:
+                assert r1.status_code == 500 and r2.status_code == 500
+            else:
+                assert r1.status_code == 200 and r2.status_code == 200
+        return {"done": 1}
+
+    a2a_res = asyncio.run(
+        run(
+            replace(PLAN, faults=(Fault("pay", "fail"), Fault("quote", "fail"))),
+            a2a_urls,
+            target="adapters",
+            operations={"pay": "call", "quote": "call"},
+            interventions=A2A,
+        )
+    )
+    assert a2a_res.verdict == "passed"
+
+    # 5. MCP session_lost + replace composition parity (0 sends, 404).
+    mcp_sent: list[int] = []
+
+    async def mcp_composed(session):
+        def server(request: httpx2.Request) -> httpx2.Response:
+            mcp_sent.append(1)
+            return httpx2.Response(200, json={"jsonrpc": "2.0", "id": 1, "result": {}})
+
+        wire = WireTransport(session, httpx2.MockTransport(server))
+        req = {
+            "jsonrpc": "2.0",
+            "id": 1,
+            "method": "tools/call",
+            "params": {"name": "quote", "arguments": {}},
+        }
+        async with httpx2.AsyncClient(transport=wire) as client:
+            resp = await client.post("http://127.0.0.1/mcp", json=req)
+            if session.treatment:
+                assert resp.status_code == 404
+        return {"done": 1}
+
+    mcp_res = asyncio.run(
+        run(
+            replace(
+                PLAN,
+                faults=(
+                    Fault("quote", "session_lost"),
+                    Fault("quote", "replace", value="v"),
+                ),
+            ),
+            mcp_composed,
+            target="adapters",
+            operations={"quote": "read"},
+            interventions=MCP_INTERVENTIONS,
+        )
+    )
+    assert mcp_res.verdict == "passed"
+    assert len(mcp_sent) == 1  # control sent once; treatment sent zero times.

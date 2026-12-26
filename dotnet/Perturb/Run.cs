@@ -60,10 +60,13 @@ public sealed record Run(string ApiVersion, string Name, string Target, string V
         public int GetHashCode(Result obj) => HashCode.Combine(obj.Trial, obj.Arm, obj.Outcome);
     }
 
-    // Deserialize only contract members; [JsonIgnore] alone accepts silently supplied verdicts.
+    // Deserialize only contract members; [JsonIgnore] alone accepts silently supplied fields like error or verdict.
     // 1.0.0 wrote v1 records without the derived verdict, so it is optional for readers.
+    internal sealed record Row(int Trial, string Arm, string Outcome, IReadOnlyList<string> Issues,
+        IReadOnlyDictionary<string, int> Metrics, IReadOnlyList<TraceEvent> Events);
+
     internal sealed record Record(string ApiVersion, string Name, string Target, string Variant,
-        IReadOnlyList<Result> Results, JsonElement Design, JsonElement Manifest = default, JsonElement Verdict = default);
+        IReadOnlyList<Row> Results, JsonElement Design, JsonElement Manifest = default, JsonElement Verdict = default);
 
     [JsonIgnore]
     public bool Passed => Results.Count > 0 && Results.Count == 2 * Design.GetProperty("trials").GetInt32() &&
@@ -102,16 +105,29 @@ public sealed record Run(string ApiVersion, string Name, string Target, string V
     }
 
     /// <summary>The recorded design as an experiment, accepting the custom kinds it names.</summary>
-    internal Experiment Plan() => Experiment.Parse(Design.GetRawText(),
+    internal Experiment Plan() => Experiment.ParseElement(Design,
         Design.GetProperty("faults").EnumerateArray().Select(f => f.GetProperty("kind").GetString()!)
             .ToHashSet(StringComparer.Ordinal));
 
     /// <summary>The design as the current contract states it, so a legacy record compares with its migration.</summary>
     internal JsonElement ExecutableDesign() => Plan().Definition();
 
+    // Reject input with more JSON containers or values than any valid record has, before decoding:
+    // a small file of empty objects would otherwise allocate GBs during deserialization.
+    private static void WithinStructure(ReadOnlySpan<byte> utf8)
+    {
+        const int rows = 200, events = 2048, text = 40 * 128;
+        const int maxObjects = 64 + text + rows * (events + 2);
+        const int maxArrays = 64 + text + rows * 2;
+        const int maxValues = 8192 + text + rows * (events * 5 + 320);
+        if (utf8.Count((byte)'{') > maxObjects || utf8.Count((byte)'[') > maxArrays || utf8.Count((byte)',') > maxValues)
+            throw new FormatException("Record has more entries than a valid record can have.");
+    }
+
     public static Run Parse(ReadOnlySpan<byte> utf8)
     {
         if (utf8.Length > ByteLimit) throw new FormatException("Run exceeds 96 MiB.");
+        WithinStructure(utf8);
         var run = JsonSerializer.Deserialize(utf8, Json.Contract<Record>()) ?? throw new FormatException("Expected a run.");
         if (run.ApiVersion is not (Experiment.Version or Experiment.LegacyVersion) || run.Results.Count is < 1 or > 200)
             throw new FormatException("Invalid run version or result count.");
@@ -129,7 +145,7 @@ public sealed record Run(string ApiVersion, string Name, string Target, string V
                 || kind.ValueKind != JsonValueKind.String) throw new FormatException("Invalid rule.");
             kinds.Add(kind.GetString()!);
         }
-        var plan = Experiment.Parse(run.Design.GetRawText(), kinds);
+        var plan = Experiment.ParseElement(run.Design, kinds);
         if (plan.Name != run.Name || plan.Target != run.Target || plan.Hypothesis != "redacted"
             || !JsonElement.DeepEquals(plan.Definition(version: run.ApiVersion), run.Design)) throw new FormatException("Invalid design.");
         var manifest = new Dictionary<string, string>(StringComparer.Ordinal);
@@ -146,11 +162,15 @@ public sealed record Run(string ApiVersion, string Name, string Target, string V
         }
         int trial = 1;
         string arm = "control";
-        foreach (var row in run.Results)
+        var results = new List<Result>(run.Results.Count);
+        foreach (var raw in run.Results)
         {
-            if (row == null || trial > plan.Trials || row.Trial != trial || row.Arm != arm || arm == "ended")
+            if (raw == null) throw new FormatException("Invalid trial ordering.");
+            var row = new Result(raw.Trial, raw.Arm, raw.Outcome, raw.Issues, raw.Metrics, raw.Events);
+            if (trial > plan.Trials || row.Trial != trial || row.Arm != arm || arm == "ended")
                 throw new FormatException("Invalid trial ordering.");
             ValidateRow(row, plan, legacy);
+            results.Add(row);
             if (row.Outcome is "Aborted" or "Infrastructure Error") arm = "ended";
             else if (arm == "control" && row.Outcome == "Passed") arm = "treatment";
             else
@@ -161,7 +181,7 @@ public sealed record Run(string ApiVersion, string Name, string Target, string V
         }
         if (arm == "treatment" || (arm != "ended" && trial != plan.Trials + 1))
             throw new FormatException("Incomplete trial record.");
-        var parsed = new Run(run.ApiVersion, run.Name, run.Target, run.Variant, run.Results, run.Design)
+        var parsed = new Run(run.ApiVersion, run.Name, run.Target, run.Variant, results.AsReadOnly(), run.Design)
         {
             Manifest = new ReadOnlyDictionary<string, string>(manifest)
         };
@@ -183,6 +203,7 @@ public sealed record Run(string ApiVersion, string Name, string Target, string V
         int sequence = 0;
         TraceEvent? call = null;
         var schedule = new Schedule(plan, row.Trial, row.Arm == "treatment");
+        var reads = plan.Faults.Where(f => f.Kind == "replace").Select(f => f.Operation).ToFrozenSet(StringComparer.Ordinal);
         Queue<int> pending = new();
         int? loss = null;
         bool injected = false;
@@ -222,6 +243,7 @@ public sealed record Run(string ApiVersion, string Name, string Target, string V
             if (e.Kind == "commit")
             {
                 if (pending.Count != 0) throw new FormatException("Commit without a matching dispatch.");
+                if (reads.Contains(e.Name)) throw new FormatException("Commit cannot follow a read operation.");
                 if (call != null && deferred)
                 {
                     held.Add((call, loss));
@@ -237,6 +259,8 @@ public sealed record Run(string ApiVersion, string Name, string Target, string V
                     // The oldest deferred call of this operation and agent resumes first.
                     int match = held.FindIndex(h => h.Call.Name == e.Name && h.Call.Agent == e.Agent);
                     if (match < 0) throw new FormatException("Commit without a matching dispatch.");
+                    // An intervening non-deferred call must have finished before a held call resumed.
+                    call = null;
                     owedRule = held[match].Loss;
                     held.RemoveAt(match);
                 }
@@ -256,7 +280,11 @@ public sealed record Run(string ApiVersion, string Name, string Target, string V
                 schedule.Applications[index]++;
                 if (afterCommit) (owed, owedRule) = (false, null);
                 if (rule.Kind == "defer") deferred = true;
-                if (rule.Kind is "fail" or "timeout" or "replace") (call, deferred) = (null, false);
+                if (rule.Kind is "fail" or "timeout" or "replace")
+                {
+                    pending.Clear();
+                    (call, deferred) = (null, false);
+                }
                 injected = true;
             }
             else if (e.Rule != 0) throw new FormatException("Unexpected rule.");
@@ -271,6 +299,10 @@ public sealed record Run(string ApiVersion, string Name, string Target, string V
                 _ => "Failed"
             };
             if (row.Outcome != outcome || row.Metrics.Count != 0) throw new FormatException("Invalid incomplete row.");
+            if (row.Issues is ["deadline"] && legacy)
+                throw new FormatException("Legacy v1alpha1 records cannot contain deadline aborts.");
+            if (row.Issues is ["unhandled"] && (row.Arm != "treatment" || !injected))
+                throw new FormatException("Unhandled signal requires an injected treatment arm.");
             return;
         }
         if (pending.Count != 0 || owed) throw new FormatException("A completed arm cannot end before its selected injections.");
@@ -289,22 +321,35 @@ public sealed record Run(string ApiVersion, string Name, string Target, string V
             for (int i = 1; i <= plan.Faults.Count; i++)
                 if (!row.Events.Any(e => e.Rule == i)) expectedIssues.Add($"miss-{i}");
         var declared = new List<string>();
+        bool seenMiss = false;
+        int lastCheck = 0, lastMiss = 0;
         foreach (var issue in row.Issues)
         {
             if (issue == null || issue.Split('-') is not [var kind, var text] || text.StartsWith('0')
                 || !int.TryParse(text, System.Globalization.NumberStyles.None, null, out int n) || n <= 0)
                 throw new FormatException("Invalid issue.");
             int count = kind == "miss" ? plan.Faults.Count : plan.Checks.Count;
-            // 0.1.0 numbered unnamed evaluators after the checks; only legacy records may refer past them.
-            if (n > count && (kind == "miss" || !legacy)) throw new FormatException($"Issue {issue} refers to no declared rule or check.");
-            if (kind == "miss" || (n <= count && plan.Checks[n - 1].Kind != "evaluator")) declared.Add(issue);
-            switch (kind)
+            if (kind == "miss")
             {
-                case "check": failed = true; break;
-                case "missing": missing = true; break;
-                case "miss" when row.Arm == "treatment": missed = true; break;
-                default: throw new FormatException("Unknown issue.");
+                if (row.Arm != "treatment" || n > count || n <= lastMiss)
+                    throw new FormatException($"Invalid or out-of-order issue {issue}.");
+                seenMiss = true;
+                lastMiss = n;
+                missed = true;
             }
+            else if (kind is "check" or "missing")
+            {
+                if (seenMiss || n <= lastCheck)
+                    throw new FormatException($"Duplicate, conflicting or out-of-order issue {issue}.");
+                // 0.1.0 numbered unnamed evaluators after the checks; only legacy records may refer past them.
+                if (n > count && (!legacy || n > 256))
+                    throw new FormatException($"Issue {issue} refers to no declared rule or check.");
+                lastCheck = n;
+                if (kind == "check") failed = true;
+                else missing = true;
+            }
+            else throw new FormatException("Unknown issue.");
+            if (kind == "miss" || (n <= count && plan.Checks[n - 1].Kind != "evaluator")) declared.Add(issue);
         }
         var expected = failed ? "Failed" : missing ? "Inconclusive" : missed ? "Not Exercised" : "Passed";
         if (!declared.SequenceEqual(expectedIssues) || row.Outcome != expected || (row.Arm == "treatment" && !injected && !missed))

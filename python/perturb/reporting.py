@@ -41,10 +41,12 @@ _STATUS: tuple[Outcome, ...] = (
 
 def _verify(row: Trial, plan: Experiment, legacy: bool = False) -> None:
     schedule = _Schedule(plan, row.trial, row.arm == "treatment")
+    reads = frozenset(f.operation for f in plan.faults if f.kind == "replace")
     call = None
     last_commit = None
     pending: list[int] = []
     loss = None
+    injected = False
     # A call that `defer` let other calls pass can commit after them. `held`
     # keeps such calls, oldest first, with the response_loss each selected.
     deferred = False
@@ -77,6 +79,8 @@ def _verify(row: Trial, plan: Experiment, legacy: bool = False) -> None:
         elif event.kind == "commit":
             if pending:
                 raise ValueError("Commit must match a call")
+            if event.name in reads:
+                raise ValueError("Commit cannot follow a read operation")
             if call and deferred:
                 held.append((call, loss))
                 call = None
@@ -94,6 +98,8 @@ def _verify(row: Trial, plan: Experiment, legacy: bool = False) -> None:
                 )
                 if match is None:
                     raise ValueError("Commit must match a call")
+                # An intervening non-deferred call must have finished before a held call resumed.
+                call = None
                 _, owed_rule = held.pop(match)
             owed_loss = owed_rule is not None
         elif event.kind == "inject":
@@ -113,11 +119,13 @@ def _verify(row: Trial, plan: Experiment, legacy: bool = False) -> None:
             ):
                 raise ValueError("Injection does not match schedule or phase")
             schedule.hits[index] += 1
+            injected = True
             if fault.kind == "response_loss":
                 owed_loss, owed_rule = False, None
             if fault.kind == "defer":
                 deferred = True
             if fault.kind in ("fail", "timeout", "replace"):
+                pending.clear()
                 call, deferred = None, False
         last_commit = event if event.kind == "commit" else None
     incomplete = {
@@ -129,6 +137,10 @@ def _verify(row: Trial, plan: Experiment, legacy: bool = False) -> None:
     if row.issues in incomplete:
         if row.outcome != incomplete[row.issues] or row.metrics:
             raise ValueError("Invalid incomplete result")
+        if row.issues == ("deadline",) and legacy:
+            raise ValueError("Legacy v1alpha1 records cannot contain deadline aborts")
+        if row.issues == ("unhandled",) and (row.arm != "treatment" or not injected):
+            raise ValueError("Unhandled signal requires an injected treatment arm")
         return
     if pending or owed_loss:
         raise ValueError("A completed arm cannot end before its selected injections")
@@ -136,15 +148,29 @@ def _verify(row: Trial, plan: Experiment, legacy: bool = False) -> None:
         plan, row.events, row.metrics, treatment=row.arm == "treatment"
     )
     declared = []
+    seen_miss = False
+    last_check = 0
+    last_miss = 0
     for issue in row.issues:
         kind, _, suffix = issue.partition("-")
         if kind not in ("miss", "check", "missing"):
             raise ValueError("Unrecognized issue")
         count = len(plan.faults) if kind == "miss" else len(plan.checks)
         number = int(suffix)
-        # 0.1.0 numbered unnamed evaluators after the checks; only legacy records may refer past them.
-        if number > count and (kind == "miss" or not legacy):
-            raise ValueError(f"Issue {issue} refers to no declared rule or check")
+        if kind == "miss":
+            if row.arm != "treatment" or number > count or number <= last_miss:
+                raise ValueError(f"Invalid or out-of-order issue {issue}")
+            seen_miss = True
+            last_miss = number
+        else:
+            if seen_miss or number <= last_check:
+                raise ValueError(
+                    f"Duplicate, conflicting or out-of-order issue {issue}"
+                )
+            # 0.1.0 numbered unnamed evaluators after the checks; only legacy records may refer past them.
+            if number > count and (not legacy or number > 256):
+                raise ValueError(f"Issue {issue} refers to no declared rule or check")
+            last_check = number
         # Evaluator verdicts are attested by the host that ran them.
         if kind == "miss" or (
             number <= count and plan.checks[number - 1].kind != "evaluator"
@@ -442,10 +468,9 @@ def _host(run: Run) -> dict[str, str]:
 
 
 def _repeats(runs: Sequence[Run]) -> bool:
-    # A repeated seed repeats every chance draw, so those trials are copies of
-    # one schedule rather than new samples of it.
-    seeds = [run.design.seed for run in runs]
-    return len(set(seeds)) < len(seeds) and any(
+    # Draws depend on seed % 10000, so congruent seeds repeat every chance draw.
+    residues = [run.design.seed % 10000 for run in runs]
+    return len(set(residues)) < len(residues) and any(
         f.chance < 10000 for f in runs[0].design.faults
     )
 
@@ -673,32 +698,51 @@ def exit_code(run: Run | Exploration) -> int:
     return {"passed": 0, "violation": 1, "incomplete": 3}[run.verdict]
 
 
-def _publish(directory: Path, outputs: dict[str, str]) -> None:
-    """Replace each output file whole, and remove a comparison or pool this set
+def _publish(
+    directory: Path,
+    outputs: dict[str, str],
+    *,
+    remove: Sequence[Path] = (),
+) -> None:
+    """Replace each output file whole, and remove stale derived files this set
     lacks, so a reused folder never mixes evidence from two invocations."""
-    staged = []
-    for name, content in outputs.items():
-        temporary = directory / f".{name}.{os.getpid()}.tmp"
-        temporary.write_text(content, encoding="utf-8")
-        staged.append((temporary, directory / name))
-    for derived in ("comparison.json", "pool.json"):
-        if derived not in outputs:
-            (directory / derived).unlink(missing_ok=True)
-    for temporary, final in staged:
-        os.replace(temporary, final)
+    import uuid
+
+    token = f"{os.getpid()}.{uuid.uuid4().hex[:8]}"
+    staged: list[tuple[Path, Path]] = []
+    try:
+        for name, content in outputs.items():
+            temporary = directory / f".{name}.{token}.tmp"
+            temporary.write_text(content, encoding="utf-8")
+            staged.append((temporary, directory / name))
+        for derived in ("comparison.json", "pool.json"):
+            if derived not in outputs:
+                (directory / derived).unlink(missing_ok=True)
+        for temporary, final in staged:
+            os.replace(temporary, final)
+        for stale in remove:
+            stale.unlink(missing_ok=True)
+    except BaseException:
+        for temporary, _ in staged:
+            temporary.unlink(missing_ok=True)
+        raise
 
 
 def report_pool(
     after: Sequence[Run], directory: Path, before: Sequence[Run] | None = None
 ) -> Pool:
     """Write pool.json for ``after`` and, with ``before``, comparison.json for the
-    two pools. A folder that holds a run record is refused rather than mixed."""
+    two pools. A folder that holds a run record or exploration is refused rather than mixed."""
     summary = pool(after)
     change = comparison(before, after) if before is not None else None
-    if (directory / "run.json").exists():
-        raise ValueError(
-            f"{directory} holds a run record; write the pool to another folder"
-        )
+    for evidence, label_name in (
+        ("run.json", "a run record"),
+        ("explore.json", "an exploration"),
+    ):
+        if (directory / evidence).exists():
+            raise ValueError(
+                f"{directory} holds {label_name}; write the pool to another folder"
+            )
     directory.mkdir(parents=True, exist_ok=True)
     outputs = {"pool.json": json.dumps(summary, indent=2)}
     if change is not None:
@@ -729,20 +773,24 @@ def report_exploration(exploration: Exploration, directory: Path) -> None:
     embedded = json.dumps(document, separators=(",", ":")).replace("<", r"\u003c")
     outputs["explore.html"] = template.replace("__PERTURB_DATA__", embedded)
     outputs["explore.json"] = json.dumps(document, indent=2)
-    for stale in directory.glob("finding-*.json"):
-        if (
-            re.fullmatch(r"finding-[0-9]+\.json", stale.name)
-            and stale.name not in outputs
-        ):
-            stale.unlink()
-    _publish(directory, outputs)
+    stale_findings = [
+        stale
+        for stale in directory.glob("finding-*.json")
+        if re.fullmatch(r"finding-[0-9]+\.json", stale.name)
+        and stale.name not in outputs
+    ]
+    _publish(directory, outputs, remove=stale_findings)
 
 
 def report(after: Run, directory: Path, before: Run | None = None) -> None:
     """Write report.html, junit.xml, run.json, stats.json and, with ``before``,
     comparison.json. Each file is replaced whole; a stale comparison or pool is
-    removed."""
+    removed. A folder that holds an exploration is refused rather than mixed."""
     change = comparison(before, after) if before else None
+    if (directory / "explore.json").exists():
+        raise ValueError(
+            f"{directory} holds explore.json; write the report to another folder"
+        )
     directory.mkdir(parents=True, exist_ok=True)
     template = files("perturb").joinpath("report.html").read_text(encoding="utf-8")
     document = after.document()

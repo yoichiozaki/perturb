@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <!-- CSP hashes cover the literal contents of the two executable scripts and style, with LF line endings. -->
-<meta http-equiv="Content-Security-Policy" content="default-src 'none'; base-uri 'none'; form-action 'none'; script-src 'sha256-sFb337aMZWuXnQCEek4c/nhZdYHvZafjKHGC+geaiig=' 'sha256-UpFt6NZlYy/n45jNnrV7OCN+JkiLgxU4TGGgBBXa5eE='; style-src 'sha256-YpyBMGU1eAGiaIps/9iuKO4iJklRtCyoUrnfFJ0LgwQ='">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; base-uri 'none'; form-action 'none'; script-src 'sha256-sFb337aMZWuXnQCEek4c/nhZdYHvZafjKHGC+geaiig=' 'sha256-fRC67tfc3RDbT09X6ZyIr/+FE4rPh2+P/mLGmqIv0A4='; style-src 'sha256-YpyBMGU1eAGiaIps/9iuKO4iJklRtCyoUrnfFJ0LgwQ='">
 <title>Experiment report · Perturb</title>
 <!--
 The visual design follows the Fluent 2 design system (https://fluent2.microsoft.design/).
@@ -660,6 +660,15 @@ function renderTrial() {
   for (const run of runs) $("detail").append(trialCard(run, id, keys));
 }
 
+function runPassed(run) {
+  if (run.verdict != null) return run.verdict === "passed";
+  const planned = 2 * run.design.trials;
+  return run.results.length === planned && run.results.every((row, i) =>
+    row.outcome === "Passed" && row.trial === Math.floor(i / 2) + 1 &&
+    row.arm === (i % 2 === 0 ? "control" : "treatment") &&
+    (i % 2 === 0 || row.events.some(event => event.kind === "inject")));
+}
+
 function renderChange() {
   const parts = [];
   const points = value => `${value > 0 ? "+" : ""}${(value * 100).toFixed(1)} pts`;
@@ -670,11 +679,15 @@ function renderChange() {
       : change.newcombe95
         ? `Change in treatment failure rate: ${points(change.difference)} · 95% Newcombe interval ${points(change.newcombe95[0])} to ${points(change.newcombe95[1])} · ${verdict}`
         : `Change in treatment failure rate: ${points(change.difference)} · ${verdict} (one observed pattern per side; no interval inferred)`;
-    // An improvement is shown as success only when the later run has no failure left.
-    const cleared = !after.results.some(row => row.outcome === "Failed");
-    const intent = change.verdict === "regressed" ? "error" : change.verdict === "insufficient" ? "warning"
+    // An improvement is shown as success only when the later run actually passed every planned arm.
+    const cleared = runPassed(after);
+    const intent = change.verdict === "regressed" ? "error"
+      : change.verdict === "insufficient" || (change.verdict === "improved" && !cleared) ? "warning"
       : change.verdict === "improved" && cleared ? "success" : "info";
     parts.push(message(text, intent));
+    if (!cleared && change.verdict === "improved") {
+      parts.push(message(`After run verdict is ${after.verdict ?? "incomplete"}: an improved failure rate does not pass the gate when planned arms are missing, incomplete or failed.`, "warning"));
+    }
     const paired = change.paired;
     if (paired && paired.verdict !== "insufficient") {
       const counts = `${paired.pairs} pairs by seed and trial: ${paired.before_only} failed only before, ${paired.after_only} only after, ${paired.both} on both sides`;

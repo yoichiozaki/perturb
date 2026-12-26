@@ -154,4 +154,27 @@ public sealed class StatisticsTests : IDisposable
         Assert.False(File.Exists(Path.Combine(root, "pool.json")));
         Assert.Contains("run record", Assert.Throws<ArgumentException>(() => Reports.WritePool(runs, root)).Message);
     }
+
+    [Fact]
+    public void SeedModulo10000CollisionWarnsAndSubnormalMcNemarRoundsOnce()
+    {
+        Run WithChance(int seed)
+        {
+            var plan = Experiment.Create("stats", "stats", "Seed collision.", [new Fault("op", "fail", Chance: 5000)],
+                [new Check("max", "count", 0)], trials: 2, seed: seed);
+            var rows = Record([1], 2, seed).Results;
+            return new Run(Experiment.Version, plan.Name, plan.Target, "custom", rows, plan.Definition(redact: true));
+        }
+        Assert.Contains("repeated_seed", Pool.Compute([WithChance(7), WithChance(10007)]).Warnings);
+        Assert.DoesNotContain("repeated_seed", Pool.Compute([WithChance(7), WithChance(8)]).Warnings);
+        // Exact single rounding into binary64 subnormal range for (7, 1078), matching Python Fraction.
+        Run[] beforeLarge = [.. Enumerable.Range(0, 11).Select(k =>
+            Record(k < 10 ? Enumerable.Range(1, 100) : Enumerable.Range(1, 78), 100, k + 1))];
+        Run[] afterLarge = [.. Enumerable.Range(0, 11).Select(k =>
+            Record(k == 10 ? Enumerable.Range(79, 7) : Array.Empty<int>(), 100, k + 1))];
+        var paired = Comparison.Compute(beforeLarge, afterLarge).Paired!;
+        Assert.Equal((1078, 7), (paired.BeforeOnly, paired.AfterOnly));
+        long bits = BitConverter.DoubleToInt64Bits(paired.McNemarP!.Value);
+        Assert.Equal(0x000133F309C0CE73L, bits);
+    }
 }

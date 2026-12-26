@@ -145,6 +145,8 @@ A definition has at most 100 trials. To bound rarer failures, run it several tim
 
 ## Search for the faults you did not plan
 
+Run the original experiment too. Exploration tries one effect per call site, not every combination you can write. No candidates means `incomplete`, not a pass. A recorded injection tells you the rule ran, not necessarily that the intended disruption reached the client. See [what a rule proves](docs/architecture/domain.md#what-a-rule-proves).
+
 A definition tests the faults you thought of. `perturb explore` tries the rest: it runs the definition once, lists every call the agent made, and runs one candidate per call and fault, then pairs of faults, against the definition's checks. A candidate that breaks a check is a finding, written out as a definition that reproduces it. [`experiments/explore/refund.json`](experiments/explore/refund.json) states only the safety rule, at most one refund:
 
 ```powershell
@@ -197,16 +199,17 @@ def refund_agent(check_before_retry: bool) -> Scenario:
             ledger.append("order-1")
             return Receipt(len(ledger), committed=True)
 
-        async def refund_status() -> bool:
-            return "order-1" in ledger
+        async def refund_status() -> str:
+            return "refunded" if "order-1" in ledger else "none"
 
         for _ in range(2):  # retry once when the refund call fails
             try:
                 await session.write("issue_refund", issue_refund)
                 break
             except Injected:
-                if check_before_retry and await session.read(
-                    "refund_status", refund_status
+                if (
+                    check_before_retry
+                    and await session.read("refund_status", refund_status) == "refunded"
                 ):
                     break
         return {"refunds": len(ledger)}

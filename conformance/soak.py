@@ -63,20 +63,32 @@ def judge(name, windows):
         before = statistics.median(w[key] for w in early)
         return statistics.median(w[key] for w in late) / before if before else 1.0
 
+    def available(key):
+        return all(w.get(key, -1) > 0 for w in (*early, *late))
+
+    not_measured = []
+    resident_growth = (
+        (
+            max(w["peak_resident_bytes"] for w in late)
+            - max(w["peak_resident_bytes"] for w in early)
+        )
+        / 2**20
+        if available("peak_resident_bytes")
+        else None
+    )
+    if resident_growth is None:
+        not_measured.append("peak_resident_bytes")
     summary = {
         "windows": len(windows),
         "iterations": sum(w["iterations"] for w in windows),
         "runs": sum(w["runs"] for w in windows),
         "retained_growth": growth("retained"),
         "retained_unit": windows[-1]["retained_unit"],
-        "resident_growth_mib": (
-            max(w["peak_resident_bytes"] for w in late)
-            - max(w["peak_resident_bytes"] for w in early)
-        )
-        / 2**20,
+        "resident_growth_mib": resident_growth,
         "cpu_ratio": ratio("cpu_ms"),
         "p50_ratio": ratio("p50_ms"),
         "p99_ms": max(w["p99_ms"] for w in late),
+        "not_measured": not_measured,
     }
     problems = []
     if summary["retained_growth"] > RETAINED[name]:
@@ -84,22 +96,26 @@ def judge(name, windows):
             f"retained memory grew by {summary['retained_growth']} "
             f"{summary['retained_unit']} (budget {RETAINED[name]})"
         )
-    if summary["resident_growth_mib"] * 2**20 > RESIDENT:
-        problems.append(
-            f"peak resident memory grew by {summary['resident_growth_mib']:.1f} MiB"
-        )
+    if resident_growth is not None and resident_growth * 2**20 > RESIDENT:
+        problems.append(f"peak resident memory grew by {resident_growth:.1f} MiB")
     for key in ("cpu_ratio", "p50_ratio"):
         if summary[key] > SLOWER:
             problems.append(f"{key} {summary[key]:.2f} exceeds {SLOWER}")
     if name == "python":
         if any(w["tasks"] for w in windows):
             problems.append("finished runs left asyncio tasks behind")
-        if max(w["threads"] for w in late) > max(w["threads"] for w in early):
-            problems.append("the thread count grew")
+        if available("threads"):
+            if max(w["threads"] for w in late) > max(w["threads"] for w in early):
+                problems.append("the thread count grew")
+        else:
+            not_measured.append("threads")
     else:
         if max(w["timers"] for w in late) > max(w["timers"] for w in early):
             problems.append("finished runs left timers behind")
         for key, slack in (("threads", 16), ("handles", 64)):
+            if not available(key):
+                not_measured.append(key)
+                continue
             if max(w[key] for w in late) > max(w[key] for w in early) + slack:
                 problems.append(f"the {key} count grew by more than {slack}")
     return problems, summary
@@ -116,33 +132,58 @@ def main():
     out = args.out
     out.mkdir(parents=True, exist_ok=True)
     started = {}
-    for name, command in HARNESSES.items():
-        argv = [
-            part.format(s=args.seconds, w=args.window) if "{" in part else part
-            for part in command
-        ]
-        log = (out / f"{name}.jsonl").open("w", encoding="utf-8")
-        errors = (out / f"{name}.err").open("w", encoding="utf-8")
-        started[name] = (subprocess.Popen(argv, stdout=log, stderr=errors), log, errors)
-    failed = False
-    for name, (process, log, errors) in started.items():
-        code = process.wait(timeout=args.seconds + 300)
-        log.close()
-        errors.close()
-        lines = (out / f"{name}.jsonl").read_text(encoding="utf-8").splitlines()
-        windows = [json.loads(line) for line in lines if line.strip()]
-        problems, summary = judge(name, windows)
-        if code:
-            error = (out / f"{name}.err").read_text(encoding="utf-8").strip()
-            problems.insert(0, f"exited with {code}: {error[-2000:]}")
-        print(name, windows[-1]["runtime"] if windows else "", json.dumps(summary))
-        for problem in problems:
-            print(f"  {name}: {problem}")
-        failed |= bool(problems)
+    try:
+        for name, command in HARNESSES.items():
+            argv = [
+                part.format(s=args.seconds, w=args.window) if "{" in part else part
+                for part in command
+            ]
+            log = (out / f"{name}.jsonl").open("w", encoding="utf-8")
+            errors = (out / f"{name}.err").open("w", encoding="utf-8")
+            started[name] = (
+                subprocess.Popen(argv, stdout=log, stderr=errors),
+                log,
+                errors,
+            )
+        failed = False
+        unmeasured = {}
+        for name, (process, log, errors) in started.items():
+            code = process.wait(timeout=args.seconds + 300)
+            log.close()
+            errors.close()
+            lines = (out / f"{name}.jsonl").read_text(encoding="utf-8").splitlines()
+            windows = [json.loads(line) for line in lines if line.strip()]
+            problems, summary = judge(name, windows)
+            if code:
+                error = (out / f"{name}.err").read_text(encoding="utf-8").strip()
+                problems.insert(0, f"exited with {code}: {error[-2000:]}")
+            if summary.get("not_measured"):
+                unmeasured[name] = summary["not_measured"]
+            print(name, windows[-1]["runtime"] if windows else "", json.dumps(summary))
+            for problem in problems:
+                print(f"  {name}: {problem}")
+            failed |= bool(problems)
+    finally:
+        for process, log, errors in started.values():
+            if process.poll() is None:
+                process.terminate()
+                try:
+                    process.wait(timeout=5)
+                except subprocess.TimeoutExpired:
+                    process.kill()
+                    process.wait()
+            log.close()
+            errors.close()
     if failed:
         print("Soak failed; the windows are in", out)
         return 1
-    print(f"Both runtimes held every budget for {args.seconds:g} s")
+    if unmeasured:
+        print(
+            f"Both runtimes held every measured budget for {args.seconds:g} s "
+            f"(not measured on this platform: {json.dumps(unmeasured)})"
+        )
+    else:
+        print(f"Both runtimes held every budget for {args.seconds:g} s")
     return 0
 
 

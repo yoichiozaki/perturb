@@ -206,8 +206,21 @@ def main():
         shutil.copytree(
             ROOT / "samples/dotnet", sample, ignore=shutil.ignore_patterns("bin", "obj")
         )
-        check("dotnet", "restore", "--source", DIST, cwd=sample)
-        native = check("dotnet", "run", "--no-restore", cwd=sample)
+        check(
+            "dotnet",
+            "restore",
+            "--source",
+            DIST,
+            f"-p:PerturbVersion={SDK_VERSION}",
+            cwd=sample,
+        )
+        native = check(
+            "dotnet",
+            "run",
+            "--no-restore",
+            f"-p:PerturbVersion={SDK_VERSION}",
+            cwd=sample,
+        )
         installed = (
             home
             / "python"
@@ -235,8 +248,21 @@ def main():
             sample,
             ignore=shutil.ignore_patterns("bin", "obj"),
         )
-        check("dotnet", "restore", "--source", DIST, cwd=sample)
-        native = check("dotnet", "run", "--no-restore", cwd=sample).splitlines()
+        check(
+            "dotnet",
+            "restore",
+            "--source",
+            DIST,
+            f"-p:PerturbVersion={SDK_VERSION}",
+            cwd=sample,
+        )
+        native = check(
+            "dotnet",
+            "run",
+            "--no-restore",
+            f"-p:PerturbVersion={SDK_VERSION}",
+            cwd=sample,
+        ).splitlines()
         assert native == first, (native, first)
         print("First-agent sample parity passed")
         adapter = home / "adapter"

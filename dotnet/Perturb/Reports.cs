@@ -22,6 +22,8 @@ public static class Reports
         ArgumentNullException.ThrowIfNull(after);
         ArgumentException.ThrowIfNullOrEmpty(directory);
         var comparison = before is null ? null : Comparison.Compute(before, after);
+        if (File.Exists(Path.Combine(directory, "explore.json")))
+            throw new ArgumentException($"{directory} holds explore.json; write the report to another folder.", nameof(directory));
         string template = Template("report.html");
         string data = JsonSerializer.Serialize(new Data(before, after, comparison), Web.Contract<Data>());
         var outputs = new List<(string Name, string Content)>
@@ -52,6 +54,8 @@ public static class Reports
         var comparison = before is null ? null : Comparison.Compute(before, after);
         if (File.Exists(Path.Combine(directory, "run.json")))
             throw new ArgumentException($"{directory} holds a run record; write the pool to another folder.", nameof(directory));
+        if (File.Exists(Path.Combine(directory, "explore.json")))
+            throw new ArgumentException($"{directory} holds an exploration; write the pool to another folder.", nameof(directory));
         var outputs = new List<(string Name, string Content)> { ("pool.json", pool.ToJson()) };
         if (comparison is not null) outputs.Add(("comparison.json", comparison.ToJson()));
         Publish(directory, outputs);
@@ -80,14 +84,15 @@ public static class Reports
             .ToList();
         outputs.Add(("explore.html", page));
         outputs.Add(("explore.json", exploration.ToJson()));
+        var staleFindings = new List<string>();
         if (Directory.Exists(directory))
             foreach (var stale in Directory.GetFiles(directory, "finding-*.json"))
             {
                 string name = Path.GetFileName(stale);
                 if (name.Length > 13 && name[8..^5].All(char.IsAsciiDigit) && !outputs.Any(o => o.Item1 == name))
-                    File.Delete(stale);
+                    staleFindings.Add(stale);
             }
-        Publish(directory, outputs);
+        Publish(directory, outputs, staleFindings);
     }
 
     private static string Template(string name)
@@ -109,20 +114,34 @@ public static class Reports
         return System.Text.Encoding.UTF8.GetString(buffer.ToArray());
     }
 
-    // Stage every file, remove a comparison or pool this set lacks, then replace each file whole.
-    private static void Publish(string directory, List<(string Name, string Content)> outputs)
+    // Stage every file with a unique suffix, replace each file whole, then remove stale derived files.
+    private static void Publish(string directory, List<(string Name, string Content)> outputs,
+        IReadOnlyList<string>? remove = null)
     {
         Directory.CreateDirectory(directory);
+        string token = $"{Environment.ProcessId}.{Guid.NewGuid():N}"[..Math.Min(24, $"{Environment.ProcessId}.".Length + 8)];
         var staged = new List<(string Temporary, string Final)>();
-        foreach (var (name, content) in outputs)
+        try
         {
-            string temporary = Path.Combine(directory, $".{name}.{Environment.ProcessId}.tmp");
-            File.WriteAllText(temporary, content);
-            staged.Add((temporary, Path.Combine(directory, name)));
+            foreach (var (name, content) in outputs)
+            {
+                string temporary = Path.Combine(directory, $".{name}.{token}.tmp");
+                File.WriteAllText(temporary, content);
+                staged.Add((temporary, Path.Combine(directory, name)));
+            }
+            foreach (var derived in new[] { "comparison.json", "pool.json" })
+                if (!outputs.Any(o => o.Name == derived)) File.Delete(Path.Combine(directory, derived));
+            foreach (var (temporary, final) in staged) File.Move(temporary, final, overwrite: true);
+            if (remove is not null)
+                foreach (var stale in remove) File.Delete(stale);
         }
-        foreach (var derived in new[] { "comparison.json", "pool.json" })
-            if (!outputs.Any(o => o.Name == derived)) File.Delete(Path.Combine(directory, derived));
-        foreach (var (temporary, final) in staged) File.Move(temporary, final, overwrite: true);
+        catch
+        {
+            foreach (var (temporary, _) in staged)
+                try { File.Delete(temporary); }
+                catch (IOException) { }
+            throw;
+        }
     }
 
     /// <summary>One line for an arm: its outcome and what each issue means.</summary>

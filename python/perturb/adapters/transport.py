@@ -160,7 +160,7 @@ class FaultTransport(Generic[Req, Resp]):
         self._session = session
         self._inner = inner
         self._operation = operation
-        self._agent = agent
+        self._agent = label(agent)
         self._error_note = None if error_note is None else label(error_note)
 
     async def _send(self, request: Req) -> Resp:
@@ -188,7 +188,7 @@ class FaultTransport(Generic[Req, Resp]):
                 offers=_OFFERS if flight.api is None else _MODEL_OFFERS,
             )
             if flight.effect == "cut":
-                return await _cut(request, response)
+                return await self._cut(request, response)
             if flight.effect in _REWRITES and flight.api is not None:
                 return await self._rewrite(request, response, flight)
             return response
@@ -247,8 +247,15 @@ class FaultTransport(Generic[Req, Resp]):
         real: Any = response
         if not 200 <= real.status_code < 300 or flight.api is None:
             return response
-        await real.aread()
-        await real.aclose()
+        try:
+            try:
+                await real.aread()
+            except Exception:
+                if self._error_note is not None:
+                    self._session.note(self._error_note, agent=self._agent)
+                raise
+        finally:
+            await real.aclose()
         media = real.headers.get("content-type", "")
         try:
             body = _rewritten(str(flight.effect), flight.api, media, real.content)
@@ -277,40 +284,46 @@ class FaultTransport(Generic[Req, Resp]):
             ),
         )
 
+    async def _cut(self, request: Req, response: Resp) -> Resp:
+        """The real response, whose raw body stops halfway with a dropped connection."""
+        lib = _library(request)
+        real: Any = response
+        try:
+            try:
+                body = b"".join([chunk async for chunk in real.stream])
+            except Exception:
+                if self._error_note is not None:
+                    self._session.note(self._error_note, agent=self._agent)
+                raise
+        finally:
+            await real.aclose()
+        kept = body[: len(body) // 2]
+
+        class Cut(lib.AsyncByteStream):  # type: ignore[misc,name-defined]
+            async def __aiter__(self) -> Any:
+                if kept:
+                    yield kept
+                raise lib.RemoteProtocolError(
+                    "Perturb cut the response body: the connection closed early",
+                    request=request,
+                )
+
+        return cast(
+            Resp,
+            lib.Response(
+                real.status_code,
+                headers=real.headers,
+                stream=Cut(),
+                request=request,
+                extensions=real.extensions,
+            ),
+        )
+
 
 def _library(request: object) -> Any:
     # The request type belongs to the client library (httpx or httpx2), even
     # when the inner transport is a wrapper defined elsewhere.
     return importlib.import_module(type(request).__module__.partition(".")[0])
-
-
-async def _cut(request: object, response: Resp) -> Resp:
-    """The real response, whose raw body stops halfway with a dropped connection."""
-    lib = _library(request)
-    real: Any = response
-    body = b"".join([chunk async for chunk in real.stream])
-    await real.aclose()
-    kept = body[: len(body) // 2]
-
-    class Cut(lib.AsyncByteStream):  # type: ignore[misc,name-defined]
-        async def __aiter__(self) -> Any:
-            if kept:
-                yield kept
-            raise lib.RemoteProtocolError(
-                "Perturb cut the response body: the connection closed early",
-                request=request,
-            )
-
-    return cast(
-        Resp,
-        lib.Response(
-            real.status_code,
-            headers=real.headers,
-            stream=Cut(),
-            request=request,
-            extensions=real.extensions,
-        ),
-    )
 
 
 # What the rewriting kinds make of a model response. truncate: the real one as if
@@ -482,6 +495,11 @@ class _Block:
 def _chunks(blocks: list[_Block], stop: _Stop) -> None:
     """Chat Completions chunks: the kept part of each choice's deltas, then the
     stop."""
+    if not any(
+        block.data is not None and isinstance(block.data.get("choices"), list)
+        for block in blocks
+    ):
+        raise ValueError("a Chat Completions stream has choices")
     texts: dict[object, list[str]] = {}
     for block in blocks:
         for choice in _choices(block):
@@ -542,6 +560,11 @@ def _delta(choice: dict[str, Any]) -> dict[str, Any]:
 def _events(blocks: list[_Block], stop: _Stop) -> None:
     """Responses events: no function calls, the kept part of the text, then
     incomplete."""
+    if not any(
+        isinstance(block.type, str) and block.type.startswith("response.")
+        for block in blocks
+    ):
+        raise ValueError("a Responses stream has response events")
     dropped: set[int] = set()
     for block in blocks:
         data = block.data
@@ -653,6 +676,11 @@ def _malformed_response(document: dict[str, Any]) -> dict[str, Any]:
 
 def _malformed_chunks(blocks: list[_Block]) -> None:
     """Chat Completions chunks: half of each tool call's argument deltas."""
+    if not any(
+        block.data is not None and isinstance(block.data.get("choices"), list)
+        for block in blocks
+    ):
+        raise ValueError("a Chat Completions stream has choices")
     fragments = [
         ((choice.get("index", 0), key), function)
         for block in blocks
@@ -672,6 +700,11 @@ def _malformed_chunks(blocks: list[_Block]) -> None:
 def _malformed_events(blocks: list[_Block]) -> None:
     """Responses events: half of each function call's argument deltas, repeated
     by its done events and the final response."""
+    if not any(
+        isinstance(block.type, str) and block.type.startswith("response.")
+        for block in blocks
+    ):
+        raise ValueError("a Responses stream has response events")
     deltas = [
         block.data
         for block in blocks

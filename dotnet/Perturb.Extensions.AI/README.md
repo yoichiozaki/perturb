@@ -9,7 +9,10 @@ using Perturb.Extensions.AI;
 
 // Inside IScenario.ExecuteAsync(Trial trial, CancellationToken cancellationToken):
 var tools = trial.Instrument(
-    [AIFunctionFactory.Create(LookupOrder), AIFunctionFactory.Create(IssueRefund)],
+    [
+        AIFunctionFactory.Create(LookupOrder, name: "lookup_order"),
+        AIFunctionFactory.Create(IssueRefund, name: "issue_refund"),
+    ],
     commits: new Dictionary<string, CommitProbe> { ["issue_refund"] = _ => new(ledger.Count) });
 
 // Model calls: every HTTP attempt, including SDK retries, is one "model" invocation.

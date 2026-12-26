@@ -13,18 +13,27 @@ the JSON-RPC binding of A2A protocol 1.0.
 
 from __future__ import annotations
 
+import asyncio
 import importlib
 import inspect
 import json
+import re
 import uuid
 from collections.abc import Callable, Mapping
 from contextvars import ContextVar
 from types import TracebackType
 from typing import Any, Generic, Literal, Protocol, TypeVar, cast
-from urllib.parse import urlsplit
+from urllib.parse import quote, urlsplit
 
-from ..engine import FaultContext, Injected, Intervention, Receipt, Session
-from ..model import Capability
+from ..engine import (
+    ExperimentStopped,
+    FaultContext,
+    Injected,
+    Intervention,
+    Receipt,
+    Session,
+)
+from ..model import Capability, label
 
 # The adapters do not depend on each other, so these repeat those of the tool, HTTP
 # and MCP adapters.
@@ -49,11 +58,24 @@ def _library(request: object) -> Any:
     return importlib.import_module(type(request).__module__.partition(".")[0])
 
 
-async def _observe(probe: Probe) -> object:
-    value = probe()
-    if inspect.isawaitable(value):
-        return await value
-    return value
+async def _observe(session: Session, probe: Probe) -> object:
+    try:
+        value = probe()
+        if inspect.isawaitable(value):
+            return await value
+        return value
+    except (asyncio.CancelledError, ExperimentStopped):
+        raise
+    except Exception as exc:
+        raise session._fail(exc) from None
+
+
+async def _changed(session: Session, probe: Probe, before: object) -> bool:
+    after = await _observe(session, probe)
+    try:
+        return bool(after != before)
+    except Exception as exc:
+        raise session._fail(exc) from None
 
 
 # The methods that send a remote agent a message, in protocol 1.0 and 0.3.
@@ -90,16 +112,66 @@ INTERVENTIONS: Mapping[str, Intervention] = {"task_failed": _fail_task}
 _OFFERS = frozenset(INTERVENTIONS)
 
 
+_PCT = re.compile(r"%[0-9a-fA-F]{2}")
+
+
+def _remove_dot_segments(path: str) -> str:
+    """RFC 3986 section 5.2.4 dot-segment removal, matching httpx and .NET Uri."""
+    inp = path
+    out: list[str] = []
+    while inp:
+        if inp.startswith("../"):
+            inp = inp[3:]
+        elif inp.startswith("./"):
+            inp = inp[2:]
+        elif inp.startswith("/./"):
+            inp = "/" + inp[3:]
+        elif inp == "/.":
+            inp = "/"
+        elif inp.startswith("/../"):
+            inp = "/" + inp[4:]
+            if out:
+                out.pop()
+        elif inp == "/..":
+            inp = "/"
+            if out:
+                out.pop()
+        elif inp in (".", ".."):
+            inp = ""
+        else:
+            if inp.startswith("/"):
+                end = inp.find("/", 1)
+            else:
+                end = inp.find("/")
+            if end == -1:
+                out.append(inp)
+                inp = ""
+            else:
+                out.append(inp[:end])
+                inp = inp[end:]
+    return "".join(out)
+
+
 def _endpoint(url: str) -> tuple[str, str, int, str]:
-    """An endpoint as the scheme, host, port and path, without a trailing slash."""
+    """An endpoint as the scheme, host, port and canonical path, without a trailing slash."""
     parts = urlsplit(url)
     scheme = parts.scheme.lower()
     if scheme not in ("http", "https") or not parts.hostname:
         raise ValueError(
             f"An A2A agent needs an absolute http or https URL, not {url!r}"
         )
-    port = parts.port or (443 if scheme == "https" else 80)
-    return scheme, parts.hostname.lower(), port, parts.path.rstrip("/")
+    port = (443 if scheme == "https" else 80) if parts.port is None else parts.port
+    normalized = _remove_dot_segments(parts.path)
+    encoded = quote(normalized, safe="/:@!$&'()*+,;=-._~%")
+    canonical = _PCT.sub(lambda m: m.group(0).upper(), encoded).rstrip("/")
+    return scheme, parts.hostname.lower(), port, canonical
+
+
+def _try_endpoint(url: str) -> tuple[str, str, int, str] | None:
+    try:
+        return _endpoint(url)
+    except ValueError:
+        return None
 
 
 class WireTransport(Generic[Req, Resp]):
@@ -178,11 +250,12 @@ class WireTransport(Generic[Req, Resp]):
         self._endpoints = endpoints
         self._commits = commits
         self._fixtures = fixtures
-        self._agent = agent
+        self._agent = label(agent)
 
     async def handle_async_request(self, request: Req) -> Resp:
         real: Any = request
-        name = self._endpoints.get(_endpoint(str(real.url)))
+        endpoint = _try_endpoint(str(real.url))
+        name = None if endpoint is None else self._endpoints.get(endpoint)
         message = None if name is None else await _message(real)
         if name is None or message is None:
             return await self._inner.handle_async_request(request)
@@ -246,9 +319,14 @@ class WireTransport(Generic[Req, Resp]):
             probe = self._commits[name]
 
             async def write() -> Receipt[Resp]:
-                before = await _observe(probe)
+                before = await _observe(session, probe)
                 response = await send()
-                return Receipt(response, await _observe(probe) != before)
+                try:
+                    committed = await _changed(session, probe, before)
+                except BaseException:
+                    await cast(Any, response).aclose()
+                    raise
+                return Receipt(response, committed)
 
             receipt = await session._dispatch(
                 name, agent, write, "write", offers=_OFFERS

@@ -25,7 +25,9 @@ Optional adapters:
 |---|---|---|
 | `agent-framework` | `perturb.adapters.agent_framework` | `PerturbMiddleware` routes Microsoft Agent Framework tool calls through a session |
 | (none) | `perturb.adapters.tools` | `instrument` wraps plain async tool functions for the OpenAI Agents SDK, LangGraph and other frameworks that build tools from functions |
-| `http` | `perturb.adapters.transport` | `FaultTransport` injects 429/500/503 and read timeouts under httpx-based model SDKs |
+| `http` | `perturb.adapters.transport` | `FaultTransport` injects HTTP status errors (`rate_limit`, `server_error`, `overloaded`, `prompt_filter`), read timeouts, stream `cut`, and model response rewrites (`truncate`, `malformed_arguments`, `content_filter`) under httpx-based model SDKs |
+| (none) | `perturb.adapters.mcp` | `operations` derives tool capabilities from MCP annotations; `WireTransport` fails MCP Streamable HTTP tool calls including `session_lost` |
+| (none) | `perturb.adapters.a2a` | `WireTransport` fails A2A protocol 1.0 JSON-RPC messages including `task_failed` |
 | (pytest) | `perturb.adapters.pytest_plugin` | `perturb_report` fixture and `--perturb-out`, loaded automatically |
 
 Command line: `perturb init | validate | run | compare | pool | explore | report | replay`. `compare` adds a paired analysis of the trials two runs share; `pool` combines runs of one definition with different seeds (`run --seed N`), so more than 100 trials can bound a rare failure. `explore` puts faults on every call the agent makes, alone and in pairs, and writes each minimal fault set that breaks a check as a definition that reproduces it, with `explore.html`, a standalone report of the search; in code, `explore(plan, scenario, target=..., operations=...)` and `perturb.reporting.report_exploration`. See the project repository for the contract, documentation and known limitations.

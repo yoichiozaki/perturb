@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import os
 import platform
+import time
 from collections.abc import Awaitable, Callable, Coroutine, Mapping
 from contextvars import ContextVar
 from dataclasses import asdict, dataclass, field, replace
@@ -301,7 +302,17 @@ class _Group:
         if state == "deferred":
             self._deferred.append(member)
         self._pump()
-        await turn
+        try:
+            await turn
+        except BaseException:
+            if self._turns.get(member) is turn:
+                self._turns.pop(member, None)
+                if member in self._deferred:
+                    self._deferred.remove(member)
+                if self.state[member] == state:
+                    self.state[member] = "running"
+                self._pump()
+            raise
 
     def finish(self, member: int) -> None:
         self.state[member] = "done"
@@ -346,8 +357,7 @@ class Session:
     ) -> asyncio.Task[T]:
         self._guard()
         if len(self._children) + len(self._members) >= 256:
-            self._aborted = True
-            raise ExperimentStopped
+            self.stop()
         task = asyncio.create_task(work())
         self._children.append(task)
         return task
@@ -369,8 +379,7 @@ class Session:
                 RuntimeError("session.gather cannot run inside a member of a gather")
             )
         if len(self._children) + len(self._members) + len(works) > 256:
-            self._aborted = True
-            raise ExperimentStopped
+            self.stop()
         group = _Group(len(works))
 
         async def member(index: int, work: Callable[[], Awaitable[T]]) -> T:
@@ -382,14 +391,21 @@ class Session:
 
         tasks = [asyncio.create_task(member(i, w)) for i, w in enumerate(works)]
         self._members.extend(cast(list[asyncio.Task[object]], tasks))
-        outcomes = await asyncio.gather(*tasks, return_exceptions=True)
-        if self._aborted or any(isinstance(o, ExperimentStopped) for o in outcomes):
+        if tasks:
+            await asyncio.gather(*tasks, return_exceptions=True)
+        if self._aborted or any(
+            not t.cancelled() and isinstance(t.exception(), ExperimentStopped)
+            for t in tasks
+        ):
             self._aborted = True
             raise ExperimentStopped
-        for outcome in outcomes:
-            if isinstance(outcome, BaseException):
-                raise outcome
-        return cast(list[T], outcomes)
+        for task in tasks:
+            if task.cancelled():
+                raise asyncio.CancelledError
+            exc = task.exception()
+            if exc is not None:
+                raise exc
+        return [task.result() for task in tasks]
 
     @property
     def treatment(self) -> bool:
@@ -437,40 +453,56 @@ class Session:
         self._aborted = True
         self._closed = True
         task.cancel()
-        for child in self._children:
+        managed = [*self._children, *self._members]
+        for child in managed:
             child.cancel()
         # One shared grace period for the scenario and its children, as in .NET.
-        running: list[asyncio.Future[Any]] = [task, *self._children]
+        running: list[asyncio.Future[Any]] = [task, *managed]
         await asyncio.wait(running, timeout=1.0)
         _retrieve(task)
-        for child in self._children:
+        for child in managed:
             _retrieve(child)
 
-    async def _finish(self) -> tuple[Event, ...]:
+    async def _finish(self, *, unhandled: bool = False) -> tuple[Event, ...]:
         self._closed = True
-        pending = [task for task in self._children if not task.done()]
-        for task in pending:
+        pending_children = [task for task in self._children if not task.done()]
+        pending_members = [task for task in self._members if not task.done()]
+        for task in (*pending_children, *pending_members):
             task.cancel()
-        if self._children:
-            failures = await asyncio.gather(*self._children, return_exceptions=True)
+        if self._children or pending_members:
+            await asyncio.gather(
+                *self._children, *pending_members, return_exceptions=True
+            )
             if self._aborted:
                 raise ExperimentStopped
-            if pending or any(isinstance(item, BaseException) for item in failures):
-                raise RuntimeError("Await successful session children before returning")
+            if not unhandled:
+                if pending_members:
+                    raise RuntimeError("Await session.gather before returning")
+                if pending_children or any(
+                    task.cancelled()
+                    or (
+                        (exc := task.exception()) is not None
+                        and not isinstance(exc, Injected)
+                    )
+                    for task in self._children
+                ):
+                    raise RuntimeError(
+                        "Await successful session children before returning"
+                    )
         if self._lock.locked():
             async with self._lock:
                 # An abort takes precedence over the unjoined work it interrupted.
                 if self._aborted or _killed() or self._stop():
                     raise ExperimentStopped
-                raise RuntimeError("Scenario returned with unjoined operations")
+                if not unhandled:
+                    raise RuntimeError("Scenario returned with unjoined operations")
         if self._aborted or _killed() or self._stop():
             raise ExperimentStopped
         return self._close()
 
     def _emit(self, kind: str, name: str, agent: str, rule: int = 0) -> None:
         if len(self._events) >= 2048:
-            self._aborted = True
-            raise ExperimentStopped
+            self.stop()
         self._events.append(Event(len(self._events) + 1, kind, name, agent, rule))
 
     def mark(self, name: str, *, agent: str = "agent") -> None:
@@ -588,8 +620,7 @@ class Session:
     ) -> T | str:
         self._guard()
         if self._schedule.calls >= self._plan.max_calls or len(self._events) > 2028:
-            self._aborted = True
-            raise ExperimentStopped
+            self.stop()
         token = self._executing.set(True)
         try:
             self._emit("call", name, label(agent))
@@ -788,10 +819,14 @@ async def _execute(
     scenario: Scenario, session: Session
 ) -> tuple[Mapping[str, int], tuple[Event, ...]]:
     """The scenario and the joining of its managed work, under one deadline."""
+    unhandled = False
     try:
         observed = await scenario(session)
+    except Injected:
+        unhandled = True
+        raise
     finally:
-        events = await session._finish()
+        events = await session._finish(unhandled=unhandled)
     return observed, events
 
 
@@ -863,16 +898,24 @@ async def _run(
             error: BaseException | None = None
             try:
                 session._guard()
+                deadline_at = time.monotonic() + plan.deadline_ms / 1000
                 task = asyncio.ensure_future(_execute(scenario, session))
                 try:
                     done, _ = await asyncio.wait(
-                        {task}, timeout=plan.deadline_ms / 1000
+                        {task}, timeout=max(0.0, deadline_at - time.monotonic())
                     )
                 except asyncio.CancelledError:
                     # Caller cancellation: stop managed work before propagating.
                     await session._expire(task)
                     raise
-                if not done:
+                overrun = time.monotonic() >= deadline_at
+                if not done or (
+                    overrun
+                    and not (
+                        not task.cancelled()
+                        and isinstance(task.exception(), ExperimentStopped)
+                    )
+                ):
                     await session._expire(task)
                     outcome, issues = "Aborted", ("deadline",)
                 else:

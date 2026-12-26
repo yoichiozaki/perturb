@@ -117,6 +117,38 @@ def reject_impossible_records():
     )
 
 
+def verify_terminal_rules():
+    source = json.loads(Path("experiments/refund.json").read_bytes())
+    source["trials"] = 1
+    for terminal in ("fail", "timeout", "replace"):
+        first = {"kind": terminal, "operation": "lookup"}
+        if terminal == "replace":
+            first["value"] = "eligible"
+        path = OUT / f"terminal-{terminal}.json"
+        source["faults"] = [first, {"kind": "timeout", "operation": "lookup"}]
+        path.write_text(json.dumps(source), encoding="utf-8")
+        for variant in ("broken", "fixed"):
+            row = compare(path, variant, 3 if terminal == "replace" else 1)[1]
+            assert [e["rule"] for e in row["events"] if e["kind"] == "inject"] == [1]
+            assert row["issues"][-1] == "miss-2"
+            assert row["metrics"]["refunds"] == int(terminal == "replace")
+
+    # The same missing second injection is impossible after a nonterminal rule.
+    record = json.loads((OUT / "python/terminal-replace/fixed/run.json").read_bytes())
+    first = record["design"]["faults"][0]
+    del first["value"]
+    first["kind"] = "defer"
+    for event in record["results"][1]["events"]:
+        if event["kind"] == "inject":
+            event["name"] = "defer"
+    with TemporaryDirectory() as directory:
+        altered = Path(directory) / "record.json"
+        altered.write_text(json.dumps(record), encoding="utf-8")
+        for cli in (PY, CS):
+            invoke(cli, "replay", altered, expected=2)
+    print("Both readers distinguish terminal rules from missing injections")
+
+
 def verify_mixed_statistics():
     # One failure, one recovery, one lost probe. The third pair is not a success.
     data = json.loads((OUT / "python/refund/fixed/run.json").read_bytes())
@@ -518,6 +550,7 @@ def main():
             OUT / path.stem,
         )
     reject_impossible_records()
+    verify_terminal_rules()
     verify_mixed_statistics()
     verify_pools()
     verify_explorations()

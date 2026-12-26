@@ -1,4 +1,5 @@
 using System.Collections.Frozen;
+using System.IO.Compression;
 using System.Net;
 using System.Net.Http.Headers;
 using System.Text;
@@ -99,6 +100,10 @@ public sealed class FaultHttpHandler : DelegatingHandler
         this.errorNote = errorNote is null ? null : Experiment.ValidateLabel(errorNote);
     }
 
+    protected override HttpResponseMessage Send(HttpRequestMessage request, CancellationToken cancellationToken) =>
+        throw trial.Fail(new InvalidOperationException(
+            "FaultHttpHandler supports asynchronous requests only; use SendAsync."));
+
     protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request,
         CancellationToken cancellationToken)
     {
@@ -108,11 +113,10 @@ public sealed class FaultHttpHandler : DelegatingHandler
         {
             var response = await trial.CallAsync(operation, async token =>
             {
-                using var linked = CancellationTokenSource.CreateLinkedTokenSource(token, cancellationToken);
                 HttpResponseMessage response;
                 try
                 {
-                    response = await base.SendAsync(request, linked.Token).ConfigureAwait(false);
+                    response = await base.SendAsync(request, token).ConfigureAwait(false);
                 }
                 catch (Exception ex) when (errorNote is not null && ex is not OperationCanceledException)
                 {
@@ -121,7 +125,7 @@ public sealed class FaultHttpHandler : DelegatingHandler
                 }
                 if (errorNote is not null && (int)response.StatusCode >= 400) trial.Note(errorNote, agent);
                 return response;
-            }, agent, flight.Api is null ? Offers : ModelOffers).ConfigureAwait(false);
+            }, agent, flight.Api is null ? Offers : ModelOffers, cancellationToken).ConfigureAwait(false);
             return flight.Effect switch
             {
                 "cut" => await CutAsync(response, cancellationToken).ConfigureAwait(false),
@@ -185,14 +189,26 @@ public sealed class FaultHttpHandler : DelegatingHandler
     {
         if (!response.IsSuccessStatusCode || flight.Api is null) return response;
         var real = response.Content;
-        var body = await real.ReadAsByteArrayAsync(cancellationToken).ConfigureAwait(false);
+        byte[] body;
+        try
+        {
+            body = await real.ReadAsByteArrayAsync(cancellationToken).ConfigureAwait(false);
+        }
+        catch (Exception ex)
+        {
+            response.Dispose();
+            if (errorNote is not null && ex is not OperationCanceledException) trial.Note(errorNote, agent);
+            throw;
+        }
         byte[] rewritten;
         try
         {
+            body = Decompress(body, real.Headers.ContentEncoding);
             rewritten = ModelResponses.Rewrite(flight.Effect!, flight.Api, real.Headers.ContentType?.MediaType, body);
         }
-        catch (FormatException e)
+        catch (Exception e) when (e is FormatException or InvalidDataException)
         {
+            response.Dispose();
             throw trial.Fail(new InvalidOperationException(
                 $"Fault kind '{flight.Effect}' cannot rewrite this response: {e.Message}", e));
         }
@@ -206,12 +222,45 @@ public sealed class FaultHttpHandler : DelegatingHandler
         return response;
     }
 
+    private static byte[] Decompress(byte[] body, ICollection<string> encodings)
+    {
+        if (encodings.Count == 0) return body;
+        byte[] current = body;
+        foreach (var encoding in encodings.Reverse())
+        {
+            string kind = encoding.Trim().ToLowerInvariant();
+            if (kind is "" or "identity") continue;
+            using var input = new MemoryStream(current);
+            using Stream decoder = kind switch
+            {
+                "gzip" or "x-gzip" => new GZipStream(input, CompressionMode.Decompress),
+                "deflate" => new DeflateStream(input, CompressionMode.Decompress),
+                "br" => new BrotliStream(input, CompressionMode.Decompress),
+                _ => throw new FormatException($"unsupported Content-Encoding '{encoding}'")
+            };
+            using var output = new MemoryStream();
+            decoder.CopyTo(output);
+            current = output.ToArray();
+        }
+        return current;
+    }
+
     // The real response, whose body stops halfway with a dropped connection.
-    private static async Task<HttpResponseMessage> CutAsync(HttpResponseMessage response,
+    private async Task<HttpResponseMessage> CutAsync(HttpResponseMessage response,
         CancellationToken cancellationToken)
     {
         var real = response.Content;
-        var body = await real.ReadAsByteArrayAsync(cancellationToken).ConfigureAwait(false);
+        byte[] body;
+        try
+        {
+            body = await real.ReadAsByteArrayAsync(cancellationToken).ConfigureAwait(false);
+        }
+        catch (Exception ex)
+        {
+            response.Dispose();
+            if (errorNote is not null && ex is not OperationCanceledException) trial.Note(errorNote, agent);
+            throw;
+        }
         var content = new StreamContent(new CutStream(body.AsMemory(0, body.Length / 2)));
         foreach (var header in real.Headers) content.Headers.TryAddWithoutValidation(header.Key, header.Value);
         response.Content = content;

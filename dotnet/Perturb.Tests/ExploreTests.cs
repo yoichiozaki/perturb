@@ -258,6 +258,57 @@ public sealed class ExploreTests
     }
 
     [Fact]
+    public async Task UnhandledFirstSignalCannotImplicateAnUnreachedFallback()
+    {
+        int failures = 0;
+        var runner = Probe(async t =>
+        {
+            try { await t.ReadAsync("get", Ok); }
+            catch (InjectedFault error)
+            {
+                if (error.Kind == "fail")
+                {
+                    // A varying agent tries the fallback once, then stops at the first fault.
+                    if (++failures > 1) throw;
+                    await t.ReadAsync("backup", Ok);
+                }
+            }
+            return Count("served", 1);
+        });
+        var found = await runner.ExploreAsync(Plan(new Check("min", "served", 1), new Fault("get", "timeout")));
+        Assert.Equal("incomplete", found.Verdict);
+        Assert.Empty(found.Findings);
+        var pairs = found.Candidates.Where(c => c.Faults.Count == 2).ToArray();
+        Assert.Equal(2, pairs.Length);
+        foreach (var c in pairs)
+        {
+            Assert.Equal(new Treatments(0, 0, 1), c.Treatments);
+            Assert.Equal(["unhandled"], c.Evidence[1].Issues);
+            Assert.Equal([1], c.Evidence[1].Events.Where(e => e.Rule != 0).Select(e => e.Rule));
+        }
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task ExplorationWithoutACommonSiteIsNotAPass(bool varied)
+    {
+        var runner = Probe(async t =>
+        {
+            if (varied && t.Number == 1) await t.CallAsync("tell", Ok);
+            return Count("count", 0);
+        });
+        var plan = Experiment.Create("probe", "probe", "Explore the probe.", [new Fault("tell", "fail")],
+            [new Check("max", "count", 0)], trials: 2);
+        var found = await runner.ExploreAsync(plan);
+        Assert.True(found.Complete);
+        Assert.Equal("passed", found.Control);
+        Assert.Empty(found.Candidates);
+        Assert.Equal(varied, found.Varied.Count > 0);
+        Assert.Equal(("incomplete", 3), (found.Verdict, found.ExitCode));
+    }
+
+    [Fact]
     public async Task EachEffectGoesOnlyWhereItCanFire()
     {
         var runner = Probe(async t =>
@@ -409,5 +460,100 @@ public sealed class ExploreTests
         {
             Directory.Delete(directory, recursive: true);
         }
+    }
+
+    [Fact]
+    public async Task ExplorationRequiresAllPlannedControlsBeforeSearching()
+    {
+        var runner = Probe(async t =>
+        {
+            try { await t.ReadAsync("get", Ok); }
+            catch (InjectedFault) { await t.CallAsync("tell", Ok); }
+            return Count("count", 0);
+        });
+        var plan = Experiment.Create("partial-baseline", "probe",
+            "All planned controls must run before candidates are queued.",
+            [new Fault("get", "fail")], [new Check("max", "count", 0)], trials: 2, maxCalls: 1);
+        var found = await runner.ExploreAsync(plan, "custom", depth: 1);
+        Assert.Equal(("incomplete", "incomplete", false), (found.Control, found.Verdict, found.Complete));
+        Assert.Empty(found.Candidates);
+    }
+
+    [Fact]
+    public async Task ExplorationHonorsPerturbStopEnv()
+    {
+        string? prior = Environment.GetEnvironmentVariable("PERTURB_STOP");
+        Environment.SetEnvironmentVariable("PERTURB_STOP", null);
+        try
+        {
+            int calls = 0;
+            var runner = Probe(async t =>
+            {
+                calls++;
+                try
+                {
+                    await t.ReadAsync("get", Ok);
+                    await t.ReadAsync("backup", Ok);
+                }
+                catch (InjectedFault) { }
+                if (calls >= 4) Environment.SetEnvironmentVariable("PERTURB_STOP", "1");
+                return Count("count", 0);
+            });
+            var found = await runner.ExploreAsync(Plan(new Check("max", "count", 0), new Fault("get", "fail")),
+                "custom", depth: 1);
+            Assert.Equal("passed", found.Control);
+            Assert.False(found.Complete);
+            Assert.Equal("incomplete", found.Verdict);
+            Assert.InRange(found.Candidates.Count, 1, 3);
+        }
+        finally
+        {
+            Environment.SetEnvironmentVariable("PERTURB_STOP", prior);
+        }
+    }
+
+    [Fact]
+    public async Task ExplorationLazyFrontierBoundsWorkAndDocumentsIncompletePrefix()
+    {
+        var runner = Probe(async t =>
+        {
+            bool failedA = false, missedB = false, failedC = false;
+            foreach (string op in new[] { "get", "backup", "tell" })
+            {
+                try
+                {
+                    if (op == "tell") await t.CallAsync(op, Ok);
+                    else await t.ReadAsync(op, Ok);
+                }
+                catch (InjectedFault)
+                {
+                    if (op == "get") failedA = true;
+                    else if (op == "backup") missedB = true;
+                    else if (op == "tell") failedC = true;
+                }
+            }
+            if (missedB && failedC) return Count("count", 2);
+            if (missedB && !failedA) return new Dictionary<string, int>();
+            return Count("count", 0);
+        });
+        var found = await runner.ExploreAsync(Plan(new Check("max", "count", 0), new Fault("get", "fail")),
+            "custom", depth: 3);
+        Assert.Equal("violation", found.Verdict);
+        Assert.True(found.Complete);
+        Assert.Contains(found.Candidates, c => c.Verdict == "violation" && c.Faults.Count == 3);
+
+        var many = Probe(async t =>
+        {
+            for (int i = 0; i < 32; i++)
+            {
+                try { await t.ReadAsync("get", Ok); }
+                catch (InjectedFault) { }
+            }
+            return Count("count", 0);
+        });
+        var bounded = await many.ExploreAsync(Plan(new Check("max", "count", 0),
+            new Fault("get", "replace", Value: "a"), new Fault("get", "replace", Value: "b")),
+            "custom", depth: 2, budget: 16);
+        Assert.Equal((16, false, "incomplete"), (bounded.Candidates.Count, bounded.Complete, bounded.Verdict));
     }
 }

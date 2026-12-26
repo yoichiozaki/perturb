@@ -256,6 +256,51 @@ def test_findings_are_minimal_so_a_superset_never_runs():
     assert found.complete and found.candidates[2].issues == ("unhandled",)
 
 
+def test_unhandled_first_signal_cannot_implicate_an_unreached_fallback():
+    failures = 0
+
+    async def fallback(s):
+        nonlocal failures
+
+        async def value():
+            return "ok"
+
+        try:
+            await s.read("get", value)
+        except Injected as exc:
+            if exc.kind == "fail":
+                failures += 1
+                # A varying agent tries the fallback once, then stops at the first fault.
+                if failures > 1:
+                    raise
+                await s.read("backup", value)
+        return {"served": 1}
+
+    found = probe(fallback, (Fault("get", "timeout"),), (Check("min", "served", 1),))
+    assert found.verdict == "incomplete" and not found.findings
+    pairs = [c for c in found.candidates if len(c.faults) == 2]
+    assert len(pairs) == 2
+    for c in pairs:
+        assert c.treatments == Treatments(0, 0, 1)
+        assert c.evidence[1].issues == ("unhandled",)
+        assert [e.rule for e in c.evidence[1].events if e.rule] == [1]
+
+
+@pytest.mark.parametrize("varied", [False, True])
+def test_exploration_without_a_common_site_is_not_a_pass(varied):
+    async def scenario(s):
+        if varied and s.number == 1:
+            await s.call("tell", lambda: asyncio.sleep(0))
+        return {"count": 0}
+
+    found = probe(
+        scenario, (Fault("tell", "fail"),), (Check("max", "count", 0),), trials=2
+    )
+    assert found.complete and found.control == "passed" and not found.candidates
+    assert bool(found.varied) == varied
+    assert (found.verdict, exit_code(found)) == ("incomplete", 3)
+
+
 def test_each_effect_goes_only_where_it_can_fire():
     async def mixed(s):
         async def value():
@@ -544,3 +589,121 @@ def test_writing_an_exploration_replaces_its_findings_and_refuses_other_evidence
     (tmp_path / "pool.json").write_text("{}", encoding="utf-8")
     with pytest.raises(ValueError, match="pool.json"):
         report_exploration(search(plan, "fixed", depth=1), tmp_path)
+
+
+def test_exploration_requires_all_planned_controls_before_searching():
+    async def aborts_on_treatment(s):
+        try:
+            await s.read("get", lambda: asyncio.sleep(0, "ok"))
+        except Injected:
+            await s.call("tell", lambda: asyncio.sleep(0, "ok"))
+        return {"count": 0}
+
+    plan = Experiment(
+        "partial-baseline",
+        "probe",
+        "All planned controls must run before candidates are queued.",
+        (Fault("get", "fail"),),
+        (Check("max", "count", 0),),
+        trials=2,
+        max_calls=1,
+    )
+    found = asyncio.run(
+        explore(
+            plan,
+            aborts_on_treatment,
+            target="probe",
+            operations={"get": "read", "tell": "call"},
+            depth=1,
+        )
+    )
+    assert (found.control, found.verdict, found.complete, found.candidates) == (
+        "incomplete",
+        "incomplete",
+        False,
+        (),
+    )
+
+
+def test_exploration_honors_perturb_stop_env(monkeypatch):
+    monkeypatch.delenv("PERTURB_STOP", raising=False)
+    calls = 0
+
+    async def stop_after_first_candidate(s):
+        nonlocal calls
+        calls += 1
+        try:
+            await s.read("get", lambda: asyncio.sleep(0, "ok"))
+            await s.read("backup", lambda: asyncio.sleep(0, "ok"))
+        except Injected:
+            pass
+        if calls >= 4:
+            monkeypatch.setenv("PERTURB_STOP", "1")
+        return {"count": 0}
+
+    found = probe(
+        stop_after_first_candidate,
+        (Fault("get", "fail"),),
+        (Check("max", "count", 0),),
+        depth=1,
+    )
+    assert found.control == "passed"
+    assert not found.complete
+    assert found.verdict == "incomplete"
+    assert 1 <= len(found.candidates) < 4
+
+
+def test_exploration_lazy_frontier_bounds_work_and_documents_incomplete_prefix():
+    async def incomplete_prefix(s):
+        failed_a = False
+        missed_b = False
+        failed_c = False
+        for op in ("get", "backup", "tell"):
+            try:
+                if op == "tell":
+                    await s.call(op, lambda: asyncio.sleep(0, "ok"))
+                else:
+                    await s.read(op, lambda: asyncio.sleep(0, "ok"))
+            except Injected:
+                if op == "get":
+                    failed_a = True
+                elif op == "backup":
+                    missed_b = True
+                elif op == "tell":
+                    failed_c = True
+        if missed_b and failed_c:
+            return {"count": 2}
+        if missed_b and not failed_a:
+            return {}
+        return {"count": 0}
+
+    found = probe(
+        incomplete_prefix,
+        (Fault("get", "fail"),),
+        (Check("max", "count", 0),),
+        depth=3,
+    )
+    assert found.verdict == "violation"
+    assert found.complete
+    assert any(len(c.faults) == 3 for c in found.candidates if c.verdict == "violation")
+
+    async def many_reads(s):
+        for _ in range(32):
+            try:
+                await s.read("get", lambda: asyncio.sleep(0, "ok"))
+            except Injected:
+                pass
+        return {"count": 0}
+
+    bounded = probe(
+        many_reads,
+        (Fault("get", "replace", value="a"), Fault("get", "replace", value="b")),
+        (Check("max", "count", 0),),
+        depth=2,
+        budget=16,
+    )
+    assert (len(bounded.candidates), bounded.complete, bounded.verdict) == (
+        16,
+        False,
+        "incomplete",
+    )

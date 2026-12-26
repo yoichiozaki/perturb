@@ -56,18 +56,26 @@ public static class PerturbTools
     {
         ArgumentNullException.ThrowIfNull(trial);
         ArgumentNullException.ThrowIfNull(tools);
+        Experiment.ValidateLabel(agent);
         commits ??= new Dictionary<string, CommitProbe>();
-        var missing = trial.Operations.Where(o => o.Value == OperationKind.Write && !commits.ContainsKey(o.Key))
-            .Select(o => o.Key).Order(StringComparer.Ordinal).ToArray();
+        var list = tools.ToArray();
+        foreach (var tool in list)
+            if (!trial.Operations.ContainsKey(tool.Name))
+                throw new ArgumentException($"Register tool '{tool.Name}' with the Perturb scenario.", nameof(tools));
+        foreach (var name in commits.Keys.Order(StringComparer.Ordinal))
+        {
+            if (!trial.Operations.TryGetValue(name, out var kind))
+                throw new ArgumentException($"A commit probe needs a Write operation; '{name}' is not registered.", nameof(commits));
+            if (kind != OperationKind.Write)
+                throw new ArgumentException($"A commit probe needs a Write operation; '{name}' is a {kind}.", nameof(commits));
+        }
+        var missing = list.Select(t => t.Name).Distinct(StringComparer.Ordinal)
+            .Where(name => trial.Operations[name] == OperationKind.Write && !commits.ContainsKey(name))
+            .Order(StringComparer.Ordinal).ToArray();
         if (missing.Length > 0)
             throw new ArgumentException($"Provide a commit probe for {string.Join(", ", missing)}.", nameof(commits));
-        return tools.Select(tool =>
-        {
-            if (!trial.Operations.TryGetValue(tool.Name, out var kind))
-                throw new ArgumentException($"Register tool '{tool.Name}' with the Perturb scenario.", nameof(tools));
-            return (AIFunction)new PerturbFunction(trial, tool, kind, commits.GetValueOrDefault(tool.Name),
-                fixtures.GetValueOrDefault(tool.Name), agent);
-        }).ToArray();
+        return list.Select(tool => (AIFunction)new PerturbFunction(trial, tool, trial.Operations[tool.Name],
+            commits.GetValueOrDefault(tool.Name), fixtures.GetValueOrDefault(tool.Name), agent)).ToArray();
     }
 
     private sealed class PerturbFunction(Trial trial, AIFunction inner, OperationKind kind, CommitProbe? probe,
@@ -80,25 +88,26 @@ public static class PerturbTools
             {
                 return kind switch
                 {
-                    OperationKind.Call => await trial.CallAsync(Name, Invoke, agent).ConfigureAwait(false),
-                    OperationKind.Read => await trial.ReadAsync(Name, Invoke, Replacement, agent)
+                    OperationKind.Call => await trial.CallAsync(Name, Invoke, agent, null, cancellationToken)
                         .ConfigureAwait(false),
-                    _ => await trial.WriteAsync(Name, Write, agent).ConfigureAwait(false),
+                    OperationKind.Read => await trial.ReadAsync(Name, Invoke, Replacement, agent, null, cancellationToken)
+                        .ConfigureAwait(false),
+                    _ => await trial.WriteAsync(Name, Write, agent, null, cancellationToken).ConfigureAwait(false),
                 };
             }
             catch (ExperimentStoppedException)
             {
                 // The function loop turns exceptions into tool errors and keeps going; stop it instead.
-                // The trial remembers the stop and ends the arm Aborted.
-                if (FunctionInvokingChatClient.CurrentContext is { } context) context.Terminate = true;
-                return "Perturb stopped the experiment.";
+                // Outside FunctionInvokingChatClient, rethrow immediately so non-instrumented follow-up code stops.
+                if (FunctionInvokingChatClient.CurrentContext is { } context)
+                {
+                    context.Terminate = true;
+                    return "Perturb stopped the experiment.";
+                }
+                throw;
             }
 
-            async Task<object?> Invoke(CancellationToken token)
-            {
-                using var linked = CancellationTokenSource.CreateLinkedTokenSource(token, cancellationToken);
-                return await base.InvokeCoreAsync(arguments, linked.Token).ConfigureAwait(false);
-            }
+            Task<object?> Invoke(CancellationToken token) => base.InvokeCoreAsync(arguments, token).AsTask();
 
             // Shape the payload like a serialized function result, as AIFunctionFactory returns.
             object? Replacement(string label)
@@ -109,11 +118,23 @@ public static class PerturbTools
                     : JsonSerializer.SerializeToElement(value, JsonSerializerOptions.GetTypeInfo(value.GetType()));
             }
 
+            async ValueTask<object?> Observe(CancellationToken token)
+            {
+                try { return await probe!(token).ConfigureAwait(false); }
+                catch (OperationCanceledException) when (token.IsCancellationRequested) { throw; }
+                catch (ExperimentStoppedException) { throw; }
+                catch (Exception error) { throw trial.Fail(error); }
+            }
+
             async Task<Receipt<object?>> Write(CancellationToken token)
             {
-                var before = await probe!(token).ConfigureAwait(false);
+                var before = await Observe(token).ConfigureAwait(false);
                 var result = await Invoke(token).ConfigureAwait(false);
-                return new(result, !Equals(before, await probe(token).ConfigureAwait(false)));
+                var after = await Observe(token).ConfigureAwait(false);
+                bool committed;
+                try { committed = !Equals(before, after); }
+                catch (Exception error) { throw trial.Fail(error); }
+                return new(result, committed);
             }
         }
     }

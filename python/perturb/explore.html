@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <!-- CSP hashes cover the literal contents of the two executable scripts and style, with LF line endings. -->
-<meta http-equiv="Content-Security-Policy" content="default-src 'none'; base-uri 'none'; form-action 'none'; script-src 'sha256-sFb337aMZWuXnQCEek4c/nhZdYHvZafjKHGC+geaiig=' 'sha256-QS1nWBJ99AGukdG4M5v/535Jgkvkxi1eLzHoC+2/XQI='; style-src 'sha256-qMDa1Y9DzQw+C8KQ5sPY+SPTDYeKWhV6yL/AxRi8fFg='">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; base-uri 'none'; form-action 'none'; script-src 'sha256-sFb337aMZWuXnQCEek4c/nhZdYHvZafjKHGC+geaiig=' 'sha256-qUtLqqJ8+lrSbVLSW+umtvrDKftTuhknTMhNW1XGp2w='; style-src 'sha256-qMDa1Y9DzQw+C8KQ5sPY+SPTDYeKWhV6yL/AxRi8fFg='">
 <title>Exploration report · Perturb</title>
 <!--
 The visual design follows the Fluent 2 design system (https://fluent2.microsoft.design/).
@@ -461,12 +461,13 @@ button:disabled {
     </div>
     <p class="note">
       Candidates ran in this order: single faults first, then each passing candidate extended by one fault at a call
-      every one of its trials made after its last fault. A candidate that contains a finding never runs, so every
-      finding is minimal. A finding is a candidate whose treatment failed with every fault fired; Treatments counts its
-      trials, so a finding that failed in 1 of 3 is one an agent that varies hits only sometimes. A candidate whose fault
-      missed, or whose control failed, is incomplete, not a pass, and not evaluated counts treatments that did not run
-      or did not finish. A passing candidate shows that these faults, at these calls, broke no check in these trials,
-      not that the agent is safe.
+      every one of its trials made after its last fault. A candidate that contains a previously observed finding never
+      runs (an incomplete prefix is not extended, so a smaller violating subset under it may not have run). A finding is
+      a candidate whose treatment failed with every fault fired; Treatments counts its trials, so a finding that failed
+      in 1 of 3 is one an agent that varies hits only sometimes. A candidate whose fault missed, or whose control
+      failed, is incomplete, not a pass, and not evaluated counts treatments that did not run or did not finish. A
+      passing candidate shows that these faults, at these calls, broke no check in these trials, not that the agent is
+      safe.
     </p>
   </section>
 </main>
@@ -482,7 +483,9 @@ const verdictTones = {passed: "success", violation: "danger", incomplete: "sever
 const number = new Intl.NumberFormat("en");
 // Candidate numbers are 1-based, as in explore.json; findingOf maps one to its finding-N.json.
 const findingOf = new Map(data.findings.map((candidate, i) => [candidate, i + 1]));
-const signals = ["fail", "timeout", "response_loss"];
+const signals = ["fail", "timeout", "response_loss", "defer"];
+const builtInTargets = new Set(["refund", "rag", "finance", "team", "cart"]);
+const builtInKinds = new Set(["fail", "timeout", "delay", "replace", "response_loss", "defer"]);
 
 function el(tag, text, className) {
   const node = document.createElement(tag);
@@ -590,9 +593,17 @@ function renderVerdict() {
     return;
   }
   if (found) {
-    box.append(message(`${found} minimal fault ${found === 1 ? "set breaks" : "sets break"} a check. Each finding-N.json reproduces one as a definition.`, "error"));
+    const findingRows = data.findings.map(n => candidates[n - 1]);
+    const hasUnhandled = findingRows.some(c => c.issues.includes("unhandled"));
+    const hasCheck = findingRows.some(c => c.issues.some(issue => issue.startsWith("check-")));
+    const predicate = found === 1
+      ? (hasCheck && hasUnhandled ? "breaks a check or ends with an unhandled signal" : hasUnhandled ? "ends with an unhandled signal" : "breaks a check")
+      : (hasCheck && hasUnhandled ? "break a check or end with an unhandled signal" : hasUnhandled ? "end with an unhandled signal" : "break a check");
+    box.append(message(`${found} fault ${found === 1 ? "set" : "sets"} (with no previously observed violating subset) ${predicate}. Each finding-N.json reproduces one as a definition.`, "error"));
+  } else if (!candidates.length && data.complete) {
+    box.append(message("Incomplete: the controls had no call in common. No fault candidate ran. Check the instrumented operations and the paths taken in each trial.", "warning"));
   } else if (data.verdict === "passed") {
-    box.append(message(`No set of up to ${data.depth} ${data.depth === 1 ? "fault" : "faults"} broke a check in ${number.format(candidates.length)} candidates.`, "success"));
+    box.append(message(`No set of up to ${data.depth} ${data.depth === 1 ? "fault" : "faults"} broke a check or ended with an unhandled signal in ${number.format(candidates.length)} candidates.`, "success"));
   }
   if (!data.complete) {
     box.append(message(`The budget or a stop ended the search after ${number.format(candidates.length)} candidates; fault sets it did not reach may break a check.`, "warning"));
@@ -653,7 +664,11 @@ function renderOverview() {
   scope.append(el("h3", "What it searched"));
   const facts = el("dl", null, "facts");
   const effects = el("ol");
-  effects.append(el("li", `${signals.join(", ")}: every call they can affect`));
+  effects.append(el("li", `${signals.join(", ")}: every call they can affect (defer inside gathers)`));
+  const declared = new Set(design.faults.filter(f => !(signals.includes(f.kind) && f.ms == null && f.value == null)).map(f => f.kind));
+  const offered = [...new Set(candidates.flatMap(c => c.faults.map(f => f.kind))
+    .filter(k => !signals.includes(k) && !declared.has(k)))].sort();
+  if (offered.length) effects.append(el("li", `${offered.join(", ")}: offered by adapters where supported`));
   for (const f of design.faults) {
     if (signals.includes(f.kind) && f.ms == null && f.value == null) continue;
     effects.append(el("li", `${effectLabel(f)}: every call of ${f.operation}${f.agent ? ` by ${f.agent}` : ""}`));
@@ -809,11 +824,13 @@ function candidateCard(i) {
   card.append(counts);
   if (n) {
     const line = el("p");
-    // The CLIs run only their built-in agents, in these variants; an SDK run reproduces with its own scenario.
-    if (["broken", "fixed"].includes(data.variant)) {
+    // The CLIs run only built-in targets with built-in kinds and checks; SDK runs reproduce with their own host.
+    const cliRunnable = builtInTargets.has(data.target) && ["broken", "fixed"].includes(data.variant)
+      && c.faults.every(f => builtInKinds.has(f.kind)) && design.checks.every(ch => ch.kind !== "evaluator");
+    if (cliRunnable) {
       line.append("Reproduce: ", el("code", `perturb run finding-${n}.json --variant ${data.variant}`));
     } else {
-      line.append("Reproduce: run ", el("code", `finding-${n}.json`), " with the same scenario.");
+      line.append("Reproduce: run ", el("code", `finding-${n}.json`), ` with the ${data.target} host.`);
     }
     card.append(line);
   }

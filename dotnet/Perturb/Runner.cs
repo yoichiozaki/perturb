@@ -1,5 +1,6 @@
 using System.Collections.Frozen;
 using System.Collections.ObjectModel;
+using System.Diagnostics;
 using System.Runtime.InteropServices;
 using System.Text.RegularExpressions;
 
@@ -128,7 +129,7 @@ public sealed partial class Runner
         };
     }
 
-    private static ReadOnlyDictionary<string, string> Provenance(IReadOnlyDictionary<string, string>? manifest)
+    internal static ReadOnlyDictionary<string, string> Provenance(IReadOnlyDictionary<string, string>? manifest)
     {
         manifest ??= FrozenDictionary<string, string>.Empty;
         if (manifest.Count > 32) throw new ArgumentException("A manifest has at most 32 entries.", nameof(manifest));
@@ -175,14 +176,23 @@ public sealed partial class Runner
         {
             trial.EnsureActive();
             // The deadline starts before the scenario and covers joining its children and disposing it.
-            using var timer = CancellationTokenSource.CreateLinkedTokenSource(token);
-            var deadline = Task.Delay(experiment.DeadlineMs, timer.Token);
+            long started = Stopwatch.GetTimestamp();
+            var budget = TimeSpan.FromMilliseconds(experiment.DeadlineMs);
+            var deadline = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            using var cancelReg = token.Register(static s => ((TaskCompletionSource)s!).TrySetResult(), deadline);
+            int timedOut = 0;
+            using var clock = new Timer(s =>
+            {
+                Volatile.Write(ref timedOut, 1);
+                ((Trial)s!).CancelFromDeadline();
+                deadline.TrySetResult();
+            }, trial, experiment.DeadlineMs, Timeout.Infinite);
             var arm = ArmAsync(create, trial);
-            var first = await Task.WhenAny(arm, deadline).ConfigureAwait(false);
-            // Only the delay is registered on this source, so a synchronous cancel is cheap; CancelAsync would add a
-            // thread-pool hop to every arm.
-            timer.Cancel();
-            if (first != arm)
+            var first = await Task.WhenAny(arm, deadline.Task).ConfigureAwait(false);
+            clock.Change(Timeout.Infinite, Timeout.Infinite);
+            bool stoppedFirst = arm.IsFaulted && arm.Exception?.InnerException is ExperimentStoppedException;
+            bool overrun = Volatile.Read(ref timedOut) != 0 || Stopwatch.GetElapsedTime(started) >= budget;
+            if (first != arm || (overrun && !stoppedFirst))
             {
                 // The deadline or the caller's cancellation: cancel the arm, wait a short grace period, abandon it.
                 await trial.ExpireAsync(arm).ConfigureAwait(false);
@@ -209,7 +219,12 @@ public sealed partial class Runner
         catch (OperationCanceledException) when (token.IsCancellationRequested) { throw; }
         catch (ExperimentStoppedException) { result = Error("Aborted", "aborted"); }
         catch (InjectedFault error) { result = Error("Failed", "unhandled") with { Error = error }; }
-        catch (Exception error) { result = Error("Infrastructure Error", "infrastructure") with { Error = error }; }
+        catch (Exception error)
+        {
+            result = trial.Stopped ? Error("Aborted", "aborted")
+                : trial.DeadlineExpired ? Error("Aborted", "deadline")
+                : Error("Infrastructure Error", "infrastructure") with { Error = error };
+        }
         // A latched defect wins even if the scenario swallowed it; an abort wins over both.
         if (trial.Failure is { } failure && result.Outcome != "Aborted")
             result = Error("Infrastructure Error", "infrastructure") with { Error = failure };
@@ -226,13 +241,19 @@ public sealed partial class Runner
         var scenario = create();
         try
         {
+            bool unhandled = false;
             try
             {
                 return await scenario.ExecuteAsync(trial, trial.Cancellation).ConfigureAwait(false);
             }
+            catch (InjectedFault)
+            {
+                unhandled = true;
+                throw;
+            }
             finally
             {
-                await trial.CompleteAsync().ConfigureAwait(false);
+                await trial.CompleteAsync(unhandled).ConfigureAwait(false);
             }
         }
         finally

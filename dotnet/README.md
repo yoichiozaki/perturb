@@ -16,7 +16,7 @@ perturb run experiments\refund.json --out after --manifest build=ci-1234
 perturb replay before\run.json
 perturb report after\run.json --out review
 perturb compare before\run.json after\run.json --out comparison
-perturb run experiments\refund.json --seed 7 --out after7
+perturb run experiments\refund.json --seed 7 --out after7 --manifest build=ci-1234
 perturb pool after\run.json after7\run.json --out pooled
 perturb explore experiments\refund.json --variant broken --depth 2 --out found
 ```
@@ -44,7 +44,8 @@ Runs follow the `perturb.dev/v1` contract. Each arm is aborted with the issue `d
 when it exceeds `deadline_ms` (default 300000). Repeat `--manifest KEY=VALUE` to record
 up to 32 host labels, such as a build or model revision, next to the automatic
 `perturb.*` entries. The manifest is provenance, not evidence: it never affects
-comparisons or equality. Definitions and records in the previous `perturb.dev/v1alpha1`
+run equality or two-run comparisons, while `pool` requires identical host manifest entries
+across pooled runs (only `perturb.*` entries may differ). Definitions and records in the previous `perturb.dev/v1alpha1`
 contract remain readable; `validate` marks them as legacy, and `run` executes them under
 the current contract.
 
@@ -91,10 +92,14 @@ translate the latter into its framework's terminate signal. The arm is recorded 
 work that has not stopped one second later is abandoned; its later operations fail.
 Return independent integer measurements.
 
-`Runner` accepts optional named `FaultHandler` delegates, ordered `Evaluator`
-delegates and a `stop` predicate. Parse custom faults with `runner.Parse`.
+`Runner` accepts optional named `FaultHandler` delegates (`IReadOnlyDictionary<string, FaultHandler>`),
+named `Evaluator` delegates (`IReadOnlyDictionary<string, Evaluator>`) matching `{"kind": "evaluator", "name": ...}` checks,
+and a `stop` predicate. Parse custom faults with `runner.Parse`.
 Handlers return `FaultEffect.Continue` or `Fail`; evaluators return `true`,
-`false` or `null` (insufficient evidence). Extensions are trusted host code.
+`false` or `null` (insufficient evidence). Run concurrent operations with `trial.GatherAsync`
+and reorder them deterministically with the built-in `defer` fault. The `Perturb.Adapters`
+namespace provides async HTTP/protocol handlers (`FaultHttpHandler`, `McpTools`, `McpWireHandler`, `A2AWireHandler`)
+with zero vendor dependencies. Extensions are trusted host code.
 Use short, non-sensitive labels for targets, operations, marks, agents and metrics.
 
 ## From the repository root

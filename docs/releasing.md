@@ -38,6 +38,6 @@ The hosted CI prints the SHA-256 of every package on every system. The wheel is 
 1. Decide the Python import name and command, and apply the rename if chosen.
 2. Create the PyPI project and the nuget.org packages from the owner's accounts, and apply for the `Perturb.` prefix.
 3. Register Trusted Publishing for this repository and a release workflow on both registries.
-4. Raise the version in `python/pyproject.toml`, `SDK_VERSION`, `dotnet/Directory.Build.props` and `Experiment.SdkVersion`, and move the Unreleased section of the [change log](../CHANGELOG.md) under the new version.
+4. Raise the version in `python/pyproject.toml`, `SDK_VERSION` (`python/perturb/model.py`), `dotnet/Directory.Build.props`, `Experiment.SdkVersion` (`dotnet/Perturb/Experiment.cs`), and the default `<PerturbVersion>` in `samples/dotnet/Inventory.csproj` and `samples/first-agent/FirstAgent.csproj`; refresh `conformance/api.json` with `python conformance/fitness.py --snapshot` and review the exact diff; move the Unreleased section of the [change log](../CHANGELOG.md) under the new version.
 5. Run `python scripts/qualify.py` and let the hosted matrix pass on the release commit.
 6. Publish the packages from that commit's CI run, then compare the registries' SHA-256 digests with the run's "Package checksums" step.

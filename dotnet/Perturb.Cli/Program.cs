@@ -68,7 +68,9 @@ namespace Perturb.Cli
                 if (args is ["validate", var source])
                 {
                     var runner = new Runner(ScenarioRegistry.BuiltIns());
-                    var files = Directory.Exists(source) ? Directory.GetFiles(source, "*.json").Order().ToArray() : [source];
+                    var files = Directory.Exists(source)
+                        ? Directory.GetFiles(source, "*.json").Order(StringComparer.Ordinal).ToArray()
+                        : [source];
                     if (files.Length == 0) throw new FormatException("Provide at least one experiment JSON file.");
                     foreach (var file in files)
                     {
@@ -166,6 +168,7 @@ namespace Perturb.Cli
                     experiment = Experiment.Create(experiment.Name, experiment.Target, experiment.Hypothesis,
                         experiment.Faults, experiment.Checks, experiment.Trials, chosen, experiment.MaxCalls,
                         deadlineMs: experiment.DeadlineMs);
+                _ = Runner.Provenance(manifest);
                 if (options.Contains("--dry-run"))
                 {
                     foreach (var line in Plan(experiment)) Console.WriteLine(line);
@@ -269,6 +272,8 @@ namespace Perturb.Cli
                 else throw new UsageException();
             }
             if (after.Count == 0 || options.Contains("--before") && before.Count == 0) throw new UsageException();
+            if (after.Count > Pool.MaxRuns || before.Count > Pool.MaxRuns)
+                throw new ArgumentException($"Pool 1 to {Pool.MaxRuns} records.", nameof(args));
             var runs = after.Select(LoadRun).ToArray();
             var earlier = options.Contains("--before") ? before.Select(LoadRun).ToArray() : null;
             var pool = Reports.WritePool(runs, directory, earlier);

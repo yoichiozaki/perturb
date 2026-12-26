@@ -107,8 +107,12 @@ def test_instrument_refuses_what_it_cannot_observe(
     async def notify(text: str) -> str:
         return text
 
+    async def pay(text: str) -> str:
+        return text
+
     async def scenario(session):
-        instrument(session, [notify], commits=commits, fixtures=fixtures)
+        target_tools = [pay] if "pay" in operations else [notify]
+        instrument(session, target_tools, commits=commits, fixtures=fixtures)
         return {"done": 1}
 
     row = refused(operations, scenario)

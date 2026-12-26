@@ -4,8 +4,9 @@
     <TargetFramework>net10.0</TargetFramework>
     <Nullable>enable</Nullable>
     <ImplicitUsings>enable</ImplicitUsings>
+    <PerturbVersion Condition="'$(PerturbVersion)' == ''">1.0.0</PerturbVersion>
   </PropertyGroup>
   <ItemGroup>
-    <PackageReference Include="Perturb" Version="[1.0.0]" />
+    <PackageReference Include="Perturb" Version="[$(PerturbVersion)]" />
   </ItemGroup>
 </Project>

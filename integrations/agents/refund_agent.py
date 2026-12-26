@@ -635,7 +635,8 @@ class Meter(httpx2.AsyncBaseTransport):
 
 
 Factory = Callable[
-    [Session], tuple[OpenAIChatClient | OpenAIChatCompletionClient, Meter]
+    [Session],
+    tuple[OpenAIChatClient | OpenAIChatCompletionClient, Meter, openai.AsyncOpenAI],
 ]
 
 
@@ -661,7 +662,9 @@ def client_factory(model: str, api: str = "chat") -> Factory:
 
     def create(
         session: Session,
-    ) -> tuple[OpenAIChatClient | OpenAIChatCompletionClient, Meter]:
+    ) -> tuple[
+        OpenAIChatClient | OpenAIChatCompletionClient, Meter, openai.AsyncOpenAI
+    ]:
         meter = Meter(inner())
         # FaultTransport is structurally an async transport for httpx and httpx2.
         transport = cast(
@@ -675,8 +678,8 @@ def client_factory(model: str, api: str = "chat") -> Factory:
             http_client=httpx2.AsyncClient(transport=transport, timeout=60),
         )
         if api == "responses":
-            return OpenAIChatClient(model, async_client=sdk), meter
-        return OpenAIChatCompletionClient(model, async_client=sdk), meter
+            return OpenAIChatClient(model, async_client=sdk), meter, sdk
+        return OpenAIChatCompletionClient(model, async_client=sdk), meter, sdk
 
     return create
 
@@ -691,97 +694,104 @@ def scenario(
 ) -> Callable[[Session], Awaitable[dict[str, int]]]:
     async def arm(session: Session) -> dict[str, int]:
         ledger = Ledger()
-        client, meter = create(session)
-        functions = build_tools(session, ledger, variant)
-        commits: dict[str, Callable[[], object]] = {
-            "issue_refund": lambda: len(ledger.entries)
-        }
-        fixtures = {"refund_status": stale_status}
-        middleware = [PerturbMiddleware(session, commits=commits, fixtures=fixtures)]
-        if at == "server":
-            # The server runs the instrumented tools, and the client's are plain.
-            wrapped = instrument(session, functions, commits=commits, fixtures=fixtures)
-            functions = [answering(tool) for tool in wrapped]
-            middleware = []
-        if at == "wire":
-            # Perturb observes the HTTP traffic, and no tool is wrapped.
-            middleware = []
-        if tools == "function":
-            agent = Agent(
-                client, PROMPTS[variant], tools=functions, middleware=middleware
-            )
-            await converse(session, agent, ledger, variant)
-            return {"refunds": ledger.count("order-1"), "tokens": meter.tokens}
-        if tools == "a2a":
-            # Each tool is a remote agent in this process, and Perturb observes the
-            # messages that Agent Framework's A2A client sends them.
-            # DelegationTransport is structurally an async transport for httpx.
-            delegation = cast(
-                httpx.AsyncBaseTransport,
-                DelegationTransport(
-                    session,
-                    httpx.ASGITransport(app=delegates(functions)),
-                    agents={f"{AGENTS}/{n}": t for t, n in DELEGATES.items()},
-                    commits=commits,
-                    fixtures=fixtures,
-                ),
-            )
-            async with httpx.AsyncClient(transport=delegation, timeout=60) as reach:
-                delegated = [
-                    A2AAgent(
-                        name=DELEGATES[tool.__name__],
-                        url=f"{AGENTS}/{DELEGATES[tool.__name__]}",
-                        http_client=reach,
-                    ).as_tool(name=tool.__name__, description=tool.__doc__)
-                    for tool in functions
-                ]
-                agent = Agent(
-                    client, PROMPTS[variant], tools=delegated, middleware=middleware
+        client, meter, sdk = create(session)
+        try:
+            functions = build_tools(session, ledger, variant)
+            commits: dict[str, Callable[[], object]] = {
+                "issue_refund": lambda: len(ledger.entries)
+            }
+            fixtures = {"refund_status": stale_status}
+            middleware = [
+                PerturbMiddleware(session, commits=commits, fixtures=fixtures)
+            ]
+            if at == "server":
+                # The server runs the instrumented tools, and the client's are plain.
+                wrapped = instrument(
+                    session, functions, commits=commits, fixtures=fixtures
                 )
-                await converse(session, agent, ledger, variant)
-            return {"refunds": ledger.count("order-1"), "tokens": meter.tokens}
-        if transport == "memory":
-            # The caller-owned client connects in memory and replaces the transport.
-            async with (
-                Client(refund_server(functions)) as connection,
-                MCPStreamableHTTPTool(
-                    "refunds", mcp_client=connection, load_prompts=False
-                ) as served,
-            ):
-                agent = Agent(
-                    client, PROMPTS[variant], tools=[served], middleware=middleware
-                )
-                await converse(session, agent, ledger, variant)
-            return {"refunds": ledger.count("order-1"), "tokens": meter.tokens}
-        # Agent Framework opens and owns the connection, over the given HTTP client.
-        server = refund_server(functions)
-        app = server.streamable_http_app()
-        async with server.session_manager.run():
-            wire: httpx2.AsyncBaseTransport = Serving(app)
-            if sessions:
-                wire = Sessions(wire)
+                functions = [answering(tool) for tool in wrapped]
+                middleware = []
             if at == "wire":
-                # WireTransport is structurally an async transport for httpx2.
-                wire = cast(
-                    httpx2.AsyncBaseTransport,
-                    WireTransport(
+                # Perturb observes the HTTP traffic, and no tool is wrapped.
+                middleware = []
+            if tools == "function":
+                agent = Agent(
+                    client, PROMPTS[variant], tools=functions, middleware=middleware
+                )
+                await converse(session, agent, ledger, variant)
+                return {"refunds": ledger.count("order-1"), "tokens": meter.tokens}
+            if tools == "a2a":
+                # Each tool is a remote agent in this process, and Perturb observes the
+                # messages that Agent Framework's A2A client sends them.
+                # DelegationTransport is structurally an async transport for httpx.
+                delegation = cast(
+                    httpx.AsyncBaseTransport,
+                    DelegationTransport(
                         session,
-                        wire,
+                        httpx.ASGITransport(app=delegates(functions)),
+                        agents={f"{AGENTS}/{n}": t for t, n in DELEGATES.items()},
                         commits=commits,
-                        fixtures={"refund_status": served_status},
+                        fixtures=fixtures,
                     ),
                 )
-            async with (
-                httpx2.AsyncClient(transport=wire, timeout=60) as http,
-                MCPStreamableHTTPTool(
-                    "refunds", URL, http_client=http, load_prompts=False
-                ) as served,
-            ):
-                agent = Agent(
-                    client, PROMPTS[variant], tools=[served], middleware=middleware
-                )
-                await converse(session, agent, ledger, variant)
-        return {"refunds": ledger.count("order-1"), "tokens": meter.tokens}
+                async with httpx.AsyncClient(transport=delegation, timeout=60) as reach:
+                    delegated = [
+                        A2AAgent(
+                            name=DELEGATES[tool.__name__],
+                            url=f"{AGENTS}/{DELEGATES[tool.__name__]}",
+                            http_client=reach,
+                        ).as_tool(name=tool.__name__, description=tool.__doc__)
+                        for tool in functions
+                    ]
+                    agent = Agent(
+                        client, PROMPTS[variant], tools=delegated, middleware=middleware
+                    )
+                    await converse(session, agent, ledger, variant)
+                return {"refunds": ledger.count("order-1"), "tokens": meter.tokens}
+            if transport == "memory":
+                # The caller-owned client connects in memory and replaces the transport.
+                async with (
+                    Client(refund_server(functions)) as connection,
+                    MCPStreamableHTTPTool(
+                        "refunds", mcp_client=connection, load_prompts=False
+                    ) as served,
+                ):
+                    agent = Agent(
+                        client, PROMPTS[variant], tools=[served], middleware=middleware
+                    )
+                    await converse(session, agent, ledger, variant)
+                return {"refunds": ledger.count("order-1"), "tokens": meter.tokens}
+            # Agent Framework opens and owns the connection, over the given HTTP client.
+            server = refund_server(functions)
+            app = server.streamable_http_app()
+            async with server.session_manager.run():
+                wire: httpx2.AsyncBaseTransport = Serving(app)
+                if sessions:
+                    wire = Sessions(wire)
+                if at == "wire":
+                    # WireTransport is structurally an async transport for httpx2.
+                    wire = cast(
+                        httpx2.AsyncBaseTransport,
+                        WireTransport(
+                            session,
+                            wire,
+                            commits=commits,
+                            fixtures={"refund_status": served_status},
+                        ),
+                    )
+                async with (
+                    httpx2.AsyncClient(transport=wire, timeout=60) as http,
+                    MCPStreamableHTTPTool(
+                        "refunds", URL, http_client=http, load_prompts=False
+                    ) as served,
+                ):
+                    agent = Agent(
+                        client, PROMPTS[variant], tools=[served], middleware=middleware
+                    )
+                    await converse(session, agent, ledger, variant)
+            return {"refunds": ledger.count("order-1"), "tokens": meter.tokens}
+        finally:
+            await sdk.close()
 
     return arm
 

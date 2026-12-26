@@ -26,13 +26,66 @@ ADAPTERS = {
 }
 
 
+def _extract_members(
+    tree: ast.Module,
+    prefix: str,
+    *,
+    names: set[str] | None = None,
+    include_constants: bool = False,
+) -> dict[str, str | list[str]]:
+    api: dict[str, str | list[str]] = {}
+    for node in tree.body:
+        if isinstance(node, ast.ClassDef):
+            if (names is not None and node.name not in names) or node.name.startswith(
+                "_"
+            ):
+                continue
+            key = f"{prefix}{node.name}"
+            if not prefix:
+                api[key] = [
+                    ast.unparse(n) for n in node.body if isinstance(n, ast.AnnAssign)
+                ]
+            for method in node.body:
+                if isinstance(method, (ast.FunctionDef, ast.AsyncFunctionDef)) and (
+                    not method.name.startswith("_")
+                    or method.name == "__call__"
+                    or (prefix.startswith("adapters.") and method.name == "__init__")
+                ):
+                    method.body = [ast.Pass()]
+                    api[f"{key}.{method.name}"] = ast.unparse(method).split(":\n")[0]
+        elif isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+            if (names is not None and node.name not in names) or node.name.startswith(
+                "_"
+            ):
+                continue
+            node.body = [ast.Pass()]
+            api[f"{prefix}{node.name}"] = ast.unparse(node).split(":\n")[0]
+        elif include_constants and isinstance(node, ast.AnnAssign):
+            if (
+                isinstance(node.target, ast.Name)
+                and not node.target.id.startswith("_")
+                and node.target.id.isupper()
+            ):
+                api[f"{prefix}{node.target.id}"] = ast.unparse(node.annotation)
+        elif include_constants and isinstance(node, ast.Assign):
+            for target in node.targets:
+                if (
+                    isinstance(target, ast.Name)
+                    and not target.id.startswith("_")
+                    and target.id.isupper()
+                ):
+                    api[f"{prefix}{target.id}"] = "constant"
+    return api
+
+
 def py_contract():
-    # Only the flat core and its adapters package exist; a new subpackage needs a rule here.
-    nested = {p.relative_to(PY).parts[0] for p in PY.rglob("*.py") if p.parent != PY}
-    assert nested <= {"adapters"}, f"Declare layer rules for {nested - {'adapters'}}"
+    # Only the flat core and its flat adapters package exist; any deeper subpackage needs a rule here.
+    for p in PY.rglob("*.py"):
+        rel = p.relative_to(PY).parent
+        assert rel in {Path("."), Path("adapters")}, f"Declare layer rules for {rel}"
     graph = TopologicalSorter()
-    api = {}
-    for path in PY.glob("*.py"):
+    api: dict[str, object] = {}
+    for path in sorted(PY.glob("*.py")):
         tree = ast.parse(path.read_text(encoding="utf-8"))
         deps = set()
         for node in ast.walk(tree):
@@ -53,24 +106,11 @@ def py_contract():
             assert deps <= {"model"}, path
         assert not any(d.startswith("adapters") for d in deps), path
         graph.add(path.stem, *deps)
-        for node in tree.body:
-            if getattr(node, "name", None) not in perturb.__all__:
-                continue
-            if isinstance(node, ast.ClassDef):
-                api[node.name] = [
-                    ast.unparse(n) for n in node.body if isinstance(n, ast.AnnAssign)
-                ]
-                for method in node.body:
-                    if isinstance(
-                        method, (ast.FunctionDef, ast.AsyncFunctionDef)
-                    ) and not method.name.startswith("_"):
-                        method.body = [ast.Pass()]
-                        api[f"{node.name}.{method.name}"] = ast.unparse(method).split(
-                            ":\n"
-                        )[0]
-            if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
-                node.body = [ast.Pass()]
-                api[node.name] = ast.unparse(node).split(":\n")[0]
+        api.update(_extract_members(tree, "", names=set(perturb.__all__)))
+        if path.stem == "reporting":
+            api.update(_extract_members(tree, "reporting.", include_constants=True))
+        elif path.stem == "scenarios":
+            api.update(_extract_members(tree, "scenarios.", names={"builtin"}))
     tuple(graph.static_order())
     api["exports"] = sorted(perturb.__all__)
     api.update(py_adapters())
@@ -78,10 +118,10 @@ def py_contract():
 
 
 def py_adapters():
-    api = {}
+    api: dict[str, object] = {}
     found = {p.stem for p in (PY / "adapters").glob("*.py")} - {"__init__"}
     assert found == ADAPTERS.keys(), f"Declare adapter dependencies for {found}"
-    for name, vendors in ADAPTERS.items():
+    for name, vendors in sorted(ADAPTERS.items()):
         path = PY / "adapters" / f"{name}.py"
         tree = ast.parse(path.read_text(encoding="utf-8"))
         for node in ast.walk(tree):
@@ -97,27 +137,7 @@ def py_adapters():
                 for n in names:
                     root = n.split(".")[0]
                     assert root in sys.stdlib_module_names | vendors, (path, n)
-        for node in tree.body:
-            if isinstance(
-                node, (ast.ClassDef, ast.FunctionDef)
-            ) and not node.name.startswith("_"):
-                if isinstance(node, ast.ClassDef):
-                    methods = [
-                        m
-                        for m in node.body
-                        if isinstance(m, (ast.FunctionDef, ast.AsyncFunctionDef))
-                        and (not m.name.startswith("_") or m.name == "__init__")
-                    ]
-                    for m in methods:
-                        m.body = [ast.Pass()]
-                        api[f"adapters.{name}.{node.name}.{m.name}"] = ast.unparse(
-                            m
-                        ).split(":\n")[0]
-                else:
-                    node.body = [ast.Pass()]
-                    api[f"adapters.{name}.{node.name}"] = ast.unparse(node).split(
-                        ":\n"
-                    )[0]
+        api.update(_extract_members(tree, f"adapters.{name}.", include_constants=True))
     return api
 
 
@@ -132,21 +152,55 @@ PUBLISHED = {CS / "Perturb.csproj"} | {
 
 
 def dotnet_layers():
-    """The core namespace never names its in-assembly adapters; adapters use only the BCL and the core."""
+    """The core namespace never names its in-assembly adapters; adapters use only the BCL and the core,
+    and sibling adapters do not reference each other's public types."""
+    adapter_groups = {
+        "FaultHttpHandler.cs": "http",
+        "ModelResponses.cs": "http",
+        "McpTools.cs": "mcp",
+        "McpWireHandler.cs": "mcp",
+        "A2AWireHandler.cs": "a2a",
+    }
+    adapter_files = [
+        p
+        for p in (CS / "Adapters").rglob("*.cs")
+        if not ({"bin", "obj"} & set(p.relative_to(CS).parts))
+    ]
+    assert {p.name for p in adapter_files} == adapter_groups.keys(), (
+        f"Declare adapter group for {[p.name for p in adapter_files]}"
+    )
+    adapter_types: dict[str, set[str]] = {}
+    for p in adapter_files:
+        text = p.read_text(encoding="utf-8")
+        group = adapter_groups[p.name]
+        adapter_types.setdefault(group, set()).update(
+            re.findall(
+                r"\b(?:public|internal)\s+(?:sealed\s+|static\s+|partial\s+)*(?:class|record|struct|interface|enum)\s+(\w+)",
+                text,
+            )
+        )
+    all_adapter_types = set().union(*adapter_types.values()) if adapter_types else set()
     for path in CS.rglob("*.cs"):
         if {"bin", "obj"} & set(path.relative_to(CS).parts):
             continue
         text = path.read_text(encoding="utf-8")
-        usings = re.findall(r"^using\s+(?:static\s+)?([\w.]+)\s*;", text, re.MULTILINE)
+        code = re.sub(r"//[^\n]*|/\*.*?\*/", "", text, flags=re.S)
+        usings = re.findall(r"^using\s+(?:static\s+)?([\w.]+)\s*;", code, re.MULTILINE)
         if path.parent.name == "Adapters":
-            assert all(u.split(".")[0] in {"System", "Perturb"} for u in usings), (
-                path,
-                usings,
-            )
+            assert all(
+                (u == "Perturb" or u.split(".")[0] == "System") for u in usings
+            ), (path, usings)
+            others = all_adapter_types - adapter_types[adapter_groups[path.name]]
+            for other in others:
+                assert not re.search(rf"\b{re.escape(other)}\b", code), (
+                    f"{path} references sibling adapter {other}"
+                )
         else:
-            assert "Perturb.Adapters" not in text and "FaultHttpHandler" not in text, (
-                path
-            )
+            assert "Perturb.Adapters" not in code, path
+            for adapter_type in all_adapter_types:
+                assert not re.search(rf"\b{re.escape(adapter_type)}\b", code), (
+                    f"Core file {path} references adapter {adapter_type}"
+                )
 
 
 def dotnet_contract():
@@ -201,7 +255,9 @@ def main():
     state = {"python": py_contract(), "dotnet": dotnet_contract()}
     if sys.argv[1:] == ["--snapshot"]:
         BASELINE.write_text(
-            json.dumps(state, indent=2, sort_keys=True) + "\n", encoding="utf-8"
+            json.dumps(state, indent=2, sort_keys=True) + "\n",
+            encoding="utf-8",
+            newline="\n",
         )
     assert json.loads(BASELINE.read_bytes()) == state, (
         "API surface changed. Review compatibility before updating api.json."

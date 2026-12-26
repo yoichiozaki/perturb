@@ -8,6 +8,7 @@ namespace Perturb;
 // and any app that sets JsonSerializerIsReflectionEnabledByDefault to false.
 [JsonSerializable(typeof(Experiment.Document))]
 [JsonSerializable(typeof(Run))]
+[JsonSerializable(typeof(Run.Row))]
 [JsonSerializable(typeof(Run.Record))]
 [JsonSerializable(typeof(Statistics))]
 [JsonSerializable(typeof(Statistics.Signature))]

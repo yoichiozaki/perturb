@@ -43,6 +43,8 @@ internal static class ModelResponses
         return null;
     }
 
+    private static readonly Encoding StrictUtf8 = new UTF8Encoding(encoderShouldEmitUTF8Identifier: false, throwOnInvalidBytes: true);
+
     /// <summary>The body as <paramref name="fault"/> rewrites it; <see cref="FormatException"/> if it is not a
     /// result of the API.</summary>
     public static byte[] Rewrite(string fault, string api, string? mediaType, byte[] body)
@@ -65,7 +67,7 @@ internal static class ModelResponses
             }
             if (media == "text/event-stream")
             {
-                var blocks = Split(Encoding.UTF8.GetString(body)).Select(text => new Block(text)).ToList();
+                var blocks = Split(StrictUtf8.GetString(body)).Select(text => new Block(text)).ToList();
                 Action<List<Block>> rewrite = (api == Chat, stop) switch
                 {
                     (true, { } s) => b => Chunks(b, s),
@@ -77,7 +79,7 @@ internal static class ModelResponses
                 return Encoding.UTF8.GetBytes(string.Concat(blocks.Where(b => b.Kept).Select(b => b + "\n\n")));
             }
         }
-        catch (Exception e) when (e is JsonException or InvalidOperationException)
+        catch (Exception e) when (e is JsonException or InvalidOperationException or DecoderFallbackException)
         {
             throw new FormatException($"the body is not a {api} result: {e.Message}", e);
         }
@@ -224,6 +226,8 @@ internal static class ModelResponses
     // Chat Completions chunks: the kept part of each choice's deltas, then the stop.
     private static void Chunks(List<Block> blocks, Stop stop)
     {
+        if (!blocks.Any(b => b.Data?["choices"] is JsonArray))
+            throw new FormatException("a Chat Completions stream has choices");
         Dictionary<string, List<string>> texts = [];
         foreach (var choice in blocks.SelectMany(Choices))
             if (Text(Delta(choice)["content"]) is { } content)
@@ -274,6 +278,8 @@ internal static class ModelResponses
     // Responses events: no function calls, the kept part of the text, then incomplete.
     private static void Events(List<Block> blocks, Stop stop)
     {
+        if (!blocks.Any(b => b.Type?.StartsWith("response.", StringComparison.Ordinal) == true))
+            throw new FormatException("a Responses stream has response events");
         HashSet<int> dropped = [];
         foreach (var block in blocks)
             if (block.Data is { } data && block.Type == "response.output_item.added" &&
@@ -375,6 +381,8 @@ internal static class ModelResponses
     // Chat Completions chunks: half of each tool call's argument deltas.
     private static void MalformedChunks(List<Block> blocks)
     {
+        if (!blocks.Any(b => b.Data?["choices"] is JsonArray))
+            throw new FormatException("a Chat Completions stream has choices");
         var fragments = blocks.SelectMany(Choices)
             .SelectMany(choice => Functions(Delta(choice)).Select(f => (Key: Index(choice) + "/" + f.Key, f.Function)))
             .ToList();
@@ -392,6 +400,8 @@ internal static class ModelResponses
     // response.
     private static void MalformedEvents(List<Block> blocks)
     {
+        if (!blocks.Any(b => b.Type?.StartsWith("response.", StringComparison.Ordinal) == true))
+            throw new FormatException("a Responses stream has response events");
         var deltas = blocks.Where(b => b.Type == "response.function_call_arguments.delta" &&
             Text(b.Data!["delta"]) is not null).Select(b => b.Data!).ToList();
         static string Key(JsonObject data) => data["output_index"]?.ToJsonString() ?? "null";

@@ -171,7 +171,7 @@ sealed class Ledger
 
 sealed record Order(string customer, int amount_cents, int age_days);
 
-sealed class RefundScenario(string variant, Func<Trial, (IChatClient Client, Meter Meter)> create, string tools,
+sealed class RefundScenario(string variant, Func<Trial, (IChatClient Client, Meter Meter, HttpClient Http)> create, string tools,
     string instrument, string transport = "memory", bool sessions = false) : IScenario
 {
     public static readonly Dictionary<string, OperationKind> Operations = new()
@@ -426,7 +426,9 @@ sealed class RefundScenario(string variant, Func<Trial, (IChatClient Client, Met
     public async Task<IReadOnlyDictionary<string, int>> ExecuteAsync(Trial trial, CancellationToken cancellationToken)
     {
         var ledger = new Ledger();
-        var (client, meter) = create(trial);
+        var (client, meter, http) = create(trial);
+        using var owned = http;
+        using var disposableClient = client as IDisposable;
         Dictionary<string, CommitProbe> commits = new() { ["issue_refund"] = _ => new(ledger.Entries.Count) };
         IReadOnlyList<AIFunction> Instrumented(IEnumerable<AIFunction> functions) => trial.Instrument(functions,
             commits, new Dictionary<string, ToolFixture> { ["refund_status"] = StaleStatus });
@@ -557,7 +559,7 @@ static class Clients
     public static string Version(Type type) =>
         type.Assembly.GetCustomAttribute<AssemblyInformationalVersionAttribute>()!.InformationalVersion.Split('+')[0];
 
-    public static Func<Trial, (IChatClient, Meter)> Factory(string model, string api)
+    public static Func<Trial, (IChatClient, Meter, HttpClient)> Factory(string model, string api)
     {
         if (model == "scripted")
         {
@@ -567,19 +569,19 @@ static class Clients
                 // A fresh model per arm: the Responses stand-in keeps server-side state.
                 if (api == "responses")
                 {
-                    var (responsesTransport, responsesMeter) = Pipeline(trial, new ScriptedResponses());
+                    var (responsesTransport, responsesMeter, responsesHttp) = Pipeline(trial, new ScriptedResponses());
 #pragma warning disable OPENAI001
                     return (new ResponsesClient(new ApiKeyCredential("offline"), new ResponsesClientOptions
                     {
                         Endpoint = offline,
                         Transport = responsesTransport,
                         RetryPolicy = new ClientRetryPolicy(Retries),
-                    }).AsIChatClient(model), responsesMeter);
+                    }).AsIChatClient(model), responsesMeter, responsesHttp);
 #pragma warning restore OPENAI001
                 }
-                var (transport, meter) = Pipeline(trial, new Scripted());
+                var (transport, meter, http) = Pipeline(trial, new Scripted());
                 var options = new OpenAIClientOptions { Endpoint = offline, Transport = transport, RetryPolicy = new ClientRetryPolicy(Retries) };
-                return (new ChatClient(model, new ApiKeyCredential("offline"), options).AsIChatClient(), meter);
+                return (new ChatClient(model, new ApiKeyCredential("offline"), options).AsIChatClient(), meter, http);
             };
         }
         var endpoint = new Uri(Environment.GetEnvironmentVariable("PERTURB_AZURE_OPENAI_ENDPOINT")
@@ -591,7 +593,7 @@ static class Clients
 #pragma warning disable OPENAI001
         return trial =>
         {
-            var (transport, meter) = Pipeline(trial, new SocketsHttpHandler());
+            var (transport, meter, http) = Pipeline(trial, new SocketsHttpHandler());
             IChatClient client = api == "responses"
                 ? new ResponsesClient(policy, new ResponsesClientOptions
                 {
@@ -605,19 +607,19 @@ static class Clients
                     Transport = transport,
                     RetryPolicy = new ClientRetryPolicy(Retries),
                 }).AsIChatClient();
-            return (client, meter);
+            return (client, meter, http);
         };
 #pragma warning restore OPENAI001
     }
 
-    private static (PipelineTransport, Meter) Pipeline(Trial trial, HttpMessageHandler inner)
+    private static (PipelineTransport, Meter, HttpClient) Pipeline(Trial trial, HttpMessageHandler inner)
     {
         var meter = new Meter(inner);
         var http = new HttpClient(new FaultHttpHandler(trial, meter, errorNote: "provider_error"))
         {
             Timeout = TimeSpan.FromSeconds(60)
         };
-        return (new HttpClientPipelineTransport(http), meter);
+        return (new HttpClientPipelineTransport(http), meter, http);
     }
 }
 /// <summary>

@@ -273,16 +273,35 @@ class Experiment:
             raise ValueError(
                 "State the hypothesis in 1..256 printable ASCII characters"
             )
+        faults = tuple(
+            Fault.parse(f, custom, legacy) for f in _items(obj["faults"], 16)
+        )
+        checks = tuple(Check.parse(c, legacy) for c in _items(obj["checks"], 32))
+        deadline_ms = integer(obj.get("deadline_ms", DEADLINE_MS), 100, 3600000)
+        for n, f in enumerate(faults, 1):
+            if f.ms is not None and f.ms >= deadline_ms:
+                raise ValueError(
+                    f"Fault {n}: the delay must be shorter than deadline_ms"
+                )
+        conflict = sorted(
+            {f.operation for f in faults if f.kind == "replace"}
+            & {f.operation for f in faults if f.kind == "response_loss"}
+        )
+        if conflict:
+            raise ValueError(
+                f"Operation {conflict[0]!r} cannot use both replace (read) "
+                "and response_loss (write)"
+            )
         return cls(
             label(obj["name"]),
             label(obj["target"]),
             hypothesis,
-            tuple(Fault.parse(f, custom, legacy) for f in _items(obj["faults"], 16)),
-            tuple(Check.parse(c, legacy) for c in _items(obj["checks"], 32)),
+            faults,
+            checks,
             integer(obj["trials"], 1, 100),
             integer(obj["seed"], 0, 1000000),
             integer(obj.get("max_calls", 64), 1, 256),
-            integer(obj.get("deadline_ms", DEADLINE_MS), 100, 3600000),
+            deadline_ms,
         )
 
     def definition(self, version: str = VERSION) -> dict[str, object]:

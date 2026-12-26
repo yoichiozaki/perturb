@@ -37,16 +37,39 @@ def rows(results: Path) -> list[str]:
     for record in results.glob("*/*/*/*/run.json"):
         language, model, experiment, variant = record.parent.relative_to(results).parts
         run = read_record(record)
-        stats = statistics(run)
-        seconds = {
-            (line["experiment"], line["variant"]): line["seconds"]
-            for line in map(
-                json.loads,
-                (results / language / model / "runs.jsonl")
-                .read_text(encoding="utf-8")
-                .splitlines(),
+        expected_sdk = "python" if language == "foundry" else language
+        if (
+            run.variant != variant
+            or run.name != f"agent-refund-{experiment}"
+            or run.manifest.get("perturb.sdk") != expected_sdk
+            or run.manifest.get("model") != model
+            or (language == "foundry" and "agent.version" not in run.manifest)
+        ):
+            raise ValueError(
+                f"{record}: record metadata does not match directory path "
+                f"({language}/{model}/{experiment}/{variant})"
             )
-        }[(experiment, variant)]
+        stats = statistics(run)
+        entries: dict[tuple[str, str], dict[str, object]] = {}
+        for line in map(
+            json.loads,
+            (results / language / model / "runs.jsonl")
+            .read_text(encoding="utf-8")
+            .splitlines(),
+        ):
+            key = (str(line["experiment"]), str(line["variant"]))
+            if key in entries:
+                raise ValueError(
+                    f"{results / language / model / 'runs.jsonl'}: duplicate log entry for {key}"
+                )
+            entries[key] = line
+        entry = entries[(experiment, variant)]
+        if entry.get("exit") != exit_code(run):
+            raise ValueError(
+                f"{record}: logged exit {entry.get('exit')} does not match "
+                f"record verdict exit {exit_code(run)}"
+            )
+        seconds = int(entry["seconds"])
         controls = sum(
             r.arm == "control" and r.outcome != "Passed" for r in run.results
         )

@@ -659,13 +659,26 @@ public sealed class AdapterTests
         });
         Assert.Equal("Infrastructure Error", unregistered.Results[0].Outcome);
 
+        var pay = AIFunctionFactory.Create((string x) => x, "pay", "Write tool.");
+        var quote = AIFunctionFactory.Create((string x) => x, "quote", "Read tool.");
         var probeless = await Execute(Plan(), new() { ["model"] = OperationKind.Call, ["pay"] = OperationKind.Write },
             (trial, ct) =>
             {
-                trial.Instrument([]);
+                trial.Instrument([pay]);
                 return Task.FromResult<IReadOnlyDictionary<string, int>>(new Dictionary<string, int> { ["done"] = 1 });
             });
         Assert.Equal("Infrastructure Error", probeless.Results[0].Outcome);
+
+        // Wrapping only non-write tools succeeds even when an unrelated write exists in Operations.
+        var composed = await Execute(Plan(),
+            new() { ["model"] = OperationKind.Call, ["pay"] = OperationKind.Write, ["quote"] = OperationKind.Read },
+            (trial, ct) =>
+            {
+                var wrapped = trial.Instrument([quote]);
+                Assert.Single(wrapped);
+                return Task.FromResult<IReadOnlyDictionary<string, int>>(new Dictionary<string, int> { ["done"] = 1 });
+            });
+        Assert.Equal("Passed", composed.Results[0].Outcome);
     }
 
     [Fact]
@@ -741,5 +754,169 @@ public sealed class AdapterTests
         Assert.Equal([("control", "Passed"), ("treatment", "Infrastructure Error")],
             run.Results.Select(r => (r.Arm, r.Outcome)));
         Assert.Contains("FaultHttpHandler", Assert.IsType<InvalidOperationException>(run.Results[1].Error).Message);
+    }
+
+    private sealed class FixedHandler(Func<HttpRequestMessage, HttpResponseMessage> respond) : HttpMessageHandler
+    {
+        protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken ct) =>
+            Task.FromResult(respond(request));
+
+        protected override HttpResponseMessage Send(HttpRequestMessage request, CancellationToken ct) =>
+            respond(request);
+    }
+
+    [Fact]
+    public async Task Wave3ProbesDirectStopCancellationSyncSendSseUtf8GzipAndDeepJson()
+    {
+        // 1. Failed commit probe is latched even if caller catches it; direct stop outside FunctionInvokingChatClient rethrows.
+        var probeRun = await Execute(Plan(new Fault("pay", "delay", Ms: 1)),
+            new() { ["pay"] = OperationKind.Write }, async (trial, ct) =>
+            {
+                int calls = 0;
+                var pay = AIFunctionFactory.Create((string x) => x, "pay", "Pay.");
+                var wrapped = trial.Instrument([pay], new Dictionary<string, CommitProbe>
+                {
+                    ["pay"] = _ => ++calls == 2
+                        ? ValueTask.FromException<object?>(new InvalidOperationException("ledger down"))
+                        : ValueTask.FromResult<object?>(0)
+                });
+                try { await wrapped[0].InvokeAsync(new AIFunctionArguments { ["x"] = "1" }, ct); }
+                catch (InvalidOperationException) { }
+                return new Dictionary<string, int> { ["done"] = 1 };
+            });
+        Assert.Equal("Infrastructure Error", probeRun.Results[0].Outcome);
+
+        bool rethrewOutsideLoop = false;
+        var stopRun = await Execute(Plan(new Fault("halt", "fail")), new() { ["halt"] = OperationKind.Call }, async (trial, ct) =>
+        {
+            var halt = AIFunctionFactory.Create(() => { trial.Stop(); return "x"; }, "halt", "Stop.");
+            var wrapped = trial.Instrument([halt]);
+            try { await wrapped[0].InvokeAsync(new AIFunctionArguments(), ct); }
+            catch (ExperimentStoppedException) { rethrewOutsideLoop = true; throw; }
+            return new Dictionary<string, int> { ["done"] = 1 };
+        });
+        Assert.True(rethrewOutsideLoop);
+        Assert.Equal("Aborted", stopRun.Results[0].Outcome);
+
+        // 2. Per-request cancellation stops delay+fail instead of returning synthetic HTTP 500.
+        var cancelRun = await Execute(
+            Experiment.Create("cancel", "adapters", "Per-request cancellation wins.",
+                [new Fault("model", "delay", Ms: 5000), new Fault("model", "fail")],
+                [new Check("min", "done", 1)], trials: 1),
+            new() { ["model"] = OperationKind.Call }, async (trial, _) =>
+            {
+                using var client = new HttpClient(new FaultHttpHandler(trial,
+                    new FixedHandler(_ => new HttpResponseMessage(HttpStatusCode.OK))));
+                using var reqCts = new CancellationTokenSource();
+                if (trial.Arm == "treatment") reqCts.CancelAfter(25);
+                try
+                {
+                    using var resp = await client.SendAsync(
+                        new HttpRequestMessage(HttpMethod.Post, "https://offline.invalid/v1/chat/completions"),
+                        HttpCompletionOption.ResponseHeadersRead, reqCts.Token);
+                    return new Dictionary<string, int> { ["done"] = trial.Arm == "treatment" ? 0 : 1 };
+                }
+                catch (OperationCanceledException) when (reqCts.IsCancellationRequested)
+                {
+                    return new Dictionary<string, int> { ["done"] = 1 };
+                }
+            });
+        Assert.Equal("Not Exercised", cancelRun.Results[1].Outcome);
+        Assert.Equal(1, cancelRun.Results[1].Metrics["done"]);
+
+        // 3. Synchronous HttpClient.Send fails closed on FaultHttpHandler, McpWireHandler, and A2AWireHandler.
+        foreach (string which in new[] { "http", "mcp", "a2a" })
+        {
+            var syncRun = await Execute(Plan(), new() { ["model"] = OperationKind.Call }, (trial, _) =>
+            {
+                HttpMessageHandler handler = which switch
+                {
+                    "http" => new FaultHttpHandler(trial, new FixedHandler(_ => new HttpResponseMessage(HttpStatusCode.OK))),
+                    "mcp" => new McpWireHandler(trial, new FixedHandler(_ => new HttpResponseMessage(HttpStatusCode.OK))),
+                    _ => new A2AWireHandler(trial, new FixedHandler(_ => new HttpResponseMessage(HttpStatusCode.OK)),
+                        new Dictionary<string, string> { ["https://a.invalid/rpc"] = "model" })
+                };
+                using var client = new HttpClient(handler);
+                try { using var unused = client.Send(new HttpRequestMessage(HttpMethod.Post, "https://a.invalid/rpc")); }
+                catch (InvalidOperationException) { }
+                return Task.FromResult<IReadOnlyDictionary<string, int>>(new Dictionary<string, int> { ["done"] = 1 });
+            });
+            Assert.Equal("Infrastructure Error", syncRun.Results[0].Outcome);
+        }
+
+        // 4. Non-model 200 text/event-stream and invalid UTF-8 fail closed; gzipped JSON rewrites cleanly.
+        foreach (string kind in new[] { "truncate", "content_filter", "malformed_arguments" })
+            foreach (string path in new[] { "/v1/chat/completions", "/v1/responses" })
+                foreach (byte[] raw in new[] { Encoding.UTF8.GetBytes("data: unrelated\n\n"), new byte[] { 0x64, 0x61, 0x74, 0x61, 0x3a, 0x20, 0xFF, 0xFE, 0x0A, 0x0A } })
+                {
+                    var badSse = await Execute(Plan(new Fault("model", kind)), new() { ["model"] = OperationKind.Call },
+                        async (trial, ct) =>
+                        {
+                            using var client = new HttpClient(new FaultHttpHandler(trial, new FixedHandler(_ =>
+                                new HttpResponseMessage(HttpStatusCode.OK)
+                                {
+                                    Content = new ByteArrayContent(raw)
+                                    {
+                                        Headers = { ContentType = new System.Net.Http.Headers.MediaTypeHeaderValue("text/event-stream") }
+                                    }
+                                })));
+                            try { await client.PostAsync("https://offline.invalid" + path, new StringContent("{}"), ct); }
+                            catch (InvalidOperationException) { }
+                            return new Dictionary<string, int> { ["done"] = 1 };
+                        });
+                    Assert.Equal("Infrastructure Error", badSse.Results[1].Outcome);
+                }
+
+        var gzRun = await Execute(Plan(new Fault("model", "truncate")), new() { ["model"] = OperationKind.Call },
+            async (trial, ct) =>
+            {
+                using var ms = new MemoryStream();
+                using (var gz = new System.IO.Compression.GZipStream(ms, System.IO.Compression.CompressionMode.Compress, true))
+                    gz.Write(Encoding.UTF8.GetBytes("""{"choices":[{"message":{"role":"assistant","content":"abcd"},"finish_reason":"stop"}]}"""));
+                byte[] compressed = ms.ToArray();
+                using var client = new HttpClient(new FaultHttpHandler(trial, new FixedHandler(_ =>
+                {
+                    var content = new ByteArrayContent(compressed);
+                    content.Headers.ContentType = new System.Net.Http.Headers.MediaTypeHeaderValue("application/json");
+                    content.Headers.ContentEncoding.Add("gzip");
+                    return new HttpResponseMessage(HttpStatusCode.OK) { Content = content };
+                })));
+                using var resp = await client.PostAsync("https://offline.invalid/v1/chat/completions", new StringContent("{}"), ct);
+                if (trial.Arm == "treatment")
+                {
+                    string body = await resp.Content.ReadAsStringAsync(ct);
+                    using var doc = JsonDocument.Parse(body);
+                    Assert.Equal("ab", doc.RootElement.GetProperty("choices")[0].GetProperty("message").GetProperty("content").GetString());
+                }
+                return new Dictionary<string, int> { ["done"] = 1 };
+            });
+        Assert.Equal("passed", gzRun.Verdict);
+
+        // 5. Deep valid JSON-RPC (>64 levels) is still observed by McpWireHandler and A2AWireHandler (ASTRA-26).
+        string deep = new string('[', 75) + "1" + new string(']', 75);
+        string mcpBody = "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"tools/call\",\"params\":{\"name\":\"quote\",\"arguments\":{\"d\":" + deep + "}}}";
+        var mcpDeep = await Execute(Plan(new Fault("quote", "fail")), new() { ["quote"] = OperationKind.Read },
+            async (trial, ct) =>
+            {
+                using var client = new HttpClient(new McpWireHandler(trial,
+                    new FixedHandler(_ => new HttpResponseMessage(HttpStatusCode.OK) { Content = new StringContent("""{"jsonrpc":"2.0","id":1,"result":{}}""") })));
+                using var resp = await client.PostAsync("http://127.0.0.1/mcp", new StringContent(mcpBody, Encoding.UTF8, "application/json"), ct);
+                Assert.Equal(trial.Arm == "treatment" ? HttpStatusCode.InternalServerError : HttpStatusCode.OK, resp.StatusCode);
+                return new Dictionary<string, int> { ["done"] = 1 };
+            });
+        Assert.Equal("passed", mcpDeep.Verdict);
+
+        string a2aBody = "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"SendMessage\",\"params\":{\"message\":{\"role\":\"ROLE_USER\",\"parts\":[{\"data\":" + deep + "}]}}}";
+        var a2aDeep = await Execute(Plan(new Fault("quote", "fail")), new() { ["quote"] = OperationKind.Read },
+            async (trial, ct) =>
+            {
+                using var client = new HttpClient(new A2AWireHandler(trial,
+                    new FixedHandler(_ => new HttpResponseMessage(HttpStatusCode.OK) { Content = new StringContent("""{"jsonrpc":"2.0","id":1,"result":{}}""") }),
+                    new Dictionary<string, string> { ["http://agents.test/quote"] = "quote" }));
+                using var resp = await client.PostAsync("http://agents.test/quote", new StringContent(a2aBody, Encoding.UTF8, "application/json"), ct);
+                Assert.Equal(trial.Arm == "treatment" ? HttpStatusCode.InternalServerError : HttpStatusCode.OK, resp.StatusCode);
+                return new Dictionary<string, int> { ["done"] = 1 };
+            });
+        Assert.Equal("passed", a2aDeep.Verdict);
     }
 }

@@ -103,7 +103,7 @@ internal sealed class Group(int size)
         lock (state) busy[member] = false;
     }
 
-    internal Task WaitAsync(int member, bool defer, CancellationToken cancellationToken)
+    internal async Task WaitAsync(int member, bool defer, CancellationToken cancellationToken)
     {
         var turn = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         lock (state)
@@ -113,7 +113,22 @@ internal sealed class Group(int size)
             if (defer) deferred.Add(member);
             Pump();
         }
-        return turn.Task.WaitAsync(cancellationToken);
+        try { await turn.Task.WaitAsync(cancellationToken).ConfigureAwait(false); }
+        catch (OperationCanceledException)
+        {
+            lock (state)
+            {
+                if (ReferenceEquals(turns[member], turn))
+                {
+                    turns[member] = null;
+                    deferred.Remove(member);
+                    if (state[member] is State.Waiting or State.Deferred)
+                        state[member] = State.Running;
+                    Pump();
+                }
+            }
+            throw;
+        }
     }
 
     internal void Finish(int member)
@@ -158,11 +173,13 @@ public sealed class Trial
     // Facts about each call, by the seq of its call event, for exploration.
     private readonly Dictionary<int, CallFacts> facts = [];
     private readonly List<Task> children = [];
+    private readonly List<Task> memberTasks = [];
     private readonly SemaphoreSlim gate = new(1, 1);
     private readonly AsyncLocal<bool> executing = new();
     private readonly AsyncLocal<Membership?> member = new();
     private int members;
     private bool stopped;
+    private bool deadlineExpired;
     private bool completed;
     private Exception? failure;
     private TraceEvent[]? final;
@@ -253,6 +270,7 @@ public sealed class Trial
         var group = new Group(works.Length);
         var tasks = new Task<T>[works.Length];
         for (int i = 0; i < works.Length; i++) tasks[i] = MemberAsync(group, i, works[i]);
+        lock (events) memberTasks.AddRange(tasks);
         try { await Task.WhenAll(tasks).ConfigureAwait(false); }
         catch (Exception) { }
         lock (events)
@@ -284,9 +302,26 @@ public sealed class Trial
     public void Stop()
     {
         lock (events) stopped = true;
-        try { _ = source.CancelAsync(); }
+        try { Runner.Observe(source.CancelAsync()); }
         catch (ObjectDisposedException) { }
         throw new ExperimentStoppedException();
+    }
+
+    internal bool Stopped
+    {
+        get { lock (events) return stopped; }
+    }
+
+    internal bool DeadlineExpired
+    {
+        get { lock (events) return deadlineExpired; }
+    }
+
+    internal void CancelFromDeadline()
+    {
+        lock (events) deadlineExpired = true;
+        try { Runner.Observe(source.CancelAsync()); }
+        catch (ObjectDisposedException) { }
     }
 
     /// <summary>The first host or adapter defect in this arm; the arm ends as Infrastructure Error.</summary>
@@ -320,25 +355,26 @@ public sealed class Trial
 
     // A call whose adapter can apply the custom fault kinds in offers, for exploration to try there.
     internal Task<T> CallAsync<T>(string operation, Func<CancellationToken, Task<T>> call, string agent,
-        IReadOnlySet<string> offers) =>
+        IReadOnlySet<string>? offers, CancellationToken requestToken = default) =>
         DispatchAsync(operation, OperationKind.Call, async ct => new Receipt<T>(await call(ct), false), agent,
-            offers: offers);
+            offers: offers, requestToken: requestToken);
 
     public Task<T> WriteAsync<T>(string operation, Func<CancellationToken, Task<Receipt<T>>> write, string agent = "agent") =>
         DispatchAsync(operation, OperationKind.Write, write, agent);
 
     // A read or a write whose adapter can apply the custom fault kinds in offers, for exploration to try there.
     internal Task<T> ReadAsync<T>(string operation, Func<CancellationToken, Task<T>> read, Func<string, T> replacement,
-        string agent, IReadOnlySet<string> offers) =>
+        string agent, IReadOnlySet<string>? offers, CancellationToken requestToken = default) =>
         DispatchAsync(operation, OperationKind.Read, async ct => new Receipt<T>(await read(ct), false), agent, replacement,
-            offers);
+            offers, requestToken);
 
     internal Task<T> WriteAsync<T>(string operation, Func<CancellationToken, Task<Receipt<T>>> write, string agent,
-        IReadOnlySet<string> offers) =>
-        DispatchAsync(operation, OperationKind.Write, write, agent, offers: offers);
+        IReadOnlySet<string>? offers, CancellationToken requestToken = default) =>
+        DispatchAsync(operation, OperationKind.Write, write, agent, offers: offers, requestToken: requestToken);
 
     private async Task<T> DispatchAsync<T>(string operation, OperationKind kind, Func<CancellationToken, Task<Receipt<T>>> invoke,
-        string agent, Func<string, T>? replace = null, IReadOnlySet<string>? offers = null)
+        string agent, Func<string, T>? replace = null, IReadOnlySet<string>? offers = null,
+        CancellationToken requestToken = default)
     {
         if (executing.Value)
             throw Fail(new InvalidOperationException($"Operation '{operation}' was called inside another operation."));
@@ -351,14 +387,19 @@ public sealed class Trial
         Experiment.ValidateLabel(agent);
         lock (events)
             if (completed) throw new InvalidOperationException("Trial has ended.");
+        using var linked = requestToken.CanBeCanceled
+            ? CancellationTokenSource.CreateLinkedTokenSource(cancellation, requestToken)
+            : null;
+        var effective = linked?.Token ?? cancellation;
+        effective.ThrowIfCancellationRequested();
         var membership = member.Value;
         if (membership is { } busy && !busy.Group.Begin(busy.Index))
             throw Fail(new InvalidOperationException("A member of GatherAsync runs one operation at a time."));
         try
         {
             if (membership is { } turn)
-                await turn.Group.WaitAsync(turn.Index, defer: false, cancellation).ConfigureAwait(false);
-            await gate.WaitAsync(cancellation).ConfigureAwait(false);
+                await turn.Group.WaitAsync(turn.Index, defer: false, effective).ConfigureAwait(false);
+            await gate.WaitAsync(effective).ConfigureAwait(false);
             bool held = true;
             // A deferral waits after every injection of the call, right before the call ends: its action, its
             // replacement or its injected failure.
@@ -371,10 +412,11 @@ public sealed class Trial
                 if (!deferred || membership is not { } later) return;
                 gate.Release();
                 held = false;
-                await later.Group.WaitAsync(later.Index, defer: true, cancellation).ConfigureAwait(false);
-                await gate.WaitAsync(cancellation).ConfigureAwait(false);
+                await later.Group.WaitAsync(later.Index, defer: true, effective).ConfigureAwait(false);
+                await gate.WaitAsync(effective).ConfigureAwait(false);
                 held = true;
                 EnsureActive();
+                effective.ThrowIfCancellationRequested();
             }
 
             executing.Value = true;
@@ -397,10 +439,11 @@ public sealed class Trial
                             deferred = true;
                             break;
                         case "delay":
-                            await Task.Delay(fault.Ms!.Value, cancellation).ConfigureAwait(false);
+                            await Task.Delay(fault.Ms!.Value, effective).ConfigureAwait(false);
                             break;
                         case "replace":
                             await HoldAsync().ConfigureAwait(false);
+                            effective.ThrowIfCancellationRequested();
                             try
                             {
                                 return replace!(fault.Value!);
@@ -412,15 +455,16 @@ public sealed class Trial
                             }
                         case "timeout" or "fail":
                             await HoldAsync().ConfigureAwait(false);
+                            effective.ThrowIfCancellationRequested();
                             throw new InjectedFault(fault.Kind);
                         default:
                             var context = new FaultContext(fault, Number, index + 1, schedule.Calls, agent);
                             FaultEffect effect;
                             try
                             {
-                                effect = await handlers[fault.Kind](context, cancellation).ConfigureAwait(false);
+                                effect = await handlers[fault.Kind](context, effective).ConfigureAwait(false);
                             }
-                            catch (OperationCanceledException) when (cancellation.IsCancellationRequested) { throw; }
+                            catch (OperationCanceledException) when (effective.IsCancellationRequested) { throw; }
                             catch (Exception error)
                             {
                                 Fail(error);
@@ -429,6 +473,7 @@ public sealed class Trial
                             if (effect == FaultEffect.Fail)
                             {
                                 await HoldAsync().ConfigureAwait(false);
+                                effective.ThrowIfCancellationRequested();
                                 throw new InjectedFault(fault.Kind);
                             }
                             if (effect != FaultEffect.Continue)
@@ -437,10 +482,11 @@ public sealed class Trial
                             break;
                     }
                     EnsureActive();
+                    effective.ThrowIfCancellationRequested();
                 }
                 await HoldAsync().ConfigureAwait(false);
-                cancellation.ThrowIfCancellationRequested();
-                var receipt = await invoke(cancellation).ConfigureAwait(false);
+                effective.ThrowIfCancellationRequested();
+                var receipt = await invoke(effective).ConfigureAwait(false);
                 if (receipt.Committed)
                 {
                     lock (events)
@@ -505,27 +551,41 @@ public sealed class Trial
         if (stopped || Environment.GetEnvironmentVariable("PERTURB_STOP") == "1" || stop?.Invoke() == true) Stop();
     }
 
-    internal async Task CompleteAsync()
+    internal async Task CompleteAsync(bool unhandledInjected = false)
     {
-        Task[] pending;
+        Task[] pendingChildren;
+        Task[] pendingMembers;
         lock (events)
         {
             completed = true;
-            pending = children.ToArray();
+            pendingChildren = children.ToArray();
+            pendingMembers = memberTasks.Where(t => !t.IsCompleted).ToArray();
         }
-        if (pending.Length > 0)
+        bool unjoinedChild = pendingChildren.Any(t => !t.IsCompleted);
+        bool unjoinedMember = pendingMembers.Length > 0;
+        if (unjoinedChild || unjoinedMember)
         {
-            bool unjoined = pending.Any(t => !t.IsCompleted);
-            if (unjoined) source.Cancel();
-            bool failed = false;
-            try { await Task.WhenAll(pending).ConfigureAwait(false); }
-            catch (Exception) { failed = true; }
+            try { Runner.Observe(source.CancelAsync()); }
+            catch (ObjectDisposedException) { }
+        }
+        if (pendingChildren.Length > 0 || unjoinedMember)
+        {
+            try { await Task.WhenAll([.. pendingChildren, .. pendingMembers]).ConfigureAwait(false); }
+            catch (Exception) { }
             lock (events)
             {
                 token.ThrowIfCancellationRequested();
                 // An abort takes precedence over the child failures it causes.
                 if (stopped) Stop();
-                if (unjoined || failed) throw new InvalidOperationException("Await successful trial children before returning.");
+                if (!unhandledInjected)
+                {
+                    if (unjoinedMember)
+                        throw new InvalidOperationException("Await GatherAsync before returning.");
+                    bool failed = pendingChildren.Any(t =>
+                        t.IsCanceled || (t.IsFaulted && t.Exception!.InnerExceptions.Any(e => e is not InjectedFault)));
+                    if (unjoinedChild || failed)
+                        throw new InvalidOperationException("Await successful trial children before returning.");
+                }
             }
         }
         // A host must join its own work. Drain any admitted operations before disposal;
@@ -538,7 +598,7 @@ public sealed class Trial
             {
                 token.ThrowIfCancellationRequested();
                 if (stopped || Environment.GetEnvironmentVariable("PERTURB_STOP") == "1" || stop?.Invoke() == true) Stop();
-                if (outstanding) throw new InvalidOperationException("Scenario did not await its operations.");
+                if (!unhandledInjected && outstanding) throw new InvalidOperationException("Scenario did not await its operations.");
             }
         }
         finally { gate.Release(); }
@@ -550,12 +610,14 @@ public sealed class Trial
         Task[] pending;
         lock (events)
         {
-            stopped = true;
+            deadlineExpired = true;
             completed = true;
-            pending = [execution, .. children];
+            pending = [execution, .. children, .. memberTasks];
         }
-        source.Cancel();
-        var all = Task.WhenAll(pending);
+        Task cancelling;
+        try { cancelling = source.CancelAsync(); }
+        catch (ObjectDisposedException) { cancelling = Task.CompletedTask; }
+        var all = Task.WhenAll([cancelling, .. pending]);
         try { await all.WaitAsync(TimeSpan.FromSeconds(1)).ConfigureAwait(false); }
         catch (Exception) { Runner.Observe(all); }
         lock (events) final = events.ToArray();

@@ -44,12 +44,12 @@ public sealed record Exploration(Experiment Design, string Variant, int Depth, i
     public const int MaxBudget = 10000;
 
     /// <summary>
-    /// <c>violation</c> when a candidate (or the control) has a Failed arm, <c>incomplete</c> when the search or a
-    /// candidate did not finish, else <c>passed</c>. They match <see cref="ExitCode"/> 1, 3 and 0.
+    /// <c>violation</c> for a finding or a failing control, <c>incomplete</c> for an empty or incomplete search or
+    /// an incomplete candidate, else <c>passed</c>. They match <see cref="ExitCode"/> 1, 3 and 0.
     /// </summary>
     public string Verdict => Control != "passed" ? Control
         : Candidates.Any(c => c.Verdict == "violation") ? "violation"
-        : !Complete || Candidates.Any(c => c.Verdict == "incomplete") ? "incomplete" : "passed";
+        : !Complete || Candidates.Count == 0 || Candidates.Any(c => c.Verdict == "incomplete") ? "incomplete" : "passed";
 
     public int ExitCode => Verdict switch { "passed" => 0, "violation" => 1, _ => 3 };
 
@@ -230,45 +230,71 @@ public sealed partial class Runner
         var custom = handlers.Keys.ToHashSet(StringComparer.Ordinal);
         var (_, baseline) = await RunArmsAsync(experiment).ConfigureAwait(false);
         var controls = baseline.Where(a => a.Row.Arm == "control").ToArray();
-        string control = controls.All(a => a.Row.Outcome == "Passed") ? "passed"
-            : controls.Any(a => a.Row.Outcome == "Failed") ? "violation" : "incomplete";
+        string control = controls.Any(a => a.Row.Outcome == "Failed") ? "violation"
+            : controls.Length == experiment.Trials && controls.All(a => a.Row.Outcome == "Passed") ? "passed"
+            : "incomplete";
         string[] automatic = [.. Signals, "defer"];
         List<Effect> effects = [.. automatic.Select(kind => new Effect(kind))];
         effects.AddRange(handlers.Keys.Order(StringComparer.Ordinal).Select(kind => new Effect(kind, Offered: true)));
         foreach (var f in experiment.Faults)
             if (!(automatic.Contains(f.Kind) && f.Ms is null && f.Value is null))
                 effects.Add(new Effect(f.Kind, f.Ms, f.Value, f.Operation, f.Agent));
-        var queue = new Queue<Fault[]>();
+        var frontiers = new Queue<(Fault[] Prefix, List<Site> Sites)>();
         var seen = new HashSet<string>(StringComparer.Ordinal);
         List<Candidate> candidates = [];
         List<VariedCall> varied = [];
         List<HashSet<Fault>> found = [];
         bool complete = control == "passed";
         if (complete) Extend(0, [], controls);
-        while (queue.TryDequeue(out var faults))
+        IEnumerator<Fault[]>? current = null;
+        try
         {
-            if (found.Any(f => f.IsSubsetOf(faults))) continue;
-            if (candidates.Count >= budget || stop?.Invoke() == true)
+            while (true)
             {
-                complete = false;
-                break;
+                Fault[]? faults = null;
+                while (faults is null)
+                {
+                    if (current is null)
+                    {
+                        if (!frontiers.TryDequeue(out var next)) break;
+                        current = Expand(next.Prefix, next.Sites).GetEnumerator();
+                    }
+                    if (!current.MoveNext())
+                    {
+                        current.Dispose();
+                        current = null;
+                        continue;
+                    }
+                    var proposal = current.Current;
+                    if (seen.Contains(Key(proposal)) || found.Any(f => f.IsSubsetOf(proposal))) continue;
+                    faults = proposal;
+                }
+                if (faults is null) break;
+                if (candidates.Count >= budget || Environment.GetEnvironmentVariable("PERTURB_STOP") == "1"
+                    || stop?.Invoke() == true)
+                {
+                    complete = false;
+                    break;
+                }
+                seen.Add(Key(faults));
+                var design = Experiment.Create(experiment.Name, experiment.Target, experiment.Hypothesis, faults,
+                    experiment.Checks, experiment.Trials, experiment.Seed, experiment.MaxCalls, custom, experiment.DeadlineMs);
+                var (result, arms) = await RunArmsAsync(design).ConfigureAwait(false);
+                var treated = result.Results.Where(r => r.Arm == "treatment").ToArray();
+                var treatments = new Treatments(treated.Count(r => r.Outcome == "Passed"),
+                    treated.Count(r => FailedTreatment(r, faults.Length)), treated.Count(r => Missed(r, faults.Length)));
+                string verdict = treatments.Failed > 0 ? "violation" : result.Verdict == "passed" ? "passed" : "incomplete";
+                List<string> issues = [];
+                foreach (var issue in result.Results.Where(r => r.Outcome != "Passed").SelectMany(r => r.Issues))
+                    if (!issues.Contains(issue)) issues.Add(issue);
+                candidates.Add(new Candidate(Array.AsReadOnly(faults), verdict, issues.AsReadOnly(),
+                    Evidence(verdict, result.Results, faults.Length), treatments));
+                if (verdict == "violation") found.Add([.. faults]);
+                else if (verdict == "passed" && faults.Length < depth)
+                    Extend(candidates.Count, faults, [.. arms.Where(a => a.Row.Arm == "treatment")]);
             }
-            var design = Experiment.Create(experiment.Name, experiment.Target, experiment.Hypothesis, faults,
-                experiment.Checks, experiment.Trials, experiment.Seed, experiment.MaxCalls, custom, experiment.DeadlineMs);
-            var (result, arms) = await RunArmsAsync(design).ConfigureAwait(false);
-            var treated = result.Results.Where(r => r.Arm == "treatment").ToArray();
-            var treatments = new Treatments(treated.Count(r => r.Outcome == "Passed"), treated.Count(FailedTreatment),
-                treated.Count(Missed));
-            string verdict = treatments.Failed > 0 ? "violation" : result.Verdict == "passed" ? "passed" : "incomplete";
-            List<string> issues = [];
-            foreach (var issue in result.Results.Where(r => r.Outcome != "Passed").SelectMany(r => r.Issues))
-                if (!issues.Contains(issue)) issues.Add(issue);
-            candidates.Add(new Candidate(Array.AsReadOnly(faults), verdict, issues.AsReadOnly(),
-                Evidence(verdict, result.Results), treatments));
-            if (verdict == "violation") found.Add([.. faults]);
-            else if (verdict == "passed" && faults.Length < depth)
-                Extend(candidates.Count, faults, [.. arms.Where(a => a.Row.Arm == "treatment")]);
         }
+        finally { current?.Dispose(); }
         return new Exploration(experiment, variant, depth, budget, control, candidates.AsReadOnly(), complete,
             varied.AsReadOnly());
 
@@ -284,30 +310,37 @@ public sealed partial class Runner
             var (every, some) = Sites(arms, target.Operations);
             varied.AddRange(some.Select(s => new VariedCall(after, s.Site.Operation, s.Site.Agent, s.Site.Invocation,
                 s.Trials)));
-            foreach (var site in every)
-                foreach (var effect in effects.Where(e => e.Fits(site)))
-                {
-                    Fault[] faults = [.. prefix, new Fault(site.Operation, effect.Kind, site.Agent,
-                        Invocation: site.Invocation, Ms: effect.Ms, Value: effect.Value)];
-                    if (seen.Add(Key(faults))) queue.Enqueue(faults);
-                }
+            if (every.Count > 0) frontiers.Enqueue((prefix, every));
+        }
+
+        IEnumerable<Fault[]> Expand(Fault[] prefix, IReadOnlyList<Site> sites)
+        {
+            foreach (var site in sites)
+                foreach (var effect in effects)
+                    if (effect.Fits(site))
+                        yield return [.. prefix, new Fault(site.Operation, effect.Kind, site.Agent,
+                            Invocation: site.Invocation, Ms: effect.Ms, Value: effect.Value)];
         }
     }
 
     private static string Key(IEnumerable<Fault> faults) => string.Join('\n', faults
         .Select(f => $"{f.Operation} {f.Agent} {f.Invocation} {f.Kind} {f.Ms} {f.Value}").Order(StringComparer.Ordinal));
 
-    private static bool Missed(Result row) => row.Issues.Any(i => i.StartsWith("miss-", StringComparison.Ordinal));
+    // An unhandled signal ends the arm before evaluation can add miss-N issues.
+    private static bool Missed(Result row, int size) => row.Issues is ["unhandled"]
+        ? row.Events.Where(e => e.Kind == "inject").Select(e => e.Rule).Distinct().Count() < size
+        : row.Issues.Any(i => i.StartsWith("miss-", StringComparison.Ordinal));
 
     // A treatment that failed with every fault fired: evidence against them.
-    private static bool FailedTreatment(Result row) => row.Arm == "treatment" && row.Outcome == "Failed" && !Missed(row);
+    private static bool FailedTreatment(Result row, int size) =>
+        row.Arm == "treatment" && row.Outcome == "Failed" && !Missed(row, size);
 
     // The rows of the first trial that shows the verdict; for a pass, the first trial.
-    private static IReadOnlyList<Result> Evidence(string verdict, IReadOnlyList<Result> rows)
+    private static IReadOnlyList<Result> Evidence(string verdict, IReadOnlyList<Result> rows, int size)
     {
         var shown = rows.FirstOrDefault(r => verdict switch
         {
-            "violation" => FailedTreatment(r),
+            "violation" => FailedTreatment(r, size),
             "passed" => true,
             _ => r.Outcome != "Passed"
         });

@@ -56,7 +56,12 @@ def main():
                 problems.append(f"{sdk} {stage}: {measured['events']} events")
         if written[sdk]["record_bytes"] > written[sdk]["limit_bytes"]:
             problems.append(f"{sdk} wrote a record its readers refuse")
-        if read[sdk]["peak_resident_bytes"] > PEAK:
+        peak = read[sdk]["peak_resident_bytes"]
+        if peak <= 0:
+            print(
+                f"  note: {sdk} peak_resident_bytes not measured on this platform ({peak})"
+            )
+        elif peak > PEAK:
             problems.append(f"{sdk} needed more than 2 GiB to read the record")
     if documents[0] != documents[1]:
         problems.append("the two SDKs wrote different records")

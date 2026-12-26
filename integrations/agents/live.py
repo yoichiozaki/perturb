@@ -28,9 +28,11 @@ import subprocess
 import sys
 import tempfile
 import time
+from dataclasses import replace
 from pathlib import Path
 from urllib.parse import urlsplit
 
+from perturb import Experiment
 from perturb.reporting import exit_code, read_record
 
 HERE = Path(__file__).resolve().parent
@@ -192,7 +194,7 @@ def batch(
         code = subprocess.run(command, cwd=tree, env=env, check=False).returncode
         seconds = round(time.monotonic() - started)
         # A Python crash and a real violation both exit 1. Only a new, verified
-        # record from the requested host can distinguish them.
+        # record from the requested host matching the requested definition can distinguish them.
         record = out / "run.json"
         try:
             result = read_record(record)
@@ -203,10 +205,21 @@ def batch(
                 file=sys.stderr,
             )
             return 2
+        definition_path = agents / f"{experiment}.json"
+        if not definition_path.exists():
+            definition_path = HERE / f"{experiment}.json"
+        raw_def = json.loads(definition_path.read_bytes())
+        custom_kinds = frozenset(
+            f["kind"]
+            for f in raw_def.get("faults", ())
+            if isinstance(f, dict) and isinstance(f.get("kind"), str)
+        )
+        requested = Experiment.load(definition_path, custom=custom_kinds)
         if (
             code != exit_code(result)
             or result.variant != variant
-            or result.name != f"agent-refund-{experiment}"
+            or result.name != requested.name
+            or result.design != replace(requested, hypothesis="redacted")
             or not expected.items() <= result.manifest.items()
         ):
             print(f"{experiment}/{variant}: mismatched run evidence", file=sys.stderr)
