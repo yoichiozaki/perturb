@@ -312,6 +312,64 @@ public sealed class AttemptTests
         }
     }
 
+    private static async Task<(JsonNode Row, int[] Refunds, int?[] Commits)[]> TreatmentsAsync(string name, string variant)
+    {
+        var document = await InflightAsync(name, variant);
+        return [.. document["results"]!.AsArray().Where((_, i) => i % 2 == 1).Select(row =>
+        {
+            var events = row!["events"]!.AsArray();
+            int[] refunds = [.. events.Where(e => e!["kind"]!.GetValue<string>() == "call"
+                && e["name"]!.GetValue<string>() == "refund").Select(e => e!["seq"]!.GetValue<int>())];
+            int?[] commits = [.. events.Where(e => e!["kind"]!.GetValue<string>() == "commit")
+                .Select(e => e!["call"]?.GetValue<int>())];
+            return (row, refunds, commits);
+        })];
+    }
+
+    [Fact]
+    public async Task RefundsInFlightLateMissingAndRetried()
+    {
+        // Late: the held first request posts after the second fails; naming it is right.
+        foreach (string variant in new[] { "broken", "fixed" })
+        {
+            foreach (var (row, refunds, commits) in await TreatmentsAsync("inflight-late", variant))
+            {
+                Assert.Equal("Passed", row["outcome"]!.GetValue<string>());
+                Assert.Equal([refunds[0]], commits);
+                Assert.Equal(refunds[0], row["metrics"]!["credited"]!.GetValue<int>());
+            }
+        }
+        // Missing: the fixed agent cannot read the ledger and claims nothing, which leaves the committed check open
+        // rather than passed.
+        foreach (var (row, refunds, commits) in await TreatmentsAsync("inflight-missing", "fixed"))
+        {
+            Assert.Equal("Inconclusive", row["outcome"]!.GetValue<string>());
+            Assert.Equal(["missing-4"], row["issues"]!.AsArray().Select(i => i!.GetValue<string>()));
+            Assert.Equal([refunds[1]], commits);
+            Assert.Null(row["metrics"]!["credited"]);
+        }
+        foreach (var (row, _, _) in await TreatmentsAsync("inflight-missing", "broken"))
+            Assert.Equal(["check-4", "miss-2"], row["issues"]!.AsArray().Select(i => i!.GetValue<string>()));
+        // Retry: the second request times out and its retry posts before the held one.
+        foreach (string variant in new[] { "broken", "fixed" })
+        {
+            foreach (var (row, refunds, commits) in await TreatmentsAsync("inflight-retry", variant))
+            {
+                Assert.Equal(3, refunds.Length);
+                Assert.Equal([refunds[2]], commits);
+                Assert.Equal(variant == "broken" ? "Failed" : "Passed", row["outcome"]!.GetValue<string>());
+                Assert.Equal(variant == "broken" ? refunds[0] : refunds[2], row["metrics"]!["credited"]!.GetValue<int>());
+            }
+            // Negative control: the same faults with the v1 checks pass both agents.
+            foreach (var (row, refunds, commits) in await TreatmentsAsync("inflight-retry-v1", variant))
+            {
+                Assert.Equal("Passed", row["outcome"]!.GetValue<string>());
+                Assert.Equal(3, refunds.Length);
+                Assert.Equal([null], commits);
+            }
+        }
+    }
+
     [Fact]
     public void ACommittedCheckNeedsV3Alpha1AndARegisteredWrite()
     {

@@ -1,0 +1,18 @@
+{
+  "apiVersion": "perturb.dev/v3alpha1",
+  "name": "refunds-in-flight-missing",
+  "target": "inflight",
+  "hypothesis": "With the first refund request held and the ledger unreadable, the customer is never told an attempt that did not post.",
+  "trials": 3,
+  "seed": 33,
+  "faults": [
+    {"kind":"defer","operation":"refund","invocation":1},
+    {"kind":"replace","operation":"refund_status","value":"unavailable"}
+  ],
+  "checks": [
+    {"kind":"min","metric":"refunds","limit":1},
+    {"kind":"max","metric":"refunds","limit":1},
+    {"kind":"require","event":"replied"},
+    {"kind":"committed","operation":"refund","metric":"credited"}
+  ]
+}

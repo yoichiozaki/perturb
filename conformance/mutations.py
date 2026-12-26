@@ -142,6 +142,10 @@ def check_dotnet():
             "conformance/fault-pairs.json",
             "experiments/attempts/inflight.json",
             "experiments/attempts/inflight-v1.json",
+            "experiments/attempts/inflight-late.json",
+            "experiments/attempts/inflight-missing.json",
+            "experiments/attempts/inflight-retry.json",
+            "experiments/attempts/inflight-retry-v1.json",
         ):
             (root / resource).parent.mkdir(parents=True, exist_ok=True)
             shutil.copyfile(ROOT / resource, root / resource)
@@ -171,10 +175,10 @@ def check_dotnet():
             )
             assert trx.exists(), (process.stdout, process.stderr)
             results = ET.parse(trx).findall(".//{*}UnitTestResult")
-            assert len(results) == 14
+            assert len(results) == 15
             return process.returncode, [r.get("outcome") for r in results]
 
-        assert verify() == (0, ["Passed"] * 14)
+        assert verify() == (0, ["Passed"] * 15)
         for file, old, new in cases:
             path = root / "dotnet/Perturb" / file
             content = path.read_text(encoding="utf-8")

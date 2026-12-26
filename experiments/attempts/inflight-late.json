@@ -1,0 +1,18 @@
+{
+  "apiVersion": "perturb.dev/v3alpha1",
+  "name": "refunds-in-flight-late",
+  "target": "inflight",
+  "hypothesis": "With the first refund request held and the second refused, the first posts last and the customer is told that attempt.",
+  "trials": 3,
+  "seed": 33,
+  "faults": [
+    {"kind":"defer","operation":"refund","invocation":1},
+    {"kind":"fail","operation":"refund","invocation":2}
+  ],
+  "checks": [
+    {"kind":"min","metric":"refunds","limit":1},
+    {"kind":"max","metric":"refunds","limit":1},
+    {"kind":"require","event":"replied"},
+    {"kind":"committed","operation":"refund","metric":"credited"}
+  ]
+}

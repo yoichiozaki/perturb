@@ -1,0 +1,17 @@
+{
+  "apiVersion": "perturb.dev/v1",
+  "name": "refunds-in-flight-retry-v1",
+  "target": "inflight-retry",
+  "hypothesis": "With the first refund request held and the second timing out, one refund posts and the customer gets a reply.",
+  "trials": 3,
+  "seed": 33,
+  "faults": [
+    {"kind":"defer","operation":"refund","invocation":1},
+    {"kind":"timeout","operation":"refund","invocation":2}
+  ],
+  "checks": [
+    {"kind":"min","metric":"refunds","limit":1},
+    {"kind":"max","metric":"refunds","limit":1},
+    {"kind":"require","event":"replied"}
+  ]
+}

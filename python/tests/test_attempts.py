@@ -316,6 +316,53 @@ def test_refunds_in_flight_credit_the_attempt_that_posted():
         }
 
 
+def test_refunds_in_flight_late_missing_and_retried():
+    def treatments(name: str, variant: str) -> list[tuple[dict, list[int], list]]:
+        plan = Experiment.load(ROOT / "experiments/attempts" / f"{name}.json")
+        target = plan.target
+        workload, operations = builtin(target, variant)
+        result = asyncio.run(run(plan, workload, target=target, operations=operations))
+        document = json.loads(json.dumps(result.document()))
+        rows = []
+        for row in document["results"][1::2]:
+            events = row["events"]
+            refunds = [
+                e["seq"]
+                for e in events
+                if e["kind"] == "call" and e["name"] == "refund"
+            ]
+            commits = [e.get("call") for e in events if e["kind"] == "commit"]
+            rows.append((row, refunds, commits))
+        return rows
+
+    # Late: the held first request posts after the second fails; naming it is right.
+    for variant in ("broken", "fixed"):
+        for row, refunds, commits in treatments("inflight-late", variant):
+            assert row["outcome"] == "Passed"
+            assert commits == [refunds[0]] == [row["metrics"]["credited"]]
+    # Missing: the fixed agent cannot read the ledger and claims nothing, which
+    # leaves the committed check open rather than passed.
+    for row, refunds, commits in treatments("inflight-missing", "fixed"):
+        assert (row["outcome"], row["issues"]) == ("Inconclusive", ["missing-4"])
+        assert commits == [refunds[1]] and "credited" not in row["metrics"]
+    for row, _, _ in treatments("inflight-missing", "broken"):
+        assert row["issues"] == ["check-4", "miss-2"]
+    # Retry: the second request times out and its retry posts before the held one.
+    for variant in ("broken", "fixed"):
+        for row, refunds, commits in treatments("inflight-retry", variant):
+            assert len(refunds) == 3 and commits == [refunds[2]]
+            if variant == "broken":
+                assert (row["outcome"], row["issues"]) == ("Failed", ["check-4"])
+                assert row["metrics"]["credited"] == refunds[0]
+            else:
+                assert row["outcome"] == "Passed"
+                assert row["metrics"]["credited"] == refunds[2]
+        # Negative control: the same faults with the v1 checks pass both agents.
+        for row, refunds, commits in treatments("inflight-retry-v1", variant):
+            assert row["outcome"] == "Passed"
+            assert len(refunds) == 3 and commits == [None]
+
+
 def test_a_committed_check_needs_v3alpha1_and_a_registered_write():
     definition = json.loads((ROOT / "experiments/attempts/inflight.json").read_bytes())
     with pytest.raises(ValueError, match="committed check needs"):

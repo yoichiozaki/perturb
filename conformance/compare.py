@@ -864,9 +864,53 @@ def verify_inflight():
             swapped.write_text(json.dumps(record), encoding="utf-8")
             for cli in (PY, CS):
                 invoke(cli, "replay", swapped, expected=2)
+    # The other cases of the exit test, by the CLI exit code of each variant.
+    # late: the held first request posts after the second fails, so naming it
+    # is right and both pass. missing: the fixed agent cannot read the ledger
+    # and claims no attempt, which leaves the check open. retry: the second
+    # request times out and its retry posts before the held first one.
+    cases = {
+        "inflight-late": (0, 0),
+        "inflight-missing": (1, 3),
+        "inflight-retry": (1, 0),
+        "inflight-retry-v1": (0, 0),
+    }
+    for name, exits in cases.items():
+        path = Path("experiments/attempts") / f"{name}.json"
+        Draft202012Validator(PLAN).validate(json.loads(path.read_bytes()))
+        for variant, expected in zip(("broken", "fixed"), exits, strict=True):
+            rows = compare(path, variant, expected)
+            for row in rows[1::2]:
+                refunds = [
+                    e["seq"]
+                    for e in row["events"]
+                    if e["kind"] == "call" and e["name"] == "refund"
+                ]
+                commits = [
+                    e.get("call") for e in row["events"] if e["kind"] == "commit"
+                ]
+                credited = row["metrics"].get("credited")
+                if name == "inflight-late":
+                    assert commits == [refunds[0]] == [credited], row
+                elif name == "inflight-missing":
+                    assert commits == [refunds[1]], row
+                    assert credited == (refunds[0] if variant == "broken" else None)
+                else:
+                    # Held, timed out and retried: the retry posts. The v1
+                    # record has the same calls but no attempt to name.
+                    assert len(refunds) == 3 and len(commits) == 1, row
+                    if name == "inflight-retry":
+                        assert commits == [refunds[2]], row
+                        assert credited == (
+                            refunds[0] if variant == "broken" else refunds[2]
+                        )
+                    else:
+                        assert commits == [None], row
     print(
         "Refunds in flight: the committed check fails only the broken agent, "
-        "v1 passes both, and both readers refuse swapped attempts"
+        "v1 passes both, and both readers refuse swapped attempts; late passes "
+        "both, missing leaves the fixed agent incomplete, and a retry that posts "
+        "fails only the broken agent"
     )
 
 

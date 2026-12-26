@@ -59,7 +59,7 @@ writes that both selected a `limit: 1` rule lost two replies.
 
 ## Consequences
 
-- Both runtimes write identical v3 records for the five
+- Both runtimes write identical v3 records for the seven
   [attempt vectors](../../conformance/attempts.json), for all 134
   [fault pairs](../../conformance/fault-pairs.json) and for every built-in
   definition. Both readers accept all 134 pairs and refuse fifteen forgeries.
@@ -68,7 +68,15 @@ writes that both selected a `limit: 1` rule lost two replies.
   record (80.1 MiB) in both SDKs.
 - [`experiments/attempts/inflight.json`](../../experiments/attempts/inflight.json)
   fails the broken agent and passes the fixed one; the v1 checks for one
-  refund and one reply pass both.
+  refund and one reply pass both. Three more definitions cover the rest of
+  the exit test. When the held first request posts after the second fails
+  (`inflight-late.json`), both agents name it and pass. When the ledger
+  cannot be read (`inflight-missing.json`), the fixed agent claims no
+  attempt and the check stays open (`missing-4`, Inconclusive), not passed.
+  When the second request times out and its retry posts
+  (`inflight-retry.json`, target `inflight-retry`), the broken agent names
+  the held request and fails while the fixed agent names the retry; the v1
+  checks pass both.
 - Exploration keeps the definition's contract: a v3 search writes a v3
   `explore.json` with attempt evidence and v3 findings. Explored from its
   checks, `inflight.json` finds that the broken agent names an attempt that
