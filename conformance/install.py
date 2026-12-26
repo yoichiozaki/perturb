@@ -199,6 +199,22 @@ def main():
             )
             page = (root / "explored/explore.html").read_bytes()
             assert len(page) > 10000 and b"__PERTURB_DATA__" not in page
+            check(
+                cli,
+                "semantic",
+                "explore",
+                ROOT / "experiments/semantic/pairs.json",
+                "--variant",
+                "broken",
+                "--out",
+                "drift",
+                code=1,
+                cwd=root,
+            )
+            check(
+                cli, "semantic", "verify-search", "drift/explore.json", code=1, cwd=root
+            )
+            assert b"route-drift" in (root / "drift/report.html").read_bytes()
             elapsed = time.monotonic() - start
             print(runtime, "clean install to comparison (s)", round(elapsed, 2))
             assert elapsed < 300

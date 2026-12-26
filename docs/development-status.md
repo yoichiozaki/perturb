@@ -1,6 +1,6 @@
 # Development status — 2026-12-26
 
-**Version 1.0.0, with the work of roadmap 1.1 to 1.10 under Unreleased in the [change log](../CHANGELOG.md); not published to PyPI or nuget.org.** The initial release passed the [qualification matrix](#verification); the latest changes have not been verified on hosted runners. Live acceptance is still open for [1.1.3 and 1.1.4](reviews/1.1.0.md#live-acceptance-check-2026-12-26). Publication also needs reserved package names and signing. The Python import name and command, both `perturb`, are also used by an unrelated project on PyPI.
+**Version 1.0.0, with the work of roadmap 1.1 to 1.11 under Unreleased in the [change log](../CHANGELOG.md); not published to PyPI or nuget.org.** The initial release passed the [qualification matrix](#verification); the latest changes have not been verified on hosted runners. Live acceptance is still open for [1.1.3 and 1.1.4](reviews/1.1.0.md#live-acceptance-check-2026-12-26). Publication also needs reserved package names and signing. The Python import name and command, both `perturb`, are also used by an unrelated project on PyPI.
 
 ## Fault model reassessment
 
@@ -166,6 +166,10 @@ Before publishing the packages:
 1. Choose and reserve package names on PyPI and nuget.org, and set up signing. [Releasing](releasing.md) records the name survey of 2026-12-25, the import-name decision the owner has to make, and the publishing checklist.
 
 The [live acceptance check](reviews/1.1.0.md#live-acceptance-check-2026-12-26) found no signed-in Azure CLI account, configured Foundry test project or Azure OpenAI endpoint. This is separate from hosted CI. The [roadmap](../ROADMAP.md) still requires the Foundry and realistic `replace` live runs.
+
+## 1.11 progress
+
+[Semantic evidence](reviews/1.11.0.md) is opt-in. On Windows, 65 shared CLI cases matched in both directions; the two paired transformations both fail under the broken workflow and pass under the correction. The proposal path uses real SDK parsers but scripted responses, not a live model. `python scripts/qualify.py` passed in 939 seconds (825 tests, 10 mutation controls). Next: [distinguish overlapping attempts](../ROADMAP.md#fault-model-next-acceptance-tests) before extending the serialized effect model.
 
 ## Resume here
 

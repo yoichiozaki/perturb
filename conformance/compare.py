@@ -556,6 +556,139 @@ def verify_explorations():
     )
 
 
+def verify_semantic_profiles():
+    schema = json.loads(Path("spec/semantic.schema.json").read_bytes())
+    Draft202012Validator.check_schema(schema)
+    validate = Draft202012Validator(schema).validate
+    exits = {v: k for k, v in VERDICT.items()}
+    root = OUT / "semantic"
+    root.mkdir(parents=True, exist_ok=True)
+    source = root / "input.json"
+    for path in Path("experiments/semantic").glob("*.json"):
+        validate(json.loads(path.read_bytes()))
+
+    def pair(design, variant, verdict, action="run", options=()):
+        validate(design)
+        source.write_text(json.dumps(design), encoding="utf-8")
+        name, verify = (
+            ("run.json", "verify")
+            if action == "run"
+            else ("explore.json", "verify-search")
+        )
+        records = []
+        for lang, cli, reader in [("python", PY, CS), ("dotnet", CS, PY)]:
+            folder = root / lang
+            expected = exits[verdict]
+            lines = invoke(
+                cli,
+                "semantic",
+                action,
+                source,
+                "--variant",
+                variant,
+                "--out",
+                folder,
+                *options,
+                expected=expected,
+            )
+            record = folder / name
+            doc = json.loads(record.read_bytes())
+            validate(doc)
+            assert doc["verdict"] == verdict
+            assert (
+                invoke(reader, "semantic", verify, record, expected=expected) == lines
+            )
+            files = {p.name: p.read_bytes() for p in folder.iterdir()}
+            assert all(b"PRIVATE_SENTINEL" not in content for content in files.values())
+            assert b"__SUMMARY__" not in files["report.html"]
+            records.append((doc, lines, files))
+        assert records[0] == records[1], (design, variant)
+        return records[0][0]
+
+    def reject(doc, action="verify"):
+        source.write_bytes(doc if isinstance(doc, bytes) else json.dumps(doc).encode())
+        for cli in (PY, CS):
+            invoke(cli, "semantic", action, source, expected=2)
+
+    refund = json.loads(Path("experiments/semantic/refund.json").read_bytes())
+    for domain in ("refund", "policy", "authority"):
+        vectors = json.loads(Path(f"conformance/semantic-{domain}.json").read_bytes())
+        for case, variant, verdict, reason in vectors:
+            doc = pair(
+                {**refund, "profile": domain + ".v1", "case": case}, variant, verdict
+            )
+            treatment = doc["results"][1]
+            assert any(e["rule"] == 1 for e in treatment["events"])
+            assert not reason or any(
+                d["reason"] == reason for d in treatment["decisions"]
+            )
+            if domain == "policy" and case == "lodging-first" and variant == "fixed":
+                claim = next(
+                    e["fact"] for e in treatment["facts"] if e["fact"]["role"] == "meal"
+                )
+                claim.update(source=8, revision=1)
+                reject(doc)
+        print(
+            domain,
+            len(vectors),
+            "identical semantic records and reciprocal verifications",
+        )
+    fixed = pair(refund, "fixed", "passed")
+    for field, value in json.loads(
+        Path("conformance/semantic-rejections.json").read_bytes()
+    ):
+        doc = deepcopy(fixed)
+        *parts, key = field.split(".")
+        node = doc
+        for part in parts:
+            node = node[int(part) if part.isdigit() else part]
+        node[int(key) if key.isdigit() else key] = value
+        reject(doc)
+    reject(b'{"variant":"fixed",' + json.dumps(fixed).encode()[1:])
+    for invalid in (
+        {"profile": "refund.v2"},
+        {"trials": 5},
+        {"case": "private"},
+        {"seed": 1.0},
+        {"apiVersion": "perturb.dev/v1"},
+    ):
+        reject({**refund, **invalid}, "run")
+    for cli in (PY, CS):
+        record = root / "python/run.json"
+        invoke(cli, "compare", record, record, "--out", root / "invalid", expected=2)
+        invoke(cli, "replay", record, expected=2)
+    catalog = json.loads(Path("experiments/semantic/pairs.json").read_bytes())
+    search = pair(catalog, "broken", "violation", "explore")
+    for i, run in enumerate(search["runs"], 1):
+        for cli, other in [(PY, "dotnet"), (CS, "python")]:
+            folder = root / "reproduced"
+            invoke(
+                cli,
+                "semantic",
+                "run",
+                root / other / f"finding-{i}.json",
+                "--variant",
+                "broken",
+                "--out",
+                folder,
+                expected=1,
+            )
+            assert json.loads((folder / "run.json").read_bytes()) == run
+    reject({**search, "observed": 1}, "verify-search")
+    pair(catalog, "fixed", "passed", "explore")
+    assert not (root / "python/finding-1.json").exists()
+    partial = pair(catalog, "broken", "violation", "explore", ("--budget", "1"))
+    assert [
+        partial[k] for k in ("eligible", "attempted", "observed", "violated", "unknown")
+    ] == [2, 1, 1, 1, 0]
+    pair(catalog, "fixed", "incomplete", "explore", ("--budget", "1"))
+    pair(catalog, "fixed", "incomplete", "explore", ("--stop-file", source))
+    pair({**catalog, "cases": []}, "fixed", "incomplete", "explore")
+    print(
+        "Semantic search, reciprocal findings, partial coverage and rejections passed"
+    )
+
+
 def main():
     Draft202012Validator.check_schema(PLAN)
     Draft202012Validator.check_schema(SCHEMA)
@@ -592,6 +725,7 @@ def main():
     verify_explorations()
     verify_cli_text()
     verify_semantic_refund()
+    verify_semantic_profiles()
     verify_fallbacks()
     source = json.loads(Path("experiments/refund.json").read_bytes())
     for case, data, status in [

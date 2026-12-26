@@ -20,6 +20,12 @@ For a prospective study, preregister the task population, independent unit, maxi
 
 Only counts, conditional fraction, intervals and the McNemar test are computed automatically. The other formulas guide workload-specific evaluators.
 
+## Semantic search
+
+The v2 unit is a **declared transformation**, not a call, token or trial. `eligible` is the catalog size. `attempted` counts started candidates, including a stopped control; `observed` requires every planned pair, a hit and confirmed consumer exposure in every treatment. `passed` and `violated` count observed candidates with those run verdicts. `unknown = attempted - passed - violated`, including observed but inconclusive results. Unattempted cases are `omitted`. A known failure remains in its run even when the search cannot attribute it. Only attributable violations produce findings. Any such finding means violation; otherwise only a nonempty, fully passed catalog passes.
+
+For example, `pairs.json` with broken routing and `--budget 1` attempts and observes **1/2** eligible cases: 0 passed, 1 violated, 0 unknown, 1 omitted. It is a violation, not evidence about the second relation. With the fix and the same budget, **1/1** observed passes but only **1/2** eligible passes: incomplete. No candidates, no changed input or a suppressed treatment cannot count as a recovery. These are deterministic checks, not estimates of production frequency or proof of causation. The v1 pool and comparison tools reject v2.
+
 ## Pooling runs
 
 A definition has at most 100 trials, and 0 failures in 100 independent trials bound the failure rate only to 3.7% (95% Wilson). To bound rarer failures, run the definition several times, each with its own seed, and pool the records:

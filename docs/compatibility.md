@@ -18,6 +18,9 @@ The wire format has its own version, separate from the package version:
 |---|---|---|
 | `perturb.dev/v1alpha1` | 0.1.0 | 0.1.0 and 1.x |
 | `perturb.dev/v1` | 1.x | 1.x |
+| `perturb.dev/v2` | Unreleased, explicit semantic API only | Matching semantic readers only |
+
+To adopt [v2](../spec/contract.md#semantic-evidence-v2), retain historical records and run a new experiment with a versioned profile, instrumented producers and a fresh control. Do not relabel old metrics. Use `semantic verify` for a run and `semantic verify-search` for a catalog result. V1 statistics, comparison and pooling do not consume these files. A profile change is a new design even when trial counts and host labels match. The only changed existing Python signature adds an optional keyword-only `proposal` to `FaultTransport`; .NET adds an opt-in property without changing its constructor.
 
 Readers use case-sensitive keys and reject unknown fields. A new required field, a changed default or a changed event meaning needs a new contract version and migration fixtures. [ADR 0005](adr/0005-contract-v1.md) records what v1 added: a per-arm deadline, a provenance manifest, custom fault kinds and comparison statistics.
 

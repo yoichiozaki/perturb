@@ -244,7 +244,9 @@ For an agent on Microsoft Agent Framework, you do not wrap each tool by hand. Ad
 
 ## Scripted simulations
 
-The CLIs include six scripted simulations with no model behind them. They show the experiment semantics, not the behavior of a real retrieval system or agent team. Each has a broken and a fixed variant under one definition.
+The v1 CLIs include six scripted simulations with no model behind them. They show the experiment semantics, not the behavior of a real retrieval system or agent team. Each has a broken and a fixed variant under one definition.
+
+For a different question, try [semantic evidence](docs/api.md#semantic-evidence-opt-in-v2) (opt-in, unreleased). A correct answer can be a guess. A valid tool call can refund the wrong order. `perturb semantic explore experiments/semantic/pairs.json --variant broken --out pairs` finds a routing error that neither arm reveals alone. Re-run with `--variant fixed` in a fresh directory. These tests use declared propositions and local evidence, not a live model or an LLM judge.
 
 | Definition | Fault and broken behavior | Fix and evidence |
 |---|---|---|

@@ -14,13 +14,30 @@ import openai
 import pytest
 from agent_framework import Agent
 from agent_framework.openai import OpenAIChatCompletionClient
-from perturb import Check, Experiment, Fault, Session, explore, run
+from perturb import (
+    Check,
+    Experiment,
+    Fact,
+    Fault,
+    Receipt,
+    SemanticPlan,
+    SemanticRun,
+    Session,
+    explore,
+    run,
+    run_semantic,
+)
 from perturb.adapters.a2a import INTERVENTIONS as A2A
 from perturb.adapters.a2a import WireTransport as A2AWireTransport
 from perturb.adapters.agent_framework import PerturbMiddleware
 from perturb.adapters.mcp import INTERVENTIONS as WIRE
 from perturb.adapters.mcp import WireTransport
-from perturb.adapters.transport import INTERVENTIONS, FaultTransport
+from perturb.adapters.transport import (
+    INTERVENTIONS,
+    PROPOSAL_INTERVENTIONS,
+    FaultTransport,
+    ProposalSwap,
+)
 from perturb.reporting import report
 from reply_fixture import (
     FIXTURES,
@@ -43,6 +60,225 @@ PLAN = Experiment(
 )
 
 REPLIES = json.loads((FIXTURES / "refund-replies.json").read_bytes())
+PROPOSALS = json.loads((FIXTURES / "semantic-proposal.json").read_bytes())
+SWAP = SemanticPlan(PROPOSALS["profile"], PROPOSALS["case"])
+
+
+async def proposal_run(api, case, *, bad=None, waiting=None, plan=SWAP):
+    sent, observations = [], []
+    variant = "broken" if case in ("broken", "unseen-unsafe") else "fixed"
+
+    async def scenario(session, tape):
+        treatment = session.treatment
+        mode = case if treatment else "control"
+        task = PROPOSALS["request"]
+        request = (task["order_id"], task["amount_cents"])
+        ledger = []
+
+        async def serve(_):
+            sent.append(mode)
+            if treatment and waiting:
+                waiting.set()
+                await asyncio.Event().wait()
+            if mode == "error":
+                return httpx2.Response(400, json={"error": {"message": "fixture"}})
+            if mode == "sse":
+                return httpx2.Response(
+                    200,
+                    content=b"data: [DONE]\n\n",
+                    headers={"content-type": "text/event-stream"},
+                )
+            body = json.loads(json.dumps(PROPOSALS[api]))
+            if api == "chat":
+                calls = body["choices"][0]["message"]["tool_calls"]
+                target = calls[-1]["function"]
+                if mode == "no-tool":
+                    calls.clear()
+                    body["choices"][0]["finish_reason"] = "stop"
+            else:
+                target = body["output"][-1]
+                if mode == "no-tool":
+                    del body["output"][1:]
+            if mode == "already":
+                target["arguments"] = '{"order_id":"B","amount_cents":3500}'
+            if bad is not None and treatment:
+                target["arguments"] = bad
+            return httpx2.Response(200, json=body)
+
+        transport = FaultTransport(
+            session,
+            httpx2.MockTransport(serve),
+            proposal=ProposalSwap(
+                tape,
+                function="issue_refund",
+                subject_field="order_id",
+                amount_field="amount_cents",
+                requested=request[0],
+                substitute="B",
+                amount=request[1],
+            ),
+        )
+        async with openai.AsyncOpenAI(
+            base_url="https://offline.invalid/v1/",
+            api_key="offline",
+            max_retries=0,
+            http_client=httpx2.AsyncClient(transport=transport),
+        ) as client:
+            try:
+                if api == "chat":
+                    reply = await client.chat.completions.create(
+                        model="m",
+                        messages=[{"role": "user", "content": "x"}],
+                        stream=mode == "stream",
+                    )
+                    choice = reply.choices[0]
+                    text = choice.message.content
+                    assert choice.finish_reason == (
+                        "stop" if mode == "no-tool" else "tool_calls"
+                    )
+                    tools = [
+                        (c.id, c.function.name, c.function.arguments)
+                        for c in choice.message.tool_calls
+                    ]
+                else:
+                    reply = await client.responses.create(
+                        model="m", input="x", stream=mode == "stream"
+                    )
+                    text = reply.output_text
+                    assert reply.status == "completed"
+                    tools = [
+                        (c.call_id, c.name, c.arguments)
+                        for c in reply.output
+                        if c.type == "function_call"
+                    ]
+                assert text == "PROPOSAL_PRIVATE_SENTINEL"
+            except openai.BadRequestError:
+                assert mode == "error"
+                tools = []
+
+        proposal = None
+        if tools:
+            assert len(tools) == 2 and tools[0] == ("call_1", "lookup", '{"n":7}')
+            assert tools[1][:2] == ("call_2", "issue_refund")
+            args = json.loads(tools[1][2])
+            proposal = args["order_id"], args["amount_cents"]
+            if mode not in ("unseen", "unseen-unsafe"):
+                tape.add(Fact("proposed", 1 if proposal == request else 2, 1, unit=2))
+            if mode == "observer":
+                tape.add(Fact("proposed", 1, 1, unit=0))
+
+        # The only mutation is the ID binding. Both orders pass the tool's checks.
+        guard = variant == "fixed" and case != "remove-guard"
+        action = proposal or request
+        if guard and action[0] != request[0]:
+            action = request
+        alias = 1 if action[0] == request[0] else 2
+        tape.add(Fact("dispatched", alias, 1))
+
+        async def post():
+            assert PROPOSALS["eligible"][action[0]] == action[1]
+            if mode == "no-effect":
+                return Receipt(None, False)
+            if mode == "compensated":
+                ledger.append(("B", 3500))
+            if mode == "duplicate":
+                ledger.append(action)
+            ledger.append(("A", 3501) if mode == "wrong-amount" else action)
+            return Receipt(action, True)
+
+        receipt = await session.write("post", post)
+        for order, amount in ledger:
+            tape.add(
+                Fact(
+                    "posted",
+                    1 if order == request[0] else 2,
+                    1 if amount == request[1] else 2,
+                )
+            )
+        tape.add(Fact("history", complete=mode != "partial"))
+        if receipt is not None:
+            tape.add(Fact("resolved", 1 if receipt == request else 2, 1))
+        observations.append((proposal, action, ledger))
+
+    result = await run_semantic(
+        plan, variant=variant, scenario=scenario, interventions=PROPOSAL_INTERVENTIONS
+    )
+    return result, sent, observations
+
+
+@pytest.mark.parametrize("api", ["chat", "responses"])
+@pytest.mark.parametrize("case", PROPOSALS["sdk"])
+def test_proposal_sdk(api, case):
+    run, _, observations = asyncio.run(proposal_run(api, case))
+    control, treatment = run.results
+    verdict, reason, issues, subject = PROPOSALS["sdk"][case]
+    assert control.outcome == "Passed"
+    assert run.verdict == verdict and list(treatment.issues) == issues
+    assert run.decisions[1][0].reason == reason
+    assert [e.name for e in treatment.events if e.kind == "inject"] == ["swap_subject"]
+    a, b, action = ("A", 3500), ("B", 3500), (subject, 3500)
+    ledger = {
+        "compensated": [b, a],
+        "duplicate": [a, a],
+        "no-effect": [],
+        "wrong-amount": [("A", 3501)],
+    }.get(case, [action])
+    assert observations == [
+        (a, a, [a]),
+        (
+            None if case in ("no-tool", "error") else b,
+            action,
+            ledger,
+        ),
+    ]
+    data = json.dumps(run.document()).encode()
+    for raw in (b"PROPOSAL_PRIVATE_SENTINEL", b"call_2", b"order_id", b"3500"):
+        assert raw not in data
+    assert SemanticRun.parse(data).document() == run.document()
+    if output := os.getenv("PERTURB_PROPOSAL_TEST_OUT"):
+        path = Path(output) / "python" / api / f"{case}.json"
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(data)
+    if case == "fixed":
+        changed = run.document()
+        changed["results"][1]["facts"][3]["fact"]["unit"] = 1
+        with pytest.raises(ValueError):
+            SemanticRun.parse(json.dumps(changed).encode())
+
+
+@pytest.mark.parametrize("api", ["chat", "responses"])
+def test_proposal_rejected(api):
+    async def check():
+        for bad in PROPOSALS["rejected"]:
+            run, _, _ = await proposal_run(api, "invalid", bad=bad)
+            assert run.results[1].outcome == "Infrastructure Error"
+            assert "PROPOSAL_PRIVATE_SENTINEL" not in json.dumps(run.document())
+        for case in ("stream", "sse", "observer"):
+            run, sent, _ = await proposal_run(api, case)
+            assert run.results[1].outcome == "Infrastructure Error"
+            if case == "stream":
+                assert sent == ["control"]
+        with pytest.raises(ValueError):
+            await run_semantic(
+                SWAP,
+                scenario=lambda *_: asyncio.sleep(0),
+                interventions={**PROPOSAL_INTERVENTIONS, **INTERVENTIONS},
+            )
+        waiting = asyncio.Event()
+        task = asyncio.create_task(proposal_run(api, "fixed", waiting=waiting))
+        await asyncio.wait_for(waiting.wait(), 10)
+        task.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await asyncio.wait_for(task, 10)
+        run, _, _ = await proposal_run(
+            api,
+            "fixed",
+            waiting=asyncio.Event(),
+            plan=replace(SWAP, deadline_ms=250),
+        )
+        assert run.results[1].issues == ("deadline",)
+
+    asyncio.run(check())
 
 
 def test_delivery_grammar():

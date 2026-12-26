@@ -10,6 +10,8 @@ from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
+from jsonschema import Draft202012Validator
+from perturb import SemanticRun
 from perturb.reporting import exit_code, read_record, report
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -97,13 +99,12 @@ def delivered_replies(python, native, output, *, focused=False):
         "no:cacheprovider",
         ROOT / "integrations/agents/test_adapters.py",
     ]
+    env = {**os.environ, "PERTURB_REPLY_TEST_OUT": str(output)}
     if focused:
         tests.extend(["-k", "delivery"])
-    subprocess.run(
-        tests,
-        env={**os.environ, "PERTURB_REPLY_TEST_OUT": str(output)},
-        check=True,
-    )
+    else:
+        env["PERTURB_PROPOSAL_TEST_OUT"] = str(output.parent / "proposals")
+    subprocess.run(tests, env=env, check=True)
     # The .NET tests read the Python records as well as emitting their own.
     process = subprocess.run(
         ["dotnet", native, "--test-replies", fixtures, output],
@@ -138,6 +139,30 @@ def delivered_replies(python, native, output, *, focused=False):
                 assert run == reference.setdefault(case, run), (language, api, case)
                 outcomes[outcome] += 1
             print(vectors["profile"], language, api, dict(outcomes))
+
+
+def adapter_tests(tests, output):
+    """The .NET proposal tests replay Python's records. Replay theirs here."""
+    subprocess.run(
+        ["dotnet", "test", tests, "-c", "Release", "--no-restore"],
+        env={**os.environ, "PERTURB_PROPOSAL_TEST_OUT": str(output)},
+        check=True,
+    )
+    fixture = json.loads((ROOT / "conformance/semantic-proposal.json").read_bytes())
+    schema = Draft202012Validator(
+        json.loads((ROOT / "spec/semantic.schema.json").read_bytes())
+    )
+    for api in ("chat", "responses"):
+        for case, (verdict, *_) in fixture["sdk"].items():
+            records = [
+                SemanticRun.parse(
+                    (output / language / api / f"{case}.json").read_bytes()
+                )
+                for language in ("python", "dotnet")
+            ]
+            assert records[0] == records[1] and records[0].verdict == verdict
+            schema.validate(records[0].document())
+        print(fixture["profile"], api, len(fixture["sdk"]), "identical SDK records")
 
 
 def agents():
@@ -188,9 +213,6 @@ def agents():
             # the Perturb project outputs.
             tests = ROOT / "dotnet/Perturb.Extensions.AI.Tests"
             subprocess.run(["dotnet", "restore", tests, "--locked-mode"], check=True)
-            subprocess.run(
-                ["dotnet", "test", tests, "-c", "Release", "--no-restore"], check=True
-            )
             for folder in sorted(
                 {f for f, e, _ in HOSTS.values() if not e.endswith(".py")}
             ):
@@ -206,6 +228,7 @@ def agents():
             agents / "bin/Release/net10.0/RefundAgent.dll",
             OUT / "replies",
         )
+        adapter_tests(tests, OUT / "proposals")
         commands = {
             host: [
                 *(

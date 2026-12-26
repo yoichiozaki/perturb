@@ -80,6 +80,12 @@ These are independent examples, not a single reference workload. Windows use glo
 
 Use `before(disclosed,verified,reset=identity_changed)` with a single subject per arm. For multiple subjects use a host evaluator keyed on non-sensitive correlation labels. `within(uncertain,handoff,steps=3)` is bounded progress in non-note events, not a wall-clock SLA. Pair budget ceilings and conditional checks with `require` or a minimum: an agent that does nothing can satisfy a safety check.
 
+## Decision-time evidence
+
+V1 `before` orders global marks, not permissions. In the [delegated example](../semantic-authority.md), an approved A and an executed B satisfy the same ordering and count as an approved and executed A. The [v2 contract](../../spec/contract.md#semantic-evidence-v2) binds the original request, actual outgoing scope, per-role grants, revocations and effect history. One permission cannot be reused. A review requires a queue entry. Neither a later grant nor a reversal justifies a past action. These are local authority observations, not remote A2A attestations.
+
+The same separation applies to assertions: ledger truth is independent of what the actor knew. Only the same trial's successful control can be used by an explicit paired rule. A profile is a finite, versioned projection of the world, not a universal ontology.
+
 ## Dependency direction
 
 CLI → built-ins, reporting and engine → definitions. SDK callbacks point back into application-owned ports only at execution time. Adapters depend on the core and exactly one vendor package each (Agent Framework, httpx-compatible transports, pytest, Microsoft.Extensions.AI); the core never imports an adapter. Integration projects reference the SDK and its published adapters, never each other. C# keeps the built-in factory in the library for offline convenience; custom registration does not require editing it. Both CLI packages embed the same HTML at build time. The only dual-runtime components are contributor checks. No HTTP listener, queue, database or hosted control plane is required.

@@ -81,7 +81,14 @@ Agents delegate work to other agents. Over the Agent2Agent protocol (A2A), a cal
 
 1. **Same amount, wrong evidence.** [Metric relations](docs/adr/0018-metric-relations.md) and the [grounded-policy simulation](experiments/grounded-policy.json) check an actual consumer-visible change, answerability, amount and citation independently. Old experiments do not acquire new checks.
 2. **A false answer after a real effect.** The [refund example](samples/semantic_refund.py) checks a delivered claim against a ledger, not a `replied` mark. Test the last rendered message through scripted function tools, including negation, ambiguity and unfulfilled handoff.
-3. **Next:** [semantic resilience](https://github.com/yoichiozaki/perturb/issues/23). Bind ordered, subject-scoped projections to an explicit version before claiming evidence was available at decision time. Scalar agreement cannot establish that relation.
+
+## 1.11 — Semantic resilience (unreleased)
+
+1. [Replay ordered projections](spec/contract.md#semantic-evidence-v2). Separate truth from justification at delivery. A lucky guess fails support even after later reconciliation.
+2. [Tool proposals](docs/semantic-proposal.md), [claim-level grounding](docs/semantic-policy.md) and [delegated approval](docs/semantic-authority.md). Observe the consumer and independent state, not only a selected fault.
+3. [Paired exploration](docs/measurement.md#semantic-search). Rediscover a routing change invisible to single-arm checks and require abstention under conflicting evidence.
+
+**Next acceptance test:** preserve the link from the original proposal through a retry and delayed commit when two concurrent attempts share the same actor and operation. Reverse their completion order and reject any explanation that assigns the only effect to the wrong attempt.
 
 ## Fault model: next acceptance tests
 

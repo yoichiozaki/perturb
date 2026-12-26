@@ -16,6 +16,16 @@ def check():
         ("engine.py", "if result.committed:", "if not result.committed:"),
         ("engine.py", "metrics[c.metric] <= c.limit", "metrics[c.metric] < c.limit"),
         ("scenarios.py", "key = order if fixed else", "key = order if True else"),
+        (
+            "semantic_policy.py",
+            "f.subject, f.role, f.value, f.unit",
+            "f.subject, rule.predicate, f.value, f.unit",
+        ),
+        (
+            "semantic_authority.py",
+            "if _scope(item) != scope:",
+            "if _scope(item)[3:] != scope[3:]:",
+        ),
     ]
     with TemporaryDirectory() as scratch:
         package = Path(scratch) / "perturb"
@@ -34,6 +44,8 @@ def check():
                     "pytest",
                     "-q",
                     str(ROOT / "python/tests/test_refund.py"),
+                    str(ROOT / "python/tests/test_semantic_policy.py"),
+                    str(ROOT / "python/tests/test_semantic_authority.py"),
                 ],
                 cwd=scratch,
                 env={**os.environ, "PYTHONPATH": scratch},
@@ -59,6 +71,16 @@ def check():
 
 def check_dotnet():
     cases = [
+        (
+            "SemanticPolicy.cs",
+            "claim.Subject, claim.Role, claim.Value",
+            "claim.Subject, Predicate, claim.Value",
+        ),
+        (
+            "SemanticAuthority.cs",
+            "if (Scope(item) != scope) continue;",
+            "if (item.Actor != scope.Item4) continue;",
+        ),
         ("Trial.cs", "if (receipt.Committed)", "if (!receipt.Committed)"),
         ("Runner.cs", "value <= check.Limit", "value < check.Limit"),
         (
@@ -78,6 +100,9 @@ def check_dotnet():
             "experiments/refund.json",
             "python/perturb/report.html",
             "python/perturb/explore.html",
+            "python/perturb/semantic.html",
+            "conformance/semantic-authority.json",
+            "conformance/semantic-policy.json",
         ):
             (root / resource).parent.mkdir(parents=True, exist_ok=True)
             shutil.copyfile(ROOT / resource, root / resource)
@@ -96,7 +121,7 @@ def check_dotnet():
                     "-c",
                     "Release",
                     "--filter",
-                    "FullyQualifiedName~RefundReconcilesAnActualLostAcknowledgement",
+                    "FullyQualifiedName~RefundReconcilesAnActualLostAcknowledgement|FullyQualifiedName~WrongPredicateFailsOnlySupportAndQueueDriftFailsOnlyPair|FullyQualifiedName~GlobalApprovalAndOnePostingCannotDistinguishWrongSubject",
                     "--logger",
                     "trx;LogFileName=oracle.trx",
                     "--results-directory",
@@ -107,10 +132,10 @@ def check_dotnet():
             )
             assert trx.exists(), (process.stdout, process.stderr)
             results = ET.parse(trx).findall(".//{*}UnitTestResult")
-            assert len(results) == 2
+            assert len(results) == 4
             return process.returncode, [r.get("outcome") for r in results]
 
-        assert verify() == (0, ["Passed", "Passed"])
+        assert verify() == (0, ["Passed"] * 4)
         for file, old, new in cases:
             path = root / "dotnet/Perturb" / file
             content = path.read_text(encoding="utf-8")

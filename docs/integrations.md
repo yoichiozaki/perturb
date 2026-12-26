@@ -2,6 +2,10 @@
 
 Perturb connects to an agent at two seams: the **tool call**, where side effects happen, and the **model's HTTP traffic**, where provider failures arrive. [ADR 0006](adr/0006-adapters.md) explains why. This page lists, per framework and service, which seam is available and what evidence exists. "Live" means a real model deployment answered over the network. "Offline" means the real SDK and framework code ran, but a scripted HTTP handler answered instead of a model.
 
+## Valid but wrong tool arguments (opt-in)
+
+The [proposal experiment](semantic-proposal.md) uses real OpenAI Python and .NET clients with **scripted HTTP** for non-streaming Chat Completions and Responses. It changes the second function call's order from A to B, captures the SDK's decoded proposal before the guard, then observes dispatch and a separate synthetic ledger. An ID guard can block B and still confirm exposure. The control and treatment each post once; the wrong subject alone is enough to fail. No default transport, discovery candidate, live deployment or framework loop enables the transformation. CLI replay does not need the client SDK.
+
 ## Evidence by framework and service
 
 | Stack | Python | C# | Evidence |

@@ -4,6 +4,8 @@ Perturb tells you how an agent behaved under faults you chose, in an environment
 
 ## What a result can and cannot show
 
+The unreleased [semantic profiles](api.md#semantic-evidence-opt-in-v2) verify finite propositions from trusted host projections. They do not extract arbitrary language, test retrieval recall, certify identity, authenticate logs or establish remote causation. `proposal.v1` supports only registered, non-streaming synthetic Chat Completions and Responses fixtures. SDK parsing does not imply framework dispatch or durable effects. `authority.v1` simulates a serialized local ledger and queue, not A2A authorization. Paired exploration covers only the declared policy catalog. No silent fallback to v1 metrics is available.
+
 **A recorded hit is not a verified disruption.** Read the [fault model](architecture/domain.md#failure-taxonomy) before treating a green run as evidence of recovery. In particular:
 
 - Do not place two response effects on a single HTTP request. The last of `cut`, `truncate`, `content_filter` and `malformed_arguments` wins; a pre-send failure can mask all of them. On MCP wire adapters, stacking `session_lost` with `replace` on one read returns 404 without sending the request to the server. Verify client observations and send counts separately.

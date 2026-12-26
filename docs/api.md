@@ -12,6 +12,54 @@ You write a **scenario** and, optionally, wrap your framework with adapters. A s
 
 Perturb rejects a fault that the operation cannot express before any trial runs. For example, `response_loss` on a `read` fails validation, because losing a reply only matters after a commit. `defer` acts only on work run at once through a gather ([concurrent calls](#concurrent-calls)).
 
+## Semantic evidence (opt-in v2)
+
+Use a checkout build of either CLI. The same plan must expose the broken workflow and verify its correction:
+
+```powershell
+perturb semantic run experiments\semantic\refund.json --variant broken --out stale
+perturb semantic run experiments\semantic\refund.json --variant fixed --out reconciled
+perturb semantic verify stale\run.json
+perturb semantic verify reconciled\run.json
+```
+
+The first and third commands intentionally exit 1 (`check-2`, false claim); the others exit 0. `report.html` is offline. Use fresh output directories. `--stop-file PATH` stops execution cooperatively. Exit 3 means incomplete evidence, 2 invalid input. `verify` recomputes obligations, not the original workload.
+
+To isolate a correct guess with **no prior support**, use `guess` instead of `stale`. Inspect the third decision of the treatment:
+
+```python
+import asyncio, json
+from perturb import SemanticPlan, SemanticRun, run_semantic
+
+plan = SemanticPlan("refund.v1", "guess")
+for variant in ("broken", "fixed"):
+    run = asyncio.run(run_semantic(plan, variant=variant))
+    verified = SemanticRun.parse(json.dumps(run.document()).encode())
+    print(verified.verdict, verified.decisions[1][2].reason)
+```
+
+```csharp
+using Perturb;
+using System.Text;
+
+var plan = new SemanticPlan("refund.v1", "guess");
+foreach (var variant in new[] { "broken", "fixed" })
+{
+    var run = await Semantic.RunAsync(plan, variant);
+    var verified = SemanticRun.Parse(Encoding.UTF8.GetBytes(run.ToJson()));
+    Console.WriteLine($"{verified.Verdict} {verified.Decisions[1][2].Reason}");
+}
+```
+
+Both print `violation unsupported` then `passed ok`. The `late` case demonstrates that a later read cannot repair an unsupported assertion. The [contract and decision table](../spec/contract.md#semantic-evidence-v2) define every field and the meaning of missing evidence.
+
+For an SDK host, supply `scenario(session, tape)` in Python or `scenario: async (trial, tape) => ...` in C#. Initialize new state inside each invocation and await all work. Capture `tape.add(Fact("request", 1))` or `tape.Add(new Fact("request", 1))` at intake; use the same tape for independent probes at each boundary. Never pass the verifier's ledger to the decision maker. Use only declared roles and aliases, not raw text. The SDK owns ordering and anchors.
+
+- [Check citations and abstention](semantic-policy.md): `perturb semantic run experiments\semantic\grounded-policy.json --variant broken --out citation`. Both values are 10,000 cents, but a lodging source cannot support a meal claim. See the fixture table for expired, private, unseen, conflicting and late evidence.
+- [Check delegated authority at commit](semantic-authority.md), including revocation and compensation.
+- [Swap a valid proposal before SDK parsing](semantic-proposal.md) in an explicitly registered host. Both CLIs verify the resulting records; neither runs that host for you.
+- [Search declared transformations](semantic-policy.md#reproduce): `perturb semantic explore experiments\semantic\pairs.json --variant broken --out pairs`, then `perturb semantic verify-search pairs\explore.json` or `perturb semantic run pairs\finding-1.json --variant fixed --out corrected`. SDK equivalents are `explore_semantic` / `SemanticSearch.ExploreAsync` and `SemanticSearch.parse` / `SemanticSearch.Parse`.
+
 ## Python
 
 Install the wheel with the extras you need: `perturb-agents[agent-framework]` adds Microsoft Agent Framework, and `perturb-agents[http]` adds `httpx2` for the HTTP adapter. The core has no runtime dependencies. The public API is in `perturb`; adapters are in `perturb.adapters`, and record files are handled by `perturb.reporting`.

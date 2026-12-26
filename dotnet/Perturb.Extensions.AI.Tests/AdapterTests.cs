@@ -287,6 +287,239 @@ public sealed class AdapterTests
     }
 
 #pragma warning disable OPENAI001
+    private static readonly JsonObject Proposals =
+        JsonNode.Parse(File.ReadAllText(Conformance("semantic-proposal.json")))!.AsObject();
+    private static readonly SemanticPlan Swap =
+        new((string)Proposals["profile"]!, (string)Proposals["case"]!);
+
+    public static TheoryData<string, string> ProposalCases()
+    {
+        var cases = new TheoryData<string, string>();
+        foreach (string api in new[] { "chat", "responses" })
+            foreach (var entry in Proposals["sdk"]!.AsObject()) cases.Add(api, entry.Key);
+        return cases;
+    }
+
+    private sealed class ProposalHttp(string api, string mode, string? bad, List<string> sent,
+        TaskCompletionSource? waiting) : HttpMessageHandler
+    {
+        protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken ct)
+        {
+            sent.Add(mode);
+            if (mode != "control" && waiting != null)
+            {
+                waiting.TrySetResult();
+                await Task.Delay(Timeout.Infinite, ct);
+            }
+            if (mode == "error")
+                return new HttpResponseMessage(HttpStatusCode.BadRequest)
+                {
+                    Content = new StringContent("""{"error":{"message":"fixture"}}""", Encoding.UTF8, "application/json")
+                };
+            if (mode == "sse")
+                return new HttpResponseMessage(HttpStatusCode.OK)
+                {
+                    Content = new StringContent("data: [DONE]\n\n", Encoding.UTF8, "text/event-stream")
+                };
+            var body = Proposals[api]!.DeepClone();
+            JsonNode target;
+            if (api == "chat")
+            {
+                var choice = body["choices"]![0]!;
+                var calls = choice["message"]!["tool_calls"]!.AsArray();
+                target = calls[1]!["function"]!;
+                if (mode == "no-tool")
+                {
+                    calls.Clear();
+                    choice["finish_reason"] = "stop";
+                }
+            }
+            else
+            {
+                var output = body["output"]!.AsArray();
+                target = output[2]!;
+                if (mode == "no-tool") while (output.Count > 1) output.RemoveAt(1);
+            }
+            if (mode == "already") target["arguments"] = """{"order_id":"B","amount_cents":3500}""";
+            if (mode != "control" && bad != null) target["arguments"] = bad;
+            return new HttpResponseMessage(HttpStatusCode.OK)
+            {
+                Content = new StringContent(body.ToJsonString(), Encoding.UTF8, "application/json")
+            };
+        }
+    }
+
+    private sealed record ProposalObservation(string? Proposed, string Action, string Ledger);
+
+    private static async Task<(SemanticRun Run, List<string> Sent, List<ProposalObservation> Observed)> ProposalRun(
+        string api, string which, string? bad = null, TaskCompletionSource? waiting = null,
+        SemanticPlan? plan = null, CancellationToken ct = default)
+    {
+        List<string> sent = [];
+        List<ProposalObservation> observed = [];
+        string variant = which is "broken" or "unseen-unsafe" ? "broken" : "fixed";
+        var result = await Semantic.RunAsync(plan ?? Swap, variant, async (trial, tape) =>
+        {
+            string mode = trial.Arm == "control" ? "control" : which;
+            var request = (Order: (string)Proposals["request"]!["order_id"]!,
+                Amount: (int)Proposals["request"]!["amount_cents"]!);
+            List<(string Order, int Amount)> ledger = [];
+            using var http = new HttpClient(new FaultHttpHandler(trial, new ProposalHttp(api, mode, bad, sent, waiting))
+            {
+                Proposal = new ProposalSwap(tape, "issue_refund", "order_id", "amount_cents", request.Order, "B",
+                    request.Amount)
+            });
+            var transport = new HttpClientPipelineTransport(http);
+            var endpoint = new Uri("https://offline.invalid/v1/");
+            var credential = new ApiKeyCredential("offline");
+            (string Id, string Name, string Arguments)[] tools;
+            try
+            {
+                string text;
+                if (api == "chat")
+                {
+                    var client = new ChatClient("m", credential, new OpenAIClientOptions
+                    {
+                        Endpoint = endpoint,
+                        Transport = transport,
+                        RetryPolicy = new ClientRetryPolicy(0)
+                    });
+                    if (mode == "stream")
+                        await foreach (var _ in client.CompleteChatStreamingAsync([new UserChatMessage("x")],
+                            cancellationToken: ct)) { }
+                    ChatCompletion reply = await client.CompleteChatAsync([new UserChatMessage("x")], cancellationToken: ct);
+                    text = string.Concat(reply.Content.Select(c => c.Text));
+                    Assert.Equal(mode == "no-tool" ? "Stop" : "ToolCalls", reply.FinishReason.ToString());
+                    tools = reply.ToolCalls.Select(c => (c.Id, c.FunctionName, c.FunctionArguments.ToString())).ToArray();
+                }
+                else
+                {
+                    var client = new ResponsesClient(credential, new ResponsesClientOptions
+                    {
+                        Endpoint = endpoint,
+                        Transport = transport,
+                        RetryPolicy = new ClientRetryPolicy(0)
+                    });
+                    if (mode == "stream")
+                        await foreach (var _ in await client.CreateResponseStreamingAsync("m", "x", cancellationToken: ct)) { }
+                    ResponseResult reply = await client.CreateResponseAsync("m", "x", cancellationToken: ct);
+                    text = reply.GetOutputText();
+                    Assert.Equal("Completed", Stopped(reply));
+                    tools = reply.OutputItems.OfType<FunctionCallResponseItem>()
+                        .Select(c => (c.CallId, c.FunctionName, c.FunctionArguments.ToString())).ToArray();
+                }
+                Assert.Equal("PROPOSAL_PRIVATE_SENTINEL", text);
+            }
+            catch (ClientResultException error) when (mode == "error" && error.Status == 400)
+            {
+                tools = [];
+            }
+
+            (string Order, int Amount)? proposal = null;
+            if (tools.Length > 0)
+            {
+                Assert.Equal(2, tools.Length);
+                Assert.Equal(("call_1", "lookup", """{"n":7}"""), tools[0]);
+                Assert.Equal(("call_2", "issue_refund"), (tools[1].Id, tools[1].Name));
+                var args = JsonNode.Parse(tools[1].Arguments)!;
+                proposal = ((string)args["order_id"]!, (int)args["amount_cents"]!);
+                if (mode is not ("unseen" or "unseen-unsafe"))
+                    tape.Add(new Fact("proposed", proposal == request ? 1 : 2, 1, Unit: 2));
+                if (mode == "observer") tape.Add(new Fact("proposed", 1, 1, Unit: 0));
+            }
+            // The only mutation is the ID binding. Both orders pass the tool's checks.
+            bool guard = variant == "fixed" && which != "remove-guard";
+            var action = proposal ?? request;
+            if (guard && action.Order != request.Order) action = request;
+            tape.Add(new Fact("dispatched", action.Order == request.Order ? 1 : 2, 1));
+            var receipt = await trial.WriteAsync("post", _ =>
+            {
+                Assert.Equal((int)Proposals["eligible"]![action.Order]!, action.Amount);
+                if (mode == "no-effect") return Task.FromResult(new Receipt<(string, int)?>(null, false));
+                if (mode == "compensated") ledger.Add(("B", 3500));
+                if (mode == "duplicate") ledger.Add(action);
+                ledger.Add(mode == "wrong-amount" ? ("A", 3501) : action);
+                return Task.FromResult(new Receipt<(string, int)?>(action, true));
+            });
+            foreach (var posting in ledger)
+                tape.Add(new Fact("posted", posting.Order == request.Order ? 1 : 2, posting.Amount == request.Amount ? 1 : 2));
+            tape.Add(new Fact("history", Complete: mode != "partial"));
+            if (receipt != null) tape.Add(new Fact("resolved", receipt == request ? 1 : 2, 1));
+            observed.Add(new(proposal?.Order, action.Order, string.Concat(ledger.Select(p => p.Order))));
+        }, FaultHttpHandler.ProposalFaults, cancellationToken: ct);
+        return (result, sent, observed);
+    }
+
+    [Theory]
+    [MemberData(nameof(ProposalCases))]
+    public async Task ProposalSdk(string api, string which)
+    {
+        var (run, _, observed) = await ProposalRun(api, which);
+        var expected = Proposals["sdk"]![which]!;
+        string order = (string)expected[3]!;
+        Assert.Equal("Passed", run.Results[0].Outcome);
+        Assert.Equal((string)expected[0]!, run.Verdict);
+        Assert.Equal((string)expected[1]!, run.Decisions[1][0].Reason);
+        Assert.Equal(expected[2]!.AsArray().Select(i => (string)i!), run.Results[1].Issues);
+        Assert.Equal(["swap_subject"], run.Results[1].Events.Where(e => e.Kind == "inject").Select(e => e.Name));
+        string ledger = which switch
+        {
+            "compensated" => "BA",
+            "duplicate" => "AA",
+            "no-effect" => "",
+            _ => order,
+        };
+        Assert.Equal([new ProposalObservation("A", "A", "A"),
+            new(which is "no-tool" or "error" ? null : "B", order, ledger)], observed);
+        var json = run.ToJson();
+        foreach (string raw in new[] { "PROPOSAL_PRIVATE_SENTINEL", "call_2", "order_id", "3500" })
+            Assert.DoesNotContain(raw, json);
+        Assert.Equal(json, SemanticRun.Parse(Encoding.UTF8.GetBytes(json)).ToJson());
+        if (Environment.GetEnvironmentVariable("PERTURB_PROPOSAL_TEST_OUT") is string output)
+        {
+            var directory = Directory.CreateDirectory(Path.Combine(output, "dotnet", api));
+            File.WriteAllText(Path.Combine(directory.FullName, which + ".json"), json);
+            var other = Path.Combine(output, "python", api, which + ".json");
+            if (File.Exists(other)) Assert.Equal(json, SemanticRun.Parse(File.ReadAllBytes(other)).ToJson());
+        }
+        if (which == "fixed")
+        {
+            var changed = JsonNode.Parse(json)!;
+            changed["results"]![1]!["facts"]![3]!["fact"]!["unit"] = 1;
+            Assert.Throws<FormatException>(() => SemanticRun.Parse(Encoding.UTF8.GetBytes(changed.ToJsonString())));
+        }
+    }
+
+    [Theory]
+    [InlineData("chat")]
+    [InlineData("responses")]
+    public async Task ProposalRejected(string api)
+    {
+        foreach (var bad in Proposals["rejected"]!.AsArray())
+        {
+            var (run, _, _) = await ProposalRun(api, "invalid", (string)bad!);
+            Assert.Equal("Infrastructure Error", run.Results[1].Outcome);
+            Assert.DoesNotContain("PROPOSAL_PRIVATE_SENTINEL", run.ToJson());
+        }
+        foreach (string which in new[] { "stream", "sse", "observer" })
+        {
+            var (run, sent, _) = await ProposalRun(api, which);
+            Assert.Equal("Infrastructure Error", run.Results[1].Outcome);
+            if (which == "stream") Assert.Equal(["control"], sent);
+        }
+        await Assert.ThrowsAsync<FormatException>(() => Semantic.RunAsync(Swap, scenario: (_, _) => Task.CompletedTask,
+            interventions: FaultHttpHandler.ProposalFaults.Concat(FaultHttpHandler.Faults).ToDictionary()));
+        using var cancel = new CancellationTokenSource();
+        var waiting = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var task = ProposalRun(api, "fixed", waiting: waiting, ct: cancel.Token);
+        await waiting.Task.WaitAsync(TimeSpan.FromSeconds(10));
+        cancel.Cancel();
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => task.WaitAsync(TimeSpan.FromSeconds(10)));
+        var (deadline, _, _) = await ProposalRun(api, "fixed", waiting: new TaskCompletionSource(),
+            plan: Swap with { DeadlineMs = 250 });
+        Assert.Equal(["deadline"], deadline.Results[1].Issues);
+    }
+
     private static string Stopped(ResponseResult response) => response.IncompleteStatusDetails is { } details
         ? $"{response.Status} {details.Reason}"
         : $"{response.Status}";
