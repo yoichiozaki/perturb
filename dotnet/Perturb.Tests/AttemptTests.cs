@@ -54,7 +54,9 @@ public sealed class AttemptTests
             }));
         Dictionary<string, FaultHandler>? handlers = effect is null ? null : new()
         {
-            ["throttle"] = (_, _) => ValueTask.FromResult(effect == "fail" ? FaultEffect.Fail : FaultEffect.Continue)
+            ["throttle"] = (_, _) => effect == "raise"
+                ? throw new InvalidOperationException("The throttle handler failed.")
+                : ValueTask.FromResult(effect == "fail" ? FaultEffect.Fail : FaultEffect.Continue)
         };
         var runner = new Runner(registry, handlers);
         var run = await runner.RunAsync(runner.Parse(definition.ToJsonString()), "custom");
@@ -78,7 +80,7 @@ public sealed class AttemptTests
     public async Task TheRuntimeWritesTheSharedRecordsAndTheReaderAcceptsThem()
     {
         var valid = Cases().Where(c => c!["valid"]!.GetValue<bool>()).ToArray();
-        Assert.Equal(8, valid.Length);
+        Assert.Equal(9, valid.Length);
         foreach (var c in valid)
         {
             string name = c!["name"]!.GetValue<string>();

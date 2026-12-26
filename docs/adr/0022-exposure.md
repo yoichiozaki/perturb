@@ -51,7 +51,9 @@ never tested.
   report `cut` as applied, a rewrite of a non-2xx response as ineffective, and
   every effect before the last on one request as ineffective. The MCP adapters
   report `session_lost` applied when they answer 404 and ineffective when a
-  later rule or the exchange ends the call first.
+  later rule or the exchange ends the call first. A request that its caller
+  cancels, or that the arm's stop interrupts, leaves its effects `unknown` in
+  both SDKs.
 - **Unexposed is Not Exercised, not Inconclusive.** #34 proposed
   Inconclusive. Inconclusive means a check could not decide (`missing-N`); an
   unexposed rule means the experiment did not run the condition it names,
@@ -66,15 +68,19 @@ never tested.
   the kind cannot have (a built-in kind other than `defer` that is not
   `applied`, a `defer` that is `unknown`, a stopping injection that is not
   `applied`, an injection without exposure) and recompute `unexposed-N`
-  from the events. They cannot check whether an adapter's report is true.
+  from the events. One exception: a custom handler that raised, or was
+  cancelled or stopped, leaves its stopping injection `unknown`, which is
+  allowed only in an arm that ended without a decision (`aborted`, `deadline`
+  or `infrastructure`). Readers cannot check whether an adapter's report is true.
 - **v1 records are unchanged.** v1 runs track reports but do not record
   them, so v1 output stays byte for byte the same.
 
 ## Consequences
 
 - The v3alpha1 [attempt vectors](../../conformance/attempts.json) gained a
-  deferral with nothing to pass (Not Exercised, `unexposed-1`; v1 passes it)
-  and four forgeries: a lost reply recorded as ineffective, a custom stop
+  deferral with nothing to pass (Not Exercised, `unexposed-1`; v1 passes it),
+  a custom handler that raises (Infrastructure Error, its injection
+  `unknown`) and four forgeries: a lost reply recorded as ineffective, a custom stop
   recorded as unknown, an unexposed rule that claims a pass, and an injection
   without exposure. The custom continue followed by `fail` is now Not
   Exercised. Of the 134 [fault pairs](../../conformance/fault-pairs.json), 48

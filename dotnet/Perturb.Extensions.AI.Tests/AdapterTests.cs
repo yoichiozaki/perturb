@@ -298,6 +298,36 @@ public sealed class AdapterTests
         Assert.Equal(exposure == "applied" ? [] : ["unexposed-1"], treated.Issues);
     }
 
+    private sealed class Hang : HttpMessageHandler
+    {
+        protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request,
+            CancellationToken cancellationToken)
+        {
+            await Task.Delay(Timeout.Infinite, cancellationToken);
+            throw new InvalidOperationException("Unreachable.");
+        }
+    }
+
+    [Fact]
+    public async Task ACancelledRequestLeavesItsEffectUnknown()
+    {
+        // The caller's cancellation is not an outcome of the exchange: nobody knows whether the cut would have reached
+        // the agent. The Python suite requires the same.
+        var run = await Execute(Plan(Experiment.V3, new Fault("model", "cut")), new() { ["model"] = OperationKind.Call },
+            async (trial, ct) =>
+            {
+                using var client = new HttpClient(new FaultHttpHandler(trial, new Hang()));
+                using var caller = new CancellationTokenSource(TimeSpan.FromMilliseconds(50));
+                await Assert.ThrowsAnyAsync<OperationCanceledException>(() => client.PostAsync(
+                    new Uri("https://offline.invalid/v1/chat/completions"), new StringContent("{}"), caller.Token));
+                return new Dictionary<string, int> { ["done"] = 1 };
+            });
+        var treated = run.Results[1];
+        Assert.Equal(["unknown"], treated.Events.Where(e => e.Kind == "inject").Select(e => e.Exposure));
+        Assert.Equal("Not Exercised", treated.Outcome);
+        Assert.Equal(["unexposed-1"], treated.Issues);
+    }
+
     [Fact]
     public async Task TwoResponseEffectsOnOneRequestRecordWhichOneActed()
     {

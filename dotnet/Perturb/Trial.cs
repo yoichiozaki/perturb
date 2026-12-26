@@ -269,6 +269,12 @@ public sealed class Trial
         }
     }
 
+    // The arm's stop, or a cancellation of the request itself, is not an outcome of an exchange: an adapter leaves the
+    // effects of an interrupted request unknown.
+    internal static bool Interrupted(Exception error, CancellationToken cancellationToken) =>
+        error is ExperimentStoppedException
+        || (error is OperationCanceledException && cancellationToken.IsCancellationRequested);
+
     /// <summary>
     /// Report what a custom effect did after its handler returned <see cref="FaultEffect.Continue"/>:
     /// <paramref name="applied"/> if it changed what the agent received, false if it changed nothing, as a rewrite of a
@@ -485,10 +491,11 @@ public sealed class Trial
             async Task HoldAsync()
             {
                 if (deferrals.Count == 0 || membership is not { } later) return;
-                gate.Release();
-                held = false;
+                // Count from before the release: a waiter on the gate may record its call at once.
                 int start;
                 lock (events) start = events.Count;
+                gate.Release();
+                held = false;
                 await later.Group.WaitAsync(later.Index, defer: true, effective).ConfigureAwait(false);
                 await gate.WaitAsync(effective).ConfigureAwait(false);
                 held = true;

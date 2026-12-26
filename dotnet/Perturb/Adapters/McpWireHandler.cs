@@ -115,9 +115,10 @@ public sealed class McpWireHandler : DelegatingHandler
             {
                 response = await DispatchAsync(request, id, name, kind, arguments, cancellationToken).ConfigureAwait(false);
             }
-            catch (Exception) when (flight.Lost is { } lost)
+            catch (Exception error) when (flight.Lost is { } lost && !Trial.Interrupted(error, cancellationToken))
             {
-                // A later rule or the exchange ended the call before the 404.
+                // A later rule or the exchange ended the call before the 404. A stop or a cancellation leaves it
+                // unknown.
                 trial.Expose(lost.Attempt, lost.Rule, false);
                 throw;
             }

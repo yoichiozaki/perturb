@@ -612,6 +612,29 @@ def test_rewriting_faults_change_each_response_as_the_conformance_files_say(kind
     )
 
 
+def test_a_cancelled_request_leaves_its_effect_unknown():
+    async def hang(_: httpx2.Request) -> httpx2.Response:
+        await asyncio.Event().wait()
+        raise AssertionError("unreachable")
+
+    async def scenario(session):
+        transport = FaultTransport(session, httpx2.MockTransport(hang))
+        async with httpx2.AsyncClient(transport=transport) as client:
+            with pytest.raises(TimeoutError):
+                await asyncio.wait_for(
+                    client.post("https://offline.invalid/v1/chat/completions", json={}),
+                    0.05,
+                )
+        return {"done": 1}
+
+    # The caller's cancellation is not an outcome of the exchange: nobody knows
+    # whether the cut would have reached the agent. The .NET suite requires the same.
+    plan = replace(PLAN, faults=(Fault("model", "cut"),), api_version=V3)
+    _, treated = execute(plan, scenario, {"model": "call"}).results
+    assert [e.exposure for e in treated.events if e.kind == "inject"] == ["unknown"]
+    assert (treated.outcome, treated.issues) == ("Not Exercised", ("unexposed-1",))
+
+
 def test_two_response_effects_on_one_request_record_which_one_acted():
     async def scenario(session):
         async with sdk(session) as client:

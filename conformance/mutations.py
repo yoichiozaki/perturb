@@ -52,10 +52,11 @@ def check():
             'if any(e.kind != "note" for e in self._events[start:]):',
             "if True:",
         ),
+        ("reporting.py", 'and event.exposure != "applied"', "and False"),
         (
             "reporting.py",
-            'or (event.stop and event.exposure != "applied")',
-            "or False",
+            'ended = row.issues in (("aborted",), ("deadline",), ("infrastructure",))',
+            "ended = True",
         ),
     ]
     with TemporaryDirectory() as scratch:
@@ -158,8 +159,13 @@ def check_dotnet():
         ),
         (
             "Run.cs",
-            '|| (e.Stop == true && e.Exposure != "applied"))',
-            "|| (e.Stop == null))",
+            '|| (e.Stop == true && e.Exposure != "applied"',
+            "|| (e.Stop == null",
+        ),
+        (
+            "Run.cs",
+            'bool ended = row.Issues is ["aborted"] or ["deadline"] or ["infrastructure"];',
+            "bool ended = row.Issues.Count >= 0;",
         ),
     ]
     with TemporaryDirectory() as scratch:

@@ -51,6 +51,8 @@ def _execute(
     unknown: list[int] | None = None,
 ) -> dict:
     async def throttle(_context):
+        if effect == "raise":
+            raise RuntimeError("the throttle handler failed")
         return effect
 
     plan = Experiment.parse(
@@ -314,7 +316,7 @@ def test_the_schemas_state_which_events_name_their_call():
         "commit-without-a-call",
         "call-with-a-stop",
         "injection-without-exposure",
-        "custom-stop-with-unknown-exposure",
+        "loss-recorded-as-ineffective",
     }
     for case in FORGED:
         if case["name"] in shapes:

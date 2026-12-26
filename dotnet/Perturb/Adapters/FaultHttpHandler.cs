@@ -161,9 +161,10 @@ public sealed class FaultHttpHandler : DelegatingHandler
             }, agent, Proposal is not null ? FrozenSet<string>.Empty : flight.Api is null ? Offers : ModelOffers,
                 cancellationToken).ConfigureAwait(false);
             }
-            catch (Exception) when (flight.Injections.Count != 0)
+            catch (Exception error) when (flight.Injections.Count != 0 && !Trial.Interrupted(error, cancellationToken))
             {
-                // A later rule or the real exchange ended the call first.
+                // A later rule or the real exchange ended the call first. A stop or a cancellation leaves the effect
+                // unknown, as in Python, where neither is an Exception.
                 Expose(flight, false);
                 throw;
             }
@@ -222,6 +223,7 @@ public sealed class FaultHttpHandler : DelegatingHandler
             trial.Expose(flight.Injections[n].Attempt, flight.Injections[n].Rule, changed && n == flight.Injections.Count - 1);
         flight.Injections.Clear();
     }
+
 
     private static ValueTask<FaultEffect> Signal(FaultContext context, CancellationToken cancellationToken)
     {

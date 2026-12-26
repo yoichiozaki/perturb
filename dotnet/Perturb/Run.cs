@@ -264,6 +264,9 @@ public sealed record Run(string ApiVersion, string Name, string Target, string V
     {
         var schedule = new Schedule(plan, row.Trial, row.Arm == "treatment");
         var reads = plan.Faults.Where(f => f.Kind == "replace").Select(f => f.Operation).ToFrozenSet(StringComparer.Ordinal);
+        // An arm that ended early can leave a custom handler unresolved: its injection still claims to stop the call,
+        // and nobody knows what it did.
+        bool ended = row.Issues is ["aborted"] or ["deadline"] or ["infrastructure"];
         var calls = new Dictionary<int, (TraceEvent Event, List<int> Losses)>();
         // A call may commit while it is eligible: it is current or deferred, it has recorded every selected injection,
         // no injection ended it and it has not committed yet. The current call holds the arm's gate; it ends when
@@ -343,7 +346,8 @@ public sealed record Run(string ApiVersion, string Name, string Target, string V
                 if (source == 0 || e.Call != source || expected != index || calls[source].Event.Agent != e.Agent
                     || rule.Kind != e.Name || (Ends.TryGetValue(rule.Kind, out bool ends) && e.Stop != ends)
                     || !Exposures.GetValueOrDefault(rule.Kind, Custom).Contains(e.Exposure)
-                    || (e.Stop == true && e.Exposure != "applied"))
+                    || (e.Stop == true && e.Exposure != "applied"
+                        && !(ended && !Exposures.ContainsKey(rule.Kind) && e.Exposure == "unknown")))
                     throw new FormatException("Injection does not match schedule or phase.");
                 schedule.Applications[index]++;
                 injected = true;

@@ -30,7 +30,7 @@
   "$defs":{
     "attempt":{
       "if":{"properties":{"kind":{"const":"inject"}}},
-      "then":{"required":["call","stop","exposure"],"if":{"properties":{"stop":{"const":true}}},"then":{"properties":{"exposure":{"const":"applied"}}}},
+      "then":{"required":["call","stop","exposure"],"if":{"properties":{"stop":{"const":true}}},"then":{"properties":{"exposure":{"enum":["applied","unknown"]}}}},
       "else":{
         "if":{"properties":{"kind":{"enum":["commit","unknown"]}}},
         "then":{"required":["call"],"not":{"anyOf":[{"required":["stop"]},{"required":["exposure"]}]}},
@@ -60,7 +60,7 @@
             "rule":{"type":"integer","minimum":0,"maximum":16},
             "call":{"type":"integer","minimum":1,"maximum":2047,"description":"v3alpha1 only: the seq of the call event an inject, commit or unknown belongs to"},
             "stop":{"type":"boolean","description":"v3alpha1 only: whether an inject ended its call"},
-            "exposure":{"enum":["applied","ineffective","unknown"],"description":"v3alpha1 only: what an inject did to its call. applied: it changed what the agent received or when; ineffective: it was reached and changed nothing; unknown: a custom effect its handler continued that no adapter reported. An inject that stopped its call is applied."}
+            "exposure":{"enum":["applied","ineffective","unknown"],"description":"v3alpha1 only: what an inject did to its call. applied: it changed what the agent received or when; ineffective: it was reached and changed nothing; unknown: a custom effect its handler continued that no adapter reported. An inject that stopped its call is applied, or unknown when the arm ended before its custom handler returned."}
           }
         }}
       }

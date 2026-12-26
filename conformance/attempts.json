@@ -547,6 +547,182 @@
       }
     },
     {
+      "name": "custom-handler-raises",
+      "valid": true,
+      "commits": [
+        1,
+        2
+      ],
+      "handler": "raise",
+      "definition": {
+        "apiVersion": "perturb.dev/v3alpha1",
+        "name": "attempts",
+        "target": "ledger",
+        "hypothesis": "Every injection and commit names its attempt.",
+        "trials": 1,
+        "seed": 0,
+        "faults": [
+          {
+            "operation": "post",
+            "kind": "throttle"
+          },
+          {
+            "operation": "post",
+            "kind": "fail"
+          }
+        ],
+        "checks": [
+          {
+            "kind": "max",
+            "metric": "postings",
+            "limit": 2
+          }
+        ]
+      },
+      "record": {
+        "apiVersion": "perturb.dev/v3alpha1",
+        "name": "attempts",
+        "target": "ledger",
+        "variant": "custom",
+        "results": [
+          {
+            "trial": 1,
+            "arm": "control",
+            "outcome": "Passed",
+            "issues": [],
+            "metrics": {
+              "postings": 2,
+              "first": 1
+            },
+            "events": [
+              {
+                "seq": 1,
+                "kind": "call",
+                "name": "post",
+                "agent": "worker",
+                "rule": 0
+              },
+              {
+                "seq": 2,
+                "kind": "commit",
+                "name": "post",
+                "agent": "worker",
+                "rule": 0,
+                "call": 1
+              },
+              {
+                "seq": 3,
+                "kind": "call",
+                "name": "post",
+                "agent": "worker",
+                "rule": 0
+              },
+              {
+                "seq": 4,
+                "kind": "commit",
+                "name": "post",
+                "agent": "worker",
+                "rule": 0,
+                "call": 3
+              }
+            ]
+          },
+          {
+            "trial": 1,
+            "arm": "treatment",
+            "outcome": "Infrastructure Error",
+            "issues": [
+              "infrastructure"
+            ],
+            "metrics": {},
+            "events": [
+              {
+                "seq": 1,
+                "kind": "call",
+                "name": "post",
+                "agent": "worker",
+                "rule": 0
+              },
+              {
+                "seq": 2,
+                "kind": "inject",
+                "name": "throttle",
+                "agent": "worker",
+                "rule": 1,
+                "call": 1,
+                "stop": true,
+                "exposure": "unknown"
+              },
+              {
+                "seq": 3,
+                "kind": "call",
+                "name": "post",
+                "agent": "worker",
+                "rule": 0
+              },
+              {
+                "seq": 4,
+                "kind": "inject",
+                "name": "fail",
+                "agent": "worker",
+                "rule": 2,
+                "call": 3,
+                "stop": true,
+                "exposure": "applied"
+              }
+            ]
+          }
+        ],
+        "design": {
+          "name": "attempts",
+          "target": "ledger",
+          "hypothesis": "redacted",
+          "faults": [
+            {
+              "operation": "post",
+              "kind": "throttle",
+              "chance": 10000,
+              "start": 1,
+              "end": 256,
+              "limit": 1
+            },
+            {
+              "operation": "post",
+              "kind": "fail",
+              "chance": 10000,
+              "start": 1,
+              "end": 256,
+              "limit": 1
+            }
+          ],
+          "checks": [
+            {
+              "kind": "max",
+              "metric": "postings",
+              "limit": 2
+            }
+          ],
+          "trials": 1,
+          "seed": 0,
+          "max_calls": 64,
+          "deadline_ms": 300000,
+          "apiVersion": "perturb.dev/v3alpha1"
+        },
+        "verdict": "incomplete",
+        "manifest": {
+          "perturb.sdk": "python",
+          "perturb.version": "1.0.0",
+          "perturb.runtime": "CPython 3.12.16",
+          "perturb.os": "windows"
+        }
+      },
+      "v1": {
+        "accepted": false,
+        "losses": 0,
+        "outcome": "Infrastructure Error"
+      }
+    },
+    {
       "name": "younger-commits-and-loses-reply",
       "valid": true,
       "commits": [

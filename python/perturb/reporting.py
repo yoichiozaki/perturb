@@ -72,6 +72,9 @@ def _attempts(row: Trial, plan: Experiment) -> tuple[bool, bool]:
     """
     schedule = _Schedule(plan, row.trial, row.arm == "treatment")
     reads = frozenset(f.operation for f in plan.faults if f.kind == "replace")
+    # An arm that ended early can leave a custom handler unresolved: its
+    # injection still claims to stop the call, and nobody knows what it did.
+    ended = row.issues in (("aborted",), ("deadline",), ("infrastructure",))
     calls: dict[int, Event] = {}
     losses: dict[int, list[tuple[int, Fault]]] = {}
     # A call may commit while it is eligible: it is current or deferred, it has
@@ -145,7 +148,15 @@ def _attempts(row: Trial, plan: Experiment) -> tuple[bool, bool]:
                 or fault.kind != event.name
                 or event.stop != _ENDS.get(fault.kind, event.stop)
                 or event.exposure not in _EXPOSURES.get(fault.kind, _CUSTOM)
-                or (event.stop and event.exposure != "applied")
+                or (
+                    event.stop
+                    and event.exposure != "applied"
+                    and not (
+                        ended
+                        and fault.kind not in _EXPOSURES
+                        and event.exposure == "unknown"
+                    )
+                )
             ):
                 raise ValueError("Injection does not match schedule or phase")
             schedule.hits[index] += 1
