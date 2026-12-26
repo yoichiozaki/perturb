@@ -10,7 +10,7 @@ Console.CancelKeyPress += (_, e) =>
     // First Ctrl+C during a run: stop cooperatively and keep the evidence. Otherwise, or on the second press, cancel.
     e.Cancel = true;
     if (Interlocked.Increment(ref presses) == 1
-        && (args is ["run", ..] && !args.Contains("--dry-run") || args is ["explore", ..]))
+        && (args is ["run", ..] && !args.Contains("--dry-run") || args is ["explore", ..] or ["semantic", "run" or "explore", ..]))
         Console.Error.WriteLine("perturb: stopping at the next operation; press Ctrl+C again to cancel");
     else cancellation.Cancel();
 };
@@ -32,6 +32,8 @@ namespace Perturb.Cli
             perturb compare <before.json> <after.json> [--out directory]
             perturb pool <run.json>... [--before <run.json>...] [--out directory]
             perturb explore <file> [--variant broken|fixed] [--depth N] [--budget N] [--out directory]
+            perturb semantic run|explore <file> [--variant broken|fixed] [--out directory] [--stop-file PATH]
+            perturb semantic verify|verify-search <record>   recompute v2 evidence; semantic explore accepts --budget 1|2
 
             --dry-run    validate and print the resolved injection plan without running
             --stop-file  stop at the next operation once this file exists (the record ends with an Aborted arm)
@@ -93,6 +95,7 @@ namespace Perturb.Cli
                     return run.ExitCode;
                 }
                 if (args is ["pool", ..]) return PoolRecords(args);
+                if (args is ["semantic", ..]) return await SemanticAsync(args, token, stopRequested);
                 if (args is ["explore", ..]) return await ExploreAsync(args, token, stopRequested);
                 return await GenerateAsync(args, token, stopRequested);
             }
@@ -122,6 +125,99 @@ namespace Perturb.Cli
                 Console.Error.WriteLine($"perturb: {ex.Message}");
                 return 2;
             }
+        }
+
+        private static async Task<int> SemanticAsync(string[] args, CancellationToken token, Func<bool>? stopRequested)
+        {
+            if (args is not ["semantic", "run" or "explore" or "verify" or "verify-search", _, ..]) throw new UsageException();
+            string action = args[1], directory = "perturb-out", variant = "fixed";
+            bool writing = action is "run" or "explore";
+            int budget = 2;
+            string? stopFile = null;
+            HashSet<string> seen = [];
+            for (int i = 3; i < args.Length; i += 2)
+            {
+                if (!writing || !seen.Add(args[i]) || i + 1 == args.Length || args[i + 1].StartsWith("--", StringComparison.Ordinal))
+                    throw new UsageException();
+                string value = args[i + 1];
+                switch (args[i])
+                {
+                    case "--out": directory = value; break;
+                    case "--stop-file": stopFile = Path.GetFullPath(value); break;
+                    case "--variant" when value is "broken" or "fixed": variant = value; break;
+                    case "--budget" when action == "explore" && value.All(char.IsAsciiDigit) &&
+                        int.TryParse(value, NumberStyles.None, CultureInfo.InvariantCulture, out budget):
+                        break;
+                    default: throw new UsageException();
+                }
+            }
+            bool Stop() => stopRequested?.Invoke() == true || (stopFile != null && File.Exists(stopFile));
+            var data = Read(args[2], action switch
+            {
+                "verify" => SemanticRun.ByteLimit,
+                "verify-search" => SemanticSearch.ByteLimit,
+                _ => Experiment.ByteLimit
+            });
+            List<(string Name, string Content)> outputs = [];
+            List<string> lines = [];
+            IReadOnlyList<SemanticRun> runs;
+            string verdict;
+            if (action is "explore" or "verify-search")
+            {
+                var search = writing ? await SemanticSearch.ExploreAsync(data, variant, budget, Stop, token)
+                    : SemanticSearch.Parse(data);
+                var json = search.ToJson();
+                var doc = JsonElement.Parse(json);
+                runs = search.Runs;
+                verdict = search.Verdict;
+                lines.Add($"semantic {doc.GetProperty("variant")} {verdict}");
+                string[] counts = ["eligible", "attempted", "observed", "passed", "violated", "unknown"];
+                lines.Add(string.Join(' ', counts.Select(k => $"{k}={doc.GetProperty(k)}")));
+                outputs.Add(("explore.json", json));
+                for (int i = 0; i < search.Findings.Count; i++)
+                    outputs.Add(($"finding-{i + 1}.json", search.Findings[i].ToJson()));
+            }
+            else
+            {
+                var run = writing ? await Semantic.RunAsync(SemanticPlan.Parse(data), variant, stop: Stop, cancellationToken: token)
+                    : SemanticRun.Parse(data);
+                runs = [run];
+                verdict = run.Verdict;
+                lines.Add($"semantic {run.Variant} {verdict}");
+                outputs.Add(("run.json", run.ToJson()));
+            }
+            foreach (var run in runs)
+            {
+                var plan = run.Design;
+                lines.Add($"{plan.Profile} {plan.Case} {run.Verdict}");
+                var names = Semantic.Resolve(plan.Profile).Checks(plan.Case);
+                if (names.Contains("pair"))
+                    lines.Add(plan.Case == "preserve" ? "  reorder: meal to meal, same route" : "  conflicting revision: meal to abstain");
+                for (int i = 0; i < run.Results.Count; i++)
+                {
+                    var row = run.Results[i];
+                    lines.Add($"{row.Trial} {row.Arm} {row.Outcome} {string.Join(' ', row.Issues)}".TrimEnd());
+                    if (names.Contains("pair"))
+                        foreach (var (f, n) in run.Facts[i].Select((f, n) => (f, n + 1)))
+                            if (f.Role is "meal" or "lodging" or "abstain" or "route" or "delivered")
+                                lines.Add($"  fact={n} {f.Role} value={f.Value} unit={f.Unit} source={f.Source} revision={f.Revision}");
+                    for (int j = 0; j < run.Decisions[i].Count; j++)
+                    {
+                        var d = run.Decisions[i][j];
+                        if (d.Passed != true) lines.Add($"  {j + 1} {names[j]}: {d.Reason} fact={d.Fact} reference={d.Reference}");
+                    }
+                }
+            }
+            string summary = string.Join('\n', lines);
+            if (writing)
+            {
+                using var reader = new StreamReader(typeof(Semantic).Assembly.GetManifestResourceStream("semantic.html")!);
+                outputs.Add(("report.html", reader.ReadToEnd().Replace("__SUMMARY__", System.Net.WebUtility.HtmlEncode(summary)).ReplaceLineEndings()));
+                string[] obsolete = ["run.json", "explore.json", "finding-1.json", "finding-2.json", "stats.json", "junit.xml"];
+                Reports.Publish(directory, outputs, obsolete.Except(outputs.Select(o => o.Name)).Select(n => Path.Combine(directory, n)).ToArray());
+            }
+            Console.WriteLine(summary);
+            return verdict switch { "passed" => 0, "violation" => 1, _ => 3 };
         }
 
         private static async Task<int> GenerateAsync(string[] args, CancellationToken token, Func<bool>? stopRequested)

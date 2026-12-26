@@ -544,6 +544,16 @@ public sealed class Trial
         }
     }
 
+    internal void Capture(Action<int> capture)
+    {
+        lock (events)
+        {
+            EnsureActive();
+            try { capture(events.Count); }
+            catch (FormatException error) { throw Fail(error); }
+        }
+    }
+
     internal void EnsureActive()
     {
         token.ThrowIfCancellationRequested();

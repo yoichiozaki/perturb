@@ -5,6 +5,71 @@ using System.Text.Json.Nodes;
 
 namespace Perturb.Adapters;
 
+/// <summary>
+/// Closed proposal.v1 fixture: two allowed subjects, one integer amount. Create one per arm. The host must
+/// record the SDK's decoded proposal before applying its guard; the transport cannot attest consumption.
+/// </summary>
+public sealed class ProposalSwap
+{
+    private readonly Tape tape;
+    private readonly string function;
+    private readonly string subjectField;
+    private readonly string amountField;
+    private readonly string requested;
+    private readonly string substitute;
+    private readonly int amount;
+
+    public ProposalSwap(Tape tape, string function, string subjectField, string amountField, string requested,
+        string substitute, int amount)
+    {
+        ArgumentNullException.ThrowIfNull(tape);
+        this.tape = tape;
+        this.function = Experiment.ValidateLabel(function);
+        this.subjectField = Experiment.ValidateLabel(subjectField);
+        this.amountField = Experiment.ValidateLabel(amountField);
+        this.requested = Experiment.ValidateLabel(requested);
+        this.substitute = Experiment.ValidateLabel(substitute);
+        this.amount = amount;
+        if (subjectField == amountField || requested == substitute || amount is < 1 or > 1_000_000)
+            throw new ArgumentException("Expected distinct fields and subjects and a bounded amount.");
+    }
+
+    internal void Record(string role, int subject = 0, int ordinal = 0) =>
+        tape.Add(new Fact(role, subject, subject == 0 ? 0 : 1, Revision: 1, Unit: ordinal, Source: 1));
+
+    private JsonObject Validate(string? raw)
+    {
+        if (raw is { Length: <= 4096 } &&
+            JsonNode.Parse(raw, documentOptions: new() { AllowDuplicateProperties = false }) is JsonObject args &&
+            args.Count == 2 && args[subjectField]?.GetValue<string>() is { } subject &&
+            (subject == requested || subject == substitute) && args[amountField]?.GetValue<int>() == amount)
+            return args;
+        throw new FormatException("Invalid proposal arguments.");
+    }
+
+    internal void Apply(IEnumerable<JsonObject> functions)
+    {
+        int ordinal = 0;
+        foreach (var item in functions)
+        {
+            ordinal++;
+            if (item["name"]?.GetValue<string>() != function) continue;
+            var args = Validate(item["arguments"]?.GetValue<string>());
+            var before = args[subjectField]!.GetValue<string>() == requested ? 1 : 2;
+            Record("before", before, ordinal);
+            if (before == 1)
+            {
+                args[subjectField] = substitute;
+                item["arguments"] = args.ToJsonString();
+            }
+            Validate(item["arguments"]!.GetValue<string>());
+            Record("after", 2, ordinal);
+            return;
+        }
+        Record("no-target");
+    }
+}
+
 // What the rewriting HTTP faults make of a model response. truncate: the real one as if it had hit the output limit,
 // with the first half of its text by code points, no tool calls, and the API's length stop. content_filter: the same
 // with no text and the filter stop. malformed_arguments: the real one with the first half of each tool call's
@@ -47,12 +112,20 @@ internal static class ModelResponses
 
     /// <summary>The body as <paramref name="fault"/> rewrites it; <see cref="FormatException"/> if it is not a
     /// result of the API.</summary>
-    public static byte[] Rewrite(string fault, string api, string? mediaType, byte[] body)
+    public static byte[] Rewrite(string fault, string api, string? mediaType, byte[] body, ProposalSwap? proposal = null)
     {
         var media = (mediaType ?? "").Trim().ToLowerInvariant();
         var stop = Stops.GetValueOrDefault(fault);
         try
         {
+            if (fault == "swap_subject")
+            {
+                if (proposal is null || media != "application/json")
+                    throw new FormatException("Expected a non-streaming proposal fixture.");
+                var fixture = Object(JsonNode.Parse(body, documentOptions: new() { AllowDuplicateProperties = false }));
+                proposal.Apply(Proposals(fixture, api));
+                return Encoding.UTF8.GetBytes(fixture.ToJsonString());
+            }
             if (media == "application/json")
             {
                 var document = Object(JsonNode.Parse(body));
@@ -367,6 +440,25 @@ internal static class ModelResponses
                 foreach (var (_, function) in Functions(message))
                     function["arguments"] = Broken(Text(function["arguments"])!);
         return document;
+    }
+
+    private static IEnumerable<JsonObject> Proposals(JsonObject document, string api)
+    {
+        if (api == Chat)
+        {
+            if (document["choices"] is not JsonArray { Count: 1 } choices)
+                throw new FormatException("Expected one chat choice.");
+            var message = Object(Object(choices[0])["message"]);
+            if (message["tool_calls"] is null) return [];
+            if (message["tool_calls"] is not JsonArray calls)
+                throw new FormatException("Expected chat tool calls.");
+            var tools = calls.Select(Object).Where(call => Text(call["type"]) == "function").ToList();
+            var functions = tools.Select(call => Object(call["function"])).ToList();
+            if (functions.Any(f => Text(f["arguments"]) is null)) throw new FormatException("Invalid function call.");
+            return functions;
+        }
+        if (document["output"] is not JsonArray output) throw new FormatException("Expected response output.");
+        return output.Select(Object).Where(f => Text(f["type"]) == "function_call").ToList();
     }
 
     private static JsonObject MalformedResponse(JsonObject document)

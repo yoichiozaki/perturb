@@ -3,6 +3,7 @@ using System.IO.Compression;
 using System.Net;
 using System.Net.Http.Headers;
 using System.Text;
+using System.Text.Json;
 
 namespace Perturb.Adapters;
 
@@ -51,11 +52,13 @@ public sealed class FaultHttpHandler : DelegatingHandler
 
     // The request in flight in this async flow: its operation, the model API it calls, if any, and the fault that
     // rewrites its response (cut or a rewriting kind). A fault handler marks that fault on this object.
-    private sealed class Flight(string operation, string? api)
+    private sealed class Flight(string operation, string? api, ProposalSwap? proposal)
     {
         public string Operation { get; } = operation;
 
         public string? Api { get; } = api;
+
+        public ProposalSwap? Proposal { get; } = proposal;
 
         public string? Effect { get; set; }
     }
@@ -70,6 +73,14 @@ public sealed class FaultHttpHandler : DelegatingHandler
         FrozenSet.Create(StringComparer.Ordinal, ["cut", PromptFilter, .. ModelResponses.Kinds]);
 
     private const string PromptFilter = "prompt_filter";
+    private const string Swap = "swap_subject";
+
+    /// <summary>Opt in to proposal.v1. Not included in Faults or exploration.</summary>
+    public static IReadOnlyDictionary<string, FaultHandler> ProposalFaults { get; } =
+        new Dictionary<string, FaultHandler> { [Swap] = Signal }.ToFrozenDictionary();
+
+    /// <summary>The arm-local fixture for the non-streaming proposal.v1 profile.</summary>
+    public ProposalSwap? Proposal { get; init; }
 
     // What Azure OpenAI answers a filtered prompt; conformance/prompt-filter.json pins it for both languages.
     private const string PromptFiltered = """{"error":{"message":"Perturb injected prompt_filter: the response was filtered due to the prompt triggering Azure OpenAI's content management policy.","type":null,"param":"prompt","code":"content_filter","status":400,"innererror":{"code":"ResponsibleAIPolicyViolation"}}}""";
@@ -107,7 +118,23 @@ public sealed class FaultHttpHandler : DelegatingHandler
     protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request,
         CancellationToken cancellationToken)
     {
-        var flight = new Flight(operation, ModelResponses.Api(request.RequestUri));
+        var flight = new Flight(operation, ModelResponses.Api(request.RequestUri), Proposal);
+        if (Proposal is not null)
+        {
+            try
+            {
+                if (operation != "model" || flight.Api is null || request.Content is null)
+                    throw new FormatException();
+                var payload = await request.Content.ReadAsByteArrayAsync(cancellationToken).ConfigureAwait(false);
+                using var document = JsonDocument.Parse(payload, new() { AllowDuplicateProperties = false });
+                if (document.RootElement.TryGetProperty("stream", out var stream) && stream.ValueKind != JsonValueKind.False)
+                    throw new FormatException();
+            }
+            catch (Exception error) when (error is not OperationCanceledException and not ExperimentStoppedException)
+            {
+                throw trial.Fail(new InvalidOperationException("Expected a non-streaming model request."));
+            }
+        }
         Sending.Value = flight;
         try
         {
@@ -125,11 +152,12 @@ public sealed class FaultHttpHandler : DelegatingHandler
                 }
                 if (errorNote is not null && (int)response.StatusCode >= 400) trial.Note(errorNote, agent);
                 return response;
-            }, agent, flight.Api is null ? Offers : ModelOffers, cancellationToken).ConfigureAwait(false);
+            }, agent, Proposal is not null ? FrozenSet<string>.Empty : flight.Api is null ? Offers : ModelOffers,
+                cancellationToken).ConfigureAwait(false);
             return flight.Effect switch
             {
                 "cut" => await CutAsync(response, cancellationToken).ConfigureAwait(false),
-                { } kind when ModelResponses.Kinds.Contains(kind) =>
+                { } kind when kind == Swap || ModelResponses.Kinds.Contains(kind) =>
                     await RewriteAsync(response, flight, cancellationToken).ConfigureAwait(false),
                 _ => response,
             };
@@ -175,6 +203,17 @@ public sealed class FaultHttpHandler : DelegatingHandler
             throw new InvalidOperationException($"Fault kind '{context.Fault.Kind}' acts on an HTTP response, so " +
                 $"'{context.Fault.Operation}' must be the operation of a FaultHttpHandler.");
         var kind = context.Fault.Kind;
+        if (kind == Swap)
+        {
+            if (flight.Proposal is null || flight.Api is null || flight.Effect is not null ||
+                flight.Operation != "model" || context.Call != 1 || context.Rule != 1 || context.Fault.Invocation != 1)
+                throw new InvalidOperationException("Expected the registered proposal.v1 model call.");
+            flight.Proposal.Record("selected");
+            flight.Effect = kind;
+            return ValueTask.FromResult(FaultEffect.Continue);
+        }
+        if (flight.Proposal is not null)
+            throw new InvalidOperationException("Cannot combine proposal.v1 with another HTTP fault.");
         if ((ModelResponses.Kinds.Contains(kind) || kind == PromptFilter) && flight.Api is null)
             throw new InvalidOperationException($"Fault kind '{kind}' answers a Chat Completions or Responses " +
                 "request, and this request calls neither.");
@@ -187,7 +226,16 @@ public sealed class FaultHttpHandler : DelegatingHandler
     private async Task<HttpResponseMessage> RewriteAsync(HttpResponseMessage response, Flight flight,
         CancellationToken cancellationToken)
     {
-        if (!response.IsSuccessStatusCode || flight.Api is null) return response;
+        if (!response.IsSuccessStatusCode || flight.Api is null)
+        {
+            try { flight.Proposal?.Record("non-success"); }
+            catch
+            {
+                response.Dispose();
+                throw;
+            }
+            return response;
+        }
         var real = response.Content;
         byte[] body;
         try
@@ -204,7 +252,14 @@ public sealed class FaultHttpHandler : DelegatingHandler
         try
         {
             body = Decompress(body, real.Headers.ContentEncoding);
-            rewritten = ModelResponses.Rewrite(flight.Effect!, flight.Api, real.Headers.ContentType?.MediaType, body);
+            rewritten = ModelResponses.Rewrite(flight.Effect!, flight.Api, real.Headers.ContentType?.MediaType, body,
+                flight.Proposal);
+        }
+        catch (Exception error) when (flight.Proposal is not null)
+        {
+            response.Dispose();
+            if (error is OperationCanceledException or ExperimentStoppedException) throw;
+            throw trial.Fail(new InvalidOperationException("Invalid proposal fixture."));
         }
         catch (Exception e) when (e is FormatException or InvalidDataException)
         {

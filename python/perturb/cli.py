@@ -1,5 +1,6 @@
 import argparse
 import asyncio
+import html
 import json
 import re
 import signal
@@ -15,6 +16,7 @@ from .exploration import Exploration, explore
 from .model import LEGACY, Experiment, Fault, check_manifest, decode, integer
 from .reporting import (
     MAX_POOL,
+    _publish,
     comparison,
     exit_code,
     explain,
@@ -26,6 +28,8 @@ from .reporting import (
     statistics,
 )
 from .scenarios import builtin
+from .semantic_search import SemanticSearch, explore_semantic
+from .semantics import LIMIT, SemanticPlan, SemanticRun, _profile, run_semantic
 
 T = TypeVar("T")
 EXIT = {"passed": 0, "violation": 1, "incomplete": 3}
@@ -92,6 +96,23 @@ def main() -> int:
         "2 invalid input, 3 evidence incomplete.",
     )
     commands = parser.add_subparsers(dest="command", required=True)
+    semantic = commands.add_parser(
+        "semantic", allow_abbrev=False, help="run or verify bounded v2 evidence"
+    )
+    actions = semantic.add_subparsers(dest="action", required=True)
+    for action in ("run", "explore", "verify", "verify-search"):
+        sub = actions.add_parser(action, allow_abbrev=False)
+        sub.add_argument("path", type=Path)
+        if action in ("run", "explore"):
+            sub.add_argument(
+                "--variant", choices=("broken", "fixed"), action=_Once, default="fixed"
+            )
+            sub.add_argument(
+                "--out", type=Path, action=_Once, default=Path("perturb-out")
+            )
+            sub.add_argument("--stop-file", type=Path, action=_Once)
+        if action == "explore":
+            sub.add_argument("--budget", type=_strict_int, action=_Once, default=2)
     commands.add_parser(
         "init", allow_abbrev=False, help="write experiments/refund.json to start from"
     )
@@ -191,6 +212,8 @@ def main() -> int:
     )
     args = parser.parse_args()
     try:
+        if args.command == "semantic":
+            return _semantic(args)
         if args.command == "explore":
             plan = Experiment.load(args.path)
             workload, ops = builtin(plan.target, args.variant)
@@ -332,6 +355,108 @@ def _cooperatively(
         return asyncio.run(work(stop))
     finally:
         signal.signal(signal.SIGINT, previous)
+
+
+def _semantic(args: argparse.Namespace) -> int:
+    limit = {"verify": LIMIT, "verify-search": 2 * LIMIT + 65536}.get(
+        args.action, 65536
+    )
+    with args.path.open("rb") as stream:
+        data = stream.read(limit + 1)
+    result: SemanticRun | SemanticSearch
+    if args.action == "verify":
+        result = SemanticRun.parse(data)
+    elif args.action == "verify-search":
+        result = SemanticSearch.parse(data)
+    elif args.action == "explore":
+        result = _cooperatively(
+            lambda stop: explore_semantic(
+                data, variant=args.variant, budget=args.budget, stop=stop
+            ),
+            args.stop_file,
+        )
+    else:
+        plan = SemanticPlan.parse(data)
+        result = _cooperatively(
+            lambda stop: run_semantic(plan, variant=args.variant, stop=stop),
+            args.stop_file,
+        )
+    doc = result.document()
+    lines = [f"semantic {result.variant} {result.verdict}"]
+    outputs = {}
+    if isinstance(result, SemanticSearch):
+        runs = result.runs
+        lines.append(
+            " ".join(
+                f"{k}={doc[k]}"
+                for k in (
+                    "eligible",
+                    "attempted",
+                    "observed",
+                    "passed",
+                    "violated",
+                    "unknown",
+                )
+            )
+        )
+        for i, finding in enumerate(result.findings, 1):
+            outputs[f"finding-{i}.json"] = json.dumps(
+                finding.document(), separators=(",", ":")
+            )
+        name = "explore.json"
+    else:
+        runs = (result,)
+        name = "run.json"
+    for record in runs:
+        plan = record.design
+        lines.append(f"{plan.profile} {plan.case} {record.verdict}")
+        names = _profile(plan.profile).checks(plan.case)
+        if "pair" in names:
+            lines.append(
+                "  reorder: meal to meal, same route"
+                if plan.case == "preserve"
+                else "  conflicting revision: meal to abstain"
+            )
+        for row, decisions, facts in zip(
+            record.results, record.decisions, record.facts, strict=True
+        ):
+            lines.append(
+                f"{row.trial} {row.arm} {row.outcome} {' '.join(row.issues)}".rstrip()
+            )
+            if "pair" in names:
+                for n, f in enumerate(facts, 1):
+                    if f.role in ("meal", "lodging", "abstain", "route", "delivered"):
+                        lines.append(
+                            f"  fact={n} {f.role} value={f.value} unit={f.unit} source={f.source} revision={f.revision}"
+                        )
+            for i, d in enumerate(decisions, 1):
+                if d.passed is not True:
+                    lines.append(
+                        f"  {i} {names[i - 1]}: {d.reason} fact={d.fact} reference={d.reference}"
+                    )
+    summary = "\n".join(lines)
+    if args.action in ("run", "explore"):
+        outputs[name] = json.dumps(doc, separators=(",", ":"))
+        template = (
+            files("perturb").joinpath("semantic.html").read_text(encoding="utf-8")
+        )
+        outputs["report.html"] = template.replace("__SUMMARY__", html.escape(summary))
+        args.out.mkdir(parents=True, exist_ok=True)
+        obsolete = (
+            "run.json",
+            "explore.json",
+            "finding-1.json",
+            "finding-2.json",
+            "stats.json",
+            "junit.xml",
+        )
+        _publish(
+            args.out,
+            outputs,
+            remove=[args.out / k for k in obsolete if k not in outputs],
+        )
+    print(summary)
+    return EXIT[result.verdict]
 
 
 def _findings(found: Exploration) -> list[str]:

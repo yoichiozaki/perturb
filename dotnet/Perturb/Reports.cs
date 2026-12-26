@@ -115,7 +115,7 @@ public static class Reports
     }
 
     // Stage every file with a unique suffix, replace each file whole, then remove stale derived files.
-    private static void Publish(string directory, List<(string Name, string Content)> outputs,
+    internal static void Publish(string directory, List<(string Name, string Content)> outputs,
         IReadOnlyList<string>? remove = null)
     {
         Directory.CreateDirectory(directory);

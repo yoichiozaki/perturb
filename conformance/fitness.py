@@ -127,7 +127,10 @@ def py_adapters():
         for node in ast.walk(tree):
             if isinstance(node, ast.ImportFrom) and node.level:
                 # Two dots reach the core; one dot would reach a sibling adapter.
-                assert node.level == 2 and node.module in CORE, (path, node.module)
+                assert node.level == 2 and (
+                    node.module in CORE
+                    or (name == "transport" and node.module == "evidence")
+                ), (path, node.module)
             elif isinstance(node, (ast.Import, ast.ImportFrom)):
                 names = (
                     [node.module]

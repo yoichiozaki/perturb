@@ -129,6 +129,11 @@ public sealed record Run(string ApiVersion, string Name, string Target, string V
         if (utf8.Length > ByteLimit) throw new FormatException("Run exceeds 96 MiB.");
         WithinStructure(utf8);
         var run = JsonSerializer.Deserialize(utf8, Json.Contract<Record>()) ?? throw new FormatException("Expected a run.");
+        return FromRecord(run);
+    }
+
+    internal static Run FromRecord(Record run)
+    {
         if (run.ApiVersion is not (Experiment.Version or Experiment.LegacyVersion) || run.Results.Count is < 1 or > 200)
             throw new FormatException("Invalid run version or result count.");
         bool legacy = run.ApiVersion == Experiment.LegacyVersion;

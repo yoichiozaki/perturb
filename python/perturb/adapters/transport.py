@@ -15,7 +15,8 @@ from types import TracebackType
 from typing import Any, Generic, Literal, NamedTuple, Protocol, TypeVar, cast
 
 from ..engine import FaultContext, Injected, Intervention, Session
-from ..model import label
+from ..evidence import Fact, Tape
+from ..model import decode, integer, label
 
 STATUS: Mapping[str, int] = {
     "fail": 500,
@@ -25,15 +26,78 @@ STATUS: Mapping[str, int] = {
 }
 
 
+class ProposalSwap:
+    """Closed proposal.v1 fixture: two allowed subjects, one integer amount.
+
+    Create one per arm. The host, not the transport, must record the SDK's
+    decoded proposal before applying its guard.
+    """
+
+    def __init__(
+        self,
+        tape: Tape,
+        *,
+        function: str,
+        subject_field: str,
+        amount_field: str,
+        requested: str,
+        substitute: str,
+        amount: int,
+    ) -> None:
+        self._tape = tape
+        self._function = label(function)
+        self._subject = label(subject_field)
+        self._amount = label(amount_field)
+        self._allowed = (label(requested), label(substitute))
+        self._value = integer(amount, 1, 1_000_000)
+        if subject_field == amount_field or requested == substitute:
+            raise ValueError("Expected distinct fields and subjects")
+
+    def _record(self, role: str, subject: int = 0, ordinal: int = 0) -> None:
+        self._tape.add(
+            Fact(role, subject, int(subject != 0), revision=1, unit=ordinal, source=1)
+        )
+
+    def _validate(self, raw: object) -> dict[str, object]:
+        if isinstance(raw, str) and len(raw) <= 4096:
+            args = decode(raw)
+            if (
+                args.keys() == {self._subject, self._amount}
+                and args[self._subject] in self._allowed
+                and type(args[self._amount]) is int
+                and args[self._amount] == self._value
+            ):
+                return args
+        raise ValueError("Invalid proposal arguments")
+
+    def _apply(self, functions: list[dict[str, Any]]) -> None:
+        for ordinal, function in enumerate(functions, 1):
+            if function.get("name") != self._function:
+                continue
+            args = self._validate(function.get("arguments"))
+            before = 1 if args[self._subject] == self._allowed[0] else 2
+            self._record("before", before, ordinal)
+            if before == 1:
+                args[self._subject] = self._allowed[1]
+                function["arguments"] = json.dumps(args, separators=(",", ":"))
+            self._validate(function["arguments"])
+            self._record("after", 2, ordinal)
+            return
+        self._record("no-target")
+
+
 # The request in flight in this async context: its operation, the model API it
 # calls, if any, and the fault that rewrites its response (cut or a rewriting
 # kind). A fault handler marks that fault on this object.
 class _Flight:
-    __slots__ = ("api", "effect", "operation")
+    __slots__ = ("api", "effect", "operation", "proposal")
 
-    def __init__(self, operation: str, api: str | None) -> None:
+    def __init__(
+        self, operation: str, api: str | None, proposal: ProposalSwap | None
+    ) -> None:
         self.operation = operation
         self.api = api
+        self.proposal = proposal
         self.effect: str | None = None
 
 
@@ -48,6 +112,22 @@ async def _signal(context: FaultContext) -> Literal["continue", "fail"]:
             f"{context.fault.operation!r} must be the operation of a FaultTransport"
         )
     kind = context.fault.kind
+    if kind == "swap_subject":
+        if (
+            flight.proposal is None
+            or flight.api is None
+            or flight.effect is not None
+            or flight.operation != "model"
+            or context.call != 1
+            or context.rule != 1
+            or context.fault.invocation != 1
+        ):
+            raise RuntimeError("Expected the registered proposal.v1 model call")
+        flight.proposal._record("selected")
+        flight.effect = kind
+        return "continue"
+    if flight.proposal is not None:
+        raise RuntimeError("Cannot combine proposal.v1 with another HTTP fault")
     if kind in _MODEL_KINDS and flight.api is None:
         raise RuntimeError(
             f"Fault kind {kind!r} answers a Chat Completions or Responses "
@@ -75,6 +155,9 @@ INTERVENTIONS: Mapping[str, Intervention] = {
     )
 }
 """Pass to ``run(interventions=...)`` to enable the custom HTTP fault kinds."""
+
+PROPOSAL_INTERVENTIONS: Mapping[str, Intervention] = {"swap_subject": _signal}
+"""Explicit opt-in for proposal.v1 only; never offered by exploration."""
 
 # Exploration tries these kinds at every request of a FaultTransport: the
 # rewrites only where the request calls a model API. The status kinds are left
@@ -154,6 +237,7 @@ class FaultTransport(Generic[Req, Resp]):
         operation: str = "model",
         agent: str = "agent",
         error_note: str | None = None,
+        proposal: ProposalSwap | None = None,
     ):
         if session.operations.get(operation) != "call":
             raise ValueError(f"Register {operation!r} as a call operation")
@@ -162,6 +246,7 @@ class FaultTransport(Generic[Req, Resp]):
         self._operation = operation
         self._agent = label(agent)
         self._error_note = None if error_note is None else label(error_note)
+        self._proposal = proposal
 
     async def _send(self, request: Req) -> Resp:
         try:
@@ -177,7 +262,22 @@ class FaultTransport(Generic[Req, Resp]):
 
     async def handle_async_request(self, request: Req) -> Resp:
         url = getattr(request, "url", None)
-        flight = _Flight(self._operation, _api(str(getattr(url, "path", ""))))
+        flight = _Flight(
+            self._operation, _api(str(getattr(url, "path", ""))), self._proposal
+        )
+        if self._proposal is not None:
+            try:
+                payload = await cast(Any, request).aread()
+                if (
+                    flight.api is None
+                    or flight.operation != "model"
+                    or decode(payload.decode("utf-8")).get("stream", False) is not False
+                ):
+                    raise ValueError
+            except Exception:
+                raise self._session._fail(
+                    RuntimeError("Expected a non-streaming model request")
+                ) from None
         token = _SENDING.set(flight)
         try:
             response = await self._session._dispatch(
@@ -185,11 +285,17 @@ class FaultTransport(Generic[Req, Resp]):
                 self._agent,
                 lambda: self._send(request),
                 "call",
-                offers=_OFFERS if flight.api is None else _MODEL_OFFERS,
+                offers=(
+                    frozenset()
+                    if flight.proposal is not None
+                    else _OFFERS
+                    if flight.api is None
+                    else _MODEL_OFFERS
+                ),
             )
             if flight.effect == "cut":
                 return await self._cut(request, response)
-            if flight.effect in _REWRITES and flight.api is not None:
+            if flight.effect == "swap_subject" or flight.effect in _REWRITES:
                 return await self._rewrite(request, response, flight)
             return response
         except Injected as fault:
@@ -246,6 +352,12 @@ class FaultTransport(Generic[Req, Resp]):
         """The real response, rewritten by the flight's fault."""
         real: Any = response
         if not 200 <= real.status_code < 300 or flight.api is None:
+            if flight.proposal is not None:
+                try:
+                    flight.proposal._record("non-success")
+                except BaseException:
+                    await real.aclose()
+                    raise
             return response
         try:
             try:
@@ -258,8 +370,16 @@ class FaultTransport(Generic[Req, Resp]):
             await real.aclose()
         media = real.headers.get("content-type", "")
         try:
-            body = _rewritten(str(flight.effect), flight.api, media, real.content)
-        except ValueError as error:
+            body = _rewritten(
+                str(flight.effect), flight.api, media, real.content, flight.proposal
+            )
+        except Exception as error:
+            if flight.proposal is not None:
+                raise self._session._fail(
+                    RuntimeError("Invalid proposal fixture")
+                ) from None
+            if not isinstance(error, ValueError):
+                raise
             raise self._session._fail(
                 RuntimeError(
                     f"Fault kind {flight.effect!r} cannot rewrite this response: "
@@ -346,10 +466,22 @@ def _api(path: str) -> str | None:
     return None
 
 
-def _rewritten(fault: str, api: str, media: str, body: bytes) -> bytes:
+def _rewritten(
+    fault: str,
+    api: str,
+    media: str,
+    body: bytes,
+    proposal: ProposalSwap | None = None,
+) -> bytes:
     """The body as ``fault`` rewrites it; ValueError if it is not a result of
     ``api``."""
     media = media.partition(";")[0].strip().lower()
+    if fault == "swap_subject":
+        if proposal is None or media != "application/json":
+            raise ValueError("Expected a non-streaming proposal fixture")
+        document = _object(decode(body.decode("utf-8")))
+        proposal._apply(_proposals(document, api))
+        return json.dumps(document, allow_nan=False).encode()
     stop = _STOPS.get(fault)
     if media == "application/json":
         document = _object(json.loads(body))
@@ -647,6 +779,29 @@ def _functions(holder: dict[str, Any]) -> list[tuple[object, dict[str, Any]]]:
         for key, function in found
         if isinstance(function, dict) and isinstance(function.get("arguments"), str)
     ]
+
+
+def _proposals(document: dict[str, Any], api: str) -> list[dict[str, Any]]:
+    """Only non-streaming function tools, in SDK consumption order."""
+    if api == "chat":
+        choices = document.get("choices")
+        if not isinstance(choices, list) or len(choices) != 1:
+            raise ValueError("Expected one chat choice")
+        message = _object(_object(choices[0]).get("message"))
+        calls = message.get("tool_calls", [])
+        if calls is None:
+            return []
+        if not isinstance(calls, list):
+            raise ValueError("Expected chat tool calls")
+        tools = [c for c in map(_object, calls) if c.get("type") == "function"]
+        functions = [f for _, f in _functions({"tool_calls": tools})]
+        if len(functions) != len(tools):
+            raise ValueError("Invalid function call")
+        return functions
+    output = document.get("output")
+    if not isinstance(output, list):
+        raise ValueError("Expected response output")
+    return [f for f in map(_object, output) if f.get("type") == "function_call"]
 
 
 def _malformed_completion(document: dict[str, Any]) -> dict[str, Any]:

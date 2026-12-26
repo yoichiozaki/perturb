@@ -223,7 +223,10 @@ def read_record(path: Path) -> Run:
     data = bytes(buffer)
     del buffer
     _within_structure(data)
-    document = decode(data.decode())
+    return _read_document(decode(data.decode()))
+
+
+def _read_document(document: dict[str, object]) -> Run:
     version = document.get("apiVersion")
     if version not in (VERSION, LEGACY):
         raise ValueError("Unsupported record version")
