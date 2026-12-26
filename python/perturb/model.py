@@ -20,6 +20,10 @@ DEADLINE_MS = 300000
 LEGACY_BUILT_INS = frozenset({"fail", "timeout", "delay", "response_loss", "replace"})
 BUILT_INS = LEGACY_BUILT_INS | {"defer"}
 Capability = Literal["read", "write", "call"]
+# Where an effect acts on a call. Any number of admit effects run in order before
+# the call is sent; at most one effect acts in each later phase. replace is the
+# built-in dispatch effect and response_loss the only acknowledge effect.
+Phase = Literal["admit", "dispatch", "response", "acknowledge"]
 Outcome = Literal[
     "Passed",
     "Failed",
@@ -181,6 +185,28 @@ class Fault:
             integer(obj["ms"], 1, 1000 if legacy else 60000) if "ms" in obj else None,
             _opt(obj, "value"),
         )
+
+
+def _apart(a: Fault, b: Fault, max_calls: int) -> bool:
+    """Whether two rules provably never select the same call. Conservative: it
+    reads the fields, not the draws, so rules that never meet can still fail it.
+    A rule's k-th invocation is at least the arm's k-th call, and every rule
+    counts the calls of its own operation, agent and mark."""
+    if a.chance == 0 or b.chance == 0:
+        return True
+    if a.agent is not None and b.agent is not None and a.agent != b.agent:
+        return True
+    a_first, a_last = max(a.start, a.invocation or 1), min(a.end, max_calls)
+    b_first, b_last = max(b.start, b.invocation or 1), min(b.end, max_calls)
+    if a_first > a_last or b_first > b_last or a_last < b_first or b_last < a_first:
+        return True
+    return (
+        a.invocation is not None
+        and b.invocation is not None
+        and a.invocation != b.invocation
+        and a.agent == b.agent
+        and a.after == b.after
+    )
 
 
 @dataclass(frozen=True)
@@ -381,9 +407,22 @@ class Experiment:
         *,
         custom: frozenset[str] = frozenset(),
         evaluators: frozenset[str] = frozenset(),
+        phases: Mapping[str, Phase] | None = None,
     ) -> None:
+        """Bind the definition to a target, its operations and the host's
+        registrations. ``phases`` maps custom kinds to the phase their effect
+        acts in (``admit`` when absent); a v3alpha1 definition whose rules could
+        put two effects in one later phase of one call is refused."""
         if custom & BUILT_INS:
             raise ValueError("Custom interventions cannot override built-in effects")
+        declared = dict(phases or {})
+        for kind, phase in declared.items():
+            if kind not in custom:
+                raise ValueError(f"{kind!r} has a phase but is not a custom kind")
+            if phase not in ("admit", "dispatch", "response"):
+                raise ValueError(
+                    f"{kind!r} must act in admit, dispatch or response, not {phase!r}"
+                )
         self.parse(self.definition(), custom=custom)
         if target != self.target:
             raise ValueError(
@@ -431,3 +470,34 @@ class Experiment:
                 f"Evaluator {unused[0]!r} is registered but no check uses it; add "
                 f'{{"kind": "evaluator", "name": "{unused[0]}"}} to the checks'
             )
+        if self.api_version == V3:
+            self._phases(declared)
+
+    def _phases(self, declared: Mapping[str, Phase]) -> None:
+        """Refuse two rules that can act in one later phase of one call. Only a
+        custom kind continues past its phase; replace and response_loss end the
+        call, so a later rule never acts after them."""
+
+        def phase(kind: str) -> Phase:
+            if kind == "replace":
+                return "dispatch"
+            if kind == "response_loss":
+                return "acknowledge"
+            return declared.get(kind, "admit")
+
+        for i, a in enumerate(self.faults, 1):
+            shared = phase(a.kind)
+            if shared == "admit" or a.kind in BUILT_INS:
+                continue
+            for j, b in enumerate(self.faults[i:], i + 1):
+                if (
+                    b.operation == a.operation
+                    and phase(b.kind) == shared
+                    and not _apart(a, b, self.max_calls)
+                ):
+                    raise ValueError(
+                        f"Faults {i} ({a.kind}) and {j} ({b.kind}) can act in the "
+                        f"{shared} phase of one call of {a.operation!r}, where only "
+                        "one effect can; aim them at different invocations, agents "
+                        "or call windows"
+                    )

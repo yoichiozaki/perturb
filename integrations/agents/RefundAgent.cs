@@ -66,7 +66,18 @@ var faults = new Dictionary<string, FaultHandler>(FaultHttpHandler.Faults)
 foreach (var (kind, handler) in McpWireHandler.Faults) faults[kind] = handler;
 foreach (var (kind, handler) in A2AWireHandler.Faults) faults[kind] = handler;
 var runner = new Runner(registry, faults);
-var experiment = runner.Parse(File.ReadAllText(options.Experiment));
+Experiment experiment;
+try
+{
+    experiment = runner.Parse(File.ReadAllText(options.Experiment));
+}
+catch (FormatException error)
+{
+    // A definition this registration refuses, such as two effects in one phase of one call, exits 2 before any arm
+    // runs, as the CLIs do.
+    Console.Error.WriteLine($"RefundAgent: {error.Message}");
+    return 2;
+}
 if (options.Explore)
 {
     var exploration = await runner.ExploreAsync(experiment, options.Variant, options.Depth, options.Budget);

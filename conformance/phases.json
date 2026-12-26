@@ -1,0 +1,515 @@
+{
+  "description": "perturb.dev/v3alpha1 phase conflicts. Each case's faults run on a definition with max_calls 4 against the operations below; the custom kinds act in the phases below (replace is the built-in dispatch effect, response_loss the only acknowledge effect, every other kind admit). refused names the first pair of rules that could act in one later phase of one call; null means both runtimes accept the definition. The same faults under perturb.dev/v1 are always accepted.",
+  "operations": {
+    "model": "call",
+    "planner": "call",
+    "status": "read",
+    "refund": "write"
+  },
+  "phases": {
+    "cut": "response",
+    "truncate": "response",
+    "content_filter": "response",
+    "session_lost": "dispatch",
+    "gate": "admit"
+  },
+  "max_calls": 4,
+  "cases": [
+    {
+      "name": "cut-then-truncate",
+      "faults": [
+        {
+          "operation": "model",
+          "kind": "cut"
+        },
+        {
+          "operation": "model",
+          "kind": "truncate"
+        }
+      ],
+      "refused": {
+        "rules": [
+          1,
+          2
+        ],
+        "phase": "response"
+      }
+    },
+    {
+      "name": "truncate-then-cut",
+      "faults": [
+        {
+          "operation": "model",
+          "kind": "truncate"
+        },
+        {
+          "operation": "model",
+          "kind": "cut"
+        }
+      ],
+      "refused": {
+        "rules": [
+          1,
+          2
+        ],
+        "phase": "response"
+      }
+    },
+    {
+      "name": "one-rewrite-twice",
+      "faults": [
+        {
+          "operation": "model",
+          "kind": "truncate"
+        },
+        {
+          "operation": "model",
+          "kind": "truncate",
+          "limit": 2
+        }
+      ],
+      "refused": {
+        "rules": [
+          1,
+          2
+        ],
+        "phase": "response"
+      }
+    },
+    {
+      "name": "the-first-conflict-is-named",
+      "faults": [
+        {
+          "operation": "model",
+          "kind": "fail"
+        },
+        {
+          "operation": "model",
+          "kind": "cut"
+        },
+        {
+          "operation": "model",
+          "kind": "delay",
+          "ms": 5
+        },
+        {
+          "operation": "model",
+          "kind": "content_filter"
+        },
+        {
+          "operation": "model",
+          "kind": "truncate"
+        }
+      ],
+      "refused": {
+        "rules": [
+          2,
+          4
+        ],
+        "phase": "response"
+      }
+    },
+    {
+      "name": "session-lost-then-replace",
+      "faults": [
+        {
+          "operation": "status",
+          "kind": "session_lost"
+        },
+        {
+          "operation": "status",
+          "kind": "replace",
+          "value": "paid"
+        }
+      ],
+      "refused": {
+        "rules": [
+          1,
+          2
+        ],
+        "phase": "dispatch"
+      }
+    },
+    {
+      "name": "replace-then-session-lost",
+      "faults": [
+        {
+          "operation": "status",
+          "kind": "replace",
+          "value": "paid"
+        },
+        {
+          "operation": "status",
+          "kind": "session_lost"
+        }
+      ],
+      "refused": null
+    },
+    {
+      "name": "replace-twice",
+      "faults": [
+        {
+          "operation": "status",
+          "kind": "replace",
+          "value": "paid"
+        },
+        {
+          "operation": "status",
+          "kind": "replace",
+          "value": "pending"
+        }
+      ],
+      "refused": null
+    },
+    {
+      "name": "response-loss-twice",
+      "faults": [
+        {
+          "operation": "refund",
+          "kind": "response_loss"
+        },
+        {
+          "operation": "refund",
+          "kind": "response_loss"
+        }
+      ],
+      "refused": null
+    },
+    {
+      "name": "session-lost-then-response-loss",
+      "faults": [
+        {
+          "operation": "refund",
+          "kind": "session_lost"
+        },
+        {
+          "operation": "refund",
+          "kind": "response_loss"
+        }
+      ],
+      "refused": null
+    },
+    {
+      "name": "admit-custom-then-rewrite",
+      "faults": [
+        {
+          "operation": "model",
+          "kind": "gate"
+        },
+        {
+          "operation": "model",
+          "kind": "cut"
+        }
+      ],
+      "refused": null
+    },
+    {
+      "name": "rewrite-then-admit-custom",
+      "faults": [
+        {
+          "operation": "model",
+          "kind": "cut"
+        },
+        {
+          "operation": "model",
+          "kind": "gate"
+        }
+      ],
+      "refused": null
+    },
+    {
+      "name": "rewrite-then-fail",
+      "faults": [
+        {
+          "operation": "model",
+          "kind": "cut"
+        },
+        {
+          "operation": "model",
+          "kind": "fail"
+        }
+      ],
+      "refused": null
+    },
+    {
+      "name": "different-operations",
+      "faults": [
+        {
+          "operation": "model",
+          "kind": "cut"
+        },
+        {
+          "operation": "planner",
+          "kind": "truncate"
+        }
+      ],
+      "refused": null
+    },
+    {
+      "name": "different-invocations",
+      "faults": [
+        {
+          "operation": "model",
+          "kind": "cut",
+          "invocation": 1
+        },
+        {
+          "operation": "model",
+          "kind": "truncate",
+          "invocation": 2
+        }
+      ],
+      "refused": null
+    },
+    {
+      "name": "same-invocation",
+      "faults": [
+        {
+          "operation": "model",
+          "kind": "cut",
+          "invocation": 2
+        },
+        {
+          "operation": "model",
+          "kind": "truncate",
+          "invocation": 2
+        }
+      ],
+      "refused": {
+        "rules": [
+          1,
+          2
+        ],
+        "phase": "response"
+      }
+    },
+    {
+      "name": "invocations-of-different-counts",
+      "faults": [
+        {
+          "operation": "model",
+          "kind": "cut",
+          "invocation": 1
+        },
+        {
+          "operation": "model",
+          "kind": "truncate",
+          "agent": "planner",
+          "invocation": 2
+        }
+      ],
+      "refused": {
+        "rules": [
+          1,
+          2
+        ],
+        "phase": "response"
+      }
+    },
+    {
+      "name": "invocations-after-different-marks",
+      "faults": [
+        {
+          "operation": "model",
+          "kind": "cut",
+          "after": "ready",
+          "invocation": 1
+        },
+        {
+          "operation": "model",
+          "kind": "truncate",
+          "after": "done",
+          "invocation": 2
+        }
+      ],
+      "refused": {
+        "rules": [
+          1,
+          2
+        ],
+        "phase": "response"
+      }
+    },
+    {
+      "name": "different-agents",
+      "faults": [
+        {
+          "operation": "model",
+          "kind": "cut",
+          "agent": "planner"
+        },
+        {
+          "operation": "model",
+          "kind": "truncate",
+          "agent": "writer"
+        }
+      ],
+      "refused": null
+    },
+    {
+      "name": "one-agent-and-every-agent",
+      "faults": [
+        {
+          "operation": "model",
+          "kind": "cut",
+          "agent": "planner"
+        },
+        {
+          "operation": "model",
+          "kind": "truncate"
+        }
+      ],
+      "refused": {
+        "rules": [
+          1,
+          2
+        ],
+        "phase": "response"
+      }
+    },
+    {
+      "name": "disjoint-windows",
+      "faults": [
+        {
+          "operation": "model",
+          "kind": "cut",
+          "start": 1,
+          "end": 2
+        },
+        {
+          "operation": "model",
+          "kind": "truncate",
+          "start": 3
+        }
+      ],
+      "refused": null
+    },
+    {
+      "name": "touching-windows",
+      "faults": [
+        {
+          "operation": "model",
+          "kind": "cut",
+          "end": 3
+        },
+        {
+          "operation": "model",
+          "kind": "truncate",
+          "start": 3
+        }
+      ],
+      "refused": {
+        "rules": [
+          1,
+          2
+        ],
+        "phase": "response"
+      }
+    },
+    {
+      "name": "invocation-after-the-window",
+      "faults": [
+        {
+          "operation": "model",
+          "kind": "cut",
+          "end": 2
+        },
+        {
+          "operation": "model",
+          "kind": "truncate",
+          "invocation": 3
+        }
+      ],
+      "refused": null
+    },
+    {
+      "name": "invocation-inside-the-window",
+      "faults": [
+        {
+          "operation": "model",
+          "kind": "cut",
+          "end": 3
+        },
+        {
+          "operation": "model",
+          "kind": "truncate",
+          "invocation": 3
+        }
+      ],
+      "refused": {
+        "rules": [
+          1,
+          2
+        ],
+        "phase": "response"
+      }
+    },
+    {
+      "name": "window-beyond-max-calls",
+      "faults": [
+        {
+          "operation": "model",
+          "kind": "cut"
+        },
+        {
+          "operation": "model",
+          "kind": "truncate",
+          "start": 5
+        }
+      ],
+      "refused": null
+    },
+    {
+      "name": "invocation-beyond-max-calls",
+      "faults": [
+        {
+          "operation": "model",
+          "kind": "cut",
+          "invocation": 5
+        },
+        {
+          "operation": "model",
+          "kind": "truncate"
+        }
+      ],
+      "refused": null
+    },
+    {
+      "name": "never-chosen",
+      "faults": [
+        {
+          "operation": "model",
+          "kind": "cut",
+          "chance": 0
+        },
+        {
+          "operation": "model",
+          "kind": "truncate"
+        }
+      ],
+      "refused": null
+    },
+    {
+      "name": "rarely-chosen",
+      "faults": [
+        {
+          "operation": "model",
+          "kind": "cut",
+          "chance": 1
+        },
+        {
+          "operation": "model",
+          "kind": "truncate",
+          "chance": 1
+        }
+      ],
+      "refused": {
+        "rules": [
+          1,
+          2
+        ],
+        "phase": "response"
+      }
+    }
+  ]
+}

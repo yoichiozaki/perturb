@@ -374,7 +374,7 @@ await trial.WriteAsync("post", async ct =>
 
 ### A fault that changed nothing
 
-A `v3alpha1` injection also states its `exposure`: `applied` when the effect changed what the agent received, `ineffective` when it changed nothing, `unknown` when nobody reported ([ADR 0022](adr/0022-exposure.md)). A treatment whose rule fired but never applied is Not Exercised with `unexposed-N` (exit 3), like a rule that never fired, unless a check failed. The engine attests the built-in kinds; `defer` applies only when another call, mark or commit happened while it waited. The HTTP and MCP adapters report their custom kinds: `malformed_arguments` on an answer without tool calls, or `truncate` on an HTTP 503, is `ineffective`, and of two response effects on one request every one but the last is. `replay` prints any exposure that is not `applied`, and the HTML report shows it on the injection.
+A `v3alpha1` injection also states its `exposure`: `applied` when the effect changed what the agent received, `ineffective` when it changed nothing, `unknown` when nobody reported ([ADR 0022](adr/0022-exposure.md)). A treatment whose rule fired but never applied is Not Exercised with `unexposed-N` (exit 3), like a rule that never fired, unless a check failed. The engine attests the built-in kinds; `defer` applies only when another call, mark or commit happened while it waited. The HTTP and MCP adapters report their custom kinds: `malformed_arguments` on an answer without tool calls, or `truncate` on an HTTP 503, is `ineffective`, and of two response effects on one request every one but the last is (in `v3alpha1` such definitions are refused unless a host dropped the phases; see below). `replay` prints any exposure that is not `applied`, and the HTML report shows it on the injection.
 
 ```sh
 # The reference Agent Framework host, offline with the scripted model.
@@ -398,6 +398,32 @@ trial.Expose(context.Attempt, context.Rule, applied: answer != original);
 ```
 
 Reporting an injection that waits for no report, or reporting one twice, ends the arm as Infrastructure Error. A `v1` run accepts the reports and records nothing.
+
+### Two effects on one call
+
+Every kind acts in a phase of its call: `admit` before it is sent, `dispatch` for what is sent (`replace`, MCP `session_lost`), `response` for what comes back (the HTTP rewrites and `cut`) and `acknowledge` after a write commits (`response_loss`). A `v3alpha1` definition whose rules could put two effects in one later phase of one call is refused before any arm runs, naming the first pair ([ADR 0023](adr/0023-phases.md)): `run`, `explore` and Python `Experiment.validate(..., phases=...)` raise `ValueError`; C# `Runner.Parse`, `Validate`, `RunAsync` and `ExploreAsync` throw `FormatException`. Aim the rules at different invocations, agents or call windows, or set a rule's `chance` to 0. `v1` definitions are not checked and keep the last effect.
+
+```sh
+python integrations/agents/refund_agent.py integrations/agents/cut-truncate.json --variant fixed --out out/v3     # exit 2
+# refund_agent: Faults 1 (cut) and 2 (truncate) can act in the response phase of one call of 'model', where only one effect can; ...
+python integrations/agents/refund_agent.py integrations/agents/cut-truncate-v1.json --variant fixed --out out/v1  # runs; truncate wins
+```
+
+The adapters declare the phases of their kinds. A custom kind whose handler continues and leaves an effect to your adapter declares its phase with the handler; the declaration survives copying the handler into another mapping, and wrapping the handler again drops it:
+
+```python
+INTERVENTIONS = {"stale_page": perturb.phased("response", stale)}
+assert perturb.phase_of(INTERVENTIONS["stale_page"]) == "response"
+```
+
+```csharp
+var faults = new Dictionary<string, FaultHandler>(FaultHttpHandler.Faults)
+{
+    ["stale_page"] = FaultPhases.Phased(FaultPhase.Response, Stale),
+};
+```
+
+A kind that always fails its call acts before the call is sent and needs no phase. `acknowledge` belongs to `response_loss`, which applies when the write commits; a custom kind cannot declare it.
 
 ## SDK retry defaults
 

@@ -24,6 +24,7 @@ from perturb import (
     SemanticRun,
     Session,
     explore,
+    phase_of,
     run,
     run_semantic,
 )
@@ -635,22 +636,54 @@ def test_a_cancelled_request_leaves_its_effect_unknown():
     assert (treated.outcome, treated.issues) == ("Not Exercised", ("unexposed-1",))
 
 
-def test_two_response_effects_on_one_request_record_which_one_acted():
+def test_the_adapters_declare_where_their_effects_act():
+    kinds = {**INTERVENTIONS, **PROPOSAL_INTERVENTIONS, **WIRE, **A2A}
+    assert {kind: phase_of(handler) for kind, handler in kinds.items()} == {
+        "rate_limit": "admit",
+        "server_error": "admit",
+        "overloaded": "admit",
+        "prompt_filter": "admit",
+        "cut": "response",
+        "truncate": "response",
+        "content_filter": "response",
+        "malformed_arguments": "response",
+        "swap_subject": "response",
+        "session_lost": "dispatch",
+        "task_failed": "admit",
+    }
+
+
+def test_two_response_effects_on_one_request_are_refused():
+    started: list[bool] = []
+
     async def scenario(session):
+        started.append(True)
         async with sdk(session) as client:
             await client.chat.completions.create(
                 model="m", messages=[{"role": "user", "content": "x"}]
             )
         return {"done": 1}
 
-    # The last effect wins, as before; v3alpha1 shows that the first changed
-    # nothing, so the arm cannot pass on it.
-    plan = replace(
-        PLAN,
-        faults=(Fault("model", "malformed_arguments"), Fault("model", "truncate")),
-        api_version=V3,
-    )
-    _, treated = execute(plan, scenario, {"model": "call"}).results
+    faults = (Fault("model", "malformed_arguments"), Fault("model", "truncate"))
+    plan = replace(PLAN, faults=faults, api_version=V3)
+    with pytest.raises(ValueError, match="Faults 1 \\(malformed_arguments\\) and 2"):
+        execute(plan, scenario, {"model": "call"})
+    assert not started
+    # Negative control: v1 runs it, and the last effect wins.
+    assert execute(replace(PLAN, faults=faults), scenario, {"model": "call"}).passed
+    # A host that wraps the handlers drops their phase; the record still shows
+    # that the first effect changed nothing, so the arm cannot pass on it. The
+    # .NET suite requires the same.
+    unphased = {k: (lambda c, h=h: h(c)) for k, h in INTERVENTIONS.items()}
+    _, treated = asyncio.run(
+        run(
+            plan,
+            scenario,
+            target="adapters",
+            operations={"model": "call"},
+            interventions=unphased,
+        )
+    ).results
     assert [e.exposure for e in treated.events if e.kind == "inject"] == [
         "ineffective",
         "applied",

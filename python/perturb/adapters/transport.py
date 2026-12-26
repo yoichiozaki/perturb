@@ -14,7 +14,7 @@ from contextvars import ContextVar
 from types import TracebackType
 from typing import Any, Generic, Literal, NamedTuple, Protocol, TypeVar, cast
 
-from ..engine import FaultContext, Injected, Intervention, Session
+from ..engine import FaultContext, Injected, Intervention, Session, phased
 from ..evidence import Fact, Tape
 from ..model import decode, integer, label
 
@@ -149,8 +149,11 @@ async def _signal(context: FaultContext) -> Literal["continue", "fail"]:
 _REWRITES = frozenset({"content_filter", "malformed_arguments", "truncate"})
 _MODEL_KINDS = _REWRITES | {"prompt_filter"}
 
+# The kinds that continue act on the response; the others fail before sending.
+_RESPONSE = phased("response", _signal)
+
 INTERVENTIONS: Mapping[str, Intervention] = {
-    kind: _signal
+    kind: _RESPONSE if kind == "cut" or kind in _REWRITES else _signal
     for kind in (
         "rate_limit",
         "server_error",
@@ -161,7 +164,7 @@ INTERVENTIONS: Mapping[str, Intervention] = {
 }
 """Pass to ``run(interventions=...)`` to enable the custom HTTP fault kinds."""
 
-PROPOSAL_INTERVENTIONS: Mapping[str, Intervention] = {"swap_subject": _signal}
+PROPOSAL_INTERVENTIONS: Mapping[str, Intervention] = {"swap_subject": _RESPONSE}
 """Explicit opt-in for proposal.v1 only; never offered by exploration."""
 
 # Exploration tries these kinds at every request of a FaultTransport: the

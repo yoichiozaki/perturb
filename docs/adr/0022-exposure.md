@@ -115,12 +115,12 @@ never tested.
 - Adapters are trusted host code. A wrong report is a wrong record.
 - Exposure says that the agent received something different, not that its
   logic depended on the difference.
-- Two effects of one phase on one call are still accepted and the first is
-  recorded as ineffective; refusing them before dispatch, with both rule
-  numbers, is the next slice of #34. So is a public port that replaces the
-  adapters' access to private engine members.
-- MCP `session_lost` followed by `replace` on one read records both as
-  applied, although the 404 replaces the fixture's answer.
+- Two effects of one phase on one call, such as `cut` and `truncate` on one
+  request or MCP `session_lost` before `replace` on one read, are now refused
+  before any arm runs ([ADR 0023](0023-phases.md)). Effects of different
+  phases can still mask each other; exposure records the masked one. A
+  public port that replaces the adapters' access to private engine members
+  is the next slice of #34.
 - Only the HTTP and MCP adapters continue a custom kind, and both report it.
   The A2A adapter's `task_failed` fails its call, so the runtime attests it;
   the tool adapters offer no custom kind. A third-party adapter that continues

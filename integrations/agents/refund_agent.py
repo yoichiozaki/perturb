@@ -68,6 +68,7 @@ from perturb import (
     Session,
     explore,
     fingerprint,
+    phase_of,
     run,
 )
 from perturb.adapters.a2a import INTERVENTIONS as DELEGATION
@@ -900,8 +901,20 @@ async def main() -> int:
         # The server logs every failure of a tool with its traceback, injected
         # failures included; the trace records them.
         logging.getLogger("mcp.server.mcpserver").setLevel(logging.CRITICAL)
-    plan = Experiment.load(args.experiment, custom=frozenset(KINDS))
     served = OPERATIONS if args.tools != "mcp" else await served_operations()
+    try:
+        plan = Experiment.load(args.experiment, custom=frozenset(KINDS))
+        # A definition this registration refuses, such as two effects in one
+        # phase of one call, exits 2 before any arm runs, as the CLIs do.
+        plan.validate(
+            "agent-refund",
+            served,
+            custom=frozenset(KINDS),
+            phases={kind: phase_of(handler) for kind, handler in KINDS.items()},
+        )
+    except ValueError as error:
+        print(f"refund_agent: {error}", file=sys.stderr)
+        return 2
     arm = scenario(
         args.variant,
         client_factory(args.model, args.api),

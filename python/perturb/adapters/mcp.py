@@ -31,6 +31,7 @@ from ..engine import (
     Intervention,
     Receipt,
     Session,
+    phased,
 )
 from ..model import Capability, label
 
@@ -189,7 +190,7 @@ async def _lose(context: FaultContext) -> Literal["continue", "fail"]:
     return "continue"
 
 
-INTERVENTIONS: Mapping[str, Intervention] = {"session_lost": _lose}
+INTERVENTIONS: Mapping[str, Intervention] = {"session_lost": phased("dispatch", _lose)}
 """Pass to ``run(interventions=...)``, with any others, to enable ``session_lost``."""
 
 _OFFERS = frozenset(INTERVENTIONS)

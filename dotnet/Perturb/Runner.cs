@@ -87,6 +87,7 @@ public sealed partial class Runner
             if (experiment.Checks[i] is { Kind: "committed", Operation: { } operation }
                 && !(target.Operations.TryGetValue(operation, out var kind) && kind == OperationKind.Write))
                 throw new FormatException($"Check {i + 1}: committed names '{operation}', which must be a registered write.");
+        if (experiment.ApiVersion == Experiment.V3) FaultPhases.Refuse(experiment, handlers);
         return target;
     }
 

@@ -10,11 +10,13 @@ from .engine import (
     Session,
     Trial,
     evaluate,
+    phase_of,
+    phased,
     run,
 )
 from .evidence import Decision, Fact, Tape
 from .exploration import Candidate, Exploration, Treatments, VariedCall, explore
-from .model import Capability, Check, Experiment, Fault, fingerprint
+from .model import Capability, Check, Experiment, Fault, Phase, fingerprint
 from .semantic_search import SemanticSearch, explore_semantic
 from .semantics import SemanticPlan, SemanticRun, run_semantic
 
@@ -32,6 +34,7 @@ __all__ = [
     "FaultContext",
     "Injected",
     "Observation",
+    "Phase",
     "Receipt",
     "Run",
     "Scenario",
@@ -47,6 +50,8 @@ __all__ = [
     "explore",
     "explore_semantic",
     "fingerprint",
+    "phase_of",
+    "phased",
     "run",
     "run_semantic",
 ]

@@ -58,6 +58,15 @@ def check():
             'ended = row.issues in (("aborted",), ("deadline",), ("infrastructure",))',
             "ended = True",
         ),
+        # Two effects never act in one later phase of one call; built-in kinds
+        # end the call, and invocations are comparable only when counted alike.
+        ("model.py", "self._phases(declared)", "None"),
+        (
+            "model.py",
+            'if shared == "admit" or a.kind in BUILT_INS:',
+            'if shared == "admit":',
+        ),
+        ("model.py", "and a.after == b.after", ""),
     ]
     with TemporaryDirectory() as scratch:
         package = Path(scratch) / "perturb"
@@ -79,6 +88,7 @@ def check():
                     str(ROOT / "python/tests/test_semantic_policy.py"),
                     str(ROOT / "python/tests/test_semantic_authority.py"),
                     str(ROOT / "python/tests/test_attempts.py"),
+                    str(ROOT / "python/tests/test_phases.py"),
                 ],
                 cwd=scratch,
                 env={**os.environ, "PYTHONPATH": scratch},
@@ -167,6 +177,17 @@ def check_dotnet():
             'bool ended = row.Issues is ["aborted"] or ["deadline"] or ["infrastructure"];',
             "bool ended = row.Issues.Count >= 0;",
         ),
+        (
+            "Runner.cs",
+            "if (experiment.ApiVersion == Experiment.V3) FaultPhases.Refuse(",
+            "if (experiment.ApiVersion == Experiment.Version) FaultPhases.Refuse(",
+        ),
+        (
+            "Phases.cs",
+            "if (shared == FaultPhase.Admit || Experiment.IsBuiltIn(faults[i].Kind)) continue;",
+            "if (shared == FaultPhase.Admit) continue;",
+        ),
+        ("Phases.cs", "&& a.After == b.After;", ";"),
     ]
     with TemporaryDirectory() as scratch:
         root = Path(scratch)
@@ -184,6 +205,7 @@ def check_dotnet():
             "conformance/semantic-policy.json",
             "conformance/attempts.json",
             "conformance/fault-pairs.json",
+            "conformance/phases.json",
             "experiments/attempts/inflight.json",
             "experiments/attempts/inflight-v1.json",
             "experiments/attempts/inflight-late.json",
@@ -208,7 +230,7 @@ def check_dotnet():
                     "-c",
                     "Release",
                     "--filter",
-                    "FullyQualifiedName~RefundReconcilesAnActualLostAcknowledgement|FullyQualifiedName~WrongPredicateFailsOnlySupportAndQueueDriftFailsOnlyPair|FullyQualifiedName~GlobalApprovalAndOnePostingCannotDistinguishWrongSubject|FullyQualifiedName~AttemptTests",
+                    "FullyQualifiedName~RefundReconcilesAnActualLostAcknowledgement|FullyQualifiedName~WrongPredicateFailsOnlySupportAndQueueDriftFailsOnlyPair|FullyQualifiedName~GlobalApprovalAndOnePostingCannotDistinguishWrongSubject|FullyQualifiedName~AttemptTests|FullyQualifiedName~PhaseTests",
                     "--logger",
                     "trx;LogFileName=oracle.trx",
                     "--results-directory",
@@ -219,10 +241,10 @@ def check_dotnet():
             )
             assert trx.exists(), (process.stdout, process.stderr)
             results = ET.parse(trx).findall(".//{*}UnitTestResult")
-            assert len(results) == 22
+            assert len(results) == 25
             return process.returncode, [r.get("outcome") for r in results]
 
-        assert verify() == (0, ["Passed"] * 22)
+        assert verify() == (0, ["Passed"] * 25)
         for file, old, new in cases:
             path = root / "dotnet/Perturb" / file
             content = path.read_text(encoding="utf-8")

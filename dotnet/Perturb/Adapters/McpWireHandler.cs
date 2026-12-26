@@ -53,7 +53,7 @@ public sealed class McpWireHandler : DelegatingHandler
     /// <summary>Pass to the <see cref="Runner"/>, with any others, to enable <c>session_lost</c>.</summary>
     public static IReadOnlyDictionary<string, FaultHandler> Faults { get; } = new Dictionary<string, FaultHandler>
     {
-        [SessionLost] = Lose,
+        [SessionLost] = FaultPhases.Phased(FaultPhase.Dispatch, Lose),
     };
 
     private readonly Trial trial;

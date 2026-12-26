@@ -329,20 +329,53 @@ public sealed class AdapterTests
     }
 
     [Fact]
-    public async Task TwoResponseEffectsOnOneRequestRecordWhichOneActed()
+    public async Task TwoResponseEffectsOnOneRequestAreRefused()
     {
-        // The last effect wins, as before; v3alpha1 shows that the first changed nothing, so the arm cannot pass on it.
-        var run = await Execute(
-            Plan(Experiment.V3, new Fault("model", "malformed_arguments"), new Fault("model", "truncate")),
-            new() { ["model"] = OperationKind.Call }, async (trial, ct) =>
-            {
-                await Sdk(trial, new Scripted(Text)).CompleteChatAsync([new UserChatMessage("x")], cancellationToken: ct);
-                return new Dictionary<string, int> { ["done"] = 1 };
-            });
+        int started = 0;
+        Body body = async (trial, ct) =>
+        {
+            started++;
+            await Sdk(trial, new Scripted(Text)).CompleteChatAsync([new UserChatMessage("x")], cancellationToken: ct);
+            return new Dictionary<string, int> { ["done"] = 1 };
+        };
+        Fault[] faults = [new Fault("model", "malformed_arguments"), new Fault("model", "truncate")];
+        var operations = new Dictionary<string, OperationKind> { ["model"] = OperationKind.Call };
+        var refused = await Assert.ThrowsAsync<FormatException>(() => Execute(Plan(Experiment.V3, faults), operations, body));
+        Assert.StartsWith("Faults 1 (malformed_arguments) and 2", refused.Message);
+        Assert.Equal(0, started);
+        // Negative control: v1 runs it, and the last effect wins.
+        Assert.True((await Execute(Plan(Experiment.Version, faults), operations, body)).Passed);
+        // A host that wraps the handlers drops their phase; the record still shows that the first effect changed
+        // nothing, so the arm cannot pass on it. The Python suite requires the same.
+        var registry = new ScenarioRegistry();
+        registry.Register("adapters", operations, _ => new Lambda(body));
+        var unphased = FaultHttpHandler.Faults.ToDictionary(p => p.Key, p => (FaultHandler)((c, t) => p.Value(c, t)));
+        var run = await new Runner(registry, unphased).RunAsync(Plan(Experiment.V3, faults));
         var treated = run.Results[1];
         Assert.Equal(["ineffective", "applied"], treated.Events.Where(e => e.Kind == "inject").Select(e => e.Exposure));
         Assert.Equal("Not Exercised", treated.Outcome);
         Assert.Equal(["unexposed-1"], treated.Issues);
+    }
+
+    [Fact]
+    public void TheAdaptersDeclareWhereTheirEffectsAct()
+    {
+        var kinds = FaultHttpHandler.Faults.Concat(FaultHttpHandler.ProposalFaults).Concat(McpWireHandler.Faults)
+            .Concat(A2AWireHandler.Faults).ToDictionary(p => p.Key, p => FaultPhases.Of(p.Value));
+        Assert.Equal(new Dictionary<string, FaultPhase>
+        {
+            ["rate_limit"] = FaultPhase.Admit,
+            ["server_error"] = FaultPhase.Admit,
+            ["overloaded"] = FaultPhase.Admit,
+            ["prompt_filter"] = FaultPhase.Admit,
+            ["cut"] = FaultPhase.Response,
+            ["truncate"] = FaultPhase.Response,
+            ["content_filter"] = FaultPhase.Response,
+            ["malformed_arguments"] = FaultPhase.Response,
+            ["swap_subject"] = FaultPhase.Response,
+            ["session_lost"] = FaultPhase.Dispatch,
+            ["task_failed"] = FaultPhase.Admit,
+        }, kinds);
     }
 
 #pragma warning disable OPENAI001

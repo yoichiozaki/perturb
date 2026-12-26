@@ -71,6 +71,12 @@ Public API changes, all additive except one: Python `Experiment` gains a last fi
 
 Public API changes, all additive: Python `Event` gains `exposure` (default `None`), `FaultContext` a last field `attempt` (default 0) and `Session` the method `expose(attempt, rule, applied)`; C# `TraceEvent` gains init-only `Exposure`, `FaultContext` init-only `Attempt` and `Trial` the method `Expose(int, int, bool)`.
 
+### Phases (unreleased)
+
+`v1` definitions are not checked and run as before. A `v3alpha1` definition whose rules could put two effects in one later phase of one call, such as `cut` and `truncate` on one model request or MCP `session_lost` before `replace` on one read, is now refused before any arm runs ([ADR 0023](adr/0023-phases.md)); aim the rules at different invocations, agents or call windows. Records are unchanged, and none of the 134 fault pairs changed. The adapters' handlers now carry their phases (`cut`, `truncate`, `content_filter`, `malformed_arguments` and `swap_subject` in `response`, MCP `session_lost` in `dispatch`); a host that wraps them drops the phases and is not refused. The Agent Framework hosts in `integrations/agents` now exit 2, before any arm runs, on a definition they cannot load or their registration refuses; they ended with an unhandled error before.
+
+Public API changes, all additive: Python `Phase`, `phased(phase, handler)`, `phase_of(handler)` and the keyword `phases` of `Experiment.validate`; C# `FaultPhase` and `FaultPhases.Phased(FaultPhase, FaultHandler)` / `FaultPhases.Of(FaultHandler)`.
+
 ## Migrating from 0.1.0
 
 1. Old definitions run unchanged. A `v1alpha1` definition executes under v1 with the default 300,000 ms deadline and produces a v1 record. `perturb validate` marks it as legacy.

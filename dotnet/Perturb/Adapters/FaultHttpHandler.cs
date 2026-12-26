@@ -78,9 +78,12 @@ public sealed class FaultHttpHandler : DelegatingHandler
     private const string PromptFilter = "prompt_filter";
     private const string Swap = "swap_subject";
 
+    // The kinds that continue act on the response; the others fail before sending.
+    private static readonly FaultHandler Response = FaultPhases.Phased(FaultPhase.Response, Signal);
+
     /// <summary>Opt in to proposal.v1. Not included in Faults or exploration.</summary>
     public static IReadOnlyDictionary<string, FaultHandler> ProposalFaults { get; } =
-        new Dictionary<string, FaultHandler> { [Swap] = Signal }.ToFrozenDictionary();
+        new Dictionary<string, FaultHandler> { [Swap] = Response }.ToFrozenDictionary();
 
     /// <summary>The arm-local fixture for the non-streaming proposal.v1 profile.</summary>
     public ProposalSwap? Proposal { get; init; }
@@ -94,10 +97,10 @@ public sealed class FaultHttpHandler : DelegatingHandler
         ["rate_limit"] = Signal,
         ["server_error"] = Signal,
         ["overloaded"] = Signal,
-        ["cut"] = Signal,
-        ["truncate"] = Signal,
-        ["malformed_arguments"] = Signal,
-        ["content_filter"] = Signal,
+        ["cut"] = Response,
+        ["truncate"] = Response,
+        ["malformed_arguments"] = Response,
+        ["content_filter"] = Response,
         [PromptFilter] = Signal,
     };
 

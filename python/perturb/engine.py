@@ -32,6 +32,7 @@ from .model import (
     Experiment,
     Fault,
     Outcome,
+    Phase,
     check_manifest,
     integer,
     label,
@@ -241,6 +242,39 @@ class FaultContext:
 
 Evaluator = Callable[[Observation], bool | None]
 Intervention = Callable[[FaultContext], Awaitable[Literal["continue", "fail"]]]
+
+
+class _Phased:
+    __slots__ = ("_handler", "phase")
+
+    def __init__(self, phase: Phase, handler: Intervention) -> None:
+        self.phase = phase
+        self._handler = handler
+
+    def __call__(self, context: FaultContext) -> Awaitable[Literal["continue", "fail"]]:
+        return self._handler(context)
+
+
+def phased(phase: Phase, handler: Intervention) -> Intervention:
+    """Declare where the effect of a custom kind whose handler continues acts:
+    ``dispatch`` (what is sent, or whether it is), ``response`` (what comes
+    back) or ``admit`` (before the call is sent, the default). In
+    perturb.dev/v3alpha1, ``run`` and ``explore`` refuse two rules that could act
+    in one dispatch or response phase of one call. The phase travels with the
+    returned handler through dictionary merges; wrapping it again loses it."""
+    if phase not in ("admit", "dispatch", "response"):
+        raise ValueError(
+            "Declare admit, dispatch or response; acknowledge belongs to "
+            "response_loss, which acts after the write commits"
+        )
+    if not callable(handler):
+        raise TypeError("Pass the handler whose phase this declares")
+    return _Phased(phase, handler)
+
+
+def phase_of(handler: Intervention) -> Phase:
+    """The phase :func:`phased` declared for ``handler``, else ``admit``."""
+    return handler.phase if isinstance(handler, _Phased) else "admit"
 
 
 def _retrieve(item: asyncio.Future[T]) -> None:
@@ -1066,7 +1100,11 @@ async def _run(
     overrides = dict(interventions or {})
     judges = dict(evaluators or {})
     plan.validate(
-        target, ops, custom=frozenset(overrides), evaluators=frozenset(judges)
+        target,
+        ops,
+        custom=frozenset(overrides),
+        evaluators=frozenset(judges),
+        phases={kind: phase_of(handler) for kind, handler in overrides.items()},
     )
     label(variant)
     provenance = {**_environment(), **check_manifest(manifest or {})}

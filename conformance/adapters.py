@@ -188,7 +188,8 @@ def agents():
     show what its model read. The two Agent Framework function-tool hosts also run the
     malformed-call fault in perturb.dev/v3alpha1 and aimed at the final answer, which
     has no tool call to break: v1 passes that fault, and v3alpha1 must show that it
-    changed nothing.
+    changed nothing. They and the two wire hosts must refuse two effects in one phase
+    of one call before any arm runs.
     """
     agents = ROOT / "integrations/agents"
     config = ["--config-file", ROOT / "python/pyproject.toml"]
@@ -478,6 +479,7 @@ def agents():
             reactions = {v: reaction(host, v) for v in ("broken", "fixed")}
             print("agents", MALFORMED, host, reactions)
         exposed(records)
+        phases(commands)
         # Only on LangGraph do the variants differ: the fixed host answers the call.
         output = OUT / "agents" / MALFORMED
         dropped = read_record(output / "broken/chat/langgraph/python/run.json")
@@ -966,6 +968,93 @@ def errors(conversations):
             found.append(seen)
     (only,) = found
     return only
+
+
+# (definition, hosts, extra arguments, refused rules or None). Each definition runs
+# the fixed variant on the Agent Framework hosts in Python and .NET.
+PHASES = (
+    ("cut-truncate", "function", (), ("cut", "truncate", "response", "model")),
+    (
+        "cut-truncate",
+        "function",
+        ("--explore", "--depth", "1"),
+        ("cut", "truncate", "response", "model"),
+    ),
+    (
+        "session-lost-replace",
+        "wire",
+        (),
+        ("session_lost", "replace", "dispatch", "refund_status"),
+    ),
+    ("cut-truncate-v1", "function", (), None),
+    ("replace-session-lost", "wire", (), None),
+)
+
+
+def phases(commands):
+    """Two effects in one phase of one call are refused before any arm runs.
+
+    In perturb.dev/v3alpha1 the hosts refuse cut and truncate on one model call,
+    and session_lost before replace on one MCP status read, for a run and an
+    exploration: exit 2, both rules named, nothing written. v1 runs the same model
+    faults, both act on the first model call and the last one wins; replace before
+    session_lost is accepted. Each record is the same in both languages.
+    """
+    agents = ROOT / "integrations/agents"
+    hosts = {
+        "function": ("agent-framework/python", "agent-framework/dotnet"),
+        "wire": ("agent-framework-wire/python", "agent-framework-wire/dotnet"),
+    }
+    for name, kind, extra, refused in PHASES:
+        records = []
+        for host in hosts[kind]:
+            folder = (
+                OUT / "agents/phases" / name / ("explore" if extra else "run") / host
+            )
+            if folder.exists():
+                shutil.rmtree(folder)
+            command = [
+                *commands[host],
+                agents / f"{name}.json",
+                "--variant",
+                "fixed",
+                "--out",
+                folder,
+                *extra,
+            ]
+            process = subprocess.run(
+                command, stdin=subprocess.DEVNULL, capture_output=True, timeout=300
+            )
+            if refused is not None:
+                first, second, phase, operation = refused
+                message = (
+                    f"Faults 1 ({first}) and 2 ({second}) can act in the {phase} "
+                    f"phase of one call of '{operation}', where only one effect can"
+                )
+                assert process.returncode == 2, (name, host, process.returncode)
+                assert message in process.stderr.decode(), (name, host, process.stderr)
+                assert not folder.exists(), (name, host)
+                continue
+            assert exit_code(read_record(folder / "run.json")) == process.returncode
+            record = json.loads((folder / "run.json").read_bytes())
+            record.pop("manifest")
+            records.append(record)
+        if refused is not None:
+            print("agents phases", name, *extra, "refused before any arm ran")
+            continue
+        assert records[0] == records[1], name
+        if name == "cut-truncate-v1":
+            for row in records[0]["results"]:
+                if row["arm"] == "treatment":
+                    first = [(e["kind"], e["name"]) for e in row["events"][:3]]
+                    assert first == [
+                        ("call", "model"),
+                        ("inject", "cut"),
+                        ("inject", "truncate"),
+                    ], first
+        print(
+            "agents phases", name, records[0]["verdict"], "identical in both languages"
+        )
 
 
 def exposed(records):
