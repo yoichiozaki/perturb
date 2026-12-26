@@ -297,18 +297,23 @@ public sealed partial class Runner
     /// <summary>A declared check over one arm. Evaluator checks need host code and are not evaluated here.</summary>
     internal static bool? Evaluate(Check check, Observation observation)
     {
-        // Notes are diagnostics: they neither satisfy a check nor use up a window.
-        var events = observation.Events.Where(e => e.Kind != "note").ToArray();
+        var metrics = observation.Metrics;
         switch (check.Kind)
         {
+            case "agrees" or "changed":
+                if (!metrics.TryGetValue(check.Metric!, out int actual)
+                    || !metrics.TryGetValue(check.Reference!, out int reference)) return null;
+                if (check.Kind == "changed" && observation.Arm == "treatment")
+                    return actual == reference ? null : true;
+                return actual == reference;
             case "min" or "max":
-                if (!observation.Metrics.TryGetValue(check.Metric!, out int value)) return null;
+                if (!metrics.TryGetValue(check.Metric!, out int value)) return null;
                 return check.Kind == "max" ? value <= check.Limit : value >= check.Limit;
             case "require":
-                return events.Any(e => e.Kind == "mark" && e.Name == check.Event);
+                return observation.Events.Any(e => e.Kind == "mark" && e.Name == check.Event);
             case "before":
                 bool ready = false;
-                foreach (var e in events)
+                foreach (var e in observation.Events)
                 {
                     if (e.Kind != "mark") continue;
                     if (e.Name == check.Event && !ready) return false;
@@ -317,6 +322,8 @@ public sealed partial class Runner
                 }
                 return true;
             case "within":
+                // Only within needs trace positions with diagnostics removed.
+                var events = observation.Events.Where(e => e.Kind != "note").ToArray();
                 int? next = null;
                 for (int i = events.Length - 1; i >= 0; i--)
                 {

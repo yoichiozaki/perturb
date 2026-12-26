@@ -161,15 +161,20 @@ public static class Reports
             else if (kind is "check" or "missing" && n >= 1)
             {
                 var c = design.Checks[n - 1];
+                string Metric(string key) => row.Metrics.TryGetValue(key, out int v) ? v.ToString() : "unknown";
                 string detail = c.Kind switch
                 {
                     "max" or "min" => row.Metrics.TryGetValue(c.Metric!, out int seen)
                         ? $"{c.Kind} {c.Metric} {c.Limit}, observed {seen}" : $"{c.Kind} {c.Metric} {c.Limit}",
+                    "agrees" or "changed" => $"{c.Kind} {c.Metric}={Metric(c.Metric!)}, reference {c.Reference}={Metric(c.Reference!)}",
                     "evaluator" => $"evaluator {c.Name}",
                     "require" => $"require {c.Event}",
                     "before" => $"{c.Prior} before {c.Event}",
                     _ => $"{c.Then} within {c.Steps} steps of {c.Event}"
                 };
+                if (c.Kind == "changed" && row.Arm == "treatment" && row.Metrics.TryGetValue(c.Metric!, out int actual)
+                    && row.Metrics.TryGetValue(c.Reference!, out int reference) && actual == reference)
+                    detail += ", no observed change";
                 parts.Add($"{issue} ({detail})");
             }
             else if (kind == "miss" && n >= 1 && n <= design.Faults.Count)

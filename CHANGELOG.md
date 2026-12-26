@@ -4,6 +4,8 @@
 
 ### Added
 
+- Replayable `agrees` and `changed` checks compare arm-local metrics in both SDKs and CLIs. Exploration requires declared change evidence before attributing a failure. The new [grounded-policy](experiments/grounded-policy.json) simulation separates a correct amount from a bad citation. See [ADR 0018](docs/adr/0018-metric-relations.md).
+- [Semantic refund examples](samples/semantic_refund.py) and [shared cases](samples/semantic-refund-cases.json) check a delivered status against a separate ledger after a lost acknowledgement and stale read. Opt-in offline Agent Framework fixtures also check final replies against a bounded English vocabulary. No live or default agent verdict changes.
 - `run.json` has a top-level `verdict`: `passed`, `violation` or `incomplete`, the CLI exit code 0, 1 or 3 as a word, so CI systems and dashboards can read the result without re-deriving it from the rows (roadmap 1.1.5, [ADR 0007](docs/adr/0007-verdict-field.md)). Both SDKs write it, `run.verdict` / `run.Verdict` return it, and both readers recompute it and reject a record whose verdict does not match its rows. Records written by 1.0.0 have no verdict and stay readable; re-emitting one adds it.
 - [`conformance/corpus/v1`](conformance/corpus/v1) freezes definitions and records written by 1.0.0, read by both test suites.
 - The hosted CI matrix runs on every push to `main` (Windows, Linux and macOS) and on pull requests (Windows and Linux), and prints package checksums.

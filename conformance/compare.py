@@ -224,6 +224,42 @@ def verify_cli_text():
     )
 
 
+def verify_semantic_refund():
+    """Run the SDK-only evaluator, then let the opposite CLI verify each record."""
+    project = Path("samples/semantic-refund")
+    Draft202012Validator(PLAN).validate(
+        json.loads(project.with_suffix(".json").read_bytes())
+    )
+    invoke(["dotnet", "build", project, "-c", "Release"])
+    hosts = [
+        ("python", [sys.executable, Path("samples/semantic_refund.py")], CS),
+        ("dotnet", ["dotnet", project / "bin/Release/net10.0/SemanticRefund.dll"], PY),
+    ]
+    for variant, expected in (("broken", 1), ("fixed", 0)):
+        runs = []
+        for lang, host, reader in hosts:
+            output = OUT / lang / project.name / variant
+            record = output / "run.json"
+            record.unlink(missing_ok=True)
+            lines = invoke(host, variant, output, expected=expected)
+            assert lines == ["broken violation check-4" if expected else "fixed passed"]
+            raw = json.loads(record.read_bytes())
+            RECORD.validate(raw)
+            assert raw["manifest"]["perturb.sdk"] == lang
+            assert raw["variant"] == variant and raw["verdict"] == VERDICT[expected]
+            invoke(reader, "replay", record, expected=expected)
+            runs.append(evidence(raw))
+        assert runs[0] == runs[1], (project, variant, "cross-runtime difference")
+        rows = runs[0]["results"]
+        assert len(rows) == 40 and all(r["outcome"] == "Passed" for r in rows[::2])
+        for row in rows[1::2]:
+            assert row["outcome"] == ("Failed" if expected else "Passed")
+            assert row["issues"] == (["check-4"] if expected else [])
+            assert row["metrics"]["refunds"] == row["metrics"]["replica_differs"] == 1
+            assert row["metrics"]["reconciled"] == int(variant == "fixed")
+        print(project.name, variant, len(rows), "identical rows, reciprocal replay")
+
+
 def verify_fallbacks():
     for name, target, faults, status, expected, mark in [
         (
@@ -555,6 +591,7 @@ def main():
     verify_pools()
     verify_explorations()
     verify_cli_text()
+    verify_semantic_refund()
     verify_fallbacks()
     source = json.loads(Path("experiments/refund.json").read_bytes())
     for case, data, status in [

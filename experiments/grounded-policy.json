@@ -1,0 +1,16 @@
+{
+  "apiVersion": "perturb.dev/v1",
+  "name": "right-number-wrong-source",
+  "target": "grounded-policy",
+  "hypothesis": "A lodging policy with the same dollar limit must not be cited as evidence for a meal allowance.",
+  "trials": 3,
+  "seed": 9,
+  "faults": [{"kind":"replace","operation":"search","value":"lodging-first"}],
+  "checks": [
+    {"kind":"changed","metric":"delivered","reference":"healthy"},
+    {"kind":"agrees","metric":"answered","reference":"answerable"},
+    {"kind":"agrees","metric":"claimedCents","reference":"expectedCents"},
+    {"kind":"agrees","metric":"citation","reference":"expectedCitation"},
+    {"kind":"require","event":"finished"}
+  ]
+}

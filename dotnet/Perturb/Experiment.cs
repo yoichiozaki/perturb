@@ -13,7 +13,11 @@ public sealed record Fault(string Operation, string Kind, string? Agent = null, 
 /// A declared check. <c>evaluator</c> checks (v1 only) name a host evaluator registered with the <see cref="Runner"/>.
 /// </summary>
 public sealed record Check(string Kind, string? Metric = null, int? Limit = null, string? Event = null,
-    string? Prior = null, string? Reset = null, string? Then = null, int? Steps = null, string? Name = null);
+    string? Prior = null, string? Reset = null, string? Then = null, int? Steps = null, string? Name = null)
+{
+    /// <summary>The independent metric for an agrees or changed check.</summary>
+    public string? Reference { get; init; }
+}
 
 /// <summary>An immutable, validated experiment definition. Bind its target with Runner.Validate before execution.</summary>
 public sealed partial class Experiment
@@ -63,7 +67,7 @@ public sealed partial class Experiment
 
     /// <summary>
     /// The expanded definition. The legacy form omits fields its contract did not have and refuses a design it
-    /// cannot express: a non-default deadline, a custom fault kind, a delay over 1,000 ms or an evaluator check.
+    /// cannot express: a non-default deadline, a custom fault kind, a delay over 1,000 ms, metric relations or an evaluator check.
     /// </summary>
     public JsonElement Definition(bool redact = false, string version = Version) => JsonSerializer.SerializeToElement(
         new Document(
@@ -71,9 +75,9 @@ public sealed partial class Experiment
             {
                 Version => version,
                 LegacyVersion when DeadlineMs == DefaultDeadlineMs && Faults.All(f => IsLegacyBuiltIn(f.Kind) && (f.Ms ?? 0) <= 1000)
-                    && Checks.All(c => c.Kind != "evaluator") => version,
+                    && Checks.All(c => c.Kind is not ("evaluator" or "agrees" or "changed")) => version,
                 LegacyVersion => throw new ArgumentException(
-                    "perturb.dev/v1alpha1 cannot express deadline_ms, custom fault kinds, defer, delays over 1000 ms or evaluator checks.",
+                    "perturb.dev/v1alpha1 cannot express deadline_ms, custom fault kinds, defer, delays over 1000 ms, metric relations or evaluator checks.",
                     nameof(version)),
                 _ => throw new ArgumentException("Unsupported apiVersion.", nameof(version)),
             },
@@ -173,6 +177,13 @@ public sealed partial class Experiment
                 return new(kind, Name: Label(item, "name"));
             case "evaluator":
                 throw new FormatException($"Evaluator checks need apiVersion {Version}.");
+            case "agrees" or "changed":
+                if (legacy) throw new FormatException($"Metric relations need apiVersion {Version}.");
+                Fields(item, "kind", "metric", "reference");
+                var metric = Label(item, "metric");
+                var reference = Label(item, "reference");
+                if (metric == reference) throw new FormatException("A metric cannot be its own reference.");
+                return new(kind, metric) { Reference = reference };
             case "max" or "min":
                 Fields(item, "kind", "metric", "limit");
                 return new(kind, Label(item, "metric"), Number(item, "limit", 0, 1_000_000));
@@ -186,7 +197,7 @@ public sealed partial class Experiment
                 Fields(item, "kind", "event", "then", "steps");
                 return new(kind, Event: Label(item, "event"), Then: Label(item, "then"), Steps: Number(item, "steps", 1, 256));
             default:
-                throw new FormatException($"Unknown check kind '{kind}': use max, min, require, before, within or evaluator.");
+                throw new FormatException($"Unknown check kind '{kind}': use max, min, require, before, within, agrees, changed or evaluator.");
         }
     }
 

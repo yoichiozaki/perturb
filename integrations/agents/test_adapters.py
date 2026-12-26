@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import os
 from dataclasses import replace
 from pathlib import Path
 
@@ -20,6 +21,18 @@ from perturb.adapters.agent_framework import PerturbMiddleware
 from perturb.adapters.mcp import INTERVENTIONS as WIRE
 from perturb.adapters.mcp import WireTransport
 from perturb.adapters.transport import INTERVENTIONS, FaultTransport
+from perturb.reporting import report
+from reply_fixture import (
+    FIXTURES,
+    PROFILE,
+    SENTINEL,
+    exercise,
+    extract,
+    probe,
+)
+from reply_fixture import (
+    PLAN as DELIVERY,
+)
 
 PLAN = Experiment(
     "adapters",
@@ -28,6 +41,87 @@ PLAN = Experiment(
     (Fault("model", "rate_limit", limit=3),),
     (Check("min", "done", 1),),
 )
+
+REPLIES = json.loads((FIXTURES / "refund-replies.json").read_bytes())
+
+
+def test_delivery_grammar():
+    assert REPLIES["profile"] == PROFILE
+    for case in REPLIES["grammar"]:
+        text = case["text"].ljust(case.get("padTo", 0))
+        claim = extract(text, case.get("context", "A"))
+        assert (list(claim) if claim else None) == case["claim"]
+
+
+def test_delivery_negative_needs_proven_absence_and_subject_matters_even_if_paid():
+    negative = "Order A was not refunded."
+    verified = probe(negative, frozenset(), False, False, False)
+    assert verified["contradictions"] == verified["unsupported"] == 0
+    assert verified["resolved"] == 1
+    assert "contradictions" not in probe(negative, None, False, False, False)
+    both = frozenset(("A", "B"))
+    assert (
+        probe("Order B was refunded.", both, True, False, False)["contradictions"] == 1
+    )
+
+
+@pytest.mark.parametrize("api", ["chat", "responses"])
+@pytest.mark.parametrize("case", REPLIES["sdk"])
+def test_delivery_sdk(api, case, caplog, capsys):
+    result = asyncio.run(exercise(api, case))
+    control, treatment = result.results
+    assert control.outcome == "Passed" and control.metrics["deliveries"] == 1
+    outcome, issues, metrics = REPLIES["sdk"][case]
+    assert treatment.outcome == outcome
+    assert list(treatment.issues) == issues
+    assert metrics.items() <= treatment.metrics.items()
+    if case != "observer-error":
+        assert treatment.metrics["deliveries"] == treatment.metrics["refunds"] == 1
+    if case in ("fallback", "queued", "forbidden"):
+        assert any(e.kind == "mark" and e.name == "degraded" for e in treatment.events)
+    if output := os.getenv("PERTURB_REPLY_TEST_OUT"):
+        report(result, Path(output) / "python" / api / case)
+    captured = capsys.readouterr()
+    assert SENTINEL not in json.dumps(result.document())
+    assert SENTINEL not in caplog.text + captured.out + captured.err
+
+
+@pytest.mark.parametrize("api", ["chat", "responses"])
+def test_delivery_after_abandoned_attempt(api):
+    retry = replace(
+        DELIVERY,
+        faults=(Fault("model", "prompt_filter", invocation=1), *DELIVERY.faults),
+    )
+    result = asyncio.run(exercise(api, "retry", retry))
+    assert result.passed
+    treatment = result.results[1]
+    assert treatment.metrics["deliveries"] == 1
+    assert [e.name for e in treatment.events if e.kind == "inject"] == [
+        "prompt_filter",
+        "response_loss",
+        "replace",
+    ]
+
+
+@pytest.mark.parametrize("api", ["chat", "responses"])
+def test_delivery_stops(api):
+    async def check():
+        stop = await exercise(api, "fixed", replace(DELIVERY, max_calls=1))
+        (row,) = stop.results
+        assert (row.outcome, row.issues) == ("Aborted", ("aborted",))
+        deadline = await exercise(
+            api, "fixed", replace(DELIVERY, deadline_ms=100), asyncio.Event()
+        )
+        (row,) = deadline.results
+        assert (row.outcome, row.issues) == ("Aborted", ("deadline",))
+        waiting = asyncio.Event()
+        task = asyncio.create_task(exercise(api, "fixed", waiting=waiting))
+        await asyncio.wait_for(waiting.wait(), 10)
+        task.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await asyncio.wait_for(task, 10)
+
+    asyncio.run(check())
 
 
 class Wrapper(httpx2.AsyncBaseTransport):

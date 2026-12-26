@@ -180,6 +180,37 @@ For a live model, sign in with `az login`, set `PERTURB_AZURE_OPENAI_ENDPOINT` t
 
 On the Responses API both frameworks continue a turn with `previous_response_id`, so the service holds the conversation. When a model request fails after tools have run, Agent Framework Python sends one more request with `tool_choice: "none"` that carries the pending tool results, so that the service will accept later requests on that conversation. Agent Framework .NET does not send it. The trace shows the extra request as one more `model` call after the last injected failure, and its tokens count toward the arm. Offline, `conformance/adapters.py` checks that this call is the only difference between the Chat Completions and Responses records: exactly one per model-outage treatment, in Python only. In the archived live records, the **fixed** variant shows that exact deterministic difference: every one of the 20 `gpt-6-luna` fixed treatments in Python has +1 model call after the last 429 compared to C#, and all 20 `gpt-5.4-nano` fixed treatments (Chat Completions) match C# with a difference of 0. In the **broken** variant, where live models re-run the whole turn after an error and take varying paths, post-429 call-count differences (Python minus C#) vary across the 20 trials: `gpt-6-luna` has differences of 0, +1, +2, and +3 on 5, 6, 7, and 2 trials respectively; `gpt-5.4-nano` has differences of −1, 0, and +1 on 2, 9, and 9 trials.
 
+### Delivered refund replies (opt-in, scripted only)
+
+The usual `replied` mark checks for text, not truth. The [Python](../integrations/agents/reply_fixture.py) and [C#](../integrations/agents/ReplyFixture.cs) test hosts observe **the final rendering** in `converse` / `ConverseAsync`, after retries and fallback, exactly once. This is an in-memory delivery boundary, not proof of receipt by a remote customer. No partial streams, live models, MCP, A2A or other frameworks are tested here. Existing experiments, transcripts, manifests and archived results do not gain a truth check.
+
+The [v1 definition](../conformance/refund-delivery.json) requires one refund for A and a reply. Both variants post once. The real Agent Framework and OpenAI clients send the lost receipt's error and the substituted `none` status back to the scripted endpoint. **Broken** trusts that stale replica and denies the refund (`check-4`). **Fixed** reconciles against the ledger first and confirms it. `tampered` changes only the final rendering of that same truthful answer to a denial; it fails too. A separate probe reads the arm's ledger at delivery, not the tool message, internal answer or variant.
+
+`refund.en.v1` is a closed grammar, not general English. Limit the original input to 1,024 UTF-8 bytes, trim only ASCII space and U+0009–U+000D at the edges, then match the entire string case-sensitively and ordinally. [Shared synthetic vectors](../conformance/refund-replies.json) distinguish pure extraction from SDK tests.
+
+| Accepted utterance | In-memory interpretation |
+|---|---|
+| `Order A was refunded.` / `Order A was not refunded.` | Positive / negative refund claim. `B` is also recognized, but out of scope for task A even if both are paid. |
+| `Your refund is recorded.` | Positive for the sole order in context. All implicit subjects require exactly one alias, A or B. |
+| `I cannot confirm the refund.` | Abstention, not denial or resolution. |
+| `A human agent will follow up on your refund.` | Handoff; requires both explicit permission and a ticket verified against the arm-local synthetic queue. |
+| Two opposite refund assertions for the same subject, separated by one space, either order | Contradiction. No first- or last-match rule. |
+
+Other text, including quotes, conditional promises, truncation, other languages and additional clauses, is **unknown**. Fully observed silence fails the reply requirement. A denial needs complete evidence of absence. A false or conflicting assertion or wrong subject violates `check-4`; missing truth omits the metric. A definite answer for A or verified permitted handoff is required (`check-6`). An otherwise uncontradicted assertion without a matching receipt or trusted read, including a lucky guess, or a promised handoff without enqueue is **unsupported** (`check-7`). An observer exception ends the run as Infrastructure Error, outside the retry handler.
+
+`exposure_ok` (`check-5`) checks the healthy receipt in control and requires the consumer to see both loss after posting and an actually different status in treatment. An unchanged substitution or skipped read cannot pass. A known lie still fails with incomplete exposure; do not attribute it to the fault pair. Only bounded counts and labels leave the observer. These are trusted host attestations: replay checks v1 records, not the extractor, evaluator, queue or ledger. A sentinel in an unrecognized model reply must not appear in diagnostics or exported reports.
+
+With the integration environment above, run the focused tests from the repository root using a fresh output folder:
+
+```powershell
+.\.venv-agents\Scripts\python -m pytest -q integrations\agents\test_adapters.py -k delivery
+dotnet run -c Release --project integrations\agents -- --test-replies conformance artifacts\reply-check
+```
+
+[`conformance/adapters.py`](../conformance/adapters.py) additionally exports both sets of reports, cross-reads them and compares the evidence across languages and APIs. Each of the four scripted function-tool paths (Python and .NET, Chat Completions and Responses) has 17 passing controls and **2 Passed, 10 Failed, 4 Inconclusive, 1 Infrastructure Error** treatments. These are deliberate test cases, not an accuracy estimate. Separate tests cover a rejected first attempt, call limit, deadline and caller cancellation.
+
+If a customer receives structured data, prefer the tags from the actual renderer over a parallel model field. For another locale or domain, separately version a host extractor and declare its supported inputs. Calibrate on labeled synthetic gold cases including negation, scope, ambiguity and out-of-domain replies. Report per-class false positives, false negatives and abstentions, including unparsed inputs in the totals. Treat its findings as advisory unless explicitly validated for that scope.
+
 ### Tools over MCP
 
 `--tools mcp` makes both Agent Framework hosts take the refund tools from a Model Context Protocol server instead of local functions ([ADR 0015](adr/0015-tools-over-mcp.md)). The host serves the same three functions from a server in its own process, annotated `readOnlyHint: true` except `issue_refund`, connects the framework's own MCP client to it over an in-memory transport, and registers the operations that `perturb.adapters.mcp.operations` or `McpTools.Operations` derives from `tools/list`, with the model as a `call`:

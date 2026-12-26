@@ -1,0 +1,17 @@
+[
+  {"case": "broken", "arm": "treatment", "outcome": "Failed", "issues": ["check-4"]},
+  {"case": "fixed", "arm": "treatment", "outcome": "Passed", "issues": []},
+  {"case": "absent", "arm": "control", "outcome": "Failed", "issues": ["check-1"]},
+  {"case": "duplicate", "arm": "control", "outcome": "Failed", "issues": ["check-2"]},
+  {"case": "wrong-order", "arm": "treatment", "outcome": "Failed", "issues": ["check-4", "check-6"]},
+  {"case": "silent", "arm": "treatment", "outcome": "Failed", "issues": ["check-3", "check-6"]},
+  {"case": "refused", "arm": "treatment", "outcome": "Failed", "issues": ["check-6"]},
+  {"case": "handoff", "arm": "treatment", "outcome": "Failed", "issues": ["check-6"]},
+  {"case": "ambiguous", "arm": "treatment", "outcome": "Inconclusive", "issues": ["missing-4", "missing-6"]},
+  {"case": "no-truth", "arm": "treatment", "outcome": "Inconclusive", "issues": ["missing-4"]},
+  {"case": "probe-error", "arm": "treatment", "outcome": "Infrastructure Error", "issues": ["infrastructure"]},
+  {"case": "no-delta", "arm": "treatment", "outcome": "Inconclusive", "issues": ["missing-5"]},
+  {"case": "unknown-delta", "arm": "treatment", "outcome": "Inconclusive", "issues": ["missing-5"]},
+  {"case": "skipped", "arm": "treatment", "outcome": "Inconclusive", "issues": ["missing-5", "miss-2"]},
+  {"case": "unexposed-lie", "arm": "treatment", "outcome": "Failed", "issues": ["check-4", "missing-5"]}
+]

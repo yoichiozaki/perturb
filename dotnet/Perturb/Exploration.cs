@@ -7,14 +7,14 @@ namespace Perturb;
 
 /// <summary>
 /// A candidate's treatment arms by what they showed. <c>Failed</c> counts those that failed with every fault fired and
-/// <c>Missed</c> those in which a fault did not fire; a trial whose control did not pass has no treatment. The observed
+/// every declared change confirmed. <c>Missed</c> counts those in which a fault did not fire; a trial whose control did not pass has no treatment. The observed
 /// failure rate is <c>Failed / (Passed + Failed)</c>.
 /// </summary>
 public sealed record Treatments(int Passed, int Failed, int Missed);
 
 /// <summary>
 /// One explored fault set, its verdict and the issues of its arms that did not pass. The verdict is <c>violation</c>
-/// when a treatment failed with every fault fired, <c>passed</c> when the run passed, and <c>incomplete</c> otherwise,
+/// when a treatment counts toward <c>Failed</c>, <c>passed</c> when the run passed, and <c>incomplete</c> otherwise,
 /// including when only a control failed. <c>Evidence</c> holds the rows of the first trial that shows the verdict: one
 /// whose treatment failed for a violation, one with an arm that did not pass for an incomplete candidate, and the first
 /// trial for a pass.
@@ -241,6 +241,10 @@ public sealed partial class Runner
                 effects.Add(new Effect(f.Kind, f.Ms, f.Value, f.Operation, f.Agent));
         var frontiers = new Queue<(Fault[] Prefix, List<Site> Sites)>();
         var seen = new HashSet<string>(StringComparer.Ordinal);
+        var blockers = new HashSet<string>(StringComparer.Ordinal);
+        for (int i = 0; i < experiment.Checks.Count; i++)
+            if (experiment.Checks[i].Kind == "changed") blockers.Add($"missing-{i + 1}");
+        if (blockers.Count > 0) blockers.Add("unhandled"); // An escaped signal bypasses the probes.
         List<Candidate> candidates = [];
         List<VariedCall> varied = [];
         List<HashSet<Fault>> found = [];
@@ -282,13 +286,13 @@ public sealed partial class Runner
                 var (result, arms) = await RunArmsAsync(design).ConfigureAwait(false);
                 var treated = result.Results.Where(r => r.Arm == "treatment").ToArray();
                 var treatments = new Treatments(treated.Count(r => r.Outcome == "Passed"),
-                    treated.Count(r => FailedTreatment(r, faults.Length)), treated.Count(r => Missed(r, faults.Length)));
+                    treated.Count(r => FailedTreatment(r, faults.Length, blockers)), treated.Count(r => Missed(r, faults.Length)));
                 string verdict = treatments.Failed > 0 ? "violation" : result.Verdict == "passed" ? "passed" : "incomplete";
                 List<string> issues = [];
                 foreach (var issue in result.Results.Where(r => r.Outcome != "Passed").SelectMany(r => r.Issues))
                     if (!issues.Contains(issue)) issues.Add(issue);
                 candidates.Add(new Candidate(Array.AsReadOnly(faults), verdict, issues.AsReadOnly(),
-                    Evidence(verdict, result.Results, faults.Length), treatments));
+                    Evidence(verdict, result.Results, faults.Length, blockers), treatments));
                 if (verdict == "violation") found.Add([.. faults]);
                 else if (verdict == "passed" && faults.Length < depth)
                     Extend(candidates.Count, faults, [.. arms.Where(a => a.Row.Arm == "treatment")]);
@@ -331,16 +335,17 @@ public sealed partial class Runner
         ? row.Events.Where(e => e.Kind == "inject").Select(e => e.Rule).Distinct().Count() < size
         : row.Issues.Any(i => i.StartsWith("miss-", StringComparison.Ordinal));
 
-    // A treatment that failed with every fault fired: evidence against them.
-    private static bool FailedTreatment(Result row, int size) =>
-        row.Arm == "treatment" && row.Outcome == "Failed" && !Missed(row, size);
+    // Require injection and any declared change evidence before attribution.
+    private static bool FailedTreatment(Result row, int size, IReadOnlySet<string> blockers) =>
+        row.Arm == "treatment" && row.Outcome == "Failed" && !Missed(row, size) && !blockers.Overlaps(row.Issues);
 
     // The rows of the first trial that shows the verdict; for a pass, the first trial.
-    private static IReadOnlyList<Result> Evidence(string verdict, IReadOnlyList<Result> rows, int size)
+    private static IReadOnlyList<Result> Evidence(string verdict, IReadOnlyList<Result> rows, int size,
+        IReadOnlySet<string> blockers)
     {
         var shown = rows.FirstOrDefault(r => verdict switch
         {
-            "violation" => FailedTreatment(r, size),
+            "violation" => FailedTreatment(r, size, blockers),
             "passed" => true,
             _ => r.Outcome != "Passed"
         });

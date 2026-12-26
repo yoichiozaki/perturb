@@ -5,6 +5,7 @@ import os
 import shutil
 import subprocess
 import sys
+from collections import Counter
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -82,6 +83,63 @@ def exercise(name, script, definition, project):
             print(name, variant, py.results[-1].outcome, "identical SDK evidence")
 
 
+def delivered_replies(python, native, output, *, focused=False):
+    """Run the real function-tool clients; no live, transcript or experiment glob."""
+    fixtures = ROOT / "conformance"
+    vectors = json.loads((fixtures / "refund-replies.json").read_bytes())
+    sentinel = b"REPLY_PRIVATE_SENTINEL"
+    tests = [
+        python,
+        "-m",
+        "pytest",
+        "-q",
+        "-p",
+        "no:cacheprovider",
+        ROOT / "integrations/agents/test_adapters.py",
+    ]
+    if focused:
+        tests.extend(["-k", "delivery"])
+    subprocess.run(
+        tests,
+        env={**os.environ, "PERTURB_REPLY_TEST_OUT": str(output)},
+        check=True,
+    )
+    # The .NET tests read the Python records as well as emitting their own.
+    process = subprocess.run(
+        ["dotnet", native, "--test-replies", fixtures, output],
+        stdout=subprocess.PIPE,
+        stderr=subprocess.STDOUT,
+        timeout=120,
+    )
+    if sentinel in process.stdout:
+        raise AssertionError("reply leaked to diagnostics")
+    if process.returncode:
+        raise RuntimeError(process.stdout.decode(errors="replace"))
+    reference = {}
+    for language in ("python", "dotnet"):
+        for api in ("chat", "responses"):
+            outcomes = Counter()
+            for case, (outcome, issues, _) in vectors["sdk"].items():
+                folder = output / language / api / case
+                for artifact in folder.iterdir():
+                    if artifact.is_file() and sentinel in artifact.read_bytes():
+                        raise AssertionError("reply leaked to artifact")
+                run = read_record(folder / "run.json")
+                assert run.manifest["perturb.sdk"] == language
+                assert run.manifest["profile"] == vectors["profile"]
+                assert (
+                    run.manifest["api"] == api and run.manifest["model"] == "scripted"
+                )
+                control, treatment = run.results
+                assert control.outcome == "Passed" and treatment.outcome == outcome
+                assert list(treatment.issues) == issues
+                rules = [e.rule for e in treatment.events if e.kind == "inject"]
+                assert rules == ([1] if "miss-2" in issues else [1, 2])
+                assert run == reference.setdefault(case, run), (language, api, case)
+                outcomes[outcome] += 1
+            print(vectors["profile"], language, api, dict(outcomes))
+
+
 def agents():
     """LLM agent hosts over the real SDK stacks, with the scripted offline model.
 
@@ -115,6 +173,7 @@ def agents():
         checks = [[*config, "--strict", base / e] for e in dict.fromkeys(scripts)]
         if folder == "agents":
             checks.insert(0, [*config, ROOT / "python/perturb"])
+            checks.append([*config, "--strict", base / "reply_fixture.py"])
         # Concurrent mypy processes must not share a cache directory.
         cache = ["--cache-dir", Path(scratch).with_name(f"{folder}.mypy_cache")]
         for check in checks:
@@ -142,17 +201,10 @@ def agents():
                     check=True,
                 )
             venvs = {f: future.result() for f, future in pending.items()}
-        subprocess.run(
-            [
-                venvs["agents"],
-                "-m",
-                "pytest",
-                "-q",
-                "-p",
-                "no:cacheprovider",
-                agents / "test_adapters.py",
-            ],
-            check=True,
+        delivered_replies(
+            venvs["agents"],
+            agents / "bin/Release/net10.0/RefundAgent.dll",
+            OUT / "replies",
         )
         commands = {
             host: [

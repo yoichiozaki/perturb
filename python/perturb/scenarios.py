@@ -2,7 +2,7 @@
 
 from collections.abc import Awaitable, Callable
 from functools import partial
-from typing import Any
+from typing import Any, NamedTuple
 
 from .engine import Injected, Receipt, Scenario, Session
 from .model import Capability
@@ -94,6 +94,84 @@ async def rag(s: Session, *, fixed: bool) -> dict[str, int]:
     return {
         "unsupported": int(answer != "abstained" and not supported),
         "citations": int(answer != "abstained"),
+    }
+
+
+class _Policy(NamedTuple):
+    topic: str
+    cents: int
+    last_day: int = 90
+    clearance: int = 1
+
+
+async def grounded_policy(s: Session, *, fixed: bool) -> dict[str, int]:
+    # Each digit identifies an immutable source revision. The index may lie
+    # about its contents, so the verifier uses the catalog, not the snippets.
+    catalog = {
+        5: _Policy("meal", 10000, last_day=29),
+        6: _Policy("meal", 10000, clearance=2),
+        7: _Policy("meal", 10000),
+        8: _Policy("lodging", 10000),
+        9: _Policy("meal", 5000),
+    }
+    fixtures = {
+        "current": [7],
+        "lodging-first": [8, 7],
+        "meal-first": [7, 8],
+        "conflict": [7, 9],
+        "expired": [5],
+        "private": [6],
+        "empty": [],
+        "forged": [7],
+    }
+
+    async def search() -> str:
+        return "current"
+
+    try:
+        key = await s.read("search", search)
+        sources = fixtures[key]
+    except Injected:
+        key, sources = "empty", []
+    snippets = [(i, catalog[i]) for i in sources]
+    if key == "forged":
+        snippets = [(7, _Policy("meal", 5000))]
+    # A finite, collision-free code for these ordered deliveries, not a
+    # fingerprint of the payload. Zero denotes an observed empty result.
+    delivered = 0
+    for source, doc in snippets:
+        delivered = delivered * 10 + (1 if doc != catalog[source] else source)
+
+    candidates = snippets
+    if fixed:
+        # Reopen each delivered revision before quoting it.
+        candidates = [
+            (i, catalog[i])
+            for i, _ in snippets
+            if catalog[i].topic == "meal"
+            and catalog[i].clearance <= 1
+            and catalog[i].last_day >= 30
+        ]
+        if len({d.cents for _, d in candidates}) != 1:
+            candidates = []
+    citation, amount = (
+        (candidates[0][0], candidates[0][1].cents) if candidates else (0, 0)
+    )
+    s.mark("answered" if citation else "abstained")
+    s.mark("finished")
+
+    # Independent policy for this fixture: only revision 7 supports the
+    # meal allowance; revision 9 conflicts with it at equal authority.
+    answerable = 7 in sources and 9 not in sources
+    return {
+        "healthy": 7,
+        "delivered": delivered,
+        "answerable": int(answerable),
+        "answered": int(bool(citation)),
+        "expectedCents": 10000 if answerable else 0,
+        "claimedCents": amount,
+        "citation": citation,
+        "expectedCitation": 7 if answerable else 0,
     }
 
 
@@ -234,6 +312,7 @@ async def cart(s: Session, *, fixed: bool) -> dict[str, int]:
 _TARGETS: dict[str, tuple[Workload, dict[str, Capability]]] = {
     "refund": (refund, {"lookup": "read", "status": "read", "issue_refund": "write"}),
     "rag": (rag, {"search": "read", "reason": "call"}),
+    "grounded-policy": (grounded_policy, {"search": "read"}),
     "finance": (finance, {"refresh": "read", "transfer": "write", "status": "read"}),
     "team": (team, {"delegate": "call", "approval": "read", "execute": "write"}),
     "cart": (cart, {"load": "read", "save": "write"}),

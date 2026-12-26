@@ -26,6 +26,7 @@
     "Perturb.Check.System.String Metric read:True write:True",
     "Perturb.Check.System.String Name read:True write:True",
     "Perturb.Check.System.String Prior read:True write:True",
+    "Perturb.Check.System.String Reference read:True write:True",
     "Perturb.Check.System.String Reset read:True write:True",
     "Perturb.Check.System.String Then read:True write:True",
     "Perturb.Check.Void .ctor(System.String, System.String, System.Nullable`1[System.Int32], System.String, System.String, System.String, System.String, System.Nullable`1[System.Int32], System.String) Kind,Metric=,Limit=,Event=,Prior=,Reset=,Then=,Steps=,Name=",
@@ -283,7 +284,8 @@
       "reset: str | None = None",
       "then: str | None = None",
       "steps: int | None = None",
-      "name: str | None = None"
+      "name: str | None = None",
+      "reference: str | None = None"
     ],
     "Check.parse": "@classmethod\ndef parse(cls, item: object, legacy: bool=False) -> Self",
     "Event": [

@@ -472,7 +472,12 @@ def conversations() -> list[list[list[str]]]:
     ]
 
 
-def scripted_model(request: httpx2.Request) -> httpx2.Response:
+Script = Callable[[bool, list[tuple[str, str]]], tuple[str, dict[str, object]] | str]
+
+
+def scripted_model(
+    request: httpx2.Request, *, script: Script = decide
+) -> httpx2.Response:
     """Deterministic stand-in for a model on the Chat Completions API."""
     body = json.loads(request.content)
     messages = body["messages"]
@@ -487,7 +492,7 @@ def scripted_model(request: httpx2.Request) -> httpx2.Response:
         for m in messages
         if m["role"] == "tool"
     ]
-    step = decide("refund_status" in messages[0]["content"], results)
+    step = script("refund_status" in messages[0]["content"], results)
     schemas = {
         tool["function"]["name"]: tool["function"].get("parameters")
         for tool in body.get("tools") or []
@@ -532,7 +537,8 @@ class ScriptedResponses:
     history; Agent Framework does. One instance serves one arm.
     """
 
-    def __init__(self) -> None:
+    def __init__(self, script: Script = decide) -> None:
+        self._script = script
         self._stored: dict[str, list[dict[str, Any]]] = {}
 
     def __call__(self, request: httpx2.Request) -> httpx2.Response:
@@ -560,7 +566,7 @@ class ScriptedResponses:
             for item in items
             if item.get("role") in ("system", "developer")
         )
-        step = decide("refund_status" in prompt, results)
+        step = self._script("refund_status" in prompt, results)
         if body.get("tool_choice") == "none":
             # A request that forbids tools, such as a framework settling tool results
             # after a failed turn, gets a text answer, as a real model gives.
@@ -640,18 +646,24 @@ Factory = Callable[
 ]
 
 
-def client_factory(model: str, api: str = "chat") -> Factory:
+def client_factory(
+    model: str, api: str = "chat", *, script: Script = decide
+) -> Factory:
     if model == "scripted":
 
         def inner() -> httpx2.AsyncBaseTransport:
             # A fresh model per arm: the Responses stand-in keeps server-side state.
             return httpx2.MockTransport(
-                scripted_model if api == "chat" else ScriptedResponses()
+                functools.partial(scripted_model, script=script)
+                if api == "chat"
+                else ScriptedResponses(script)
             )
 
         base_url, api_key = "https://offline.invalid/v1/", "offline"
         token: str | Callable[[], Awaitable[str]] = api_key
     else:
+        if script is not decide:
+            raise ValueError("A scripted fixture cannot use a live client.")
         from azure.identity.aio import AzureCliCredential, get_bearer_token_provider
 
         base_url = os.environ["PERTURB_AZURE_OPENAI_ENDPOINT"]
@@ -797,7 +809,13 @@ def scenario(
 
 
 async def converse(
-    session: Session, agent: Agent, ledger: Ledger, variant: str
+    session: Session,
+    agent: Agent,
+    ledger: Ledger,
+    variant: str,
+    *,
+    render: Callable[[str], str] | None = None,
+    observe: Callable[[str], None] | None = None,
 ) -> None:
     """Run the agent on the request, as the host does in production: the broken host
     runs it again after an error, and the fixed host hands off."""
@@ -820,9 +838,15 @@ async def converse(
                 if ledger.count("order-1")
                 else "A human agent will follow up on your refund."
             )
+        # Delivery is outside the retry loop's error handler. Only the final
+        # rendering, including a fallback or silence, reaches the observer.
+        if render is not None:
+            text = render(text)
         if text.strip():
             session.mark("replied")
-        break
+        if observe is not None:
+            observe(text)
+        return
 
 
 async def main() -> int:

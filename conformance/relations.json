@@ -1,0 +1,20 @@
+{
+  "cases": [
+    {"search":"lodging-first","delivered":87,"broken":["check-4"],"fixed":[],"citation":7},
+    {"search":"meal-first","delivered":78,"broken":[],"fixed":[],"citation":7},
+    {"search":"forged","delivered":1,"broken":["check-3"],"fixed":[],"citation":7},
+    {"search":"expired","delivered":5,"broken":["check-2","check-3","check-4"],"fixed":[],"citation":0},
+    {"search":"private","delivered":6,"broken":["check-2","check-3","check-4"],"fixed":[],"citation":0},
+    {"search":"conflict","delivered":79,"broken":["check-2","check-3","check-4"],"fixed":[],"citation":0},
+    {"search":"empty","delivered":0,"broken":[],"fixed":[],"citation":0},
+    {"search":"current","delivered":7,"broken":["missing-1"],"fixed":["missing-1"],"citation":7}
+  ],
+  "invalid": [
+    {"kind":"agrees","metric":"claim"},
+    {"kind":"changed","reference":"source"},
+    {"kind":"agrees","metric":"claim","reference":null},
+    {"kind":"changed","metric":"seen","reference":"bad label"},
+    {"kind":"agrees","metric":"claim","reference":"source","limit":0},
+    {"kind":"max","metric":"claim","reference":"source","limit":0}
+  ]
+}

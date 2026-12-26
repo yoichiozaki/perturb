@@ -25,6 +25,28 @@ ORDERS = Experiment.load(ROOT / "experiments/explore/cart.json")
 VARIED = ROOT / "conformance/explore-varied.json"
 
 
+def test_changed_requires_observation_even_for_a_failed_treatment():
+    async def scenario(s):
+        seen = await s.read("get", _healthy, replacement=lambda _: "healthy")
+        return {"observed": int(seen == "healthy"), "reference": 1}
+
+    async def _healthy():
+        return "healthy"
+
+    result = probe(
+        scenario,
+        (Fault("get", "replace", value="identical"),),
+        (Check("changed", "observed", reference="reference"),),
+    )
+    assert result.verdict == "incomplete"
+    assert [c.issues for c in result.candidates] == [
+        ("unhandled",),
+        ("unhandled",),
+        ("missing-1",),
+    ]
+    assert all(c.treatments.failed == 0 for c in result.candidates)
+
+
 def search(plan, variant, **kwargs):
     workload, ops = builtin(plan.target, variant)
     return asyncio.run(

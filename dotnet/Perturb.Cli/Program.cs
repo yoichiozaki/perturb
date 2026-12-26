@@ -313,7 +313,8 @@ namespace Perturb.Cli
                 var detail = new (string Key, object? Value)[]
                 {
                     ("metric", c.Metric), ("limit", c.Limit), ("event", c.Event), ("prior", c.Prior),
-                    ("reset", c.Reset), ("then", c.Then), ("steps", c.Steps), ("name", c.Name)
+                    ("reset", c.Reset), ("then", c.Then), ("steps", c.Steps), ("name", c.Name),
+                    ("reference", c.Reference)
                 }.Where(p => p.Value is not null)
                     .Select(p => $"\"{p.Key}\": {(p.Value is string s ? $"\"{s}\"" : p.Value)}");
                 yield return $"  check {++n}: {c.Kind} {{{string.Join(", ", detail)}}}";

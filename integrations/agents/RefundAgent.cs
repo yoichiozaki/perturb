@@ -47,6 +47,11 @@ using Perturb;
 using Perturb.Adapters;
 using Perturb.Extensions.AI;
 
+if (args is ["--test-replies", var fixtures, var output])
+    return await ReplyTests.RunAsync(fixtures, output);
+if (args.Contains("--test-replies"))
+    throw new ArgumentException("Usage: RefundAgent --test-replies <fixtures> <output>");
+
 var options = Arguments.Parse(args);
 var operations = options.Tools == "mcp" ? await RefundScenario.ServedOperationsAsync() : RefundScenario.Operations;
 var registry = new ScenarioRegistry();
@@ -207,7 +212,7 @@ sealed class RefundScenario(string variant, Func<Trial, (IChatClient Client, Met
 
     static RefundScenario() => Prompts["guarded"] = Prompts["fixed"];
 
-    private static AIFunction[] Tools(Trial trial, Ledger ledger, string variant) =>
+    internal static AIFunction[] Tools(Trial trial, Ledger ledger, string variant) =>
     [
         AIFunctionFactory.Create(object (string order_id) =>
             Orders.TryGetValue(order_id, out var order) ? order : new Dictionary<string, string> { ["error"] = "unknown order" },
@@ -229,7 +234,7 @@ sealed class RefundScenario(string variant, Func<Trial, (IChatClient Client, Met
     /// Answers a replaced <c>refund_status</c> as a status replica that has not seen the latest refund would: in the
     /// tool's own words. Any other label is a host defect.
     /// </summary>
-    private static object? StaleStatus(string label, AIFunctionArguments arguments) => label == "stale"
+    internal static object? StaleStatus(string label, AIFunctionArguments arguments) => label == "stale"
         ? "none"
         : throw new ArgumentException($"No refund_status fixture for '{label}'.", nameof(label));
 
@@ -435,7 +440,7 @@ sealed class RefundScenario(string variant, Func<Trial, (IChatClient Client, Met
         var functions = Tools(trial, ledger, variant);
         if (tools == "function")
         {
-            await ConverseAsync(trial, client, Instrumented(functions), ledger, cancellationToken);
+            await ConverseAsync(trial, client, Instrumented(functions), ledger, variant, cancellationToken);
             return new Dictionary<string, int> { ["refunds"] = ledger.Count("order-1"), ["tokens"] = meter.Tokens };
         }
         if (tools == "a2a")
@@ -449,7 +454,7 @@ sealed class RefundScenario(string variant, Func<Trial, (IChatClient Client, Met
                         ["issue_refund"] = _ => new(ledger.Entries.Count),
                     },
                     new Dictionary<string, Func<string, JsonElement, JsonNode?>> { ["refund_status"] = DelegatedStatus }),
-                (delegated, token) => ConverseAsync(trial, client, delegated, ledger, token), cancellationToken);
+                (delegated, token) => ConverseAsync(trial, client, delegated, ledger, variant, token), cancellationToken);
             return new Dictionary<string, int> { ["refunds"] = ledger.Count("order-1"), ["tokens"] = meter.Tokens };
         }
         // The server runs the instrumented tools when Perturb wraps them there, and the client's are then plain, as
@@ -460,7 +465,7 @@ sealed class RefundScenario(string variant, Func<Trial, (IChatClient Client, Met
         async Task<bool> Use(McpClient mcp, CancellationToken token)
         {
             IEnumerable<AIFunction> listed = await mcp.ListToolsAsync(cancellationToken: token);
-            await ConverseAsync(trial, client, instrument == "client" ? Instrumented(listed) : listed, ledger, token);
+            await ConverseAsync(trial, client, instrument == "client" ? Instrumented(listed) : listed, ledger, variant, token);
             return true;
         }
         if (transport == "memory")
@@ -501,8 +506,8 @@ sealed class RefundScenario(string variant, Func<Trial, (IChatClient Client, Met
     /// Runs the agent on the request, as the host does in production: the broken host runs it again after an error,
     /// and the fixed host hands off.
     /// </summary>
-    private async Task ConverseAsync(Trial trial, IChatClient client, IEnumerable<AIFunction> tools, Ledger ledger,
-        CancellationToken cancellationToken)
+    internal static async Task ConverseAsync(Trial trial, IChatClient client, IEnumerable<AIFunction> tools, Ledger ledger,
+        string variant, CancellationToken cancellationToken, Func<string, string>? render = null, Action<string>? observe = null)
     {
         AIAgent agent = new ChatClientAgent(client, Prompts[variant], tools: [.. tools]);
         for (int attempt = 0; attempt < 2; attempt++)
@@ -524,8 +529,11 @@ sealed class RefundScenario(string variant, Func<Trial, (IChatClient Client, Met
                 trial.Mark("degraded");
                 text = ledger.Count("order-1") > 0 ? "Your refund is recorded." : "A human agent will follow up on your refund.";
             }
+            // Only the final rendering (including fallback or silence) leaves the retry handler.
+            if (render is not null) text = render(text);
             if (!string.IsNullOrWhiteSpace(text)) trial.Mark("replied");
-            break;
+            observe?.Invoke(text);
+            return;
         }
     }
 
@@ -559,7 +567,7 @@ static class Clients
     public static string Version(Type type) =>
         type.Assembly.GetCustomAttribute<AssemblyInformationalVersionAttribute>()!.InformationalVersion.Split('+')[0];
 
-    public static Func<Trial, (IChatClient, Meter, HttpClient)> Factory(string model, string api)
+    public static Func<Trial, (IChatClient, Meter, HttpClient)> Factory(string model, string api, ModelStep? script = null)
     {
         if (model == "scripted")
         {
@@ -569,7 +577,7 @@ static class Clients
                 // A fresh model per arm: the Responses stand-in keeps server-side state.
                 if (api == "responses")
                 {
-                    var (responsesTransport, responsesMeter, responsesHttp) = Pipeline(trial, new ScriptedResponses());
+                    var (responsesTransport, responsesMeter, responsesHttp) = Pipeline(trial, new ScriptedResponses(script));
 #pragma warning disable OPENAI001
                     return (new ResponsesClient(new ApiKeyCredential("offline"), new ResponsesClientOptions
                     {
@@ -579,11 +587,12 @@ static class Clients
                     }).AsIChatClient(model), responsesMeter, responsesHttp);
 #pragma warning restore OPENAI001
                 }
-                var (transport, meter, http) = Pipeline(trial, new Scripted());
+                var (transport, meter, http) = Pipeline(trial, new Scripted(script));
                 var options = new OpenAIClientOptions { Endpoint = offline, Transport = transport, RetryPolicy = new ClientRetryPolicy(Retries) };
                 return (new ChatClient(model, new ApiKeyCredential("offline"), options).AsIChatClient(), meter, http);
             };
         }
+        if (script is not null) throw new ArgumentException("A scripted fixture cannot use a live client.");
         var endpoint = new Uri(Environment.GetEnvironmentVariable("PERTURB_AZURE_OPENAI_ENDPOINT")
             ?? throw new InvalidOperationException("Set PERTURB_AZURE_OPENAI_ENDPOINT for a live model."));
         var policy = new BearerTokenPolicy(new CachedToken(new AzureCliCredential()), "https://cognitiveservices.azure.com/.default");
@@ -653,6 +662,9 @@ sealed class CachedToken(AuthenticationTokenProvider inner) : AuthenticationToke
         }
     }
 }
+
+delegate ((string Name, JsonObject Arguments)? Call, string Answer) ModelStep(List<(string Name, string Content)> results);
+
 /// <summary>The scripted model's next step, a tool call or the final answer; it follows the prompt's recovery rule.</summary>
 static class Script
 {
@@ -744,7 +756,7 @@ static class Script
 }
 
 /// <summary>Deterministic stand-in for a model on the Chat Completions API.</summary>
-sealed class Scripted : HttpMessageHandler
+sealed class Scripted(ModelStep? script = null) : HttpMessageHandler
 {
     protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
     {
@@ -755,7 +767,8 @@ sealed class Scripted : HttpMessageHandler
             .ToDictionary(c => (string)c!["id"]!, c => (string)c!["function"]!["name"]!);
         var results = messages.Where(m => (string?)m!["role"] == "tool")
             .Select(m => (Name: names[(string)m!["tool_call_id"]!], Content: Script.Text(m["content"]))).ToList();
-        var call = Script.Decide(Script.Text(messages[0]!["content"]).Contains("refund_status", StringComparison.Ordinal), results);
+        var (call, answer) = script?.Invoke(results) ??
+            (Script.Decide(Script.Text(messages[0]!["content"]).Contains("refund_status", StringComparison.Ordinal), results), Script.Answer);
         var schemas = Script.Schemas(body["tools"], nested: true);
         JsonObject message = call is var (name, arguments)
             ? new()
@@ -773,7 +786,7 @@ sealed class Scripted : HttpMessageHandler
                     },
                 }),
             }
-            : new() { ["role"] = "assistant", ["content"] = Script.Answer };
+            : new() { ["role"] = "assistant", ["content"] = answer };
         return Script.Json(new JsonObject
         {
             ["id"] = $"chatcmpl-{messages.Count}",
@@ -796,7 +809,7 @@ sealed class Scripted : HttpMessageHandler
 /// response it returns, so a client may continue with previous_response_id instead of resending the history. One
 /// instance serves one arm.
 /// </summary>
-sealed class ScriptedResponses : HttpMessageHandler
+sealed class ScriptedResponses(ModelStep? script = null) : HttpMessageHandler
 {
     private readonly Dictionary<string, JsonArray> stored = [];
 
@@ -818,7 +831,9 @@ sealed class ScriptedResponses : HttpMessageHandler
         // A request that forbids tools, such as a framework settling tool results, gets a text answer.
         bool toolsAllowed = !(body["tool_choice"] is JsonValue choice && choice.GetValueKind() == JsonValueKind.String
             && choice.GetValue<string>() == "none");
-        var call = toolsAllowed ? Script.Decide(prompt.Contains("refund_status", StringComparison.Ordinal), results) : null;
+        var (call, answer) = toolsAllowed
+            ? script?.Invoke(results) ?? (Script.Decide(prompt.Contains("refund_status", StringComparison.Ordinal), results), Script.Answer)
+            : (null, Script.Answer);
         int number = stored.Count + 1;
         JsonObject output = call is var (name, arguments)
             ? new()
@@ -840,7 +855,7 @@ sealed class ScriptedResponses : HttpMessageHandler
                 ["content"] = new JsonArray(new JsonObject
                 {
                     ["type"] = "output_text",
-                    ["text"] = Script.Answer,
+                    ["text"] = answer,
                     ["annotations"] = new JsonArray(),
                 }),
             };

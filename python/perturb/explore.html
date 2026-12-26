@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <!-- CSP hashes cover the literal contents of the two executable scripts and style, with LF line endings. -->
-<meta http-equiv="Content-Security-Policy" content="default-src 'none'; base-uri 'none'; form-action 'none'; script-src 'sha256-sFb337aMZWuXnQCEek4c/nhZdYHvZafjKHGC+geaiig=' 'sha256-qUtLqqJ8+lrSbVLSW+umtvrDKftTuhknTMhNW1XGp2w='; style-src 'sha256-qMDa1Y9DzQw+C8KQ5sPY+SPTDYeKWhV6yL/AxRi8fFg='">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; base-uri 'none'; form-action 'none'; script-src 'sha256-sFb337aMZWuXnQCEek4c/nhZdYHvZafjKHGC+geaiig=' 'sha256-Li6XaOVatn9rW9wjQCQvuB9/pSYS0CxKAF3E/oLT9WQ='; style-src 'sha256-qMDa1Y9DzQw+C8KQ5sPY+SPTDYeKWhV6yL/AxRi8fFg='">
 <title>Exploration report · Perturb</title>
 <!--
 The visual design follows the Fluent 2 design system (https://fluent2.microsoft.design/).
@@ -463,9 +463,9 @@ button:disabled {
       Candidates ran in this order: single faults first, then each passing candidate extended by one fault at a call
       every one of its trials made after its last fault. A candidate that contains a previously observed finding never
       runs (an incomplete prefix is not extended, so a smaller violating subset under it may not have run). A finding is
-      a candidate whose treatment failed with every fault fired; Treatments counts its trials, so a finding that failed
-      in 1 of 3 is one an agent that varies hits only sometimes. A candidate whose fault missed, or whose control
-      failed, is incomplete, not a pass, and not evaluated counts treatments that did not run or did not finish. A
+      a candidate whose treatment failed with every fault fired and every declared change confirmed. Treatments counts
+      its trials. A candidate with only missed faults or failed controls is incomplete, not a pass. Not evaluated
+      includes unfinished treatments and those without enough evidence. A
       passing candidate shows that these faults, at these calls, broke no check in these trials, not that the agent is
       safe.
     </p>
@@ -484,7 +484,7 @@ const number = new Intl.NumberFormat("en");
 // Candidate numbers are 1-based, as in explore.json; findingOf maps one to its finding-N.json.
 const findingOf = new Map(data.findings.map((candidate, i) => [candidate, i + 1]));
 const signals = ["fail", "timeout", "response_loss", "defer"];
-const builtInTargets = new Set(["refund", "rag", "finance", "team", "cart"]);
+const builtInTargets = new Set(["refund", "rag", "finance", "team", "cart", "grounded-policy"]);
 const builtInKinds = new Set(["fail", "timeout", "delay", "replace", "response_loss", "defer"]);
 
 function el(tag, text, className) {
@@ -559,6 +559,11 @@ function describe(check, metrics) {
       const seen = metrics && Object.hasOwn(metrics, check.metric) ? `, observed ${metrics[check.metric]}` : "";
       return `${check.kind} ${check.metric} ${check.limit}${seen}`;
     }
+    case "agrees":
+    case "changed": {
+      const value = key => metrics && Object.hasOwn(metrics, key) ? `=${metrics[key]}` : "";
+      return `${check.kind} ${check.metric}${value(check.metric)}, reference ${check.reference}${value(check.reference)}`;
+    }
     case "evaluator": return `evaluator ${check.name}`;
     case "require": return `require ${check.event}`;
     case "before": return `${check.prior} before ${check.event}`;
@@ -572,7 +577,7 @@ function explain(code, c, metrics) {
   const check = design.checks[index];
   const fault = c.faults[index];
   if (kind === "check" && check) return `Violation: ${code} (${describe(check, metrics)})`;
-  if (kind === "missing" && check) return `Evidence missing: ${code} (${describe(check)})`;
+  if (kind === "missing" && check) return `Evidence missing: ${code} (${describe(check, metrics)})`;
   if (kind === "miss" && fault) return `Rule missed: ${code} (${effectLabel(fault)} on ${fault.operation} never fired)`;
   const words = {
     unhandled: "Unhandled: an injected signal escaped the agent",
@@ -609,7 +614,7 @@ function renderVerdict() {
     box.append(message(`The budget or a stop ended the search after ${number.format(candidates.length)} candidates; fault sets it did not reach may break a check.`, "warning"));
   }
   if (incomplete) {
-    box.append(message(`${incomplete} ${incomplete === 1 ? "candidate is" : "candidates are"} incomplete: a fault missed, a control failed or an arm did not finish, so ${incomplete === 1 ? "it shows" : "they show"} nothing either way.`, "warning"));
+    box.append(message(`${incomplete} ${incomplete === 1 ? "candidate is" : "candidates are"} incomplete: check for missed faults, missing evidence, failed controls or unfinished arms.`, "warning"));
   }
   const varied = new Set(data.varied.map(siteKey)).size;
   if (varied) {

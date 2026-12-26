@@ -191,12 +191,21 @@ class Check:
     then: str | None = None
     steps: int | None = None
     name: str | None = None
+    reference: str | None = None
 
     @classmethod
     def parse(cls, item: object, legacy: bool = False) -> Self:
         if not isinstance(item, dict):
             raise ValueError("Each check must be an object")
         kind = label(item.get("kind"))
+        if kind in ("agrees", "changed"):
+            if legacy:
+                raise ValueError(f"Metric relations need apiVersion {VERSION}")
+            d = _fields(item, "kind metric reference")
+            metric, reference = label(d["metric"]), label(d["reference"])
+            if metric == reference:
+                raise ValueError("A metric cannot be its own reference")
+            return cls(kind, metric, reference=reference)
         if kind in ("max", "min"):
             d = _fields(item, "kind metric limit")
             return cls(kind, label(d["metric"]), integer(d["limit"], 0, 1000000))
@@ -224,7 +233,7 @@ class Check:
             return cls(kind, name=label(_fields(item, "kind name")["name"]))
         raise ValueError(
             "Expected max, min, require, before, within"
-            + ("" if legacy else " or evaluator")
+            + ("" if legacy else ", agrees, changed or evaluator")
         )
 
 
@@ -308,7 +317,7 @@ class Experiment:
         """Expanded form. The legacy form omits fields its contract did not have.
 
         It refuses a design it cannot express: a non-default deadline, a custom
-        fault kind, a delay over 1,000 ms or an evaluator check.
+        fault kind, a delay over 1,000 ms, metric relations or an evaluator check.
         """
         if version not in (VERSION, LEGACY):
             raise ValueError(f"Unsupported apiVersion {version!r}")
@@ -320,11 +329,13 @@ class Experiment:
                     f.kind not in LEGACY_BUILT_INS or (f.ms or 0) > 1000
                     for f in self.faults
                 )
-                or any(c.kind == "evaluator" for c in self.checks)
+                or any(
+                    c.kind in ("evaluator", "agrees", "changed") for c in self.checks
+                )
             ):
                 raise ValueError(
                     f"{LEGACY} cannot express deadline_ms, custom fault kinds, defer, "
-                    "delays over 1000 ms or evaluator checks"
+                    "delays over 1000 ms, metric relations or evaluator checks"
                 )
             del fields["deadline_ms"]
         return {

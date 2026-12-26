@@ -18,7 +18,7 @@
     "not":{"required":["deadline_ms"]},
     "properties":{
       "faults":{"items":{"properties":{"kind":{"enum":["response_loss","fail","timeout","replace","delay"]},"ms":{"maximum":1000}}}},
-      "checks":{"items":{"properties":{"kind":{"not":{"const":"evaluator"}}}}}
+      "checks":{"items":{"properties":{"kind":{"not":{"enum":["evaluator","agrees","changed"]}}}}}
     }
   },
   "$defs":{
@@ -44,6 +44,7 @@
       "type":"object","required":["kind"],"unevaluatedProperties":false,
       "oneOf":[
         {"properties":{"kind":{"enum":["min","max"]},"metric":{"$ref":"#/$defs/label"},"limit":{"$ref":"#/$defs/number"}},"required":["metric","limit"]},
+        {"properties":{"kind":{"enum":["agrees","changed"]},"metric":{"$ref":"#/$defs/label"},"reference":{"$ref":"#/$defs/label","description":"A distinct, independently supplied metric in the same arm."}},"required":["metric","reference"]},
         {"properties":{"kind":{"const":"require"},"event":{"$ref":"#/$defs/label"}},"required":["event"]},
         {"properties":{"kind":{"const":"before"},"event":{"$ref":"#/$defs/label"},"prior":{"$ref":"#/$defs/label"},"reset":{"$ref":"#/$defs/label"}},"required":["event","prior"]},
         {"properties":{"kind":{"const":"within"},"event":{"$ref":"#/$defs/label"},"then":{"$ref":"#/$defs/label"},"steps":{"$ref":"#/$defs/step"}},"required":["event","then","steps"]},

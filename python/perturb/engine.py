@@ -744,8 +744,17 @@ class Session:
 
 
 def _check(
-    c: Check, events: tuple[Event, ...], metrics: Mapping[str, int]
+    c: Check, events: tuple[Event, ...], metrics: Mapping[str, int], treatment: bool
 ) -> bool | None:
+    if c.kind in ("agrees", "changed"):
+        if c.metric is None or c.reference is None:
+            raise ValueError("Metric relations require a metric and reference")
+        if c.metric not in metrics or c.reference not in metrics:
+            return None
+        equal = metrics[c.metric] == metrics[c.reference]
+        if c.kind == "changed" and treatment:
+            return None if equal else True
+        return equal
     if c.metric is not None and c.limit is not None:
         if c.metric not in metrics:
             return None
@@ -788,7 +797,7 @@ def evaluate(
     verdicts: list[bool | None] = []
     for n, c in enumerate(plan.checks, 1):
         if c.kind != "evaluator":
-            result = _check(c, events, metrics)
+            result = _check(c, events, metrics, treatment)
         elif evaluators is None:
             continue
         else:

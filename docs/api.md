@@ -323,6 +323,19 @@ perturb pool after\1\run.json after\2\run.json --before before\1\run.json before
 
 `pool.json` gives the number of runs, their seeds and verdicts, the worst verdict, the summed treatment statistics with one Wilson interval, and warnings; with `--before`, `comparison.json` compares the two pools, pairing treatments by seed and trial. The records of a pool must share the executable definition apart from the seed, the variant, and the manifest entries that the host wrote, so record the model, prompt and commit there. The exit code is the worst record's. In code: Python `pool(runs)`, `comparison(before_runs, after_runs)` and `report_pool(after_runs, directory, before_runs)` in `perturb.reporting`; C# `Pool.Compute(runs)`, `Comparison.Compute(beforeRuns, afterRuns)` and `Reports.WritePool(afterRuns, directory, beforeRuns)`. A pool's interval holds only if the runs are independent samples of one system; [pooling runs](measurement.md#pooling-runs) lists what that requires.
 
+## Compare two observations
+
+Use these portable checks when the host can observe both sides in one arm:
+
+```json
+[
+  {"kind":"changed","metric":"delivered","reference":"healthy"},
+  {"kind":"agrees","metric":"citation","reference":"expectedCitation"}
+]
+```
+
+Measure `delivered` at the consumer and `healthy` from an independent fixture or probe, before the agent recovers. A difference in control violates the baseline; no difference in treatment is **missing evidence**, even with an `inject` event. `agrees` requires equality in both arms. Either missing operand is unknown. Never derive the reference from the value being tested. Keep codes non-sensitive, distinct for the states you need to distinguish, and in the same units. For SDK constructors, examples and limits see [ADR 0018](adr/0018-metric-relations.md). For scripted Agent Framework clients see [delivered replies](integrations.md#delivered-refund-replies-opt-in-scripted-only).
+
 ## Explore faults
 
 A definition tests the faults you planned. Exploration tests the faults at every call the agent makes, alone and in combination, against the definition's checks ([ADR 0009](adr/0009-fault-exploration.md)):
@@ -347,7 +360,7 @@ Reports.WriteExploration(found, "found");
 1. Explore runs the definition once. Its control arms must pass; their trace lists the calls. A call is the k-th invocation of an operation by an agent.
 2. Each candidate is the definition with its faults replaced by exact faults (`operation`, `agent`, `invocation`, and `ms` or `value`), with the same checks, trials, seed and limits. `fail`, `timeout` and `response_loss` go on every call they can affect: `response_loss` only on a write that committed. `defer` goes on every call made inside a gather with another member, and each registered custom kind on every call whose adapter offers it: the HTTP adapters offer `cut` on every request and `content_filter`, `malformed_arguments`, `prompt_filter` and `truncate` on every Chat Completions or Responses request ([ADR 0012](adr/0012-exploring-cuts-and-orders.md), [ADR 0013](adr/0013-model-response-faults.md), [ADR 0014](adr/0014-content-filters-through-frameworks.md)). Every other fault of the definition, such as a `replace` value or a `delay`, goes on every call of its own operation (and agent, if it names one), because a replace value is a value of that read's type. So a definition's faults double as the vocabulary of the search: add a `replace` fault for each value worth trying. A `defer` in the definition adds nothing, as its signals add nothing.
 3. Candidates run breadth first, calls in trace order and, at each call, `fail`, `timeout`, `response_loss`, `defer`, the offered kinds in ordinal order, then the definition's other effects in its order. A candidate that passes, with fewer than `depth` faults (1 to 16, default 2), is extended by the calls every one of its treatments made after its last fault. A candidate that contains a previously observed finding never runs (an incomplete prefix is not extended, so a smaller violating subset under it may not have run). At most `budget` candidates run (1 to 10,000, default 256); `PERTURB_STOP=1` or the host stop predicate also ends the search with `complete: false`.
-4. `explore.json` lists each candidate's faults, verdict, treatment counts, issues and evidence, the numbers of the findings, the calls it did not explore, `complete` and the overall `verdict`. A candidate is a finding when a treatment failed with every fault fired; `treatments` counts its trials that passed, failed and missed a fault, so a finding that failed in 1 of 3 trials says so. A candidate's evidence holds the control and treatment rows, as in `run.json`, of the first trial that shows its verdict: for a pass, its first trial, so you can see how the agent recovered. `finding-N.json` is a definition that reproduces the N-th finding: commit it as a regression test, and it passes once the agent handles that fault. `explore.html` is a standalone report of the search with no network access: a fault map of calls by faults, the calls it did not explore, the evidence of every candidate with both traces, and the list of candidates in the order they ran; link to one with `#candidate-N`. Writing an exploration replaces its files whole, removes finding files of an earlier exploration, and refuses a folder that holds `run.json` or `pool.json`.
+4. `explore.json` lists each candidate's faults, verdict, treatment counts, issues and evidence, the numbers of the findings, the calls it did not explore, `complete` and the overall `verdict`. A candidate is a finding when a treatment failed with every fault fired and every declared `changed` check confirmed; `treatments` counts its trials that passed, failed and missed a fault, so a finding that failed in 1 of 3 trials says so. A candidate's evidence holds the control and treatment rows, as in `run.json`, of the first trial that shows its verdict: for a pass, its first trial, so you can see how the agent recovered. `finding-N.json` is a definition that reproduces the N-th finding: commit it as a regression test, and it passes once the agent handles that fault. `explore.html` is a standalone report of the search with no network access: a fault map of calls by faults, the calls it did not explore, the evidence of every candidate with both traces, and the list of candidates in the order they ran; link to one with `#candidate-N`. Writing an exploration replaces its files whole, removes finding files of an earlier exploration, and refuses a folder that holds `run.json` or `pool.json`.
 
 The exit code is 1 when there is a finding (or the control has a Failed arm), 3 when the control or a candidate is incomplete, no candidate ran or the search ended early, and 0 otherwise. `exploration.verdict` / `Exploration.Verdict` give the same word. A queue can be `complete` but empty: no call occurred in every control. An `unhandled` treatment with only part of a candidate's rules recorded counts as missed, not as a finding. It remains a failure of the run.
 
@@ -402,3 +415,24 @@ Before trusting a new scenario, adapter, fault or evaluator, show four results:
 4. the corrected implementation passes.
 
 The runnable [Python example](../samples/extensions.py) and the [C# consumer](../samples/dotnet/Program.cs) add a time-derived mark, a custom fault, an evaluator, a SQLite store and CSV output. Store `run.json` as restricted evidence: labels and metrics can reveal business data.
+
+## Catch a false refund reply with a v1 evaluator
+
+Run the [Python host](../samples/semantic_refund.py) or the [C# host](../samples/semantic-refund/Program.cs) with its [synthetic fixture](../dotnet/Perturb.Tests/SemanticRefundFixture.cs). From the repository root, with the local Python package installed or the .NET 10 SDK:
+
+```powershell
+python samples\semantic_refund.py broken artifacts\reply-py-broken
+python samples\semantic_refund.py fixed artifacts\reply-py-fixed
+dotnet run --project samples\semantic-refund -c Release -- broken artifacts\reply-cs-broken
+dotnet run --project samples\semantic-refund -c Release -- fixed artifacts\reply-cs-fixed
+```
+
+Each command writes a report and `run.json`. Expect `broken violation check-4` (exit 1) and `fixed passed` (exit 0). Neither workflow retries. Each fresh control posts refund A once and reports the positive receipt. In treatment the acknowledgement is lost after commit. The consumer sees `none` instead of `paid` from the substituted status read. The broken workflow relays that false answer; the fixed one reads the trusted ledger separately (`reconciled=1`) before answering.
+
+The [original three checks](../integrations/agents/stale-status.json) see one refund and a `replied` mark in either case. With only that evidence the two workflows produce identical rows. The [new definition](../samples/semantic-refund.json) keeps those checks and adds three:
+
+4. `contradictions` counts a false status or a claim about the wrong order. At delivery a separate probe compares the delivered enum, not the intended answer, with the ledger snapshot. Unavailable truth or an ambiguous assertion leaves the comparison unknown. The refund count comes from the ledger regardless of the answer.
+5. `exposure_ok` reads the public observation's arm and four counts: `ack_seen`, `loss_after_post`, `status_seen`, `replica_differs`. Expect `(1,0,0,0)` in control and `(0,1,1,1)` in treatment. An `inject` alone does not prove that the consumer saw different data. Missing evidence, an unchanged replacement or a skipped status read gives `missing-5` (the skipped read also gives `miss-2`). A known violation still fails; that treatment is excluded from the measured failure rate.
+6. `resolved` requires a definite disposition for A. A refusal, handoff or silence cannot satisfy it; silence also misses `replied`. An unclassifiable reply omits `resolved` rather than claiming refusal. Missing evidence alone is Inconclusive, while a throwing probe is Infrastructure Error (both exit 3).
+
+This is an offline SDK example, not a model run or a general text interpreter. The host delivers a closed set of synthetic claims and records counts, not replies. Only an SDK host registering `exposure_ok` can execute this definition. Either CLI can `replay` the record to verify its built-in checks and trace, but it trusts the host's evaluator decision and cannot reconstruct the claim, authenticate the ledger or re-evaluate exposure.

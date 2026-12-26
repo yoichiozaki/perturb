@@ -36,7 +36,8 @@ _SIGNALS = ("fail", "timeout", "response_loss")
 @dataclass(frozen=True)
 class Treatments:
     """A candidate's treatment arms by what they showed. ``failed`` counts those
-    that failed with every fault fired and ``missed`` those in which a fault did
+    that failed with every fault fired and every declared change confirmed.
+    ``missed`` counts those in which a fault did
     not fire; a trial whose control did not pass has no treatment. The observed
     failure rate is ``failed / (passed + failed)``."""
 
@@ -50,7 +51,7 @@ class Candidate:
     """One explored fault set, its verdict and the issues of its arms that did
     not pass.
 
-    The verdict is ``violation`` when a treatment failed with every fault fired,
+    The verdict is ``violation`` when a treatment counts toward ``failed``,
     ``passed`` when the run passed, and ``incomplete`` otherwise, including when
     only a control failed. ``evidence`` holds the rows of the first trial that
     shows the verdict: one whose treatment failed for a violation, one with an
@@ -195,24 +196,33 @@ def _missed(row: Trial, size: int) -> bool:
     return any(i.startswith("miss-") for i in row.issues)
 
 
-def _failed(row: Trial, size: int) -> bool:
-    """A treatment that failed with every fault fired: evidence against them."""
-    return row.arm == "treatment" and row.outcome == "Failed" and not _missed(row, size)
+def _failed(row: Trial, size: int, blockers: frozenset[str]) -> bool:
+    """Require injection and any declared change evidence before attribution."""
+    return (
+        row.arm == "treatment"
+        and row.outcome == "Failed"
+        and not _missed(row, size)
+        and blockers.isdisjoint(row.issues)
+    )
 
 
-def _treatments(rows: Sequence[Trial], size: int) -> Treatments:
+def _treatments(
+    rows: Sequence[Trial], size: int, blockers: frozenset[str]
+) -> Treatments:
     treated = [row for row in rows if row.arm == "treatment"]
     return Treatments(
         sum(row.outcome == "Passed" for row in treated),
-        sum(_failed(row, size) for row in treated),
+        sum(_failed(row, size, blockers) for row in treated),
         sum(_missed(row, size) for row in treated),
     )
 
 
-def _evidence(verdict: Verdict, rows: Sequence[Trial], size: int) -> tuple[Trial, ...]:
+def _evidence(
+    verdict: Verdict, rows: Sequence[Trial], size: int, blockers: frozenset[str]
+) -> tuple[Trial, ...]:
     def shows(row: Trial) -> bool:
         if verdict == "violation":
-            return _failed(row, size)
+            return _failed(row, size, blockers)
         return verdict == "passed" or row.outcome != "Passed"
 
     trial = next((r.trial for r in rows if shows(r)), None)
@@ -412,6 +422,12 @@ async def explore(
                     ),
                 )
 
+    blockers = frozenset(
+        f"missing-{n}" for n, c in enumerate(plan.checks, 1) if c.kind == "changed"
+    )
+    if blockers:
+        # An unhandled signal bypasses all probes.
+        blockers = blockers.union(("unhandled",))
     candidates: list[Candidate] = []
     found: list[frozenset[Fault]] = []
     complete = control == "passed"
@@ -442,7 +458,7 @@ async def explore(
             break
         seen.add(frozenset(faults))
         outcome, rows, arms = await execute(replace(plan, faults=faults))
-        treatments = _treatments(rows, len(faults))
+        treatments = _treatments(rows, len(faults), blockers)
         verdict: Verdict = (
             "violation"
             if treatments.failed
@@ -460,7 +476,7 @@ async def explore(
                 faults,
                 verdict,
                 issues,
-                _evidence(verdict, rows, len(faults)),
+                _evidence(verdict, rows, len(faults), blockers),
                 treatments,
             )
         )

@@ -41,6 +41,10 @@ Readers use case-sensitive keys and reject unknown fields. A new required field,
 
 1.9 adds Python's `perturb.adapters.a2a.WireTransport` and C#'s `Perturb.Adapters.A2AWireHandler`, which fail the messages of an Agent2Agent client to named remote agents on its HTTP traffic, and their custom kind `task_failed`, enabled with `perturb.adapters.a2a.INTERVENTIONS` or `A2AWireHandler.Faults` ([ADR 0017](adr/0017-faults-on-a2a-traffic.md)). Exploration offers `task_failed` on every message through them. Definitions, records and `explore.json` keep their shape, and nothing existing changed signature. The scripted models of the reference Agent Framework hosts, which are not shipped, now also read a tool result that contains `failed` as a failure, and the hosts pin `a2a-sdk` 1.4.1, `agent-framework-a2a` 1.0.0b261215 and `httpx` 0.29.0 in Python, and `Microsoft.Agents.AI.A2A` 1.29.0-rc1 and `A2A.AspNetCore` 1.0.0-preview4 in .NET.
 
+### Metric relations (unreleased)
+
+`agrees` and `changed` are opt-in v1 check kinds. They add an optional last `reference` field to Python `Check` and an init-only `Reference` property to C# `Check` without changing its positional constructor. Upgrade both writers and readers before using these checks. Older readers reject unfamiliar check kinds; exporting them to v1alpha1 is an error. No existing record, design or default is reinterpreted. For a comparison rerun both variants with the same new design; old aggregate metrics cannot reconstruct missing observations.
+
 ### Evidence corrections after 1.9 (unreleased)
 
 No experiment definition, run outcome, event, public signature or record shape changes. Readers accept records where a built-in `fail`, `timeout` or `replace` prevented later eligible rules on that call from firing. They still enforce the required prefix. A custom handler's return cannot be reconstructed; see [known limitations](known-limitations.md).

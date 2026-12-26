@@ -1,4 +1,5 @@
 using System.Text.Json;
+using System.Text.Json.Nodes;
 using Xunit;
 
 namespace Perturb.Tests;
@@ -36,7 +37,118 @@ public sealed class ExploreTests
 
     private static Task<string> Ok(CancellationToken _) => Task.FromResult("ok");
 
+    [Fact]
+    public async Task ChangedRequiresObservationEvenForAFailedTreatment()
+    {
+        var runner = Probe(async trial =>
+        {
+            var seen = await trial.ReadAsync("get", Ok, _ => "ok");
+            return new Dictionary<string, int> { ["observed"] = seen == "ok" ? 1 : 0, ["reference"] = 1 };
+        });
+        var plan = runner.Parse("""
+            {"apiVersion":"perturb.dev/v1","name":"probe","target":"probe","trials":1,"seed":0,
+             "hypothesis":"A hook hit alone is insufficient.",
+             "faults":[{"kind":"replace","operation":"get","value":"identical"}],
+             "checks":[{"kind":"changed","metric":"observed","reference":"reference"}]}
+            """);
+        var result = await runner.ExploreAsync(plan, "custom");
+        Assert.Equal("incomplete", result.Verdict);
+        Assert.Equal(["unhandled", "unhandled", "missing-1"], result.Candidates.Select(c => Assert.Single(c.Issues)));
+        Assert.All(result.Candidates, c => Assert.Equal(0, c.Treatments.Failed));
+    }
+
     private static string Conformance(string name) => Repository("conformance", name);
+
+    [Fact]
+    public async Task GroundingAndExposureAreIndependent()
+    {
+        var runner = new Runner(ScenarioRegistry.BuiltIns());
+        var plan = JsonNode.Parse(File.ReadAllText(Repository("experiments", "grounded-policy.json")))!;
+        var vectors = JsonNode.Parse(File.ReadAllText(Conformance("relations.json")))!;
+        foreach (var item in vectors["cases"]!.AsArray().OfType<JsonObject>())
+        {
+            plan["faults"]![0]!["value"] = item["search"]!.GetValue<string>();
+            var design = runner.Parse(plan.ToJsonString());
+            foreach (string variant in new[] { "broken", "fixed" })
+            {
+                var result = await runner.RunAsync(design, variant);
+                Assert.Equal(2 * design.Trials, result.Results.Count);
+                int delivered = item["delivered"]!.GetValue<int>();
+                foreach (var row in result.Results.Where(r => r.Arm == "treatment"))
+                {
+                    Assert.Equal(item[variant]!.AsArray().Select(i => i!.GetValue<string>()), row.Issues);
+                    Assert.Equal(delivered, row.Metrics["delivered"]);
+                    if (variant == "fixed") Assert.Equal(item["citation"]!.GetValue<int>(), row.Metrics["citation"]);
+                    if (delivered == 7) Assert.Equal("Inconclusive", row.Outcome);
+                }
+                Assert.Equal(result, Run.Parse(System.Text.Encoding.UTF8.GetBytes(result.ToJson())));
+                var forged = JsonNode.Parse(result.ToJson())!;
+                forged["results"]![1]!["metrics"]!["delivered"] = delivered == 7 ? 8 : 7;
+                Assert.Throws<FormatException>(() => Run.Parse(System.Text.Encoding.UTF8.GetBytes(forged.ToJsonString())));
+            }
+        }
+    }
+
+    [Fact]
+    public async Task MissingChangeDoesNotHideOrAttributeAKnownFailure()
+    {
+        var runner = Probe(async trial =>
+        {
+            var reply = await trial.ReadAsync("get", Ok);
+            return new Dictionary<string, int> { ["expected"] = 0, ["observed"] = 0, ["answer"] = reply == "ok" ? 0 : 1 };
+        });
+        var plan = Experiment.Create("probe", "probe", "No change evidence.", [new Fault("get", "replace", Value: "other")],
+            [new Check("changed", "observed") { Reference = "expected" }, new Check("agrees", "answer") { Reference = "expected" }]);
+        var result = await runner.RunAsync(plan, "custom");
+        Assert.Equal("violation", result.Verdict);
+        Assert.Equal(["missing-1", "check-2"], result.Results[1].Issues);
+        var search = await runner.ExploreAsync(plan, "custom");
+        Assert.Equal("incomplete", search.Verdict);
+        Assert.Empty(search.Findings);
+    }
+
+    [Theory]
+    [InlineData(null, null, "Inconclusive", "missing-1")]
+    [InlineData(0, null, "Inconclusive", "missing-1")]
+    [InlineData(null, 0, "Inconclusive", "missing-1")]
+    [InlineData(1, 0, "Failed", "check-1")]
+    public async Task UntrustworthyBaselineSuppressesInjection(int? seen, int? healthy, string outcome, string first)
+    {
+        var runner = Probe(async trial =>
+        {
+            await trial.ReadAsync("get", Ok);
+            Dictionary<string, int> metrics = [];
+            if (seen.HasValue) metrics["delivery"] = seen.Value;
+            if (healthy.HasValue) metrics["healthy"] = healthy.Value;
+            return metrics;
+        });
+        var plan = Experiment.Create("probe", "probe", "Control must agree.", [new Fault("get", "fail")],
+            [new Check("changed", "delivery") { Reference = "healthy" }, new Check("agrees", "reply") { Reference = "healthy" }]);
+        var control = Assert.Single((await runner.RunAsync(plan, "custom")).Results);
+        Assert.Equal(("control", outcome), (control.Arm, control.Outcome));
+        Assert.Equal([first, "missing-2"], control.Issues);
+        Assert.DoesNotContain(control.Events, e => e.Kind == "inject");
+    }
+
+    [Fact]
+    public void RelationsAreStrictAndNotLegacyChecks()
+    {
+        var plan = JsonNode.Parse(File.ReadAllText(Repository("experiments", "grounded-policy.json")))!;
+        var design = Experiment.Parse(plan.ToJsonString());
+        Assert.Throws<ArgumentException>(() => design.Definition(version: Experiment.LegacyVersion));
+        plan["apiVersion"] = Experiment.LegacyVersion;
+        Assert.Throws<FormatException>(() => Experiment.Parse(plan.ToJsonString()));
+        plan["apiVersion"] = Experiment.Version;
+        var vectors = JsonNode.Parse(File.ReadAllText(Conformance("relations.json")))!;
+        foreach (var check in vectors["invalid"]!.AsArray())
+        {
+            plan["checks"] = new JsonArray(check!.DeepClone());
+            Assert.Throws<FormatException>(() => Experiment.Parse(plan.ToJsonString()));
+        }
+        foreach (string kind in new[] { "agrees", "changed" })
+            Assert.Throws<FormatException>(() => Experiment.Create("probe", "probe", "Invalid.",
+                [new Fault("get", "fail")], [new Check(kind, "x") { Reference = "x" }]));
+    }
 
     private static string Repository(params string[] parts)
     {

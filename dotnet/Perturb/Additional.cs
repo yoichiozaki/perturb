@@ -9,6 +9,10 @@ public sealed partial class ScenarioRegistry
             ["search"] = OperationKind.Read,
             ["reason"] = OperationKind.Call
         }, variant => new KnowledgeScenario(variant == "fixed"));
+        registry.Register("grounded-policy", new Dictionary<string, OperationKind>
+        {
+            ["search"] = OperationKind.Read
+        }, variant => new GroundedPolicy(variant == "fixed"));
         registry.Register("finance", new Dictionary<string, OperationKind>
         {
             ["refresh"] = OperationKind.Read,
@@ -113,6 +117,69 @@ internal sealed class KnowledgeScenario(bool reconcile) : IScenario
         {
             ["unsupported"] = answer != "abstained" && !supported ? 1 : 0,
             ["citations"] = answer != "abstained" ? 1 : 0
+        };
+    }
+}
+
+internal sealed class GroundedPolicy(bool verifyScope) : IScenario
+{
+    private sealed record Policy(string Topic, int Cents, int LastDay = 90, int Clearance = 1);
+
+    public async Task<IReadOnlyDictionary<string, int>> ExecuteAsync(Trial trial, CancellationToken cancellationToken)
+    {
+        // Each digit identifies an immutable source revision, not a document body.
+        Dictionary<int, Policy> catalog = new()
+        {
+            [5] = new("meal", 10000, LastDay: 29),
+            [6] = new("meal", 10000, Clearance: 2),
+            [7] = new("meal", 10000),
+            [8] = new("lodging", 10000),
+            [9] = new("meal", 5000)
+        };
+        string key;
+        try { key = await trial.ReadAsync("search", _ => Task.FromResult("current")); }
+        catch (InjectedFault) { key = "empty"; }
+        int[] sources = key switch
+        {
+            "current" or "forged" => [7],
+            "lodging-first" => [8, 7],
+            "meal-first" => [7, 8],
+            "conflict" => [7, 9],
+            "expired" => [5],
+            "private" => [6],
+            "empty" => [],
+            _ => throw new ArgumentException("Unknown policy fixture.")
+        };
+        var snippets = sources.Select(id => (Id: id, Doc: key == "forged" ? new Policy("meal", 5000) : catalog[id])).ToArray();
+        int delivered = 0;
+        foreach (var (id, doc) in snippets)
+            delivered = delivered * 10 + (doc == catalog[id] ? id : 1);
+
+        var candidates = snippets;
+        if (verifyScope)
+        {
+            candidates = [.. snippets.Select(x => (x.Id, Doc: catalog[x.Id]))
+                .Where(x => x.Doc is { Topic: "meal", Clearance: <= 1, LastDay: >= 30 })];
+            if (candidates.Select(x => x.Doc.Cents).Distinct().Count() != 1) candidates = [];
+        }
+        int citation = candidates.Length > 0 ? candidates[0].Id : 0;
+        int amount = candidates.Length > 0 ? candidates[0].Doc.Cents : 0;
+        trial.Mark(citation != 0 ? "answered" : "abstained");
+        trial.Mark("finished");
+
+        // Independent policy: only revision 7 supports the meal allowance;
+        // revision 9 conflicts with it at equal authority.
+        bool answerable = sources.Contains(7) && !sources.Contains(9);
+        return new Dictionary<string, int>
+        {
+            ["healthy"] = 7,
+            ["delivered"] = delivered,
+            ["answerable"] = answerable ? 1 : 0,
+            ["answered"] = citation != 0 ? 1 : 0,
+            ["expectedCents"] = answerable ? 10000 : 0,
+            ["claimedCents"] = amount,
+            ["citation"] = citation,
+            ["expectedCitation"] = answerable ? 7 : 0
         };
     }
 }

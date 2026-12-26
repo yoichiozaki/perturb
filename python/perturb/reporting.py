@@ -675,6 +675,17 @@ def explain(row: Trial, design: Experiment) -> str:
                 seen = row.metrics.get(str(c.metric))
                 rule = f"{c.kind} {c.metric} {c.limit}"
                 detail = f"{rule}, observed {seen}" if seen is not None else rule
+            elif c.kind in ("agrees", "changed"):
+                observed = row.metrics.get(str(c.metric), "unknown")
+                reference = row.metrics.get(str(c.reference), "unknown")
+                detail = f"{c.kind} {c.metric}={observed}, reference {c.reference}={reference}"
+                if (
+                    c.kind == "changed"
+                    and row.arm == "treatment"
+                    and isinstance(observed, int)
+                    and observed == reference
+                ):
+                    detail += ", no observed change"
             elif c.kind == "evaluator":
                 detail = f"evaluator {c.name}"
             elif c.kind == "require":

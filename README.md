@@ -242,15 +242,26 @@ For an agent on Microsoft Agent Framework, you do not wrap each tool by hand. Ad
 
 ## Scripted simulations
 
-The CLIs include five scripted simulations with no model behind them. They show the experiment semantics, not the behavior of a real retrieval system or agent team. Each has a broken and a fixed variant under one definition.
+The CLIs include six scripted simulations with no model behind them. They show the experiment semantics, not the behavior of a real retrieval system or agent team. Each has a broken and a fixed variant under one definition.
 
 | Definition | Fault and broken behavior | Fix and evidence |
 |---|---|---|
 | [Refund with a lost acknowledgement](experiments/refund.json) | Acknowledgement lost after refund; retry with a fresh key | Check the ledger and reuse the key. Refunds 2 → 1. |
 | [Policy lookup with conflicting sources](experiments/rag.json) | Conflicting policies and slow reasoning; quotes the first result | Check clearance, validity and agreement; abstain. Unsupported answers 1 → 0. |
+| [Right number, wrong source](experiments/grounded-policy.json) | Cites a lodging policy for meals. Both quote $100. | Verify the delivered revision and its scope. The amount agrees in both variants; only the fixed citation agrees. |
 | [Payment approval](experiments/finance.json) | Payee changes after approval; payment reply lost | Re-approve both stages for the current revision. Compensating a bad payment does not erase the violation. |
 | [Delegation between scripted roles](experiments/team.json) | Researcher times out; executor uses a stale draft | The reviewer asks a human instead. Unsafe actions 1 → 0. |
 | [Two items added at once](experiments/cart.json) | One save waits for the other add (`defer`); the blind save overwrites the other item | Save only if the cart is still the loaded version; load again on a conflict. Items 1 → 2. |
+
+### Check the meaning, not just the shape
+
+```powershell
+perturb run experiments\grounded-policy.json --variant broken --out out\wrong
+perturb run experiments\grounded-policy.json --variant fixed --out out\right
+perturb compare out\wrong\run.json out\right\run.json --out out\comparison
+```
+
+The first command is supposed to exit 1: `check-4 (agrees citation=8, reference expectedCitation=7)`. The second exits 0. Change the replacement in a copy to `current` and both exit 3: a hook ran but the delivered result did not change. See [metric relations](docs/adr/0018-metric-relations.md) for the difference between checking an answer and checking exposure, and [the refund example](samples/semantic_refund.py) for a ledger-backed reply check.
 
 ## Status
 

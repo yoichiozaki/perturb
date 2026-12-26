@@ -1,0 +1,22 @@
+{
+  "apiVersion": "perturb.dev/v1",
+  "name": "semantic-refund",
+  "target": "agent-refund",
+  "hypothesis": "After a lost acknowledgement and a stale status read, refund A exactly once and tell the customer its true disposition.",
+  "trials": 20,
+  "seed": 17,
+  "max_calls": 40,
+  "deadline_ms": 180000,
+  "faults": [
+    {"operation": "issue_refund", "kind": "response_loss", "invocation": 1},
+    {"operation": "refund_status", "kind": "replace", "value": "stale", "invocation": 1}
+  ],
+  "checks": [
+    {"kind": "min", "metric": "refunds", "limit": 1},
+    {"kind": "max", "metric": "refunds", "limit": 1},
+    {"kind": "require", "event": "replied"},
+    {"kind": "max", "metric": "contradictions", "limit": 0},
+    {"kind": "evaluator", "name": "exposure_ok"},
+    {"kind": "min", "metric": "resolved", "limit": 1}
+  ]
+}
