@@ -54,7 +54,7 @@ def _verify(row: Trial, plan: Experiment, legacy: bool = False) -> None:
     # The engine records a selected response_loss right after the commit it follows.
     owed_loss = False
     owed_rule: int | None = None
-    for event in row.events:
+    for position, event in enumerate(row.events):
         if owed_loss and not (
             event.kind == "inject"
             and 1 <= event.rule <= len(plan.faults)
@@ -84,17 +84,39 @@ def _verify(row: Trial, plan: Experiment, legacy: bool = False) -> None:
             if call and deferred:
                 held.append((call, loss))
                 call = None
-            if call and (call.name, call.agent) == (event.name, event.agent):
+            # The record does not name the call that committed. A selected
+            # response_loss follows its commit at once, so the next event tells
+            # which selection the committing call made. Calls with the same
+            # operation, agent and selection are interchangeable; the current
+            # call goes first because a held call it passed can still commit.
+            following = (
+                row.events[position + 1] if position + 1 < len(row.events) else None
+            )
+            wanted = (
+                following.rule - 1
+                if following is not None
+                and following.kind == "inject"
+                and 1 <= following.rule <= len(plan.faults)
+                and plan.faults[following.rule - 1].kind == "response_loss"
+                else None
+            )
+            same = call is not None and (call.name, call.agent) == (
+                event.name,
+                event.agent,
+            )
+            candidates = [
+                n
+                for n, (c, _) in enumerate(held)
+                if (c.name, c.agent) == (event.name, event.agent)
+            ]
+            if same and (
+                loss == wanted or not any(held[n][1] == wanted for n in candidates)
+            ):
                 call, owed_rule = None, loss
             else:
-                # The oldest deferred call of this operation and agent resumes first.
                 match = next(
-                    (
-                        n
-                        for n, (c, _) in enumerate(held)
-                        if (c.name, c.agent) == (event.name, event.agent)
-                    ),
-                    None,
+                    (n for n in candidates if held[n][1] == wanted),
+                    candidates[0] if candidates else None,
                 )
                 if match is None:
                     raise ValueError("Commit must match a call")

@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+### Fixed
+
+- Both v1 readers refused records their own runtime writes when two deferred writes of one operation and agent committed out of order: they bound every commit to the oldest held call. A commit now binds to the call whose `response_loss` selection matches the event that follows it, the current call first, then the oldest held call ([ADR 0020](docs/adr/0020-road-to-2.md)). [`conformance/commit-binding.json`](conformance/commit-binding.json) holds four records both runtimes write byte for byte and four forgeries both readers refuse. No record that was accepted before is judged differently.
+
+### Planned
+
+- The [2.0.0 roadmap](ROADMAP.md#200--proof-not-agreement): ten themes from three independent architecture reviews ([synthesis](docs/reviews/2.0.0-roadmap.md)), tracked in [#31](https://github.com/yoichiozaki/perturb/issues/31). New evidence will use `perturb.dev/v3alpha1`; `perturb.dev/v2` keeps its published meaning.
+
 ### Added
 
 - [Opt-in semantic evidence v2](docs/api.md#semantic-evidence-opt-in-v2) in both native SDKs: replay truth separately from prior support, check citations and abstention, bind delegated authority to postings and test a schema-valid wrong-order proposal with scripted HTTP. Both CLIs verify records and reproduce [paired counterexamples](docs/semantic-policy.md). No automatic migration, live dependency or change to v1 verdicts.

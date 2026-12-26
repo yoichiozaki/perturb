@@ -254,15 +254,25 @@ public sealed record Run(string ApiVersion, string Name, string Target, string V
                     held.Add((call, loss));
                     call = null;
                 }
-                if (call != null && call.Name == e.Name && call.Agent == e.Agent)
+                // The record does not name the call that committed. A selected response_loss follows its commit at
+                // once, so the next event tells which selection the committing call made. Calls with the same
+                // operation, agent and selection are interchangeable; the current call goes first because a held
+                // call it passed can still commit.
+                var following = sequence < row.Events.Count ? row.Events[sequence] : null;
+                int? wanted = following is { Kind: "inject" } && following.Rule >= 1 && following.Rule <= plan.Faults.Count
+                    && plan.Faults[following.Rule - 1].Kind == "response_loss" ? following.Rule - 1 : null;
+                bool same = call != null && call.Name == e.Name && call.Agent == e.Agent;
+                List<int> candidates = [];
+                for (int n = 0; n < held.Count; n++)
+                    if (held[n].Call.Name == e.Name && held[n].Call.Agent == e.Agent) candidates.Add(n);
+                if (same && (loss == wanted || !candidates.Any(n => held[n].Loss == wanted)))
                 {
                     call = null;
                     owedRule = loss;
                 }
                 else
                 {
-                    // The oldest deferred call of this operation and agent resumes first.
-                    int match = held.FindIndex(h => h.Call.Name == e.Name && h.Call.Agent == e.Agent);
+                    int match = candidates.Count == 0 ? -1 : candidates.FirstOrDefault(n => held[n].Loss == wanted, candidates[0]);
                     if (match < 0) throw new FormatException("Commit without a matching dispatch.");
                     // An intervening non-deferred call must have finished before a held call resumed.
                     call = null;

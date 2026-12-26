@@ -1236,6 +1236,64 @@ def test_deferred_write_response_loss_v1_entry_snapshot_behavior():
     assert [e.agent for e in losses] == ["add_milk", "add_tea"]
 
 
+def _binding_workload(commits: set[int]):
+    async def workload(s):
+        postings = []
+
+        async def attempt(n: int) -> None:
+            async def post():
+                if n not in commits:
+                    return Receipt(False, False)
+                postings.append(n)
+                return Receipt(True, True)
+
+            try:
+                await s.write("post", post, agent="worker")
+            except Injected:
+                pass
+
+        await s.gather(lambda: attempt(1), lambda: attempt(2))
+        return {"postings": len(postings)}
+
+    return workload
+
+
+def test_commit_binds_to_the_attempt_whose_selection_follows_it():
+    # Two deferred writes of one operation and agent: the record does not name
+    # the committing attempt, so the reader must not assume the older one.
+    from perturb.reporting import _read_document
+
+    vector = json.loads((ROOT / "conformance/commit-binding.json").read_bytes())
+    assert sum(c["valid"] for c in vector["cases"]) == 4
+    for case in vector["cases"]:
+        if not case["valid"]:
+            with pytest.raises(ValueError):
+                _read_document(case["record"])
+            continue
+        _read_document(case["record"])
+        plan = Experiment(
+            "commit-binding",
+            "ledger",
+            "A commit binds to the attempt that made it.",
+            (
+                Fault("post", "defer", agent="worker", limit=case["defer_limit"]),
+                Fault("post", "response_loss", invocation=case["loss_invocation"]),
+            ),
+            (Check("max", "postings", 2),),
+            trials=1,
+        )
+        result = asyncio.run(
+            run(
+                plan,
+                _binding_workload(set(case["commits"])),
+                target="ledger",
+                operations={"post": "write"},
+            )
+        )
+        document = json.loads(json.dumps(result.document()))
+        assert document["results"] == case["record"]["results"], case["name"]
+
+
 def test_readers_reject_impossible_commits_evaluators_unhandled_and_schema_violations(
     tmp_path,
 ):

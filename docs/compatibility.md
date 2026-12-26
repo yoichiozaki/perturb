@@ -54,6 +54,10 @@ No experiment definition, run outcome, event, public signature or record shape c
 
 Regenerate derived explorations rather than editing them. With passing controls but no candidates, `complete` can be true but the verdict changes from `passed` to `incomplete` (exit 3). The exploration schema rejects an empty pass. If a signal escaped before all candidate rules fired, that treatment now counts as missed, not failed for the combination. This can remove a finding and expose candidates previously pruned. The underlying failed arm remains `unhandled`. CI must check the verdict, not just `complete` or the absence of findings.
 
+### Commit binding (unreleased)
+
+No definition, event, outcome, signature or record shape changes. Readers now accept a valid record in which a younger held call of an operation and agent committed, or in which the current call did not commit and a held call did; earlier readers refused it. They bind a commit to the call whose `response_loss` selection matches the following event. A record accepted before is judged identically: the binding chosen for every commit is the same. Two calls with the same operation, agent and selection remain indistinguishable in v1; [`perturb.dev/v3alpha1`](adr/0020-road-to-2.md) will record the attempt.
+
 ## Migrating from 0.1.0
 
 1. Old definitions run unchanged. A `v1alpha1` definition executes under v1 with the default 300,000 ms deadline and produces a v1 record. `perturb validate` marks it as legacy.

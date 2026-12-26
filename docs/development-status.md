@@ -171,6 +171,12 @@ The [live acceptance check](reviews/1.1.0.md#live-acceptance-check-2026-12-26) f
 
 [Semantic evidence](reviews/1.11.0.md) is opt-in. On Windows, 65 shared CLI cases matched in both directions; the two paired transformations both fail under the broken workflow and pass under the correction. The proposal path uses real SDK parsers but scripted responses, not a live model. `python scripts/qualify.py` passed in 939 seconds (825 tests, 10 mutation controls). Next: [distinguish overlapping attempts](../ROADMAP.md#fault-model-next-acceptance-tests) before extending the serialized effect model.
 
+## 2.0 progress
+
+Three independent architecture reviews produced the [2.0.0 roadmap](../ROADMAP.md#200--proof-not-agreement) ([synthesis](reviews/2.0.0-roadmap.md), [ADR 0020](adr/0020-road-to-2.md), epic [#31](https://github.com/yoichiozaki/perturb/issues/31) with themes #32–#41).
+
+1.12, first slice: both v1 readers refused records their own runtime writes when a younger deferred write of one operation and agent committed. The commit now binds to the call whose `response_loss` selection matches the next event. [`conformance/commit-binding.json`](../conformance/commit-binding.json): both runtimes write the four valid records byte for byte; both readers accept them and refuse four forgeries; the pre-fix readers refused three of the four valid records (Python and C#, checked locally). Next test: record the attempt in `perturb.dev/v3alpha1` so two calls with identical selections can be told apart (#33).
+
 ## Resume here
 
 1. Read [AGENTS.md](../AGENTS.md), the [known limitations](known-limitations.md), the [1.0.0 reviews](reviews/1.0.0.md) and the review logs for [1.1](reviews/1.1.0.md), [1.2](reviews/1.2.0.md), [1.3](reviews/1.3.0.md), [1.4](reviews/1.4.0.md), [1.5](reviews/1.5.0.md), [1.6](reviews/1.6.0.md), [1.7](reviews/1.7.0.md), [1.8](reviews/1.8.0.md) and [1.9](reviews/1.9.0.md).

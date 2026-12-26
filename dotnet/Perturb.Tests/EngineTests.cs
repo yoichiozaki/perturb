@@ -995,6 +995,59 @@ public sealed class EngineTests
     }
 
     [Fact]
+    public async Task CommitBindsToTheAttemptWhoseSelectionFollowsIt()
+    {
+        // Two deferred writes of one operation and agent: the record does not name the committing attempt, so the
+        // reader must not assume the older one.
+        var dir = new DirectoryInfo(AppContext.BaseDirectory);
+        while (dir != null && !File.Exists(Path.Combine(dir.FullName, "conformance", "commit-binding.json")))
+            dir = dir.Parent;
+        Assert.NotNull(dir);
+        var vector = JsonNode.Parse(File.ReadAllBytes(Path.Combine(dir.FullName, "conformance", "commit-binding.json")))!;
+        var cases = vector["cases"]!.AsArray();
+        Assert.Equal(4, cases.Count(c => c!["valid"]!.GetValue<bool>()));
+        foreach (var c in cases)
+        {
+            byte[] record = Encoding.UTF8.GetBytes(c!["record"]!.ToJsonString());
+            if (!c["valid"]!.GetValue<bool>())
+            {
+                Assert.Throws<FormatException>(() => Run.Parse(record));
+                continue;
+            }
+            Run.Parse(record);
+            var commits = c["commits"]!.AsArray().Select(n => n!.GetValue<int>()).ToHashSet();
+            var registry = new ScenarioRegistry();
+            registry.Register("ledger", new Dictionary<string, OperationKind> { ["post"] = OperationKind.Write },
+                _ => new Lambda(async (t, ct) =>
+                {
+                    int postings = 0;
+                    async Task Attempt(int n, CancellationToken token)
+                    {
+                        try
+                        {
+                            await t.WriteAsync("post", _ =>
+                            {
+                                if (!commits.Contains(n)) return Task.FromResult(new Receipt<bool>(false, false));
+                                Interlocked.Increment(ref postings);
+                                return Task.FromResult(new Receipt<bool>(true, true));
+                            }, "worker");
+                        }
+                        catch (InjectedFault) { }
+                    }
+                    await t.GatherAsync(token => Attempt(1, token), token => Attempt(2, token));
+                    return new Dictionary<string, int> { ["postings"] = postings };
+                }));
+            var plan = Experiment.Create("commit-binding", "ledger", "A commit binds to the attempt that made it.",
+                [new Fault("post", "defer", "worker", Limit: c["defer_limit"]!.GetValue<int>()),
+                 new Fault("post", "response_loss", Invocation: c["loss_invocation"]!.GetValue<int>())],
+                [new Check("max", "postings", 2)], trials: 1);
+            var run = await new Runner(registry).RunAsync(plan);
+            Assert.True(JsonNode.DeepEquals(c["record"]!["results"], JsonNode.Parse(run.ToJson())!["results"]),
+                c["name"]!.GetValue<string>());
+        }
+    }
+
+    [Fact]
     public async Task ReadersEnforceStructuralCapStrictDtoDelayDeadlineAndTraceInvariants()
     {
         // Pre-decode structural amplification cap (NEON-02).
