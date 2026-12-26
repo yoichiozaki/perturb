@@ -1,0 +1,335 @@
+using System.Collections.Frozen;
+using System.Net;
+using System.Text;
+using System.Text.Json;
+using System.Text.Json.Nodes;
+
+namespace Perturb.Adapters;
+
+/// <summary>
+/// Faults on the HTTP traffic of an Agent2Agent (A2A) client that delegates tasks to remote agents over JSON-RPC: every
+/// message the client sends to a remote agent that the host names becomes an invocation of that agent's operation, so
+/// the client's own error handling, and the framework's mapping of the reply to the model, meet the faults. It is the
+/// C# counterpart of Python's <c>perturb.adapters.a2a.WireTransport</c> and needs no A2A package: it reads the
+/// JSON-RPC binding of A2A protocol 1.0.
+/// </summary>
+/// <remarks>
+/// The agents map the URL of each remote agent's JSON-RPC endpoint, as its agent card states it, to the operation that a
+/// message to it invokes; the scheme, host, port and path must match, apart from a trailing slash. Each operation must
+/// be registered, a <see cref="OperationKind.Write"/> needs a commit probe, and fixtures answer only reads. A message is
+/// a <c>SendMessage</c> or <c>SendStreamingMessage</c> request of protocol 1.0. A message of protocol 0.3, or a JSON-RPC
+/// batch with a message, to one of the agents ends the arm as Infrastructure Error. Every other request, response and
+/// stream passes unobserved, including the agent card and the task methods. A message's response, including the whole
+/// event stream of a streaming message, is read before it is returned, so a write's commit probe runs after the remote
+/// agent has answered. <c>fail</c>, and any custom kind that fails, does not send the message and answers 500, as a
+/// failing agent or gateway does. <c>timeout</c> does not send it and throws <see cref="TaskCanceledException"/> with an
+/// inner <see cref="TimeoutException"/>, the shape <see cref="HttpClient"/> uses for its own timeout.
+/// <c>response_loss</c> sends it and, after the write commits, throws <see cref="HttpRequestException"/> with
+/// <see cref="HttpRequestError.ResponseEnded"/>, as when the connection drops before the response. <c>delay</c> waits
+/// and then sends it. <c>replace</c> does not send it and answers with a message from the agent: a fixture's answer that
+/// is a <see cref="JsonObject"/> is the JSON-RPC result itself, <c>{"message": ...}</c> or <c>{"task": ...}</c>; any
+/// other answer, or the fault's label without a fixture, is the single text part of the agent's message, a string as it
+/// is and other values as compact JSON. <c>task_failed</c>, enabled by <see cref="Faults"/>, does not send the message
+/// and answers that the agent failed the task: a task in <c>TASK_STATE_FAILED</c> whose status message says
+/// <c>Perturb injected task_failed</c> and whose history holds the message, as the A2A Python SDK's server reports a
+/// failed task. A streaming message gets the answer as a stream of one event.
+/// </remarks>
+public sealed class A2AWireHandler : DelegatingHandler
+{
+    private const string TaskFailed = "task_failed";
+    private const string FailedText = "Perturb injected task_failed";
+    private const string Streaming = "SendStreamingMessage";
+
+    private static readonly FrozenSet<string> Offers = FrozenSet.Create(StringComparer.Ordinal, TaskFailed);
+    private static readonly FrozenSet<string> Sends = FrozenSet.Create(StringComparer.Ordinal, "SendMessage", Streaming);
+    private static readonly FrozenSet<string> Legacy = FrozenSet.Create(StringComparer.Ordinal, "message/send", "message/stream");
+
+    // The message in flight in this async flow, which the task_failed handler checks.
+    private sealed class Call(string operation)
+    {
+        public string Operation { get; } = operation;
+    }
+
+    private static readonly AsyncLocal<Call?> Calling = new();
+
+    /// <summary>Pass to the <see cref="Runner"/>, with any others, to enable <c>task_failed</c>.</summary>
+    public static IReadOnlyDictionary<string, FaultHandler> Faults { get; } = new Dictionary<string, FaultHandler>
+    {
+        [TaskFailed] = FailTask,
+    };
+
+    private readonly Trial trial;
+    private readonly Dictionary<string, string> endpoints = new(StringComparer.Ordinal);
+    private readonly IReadOnlyDictionary<string, Func<CancellationToken, ValueTask<object?>>> commits;
+    private readonly IReadOnlyDictionary<string, Func<string, JsonElement, JsonNode?>> fixtures;
+    private readonly string agent;
+
+    /// <summary>
+    /// Observe the messages that pass to <paramref name="inner"/> for <paramref name="agents"/>, which map each remote
+    /// agent's URL to its operation. A commit probe returns the current version of the system of record; a write
+    /// commits only when that version changes during the message. A fixture answers a replaced read for the fault's
+    /// label and the A2A message that was sent.
+    /// </summary>
+    /// <exception cref="ArgumentException">No agent is named, an agent's URL is not an absolute http or https URL or is
+    /// named twice, an agent's operation is not registered, an observed write has no commit probe, or a fixture names an
+    /// operation that is not a read.</exception>
+    public A2AWireHandler(Trial trial, HttpMessageHandler inner, IReadOnlyDictionary<string, string> agents,
+        IReadOnlyDictionary<string, Func<CancellationToken, ValueTask<object?>>>? commits = null,
+        IReadOnlyDictionary<string, Func<string, JsonElement, JsonNode?>>? fixtures = null, string agent = "agent")
+        : base(inner)
+    {
+        ArgumentNullException.ThrowIfNull(trial);
+        ArgumentNullException.ThrowIfNull(agents);
+        commits ??= new Dictionary<string, Func<CancellationToken, ValueTask<object?>>>();
+        fixtures ??= new Dictionary<string, Func<string, JsonElement, JsonNode?>>();
+        if (agents.Count == 0) throw new ArgumentException("Name at least one A2A agent and its operation.", nameof(agents));
+        foreach (var (url, operation) in agents)
+        {
+            if (!Uri.TryCreate(url, UriKind.Absolute, out var uri) || (uri.Scheme != Uri.UriSchemeHttp && uri.Scheme != Uri.UriSchemeHttps))
+                throw new ArgumentException($"An A2A agent needs an absolute http or https URL, not '{url}'.", nameof(agents));
+            if (!endpoints.TryAdd(Endpoint(uri), operation))
+                throw new ArgumentException($"A2A agent '{url}' is named twice.", nameof(agents));
+            if (!trial.Operations.ContainsKey(operation))
+                throw new ArgumentException($"A2A agent '{url}' invokes '{operation}', which is not registered.", nameof(agents));
+        }
+        var missing = endpoints.Values.Distinct(StringComparer.Ordinal)
+            .Where(o => trial.Operations[o] == OperationKind.Write && !commits.ContainsKey(o))
+            .Order(StringComparer.Ordinal).ToArray();
+        if (missing.Length > 0)
+            throw new ArgumentException($"Provide a commit probe for {string.Join(", ", missing)}.", nameof(commits));
+        foreach (var name in fixtures.Keys.Order(StringComparer.Ordinal))
+        {
+            if (!trial.Operations.TryGetValue(name, out var kind))
+                throw new ArgumentException($"A fixture needs a Read operation; '{name}' is not registered.", nameof(fixtures));
+            if (kind != OperationKind.Read)
+                throw new ArgumentException($"A fixture needs a Read operation; '{name}' is a {kind}.", nameof(fixtures));
+        }
+        this.trial = trial;
+        this.commits = commits;
+        this.fixtures = fixtures;
+        this.agent = Experiment.ValidateLabel(agent);
+    }
+
+    // An endpoint as the scheme, host, port and path, without a trailing slash.
+    private static string Endpoint(Uri uri) =>
+        $"{uri.Scheme}://{uri.Host.ToLowerInvariant()}:{uri.Port}{uri.AbsolutePath.TrimEnd('/')}";
+
+    protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request,
+        CancellationToken cancellationToken)
+    {
+        if (request.RequestUri is not { IsAbsoluteUri: true } uri || !endpoints.TryGetValue(Endpoint(uri), out var name))
+            return await base.SendAsync(request, cancellationToken).ConfigureAwait(false);
+        var found = await MessageAsync(request, cancellationToken).ConfigureAwait(false);
+        if (found is null) return await base.SendAsync(request, cancellationToken).ConfigureAwait(false);
+        var (id, method, message, shape) = found.Value;
+        if (shape == Shape.Batch)
+            throw trial.Fail(new InvalidOperationException("A JSON-RPC batch that sends an A2A message is not supported."));
+        if (shape == Shape.Legacy)
+            throw trial.Fail(new InvalidOperationException("A2A protocol 0.3 is not supported; send messages with " +
+                "protocol 1.0's SendMessage or SendStreamingMessage."));
+        Calling.Value = new Call(name);
+        try
+        {
+            return await DispatchAsync(request, id, method, name, message, cancellationToken).ConfigureAwait(false);
+        }
+        catch (InjectedFault fault) when (fault.Kind == "timeout")
+        {
+            throw new TaskCanceledException("Perturb injected a request timeout.",
+                new TimeoutException("Perturb injected a request timeout."));
+        }
+        catch (InjectedFault fault) when (fault.Kind == "response_loss")
+        {
+            throw new HttpRequestException(HttpRequestError.ResponseEnded,
+                "Perturb injected response_loss: the connection closed before the response.");
+        }
+        catch (InjectedFault fault) when (fault.Kind == TaskFailed)
+        {
+            return Reply(request, id, method, Failed(message));
+        }
+        catch (InjectedFault fault)
+        {
+            return new HttpResponseMessage(HttpStatusCode.InternalServerError)
+            {
+                RequestMessage = request,
+                Content = new StringContent($"Perturb injected {fault.Kind}", Encoding.UTF8, "text/plain"),
+            };
+        }
+        finally
+        {
+            Calling.Value = null;
+        }
+    }
+
+    private Task<HttpResponseMessage> DispatchAsync(HttpRequestMessage request, JsonElement id, string method,
+        string name, JsonElement message, CancellationToken cancellationToken)
+    {
+        async Task<HttpResponseMessage> Send(CancellationToken token)
+        {
+            using var linked = CancellationTokenSource.CreateLinkedTokenSource(token, cancellationToken);
+            var response = await base.SendAsync(request, linked.Token).ConfigureAwait(false);
+            try
+            {
+                await response.Content.LoadIntoBufferAsync(linked.Token).ConfigureAwait(false);
+            }
+            catch
+            {
+                response.Dispose();
+                throw;
+            }
+            return response;
+        }
+
+        switch (trial.Operations[name])
+        {
+            case OperationKind.Write:
+                var probe = commits[name];
+                return trial.WriteAsync(name, async token =>
+                {
+                    var before = await probe(token).ConfigureAwait(false);
+                    var response = await Send(token).ConfigureAwait(false);
+                    var after = await probe(token).ConfigureAwait(false);
+                    return new Receipt<HttpResponseMessage>(response, !Equals(before, after));
+                }, agent, Offers);
+            case OperationKind.Read:
+                var fixture = fixtures.GetValueOrDefault(name);
+                return trial.ReadAsync(name, Send, label => Reply(request, id, method,
+                    Answer(message, fixture is null ? JsonValue.Create(label) : fixture(label, message))), agent, Offers);
+            default:
+                return trial.CallAsync(name, Send, agent, Offers);
+        }
+    }
+
+    private static ValueTask<FaultEffect> FailTask(FaultContext context, CancellationToken cancellationToken)
+    {
+        var call = Calling.Value;
+        if (call is null || call.Operation != context.Fault.Operation)
+            throw new InvalidOperationException("Fault kind 'task_failed' acts on a message to a remote A2A agent, so " +
+                $"'{context.Fault.Operation}' must be the operation of an agent that an A2AWireHandler observes.");
+        return ValueTask.FromResult(FaultEffect.Fail);
+    }
+
+    private enum Shape
+    {
+        Message,
+        Batch,
+        Legacy,
+    }
+
+    // The id, method and A2A message of a request that sends one, or null; the shape marks a batch or protocol 0.3.
+    private static async Task<(JsonElement Id, string Method, JsonElement Message, Shape Shape)?> MessageAsync(
+        HttpRequestMessage request, CancellationToken cancellationToken)
+    {
+        if (request.Method != HttpMethod.Post || request.Content is null) return null;
+        var body = await request.Content.ReadAsByteArrayAsync(cancellationToken).ConfigureAwait(false);
+        JsonElement root;
+        try
+        {
+            using var document = JsonDocument.Parse(body);
+            root = document.RootElement.Clone();
+        }
+        catch (JsonException)
+        {
+            return null;
+        }
+        if (root.ValueKind == JsonValueKind.Array)
+        {
+            foreach (var item in root.EnumerateArray())
+                if (MethodOf(item) is { } m && (Sends.Contains(m) || Legacy.Contains(m)))
+                    return (default, "", default, Shape.Batch);
+            return null;
+        }
+        var method = MethodOf(root);
+        if (method is not null && Legacy.Contains(method)) return (default, method, default, Shape.Legacy);
+        if (method is null || !Sends.Contains(method) || !root.TryGetProperty("id", out var id)) return null;
+        var message = root.TryGetProperty("params", out var parameters) && parameters.ValueKind == JsonValueKind.Object &&
+            parameters.TryGetProperty("message", out var given) && given.ValueKind == JsonValueKind.Object
+            ? given
+            : EmptyObject;
+        return (id, method, message, Shape.Message);
+    }
+
+    private static string? MethodOf(JsonElement message) =>
+        message.ValueKind == JsonValueKind.Object && message.TryGetProperty("method", out var method) &&
+        method.ValueKind == JsonValueKind.String
+            ? method.GetString()
+            : null;
+
+    private static readonly JsonElement EmptyObject = JsonDocument.Parse("{}").RootElement.Clone();
+
+    private static string NewId() => Guid.NewGuid().ToString("N");
+
+    private static string? Text(JsonElement message, string property) =>
+        message.TryGetProperty(property, out var value) && value.ValueKind == JsonValueKind.String &&
+        value.GetString() is { Length: > 0 } text
+            ? text
+            : null;
+
+    // The result of a replaced message: an object as it is, anything else as the text of the agent's message.
+    private static JsonObject Answer(JsonElement message, JsonNode? answer)
+    {
+        if (answer is JsonObject result) return (JsonObject)result.DeepClone();
+        var reply = new JsonObject
+        {
+            ["messageId"] = NewId(),
+            ["role"] = "ROLE_AGENT",
+            ["parts"] = new JsonArray(new JsonObject
+            {
+                ["text"] = answer is JsonValue value && value.TryGetValue<string>(out var text)
+                    ? text
+                    : answer?.ToJsonString() ?? "null",
+            }),
+        };
+        if (message.TryGetProperty("contextId", out var context) && context.ValueKind == JsonValueKind.String)
+            reply["contextId"] = context.GetString();
+        return new JsonObject { ["message"] = reply };
+    }
+
+    // The result of a task that the agent failed: the message's task, or a new one, with the message in its history.
+    private static JsonObject Failed(JsonElement message)
+    {
+        var task = Text(message, "taskId") ?? NewId();
+        var context = Text(message, "contextId") ?? NewId();
+        var asked = JsonNode.Parse(message.GetRawText())!.AsObject();
+        asked["contextId"] = context;
+        asked["taskId"] = task;
+        return new JsonObject
+        {
+            ["task"] = new JsonObject
+            {
+                ["id"] = task,
+                ["contextId"] = context,
+                ["status"] = new JsonObject
+                {
+                    ["state"] = "TASK_STATE_FAILED",
+                    ["message"] = new JsonObject
+                    {
+                        ["messageId"] = NewId(),
+                        ["contextId"] = context,
+                        ["taskId"] = task,
+                        ["role"] = "ROLE_AGENT",
+                        ["parts"] = new JsonArray(new JsonObject { ["text"] = FailedText }),
+                    },
+                },
+                ["history"] = new JsonArray(asked),
+            },
+        };
+    }
+
+    // A JSON-RPC response with the result: a stream of one event for a streaming message.
+    private static HttpResponseMessage Reply(HttpRequestMessage request, JsonElement id, string method, JsonObject result)
+    {
+        var envelope = new JsonObject
+        {
+            ["jsonrpc"] = "2.0",
+            ["id"] = JsonNode.Parse(id.GetRawText()),
+            ["result"] = result,
+        }.ToJsonString();
+        return new HttpResponseMessage(HttpStatusCode.OK)
+        {
+            RequestMessage = request,
+            Content = method == Streaming
+                ? new StringContent($"data: {envelope}\n\n", Encoding.UTF8, "text/event-stream")
+                : new StringContent(envelope, Encoding.UTF8, "application/json"),
+        };
+    }
+}

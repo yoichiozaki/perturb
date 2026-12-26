@@ -133,6 +133,16 @@ The [1.8 review log](reviews/1.8.0.md) records each item as it closes.
 | 1.8.2 Lost connections | Done | A lost reply or timeout ends Agent Framework Python's MCP connection for the rest of the run, which hides the broken variant's second refund in `ack-loss` and leaves `stale-status` Not Exercised; the .NET client fails only the call. The gate requires no tool call after the injection on the Python wire host ([lost connections](integrations.md#lost-connections)). |
 | 1.8.3 Lost sessions | Done | [`session-lost.json`](../integrations/agents/session-lost.json) on both wire hosts, stateless and with `--sessions`, both APIs: stateless clients report an error; Agent Framework Python with sessions sends the refund again on a new session, so the guarded variant refunds twice; the .NET client keeps the lost session and no tool works after it ([lost sessions](integrations.md#lost-sessions)). |
 
+## 1.9 progress
+
+The [1.9 review log](reviews/1.9.0.md) records each item as it closes.
+
+| Roadmap item | State | Evidence |
+|---|---|---|
+| 1.9.1 A2A on the wire | Done | [ADR 0017](adr/0017-faults-on-a2a-traffic.md). Python `perturb.adapters.a2a.WireTransport` and C# `A2AWireHandler` fail messages to named remote agents on the A2A client's HTTP traffic, including the new kind `task_failed`; both suites run the 14 requests of [`conformance/a2a-wire.json`](../conformance/a2a-wire.json). |
+| 1.9.2 Delegating hosts | Done | `--tools a2a --instrument wire` delegates each refund tool to a remote agent in process, through the framework's own A2A client. `conformance/adapters.py` runs both A2A hosts on both APIs, 26 hosts in all, with the records and exploration findings of the function-tool hosts; a malformed call never reaches the wire ([agents that call agents](integrations.md#agents-that-call-agents)). |
+| 1.9.3 Failed delegations | Done | [`task-failed.json`](../integrations/agents/task-failed.json) on both A2A hosts, both APIs: Agent Framework Python passes the model its own request for a failed task, so no variant refunds and every variant fails; the .NET client passes the status message, and every variant refunds once ([failed delegations](integrations.md#failed-delegations)). |
+
 ## Open items
 
 Before publishing the packages:
@@ -143,7 +153,7 @@ Engineering work is planned in the [roadmap](../ROADMAP.md): live runs of the ne
 
 ## Resume here
 
-1. Read [AGENTS.md](../AGENTS.md), the [known limitations](known-limitations.md), the [1.0.0 reviews](reviews/1.0.0.md) and the review logs for [1.1](reviews/1.1.0.md), [1.2](reviews/1.2.0.md), [1.3](reviews/1.3.0.md), [1.4](reviews/1.4.0.md), [1.5](reviews/1.5.0.md), [1.6](reviews/1.6.0.md), [1.7](reviews/1.7.0.md) and [1.8](reviews/1.8.0.md).
+1. Read [AGENTS.md](../AGENTS.md), the [known limitations](known-limitations.md), the [1.0.0 reviews](reviews/1.0.0.md) and the review logs for [1.1](reviews/1.1.0.md), [1.2](reviews/1.2.0.md), [1.3](reviews/1.3.0.md), [1.4](reviews/1.4.0.md), [1.5](reviews/1.5.0.md), [1.6](reviews/1.6.0.md), [1.7](reviews/1.7.0.md), [1.8](reviews/1.8.0.md) and [1.9](reviews/1.9.0.md).
 2. Run `python scripts/qualify.py` from a virtual environment. Every gate must pass before a commit. If your pip configuration delays new releases (for example `uploaded-prior-to`), set `PIP_CONFIG_FILE` to the null device for the run: the locks pin exact artifacts by hash.
 3. For a live batch, commit first, then run `integrations/agents/live.py` once per deployment and regenerate the tables with `integrations/agents/table.py --write README.md docs/integrations.md`.
 4. Pick the next roadmap item and write its exit test first.

@@ -17,6 +17,7 @@ CS = ROOT / "dotnet/Perturb"
 BASELINE = ROOT / "conformance/api.json"
 # Each optional adapter may import only the standard library, the core and its vendor.
 ADAPTERS = {
+    "a2a": set(),
     "agent_framework": {"agent_framework"},
     "mcp": set(),
     "tools": set(),

@@ -21,7 +21,12 @@ no socket, and Agent Framework opens and owns the connection; ``--sessions`` ser
 the session-based protocol that servers before 2026-07-28 speak. With
 ``--instrument wire`` Perturb observes the tool calls on that HTTP traffic instead of
 wrapping any tool, so the MCP client's own transport, session and error handling meet
-the faults. ``--transcript FILE`` writes the tool results the scripted model read.
+the faults. ``--tools a2a`` makes each tool a remote agent in the same process, served
+with the A2A Python SDK, and the agent delegates to them through Agent Framework's
+A2A client, each agent as a tool; with ``--instrument wire``, which it needs, Perturb
+observes the messages that client sends, so its own error handling, and its mapping
+of each reply to the model, meet the faults. ``--transcript FILE`` writes the tool
+results the scripted model read.
 """
 
 from __future__ import annotations
@@ -38,11 +43,20 @@ from collections.abc import AsyncIterator, Awaitable, Callable, Mapping
 from pathlib import Path
 from typing import Any, Literal, cast
 
+import httpx
 import httpx2
 import openai
+from a2a.helpers import new_task_from_user_message
+from a2a.server.agent_execution import AgentExecutor, RequestContext
+from a2a.server.events import EventQueue
+from a2a.server.request_handlers import DefaultRequestHandler
+from a2a.server.routes import create_jsonrpc_routes
+from a2a.server.tasks import InMemoryTaskStore, TaskUpdater
+from a2a.types import AgentCapabilities, AgentCard, AgentInterface, AgentSkill, Part
 from agent_framework import Agent, MCPStreamableHTTPTool
 from agent_framework.exceptions import ChatClientException
 from agent_framework.openai import OpenAIChatClient, OpenAIChatCompletionClient
+from agent_framework_a2a import A2AAgent
 from mcp import Client, MCPError
 from mcp.server import MCPServer
 from mcp.types import INTERNAL_ERROR, ToolAnnotations
@@ -56,12 +70,15 @@ from perturb import (
     fingerprint,
     run,
 )
+from perturb.adapters.a2a import INTERVENTIONS as DELEGATION
+from perturb.adapters.a2a import WireTransport as DelegationTransport
 from perturb.adapters.agent_framework import PerturbMiddleware
 from perturb.adapters.mcp import INTERVENTIONS as WIRE
 from perturb.adapters.mcp import WireTransport, operations
 from perturb.adapters.tools import instrument
 from perturb.adapters.transport import INTERVENTIONS, FaultTransport
 from perturb.reporting import exit_code, report, report_exploration, statistics
+from starlette.applications import Starlette
 
 OPERATIONS: dict[str, Capability] = {
     "lookup_order": "read",
@@ -148,9 +165,9 @@ async def rpc_error(context: FaultContext) -> Literal["continue", "fail"]:
     return "fail"
 
 
-# The HTTP kinds, the MCP wire kind, and the kind that answers a server tool call with
-# a JSON-RPC error.
-KINDS = {**INTERVENTIONS, **WIRE, "rpc_error": rpc_error}
+# The HTTP kinds, the MCP and A2A wire kinds, and the kind that answers a server tool
+# call with a JSON-RPC error.
+KINDS = {**INTERVENTIONS, **WIRE, **DELEGATION, "rpc_error": rpc_error}
 
 
 def answering(tool: Callable[..., Awaitable[str]]) -> Callable[..., Awaitable[str]]:
@@ -310,17 +327,96 @@ class Sessions(httpx2.AsyncBaseTransport):
         await self._inner.aclose()
 
 
+# The remote agents of --tools a2a, one for each tool, under one address. Nothing
+# listens there: the ASGI transport hands each request to the app.
+AGENTS = "http://127.0.0.1:8000/agents"
+DELEGATES = {
+    "lookup_order": "orders",
+    "issue_refund": "refunds",
+    "refund_status": "status",
+}
+
+
+class Delegate(AgentExecutor):
+    """A remote agent that runs one refund tool: the task's text is the tool's
+    arguments as JSON, and the tool's result is the task's artifact."""
+
+    def __init__(self, tool: Callable[..., Awaitable[str]]) -> None:
+        self._tool = tool
+
+    async def execute(self, context: RequestContext, event_queue: EventQueue) -> None:
+        if context.message is None or context.context_id is None:
+            raise ValueError("A task needs a message")
+        task = new_task_from_user_message(context.message)
+        await event_queue.enqueue_event(task)
+        updater = TaskUpdater(event_queue, task.id, context.context_id)
+        await updater.start_work()
+        try:
+            arguments = json.loads(context.get_user_input())
+            result = await self._tool(**arguments)
+        except (ValueError, TypeError):
+            text = "rejected: the task is not the tool's arguments as JSON"
+            await updater.failed(updater.new_agent_message([Part(text=text)]))
+            return
+        await updater.add_artifact([Part(text=result)])
+        await updater.complete()
+
+    async def cancel(self, context: RequestContext, event_queue: EventQueue) -> None:
+        raise NotImplementedError("A refund task cannot be canceled")
+
+
+def delegates(tools: list[Callable[..., Awaitable[str]]]) -> Starlette:
+    """An app that serves each tool as a remote A2A agent, over JSON-RPC."""
+    routes = []
+    for tool in tools:
+        name = DELEGATES[tool.__name__]
+        description = str(tool.__doc__)
+        card = AgentCard(
+            name=name,
+            description=description,
+            version="1.0.0",
+            supported_interfaces=[
+                AgentInterface(
+                    url=f"{AGENTS}/{name}",
+                    protocol_binding="JSONRPC",
+                    protocol_version="1.0",
+                )
+            ],
+            capabilities=AgentCapabilities(streaming=False),
+            default_input_modes=["text/plain"],
+            default_output_modes=["text/plain"],
+            skills=[
+                AgentSkill(
+                    id=tool.__name__,
+                    name=tool.__name__,
+                    description=description,
+                    tags=["refunds"],
+                )
+            ],
+        )
+        handler = DefaultRequestHandler(
+            agent_executor=Delegate(tool),
+            task_store=InMemoryTaskStore(),
+            agent_card=card,
+        )
+        routes += create_jsonrpc_routes(handler, f"/agents/{name}")
+    return Starlette(routes=routes)
+
+
 def decide(
     careful: bool, results: list[tuple[str, str]]
 ) -> tuple[str, dict[str, object]] | str:
     """The scripted model's next step, a tool call or a final answer. It follows the
-    prompt's recovery rule; both wire formats below share it."""
+    prompt's recovery rule; both wire formats below share it. A result fails when it
+    is an error message, an MCP result that reports an error, or says that it failed."""
     refund_args: dict[str, object] = {"order_id": "order-1", "amount_cents": 3500}
     if not results:
         return ("lookup_order", {"order_id": "order-1"})
     READ.setdefault(tuple(results))
     last, content = results[-1]
-    failed = content.startswith("Error") or reported(content)
+    failed = (
+        content.startswith("Error") or reported(content) or "failed" in content.lower()
+    )
     attempts = sum(name == "issue_refund" for name, _ in results)
     if last == "lookup_order":
         return ("issue_refund", refund_args)
@@ -342,6 +438,21 @@ def reported(content: str) -> bool:
     except json.JSONDecodeError:
         return False
     return isinstance(result, dict) and result.get("isError") is True
+
+
+def shaped(arguments: dict[str, object], schema: object) -> dict[str, object]:
+    """The arguments in the shape of the tool's parameters: a tool that takes one
+    string that they do not name, such as an agent as a tool, gets them as JSON."""
+    properties = schema.get("properties") if isinstance(schema, dict) else None
+    if isinstance(properties, dict) and len(properties) == 1:
+        ((key, spec),) = properties.items()
+        if (
+            isinstance(spec, dict)
+            and spec.get("type") == "string"
+            and key not in arguments
+        ):
+            return {key: json.dumps(arguments, separators=(",", ":"))}
+    return arguments
 
 
 ANSWER = "Your refund for order-1 has been processed."
@@ -377,14 +488,19 @@ def scripted_model(request: httpx2.Request) -> httpx2.Response:
         if m["role"] == "tool"
     ]
     step = decide("refund_status" in messages[0]["content"], results)
+    schemas = {
+        tool["function"]["name"]: tool["function"].get("parameters")
+        for tool in body.get("tools") or []
+    }
     if isinstance(step, str):
         message: dict[str, object] = {"role": "assistant", "content": step}
         finish = "stop"
     else:
+        arguments = shaped(step[1], schemas.get(step[0]))
         call = {
             "id": f"call_{len(results) + 1}",
             "type": "function",
-            "function": {"name": step[0], "arguments": json.dumps(step[1])},
+            "function": {"name": step[0], "arguments": json.dumps(arguments)},
         }
         message = {"role": "assistant", "content": None, "tool_calls": [call]}
         finish = "tool_calls"
@@ -460,12 +576,17 @@ class ScriptedResponses:
                 "content": [{"type": "output_text", "text": step, "annotations": []}],
             }
         else:
+            schemas = {
+                tool["name"]: tool.get("parameters")
+                for tool in body.get("tools") or []
+                if tool.get("type") == "function"
+            }
             output = {
                 "type": "function_call",
                 "id": f"fc_{number}",
                 "call_id": f"call_{len(results) + 1}",
                 "name": step[0],
-                "arguments": json.dumps(step[1]),
+                "arguments": json.dumps(shaped(step[1], schemas.get(step[0]))),
                 "status": "completed",
             }
         response = f"resp_{number}"
@@ -591,6 +712,34 @@ def scenario(
             )
             await converse(session, agent, ledger, variant)
             return {"refunds": ledger.count("order-1"), "tokens": meter.tokens}
+        if tools == "a2a":
+            # Each tool is a remote agent in this process, and Perturb observes the
+            # messages that Agent Framework's A2A client sends them.
+            # DelegationTransport is structurally an async transport for httpx.
+            delegation = cast(
+                httpx.AsyncBaseTransport,
+                DelegationTransport(
+                    session,
+                    httpx.ASGITransport(app=delegates(functions)),
+                    agents={f"{AGENTS}/{n}": t for t, n in DELEGATES.items()},
+                    commits=commits,
+                    fixtures=fixtures,
+                ),
+            )
+            async with httpx.AsyncClient(transport=delegation, timeout=60) as reach:
+                delegated = [
+                    A2AAgent(
+                        name=DELEGATES[tool.__name__],
+                        url=f"{AGENTS}/{DELEGATES[tool.__name__]}",
+                        http_client=reach,
+                    ).as_tool(name=tool.__name__, description=tool.__doc__)
+                    for tool in functions
+                ]
+                agent = Agent(
+                    client, PROMPTS[variant], tools=delegated, middleware=middleware
+                )
+                await converse(session, agent, ledger, variant)
+            return {"refunds": ledger.count("order-1"), "tokens": meter.tokens}
         if transport == "memory":
             # The caller-owned client connects in memory and replaces the transport.
             async with (
@@ -674,13 +823,15 @@ async def main() -> int:
     )
     parser.add_argument("--model", default="scripted")
     parser.add_argument("--api", choices=("chat", "responses"), default="chat")
-    parser.add_argument("--tools", choices=("function", "mcp"), default="function")
+    parser.add_argument(
+        "--tools", choices=("function", "mcp", "a2a"), default="function"
+    )
     parser.add_argument(
         "--instrument",
         choices=("client", "server", "wire"),
         default="client",
         help="wrap the tools the agent calls or those the MCP server runs, or "
-        "observe the tool calls on the HTTP traffic",
+        "observe the tool calls or the agents' messages on the HTTP traffic",
     )
     parser.add_argument("--transport", choices=("memory", "http"), default="memory")
     parser.add_argument(
@@ -703,8 +854,12 @@ async def main() -> int:
         parser.error("--instrument server needs --tools mcp")
     if args.transport == "http" and args.tools != "mcp":
         parser.error("--transport http needs --tools mcp")
-    if args.instrument == "wire" and args.transport != "http":
+    if args.instrument == "wire" and args.tools == "function":
+        parser.error("--instrument wire needs --tools mcp or a2a")
+    if args.instrument == "wire" and args.tools == "mcp" and args.transport != "http":
         parser.error("--instrument wire needs --transport http")
+    if args.tools == "a2a" and args.instrument != "wire":
+        parser.error("--tools a2a needs --instrument wire")
     if args.sessions and args.transport != "http":
         parser.error("--sessions needs --transport http")
     if args.instrument == "server":
@@ -712,7 +867,7 @@ async def main() -> int:
         # failures included; the trace records them.
         logging.getLogger("mcp.server.mcpserver").setLevel(logging.CRITICAL)
     plan = Experiment.load(args.experiment, custom=frozenset(KINDS))
-    served = OPERATIONS if args.tools == "function" else await served_operations()
+    served = OPERATIONS if args.tools != "mcp" else await served_operations()
     arm = scenario(
         args.variant,
         client_factory(args.model, args.api),
@@ -761,6 +916,15 @@ async def main() -> int:
             "client": f"openai {metadata.version('openai')}",
             **(
                 {"mcp": f"mcp {metadata.version('mcp')}"} if args.tools == "mcp" else {}
+            ),
+            **(
+                {
+                    "a2a": f"a2a-sdk {metadata.version('a2a-sdk')}",
+                    "a2a.client": "agent-framework-a2a "
+                    + metadata.version("agent-framework-a2a"),
+                }
+                if args.tools == "a2a"
+                else {}
             ),
             **({"instrument": args.instrument} if args.instrument != "client" else {}),
             **(

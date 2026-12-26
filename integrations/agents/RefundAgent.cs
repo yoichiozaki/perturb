@@ -12,8 +12,11 @@
 // error. "--transport http" serves the tools over Streamable HTTP in the same process, through ASP.NET Core's test
 // server, with no socket, and "--sessions" serves the session-based protocol that servers before 2026-07-28 speak.
 // With "--instrument wire" Perturb observes the tool calls on that HTTP traffic instead of wrapping any tool, so the
-// MCP client's own transport, session and error handling meet the faults. "--transcript <file>" writes the tool
-// results the scripted model read.
+// MCP client's own transport, session and error handling meet the faults. "--tools a2a" makes each tool a remote
+// agent in the same process, served with the A2A .NET SDK through ASP.NET Core's test server, and the agent delegates
+// to them through Agent Framework's A2A client, each agent as a function; with "--instrument wire", which it needs,
+// Perturb observes the messages that client sends, so its own error handling, and its mapping of each reply to the
+// model, meet the faults. "--transcript <file>" writes the tool results the scripted model read.
 using System.ClientModel;
 using System.ClientModel.Primitives;
 using System.IO.Pipelines;
@@ -22,6 +25,8 @@ using System.Reflection;
 using System.Text;
 using System.Text.Json;
 using System.Text.Json.Nodes;
+using A2A;
+using A2A.AspNetCore;
 using Azure.Identity;
 using Microsoft.Agents.AI;
 using Microsoft.AspNetCore.Builder;
@@ -29,6 +34,7 @@ using Microsoft.AspNetCore.Hosting;
 using Microsoft.AspNetCore.TestHost;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
+using Microsoft.Extensions.Logging.Abstractions;
 using Microsoft.Extensions.AI;
 using ModelContextProtocol;
 using ModelContextProtocol.Client;
@@ -47,12 +53,13 @@ var registry = new ScenarioRegistry();
 registry.Register("agent-refund", operations,
     variant => new RefundScenario(variant, Clients.Factory(options.Model, options.Api), options.Tools,
         options.Instrument, options.Transport, options.Sessions));
-// The HTTP kinds, the MCP wire kind, and the kind that answers a server tool call with a JSON-RPC error.
+// The HTTP kinds, the MCP and A2A wire kinds, and the kind that answers a server tool call with a JSON-RPC error.
 var faults = new Dictionary<string, FaultHandler>(FaultHttpHandler.Faults)
 {
     ["rpc_error"] = (_, _) => ValueTask.FromResult(FaultEffect.Fail),
 };
 foreach (var (kind, handler) in McpWireHandler.Faults) faults[kind] = handler;
+foreach (var (kind, handler) in A2AWireHandler.Faults) faults[kind] = handler;
 var runner = new Runner(registry, faults);
 var experiment = runner.Parse(File.ReadAllText(options.Experiment));
 if (options.Explore)
@@ -79,6 +86,11 @@ var manifest = new Dictionary<string, string>
     ["retries"] = Clients.Retries.ToString(System.Globalization.CultureInfo.InvariantCulture),
 };
 if (options.Tools == "mcp") manifest["mcp"] = $"ModelContextProtocol.Core {Clients.Version(typeof(McpClient))}";
+if (options.Tools == "a2a")
+{
+    manifest["a2a"] = $"A2A {Clients.Version(typeof(A2AClient))}";
+    manifest["a2a.client"] = $"Microsoft.Agents.AI.A2A {Clients.Version(typeof(Microsoft.Agents.AI.A2A.A2AAgent))}";
+}
 if (options.Instrument != "client") manifest["instrument"] = options.Instrument;
 if (options.Transport == "http")
 {
@@ -132,11 +144,12 @@ sealed record Arguments(string Experiment, string Variant, string Model, string 
             }
         }
         if (experiment is null || variant is not ("broken" or "guarded" or "fixed") || api is not ("chat" or "responses")
-            || tools is not ("function" or "mcp") || instrument is not ("client" or "server" or "wire")
+            || tools is not ("function" or "mcp" or "a2a") || instrument is not ("client" or "server" or "wire")
             || transport is not ("memory" or "http") || (instrument == "server" && tools != "mcp")
-            || (transport == "http" && tools != "mcp") || (instrument == "wire" && transport != "http")
+            || (transport == "http" && tools != "mcp") || (instrument == "wire" && tools == "function")
+            || (instrument == "wire" && tools == "mcp" && transport != "http") || (tools == "a2a" && instrument != "wire")
             || (sessions && transport != "http") || output is null)
-            throw new ArgumentException("Usage: RefundAgent <experiment.json> --variant broken|guarded|fixed [--model scripted|<deployment>] [--api chat|responses] [--tools function|mcp [--transport memory|http [--sessions]] [--instrument client|server|wire]] --out <dir> [--transcript <file>] [--commit <sha>] [--explore [--depth N] [--budget N]]");
+            throw new ArgumentException("Usage: RefundAgent <experiment.json> --variant broken|guarded|fixed [--model scripted|<deployment>] [--api chat|responses] [--tools function|mcp [--transport memory|http [--sessions]] [--instrument client|server|wire] | --tools a2a --instrument wire] --out <dir> [--transcript <file>] [--commit <sha>] [--explore [--depth N] [--budget N]]");
         return new(experiment, variant, model, api, tools, instrument, transport, sessions, output, transcript, commit,
             explore, depth, budget);
     }
@@ -230,6 +243,106 @@ sealed class RefundScenario(string variant, Func<Trial, (IChatClient Client, Met
         }
         : throw new ArgumentException($"No refund_status fixture for '{label}'.", nameof(label));
 
+    /// <summary>The same answer from a remote agent: the text of its message.</summary>
+    private static JsonNode? DelegatedStatus(string label, JsonElement message) => label == "stale"
+        ? JsonValue.Create("none")
+        : throw new ArgumentException($"No refund_status fixture for '{label}'.", nameof(label));
+
+    // The remote agents of --tools a2a, one for each tool, under the test server's address.
+    private const string Agents = "http://localhost/agents";
+
+    private static readonly Dictionary<string, string> Delegates = new()
+    {
+        ["lookup_order"] = "orders",
+        ["issue_refund"] = "refunds",
+        ["refund_status"] = "status",
+    };
+
+    /// <summary>
+    /// Serves each tool as a remote A2A agent over JSON-RPC from ASP.NET Core's test server in this process, with no
+    /// socket, and runs <paramref name="use"/> with each agent as a function, reached through <paramref name="wrap"/>
+    /// of the server's handler.
+    /// </summary>
+    private static async Task DelegateAsync(IReadOnlyList<AIFunction> functions,
+        Func<HttpMessageHandler, HttpMessageHandler> wrap, Func<IReadOnlyList<AIFunction>, CancellationToken, Task> use,
+        CancellationToken cancellationToken)
+    {
+        var builder = WebApplication.CreateSlimBuilder();
+        builder.Logging.ClearProviders();
+        builder.WebHost.UseTestServer();
+        await using var app = builder.Build();
+        var servers = new List<A2AServer>();
+        try
+        {
+            foreach (var function in functions)
+            {
+                var server = new A2AServer(new Delegate(function), new InMemoryTaskStore(), new ChannelEventNotifier(),
+                    NullLogger<A2AServer>.Instance, new A2AServerOptions());
+                servers.Add(server);
+                app.MapA2A(server, $"/agents/{Delegates[function.Name]}");
+            }
+            await app.StartAsync(cancellationToken);
+            try
+            {
+                using var http = new HttpClient(wrap(app.GetTestServer().CreateHandler()));
+                await use([.. functions.Select(f => new A2AClient(new Uri($"{Agents}/{Delegates[f.Name]}"), http)
+                    .AsAIAgent()
+                    .AsAIFunction(new AIFunctionFactoryOptions { Name = f.Name, Description = f.Description }))],
+                    cancellationToken);
+            }
+            finally
+            {
+                await app.StopAsync(CancellationToken.None);
+            }
+        }
+        finally
+        {
+            foreach (var server in servers) await server.DisposeAsync();
+        }
+    }
+
+    /// <summary>
+    /// A remote agent that runs one refund tool: the task's text is the tool's arguments as JSON, and the tool's result
+    /// is the task's artifact.
+    /// </summary>
+    private sealed class Delegate(AIFunction tool) : IAgentHandler
+    {
+        public async Task ExecuteAsync(RequestContext context, AgentEventQueue eventQueue,
+            CancellationToken cancellationToken)
+        {
+            var updater = new TaskUpdater(eventQueue, context.TaskId, context.ContextId);
+            await updater.SubmitAsync(cancellationToken: cancellationToken);
+            await updater.StartWorkAsync(cancellationToken: cancellationToken);
+            object? result;
+            try
+            {
+                var arguments = JsonNode.Parse(context.UserText ?? "") as JsonObject
+                    ?? throw new JsonException("The task is not a JSON object.");
+                result = await tool.InvokeAsync(new AIFunctionArguments(arguments.ToDictionary(p => p.Key,
+                    p => (object?)JsonSerializer.SerializeToElement(p.Value))), cancellationToken);
+            }
+            catch (Exception error) when (error is JsonException or ArgumentException)
+            {
+                await updater.FailAsync(new A2A.Message
+                {
+                    Role = A2A.Role.Agent,
+                    MessageId = Guid.NewGuid().ToString("N"),
+                    Parts = [Part.FromText("rejected: the task is not the tool's arguments as JSON")],
+                }, cancellationToken: cancellationToken);
+                return;
+            }
+            var text = result switch
+            {
+                JsonElement { ValueKind: JsonValueKind.String } value => value.GetString()!,
+                JsonElement value => JsonSerializer.Serialize(value),
+                string value => value,
+                _ => JsonSerializer.Serialize(result, AIJsonUtilities.DefaultOptions),
+            };
+            await updater.AddArtifactAsync([Part.FromText(text)], cancellationToken: cancellationToken);
+            await updater.CompleteAsync(cancellationToken: cancellationToken);
+        }
+    }
+
     /// <summary>
     /// The operations of the refund server's tools, from their annotations. Listing the tools does not call them, so
     /// they need no trial.
@@ -321,6 +434,20 @@ sealed class RefundScenario(string variant, Func<Trial, (IChatClient Client, Met
         if (tools == "function")
         {
             await ConverseAsync(trial, client, Instrumented(functions), ledger, cancellationToken);
+            return new Dictionary<string, int> { ["refunds"] = ledger.Count("order-1"), ["tokens"] = meter.Tokens };
+        }
+        if (tools == "a2a")
+        {
+            // Each tool is a remote agent in this process, and Perturb observes the messages that Agent Framework's
+            // A2A client sends them.
+            await DelegateAsync(functions, inner => new A2AWireHandler(trial, inner,
+                    Delegates.ToDictionary(d => $"{Agents}/{d.Value}", d => d.Key),
+                    new Dictionary<string, Func<CancellationToken, ValueTask<object?>>>
+                    {
+                        ["issue_refund"] = _ => new(ledger.Entries.Count),
+                    },
+                    new Dictionary<string, Func<string, JsonElement, JsonNode?>> { ["refund_status"] = DelegatedStatus }),
+                (delegated, token) => ConverseAsync(trial, client, delegated, ledger, token), cancellationToken);
             return new Dictionary<string, int> { ["refunds"] = ledger.Count("order-1"), ["tokens"] = meter.Tokens };
         }
         // The server runs the instrumented tools when Perturb wraps them there, and the client's are then plain, as
@@ -557,7 +684,8 @@ static class Script
         lock (read)
             if (!read.Any(seen => seen.SequenceEqual(results))) read.Add([.. results]);
         var (last, content) = results[^1];
-        bool failed = content.StartsWith("Error", StringComparison.Ordinal) || Reported(content);
+        bool failed = content.StartsWith("Error", StringComparison.Ordinal) || Reported(content) ||
+            content.Contains("failed", StringComparison.OrdinalIgnoreCase);
         int attempts = results.Count(r => r.Name == "issue_refund");
         if (last == "lookup_order") return ("issue_refund", refund);
         if (last == "issue_refund" && failed && careful) return ("refund_status", new JsonObject { ["order_id"] = "order-1" });
@@ -583,6 +711,30 @@ static class Script
         }
     }
 
+    /// <summary>
+    /// The arguments in the shape of the tool's parameters: a tool that takes one string that they do not name, such
+    /// as an agent as a function, gets them as JSON.
+    /// </summary>
+    public static JsonObject Shaped(JsonObject arguments, JsonNode? schema)
+    {
+        if (schema?["properties"] is JsonObject { Count: 1 } properties)
+        {
+            var (key, spec) = properties.First();
+            if (spec?["type"] is JsonValue type && type.TryGetValue<string>(out var kind) && kind == "string" &&
+                !arguments.ContainsKey(key))
+                return new JsonObject { [key] = arguments.ToJsonString() };
+        }
+        return arguments;
+    }
+
+    /// <summary>The parameter schema of each function tool that a request declares.</summary>
+    public static Dictionary<string, JsonNode?> Schemas(JsonNode? tools, bool nested) =>
+        (tools as JsonArray ?? []).OfType<JsonObject>()
+            .Where(t => (string?)t["type"] == "function")
+            .Select(t => nested ? t["function"] as JsonObject : t)
+            .Where(f => f?["name"] is not null)
+            .ToDictionary(f => (string)f!["name"]!, f => f!["parameters"]);
+
     public static HttpResponseMessage Json(JsonObject body) => new(HttpStatusCode.OK)
     {
         Content = new StringContent(body.ToJsonString(), Encoding.UTF8, "application/json"),
@@ -594,13 +746,15 @@ sealed class Scripted : HttpMessageHandler
 {
     protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
     {
-        var messages = JsonNode.Parse(await request.Content!.ReadAsStringAsync(cancellationToken))!["messages"]!.AsArray();
+        var body = JsonNode.Parse(await request.Content!.ReadAsStringAsync(cancellationToken))!;
+        var messages = body["messages"]!.AsArray();
         var names = messages.Where(m => (string?)m!["role"] == "assistant")
             .SelectMany(m => m!["tool_calls"]?.AsArray() ?? [])
             .ToDictionary(c => (string)c!["id"]!, c => (string)c!["function"]!["name"]!);
         var results = messages.Where(m => (string?)m!["role"] == "tool")
             .Select(m => (Name: names[(string)m!["tool_call_id"]!], Content: Script.Text(m["content"]))).ToList();
         var call = Script.Decide(Script.Text(messages[0]!["content"]).Contains("refund_status", StringComparison.Ordinal), results);
+        var schemas = Script.Schemas(body["tools"], nested: true);
         JsonObject message = call is var (name, arguments)
             ? new()
             {
@@ -610,7 +764,11 @@ sealed class Scripted : HttpMessageHandler
                 {
                     ["id"] = $"call_{results.Count + 1}",
                     ["type"] = "function",
-                    ["function"] = new JsonObject { ["name"] = name, ["arguments"] = arguments.ToJsonString() },
+                    ["function"] = new JsonObject
+                    {
+                        ["name"] = name,
+                        ["arguments"] = Script.Shaped(arguments, schemas.GetValueOrDefault(name)).ToJsonString(),
+                    },
                 }),
             }
             : new() { ["role"] = "assistant", ["content"] = Script.Answer };
@@ -667,7 +825,8 @@ sealed class ScriptedResponses : HttpMessageHandler
                 ["id"] = $"fc_{number}",
                 ["call_id"] = $"call_{results.Count + 1}",
                 ["name"] = name,
-                ["arguments"] = arguments.ToJsonString(),
+                ["arguments"] = Script.Shaped(arguments, Script.Schemas(body["tools"], nested: false)
+                    .GetValueOrDefault(name)).ToJsonString(),
                 ["status"] = "completed",
             }
             : new()

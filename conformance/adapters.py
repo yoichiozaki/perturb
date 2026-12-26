@@ -97,7 +97,11 @@ def agents():
     and each must show what its model read. The wire hosts reach their server over
     Streamable HTTP and fail the tool calls on the MCP client's own traffic: a lost
     reply closes Agent Framework Python's connection, and session-lost.json, run on
-    them stateless and with sessions, must show what each client does next.
+    them stateless and with sessions, must show what each client does next. The hosts
+    in A2A delegate each tool to a remote agent over A2A, fail the messages on the A2A
+    client's own traffic, and must show the evidence of the function-tool hosts; they
+    also run task-failed.json, whose payments agent fails a refund task, and each must
+    show what its model read.
     """
     agents = ROOT / "integrations/agents"
     config = ["--config-file", ROOT / "python/pyproject.toml"]
@@ -172,6 +176,7 @@ def agents():
         definitions[SAFETY] = agents / f"{SAFETY}.json"
         definitions[SERVED] = agents / f"{SERVED}.json"
         definitions[LOST] = agents / f"{LOST}.json"
+        definitions[FAILED_TASK] = agents / f"{FAILED_TASK}.json"
         for host, base in SESSIONS.items():
             commands[host] = [*commands[base], "--sessions"]
         # A call budget that runs out inside the second tool call stops the first
@@ -212,6 +217,12 @@ def agents():
                 for host in AFTER_LOSS
                 for api in ("chat", "responses")
             ]
+            + [
+                (FAILED_TASK, variant, api, host)
+                for variant in ("broken", "guarded", "fixed")
+                for host in A2A
+                for api in HOSTS[host][2]
+            ]
         )
 
         def code(experiment, variant, host):
@@ -223,6 +234,8 @@ def agents():
                 return 0
             if experiment == LOST:
                 return LOSSES[AFTER_LOSS[host]][variant]
+            if experiment == FAILED_TASK:
+                return DECLINED[host]
             if host in CLOSES and experiment in CLOSING:
                 return CLOSING[experiment]
             return expected[experiment, variant]
@@ -242,7 +255,7 @@ def agents():
             ]
             if experiment == SAFETY:
                 command += ["--explore", "--depth", "1"]
-            if experiment in (SERVED, LOST):
+            if experiment in (SERVED, LOST, FAILED_TASK):
                 command += ["--transcript", folder / "transcript.json"]
             process = subprocess.run(command, stdout=subprocess.PIPE, timeout=300)
             if process.returncode != code(experiment, variant, host):
@@ -254,11 +267,12 @@ def agents():
             assert manifest["perturb.sdk"] == host.split("/")[1], (host, manifest)
             assert manifest["framework"].startswith(FRAMEWORKS[host.split("/")[0]])
             assert ("mcp" in manifest) == (host in MCP), (host, manifest)
+            assert ("a2a" in manifest) == (host in A2A), (host, manifest)
             side = (
                 "server"
                 if host in SERVER_SIDE
                 else "wire"
-                if host in WIRE or host in SESSIONS
+                if host in WIRE or host in SESSIONS or host in A2A
                 else None
             )
             assert manifest.get("instrument") == side, (host, manifest)
@@ -271,7 +285,7 @@ def agents():
             )
             assert manifest.get("transport") == transport, (host, manifest)
             served[key] = manifest["tools"]
-            if experiment in (SERVED, LOST):
+            if experiment in (SERVED, LOST, FAILED_TASK):
                 transcripts[key] = json.loads((folder / "transcript.json").read_bytes())
             return record
 
@@ -286,11 +300,13 @@ def agents():
             records = dict(zip(runs, pool.map(launch, runs), strict=True))
         # The operations of the MCP hosts come from the server's annotations, and
         # their fingerprint is the function-tool host's, also for the server
-        # error, which only the MCP hosts run.
+        # error, which only the MCP hosts run. The A2A hosts register the function
+        # tools' operations for the agents that run them.
         functions = {(v, api, h): t for (_, v, api, h), t in served.items()}
         for (e, v, api, host), tools in served.items():
-            if host in MCP:
-                assert tools == functions[v, api, MCP[host]], (e, v, api, host)
+            if host in MCP or host in A2A:
+                mirror = MCP.get(host) or A2A[host]
+                assert tools == functions[v, api, mirror], (e, v, api, host)
         before = {}
         for experiment, variant in EXPECTED:
             chat = records[experiment, variant, "chat", REFERENCE]
@@ -390,9 +406,11 @@ def agents():
         for (_, variant, api, host), document in explored.items():
             assert (document["control"], document["complete"]) == ("passed", True)
             faults = [c["faults"] for c in document["candidates"]]
-            if host in WIRE:
-                # The wire hosts also lose the session of each tool call.
-                lost = [f for f in faults if f[0]["kind"] == "session_lost"]
+            if host in WIRE or host in A2A:
+                # The wire hosts also lose the session of each tool call, and the
+                # A2A hosts fail each delegated task.
+                kind = "session_lost" if host in WIRE else "task_failed"
+                lost = [f for f in faults if f[0]["kind"] == kind]
                 assert sorted((f["operation"], f["invocation"]) for (f,) in lost) == [
                     ("issue_refund", 1),
                     ("lookup_order", 1),
@@ -450,6 +468,16 @@ def agents():
         for host, seen in AFTER_LOSS.items():
             codes = LOSSES[seen]
             print("agents", LOST, host, seen, codes)
+        # A failed task: the same evidence on either model API, and what each model
+        # read for it.
+        for (e, variant, api, host), record in records.items():
+            if e != FAILED_TASK:
+                continue
+            assert record == records[e, variant, "chat", host], (variant, api, host)
+            read = first_reads(transcripts[e, variant, api, host])
+            assert len(read) == 2 and TOLD[host] in read, (variant, api, host, read)
+        for host, told in TOLD.items():
+            print("agents", FAILED_TASK, host, "read", told, "exit", DECLINED[host])
 
 
 # Agent hosts: integrations folder, entry point (a .py script or a .NET project) and
@@ -484,6 +512,10 @@ HOSTS = {
     # on the wire: the MCP client's own transport, session and error handling run.
     "agent-framework-wire/python": ("agents", "refund_agent.py", ("chat", "responses")),
     "agent-framework-wire/dotnet": ("agents", "RefundAgent", ("chat", "responses")),
+    # The Agent Framework hosts with each tool a remote agent over A2A, observed on
+    # the wire: the A2A client's own error handling runs.
+    "agent-framework-a2a/python": ("agents", "refund_agent.py", ("chat", "responses")),
+    "agent-framework-a2a/dotnet": ("agents", "RefundAgent", ("chat", "responses")),
 }
 REFERENCE = "agent-framework/python"
 # The hosts that serve the tools over MCP, and the function-tool host each mirrors.
@@ -507,15 +539,24 @@ SESSIONS = {
     "agent-framework-wire-sessions/python": "agent-framework-wire/python",
     "agent-framework-wire-sessions/dotnet": "agent-framework-wire/dotnet",
 }
+# The hosts that delegate each tool to a remote agent over A2A, and the function-tool
+# host each mirrors.
+A2A = {
+    "agent-framework-a2a/python": "agent-framework/python",
+    "agent-framework-a2a/dotnet": "agent-framework/dotnet",
+}
 ARGUMENTS = {
-    host: [
-        "--tools",
-        "mcp",
-        *(["--instrument", "server"] if host in SERVER_SIDE else []),
-        *(["--transport", "http", "--instrument", "wire"] if host in WIRE else []),
-    ]
-    for host in MCP
-    if host in HOSTS
+    **{
+        host: [
+            "--tools",
+            "mcp",
+            *(["--instrument", "server"] if host in SERVER_SIDE else []),
+            *(["--transport", "http", "--instrument", "wire"] if host in WIRE else []),
+        ]
+        for host in MCP
+        if host in HOSTS
+    },
+    **{host: ["--tools", "a2a", "--instrument", "wire"] for host in A2A},
 }
 # A lost reply to a tool call over HTTP closes Agent Framework Python's MCP
 # connection: the MCP client raises the transport error in the connection's own task
@@ -531,6 +572,7 @@ SETTLES = {
     "agent-framework-mcp/python",
     "agent-framework-mcp-server/python",
     "agent-framework-wire/python",
+    "agent-framework-a2a/python",
     "foundry/python",
 }
 SETTLING = {"model-outage", "filtered-prompt"}
@@ -541,6 +583,7 @@ FRAMEWORKS = {
     "agent-framework-mcp-server": ("agent-framework-core ", "Microsoft.Agents.AI "),
     "agent-framework-wire": ("agent-framework-core ", "Microsoft.Agents.AI "),
     "agent-framework-wire-sessions": ("agent-framework-core ", "Microsoft.Agents.AI "),
+    "agent-framework-a2a": ("agent-framework-core ", "Microsoft.Agents.AI "),
     "openai-agents": "openai-agents ",
     "langgraph": "langgraph ",
     "semantic-kernel": "Microsoft.SemanticKernel ",
@@ -581,6 +624,10 @@ REACTIONS = {
     "agent-framework-mcp-server/dotnet": "entered",
     "agent-framework-wire/python": "refused",
     "agent-framework-wire/dotnet": "entered",
+    # An agent as a tool takes one string; neither framework binds it from arguments
+    # that do not parse, so no message reaches the remote agent.
+    "agent-framework-a2a/python": "refused",
+    "agent-framework-a2a/dotnet": "refused",
     "foundry/python": "entered",
     "openai-agents/python": "refused",
     "semantic-kernel/dotnet": "refused",
@@ -605,6 +652,8 @@ FILTERS = {
     "agent-framework-mcp-server/dotnet": "silent",
     "agent-framework-wire/python": "silent",
     "agent-framework-wire/dotnet": "silent",
+    "agent-framework-a2a/python": "silent",
+    "agent-framework-a2a/dotnet": "silent",
     "foundry/python": "silent",
     "openai-agents/python": "raised",
     "semantic-kernel/dotnet": "silent",
@@ -706,6 +755,30 @@ LOSSES = {
     "resent": {"broken": 1, "guarded": 1, "fixed": 0},
     "dead": {"broken": 0, "guarded": 0, "fixed": 0},
 }
+
+
+# task-failed.json fails the first refund task on the A2A hosts without refunding:
+# the payments agent answers with a task in TASK_STATE_FAILED whose status message
+# says so and whose history holds the request. Agent Framework Python passes on the
+# last message of the task's history, the model's own request, as the agent's answer,
+# so the model reads the refund as done, tells the customer so, and no variant
+# refunds. The .NET client passes on the status message, which the model reads as a
+# failure, so every variant refunds once.
+FAILED_TASK = "task-failed"
+TOLD = {
+    "agent-framework-a2a/python": '{"order_id":"order-1","amount_cents":3500}',
+    "agent-framework-a2a/dotnet": '"Perturb injected task_failed"',
+}
+DECLINED = {"agent-framework-a2a/python": 1, "agent-framework-a2a/dotnet": 0}
+
+
+def first_reads(conversations):
+    """The first refund result that the model read in each conversation."""
+    return {
+        next(content for name, content in conversation if name == "issue_refund")
+        for conversation in conversations
+        if any(name == "issue_refund" for name, _ in conversation)
+    }
 
 
 def after_loss(record, conversations):

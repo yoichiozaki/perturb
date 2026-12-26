@@ -7,12 +7,15 @@ import json
 from dataclasses import replace
 from pathlib import Path
 
+import httpx
 import httpx2
 import openai
 import pytest
 from agent_framework import Agent
 from agent_framework.openai import OpenAIChatCompletionClient
 from perturb import Check, Experiment, Fault, Session, explore, run
+from perturb.adapters.a2a import INTERVENTIONS as A2A
+from perturb.adapters.a2a import WireTransport as A2AWireTransport
 from perturb.adapters.agent_framework import PerturbMiddleware
 from perturb.adapters.mcp import INTERVENTIONS as WIRE
 from perturb.adapters.mcp import WireTransport
@@ -886,6 +889,234 @@ def test_wire_transport_needs_probes_and_read_fixtures_and_session_lost_needs_it
             target="adapters",
             operations={"pay": "call"},
             interventions=WIRE,
+        )
+    ).results[1]
+    assert treated.outcome == "Infrastructure Error"
+    assert "WireTransport" in str(treated.error)
+
+
+A2A_CASES = json.loads(
+    (Path(__file__).parents[2] / "conformance/a2a-wire.json").read_bytes()
+)
+
+
+def bound(expected: object, actual: object, names: dict[str, object]) -> bool:
+    """Whether ``actual`` is ``expected``, where a string in angle brackets is a
+    made-up id: a non-empty string, the same wherever the same name appears."""
+    if (
+        isinstance(expected, str)
+        and expected.startswith("<")
+        and expected.endswith(">")
+    ):
+        if not isinstance(actual, str) or not actual:
+            return False
+        return names.setdefault(expected, actual) == actual
+    if isinstance(expected, dict):
+        return (
+            isinstance(actual, dict)
+            and expected.keys() == actual.keys()
+            and all(bound(v, actual[k], names) for k, v in expected.items())
+        )
+    if isinstance(expected, list):
+        return (
+            isinstance(actual, list)
+            and len(expected) == len(actual)
+            and all(bound(e, a, names) for e, a in zip(expected, actual, strict=True))
+        )
+    return expected == actual and type(expected) is type(actual)
+
+
+def a2a_server(ledger: list[str], sent: list[object]):
+    """The conformance file's agents: a served task, a stream of the streamed
+    results, or an empty result, with each message to the refunds agent counted."""
+
+    def answer(request: httpx.Request) -> httpx.Response:
+        message = json.loads(request.content)
+        sent.append(message)
+        method = message.get("method") if isinstance(message, dict) else None
+        if method in ("SendMessage", "SendStreamingMessage") and (
+            request.url.path.rstrip("/") == "/refunds"
+        ):
+            ledger.append("refunded")
+        rpc_id = message.get("id") if isinstance(message, dict) else None
+        if method == "SendStreamingMessage":
+            events = b"".join(
+                b"data: "
+                + json.dumps({"jsonrpc": "2.0", "id": rpc_id, "result": r}).encode()
+                + b"\n\n"
+                for r in A2A_CASES["streamed"]
+            )
+            return httpx.Response(
+                200, headers={"content-type": "text/event-stream"}, content=events
+            )
+        result = A2A_CASES["served"] if method == "SendMessage" else {}
+        return httpx.Response(
+            200, json={"jsonrpc": "2.0", "id": rpc_id, "result": result}
+        )
+
+    return answer
+
+
+def stream_results(response: httpx.Response, rpc_id: object) -> list[object]:
+    results = []
+    for event in response.text.split("\n\n"):
+        for line in event.splitlines():
+            if line.startswith("data:"):
+                reply = json.loads(line[5:])
+                assert reply["id"] == rpc_id
+                results.append(reply["result"])
+    return results
+
+
+@pytest.mark.parametrize(
+    "case", A2A_CASES["cases"], ids=[c["about"][:48] for c in A2A_CASES["cases"]]
+)
+def test_a2a_wire_faults_meet_agent_messages_as_the_conformance_file_says(case):
+    ledger: list[str] = []
+    sent: list[object] = []
+    got: list[dict[str, object]] = []
+
+    async def scenario(session):
+        ledger.clear()
+        sent.clear()
+        fixtures = (
+            {"lookup_order": lambda label, message: case["fixture"]}
+            if "fixture" in case
+            else None
+        )
+        wire = A2AWireTransport(
+            session,
+            httpx.MockTransport(a2a_server(ledger, sent)),
+            agents=A2A_CASES["agents"],
+            commits={"issue_refund": lambda: len(ledger)},
+            fixtures=fixtures,
+        )
+        seen: dict[str, object] = {}
+        async with httpx.AsyncClient(transport=wire) as http:
+            try:
+                response = await http.post(
+                    f"http://agents.test/{case['agent']}", json=case["request"]
+                )
+            except httpx.ReadTimeout:
+                seen["error"] = "timeout"
+            except httpx.RemoteProtocolError:
+                seen["error"] = "response_ended"
+            except Exception:  # noqa: BLE001 - a client that swallows errors
+                seen["error"] = "infrastructure"
+            else:
+                seen["status"] = response.status_code
+                rpc_id = case["request"]["id"]
+                if response.headers.get("content-type", "").startswith(
+                    "text/event-stream"
+                ):
+                    seen["stream"] = stream_results(response, rpc_id)
+                elif response.status_code == 200:
+                    reply = response.json()
+                    assert reply["id"] == rpc_id
+                    seen["result"] = reply["result"]
+        seen["sent"] = bool(sent)
+        got.append(seen)
+        return {"done": 1}
+
+    fault = case["fault"]
+    plan = replace(
+        PLAN,
+        faults=(Fault(fault["operation"], fault["kind"], value=fault.get("value")),),
+    )
+    # The last arm that ran: the treatment, or a control that failed closed.
+    treated = asyncio.run(
+        run(
+            plan,
+            scenario,
+            target="adapters",
+            operations=A2A_CASES["operations"],
+            interventions=A2A,
+        )
+    ).results[-1]
+    seen = got[-1]
+    assert treated.outcome == case["outcome"], treated.error
+    assert [[e.kind, e.name] for e in treated.events] == case["events"]
+    assert seen["sent"] is case["sent"]
+    if case["outcome"] == "Infrastructure Error":
+        return
+    assert seen.get("status") == case.get("status")
+    assert seen.get("error") == case.get("error")
+    for key in ("result", "stream"):
+        assert bound(case.get(key), seen.get(key), {}), (key, seen.get(key))
+
+
+def test_a2a_wire_transport_checks_its_agents_probes_and_fixtures():
+    def server(_: httpx.Request) -> httpx.Response:
+        return httpx.Response(200, json={})
+
+    operations = {"pay": "write", "quote": "read", "other": "write"}
+
+    def build(**options):
+        async def scenario(session):
+            A2AWireTransport(session, httpx.MockTransport(server), **options)
+            return {"done": 1}
+
+        return scenario
+
+    payments = {"http://agents.test/pay": "pay"}
+    plan = replace(PLAN, faults=(Fault("pay", "fail"),))
+    for scenario, message in (
+        (build(agents={}), "Name at least one A2A agent"),
+        (build(agents={"/pay": "pay"}), "absolute http or https URL"),
+        (
+            build(
+                agents={
+                    "http://agents.test/pay": "pay",
+                    "HTTP://Agents.test:80/pay/": "pay",
+                },
+                commits={"pay": lambda: 0},
+            ),
+            "is named twice",
+        ),
+        (
+            build(agents={"http://agents.test/x": "drop"}),
+            "'drop', which is not registered",
+        ),
+        # Only the writes of observed agents need a probe.
+        (build(agents=payments), "Provide a commit probe for pay"),
+        (
+            build(
+                agents=payments,
+                commits={"pay": lambda: 0},
+                fixtures={"pay": lambda label, message: label},
+            ),
+            "A fixture needs a read operation; 'pay' is a write",
+        ),
+    ):
+        row = asyncio.run(
+            run(plan, scenario, target="adapters", operations=operations)
+        ).results[0]
+        assert row.outcome == "Infrastructure Error"
+        assert message in str(row.error)
+    fine = build(agents={"http://agents.test/quote": "quote"})
+    row = asyncio.run(
+        run(plan, fine, target="adapters", operations=operations)
+    ).results[0]
+    assert row.outcome == "Passed", row.error
+
+    async def outside(session):
+        async def pay() -> str:
+            return "receipt"
+
+        try:
+            await session.call("pay", pay)
+        except Exception:  # noqa: BLE001 - a framework that swallows errors
+            pass
+        return {"done": 1}
+
+    plan = replace(PLAN, faults=(Fault("pay", "task_failed"),))
+    treated = asyncio.run(
+        run(
+            plan,
+            outside,
+            target="adapters",
+            operations={"pay": "call"},
+            interventions=A2A,
         )
     ).results[1]
     assert treated.outcome == "Infrastructure Error"

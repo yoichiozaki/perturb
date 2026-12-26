@@ -1,0 +1,670 @@
+{
+  "about": "How perturb.adapters.a2a.WireTransport and A2AWireHandler meet one HTTP request of an A2A client. Each case POSTs 'request' (a JSON-RPC body) to the remote agent 'agent' at http://agents.test/<agent>, through the adapter, to a server that answers every SendMessage with the 'served' result, every SendStreamingMessage with a stream of the 'streamed' results, and every other request with an empty result, and that counts each message to the refunds agent in the ledger that the write's commit probe reads. The adapter observes the agents in 'agents'; the scenario registers 'operations', injects 'fault', and passes 'fixture', when given, as lookup_order's fixture: it answers that value for any label. Both test suites check whether the server received the request ('sent'), what the client got ('status' and the JSON-RPC 'result', the results of an event stream as 'stream', or 'error': timeout or response_ended), and the outcome and events of the last arm that ran: the treatment, or the control when it failed closed. A string in angle brackets in a result stands for an id that the adapter makes up: each must be a non-empty string, the same wherever the same name appears.",
+  "operations": {
+    "lookup_order": "read",
+    "issue_refund": "write",
+    "notify": "call"
+  },
+  "agents": {
+    "http://agents.test/orders": "lookup_order",
+    "http://agents.test/refunds/": "issue_refund",
+    "http://agents.test/notify": "notify"
+  },
+  "served": {
+    "task": {
+      "id": "task-1",
+      "contextId": "context-1",
+      "status": {
+        "state": "TASK_STATE_COMPLETED"
+      },
+      "artifacts": [
+        {
+          "artifactId": "artifact-1",
+          "parts": [
+            {
+              "text": "served"
+            }
+          ]
+        }
+      ]
+    }
+  },
+  "streamed": [
+    {
+      "task": {
+        "id": "task-1",
+        "contextId": "context-1",
+        "status": {
+          "state": "TASK_STATE_WORKING"
+        }
+      }
+    },
+    {
+      "statusUpdate": {
+        "taskId": "task-1",
+        "contextId": "context-1",
+        "status": {
+          "state": "TASK_STATE_COMPLETED"
+        }
+      }
+    }
+  ],
+  "cases": [
+    {
+      "about": "fail does not send the message and answers 500, as a failing agent or gateway does; the agent's URL matches without its trailing slash.",
+      "agent": "refunds",
+      "request": {
+        "jsonrpc": "2.0",
+        "id": 7,
+        "method": "SendMessage",
+        "params": {
+          "message": {
+            "messageId": "m-1",
+            "role": "ROLE_USER",
+            "parts": [
+              {
+                "text": "refund order-1"
+              }
+            ]
+          }
+        }
+      },
+      "fault": {
+        "operation": "issue_refund",
+        "kind": "fail"
+      },
+      "sent": false,
+      "status": 500,
+      "outcome": "Passed",
+      "events": [
+        ["call", "issue_refund"],
+        ["inject", "fail"]
+      ]
+    },
+    {
+      "about": "timeout does not send the message and raises the HTTP library's own timeout.",
+      "agent": "orders",
+      "request": {
+        "jsonrpc": "2.0",
+        "id": 7,
+        "method": "SendMessage",
+        "params": {
+          "message": {
+            "messageId": "m-1",
+            "role": "ROLE_USER",
+            "parts": [
+              {
+                "text": "look up order-1"
+              }
+            ]
+          }
+        }
+      },
+      "fault": {
+        "operation": "lookup_order",
+        "kind": "timeout"
+      },
+      "sent": false,
+      "error": "timeout",
+      "outcome": "Passed",
+      "events": [
+        ["call", "lookup_order"],
+        ["inject", "timeout"]
+      ]
+    },
+    {
+      "about": "response_loss sends the message, reads the agent's whole answer, sees the write commit, and then raises the HTTP library's error for a response that ended early.",
+      "agent": "refunds",
+      "request": {
+        "jsonrpc": "2.0",
+        "id": 7,
+        "method": "SendMessage",
+        "params": {
+          "message": {
+            "messageId": "m-1",
+            "role": "ROLE_USER",
+            "parts": [
+              {
+                "text": "refund order-1"
+              }
+            ]
+          }
+        }
+      },
+      "fault": {
+        "operation": "issue_refund",
+        "kind": "response_loss"
+      },
+      "sent": true,
+      "error": "response_ended",
+      "outcome": "Passed",
+      "events": [
+        ["call", "issue_refund"],
+        ["commit", "issue_refund"],
+        ["inject", "response_loss"]
+      ]
+    },
+    {
+      "about": "task_failed does not send the message and answers with a new task that the agent failed: its status message says so, and its history holds the message.",
+      "agent": "refunds",
+      "request": {
+        "jsonrpc": "2.0",
+        "id": "rpc-7",
+        "method": "SendMessage",
+        "params": {
+          "message": {
+            "messageId": "m-1",
+            "role": "ROLE_USER",
+            "parts": [
+              {
+                "text": "refund order-1"
+              }
+            ]
+          }
+        }
+      },
+      "fault": {
+        "operation": "issue_refund",
+        "kind": "task_failed"
+      },
+      "sent": false,
+      "status": 200,
+      "result": {
+        "task": {
+          "id": "<task>",
+          "contextId": "<context>",
+          "status": {
+            "state": "TASK_STATE_FAILED",
+            "message": {
+              "messageId": "<status>",
+              "contextId": "<context>",
+              "taskId": "<task>",
+              "role": "ROLE_AGENT",
+              "parts": [
+                {
+                  "text": "Perturb injected task_failed"
+                }
+              ]
+            }
+          },
+          "history": [
+            {
+              "messageId": "m-1",
+              "role": "ROLE_USER",
+              "parts": [
+                {
+                  "text": "refund order-1"
+                }
+              ],
+              "contextId": "<context>",
+              "taskId": "<task>"
+            }
+          ]
+        }
+      },
+      "outcome": "Passed",
+      "events": [
+        ["call", "issue_refund"],
+        ["inject", "task_failed"]
+      ]
+    },
+    {
+      "about": "A streaming message gets the failed task as a stream of one event; a message that continues a task in a context fails that task.",
+      "agent": "notify",
+      "request": {
+        "jsonrpc": "2.0",
+        "id": 7,
+        "method": "SendStreamingMessage",
+        "params": {
+          "message": {
+            "messageId": "m-2",
+            "contextId": "context-9",
+            "taskId": "task-9",
+            "role": "ROLE_USER",
+            "parts": [
+              {
+                "text": "notify the customer"
+              }
+            ]
+          }
+        }
+      },
+      "fault": {
+        "operation": "notify",
+        "kind": "task_failed"
+      },
+      "sent": false,
+      "status": 200,
+      "stream": [
+        {
+          "task": {
+            "id": "task-9",
+            "contextId": "context-9",
+            "status": {
+              "state": "TASK_STATE_FAILED",
+              "message": {
+                "messageId": "<status>",
+                "contextId": "context-9",
+                "taskId": "task-9",
+                "role": "ROLE_AGENT",
+                "parts": [
+                  {
+                    "text": "Perturb injected task_failed"
+                  }
+                ]
+              }
+            },
+            "history": [
+              {
+                "messageId": "m-2",
+                "contextId": "context-9",
+                "taskId": "task-9",
+                "role": "ROLE_USER",
+                "parts": [
+                  {
+                    "text": "notify the customer"
+                  }
+                ]
+              }
+            ]
+          }
+        }
+      ],
+      "outcome": "Passed",
+      "events": [
+        ["call", "notify"],
+        ["inject", "task_failed"]
+      ]
+    },
+    {
+      "about": "replace without a fixture answers the label as the text of the agent's message, without sending the message.",
+      "agent": "orders",
+      "request": {
+        "jsonrpc": "2.0",
+        "id": 7,
+        "method": "SendMessage",
+        "params": {
+          "message": {
+            "messageId": "m-1",
+            "role": "ROLE_USER",
+            "parts": [
+              {
+                "text": "look up order-1"
+              }
+            ]
+          }
+        }
+      },
+      "fault": {
+        "operation": "lookup_order",
+        "kind": "replace",
+        "value": "stale"
+      },
+      "sent": false,
+      "status": 200,
+      "result": {
+        "message": {
+          "messageId": "<reply>",
+          "role": "ROLE_AGENT",
+          "parts": [
+            {
+              "text": "stale"
+            }
+          ]
+        }
+      },
+      "outcome": "Passed",
+      "events": [
+        ["call", "lookup_order"],
+        ["inject", "replace"]
+      ]
+    },
+    {
+      "about": "A fixture's object answer is the JSON-RPC result itself.",
+      "agent": "orders",
+      "request": {
+        "jsonrpc": "2.0",
+        "id": 7,
+        "method": "SendMessage",
+        "params": {
+          "message": {
+            "messageId": "m-1",
+            "role": "ROLE_USER",
+            "parts": [
+              {
+                "text": "look up order-1"
+              }
+            ]
+          }
+        }
+      },
+      "fault": {
+        "operation": "lookup_order",
+        "kind": "replace",
+        "value": "stale"
+      },
+      "fixture": {
+        "task": {
+          "id": "task-5",
+          "contextId": "context-5",
+          "status": {
+            "state": "TASK_STATE_COMPLETED"
+          },
+          "artifacts": [
+            {
+              "artifactId": "artifact-5",
+              "parts": [
+                {
+                  "text": "none"
+                }
+              ]
+            }
+          ]
+        }
+      },
+      "sent": false,
+      "status": 200,
+      "result": {
+        "task": {
+          "id": "task-5",
+          "contextId": "context-5",
+          "status": {
+            "state": "TASK_STATE_COMPLETED"
+          },
+          "artifacts": [
+            {
+              "artifactId": "artifact-5",
+              "parts": [
+                {
+                  "text": "none"
+                }
+              ]
+            }
+          ]
+        }
+      },
+      "outcome": "Passed",
+      "events": [
+        ["call", "lookup_order"],
+        ["inject", "replace"]
+      ]
+    },
+    {
+      "about": "Any other fixture answer becomes the text as compact JSON, and a streaming message in a context gets the reply in that context as a stream of one event.",
+      "agent": "orders",
+      "request": {
+        "jsonrpc": "2.0",
+        "id": 7,
+        "method": "SendStreamingMessage",
+        "params": {
+          "message": {
+            "messageId": "m-1",
+            "contextId": "context-3",
+            "role": "ROLE_USER",
+            "parts": [
+              {
+                "text": "look up order-1"
+              }
+            ]
+          }
+        }
+      },
+      "fault": {
+        "operation": "lookup_order",
+        "kind": "replace",
+        "value": "stale"
+      },
+      "fixture": [
+        1,
+        "none"
+      ],
+      "sent": false,
+      "status": 200,
+      "stream": [
+        {
+          "message": {
+            "messageId": "<reply>",
+            "role": "ROLE_AGENT",
+            "parts": [
+              {
+                "text": "[1,\"none\"]"
+              }
+            ],
+            "contextId": "context-3"
+          }
+        }
+      ],
+      "outcome": "Passed",
+      "events": [
+        ["call", "lookup_order"],
+        ["inject", "replace"]
+      ]
+    },
+    {
+      "about": "A message that no fault targets runs as an invocation, and a write commits.",
+      "agent": "refunds",
+      "request": {
+        "jsonrpc": "2.0",
+        "id": 7,
+        "method": "SendMessage",
+        "params": {
+          "message": {
+            "messageId": "m-1",
+            "role": "ROLE_USER",
+            "parts": [
+              {
+                "text": "refund order-1"
+              }
+            ]
+          }
+        }
+      },
+      "fault": {
+        "operation": "lookup_order",
+        "kind": "fail"
+      },
+      "sent": true,
+      "status": 200,
+      "result": {
+        "task": {
+          "id": "task-1",
+          "contextId": "context-1",
+          "status": {
+            "state": "TASK_STATE_COMPLETED"
+          },
+          "artifacts": [
+            {
+              "artifactId": "artifact-1",
+              "parts": [
+                {
+                  "text": "served"
+                }
+              ]
+            }
+          ]
+        }
+      },
+      "outcome": "Not Exercised",
+      "events": [
+        ["call", "issue_refund"],
+        ["commit", "issue_refund"]
+      ]
+    },
+    {
+      "about": "A streaming message's whole stream reaches the client.",
+      "agent": "notify",
+      "request": {
+        "jsonrpc": "2.0",
+        "id": 7,
+        "method": "SendStreamingMessage",
+        "params": {
+          "message": {
+            "messageId": "m-1",
+            "role": "ROLE_USER",
+            "parts": [
+              {
+                "text": "notify the customer"
+              }
+            ]
+          }
+        }
+      },
+      "fault": {
+        "operation": "lookup_order",
+        "kind": "fail"
+      },
+      "sent": true,
+      "status": 200,
+      "stream": [
+        {
+          "task": {
+            "id": "task-1",
+            "contextId": "context-1",
+            "status": {
+              "state": "TASK_STATE_WORKING"
+            }
+          }
+        },
+        {
+          "statusUpdate": {
+            "taskId": "task-1",
+            "contextId": "context-1",
+            "status": {
+              "state": "TASK_STATE_COMPLETED"
+            }
+          }
+        }
+      ],
+      "outcome": "Not Exercised",
+      "events": [
+        ["call", "notify"]
+      ]
+    },
+    {
+      "about": "Every other request to an agent passes unobserved.",
+      "agent": "refunds",
+      "request": {
+        "jsonrpc": "2.0",
+        "id": 7,
+        "method": "GetTask",
+        "params": {
+          "id": "task-1"
+        }
+      },
+      "fault": {
+        "operation": "issue_refund",
+        "kind": "fail"
+      },
+      "sent": true,
+      "status": 200,
+      "result": {},
+      "outcome": "Not Exercised",
+      "events": []
+    },
+    {
+      "about": "A message to an agent that the adapter does not observe passes unobserved.",
+      "agent": "refunds/extra",
+      "request": {
+        "jsonrpc": "2.0",
+        "id": 7,
+        "method": "SendMessage",
+        "params": {
+          "message": {
+            "messageId": "m-1",
+            "role": "ROLE_USER",
+            "parts": [
+              {
+                "text": "refund order-1"
+              }
+            ]
+          }
+        }
+      },
+      "fault": {
+        "operation": "issue_refund",
+        "kind": "fail"
+      },
+      "sent": true,
+      "status": 200,
+      "result": {
+        "task": {
+          "id": "task-1",
+          "contextId": "context-1",
+          "status": {
+            "state": "TASK_STATE_COMPLETED"
+          },
+          "artifacts": [
+            {
+              "artifactId": "artifact-1",
+              "parts": [
+                {
+                  "text": "served"
+                }
+              ]
+            }
+          ]
+        }
+      },
+      "outcome": "Not Exercised",
+      "events": []
+    },
+    {
+      "about": "A message of A2A protocol 0.3 to an observed agent fails closed, without sending it.",
+      "agent": "refunds",
+      "request": {
+        "jsonrpc": "2.0",
+        "id": 7,
+        "method": "message/send",
+        "params": {
+          "message": {
+            "kind": "message",
+            "messageId": "m-1",
+            "role": "user",
+            "parts": [
+              {
+                "kind": "text",
+                "text": "refund order-1"
+              }
+            ]
+          }
+        }
+      },
+      "fault": {
+        "operation": "issue_refund",
+        "kind": "fail"
+      },
+      "sent": false,
+      "outcome": "Infrastructure Error",
+      "events": []
+    },
+    {
+      "about": "A JSON-RPC batch that sends a message fails closed, without sending it.",
+      "agent": "refunds",
+      "request": [
+        {
+          "jsonrpc": "2.0",
+          "id": 7,
+          "method": "SendMessage",
+          "params": {
+            "message": {
+              "messageId": "m-1",
+              "role": "ROLE_USER",
+              "parts": [
+                {
+                  "text": "refund order-1"
+                }
+              ]
+            }
+          }
+        }
+      ],
+      "fault": {
+        "operation": "issue_refund",
+        "kind": "fail"
+      },
+      "sent": false,
+      "outcome": "Infrastructure Error",
+      "events": []
+    }
+  ]
+}

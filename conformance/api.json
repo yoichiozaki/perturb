@@ -1,5 +1,8 @@
 {
   "dotnet": [
+    "Perturb.Adapters.A2AWireHandler.System.Collections.Generic.IReadOnlyDictionary`2[System.String,Perturb.FaultHandler] Faults read:True write:",
+    "Perturb.Adapters.A2AWireHandler.Void .ctor(Perturb.Trial, System.Net.Http.HttpMessageHandler, System.Collections.Generic.IReadOnlyDictionary`2[System.String,System.String], System.Collections.Generic.IReadOnlyDictionary`2[System.String,System.Func`2[System.Threading.CancellationToken,System.Threading.Tasks.ValueTask`1[System.Object]]], System.Collections.Generic.IReadOnlyDictionary`2[System.String,System.Func`3[System.String,System.Text.Json.JsonElement,System.Text.Json.Nodes.JsonNode]], System.String) trial,inner,agents,commits=,fixtures=,agent=agent",
+    "Perturb.Adapters.A2AWireHandler: System.Net.Http.DelegatingHandler System.IDisposable",
     "Perturb.Adapters.FaultHttpHandler.System.Collections.Generic.IReadOnlyDictionary`2[System.String,Perturb.FaultHandler] Faults read:True write:",
     "Perturb.Adapters.FaultHttpHandler.Void .ctor(Perturb.Trial, System.Net.Http.HttpMessageHandler, System.String, System.String, System.String) trial,inner,operation=model,agent=agent,errorNote=",
     "Perturb.Adapters.FaultHttpHandler: System.Net.Http.DelegatingHandler System.IDisposable",
@@ -400,6 +403,9 @@
       "invocation: int",
       "trials: int"
     ],
+    "adapters.a2a.WireTransport.__init__": "def __init__(self, session: Session, inner: _AsyncTransport[Req, Resp], *, agents: Mapping[str, str], commits: Mapping[str, Probe] | None=None, fixtures: Mapping[str, Fixture] | None=None, agent: str='agent')",
+    "adapters.a2a.WireTransport.aclose": "async def aclose(self) -> None",
+    "adapters.a2a.WireTransport.handle_async_request": "async def handle_async_request(self, request: Req) -> Resp",
     "adapters.agent_framework.PerturbMiddleware.__init__": "def __init__(self, session: Session, *, commits: Mapping[str, Probe] | None=None, agent: str='agent', fixtures: Mapping[str, Fixture] | None=None)",
     "adapters.agent_framework.PerturbMiddleware.process": "async def process(self, context: FunctionInvocationContext, call_next: Callable[[], Awaitable[None]]) -> None",
     "adapters.mcp.WireTransport.__init__": "def __init__(self, session: Session, inner: _AsyncTransport[Req, Resp], *, commits: Mapping[str, Probe] | None=None, fixtures: Mapping[str, Fixture] | None=None, agent: str='agent')",

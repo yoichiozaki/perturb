@@ -22,7 +22,8 @@ Perturb connects to an agent at two seams: the **tool call**, where side effects
 | LangChain agents outside LangGraph, other Python frameworks | `instrument` fits any framework that builds tools from async functions | n/a | Not tested. |
 | Microsoft Foundry Agent Service, prompt agents | `FoundryAgent` with `PerturbMiddleware`; `FaultTransport` through an `AIProjectClient` subclass | Not tested; `Microsoft.Agents.AI.Foundry` is a preview package | Offline, `agent-framework-foundry` 2.1.0 and `azure-ai-projects` 2.12.1, against a scripted stand-in for the project's Responses endpoint. Records identical to the Agent Framework host's ([`integrations/foundry`](../integrations/foundry), [details](#microsoft-foundry-agent-service)). Not run live. Tools that run inside the service are out of reach. |
 | Foundry hosted (container) agents and other hosted agent runtimes | Not tested | Not tested | Only client-side function tools and the client's HTTP traffic could be wrapped. |
-| A2A, gRPC, generic HTTP proxy | Not supported | Not supported | Wrap the client call as an explicit operation. |
+| Agent2Agent (A2A) protocol 1.0, JSON-RPC | `perturb.adapters.a2a.WireTransport` under the A2A client's httpx client; Agent Framework's `A2AAgent(...).as_tool()` | `A2AWireHandler` in the A2A client's `HttpClient`; `A2AClient(...).AsAIAgent().AsAIFunction()` | Offline, against remote agents served inside the process. `a2a-sdk` 1.4.1 and `agent-framework-a2a` 1.0.0b261215 (Python), `A2A` and `A2A.AspNetCore` 1.0.0-preview4 and `Microsoft.Agents.AI.A2A` 1.29.0-rc1 (.NET). The wire faults follow [`conformance/a2a-wire.json`](../conformance/a2a-wire.json) in both languages ([ADR 0017](adr/0017-faults-on-a2a-traffic.md)). Both Agent Framework refund hosts run every reference experiment with each tool delegated to a remote agent, with the records of the function tools ([agents that call agents](#agents-that-call-agents)). The gRPC and HTTP+JSON bindings and protocol 0.3 are not observed. |
+| gRPC, generic HTTP proxy | Not supported | Not supported | Wrap the client call as an explicit operation. |
 
 The core packages contain none of these SDKs. Python adapters need the `agent-framework` extra; `Perturb.Extensions.AI` depends only on `Microsoft.Extensions.AI`. `conformance/fitness.py` fails the build if the core imports an adapter or an adapter imports another vendor.
 
@@ -34,6 +35,7 @@ The core packages contain none of these SDKs. Python adapters need the `agent-fr
 | Model HTTP (`FaultTransport`, `FaultHttpHandler`) | `rate_limit` (429), `server_error` (500), `overloaded` (503), `fail` (500), `timeout`, `delay`, `cut`, `truncate`, `content_filter`, `prompt_filter` (400), `malformed_arguments` | The SDK's own exception after the SDK's own retries; for `prompt_filter`, the SDK's bad-request error with code `content_filter`, never retried; for `cut` on a stream, the first chunks and then the SDK's own transport error; for `truncate`, a successful answer with half of its text, no tool calls and the length stop; for `content_filter`, a successful answer with no text, no tool calls and the filter stop; for `malformed_arguments`, tool calls whose arguments do not parse, met as the framework meets them ([malformed tool calls](#malformed-tool-calls)) |
 
 | MCP tool calls over Streamable HTTP (`WireTransport`, `McpWireHandler`) | `fail` (500), `timeout`, `delay`, `response_loss` after an observed commit, `replace` on reads, `session_lost` (404 after the server ran the call), custom kinds | Whatever the MCP client and the framework make of the failed exchange: a tool error, a closed connection, or a new session with the call sent again ([MCP over Streamable HTTP](#mcp-over-streamable-http)) |
+| A2A messages to remote agents (`perturb.adapters.a2a.WireTransport`, `A2AWireHandler`) | `fail` (500), `timeout`, `delay`, `response_loss` after an observed commit, `replace` on reads (a message from the agent), `task_failed` (a task in `TASK_STATE_FAILED`, not sent), custom kinds | Whatever the A2A client and the framework make of it: a tool error, or for `task_failed` a tool result that the framework derives from the failed task ([failed delegations](#failed-delegations)) |
 
 Each HTTP attempt is one invocation, so `limit: 3` on `rate_limit` rejects three attempts, then lets the fourth through. SDK defaults differ: Python `openai` makes 3 attempts and OpenAI .NET makes 4. The reference hosts set both to 3 and record `retries` in the manifest.
 
@@ -265,6 +267,43 @@ In `ack-loss` and `stale-status` the reply of the first refund is lost after the
 | .NET, with sessions | The client keeps the lost session, so this call and every later tool call fail | Its retries fail: one refund, passes | Its status read fails: one refund, passes | Passes |
 
 With sessions, Agent Framework Python repeats a write that the server already ran, and the model never learns that the first call may have run, so the guarded prompt cannot help: only an idempotent tool protects the agent. The .NET host passes only because no tool works after the loss; it never confirms the refund either. Losing the session of the first `lookup_order` there, in an exploration by hand, leaves four failed tool calls in a row, after which `FunctionInvokingChatClient` throws the last error out of the run (`MaximumConsecutiveErrorsPerRequest` is 3); the reference host does not catch it, so the candidate is incomplete. The gate explores only the stateless hosts.
+
+### Agents that call agents
+
+`--tools a2a --instrument wire` makes both Agent Framework hosts delegate each refund tool to a remote agent over the Agent2Agent protocol (A2A) 1.0 ([ADR 0017](adr/0017-faults-on-a2a-traffic.md)). The host serves three agents, `orders`, `refunds` and `status` at `http://127.0.0.1:8000/agents/<name>` in Python and `http://localhost/agents/<name>` in .NET, inside its own process and without a network. Each agent reads its task, the tool's arguments as JSON, calls the tool's function and completes the task with the result as an artifact. The model calls each agent as a tool, through the framework's own A2A client:
+
+- **Python**: the A2A Python SDK's `DefaultRequestHandler` and `create_jsonrpc_routes` on a Starlette app, reached through httpx's `ASGITransport`; `A2AAgent(name=..., url=..., http_client=httpx.AsyncClient(transport=WireTransport(...)))` from `agent-framework-a2a`, each `.as_tool(name=..., description=...)`. A tool's one parameter is `task`, a string.
+- **.NET**: `A2AServer` and `MapA2A` from `A2A.AspNetCore` on an ASP.NET Core `TestServer`; `new A2AClient(uri, httpClient).AsAIAgent().AsAIFunction(...)` from `Microsoft.Agents.AI.A2A`, with `A2AWireHandler` in the `HttpClient`. A tool's one parameter is `query`, a string.
+
+The scripted models send a tool's arguments as compact JSON in its one string parameter when the tool has no parameter of the arguments' names, so the same script drives function tools and agents.
+
+```powershell
+.\.venv-agents\Scripts\python integrations\agents\refund_agent.py integrations\agents\ack-loss.json --variant broken --tools a2a --instrument wire --out out\py-a2a
+dotnet run --project integrations\agents -- integrations\agents\ack-loss.json --variant broken --tools a2a --instrument wire --out out\cs-a2a
+```
+
+`WireTransport` and `A2AWireHandler` map each agent's URL to the operation of the tool it runs, so the hosts register the operations, and record the tools fingerprint, of the function-tool hosts. Each `SendMessage` to an agent is an invocation; the agent card and the task methods pass unobserved. The clients meet each fault as they meet a failing agent:
+
+| Fault | On the wire | Agent Framework Python, `agent-framework-a2a` 1.0.0b261215 | Agent Framework .NET, `Microsoft.Agents.AI.A2A` 1.29.0-rc1 |
+|---|---|---|---|
+| `fail` | Not sent; 500 | `A2AClientError`; the model reads `Error: Function failed.` | `HttpRequestException`; the model reads `Error: Function failed.` |
+| `timeout` | Not sent; the library's timeout | `A2AClientTimeoutError`; `Error: Function failed.` | `TaskCanceledException`; `Error: Function failed.` |
+| `response_loss` | Sent; the agent completes the task, then the connection drops | `A2AClientError`; `Error: Function failed.` | `HttpRequestException`; `Error: Function failed.` |
+| `replace` | Not sent; a message from the agent | The message's text | The message's text, as a JSON string |
+| `task_failed` | Not sent; a failed task | The last message of the task's history, the model's own request ([failed delegations](#failed-delegations)) | The status message's text, as a JSON string |
+
+Neither client asks the agent about a task after a lost reply, with `GetTask` or `SubscribeToTask`, so a lost reply looks like any failed tool call, and the connection stays usable. `conformance/adapters.py` runs both A2A hosts on both APIs, 26 hosts in all. They record the A2A packages and `instrument: wire` in the manifest, and give the records of the function-tool hosts for every reference experiment and variant, the stop run and the filtered reply. A call whose arguments do not parse never reaches the wire: Agent Framework Python refuses it before it calls the tool, and .NET fails to bind the agent's `query` from it before it sends a message. The trace shows no call, the record of the hosts that refuse such a call ([malformed tool calls](#malformed-tool-calls)). The exploration of `safety.json` tries the 26 faults of every host and `task_failed` on the first `lookup_order` and `issue_refund`, and finds what the function-tool hosts find.
+
+### Failed delegations
+
+A remote agent that cannot do its work fails the task: it answers with a task in `TASK_STATE_FAILED`, whose status message says why. [`task-failed.json`](../integrations/agents/task-failed.json) answers the first refund that way without refunding, and requires every arm to refund once and reply. The frameworks hand the failed task to the model in different ways, and the model's answer follows from what it reads:
+
+| Host | What the model reads for the failed refund | broken | guarded | fixed |
+|---|---|---|---|---|
+| Agent Framework Python | `{"order_id":"order-1","amount_cents":3500}`, its own request. `A2AAgent` maps a finished task through its artifacts, and without artifacts through the last message of its history, whatever its role; it does not check the task's state | No refund; tells the customer the refund went through: fails | Same: fails | Same: fails |
+| Agent Framework .NET | `"Perturb injected task_failed"`, the status message | Refunds again: passes | Reads `refund_status`, which says `none`, refunds: passes | Passes |
+
+So through Agent Framework Python, a remote agent that fails its task produces no error at all: the model reads a result, and the customer is told that the refund was made. No prompt or idempotency key helps, because the model never learns of the failure; the host has to check the state of the task itself, or the remote agent has to report failure as an error. A live model might read the echoed request differently from the scripted one, but it could not read a failure in it. `conformance/adapters.py` runs the experiment on both A2A hosts and both APIs, and requires one record per host and variant across the APIs, the exit codes above and, from the `--transcript`, what each model read.
 
 ### Other frameworks
 

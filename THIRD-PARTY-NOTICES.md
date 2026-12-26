@@ -45,6 +45,15 @@ The integration hosts, tests and benchmarks are not shipped in any package. They
 | agent-framework-foundry, azure-ai-projects, azure-storage-blob | 2.1.0, 2.12.1, 12.31.1 | MIT |
 | aiohttp | 3.14.5 | Apache-2.0 AND MIT |
 | httpx | 0.29.0 | BSD-3-Clause |
+| a2a-sdk | 1.4.1 | Apache-2.0 |
+| agent-framework-a2a | 1.0.0b261215 | MIT |
+| google-api-core, google-auth, googleapis-common-protos, proto-plus (with `a2a-sdk`) | 2.46.2, 2.63.7, 1.76.0, 1.29.0 | Apache-2.0 |
+| protobuf, httpcore | 7.37.1, 1.0.9 | BSD-3-Clause |
+| pyasn1, pyasn1-modules, wrapt | 0.6.5, 0.4.2, 2.5.2 | BSD-2-Clause |
+| json-rpc | 1.15.3 | MIT |
+| culsans, aiologic | 0.11.0, 0.17.1 | ISC |
+| A2A, A2A.AspNetCore (.NET) | 1.0.0-preview4 | Apache-2.0 |
+| Microsoft.Agents.AI.A2A | 1.29.0-rc1 | MIT |
 | xunit | 2.9.3 | Apache-2.0 |
 | Microsoft.NET.Test.Sdk | 17.14.1 | MIT |
 
