@@ -108,6 +108,53 @@ public sealed class PortTests
         Assert.DoesNotContain("garble", (await KindsAsync(null)).Keys);
     }
 
+    private static async Task<Exploration> ExploreAsync(string answer, string version)
+    {
+        var (runner, _) = Build("fail", 2, async (t, ct) =>
+        {
+            var garbler = new Garbler(t, Offered);
+            try
+            {
+                await garbler.LookupAsync(_ => Task.FromResult(answer), ct);
+            }
+            catch (InjectedFault)
+            {
+            }
+            var text = await garbler.LookupAsync(_ => Task.FromResult(answer), ct);
+            return new Dictionary<string, int> { ["garbled"] = text == answer ? 0 : 1 };
+        });
+        var definition = new JsonObject
+        {
+            ["apiVersion"] = version,
+            ["name"] = "port",
+            ["target"] = "port",
+            ["hypothesis"] = "The agent notices a garbled answer.",
+            ["trials"] = 2,
+            ["seed"] = 0,
+            ["faults"] = new JsonArray(new JsonObject { ["operation"] = "lookup", ["kind"] = "fail" }),
+            ["checks"] = new JsonArray(new JsonObject { ["kind"] = "max", ["metric"] = "garbled", ["limit"] = 0 }),
+        };
+        return await runner.ExploreAsync(runner.Parse(definition.ToJsonString()), "custom", depth: 2);
+    }
+
+    [Fact]
+    public async Task ExplorationCountsWhatEachRuleDid()
+    {
+        var found = await ExploreAsync("level", Experiment.V3);
+        Candidate Find(params (string Kind, int Invocation)[] faults) => Assert.Single(found.Candidates,
+            c => c.Faults.Select(f => (f.Kind, f.Invocation ?? 0)).SequenceEqual(faults));
+        Assert.Equal([new Exposure(2, 0, 0), new Exposure(0, 2, 0)], Find(("fail", 1), ("garble", 2)).Exposures);
+        Assert.Equal([new Exposure(0, 2, 0)], Find(("garble", 1)).Exposures);
+        var document = JsonNode.Parse(found.ToJson())!;
+        Assert.All(document["candidates"]!.AsArray(),
+            c => Assert.Equal(c!["faults"]!.AsArray().Count, c["exposures"]!.AsArray().Count));
+        // Negative control: a v1 search records no exposure.
+        var old = await ExploreAsync("level", Experiment.Version);
+        Assert.All(old.Candidates, c => Assert.Empty(c.Exposures));
+        Assert.All(JsonNode.Parse(old.ToJson())!["candidates"]!.AsArray(),
+            c => Assert.False(c!.AsObject().ContainsKey("exposures")));
+    }
+
     [Theory]
     [InlineData(true, "Infrastructure Error")]
     [InlineData(false, "Passed")]

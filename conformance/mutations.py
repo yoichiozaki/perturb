@@ -73,6 +73,12 @@ def check():
             'name, agent, action, "call", offers=self._offers(offers)',
             'name, agent, action, "call", offers=frozenset()',
         ),
+        # explore.json credits each exposure to the rule that had it.
+        (
+            "exploration.py",
+            "counts[e.rule - 1][e.exposure] += 1",
+            "counts[0][e.exposure] += 1",
+        ),
     ]
     with TemporaryDirectory() as scratch:
         package = Path(scratch) / "perturb"
@@ -200,6 +206,11 @@ def check_dotnet():
             "trial.CallAsync(operation, call, agent, offers, cancellationToken);",
             "trial.CallAsync(operation, call, agent, null, cancellationToken);",
         ),
+        (
+            "Exploration.cs",
+            "counts[e.Rule - 1, exposure switch",
+            "counts[0, exposure switch",
+        ),
     ]
     with TemporaryDirectory() as scratch:
         root = Path(scratch)
@@ -253,10 +264,10 @@ def check_dotnet():
             )
             assert trx.exists(), (process.stdout, process.stderr)
             results = ET.parse(trx).findall(".//{*}UnitTestResult")
-            assert len(results) == 31
+            assert len(results) == 32
             return process.returncode, [r.get("outcome") for r in results]
 
-        assert verify() == (0, ["Passed"] * 31)
+        assert verify() == (0, ["Passed"] * 32)
         for file, old, new in cases:
             path = root / "dotnet/Perturb" / file
             content = path.read_text(encoding="utf-8")

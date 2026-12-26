@@ -5,7 +5,7 @@ import json
 from pathlib import Path
 
 import pytest
-from perturb import Experiment, Injected, Receipt, explore, run
+from perturb import Experiment, Exposure, Injected, Receipt, explore, run
 from perturb.model import V3, VERSION
 from perturb.reporting import _read_document
 from perturb.scenarios import builtin
@@ -293,6 +293,7 @@ def test_exploration_counts_an_unreported_custom_effect_as_missed():
     candidate = search(V3)
     assert (candidate.verdict, candidate.issues) == ("incomplete", ("unexposed-1",))
     assert (candidate.treatments.passed, candidate.treatments.missed) == (0, 2)
+    assert candidate.exposures == (Exposure(unknown=2),)
     # Negative control: v1 cannot tell that the effect changed nothing.
     candidate = search(VERSION)
     assert (candidate.verdict, candidate.treatments.passed) == ("passed", 2)

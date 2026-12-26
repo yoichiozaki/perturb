@@ -557,6 +557,7 @@ public sealed class AttemptTests
         Assert.Equal("incomplete", candidate.Verdict);
         Assert.Equal(["unexposed-1"], candidate.Issues);
         Assert.Equal((0, 2), (candidate.Treatments.Passed, candidate.Treatments.Missed));
+        Assert.Equal([new Exposure(0, 0, 2)], candidate.Exposures);
         // Negative control: v1 cannot tell that the effect changed nothing.
         candidate = await SearchAsync(Experiment.Version);
         Assert.Equal(("passed", 2), (candidate.Verdict, candidate.Treatments.Passed));

@@ -29,6 +29,7 @@
     "Perturb.Assurance.Void .ctor(Int32, Int32, Int32, Int32, Int32, System.String, System.String) Bound,Confidence,Evaluated,Failed,Required,Verdict,Reason",
     "Perturb.Assurance: System.Object System.IEquatable`1[Perturb.Assurance]",
     "Perturb.Candidate.Perturb.Treatments Treatments read:True write:True",
+    "Perturb.Candidate.System.Collections.Generic.IReadOnlyList`1[Perturb.Exposure] Exposures read:True write:True",
     "Perturb.Candidate.System.Collections.Generic.IReadOnlyList`1[Perturb.Fault] Faults read:True write:True",
     "Perturb.Candidate.System.Collections.Generic.IReadOnlyList`1[Perturb.Result] Evidence read:True write:True",
     "Perturb.Candidate.System.Collections.Generic.IReadOnlyList`1[System.String] Issues read:True write:True",
@@ -115,6 +116,11 @@
     "Perturb.Exploration.System.String get_Verdict()",
     "Perturb.Exploration.Void .ctor(Perturb.Experiment, System.String, Int32, Int32, System.String, System.Collections.Generic.IReadOnlyList`1[Perturb.Candidate], Boolean, System.Collections.Generic.IReadOnlyList`1[Perturb.VariedCall]) Design,Variant,Depth,Budget,Control,Candidates,Complete,Varied",
     "Perturb.Exploration: System.Object System.IEquatable`1[Perturb.Exploration]",
+    "Perturb.Exposure.Int32 Applied read:True write:True",
+    "Perturb.Exposure.Int32 Ineffective read:True write:True",
+    "Perturb.Exposure.Int32 Unknown read:True write:True",
+    "Perturb.Exposure.Void .ctor(Int32, Int32, Int32) Applied,Ineffective,Unknown",
+    "Perturb.Exposure: System.Object System.IEquatable`1[Perturb.Exposure]",
     "Perturb.Extensions.AI.CommitProbe.System.IAsyncResult BeginInvoke(System.Threading.CancellationToken, System.AsyncCallback, System.Object) cancellationToken,callback,object",
     "Perturb.Extensions.AI.CommitProbe.System.Threading.Tasks.ValueTask`1[System.Object] EndInvoke(System.IAsyncResult) result",
     "Perturb.Extensions.AI.CommitProbe.System.Threading.Tasks.ValueTask`1[System.Object] Invoke(System.Threading.CancellationToken) cancellationToken",
@@ -377,7 +383,8 @@
       "verdict: Verdict",
       "issues: tuple[str, ...]",
       "evidence: tuple[Trial, ...] = ()",
-      "treatments: Treatments = Treatments()"
+      "treatments: Treatments = Treatments()",
+      "exposures: tuple[Exposure, ...] = ()"
     ],
     "Check": [
       "kind: str",
@@ -440,6 +447,11 @@
     "Exploration.document": "def document(self) -> dict[str, object]",
     "Exploration.findings": "@property\ndef findings(self) -> tuple[Experiment, ...]",
     "Exploration.verdict": "@property\ndef verdict(self) -> Verdict",
+    "Exposure": [
+      "applied: int = 0",
+      "ineffective: int = 0",
+      "unknown: int = 0"
+    ],
     "Fact": [
       "role: str",
       "subject: int = 0",
@@ -611,6 +623,7 @@
       "Experiment",
       "ExperimentStopped",
       "Exploration",
+      "Exposure",
       "Fact",
       "Fault",
       "FaultContext",

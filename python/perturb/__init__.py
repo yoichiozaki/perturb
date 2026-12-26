@@ -16,7 +16,14 @@ from .engine import (
     run,
 )
 from .evidence import Decision, Fact, Tape
-from .exploration import Candidate, Exploration, Treatments, VariedCall, explore
+from .exploration import (
+    Candidate,
+    Exploration,
+    Exposure,
+    Treatments,
+    VariedCall,
+    explore,
+)
 from .model import Capability, Check, Experiment, Fault, Phase, fingerprint
 from .semantic_search import SemanticSearch, explore_semantic
 from .semantics import SemanticPlan, SemanticRun, run_semantic
@@ -30,6 +37,7 @@ __all__ = [
     "Experiment",
     "ExperimentStopped",
     "Exploration",
+    "Exposure",
     "Fact",
     "Fault",
     "FaultContext",

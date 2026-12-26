@@ -71,6 +71,8 @@ Public API changes, all additive except one: Python `Experiment` gains a last fi
 
 Public API changes, all additive: Python `Event` gains `exposure` (default `None`), `FaultContext` a last field `attempt` (default 0) and `Session` the method `expose(attempt, rule, applied)`; C# `TraceEvent` gains init-only `Exposure`, `FaultContext` init-only `Attempt` and `Trial` the method `Expose(int, int, bool)`.
 
+A `v3alpha1` `explore.json` now gives each candidate `exposures`, which `spec/explore.schema.json` requires there and forbids in `v1`; a `v3alpha1` `explore.json` written before this change no longer validates, so explore again. `v1` explorations are unchanged byte for byte. Public API changes, all additive: Python `Exposure` and the last `Candidate` field `exposures` (default empty); C# `Exposure` and the init-only `Candidate.Exposures` (default empty).
+
 ### Phases (unreleased)
 
 `v1` definitions are not checked and run as before. A `v3alpha1` definition whose rules could put two effects in one later phase of one call, such as `cut` and `truncate` on one model request or MCP `session_lost` before `replace` on one read, is now refused before any arm runs ([ADR 0023](adr/0023-phases.md)); aim the rules at different invocations, agents or call windows. Records are unchanged, and none of the 134 fault pairs changed. The adapters' handlers now carry their phases (`cut`, `truncate`, `content_filter`, `malformed_arguments` and `swap_subject` in `response`, MCP `session_lost` in `dispatch`); a host that wraps them drops the phases and is not refused. The Agent Framework hosts in `integrations/agents` now exit 2, before any arm runs, on a definition they cannot load or their registration refuses; they ended with an unhandled error before.

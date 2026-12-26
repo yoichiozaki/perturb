@@ -23,6 +23,14 @@
             "failed":{"type":"integer","minimum":0,"maximum":100,"description":"Treatments that failed with every fault fired and every declared changed check confirmed."},
             "missed":{"type":"integer","minimum":0,"maximum":100,"description":"Treatments with miss-N or unexposed-N issues, or an unhandled signal before every candidate rule was recorded (and, in v3alpha1, applied)."}
           }},
+        "exposures":{"type":"array","minItems":1,"maxItems":16,
+          "description":"v3alpha1 only: one entry per fault, in order, counting the treatments in which that rule's injection was applied, ineffective or unknown. A rule targets one call, so it is injected at most once per treatment; the treatments it is missing from never reached that call.",
+          "items":{"type":"object","additionalProperties":false,"required":["applied","ineffective","unknown"],
+            "properties":{
+              "applied":{"type":"integer","minimum":0,"maximum":100},
+              "ineffective":{"type":"integer","minimum":0,"maximum":100},
+              "unknown":{"type":"integer","minimum":0,"maximum":100}
+            }}},
         "issues":{"type":"array","items":{"type":"string","pattern":"^((check|missing|miss|unexposed)-[1-9][0-9]*|unhandled|aborted|deadline|infrastructure)(?!\\n)$"},
           "description":"The issues of the candidate's arms that did not pass, first occurrence first."},
         "evidence":{"type":"array","maxItems":2,"items":{"$ref":"run.schema.json#/$defs/row"},
@@ -53,11 +61,11 @@
     {"if":{"properties":{"apiVersion":{"const":"perturb.dev/v1"}}},
      "then":{"properties":{
        "design":{"properties":{"apiVersion":{"const":"perturb.dev/v1"}}},
-       "candidates":{"items":{"properties":{"evidence":{"items":{"properties":{"events":{"items":{"not":{"anyOf":[{"required":["call"]},{"required":["stop"]},{"required":["exposure"]},{"required":["kind"],"properties":{"kind":{"const":"unknown"}}}]}}}}}}}}}
+       "candidates":{"items":{"not":{"required":["exposures"]},"properties":{"evidence":{"items":{"properties":{"events":{"items":{"not":{"anyOf":[{"required":["call"]},{"required":["stop"]},{"required":["exposure"]},{"required":["kind"],"properties":{"kind":{"const":"unknown"}}}]}}}}}}}}}
      }},
      "else":{"properties":{
        "design":{"properties":{"apiVersion":{"const":"perturb.dev/v3alpha1"}}},
-       "candidates":{"items":{"properties":{"evidence":{"items":{"properties":{"events":{"items":{"$ref":"run.schema.json#/$defs/attempt"}}}}}}}}
+       "candidates":{"items":{"required":["exposures"],"properties":{"evidence":{"items":{"properties":{"events":{"items":{"$ref":"run.schema.json#/$defs/attempt"}}}}}}}}
      }}}
   ],
   "$defs":{

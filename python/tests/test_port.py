@@ -4,8 +4,18 @@ import asyncio
 from contextvars import ContextVar
 
 import pytest
-from perturb import Experiment, FaultContext, Port, Session, explore, phased, run
-from perturb.model import V3
+from perturb import (
+    Experiment,
+    Exposure,
+    FaultContext,
+    Injected,
+    Port,
+    Session,
+    explore,
+    phased,
+    run,
+)
+from perturb.model import V3, VERSION
 
 # The injections of the call in flight, which the handler appends to.
 _FLIGHT: ContextVar[list[FaultContext] | None] = ContextVar("flight", default=None)
@@ -110,6 +120,45 @@ def test_exploration_tries_what_a_port_adapter_offers():
     assert offered.get("garble") == "violation", offered
     # Negative control: a kind the adapter does not offer is not tried there.
     assert "garble" not in kinds(()), kinds(())
+
+
+def _explore(answer, version=V3):
+    async def scenario(session):
+        async def source():
+            return answer
+
+        garbler = Garbler(session)
+        try:
+            await garbler.lookup(source)
+        except Injected:
+            pass
+        text = await garbler.lookup(source)
+        return {"garbled": int(text != answer)}
+
+    return asyncio.run(
+        explore(
+            _plan([{"operation": "lookup", "kind": "fail"}], version=version, trials=2),
+            scenario,
+            target="port",
+            operations={"lookup": "call"},
+            interventions=GARBLE,
+            depth=2,
+        )
+    )
+
+
+def test_exploration_counts_what_each_rule_did():
+    found = _explore("level")
+    by = {tuple((f.kind, f.invocation) for f in c.faults): c for c in found.candidates}
+    pair = by[("fail", 1), ("garble", 2)]
+    assert pair.exposures == (Exposure(applied=2), Exposure(ineffective=2))
+    assert by[(("garble", 1),)].exposures == (Exposure(ineffective=2),)
+    document = found.document()
+    assert all(len(c["exposures"]) == len(c["faults"]) for c in document["candidates"])
+    # Negative control: a v1 search records no exposure.
+    old = _explore("level", VERSION)
+    assert all(c.exposures == () for c in old.candidates)
+    assert all("exposures" not in c for c in old.document()["candidates"])
 
 
 def _control(scenario):

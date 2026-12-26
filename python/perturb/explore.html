@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <!-- CSP hashes cover the literal contents of the two executable scripts and style, with LF line endings. -->
-<meta http-equiv="Content-Security-Policy" content="default-src 'none'; base-uri 'none'; form-action 'none'; script-src 'sha256-sFb337aMZWuXnQCEek4c/nhZdYHvZafjKHGC+geaiig=' 'sha256-uefBEf/Q5CBfKWTawcK2hCklNaaXaq3NAW7aDW+wEpg='; style-src 'sha256-JRTCeOyHY+VTM351EVfmQNdCvodYOHEmUJ9ZAwpsmoU='">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; base-uri 'none'; form-action 'none'; script-src 'sha256-sFb337aMZWuXnQCEek4c/nhZdYHvZafjKHGC+geaiig=' 'sha256-lD+xPemOa8kGXUa9VjHkSGLNx8q0mqgdnCsqFxiXLuI='; style-src 'sha256-JRTCeOyHY+VTM351EVfmQNdCvodYOHEmUJ9ZAwpsmoU='">
 <title>Exploration report · Perturb</title>
 <!--
 The visual design follows the Fluent 2 design system (https://fluent2.microsoft.design/).
@@ -829,6 +829,15 @@ function candidateCard(i) {
   const counts = el("p", `Treatments: ${tally(c)}.`);
   if (c.verdict === "violation") counts.append(` Observed failure rate: ${rate(c)}.`);
   card.append(counts);
+  // perturb.dev/v3alpha1: what each rule did in the treatments it reached.
+  if (c.exposures) {
+    const shown = c.exposures.map((x, k) => {
+      const parts = [[x.applied, "applied"], [x.ineffective, "ineffective"], [x.unknown, "unknown"]]
+        .filter(([count]) => count).map(([count, what]) => `${count} ${what}`);
+      return `rule ${k + 1}: ${parts.length ? parts.join(", ") : "never injected"}`;
+    });
+    card.append(el("p", `Exposure: ${shown.join("; ")}.`));
+  }
   if (n) {
     const line = el("p");
     // The CLIs run only built-in targets with built-in kinds and checks; SDK runs reproduce with their own host.

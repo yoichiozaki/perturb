@@ -13,6 +13,13 @@ namespace Perturb;
 public sealed record Treatments(int Passed, int Failed, int Missed);
 
 /// <summary>
+/// What one rule of a candidate did in its treatment arms, in <see cref="Experiment.V3"/>: the treatments in which its
+/// injection was <c>applied</c>, <c>ineffective</c>, or stayed <c>unknown</c>. A candidate's rule targets one call, so
+/// it is injected at most once per treatment; the treatments it is missing from never reached that call.
+/// </summary>
+public sealed record Exposure(int Applied, int Ineffective, int Unknown);
+
+/// <summary>
 /// One explored fault set, its verdict and the issues of its arms that did not pass. The verdict is <c>violation</c>
 /// when a treatment counts toward <c>Failed</c>, <c>passed</c> when the run passed, and <c>incomplete</c> otherwise,
 /// including when only a control failed. <c>Evidence</c> holds the rows of the first trial that shows the verdict: one
@@ -20,7 +27,11 @@ public sealed record Treatments(int Passed, int Failed, int Missed);
 /// trial for a pass.
 /// </summary>
 public sealed record Candidate(IReadOnlyList<Fault> Faults, string Verdict, IReadOnlyList<string> Issues,
-    IReadOnlyList<Result> Evidence, Treatments Treatments);
+    IReadOnlyList<Result> Evidence, Treatments Treatments)
+{
+    /// <summary>One <see cref="Exposure"/> per fault in <see cref="Experiment.V3"/>; empty in v1.</summary>
+    public IReadOnlyList<Exposure> Exposures { get; init; } = [];
+}
 
 /// <summary>
 /// A call that only some arms made after their last injection, so it was not explored: the k-th
@@ -118,6 +129,19 @@ public sealed record Exploration(Experiment Design, string Variant, int Depth, i
                 w.WriteNumber("failed", c.Treatments.Failed);
                 w.WriteNumber("missed", c.Treatments.Missed);
                 w.WriteEndObject();
+                if (Design.ApiVersion == Experiment.V3)
+                {
+                    w.WriteStartArray("exposures");
+                    foreach (var x in c.Exposures)
+                    {
+                        w.WriteStartObject();
+                        w.WriteNumber("applied", x.Applied);
+                        w.WriteNumber("ineffective", x.Ineffective);
+                        w.WriteNumber("unknown", x.Unknown);
+                        w.WriteEndObject();
+                    }
+                    w.WriteEndArray();
+                }
                 w.WriteStartArray("issues");
                 foreach (var issue in c.Issues) w.WriteStringValue(issue);
                 w.WriteEndArray();
@@ -296,7 +320,10 @@ public sealed partial class Runner
                 foreach (var issue in result.Results.Where(r => r.Outcome != "Passed").SelectMany(r => r.Issues))
                     if (!issues.Contains(issue)) issues.Add(issue);
                 candidates.Add(new Candidate(Array.AsReadOnly(faults), verdict, issues.AsReadOnly(),
-                    Evidence(verdict, result.Results, faults.Length, blockers), treatments));
+                    Evidence(verdict, result.Results, faults.Length, blockers), treatments)
+                {
+                    Exposures = experiment.ApiVersion == Experiment.V3 ? Exposures(treated, faults.Length) : [],
+                });
                 if (verdict == "violation") found.Add([.. faults]);
                 else if (verdict == "passed" && faults.Length < depth)
                     Extend(candidates.Count, faults, [.. arms.Where(a => a.Row.Arm == "treatment")]);
@@ -336,6 +363,15 @@ public sealed partial class Runner
 
     // A rule that did not fire, or in v3alpha1 never applied, cannot be credited with a failure. An unhandled signal
     // ends the arm before evaluation can add miss-N or unexposed-N issues.
+    private static Exposure[] Exposures(IEnumerable<Result> treated, int size)
+    {
+        var counts = new int[size, 3];
+        foreach (var e in treated.SelectMany(r => r.Events))
+            if (e.Kind == "inject" && e.Exposure is { } exposure)
+                counts[e.Rule - 1, exposure switch { "applied" => 0, "ineffective" => 1, _ => 2 }]++;
+        return [.. Enumerable.Range(0, size).Select(i => new Exposure(counts[i, 0], counts[i, 1], counts[i, 2]))];
+    }
+
     private static bool Missed(Result row, int size) => row.Issues is ["unhandled"]
         ? row.Events.Where(e => e.Kind == "inject" && e.Exposure is null or "applied").Select(e => e.Rule).Distinct().Count() < size
         : row.Issues.Any(i => i.StartsWith("miss-", StringComparison.Ordinal)

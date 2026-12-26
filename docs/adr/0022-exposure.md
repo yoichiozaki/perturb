@@ -104,7 +104,11 @@ never tested.
   and the fixed host to pass on the malformed call; on these hosts both
   variants enter the tool and return the parsing error to the model, so both
   pass, and the exit test shows the exposure contrast instead.
-- Exploration counts an unexposed rule as missed.
+- Exploration counts an unexposed rule as missed, and a `v3alpha1`
+  `explore.json` gives each candidate `exposures`: per rule, the treatments in
+  which it applied, was ineffective or stayed unknown. Both CLIs write the
+  same counts; a reader cannot recompute them from the evidence, which holds
+  one trial.
 - A v3 injection has one more field: the readers' pre-decode allowance grew
   from seven to eight values per event. The densest v3 record, whose workload
   reports every custom effect as ineffective, grew from 80.1 MiB to 84.4 MiB,

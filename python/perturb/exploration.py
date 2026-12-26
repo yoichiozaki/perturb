@@ -48,6 +48,19 @@ class Treatments:
 
 
 @dataclass(frozen=True)
+class Exposure:
+    """What one rule of a candidate did in its treatment arms, in
+    perturb.dev/v3alpha1: the treatments in which its injection ``applied``,
+    was ``ineffective``, or stayed ``unknown``. A candidate's rule targets one
+    call, so it is injected at most once per treatment; the treatments it is
+    missing from never reached that call."""
+
+    applied: int = 0
+    ineffective: int = 0
+    unknown: int = 0
+
+
+@dataclass(frozen=True)
 class Candidate:
     """One explored fault set, its verdict and the issues of its arms that did
     not pass.
@@ -57,13 +70,15 @@ class Candidate:
     only a control failed. ``evidence`` holds the rows of the first trial that
     shows the verdict: one whose treatment failed for a violation, one with an
     arm that did not pass for an incomplete candidate, and the first trial for a
-    pass."""
+    pass. ``exposures`` holds one :class:`Exposure` per fault in
+    perturb.dev/v3alpha1 and is empty in v1."""
 
     faults: tuple[Fault, ...]
     verdict: Verdict
     issues: tuple[str, ...]
     evidence: tuple[Trial, ...] = ()
     treatments: Treatments = Treatments()
+    exposures: tuple[Exposure, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -142,6 +157,11 @@ class Exploration:
                     "faults": [_exact(f) for f in c.faults],
                     "verdict": c.verdict,
                     "treatments": asdict(c.treatments),
+                    **(
+                        {"exposures": [asdict(x) for x in c.exposures]}
+                        if self.design.api_version == V3
+                        else {}
+                    ),
                     "issues": list(c.issues),
                     "evidence": [
                         _row(row, self.design.api_version == V3) for row in c.evidence
@@ -225,6 +245,18 @@ def _treatments(
         sum(_failed(row, size, blockers) for row in treated),
         sum(_missed(row, size) for row in treated),
     )
+
+
+def _exposures(rows: Sequence[Trial], size: int) -> tuple[Exposure, ...]:
+    counts = [
+        dict.fromkeys(("applied", "ineffective", "unknown"), 0) for _ in range(size)
+    ]
+    for row in rows:
+        if row.arm == "treatment":
+            for e in row.events:
+                if e.kind == "inject" and e.exposure is not None:
+                    counts[e.rule - 1][e.exposure] += 1
+    return tuple(Exposure(**c) for c in counts)
 
 
 def _evidence(
@@ -488,6 +520,7 @@ async def explore(
                 issues,
                 _evidence(verdict, rows, len(faults), blockers),
                 treatments,
+                _exposures(rows, len(faults)) if plan.api_version == V3 else (),
             )
         )
         if verdict == "violation":
