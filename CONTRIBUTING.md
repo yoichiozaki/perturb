@@ -38,6 +38,20 @@ foreach ($project in $projects) { dotnet format dotnet\$project\$project.csproj 
 
 The differential gate uses the Release CLI, validates JSON Schemas, compares exact decoded evidence, checks the refund golden sequence, JUnit and derived statistics, and replays each runtime's records on the other. A broken variant is **expected** to fail. The harness verifies that failure and returns success only when the expected counterexample and correction are both observed. Mutation checks change disposable copies; a compile error is not a killed mutation.
 
+## Website
+
+The [Pages site](https://yoichiozaki.github.io/perturb/) builds from the repository root using Hugo 0.173.1. Edit the original Markdown in `docs`, `spec/contract.md` or the mounted root files, not the generated HTML. `hugo.toml` selects the inputs; `site` contains the layouts, assets and quickstart. Run `hugo server` and follow its project URL, including `/perturb/`.
+
+To reproduce the Pages gate, use a fresh output directory:
+
+```powershell
+$output = Join-Path $env:TEMP ([guid]::NewGuid().ToString())
+hugo --panicOnWarning --destination $output
+python site\check.py $output
+```
+
+The Pages workflow builds and checks links on pull requests and pushes to `main`. Only `main` can deploy, including a manual dispatch from that branch. Use **GitHub Actions** as the Pages source. Generated files do not belong in the source branch.
+
 ## Packaging and integration
 
 Use a clean `dist` directory for each version. Restore needs access to the package feeds or a populated cache. No command publishes.

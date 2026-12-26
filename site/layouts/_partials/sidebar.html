@@ -1,0 +1,41 @@
+{{- $groups := slice
+  (dict "heading" "Start here" "items" (slice
+    (slice "/docs" "Get started") (slice "/docs/overview" "Overview & examples")
+    (slice "/docs/api" "SDK & CLI guide") (slice "/docs/integrations" "Integrations")))
+  (dict "heading" "Reference" "items" (slice
+    (slice "/docs/contract" "Experiment contract") (slice "/docs/architecture/domain" "Domain model")
+    (slice "/docs/measurement" "Measurement") (slice "/docs/compatibility" "Compatibility")
+    (slice "/docs/known-limitations" "Limitations")))
+  (dict "heading" "Project" "items" (slice
+    (slice "/docs/vision" "Vision") (slice "/docs/roadmap" "Roadmap")
+    (slice "/docs/development-status" "Development status") (slice "/docs/changelog" "Changelog")
+    (slice "/docs/contributing" "Contributing") (slice "/docs/releasing" "Releasing")
+    (slice "/docs/research/landscape" "Research")))
+-}}
+<aside class="sidebar">
+  <div class="search" hidden>
+    <input type="search" placeholder="Search docs…" aria-label="Search documentation" aria-controls="results" data-index="{{ "index.json" | relURL }}">
+    <div id="results" aria-live="polite" hidden></div>
+  </div>
+  <details class="browse" open>
+    <summary>Browse documentation</summary>
+    <nav aria-label="Documentation">
+      {{ range $groups }}
+        <h2>{{ .heading }}</h2>
+        {{ range .items }}
+          {{ $page := site.GetPage (index . 0) }}
+          <a href="{{ $page.RelPermalink }}"{{ if eq $page $ }} aria-current="page"{{ end }}>{{ index . 1 }}</a>
+        {{ end }}
+      {{ end }}
+      {{ range slice (slice "/docs/adr/" "Architecture decisions") (slice "/docs/reviews/" "Review logs") }}
+        {{ $dir := index . 0 }}
+        <details{{ if strings.HasPrefix $.RelPermalink ($dir | strings.TrimPrefix "/" | relURL) }} open{{ end }}>
+          <summary>{{ index . 1 }}</summary>
+          {{ range where site.RegularPages "RelPermalink" "like" (printf "^%s" (relURL (strings.TrimPrefix "/" $dir))) }}
+            <a href="{{ .RelPermalink }}"{{ if eq . $ }} aria-current="page"{{ end }}>{{ partial "title.html" . }}</a>
+          {{ end }}
+        </details>
+      {{ end }}
+    </nav>
+  </details>
+</aside>

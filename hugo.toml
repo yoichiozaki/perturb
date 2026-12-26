@@ -1,0 +1,55 @@
+baseURL = "https://yoichiozaki.github.io/perturb/"
+title = "Perturb"
+locale = "en"
+disableKinds = ["taxonomy", "term", "RSS"]
+publishDir = "artifacts/pages"
+resourceDir = "artifacts/hugo"
+
+[outputs]
+home = ["HTML", "JSON"]
+
+[params]
+repository = "https://github.com/yoichiozaki/perturb"
+
+[markup.highlight]
+style = "github-dark"
+guessSyntax = false
+
+[markup.tableOfContents]
+endLevel = 3
+
+[markup.goldmark.renderer]
+unsafe = false
+
+[[module.mounts]]
+source = "site/layouts"
+target = "layouts"
+[[module.mounts]]
+source = "site/static"
+target = "static"
+[[module.mounts]]
+source = "site/content"
+target = "content"
+[[module.mounts]]
+source = "docs"
+target = "content/docs"
+files = ["*.md", "**/*.md"]
+[[module.mounts]]
+source = "docs"
+target = "static/docs"
+files = ["*.png"]
+[[module.mounts]]
+source = "README.md"
+target = "content/docs/overview.md"
+[[module.mounts]]
+source = "spec/contract.md"
+target = "content/docs/contract.md"
+[[module.mounts]]
+source = "ROADMAP.md"
+target = "content/docs/roadmap.md"
+[[module.mounts]]
+source = "CONTRIBUTING.md"
+target = "content/docs/contributing.md"
+[[module.mounts]]
+source = "CHANGELOG.md"
+target = "content/docs/changelog.md"

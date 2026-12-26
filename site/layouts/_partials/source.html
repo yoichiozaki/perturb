@@ -1,0 +1,3 @@
+{{- $origin := dict "docs/_index.md" "site/content/docs/_index.md" "docs/overview.md" "README.md" "docs/contract.md" "spec/contract.md" "docs/roadmap.md" "ROADMAP.md" "docs/contributing.md" "CONTRIBUTING.md" "docs/changelog.md" "CHANGELOG.md" -}}
+{{- $file := replace .File.Path "\\" "/" -}}
+{{- return (default $file (index $origin $file)) -}}

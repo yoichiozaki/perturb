@@ -1,0 +1,17 @@
+{{ define "main" }}
+<main id="main" class="docs wrap">
+  {{ partial "sidebar.html" . }}
+  <article>
+    <div class="eyebrow">
+      <a href="{{ "docs/" | relURL }}">Documentation</a>
+      <a href="{{ site.Params.repository }}/blob/main/{{ partial "source.html" . }}">View source ↗</a>
+    </div>
+    {{ .Content }}
+    <a class="back" href="#main">Back to top ↑</a>
+  </article>
+  <aside class="contents" aria-label="On this page">
+    {{ with .Fragments.Headings }}<h2>On this page</h2>{{ end }}
+    {{ .TableOfContents }}
+  </aside>
+</main>
+{{ end }}

@@ -1,0 +1,32 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>{{ if .IsHome }}Perturb — Chaos engineering for AI agents{{ else }}{{ partial "title.html" . }} · Perturb{{ end }}</title>
+  <meta name="description" content="{{ if .IsHome }}Test AI agents under controlled faults. Verify the effects against independent evidence with native Python and C# SDKs.{{ else }}{{ .Plain | truncate 160 }}{{ end }}">
+  <link rel="canonical" href="{{ .Permalink }}">
+  <link rel="icon" href="{{ "signal.svg" | relURL }}">
+  <link rel="stylesheet" href="{{ "site.css" | relURL }}">
+  <script src="{{ "site.js" | relURL }}" defer></script>
+</head>
+<body>
+<a class="skip" href="#main">Skip to content</a>
+<header class="mast">
+  <nav class="wrap" aria-label="Main">
+    <a class="brand" href="{{ site.Home.RelPermalink }}"><img src="{{ "signal.svg" | relURL }}" width="36" height="36" alt="">Perturb</a>
+    <a href="{{ "docs/" | relURL }}">Documentation</a>
+    <a class="wide" href="{{ "docs/api/" | relURL }}">SDK guide</a>
+    <a class="wide" href="{{ "docs/integrations/" | relURL }}">Integrations</a>
+    <a class="repo" href="{{ site.Params.repository }}">GitHub <span aria-hidden="true">↗</span></a>
+  </nav>
+</header>
+{{ block "main" . }}{{ end }}
+<footer><div class="wrap">
+  <span>© {{ now.Year }} Perturb contributors</span>
+  <a href="{{ "docs/known-limitations/" | relURL }}">Limitations</a>
+  <a href="{{ "docs/roadmap/" | relURL }}">Roadmap</a>
+  <a href="{{ site.Params.repository }}/blob/main/LICENSE">License</a>
+</div></footer>
+</body>
+</html>

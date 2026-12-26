@@ -1,0 +1,3 @@
+{{- $src := .Destination -}}
+{{- if not (urls.Parse $src).IsAbs }}{{ $src = relURL (path.Join (path.Dir (partial "source.html" .Page)) $src) }}{{ end -}}
+<img src="{{ $src }}" alt="{{ .PlainText }}" loading="lazy">

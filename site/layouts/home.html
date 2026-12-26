@@ -1,0 +1,88 @@
+{{ define "main" }}
+<main id="main">
+  <section class="hero wrap">
+    <div>
+      <p class="label"><i></i> Chaos engineering for AI agents</p>
+      <h1>Break the call.<br><em>Verify the effect.</em></h1>
+      <p class="lead">Your agent says it refunded the customer. Did it do it twice? Inject a fault, then check what actually changed in the ledger.</p>
+      <div class="actions">
+        <a class="primary" href="{{ "docs/" | relURL }}">Get started <span aria-hidden="true">→</span></a>
+        <a class="secondary" href="{{ "docs/overview/#five-minute-experiment-no-api-key" | relURL }}">Run the example</a>
+      </div>
+      <p class="fine">Native Python and C# SDKs. Run locally without an API key.</p>
+    </div>
+    <figure class="scope" id="trace" data-mode="broken">
+      <div class="scope-head"><span class="mono">01 / REFUND</span>
+        <div class="switch" role="group" aria-label="Recovery strategy" hidden>
+          <button type="button" data-mode="broken" aria-pressed="true">Blind retry</button>
+          <button type="button" data-mode="fixed" aria-pressed="false">Reconcile</button>
+        </div>
+      </div>
+      <svg class="trace" viewBox="0 0 500 253" aria-hidden="true">
+        <defs>
+          <pattern id="grid" width="15" height="15" patternUnits="userSpaceOnUse"><circle cx="4" cy="4" r=".95" fill="#43506a"/></pattern>
+        </defs>
+        <rect width="500" height="253" fill="url(#grid)"/>
+        <g stroke="#43506a" stroke-dasharray="4 6"><path d="M32 92h438M32 188h438"/></g>
+        <g fill="#a4b5d2"><text x="28" y="66">AGENT</text><text x="28" y="219">LEDGER</text></g>
+        <path class="route" d="M32 92h62l40 96h36l22-54"/>
+        <path d="M208 98l9-22" stroke="#ff846d" stroke-width="2" stroke-dasharray="4 5"/>
+        <g fill="#ff9a82"><text x="203" y="44" text-anchor="middle">Reply lost</text></g>
+        <circle cx="200" cy="116" r="15" fill="#4d3037" stroke="#ff8d78"/>
+        <path d="m195 111 10 10m0-10-10 10" stroke="#ff9a82" stroke-width="2.5" stroke-linecap="round"/>
+        <path class="route" d="M237 92h69"/>
+        <g class="broken">
+          <text x="271" y="73" text-anchor="middle">Retry</text>
+          <path class="route" d="M306 92l40 96h40l40-96h42"/>
+          <circle cx="366" cy="188" r="18" fill="#ff8972" opacity=".2"/>
+          <circle cx="366" cy="188" r="7" fill="#ff8972"/>
+          <text x="366" y="226" fill="#ffab96" text-anchor="middle">Commit #2</text>
+        </g>
+        <g class="fixed">
+          <text x="277" y="73" text-anchor="middle">Check status</text>
+          <path class="route" d="M306 92H468"/>
+          <circle cx="406" cy="92" r="7" fill="#62dbba"/>
+          <text x="405" y="126" text-anchor="middle" fill="#62dbba">Already paid</text>
+        </g>
+        <circle cx="94" cy="92" r="5" fill="#becbff"/>
+        <circle cx="152" cy="188" r="16" fill="#62dbba" opacity=".2"/>
+        <circle cx="152" cy="188" r="7" fill="#62dbba"/>
+        <text x="152" y="226" text-anchor="middle" fill="#8ce6cf">Commit #1</text>
+      </svg>
+      <figcaption aria-live="polite">
+        <div><span class="broken">Blind retry</span><span class="fixed">Reconciliation</span> after a lost reply
+          <strong class="broken">2 refunds · expected 1</strong><strong class="fixed">1 refund · expected 1</strong>
+        </div>
+        <b class="broken">× Violation</b><b class="fixed">✓ Passed</b>
+      </figcaption>
+    </figure>
+  </section>
+  <nav class="wrap ecosystem" aria-label="Supported integrations">
+    <span class="mono">Integrations</span>
+    <a href="{{ "docs/integrations/#reference-hosts" | relURL }}">Agent Framework</a>
+    <a href="{{ "docs/integrations/#other-frameworks" | relURL }}">OpenAI Agents</a>
+    <a href="{{ "docs/integrations/#other-frameworks" | relURL }}">LangGraph</a>
+    <a href="{{ "docs/integrations/#tools-over-mcp" | relURL }}">MCP</a>
+    <a href="{{ "docs/integrations/#agents-that-call-agents" | relURL }}">A2A</a>
+    <a class="accent" href="{{ "docs/integrations/" | relURL }}">See coverage →</a>
+  </nav>
+  <section class="wrap example">
+    <div>
+      <p class="label"><i></i> The experiment</p>
+      <h2>One fault. Two runs.</h2>
+      <p>Start with a healthy control. Then lose the reply after the first refund commits. Both runs must leave exactly one refund. If the fault never fires, the experiment cannot pass.</p>
+      <a class="accent" href="{{ "docs/contract/" | relURL }}">Read the experiment contract →</a>
+    </div>
+    <div class="sample">
+      <div class="mono">experiments/refund.json</div>
+      {{ highlight (strings.TrimSpace (readFile "experiments/refund.json")) "json" "" }}
+    </div>
+  </section>
+  <section class="wrap resources">
+    <h2>Go further</h2>
+    <a href="{{ "docs/api/" | relURL }}"><span>Instrument your agent</span>Connect real tools and independent probes.<b>→</b></a>
+    <a href="{{ "docs/api/#explore-faults" | relURL }}"><span>Explore combinations</span>Turn a discovered failure into a regression test.<b>→</b></a>
+    <a href="{{ "docs/measurement/" | relURL }}"><span>Interpret results</span>Separate violations from incomplete evidence.<b>→</b></a>
+  </section>
+</main>
+{{ end }}

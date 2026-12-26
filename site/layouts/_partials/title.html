@@ -1,0 +1,2 @@
+{{- $heading := index (findRE `(?m)^# .+` .RawContent 1) 0 -}}
+{{- return (default .Title ($heading | default "" | strings.TrimPrefix "# " | replaceRE "`" "" | strings.TrimSpace)) -}}

@@ -1,0 +1,18 @@
+{{- $url := urls.Parse .Destination -}}
+{{- $href := .Destination -}}
+{{- if and (not $url.IsAbs) $url.Path -}}
+  {{- $file := path.Join (path.Dir (partial "source.html" .Page)) $url.Path -}}
+  {{- $aliases := dict "README.md" "docs/overview" "spec/contract.md" "docs/contract" "ROADMAP.md" "docs/roadmap" "CONTRIBUTING.md" "docs/contributing" "CHANGELOG.md" "docs/changelog" -}}
+  {{- $target := default $file (index $aliases $file) -}}
+  {{- $page := site.GetPage (printf "/%s" $target) -}}
+  {{- if and $page (strings.HasSuffix $file ".md") -}}
+    {{- $href = $page.RelPermalink -}}
+  {{- else -}}
+    {{- $kind := "blob" -}}
+    {{- with os.Stat $file }}{{ if .IsDir }}{{ $kind = "tree" }}{{ end }}{{ end -}}
+    {{- $href = printf "%s/%s/main/%s" site.Params.repository $kind $file -}}
+  {{- end -}}
+  {{- with $url.RawQuery }}{{ $href = printf "%s?%s" $href . }}{{ end -}}
+  {{- with $url.Fragment }}{{ $href = printf "%s#%s" $href . }}{{ end -}}
+{{- end -}}
+<a href="{{ $href }}"{{ with .Title }} title="{{ . }}"{{ end }}>{{ .Text }}</a>{{- "" -}}

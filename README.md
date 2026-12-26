@@ -2,6 +2,8 @@
 
 **Inject failures. Observe behavior. Verify resilience.**
 
+[Website](https://yoichiozaki.github.io/perturb/) · [Get started](https://yoichiozaki.github.io/perturb/docs/) · [SDK guide](https://yoichiozaki.github.io/perturb/docs/api/)
+
 An agent tells the customer "refunded." The payment service committed the refund, but its acknowledgement never arrived. The agent retries with a fresh request, and the customer is refunded twice. The answer still looks correct.
 
 Perturb finds this kind of defect before production. It runs your agent twice per trial: once normally (the **control**) and once with a fault injected at a precise point (the **treatment**), such as "lose the reply of the first refund after it commits." Then it checks business rules against independent evidence, such as the payment ledger, instead of the agent's answer. A trial in which the fault never fired, or the evidence is missing, is reported as such and never counted as a pass.

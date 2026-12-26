@@ -1,0 +1,5 @@
+{{- $rows := slice -}}
+{{- range union (slice (site.GetPage "/docs")) site.RegularPages -}}
+  {{- $rows = $rows | append (dict "url" .RelPermalink "title" (partial "title.html" .) "text" .Plain) -}}
+{{- end -}}
+{{- $rows | jsonify -}}

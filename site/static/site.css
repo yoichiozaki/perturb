@@ -1,0 +1,159 @@
+:root {
+  --ink: #111c34;
+  --muted: #50607a;
+  --blue: #344fe9;
+  --rule: #dce2ee;
+  --paper: #f7f9fe;
+  --code: ui-monospace, "Cascadia Code", "SFMono-Regular", Consolas, monospace;
+  font: 16px/1.6 system-ui, -apple-system, "Segoe UI", sans-serif;
+  color: var(--ink);
+  scroll-padding-top: 100px;
+}
+* {box-sizing: border-box}
+body, figure, h1, h2, h3, pre {margin: 0}
+[hidden], [data-mode="broken"] .fixed, [data-mode="fixed"] .broken {display: none !important}
+a {color: inherit; text-decoration: none}
+a:hover {color: var(--blue); text-decoration: underline; text-underline-offset: .24em}
+button, summary {cursor: pointer}
+button, input {font: inherit; color: inherit}
+button {border: 0; background: none}
+:focus-visible {outline: 3px solid #648bff; outline-offset: 3px}
+::selection {color: #111c34; background: #c4d8ff}
+.wrap {width: min(1216px, 90%); margin: auto}
+.skip {position: fixed; top: -200px; left: 2rem; background: white; padding: 12px; z-index: 10}
+.skip:focus {top: 10px}
+.mast {background: white; border-bottom: 1px solid var(--rule); position: sticky; top: 0; z-index: 5}
+.mast nav, .brand, .actions, .ecosystem, footer .wrap, .scope-head, figcaption, .eyebrow {
+  display: flex; align-items: center; justify-content: space-between; gap: 1.8rem;
+}
+.mast nav {min-height: 78px; font-size: .94rem; font-weight: 550}
+.brand {gap: 10px; margin-right: auto; font-size: 1.55rem; letter-spacing: -.055em; font-weight: 740}
+.brand:hover {text-decoration: none}
+.repo {border: 1px solid #c8d0df; border-radius: 9px; padding: 7px 15px}
+.repo span {margin-left: 6px}
+.hero, .example {display: grid; grid-template-columns: 1fr 1fr; gap: 5%; align-items: center; padding: clamp(72px, 8vw, 128px) 0}
+.hero > *, .example > *, .docs > * {min-width: 0}
+.label, .mono {font: 600 .78rem/1.6 var(--code); letter-spacing: .05em}
+.label {display: flex; align-items: center; gap: 10px; text-transform: uppercase; color: #2942cd; margin: 0 0 24px}
+.label i {width: 20px; height: 2px; background: var(--blue)}
+.hero h1 {font-size: clamp(3rem, 5.55vw, 4.7rem); letter-spacing: -.067em; line-height: 1.08; font-weight: 720}
+em {font-style: normal; color: var(--blue)}
+.lead, .example p:not(.label) {max-width: 47ch; font-size: clamp(1.08rem, 1.5vw, 1.28rem); line-height: 1.62; color: var(--muted); margin: 24px 0 30px}
+.actions {justify-content: start; gap: 12px; flex-wrap: wrap}
+.actions a {border-radius: 10px; padding: 13px 22px; border: 1px solid var(--rule); font-weight: 630}
+.actions .primary {background: var(--blue); color: white; border-color: var(--blue)}
+.primary span {padding-left: 10px}
+.actions a:hover {text-decoration: none; border-color: var(--blue)}
+.primary:hover {background: #233ac6}
+.fine {margin: 16px 0 0; color: var(--muted); font-size: .9rem}
+.scope, .sample {background: #101a31; color: white; border-radius: 19px; overflow: hidden}
+.scope {box-shadow: 0 24px 56px -24px #1b368f66; border: 1px solid #293750}
+.scope-head, figcaption {padding: 22px 6%; gap: 8px}
+.scope-head {border-bottom: 1px solid #2b3955; color: #b7c5e2}
+.switch {display: flex; background: #1b2844; padding: 4px; border-radius: 9px; font-size: .86rem; font-weight: 560}
+.switch button {padding: 6px 13px; border-radius: 6px}
+.switch button[aria-pressed=true] {color: white; background: #384e79}
+.switch button:hover {color: white}
+.trace {width: 100%; display: block; fill: white; font: 14px var(--code)}
+.route {fill: none; stroke: #9caeff; stroke-width: 3; stroke-linejoin: round}
+figcaption {background: #19253e; color: #bbc9e5; font-size: .88rem}
+figcaption strong {display: block; color: white; font-size: 1.2rem; font-weight: 580; letter-spacing: -.02em}
+figcaption b {font: 600 .84rem var(--code); padding: 9px 12px; border-radius: 8px; white-space: nowrap}
+b.broken {background: #492f3d; color: #ffb29e}
+b.fixed {background: #143f40; color: #83f1d6}
+.ecosystem {gap: 16px; flex-wrap: wrap; border-block: 1px solid var(--rule); padding: 28px 0; font-weight: 600}
+.ecosystem .mono {color: var(--muted); text-transform: uppercase}
+.accent {color: #3049d0; font-weight: 600}
+.example h2, .resources h2 {font-size: clamp(2rem, 3.5vw, 3rem); letter-spacing: -.05em; line-height: 1.2}
+.sample .mono {padding: 16px 24px; color: #bfcef0}
+.sample pre {font-size: .84rem; border-radius: 0}
+.resources {display: grid; grid-template-columns: repeat(3, 1fr); gap: 22px; padding-bottom: 88px}
+.resources h2 {grid-column: 1/-1; margin-bottom: 12px}
+.resources a {padding: 26px; background: var(--paper); border: 1px solid var(--rule); border-radius: 14px; color: var(--muted)}
+.resources a:hover {text-decoration: none; border-color: var(--blue)}
+.resources span, .resources b {display: block; color: var(--ink); font-size: 1.22rem; font-weight: 650; letter-spacing: -.02em; margin-bottom: 10px}
+.resources b {color: var(--blue); margin: 16px 0 0}
+footer {border-top: 1px solid var(--rule); font-size: .88rem; color: var(--muted)}
+footer .wrap {padding: 30px 0; flex-wrap: wrap}
+footer span {margin-right: auto}
+.docs {width: min(94%, 1500px); display: grid; grid-template-columns: 240px minmax(0, 1fr) 210px; gap: 4%; padding-block: 2.4rem 6rem}
+.sidebar, .contents {position: sticky; top: 106px; align-self: start; max-height: calc(100dvh - 126px); overflow: auto; scrollbar-width: thin; color: var(--muted); font-size: .91rem; padding: 6px 14px 12px 4px}
+.sidebar h2, .contents h2 {font: 650 .78rem var(--code); color: var(--ink); letter-spacing: .05em; text-transform: uppercase; margin: 26px 0 10px}
+.contents h2 {margin-top: 6px}
+.sidebar a {display: block; padding: 6px 9px; border-radius: 6px}
+.sidebar a:hover, .sidebar [aria-current], #results a:focus {color: #2740cb; background: #eff3ff; text-decoration: none}
+.sidebar [aria-current] {font-weight: 640}
+.browse > summary {display: none}
+summary {padding-block: 10px; font-weight: 600; color: var(--ink)}
+.contents ul {padding: 0; list-style: none; margin: 0}
+.contents li {margin: 9px 0; font-size: .84rem; overflow-wrap: anywhere}
+.contents ul ul {padding-left: 14px; border-left: 1px solid var(--rule)}
+.search input {border-radius: 8px; padding: 10px; width: 100%; border: 1px solid #b1bdd4; background: var(--paper)}
+#results {max-height: 46vh; overflow-y: auto; border-bottom: 1px solid var(--rule); padding: 6px 0; overflow-wrap: anywhere}
+#results small {display: block; color: var(--muted)}
+.eyebrow {font-size: .88rem; margin: 0 0 22px}
+article {font-size: 1.04rem; line-height: 1.77; color: #30405a; overflow-wrap: anywhere}
+article :is(h1, h2, h3, h4) {line-height: 1.25; color: var(--ink); letter-spacing: -.034em; margin: 1.65em 0 .6em}
+article h1 {font-size: clamp(2rem, 3.5vw, 3rem); margin-top: 0}
+article h2 {font-size: 1.72rem; padding-top: 1.1em; border-top: 1px solid var(--rule)}
+article h3 {font-size: 1.32rem}
+article em {color: inherit; font-style: italic}
+article a {color: #2943cc; text-decoration: underline; text-decoration-color: #bac7fa; text-underline-offset: .2em}
+.anchor {text-decoration: none; opacity: .45; font-size: .8em}
+.anchor:hover, .anchor:focus {opacity: 1}
+article img {max-width: 100%; border: 1px solid var(--rule); border-radius: 10px}
+article li {margin-bottom: .5rem}
+article :is(ol, ul) {padding-left: 1.5rem}
+article blockquote {margin-inline: 0; padding: .25rem 1.2rem; border-left: 3px solid var(--blue); background: var(--paper)}
+article table {display: block; width: 100%; overflow-x: auto; font-size: .9rem; border-collapse: collapse; margin: 1.4rem 0}
+article :is(td, th) {border: 1px solid var(--rule); padding: .55rem .8rem; min-width: 7rem; text-align: left; vertical-align: top; overflow-wrap: normal}
+article th {background: var(--paper); color: var(--ink)}
+pre, code {font-family: var(--code)}
+:not(pre) > code {font-size: .9em; background: #edf1fa; padding: .13em .33em; border-radius: 4px}
+pre {background: #101a31; color: white; padding: 22px; overflow-x: auto; border-radius: 12px; font-size: .9rem; line-height: 1.65}
+article pre {margin: 1.4rem 0}
+.copy {float: right; position: relative; margin: 9px 9px 0 -130px; z-index: 1; padding: 4px 9px; border-radius: 6px; font-size: .8rem; color: white; background: #34435d}
+.copy + pre {padding-top: 50px}
+.copy:hover {background: var(--blue)}
+.back {display: inline-block; margin-top: 2rem}
+@media (max-width: 1140px) {
+  .docs {grid-template-columns: 220px minmax(0, 1fr)}
+  .contents {display: none}
+  .ecosystem {justify-content: center; gap: 20px}
+}
+@media (max-width: 940px) {
+  .hero, .example {grid-template-columns: 1fr; gap: 38px; max-width: 650px; padding: 58px 0}
+  .hero h1 {font-size: clamp(2.45rem, 9.3vw, 4.6rem)}
+  .lead, .example p:not(.label) {max-width: none}
+  .resources {grid-template-columns: 1fr; max-width: 650px}
+  .mast .wide {display: none}
+}
+@media (max-width: 850px) {
+  .docs {width: 90%; display: block; padding-top: 20px}
+  .sidebar {position: static; max-height: none; padding: 5px 4px 12px; margin-bottom: 24px; border-bottom: 1px solid var(--rule)}
+  .browse > summary {display: list-item}
+  .sidebar nav {max-height: 55vh; overflow: auto}
+  .mast nav {min-height: 64px; gap: 14px; font-size: .86rem}
+  .brand {font-size: 1.22rem; gap: 6px}
+  .brand img {width: 29px; height: 29px}
+  .repo {padding: 0; border: 0}
+  .repo span {display: none}
+  footer .wrap {gap: 14px}
+  footer span {width: 100%}
+}
+@media (max-width: 540px) {
+  .label, .mono {font-size: .69rem}
+  .actions a {padding: 12px; font-size: .9rem}
+  .actions {gap: 8px}
+  .scope-head, figcaption {padding: 16px 4%; flex-wrap: wrap; font-size: .76rem}
+  .switch button {padding: 4px 7px; font-size: .76rem}
+  figcaption strong {font-size: .97rem}
+  figcaption b {font-size: .72rem; padding: 6px}
+  .ecosystem {font-size: .88rem; gap: 13px}
+  .ecosystem .mono {width: 100%; text-align: center}
+  .eyebrow {gap: 10px}
+  pre {font-size: .81rem; padding: 17px}
+  .copy {float: none; margin: 0 0 4px; display: block}
+  .copy + pre {margin-top: 0; padding-top: 17px}
+  .sample .copy {margin-left: 16px}
+}

@@ -9,6 +9,7 @@ bin/
 obj/
 TestResults/
 artifacts/
+.hugo_build.lock
 dist/
 build/
 perturb-out/
