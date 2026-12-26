@@ -30,7 +30,7 @@ namespace Perturb.Cli
             perturb replay <run.json>          verify a record and print its trace without re-running
             perturb report <run.json> [--out directory]
             perturb compare <before.json> <after.json> [--out directory]
-            perturb pool <run.json>... [--before <run.json>...] [--out directory]
+            perturb pool <run.json>... [--before <run.json>...] [--out directory] [--bound BP [--confidence BP]]
             perturb explore <file> [--variant broken|fixed] [--depth N] [--budget N] [--out directory]
             perturb semantic run|explore <file> [--variant broken|fixed] [--out directory] [--stop-file PATH]
             perturb semantic verify|verify-search <record>   recompute v2 evidence; semantic explore accepts --budget 1|2
@@ -40,6 +40,8 @@ namespace Perturb.Cli
             --manifest   provenance label such as model=gpt-5.4-nano; never a secret
             --seed       use seed N (0 to 1000000) instead of the definition's, for example to pool several runs
             --before     records of the earlier variant to compare the pool with (pool writes to perturb-pool)
+            --bound      state whether the pool rules out this failure rate in basis points (10 to 9999); exit by that verdict
+            --confidence confidence for --bound in basis points (5000 to 9999, default 9500)
             --depth      explore at most N faults per candidate (1 to 16, default 2)
             --budget     run at most N candidates (1 to 10000, default 256); explore writes to perturb-explore
 
@@ -353,6 +355,7 @@ namespace Perturb.Cli
             List<string> after = [], before = [];
             List<string> target = after;
             string directory = "perturb-pool";
+            int? bound = null, confidence = null;
             HashSet<string> options = [];
             for (int i = 1; i < args.Length; ++i)
             {
@@ -365,22 +368,36 @@ namespace Perturb.Cli
                     directory = args[++i];
                     target = after;
                 }
+                else if (value is "--bound" or "--confidence" && i + 1 < args.Length
+                    && int.TryParse(args[i + 1], NumberStyles.AllowLeadingSign, CultureInfo.InvariantCulture, out int points))
+                {
+                    if (value == "--bound") bound = points;
+                    else confidence = points;
+                    ++i;
+                    target = after;
+                }
                 else throw new UsageException();
             }
             if (after.Count == 0 || options.Contains("--before") && before.Count == 0) throw new UsageException();
             if (after.Count > Pool.MaxRuns || before.Count > Pool.MaxRuns)
                 throw new ArgumentException($"Pool 1 to {Pool.MaxRuns} records.", nameof(args));
+            if (confidence is not null && bound is null)
+                throw new ArgumentException("--confidence needs --bound.", nameof(args));
+            if (bound is { } b) _ = Assurance.Evaluate(b, confidence ?? 9500, 0, 0, 0, 0, "passed");
             var runs = after.Select(LoadRun).ToArray();
             var earlier = options.Contains("--before") ? before.Select(LoadRun).ToArray() : null;
-            var pool = Reports.WritePool(runs, directory, earlier);
+            var pool = bound is { } limit
+                ? Reports.WritePool(runs, directory, earlier, limit, confidence ?? 9500)
+                : Reports.WritePool(runs, directory, earlier);
             if (earlier is not null)
             {
                 Console.WriteLine($"Before: {Pool.Compute(earlier).Statistics.ToJson()}");
                 Console.WriteLine($"Change: {Comparison.Compute(earlier, runs).ToJson()}");
             }
             Console.WriteLine($"{runs[0].Name} {runs[0].Variant} pool of {pool.Runs} runs {pool.Verdict} {pool.Statistics.ToJson()}");
+            if (pool.Assurance is { } assurance) Console.WriteLine(assurance.Text());
             Console.WriteLine(Path.Combine(directory, "pool.json"));
-            return pool.ExitCode;
+            return pool.Assurance?.ExitCode ?? pool.ExitCode;
         }
 
         /// <summary>The resolved design, for a reviewer to approve before anything runs.</summary>

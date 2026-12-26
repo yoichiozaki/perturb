@@ -11,7 +11,7 @@ from fractions import Fraction
 from importlib.resources import files
 from math import comb, sqrt
 from pathlib import Path
-from typing import Literal, TypedDict
+from typing import Literal, NotRequired, TypedDict
 from xml.etree import ElementTree as ET
 
 from .engine import MAX_METRICS, Event, Run, Trial, Verdict, _Schedule, evaluate
@@ -451,6 +451,16 @@ def statistics(run: Run) -> Statistics:
 MAX_POOL = 100
 
 
+class Assurance(TypedDict):
+    bound: int
+    confidence: int
+    evaluated: int
+    failed: int
+    required: int
+    verdict: Verdict
+    reason: Literal["failure", "attrition", "too_few", "uniform"] | None
+
+
 class Pool(TypedDict):
     runs: int
     seeds: list[int]
@@ -458,6 +468,69 @@ class Pool(TypedDict):
     verdict: Verdict
     statistics: Statistics
     warnings: list[str]
+    assurance: NotRequired[Assurance]
+
+
+def _required(bound: int, confidence: int) -> int:
+    """The fewest failure-free trials that rule out a failure rate of ``bound``
+    at ``confidence``, both in basis points: the smallest n with
+    (1 - bound)^n <= 1 - confidence, in exact integer arithmetic."""
+    n, survive, scale = 1, 10000 - bound, 10000
+    while survive * 10000 > (10000 - confidence) * scale:
+        n, survive, scale = n + 1, survive * (10000 - bound), scale * 10000
+    return n
+
+
+def _assurance(
+    bound: int,
+    confidence: int,
+    planned: int,
+    evaluated: int,
+    failed: int,
+    distinct: int,
+    verdict: Verdict,
+) -> Assurance:
+    if type(bound) is not int or not 10 <= bound <= 9999:
+        raise ValueError("The bound is 10 to 9999 basis points")
+    if type(confidence) is not int or not 5000 <= confidence <= 9999:
+        raise ValueError("The confidence is 5000 to 9999 basis points")
+    required = _required(bound, confidence)
+    outcome: Verdict = "incomplete"
+    reason: Literal["failure", "attrition", "too_few", "uniform"] | None
+    if verdict == "violation" or failed > 0:
+        outcome, reason = "violation", "failure"
+    elif verdict == "incomplete" or evaluated < planned:
+        reason = "attrition"
+    elif evaluated < required:
+        reason = "too_few"
+    elif distinct <= 1:
+        reason = "uniform"
+    else:
+        outcome, reason = "passed", None
+    return {
+        "bound": bound,
+        "confidence": confidence,
+        "evaluated": evaluated,
+        "failed": failed,
+        "required": required,
+        "verdict": outcome,
+        "reason": reason,
+    }
+
+
+def _assurance_text(assurance: Assurance) -> str:
+    """One line that states what the pool rules out."""
+
+    def percent(points: int) -> str:
+        return f"{points // 100}.{points % 100:02d}%"
+
+    reason = f" ({assurance['reason']})" if assurance["reason"] else ""
+    return (
+        f"Assurance: at most {percent(assurance['bound'])} failures at "
+        f"{percent(assurance['confidence'])} confidence needs "
+        f"{assurance['required']} evaluable treatments; {assurance['evaluated']} "
+        f"evaluated, {assurance['failed']} failed: {assurance['verdict']}{reason}"
+    )
 
 
 def _pooled(runs: Sequence[Run]) -> tuple[Run, ...]:
@@ -516,7 +589,9 @@ def _cautions(sides: Sequence[Sequence[Run]], stats: Sequence[Statistics]) -> li
     return warnings
 
 
-def pool(runs: Sequence[Run]) -> Pool:
+def pool(
+    runs: Sequence[Run], *, bound: int | None = None, confidence: int = 9500
+) -> Pool:
     """Pool runs of one definition into one set of treatment statistics.
 
     The runs must share the executable design apart from the seed, the variant and
@@ -525,7 +600,12 @@ def pool(runs: Sequence[Run]) -> Pool:
     Wilson interval treats every evaluable treatment as an independent trial.
     ``verdict`` is the worst run's. ``warnings`` adds ``repeated_seed`` when runs
     share a seed and a fault fires by chance, because their draws then repeat.
+    With ``bound``, ``assurance`` states whether the pool rules out a failure rate
+    of ``bound`` basis points at ``confidence`` basis points, assuming independent
+    trials.
     """
+    if bound is None and confidence != 9500:
+        raise ValueError("A confidence needs a bound")
     runs = _pooled(runs)
     stats = _statistics(runs)
     verdicts = [run.verdict for run in runs]
@@ -536,7 +616,7 @@ def pool(runs: Sequence[Run]) -> Pool:
         if "incomplete" in verdicts
         else "passed"
     )
-    return {
+    summary: Pool = {
         "runs": len(runs),
         "seeds": [run.design.seed for run in runs],
         "verdicts": verdicts,
@@ -544,6 +624,17 @@ def pool(runs: Sequence[Run]) -> Pool:
         "statistics": stats,
         "warnings": _cautions([runs], [stats]),
     }
+    if bound is not None:
+        summary["assurance"] = _assurance(
+            bound,
+            confidence,
+            stats["planned"],
+            stats["evaluated"],
+            stats["failed"],
+            stats["distinct"],
+            worst,
+        )
+    return summary
 
 
 def _mcnemar(b: int, c: int) -> float:
@@ -765,11 +856,17 @@ def _publish(
 
 
 def report_pool(
-    after: Sequence[Run], directory: Path, before: Sequence[Run] | None = None
+    after: Sequence[Run],
+    directory: Path,
+    before: Sequence[Run] | None = None,
+    *,
+    bound: int | None = None,
+    confidence: int = 9500,
 ) -> Pool:
     """Write pool.json for ``after`` and, with ``before``, comparison.json for the
-    two pools. A folder that holds a run record or exploration is refused rather than mixed."""
-    summary = pool(after)
+    two pools. A folder that holds a run record or exploration is refused rather than mixed.
+    ``bound`` and ``confidence`` add the assurance, as in :func:`pool`."""
+    summary = pool(after, bound=bound, confidence=confidence)
     change = comparison(before, after) if before is not None else None
     for evidence, label_name in (
         ("run.json", "a run record"),

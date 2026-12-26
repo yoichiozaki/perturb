@@ -2,11 +2,12 @@
 
 import json
 from dataclasses import replace
+from pathlib import Path
 
 import pytest
 from perturb import Check, Event, Experiment, Fault
 from perturb.engine import Run, Trial
-from perturb.reporting import comparison, pool, report, report_pool
+from perturb.reporting import _assurance, comparison, pool, report, report_pool
 
 PLAN = Experiment(
     "demo",
@@ -212,3 +213,58 @@ def test_seed_modulo_10000_collision_warns_and_subnormal_mcnemar_matches_ieee754
     # Exact single rounding into binary64 subnormal range for (7, 1078).
     bits = struct.unpack(">Q", struct.pack(">d", _mcnemar(7, 1078)))[0]
     assert bits == 0x000133F309C0CE73
+
+
+ASSURANCE = json.loads(
+    (Path(__file__).resolve().parents[2] / "conformance/assurance.json").read_bytes()
+)
+
+
+@pytest.mark.parametrize("case", ASSURANCE, ids=[c["name"] for c in ASSURANCE])
+def test_assurance_matches_the_conformance_vectors(case):
+    keys = ("planned", "evaluated", "failed", "distinct", "pool_verdict")
+    got = _assurance(case["bound"], case["confidence"], *(case[k] for k in keys))
+    assert got == {
+        "bound": case["bound"],
+        "confidence": case["confidence"],
+        "evaluated": case["evaluated"],
+        "failed": case["failed"],
+        "required": case["required"],
+        "verdict": case["verdict"],
+        "reason": case["reason"],
+    }
+
+
+def test_a_passed_pool_too_small_for_the_bound_is_incomplete(tmp_path):
+    runs = [record(set(), 20)]
+    assert pool(runs)["verdict"] == "passed"
+    assert "assurance" not in pool(runs)
+    summary = report_pool(runs, tmp_path, bound=500)
+    assert summary["assurance"] == {
+        "bound": 500,
+        "confidence": 9500,
+        "evaluated": 20,
+        "failed": 0,
+        "required": 59,
+        "verdict": "incomplete",
+        "reason": "too_few",
+    }
+    written = json.loads((tmp_path / "pool.json").read_text())
+    assert list(written)[-1] == "assurance" and written == summary
+    enough = [record(set(), 30, seed=s) for s in (1, 2)]
+    assert pool(enough, bound=500)["assurance"]["verdict"] == "passed"
+    uniform = [record(set(), 30, seed=s, varied=False) for s in (1, 2)]
+    assert pool(uniform, bound=500)["assurance"]["reason"] == "uniform"
+
+
+@pytest.mark.parametrize(
+    "bound, confidence", [(9, 9500), (10000, 9500), (500, 4999), (500, 10000)]
+)
+def test_assurance_rejects_out_of_range_basis_points(bound, confidence):
+    with pytest.raises(ValueError):
+        pool([record(set(), 3)], bound=bound, confidence=confidence)
+
+
+def test_confidence_without_a_bound_is_refused():
+    with pytest.raises(ValueError, match="bound"):
+        pool([record(set(), 3)], confidence=9900)

@@ -37,6 +37,22 @@ perturb pool runs\1\run.json runs\2\run.json runs\3\run.json runs\4\run.json run
 
 `pool.json` sums the counts of all records and gives one Wilson interval, which treats every evaluable treatment as an independent trial with one failure probability. With 0 failures the upper bound is `z²/(n + z²)`: 1.26% at 300 trials, 0.76% at 500 and 0.38% at 1,000. Ruling out a 1% failure rate takes 381 failure-free trials. The exit code is the worst record's, so a pool never hides a failed run.
 
+To state the failure rate a pass rules out, give a bound and, optionally, a confidence, both in basis points (`--bound 500` is 5%; `--confidence` defaults to 9500, 95%):
+
+```powershell
+perturb pool runs\1\run.json runs\2\run.json runs\3\run.json --bound 100 --out pooled
+```
+
+`pool.json` then ends with `assurance`. `required` is the fewest failure-free evaluable treatments that rule out the bound: the smallest n with (1 − bound)^n ≤ 1 − confidence, computed in exact integer arithmetic. It is 59 for 5% at 95%, 299 for 1% and 19 for 15%. This exact binomial bound is smaller than the Wilson count above, because it answers a one-sided question: can the failure rate be as high as the bound? The verdict is decided by the first rule that holds:
+
+1. `violation` (reason `failure`) when the pool is a violation or any evaluable treatment failed. A failure is never excused by the bound.
+2. `incomplete` (`attrition`) when the pool is incomplete or evaluated fewer treatments than planned, because the missing treatments could have failed.
+3. `incomplete` (`too_few`) when fewer treatments were evaluated than `required`.
+4. `incomplete` (`uniform`) when every evaluated treatment repeats one trace pattern (`distinct` ≤ 1). A scripted run repeats itself, so its repetitions are one observation and prove no bound; this is the same rule that withholds the Wilson interval.
+5. Otherwise `passed`.
+
+With `--bound`, the exit code is the assurance verdict: 0 passed, 1 violation, 3 incomplete, so a 20-trial run that passed still exits 3 against a 5% bound. Like the interval, the bound assumes independent trials of one system, which the conditions below describe.
+
 The interval is only as good as the assumption behind it. Pool records only when all of these hold:
 
 - **One system.** `pool` refuses records whose executable definitions differ in more than the seed, whose variants differ, or whose host manifest entries differ, so record the model, deployment, prompt fingerprint and commit in the manifest. Entries that Perturb writes (`perturb.*`) may differ, so records from different operating systems or SDKs pool.

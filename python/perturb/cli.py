@@ -16,6 +16,8 @@ from .exploration import Exploration, explore
 from .model import LEGACY, Experiment, Fault, check_manifest, decode, integer
 from .reporting import (
     MAX_POOL,
+    _assurance,
+    _assurance_text,
     _publish,
     comparison,
     exit_code,
@@ -182,6 +184,21 @@ def main() -> int:
         help="records of the earlier variant to compare the pool with",
     )
     pooling.add_argument("--out", action=_Once, type=Path, default=Path("perturb-pool"))
+    pooling.add_argument(
+        "--bound",
+        action=_Once,
+        type=_strict_int,
+        metavar="BP",
+        help="state whether the pool rules out this failure rate, "
+        "in basis points (10 to 9999); exit by that verdict",
+    )
+    pooling.add_argument(
+        "--confidence",
+        action=_Once,
+        type=_strict_int,
+        metavar="BP",
+        help="confidence for --bound in basis points (5000 to 9999, default 9500)",
+    )
     exploring = commands.add_parser(
         "explore",
         allow_abbrev=False,
@@ -239,9 +256,20 @@ def main() -> int:
                 raise ValueError(f"Pool 1 to {MAX_POOL} records")
             if args.before is not None and not 1 <= len(args.before) <= MAX_POOL:
                 raise ValueError(f"Pool 1 to {MAX_POOL} records")
+            if args.confidence is not None and args.bound is None:
+                raise ValueError("--confidence needs --bound")
+            confidence = 9500 if args.confidence is None else args.confidence
+            if args.bound is not None:
+                _assurance(args.bound, confidence, 0, 0, 0, 0, "passed")
             after = [read_record(path) for path in args.paths]
             earlier = [read_record(path) for path in args.before or ()]
-            summary = report_pool(after, args.out, earlier or None)
+            summary = report_pool(
+                after,
+                args.out,
+                earlier or None,
+                bound=args.bound,
+                confidence=confidence,
+            )
             if earlier:
                 print("Before:", json.dumps(pool(earlier)["statistics"]))
                 print("Change:", json.dumps(comparison(earlier, after)))
@@ -252,7 +280,11 @@ def main() -> int:
                 summary["verdict"],
                 json.dumps(summary["statistics"]),
             )
+            if "assurance" in summary:
+                print(_assurance_text(summary["assurance"]))
             print(args.out / "pool.json")
+            if "assurance" in summary:
+                return EXIT[summary["assurance"]["verdict"]]
             return EXIT[summary["verdict"]]
         if args.command == "init":
             path = Path("experiments/refund.json")

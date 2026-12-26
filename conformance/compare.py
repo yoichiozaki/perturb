@@ -384,6 +384,68 @@ def verify_pools():
     )
 
 
+def verify_bounds():
+    """Both CLIs state the same assurance for a bound and exit by its verdict."""
+    live = Path("integrations/agents/results")
+    cases = [
+        ([OUT / "python/refund/fixed/run.json"], (), 3, "incomplete"),
+        ([OUT / "dotnet/refund/broken/run.json"], (), 1, "violation"),
+        (
+            [live / "python/gpt-5.4-nano/model-outage/broken/run.json"],
+            (),
+            3,
+            "too_few",
+        ),
+        (
+            [live / "dotnet/gpt-6-luna/model-outage/broken/run.json"],
+            ("--confidence", "9900"),
+            1,
+            "failure",
+        ),
+        (
+            [live / "python/gpt-5.4-nano/model-outage/fixed/run.json"],
+            ("--before", live / "python/gpt-5.4-nano/model-outage/broken/run.json"),
+            3,
+            "too_few",
+        ),
+    ]
+    with TemporaryDirectory() as directory:
+        for n, (records, options, expected, reason) in enumerate(cases):
+            documents = []
+            for name, cli in (("python", PY), ("dotnet", CS)):
+                output = Path(directory) / f"{n}-{name}"
+                lines = invoke(
+                    cli,
+                    "pool",
+                    *records,
+                    "--bound",
+                    "500",
+                    *options,
+                    "--out",
+                    output,
+                    expected=expected,
+                )
+                documents.append(json.loads((output / "pool.json").read_bytes()))
+                assert any(line.startswith("Assurance: ") for line in lines), lines
+            left, right = documents
+            assert close(left, right) and left["assurance"] == right["assurance"]
+            assert list(left)[-1] == list(right)[-1] == "assurance"
+            assurance = left["assurance"]
+            assert reason in (assurance["verdict"], assurance["reason"]), assurance
+            print("Bound 5%:", records[0], json.dumps(assurance))
+        for name, cli in (("python", PY), ("dotnet", CS)):
+            for bad in (("--bound", "9"), ("--bound", "0.5"), ("--confidence", "9900")):
+                invoke(
+                    cli,
+                    "pool",
+                    cases[0][0][0],
+                    *bad,
+                    "--out",
+                    Path(directory) / "bad",
+                    expected=2,
+                )
+
+
 def explorer():
     """A validator for explore.json, with the schemas it refers to."""
     return Draft202012Validator(
@@ -722,6 +784,7 @@ def main():
     verify_terminal_rules()
     verify_mixed_statistics()
     verify_pools()
+    verify_bounds()
     verify_explorations()
     verify_cli_text()
     verify_semantic_refund()

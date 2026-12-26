@@ -47,10 +47,21 @@ public static class Reports
     /// A side is not a valid <see cref="Pool"/>, the pools come from different definitions, or the directory holds a
     /// run record.
     /// </exception>
-    public static Pool WritePool(IReadOnlyList<Run> after, string directory, IReadOnlyList<Run>? before = null)
+    public static Pool WritePool(IReadOnlyList<Run> after, string directory, IReadOnlyList<Run>? before = null) =>
+        WritePool(() => Pool.Compute(after), after, directory, before);
+
+    /// <summary>
+    /// As <see cref="WritePool(IReadOnlyList{Run}, string, IReadOnlyList{Run}?)"/>, with the pool's
+    /// <see cref="Pool.Assurance"/> for <paramref name="bound"/> and <paramref name="confidence"/> in basis points.
+    /// </summary>
+    /// <exception cref="ArgumentException">As the overload without a bound, or the bound or confidence is out of range.</exception>
+    public static Pool WritePool(IReadOnlyList<Run> after, string directory, IReadOnlyList<Run>? before, int bound,
+        int confidence = 9500) => WritePool(() => Pool.Compute(after, bound, confidence), after, directory, before);
+
+    private static Pool WritePool(Func<Pool> compute, IReadOnlyList<Run> after, string directory, IReadOnlyList<Run>? before)
     {
         ArgumentException.ThrowIfNullOrEmpty(directory);
-        var pool = Pool.Compute(after);
+        var pool = compute();
         var comparison = before is null ? null : Comparison.Compute(before, after);
         if (File.Exists(Path.Combine(directory, "run.json")))
             throw new ArgumentException($"{directory} holds a run record; write the pool to another folder.", nameof(directory));

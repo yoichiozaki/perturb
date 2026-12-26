@@ -177,4 +177,53 @@ public sealed class StatisticsTests : IDisposable
         long bits = BitConverter.DoubleToInt64Bits(paired.McNemarP!.Value);
         Assert.Equal(0x000133F309C0CE73L, bits);
     }
+
+    private static JsonElement Vectors()
+    {
+        for (var directory = new DirectoryInfo(AppContext.BaseDirectory); directory != null; directory = directory.Parent)
+        {
+            var path = Path.Combine(directory.FullName, "conformance", "assurance.json");
+            if (File.Exists(path)) return JsonDocument.Parse(File.ReadAllBytes(path)).RootElement.Clone();
+        }
+        throw new FileNotFoundException("conformance/assurance.json");
+    }
+
+    public static TheoryData<string> AssuranceCases() => [.. Vectors().EnumerateArray().Select(c => c.GetProperty("name").GetString()!)];
+
+    [Theory]
+    [MemberData(nameof(AssuranceCases))]
+    public void AssuranceMatchesTheConformanceVectors(string name)
+    {
+        var c = Vectors().EnumerateArray().Single(v => v.GetProperty("name").GetString() == name);
+        int Get(string key) => c.GetProperty(key).GetInt32();
+        var got = Assurance.Evaluate(Get("bound"), Get("confidence"), Get("planned"), Get("evaluated"), Get("failed"),
+            Get("distinct"), c.GetProperty("pool_verdict").GetString()!);
+        Assert.Equal(new Assurance(Get("bound"), Get("confidence"), Get("evaluated"), Get("failed"), Get("required"),
+            c.GetProperty("verdict").GetString()!, c.GetProperty("reason").GetString()), got);
+    }
+
+    [Fact]
+    public void APassedPoolTooSmallForTheBoundIsIncomplete()
+    {
+        Run[] runs = [Record([], 20)];
+        Assert.Equal("passed", Pool.Compute(runs).Verdict);
+        Assert.DoesNotContain("assurance", Pool.Compute(runs).ToJson(), StringComparison.Ordinal);
+        var pool = Reports.WritePool(runs, root, null, 500);
+        Assert.Equal(new Assurance(500, 9500, 20, 0, 59, "incomplete", "too_few"), pool.Assurance);
+        Assert.Equal(3, pool.Assurance!.ExitCode);
+        Assert.EndsWith("""
+            "warnings":[],"assurance":{"bound":500,"confidence":9500,"evaluated":20,"failed":0,"required":59,"verdict":"incomplete","reason":"too_few"}}
+            """, File.ReadAllText(Path.Combine(root, "pool.json")), StringComparison.Ordinal);
+        Assert.Equal("passed", Pool.Compute([Record([], 30, 1), Record([], 30, 2)], 500).Assurance!.Verdict);
+        Assert.Equal("uniform", Pool.Compute([Record([], 30, 1, varied: false), Record([], 30, 2, varied: false)], 500)
+            .Assurance!.Reason);
+    }
+
+    [Theory]
+    [InlineData(9, 9500)]
+    [InlineData(10000, 9500)]
+    [InlineData(500, 4999)]
+    [InlineData(500, 10000)]
+    public void AssuranceRejectsOutOfRangeBasisPoints(int bound, int confidence) =>
+        Assert.ThrowsAny<ArgumentException>(() => Pool.Compute([Record([], 3)], bound, confidence));
 }

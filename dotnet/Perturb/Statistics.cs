@@ -81,6 +81,11 @@ public sealed record Pool(
     /// <summary>The most records one pool accepts.</summary>
     public const int MaxRuns = 100;
 
+    /// <summary>Whether the pool rules out a failure rate; null unless a bound was given.</summary>
+    [JsonPropertyName("assurance")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public Assurance? Assurance { get; init; }
+
     /// <exception cref="ArgumentException">
     /// No records, more than <see cref="MaxRuns"/>, or records that differ in more than the seed.
     /// </exception>
@@ -92,6 +97,24 @@ public sealed record Pool(
         string worst = verdicts.Contains("violation") ? "violation" : verdicts.Contains("incomplete") ? "incomplete" : "passed";
         return new(pooled.Count, Array.AsReadOnly(pooled.Select(Seed).ToArray()), Array.AsReadOnly(verdicts), worst,
             statistics, Cautions([pooled], [statistics]));
+    }
+
+    /// <summary>
+    /// The pool with its <see cref="Assurance"/>: whether it rules out a failure rate of <paramref name="bound"/> basis
+    /// points at <paramref name="confidence"/> basis points, assuming independent trials.
+    /// </summary>
+    /// <exception cref="ArgumentException">
+    /// As <see cref="Compute(IReadOnlyList{Run})"/>, or the bound or confidence is out of range.
+    /// </exception>
+    public static Pool Compute(IReadOnlyList<Run> runs, int bound, int confidence = 9500)
+    {
+        Perturb.Assurance.Trials(bound, confidence);
+        var pool = Compute(runs);
+        var s = pool.Statistics;
+        return pool with
+        {
+            Assurance = Perturb.Assurance.Evaluate(bound, confidence, s.Planned, s.Evaluated, s.Failed, s.Distinct, pool.Verdict)
+        };
     }
 
     /// <summary>The CLI exit code for the pool: 0 every run passed, 1 a run has a Failed arm, otherwise 3.</summary>
@@ -150,6 +173,68 @@ public sealed record Pool(
         if (statistics.Any(s => s.Evaluated < s.Planned)) warnings.Add("attrition");
         if (sides.Any(Repeats)) warnings.Add("repeated_seed");
         return warnings.AsReadOnly();
+    }
+}
+
+/// <summary>
+/// Whether a pool rules out a failure rate of <c>Bound</c> basis points at <c>Confidence</c> basis points.
+/// <c>Required</c> is the fewest failure-free evaluable treatments that do so: the smallest n with
+/// (1 - bound)^n &lt;= 1 - confidence, computed exactly. <c>Verdict</c> is <c>violation</c> (reason <c>failure</c>) when
+/// the pool is a violation or a treatment failed, else <c>incomplete</c> with reason <c>attrition</c> when the pool is
+/// incomplete or evaluated fewer than planned, <c>too_few</c> when it evaluated fewer than required, or
+/// <c>uniform</c> when every treatment repeats one pattern; otherwise <c>passed</c> with a null reason. It assumes
+/// independent trials.
+/// </summary>
+public sealed record Assurance(
+    [property: JsonPropertyName("bound")] int Bound,
+    [property: JsonPropertyName("confidence")] int Confidence,
+    [property: JsonPropertyName("evaluated")] int Evaluated,
+    [property: JsonPropertyName("failed")] int Failed,
+    [property: JsonPropertyName("required")] int Required,
+    [property: JsonPropertyName("verdict")] string Verdict,
+    [property: JsonPropertyName("reason")] string? Reason)
+{
+    /// <summary>The CLI exit code for the assurance: 0 passed, 1 violation, otherwise 3.</summary>
+    [JsonIgnore]
+    public int ExitCode => Verdict switch { "passed" => 0, "violation" => 1, _ => 3 };
+
+    /// <summary>The assurance of a pool with these statistics and verdict.</summary>
+    /// <exception cref="ArgumentException">The bound is not 10 to 9999, or the confidence not 5000 to 9999.</exception>
+    public static Assurance Evaluate(int bound, int confidence, int planned, int evaluated, int failed, int distinct,
+        string verdict)
+    {
+        int required = Trials(bound, confidence);
+        var (outcome, reason) =
+            verdict == "violation" || failed > 0 ? ("violation", "failure")
+            : verdict == "incomplete" || evaluated < planned ? ("incomplete", "attrition")
+            : evaluated < required ? ("incomplete", "too_few")
+            : distinct <= 1 ? ("incomplete", "uniform")
+            : ("passed", (string?)null);
+        return new(bound, confidence, evaluated, failed, required, outcome, reason);
+    }
+
+    internal static int Trials(int bound, int confidence)
+    {
+        if (bound is < 10 or > 9999)
+            throw new ArgumentException("The bound is 10 to 9999 basis points.", nameof(bound));
+        if (confidence is < 5000 or > 9999)
+            throw new ArgumentException("The confidence is 5000 to 9999 basis points.", nameof(confidence));
+        int n = 1;
+        BigInteger survive = 10000 - bound, scale = 10000;
+        while (survive * 10000 > (10000 - confidence) * scale)
+        {
+            ++n;
+            survive *= 10000 - bound;
+            scale *= 10000;
+        }
+        return n;
+    }
+
+    internal string Text()
+    {
+        static string Percent(int points) => $"{points / 100}.{points % 100:D2}%";
+        return $"Assurance: at most {Percent(Bound)} failures at {Percent(Confidence)} confidence needs {Required} " +
+            $"evaluable treatments; {Evaluated} evaluated, {Failed} failed: {Verdict}{(Reason is null ? "" : $" ({Reason})")}";
     }
 }
 
