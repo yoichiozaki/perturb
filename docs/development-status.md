@@ -483,9 +483,32 @@ Limits:
 
 Next test: #32, a reference interpreter that both SDKs' records must agree with.
 
+1.12, fourth slice (#32, theme 1): a reference both SDKs can fail ([ADR 0029](adr/0029-reference-interpreter.md), [review](reviews/1.12.0.md)).
+- The contract numbers 26 rules of scheduling, gathers, attempts and outcomes ([numbered rules](../spec/contract.md#numbered-rules)). `conformance/oracle.py` imports neither SDK and computes from them the record each run must write; `conformance/fitness.py` refuses it if it imports anything outside the standard library.
+- Nine workloads in [`conformance/scripts`](../conformance/scripts) are data that the interpreter and both test suites run (`python/tests/script.py`, `dotnet/Perturb.Tests/Script.cs`).
+- [`conformance/oracle.json`](../conformance/oracle.json), written by `conformance/generate.py`, keeps 117 of 486 generated cases and 70 forgeries. Every rule has a case that reaches it and a case its mutant changes, which `fitness.py` requires. Both SDKs write every expected record and both readers accept it and refuse every forgery (`test_oracle.py`, `ScriptTests`).
+- `generate.py --sweep 10000`, now a qualify gate, ran both SDKs on 10,000 more cases and 1,358 forgeries: all agreed (11,359 tests per SDK, 155 seconds).
+
+Found: both `v3alpha1` readers accepted a deferral recorded `applied` whose call committed with nothing recorded in between, which turns Not Exercised into Passed. Both now refuse it (`R-ATTEMPT-2`).
+
+Negative control: twelve wrong rules (`R-SCHED-1`, `-2`, `-4`, `-5`, `-10`, `R-GATHER-1`, `-3`, `-4`, `R-ATTEMPT-2`, `-3`, `R-OUT-2`, `-5`), each applied to both SDKs alike, are caught by the vectors in each SDK: 24 new mutation controls, 172 in total (85 Python, 87 C#). `conformance/mutations.py --shared` then applied each pair to both SDKs at once: `compare.py` stayed green on six of the twelve (`R-SCHED-5`, `R-GATHER-3`, `R-GATHER-4`, `R-ATTEMPT-2`, `R-ATTEMPT-3`, `R-OUT-2`) and caught the other six, against the roadmap's target of at least five (4,634 seconds).
+
+Code review: the contract's sentence for `R-ATTEMPT-2`, and the older one in the exposure rules, counted only calls, marks and commits as applying a deferral, while both runtimes and both readers also count an `unknown` effect of another call. The text now says what the code does, and `test_an_unknown_effect_of_another_call_applies_a_deferral` / `AnUnknownEffectOfAnotherCallAppliesADeferral` pin it with a negative control.
+
+No vendor SDK, adapter or model ran, and no money or message moved.
+
+Limits:
+- The interpreter is independent of the SDK code, not of the contract's text.
+- It covers no custom kinds, facts, profiles, evaluators, metric relations, sampling, deadlines, child tasks or exploration.
+- Random draws rarely reach `R-SCHED-9` and `R-GATHER-4`; curated cases carry them.
+
+Qualification: `python scripts/qualify.py` passed in 3,113 seconds in a fresh Windows copy (CPython 3.13.17, .NET SDK 10.0.405); all 172 mutation controls were caught.
+
+Next test: theme 6 (#37), one outage across `issue_refund` and `refund_status` from a commit until release.
+
 ## Resume here
 
-1. Read [AGENTS.md](../AGENTS.md), the [known limitations](known-limitations.md), the [1.0.0 reviews](reviews/1.0.0.md) and the review logs for [1.1](reviews/1.1.0.md), [1.2](reviews/1.2.0.md), [1.3](reviews/1.3.0.md), [1.4](reviews/1.4.0.md), [1.5](reviews/1.5.0.md), [1.6](reviews/1.6.0.md), [1.7](reviews/1.7.0.md), [1.8](reviews/1.8.0.md), [1.9](reviews/1.9.0.md), [1.10](reviews/1.10.0.md), [1.11](reviews/1.11.0.md), [1.14](reviews/1.14.0.md) and [1.15](reviews/1.15.0.md), and the [2.0 roadmap review](reviews/2.0.0-roadmap.md).
+1. Read [AGENTS.md](../AGENTS.md), the [known limitations](known-limitations.md), the [1.0.0 reviews](reviews/1.0.0.md) and the review logs for [1.1](reviews/1.1.0.md), [1.2](reviews/1.2.0.md), [1.3](reviews/1.3.0.md), [1.4](reviews/1.4.0.md), [1.5](reviews/1.5.0.md), [1.6](reviews/1.6.0.md), [1.7](reviews/1.7.0.md), [1.8](reviews/1.8.0.md), [1.9](reviews/1.9.0.md), [1.10](reviews/1.10.0.md), [1.11](reviews/1.11.0.md), [1.12](reviews/1.12.0.md), [1.14](reviews/1.14.0.md) and [1.15](reviews/1.15.0.md), and the [2.0 roadmap review](reviews/2.0.0-roadmap.md).
 2. Run `python scripts/qualify.py` from a virtual environment. Every gate must pass before a commit. If your pip configuration delays new releases (for example `uploaded-prior-to`), set `PIP_CONFIG_FILE` to the null device for the run: the locks pin exact artifacts by hash.
 3. For a [live batch](integrations.md#live-batches), commit first, then use `integrations/agents/live.py` with fresh output per host and deployment. Review the records before adding them to `integrations/agents/results` and regenerate the tables with `integrations/agents/table.py --write README.md docs/integrations.md`.
 4. Pick the next roadmap item and write its exit test first.

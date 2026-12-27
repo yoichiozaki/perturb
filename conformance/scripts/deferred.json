@@ -1,0 +1,12 @@
+{
+  "name": "deferred",
+  "operations": {"post": "write"},
+  "steps": [
+    {"gather": [
+      [{"try": [{"write": "post", "key": "a", "commit": "fresh", "agent": "worker"}], "catch": [{"count": "lost"}]}],
+      [{"try": [{"write": "post", "key": "b", "commit": "fresh", "agent": "worker"}], "catch": [{"count": "lost"}]}]
+    ]},
+    {"mark": "done"}
+  ],
+  "metrics": {"posted": {"size": "ledger"}, "lost": {"count": "lost"}}
+}

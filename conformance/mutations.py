@@ -1,5 +1,6 @@
 """Run real oracle tests on isolated mutations, never editing the checkout."""
 
+import json
 import os
 import shutil
 import subprocess
@@ -9,6 +10,154 @@ from tempfile import TemporaryDirectory
 from xml.etree import ElementTree as ET
 
 ROOT = Path(__file__).resolve().parents[1]
+
+# The same wrong rule in both SDKs (#32), each named by the numbered rule of
+# spec/contract.md it breaks. Both halves must fail the reference interpreter's
+# vectors (python/tests/test_oracle.py and ScriptTests); comparing the two SDKs
+# cannot see a mistake they share, which `--shared` measures.
+SHARED = [
+    (
+        "R-SCHED-1",
+        ("engine.py", "or fault.agent not in (None, agent)", "or False"),
+        ("Trial.cs", "|| (fault.Agent != null && agent != fault.Agent)", ""),
+    ),
+    (
+        "R-SCHED-2",
+        ("engine.py", "or (fault.after and fault.after not in self.marks)", "or False"),
+        ("Trial.cs", "|| (fault.After != null && !Marks.Contains(fault.After))", ""),
+    ),
+    (
+        "R-SCHED-4",
+        (
+            "engine.py",
+            "and fault.start <= self.calls <= fault.end",
+            "and fault.start <= self.calls < fault.end",
+        ),
+        (
+            "Trial.cs",
+            "Calls >= fault.Start && Calls <= fault.End",
+            "Calls >= fault.Start && Calls < fault.End",
+        ),
+    ),
+    (
+        "R-SCHED-5",
+        ("engine.py", "(idx + 1) * 9176", "idx * 9176"),
+        ("Trial.cs", "(i + 1) * 9176", "i * 9176"),
+    ),
+    (
+        "R-SCHED-10",
+        (
+            "engine.py",
+            "if self._schedule.calls >= self._plan.max_calls or",
+            "if self._schedule.calls > self._plan.max_calls or",
+        ),
+        (
+            "Trial.cs",
+            "if (schedule.Calls == experiment.MaxCalls ||",
+            "if (schedule.Calls == experiment.MaxCalls + 1 ||",
+        ),
+    ),
+    (
+        "R-GATHER-1",
+        (
+            "engine.py",
+            'member = self.state.index("waiting")',
+            'member = len(self.state) - 1 - self.state[::-1].index("waiting")',
+        ),
+        (
+            "Trial.cs",
+            "int member = Array.IndexOf(state, State.Waiting);",
+            "int member = Array.LastIndexOf(state, State.Waiting);",
+        ),
+    ),
+    (
+        "R-GATHER-3",
+        (
+            "engine.py",
+            "member = self._deferred.pop(0)",
+            "member = self._deferred.pop()",
+        ),
+        (
+            "Trial.cs",
+            "member = deferred[0];\n            deferred.RemoveAt(0);",
+            "member = deferred[^1];\n            deferred.RemoveAt(deferred.Count - 1);",
+        ),
+    ),
+    (
+        "R-GATHER-4",
+        (
+            "engine.py",
+            "for task in tasks:\n            if task.cancelled():",
+            "for task in reversed(tasks):\n            if task.cancelled():",
+        ),
+        (
+            "Trial.cs",
+            "foreach (var task in tasks) await task.ConfigureAwait(false);",
+            "foreach (var task in Enumerable.Reverse(tasks)) await task.ConfigureAwait(false);",
+        ),
+    ),
+    (
+        "R-ATTEMPT-2",
+        (
+            "reporting.py",
+            'if event.kind in ("commit", "unknown") and own in quiet:',
+            "if False:",
+        ),
+        (
+            "Run.cs",
+            'if (e.Kind is "commit" or "unknown" && quiet.Contains(own))',
+            "if (quiet.Count < 0)",
+        ),
+    ),
+    (
+        "R-ATTEMPT-3",
+        (
+            "engine.py",
+            "member is not None and len(member[0].state) > 1",
+            "member is not None",
+        ),
+        ("Trial.cs", "membership is { Group.Size: > 1 }", "membership is not null"),
+    ),
+    (
+        "R-OUT-2",
+        (
+            "engine.py",
+            'for e in events if e.kind != "note"]',
+            "for e in events]",
+        ),
+        (
+            "Runner.cs",
+            'var events = observation.Events.Where(e => e.Kind != "note").ToArray();',
+            "var events = observation.Events.ToArray();",
+        ),
+    ),
+    (
+        "R-OUT-5",
+        (
+            "engine.py",
+            "    if False in verdicts:\n",
+            '    if any(i.startswith("miss-") for i in issues):\n'
+            '        return "Not Exercised", tuple(issues)\n'
+            "    if False in verdicts:\n",
+        ),
+        (
+            "Runner.cs",
+            'string outcome = issues.Any(i => i.StartsWith("check-", StringComparison.Ordinal))',
+            'string outcome = issues.Any(i => i.StartsWith("miss-", StringComparison.Ordinal)) ? "Not Exercised"\n'
+            '            : issues.Any(i => i.StartsWith("check-", StringComparison.Ordinal))',
+        ),
+    ),
+]
+
+
+def _oracle_tests():
+    """The C# tests check_dotnet selects: 437 written by hand, plus ScriptTests'
+    record per case, refusal per forgery and refund golden trace."""
+    cases = json.loads((ROOT / "conformance/oracle.json").read_bytes())["cases"]
+    return 437 + len(cases) + sum(len(c["forgeries"]) for c in cases) + 1
+
+
+ORACLE_TESTS = _oracle_tests()
 
 
 def check():
@@ -246,6 +395,7 @@ def check():
             'if False:\n        raise ValueError(\n            f"Profile',
         ),
         ("semantics.py", 'Decision(False, "post-count")', "decisions[posting]"),
+        *(python for _, python, _ in SHARED),
     ]
     with TemporaryDirectory() as scratch:
         package = Path(scratch) / "perturb"
@@ -274,6 +424,7 @@ def check():
                     str(ROOT / "python/tests/test_sampling.py"),
                     str(ROOT / "python/tests/test_profiles.py"),
                     str(ROOT / "python/tests/test_statistics.py"),
+                    str(ROOT / "python/tests/test_oracle.py"),
                 ],
                 cwd=scratch,
                 env={**os.environ, "PYTHONPATH": scratch},
@@ -644,6 +795,7 @@ def check_dotnet():
             "Semantic.Profiles.Where(p => Semantic.Resolve(p).Simulate != null)",
             "Semantic.Profiles",
         ),
+        *(dotnet for _, _, dotnet in SHARED),
     ]
     with TemporaryDirectory() as scratch:
         root = Path(scratch)
@@ -653,6 +805,12 @@ def check_dotnet():
             ignore=shutil.ignore_patterns("bin", "obj", "TestResults"),
         )
         for resource in (
+            *(
+                path.relative_to(ROOT).as_posix()
+                for path in sorted((ROOT / "conformance/scripts").glob("*.json"))
+            ),
+            "conformance/oracle.json",
+            "conformance/refund.golden.json",
             "experiments/refund.json",
             "python/perturb/report.html",
             "python/perturb/explore.html",
@@ -696,7 +854,7 @@ def check_dotnet():
                     "-c",
                     "Release",
                     "--filter",
-                    "FullyQualifiedName~RefundReconcilesAnActualLostAcknowledgement|FullyQualifiedName~WrongPredicateFailsOnlySupportAndQueueDriftFailsOnlyPair|FullyQualifiedName~GlobalApprovalAndOnePostingCannotDistinguishWrongSubject|FullyQualifiedName~AttemptTests|FullyQualifiedName~PhaseTests|FullyQualifiedName~PortTests|FullyQualifiedName~BoundaryTests|FullyQualifiedName~FactsTests|FullyQualifiedName~SamplingTests|FullyQualifiedName~ProfileTests|FullyQualifiedName~StatisticsTests",
+                    "FullyQualifiedName~RefundReconcilesAnActualLostAcknowledgement|FullyQualifiedName~WrongPredicateFailsOnlySupportAndQueueDriftFailsOnlyPair|FullyQualifiedName~GlobalApprovalAndOnePostingCannotDistinguishWrongSubject|FullyQualifiedName~AttemptTests|FullyQualifiedName~PhaseTests|FullyQualifiedName~PortTests|FullyQualifiedName~BoundaryTests|FullyQualifiedName~FactsTests|FullyQualifiedName~SamplingTests|FullyQualifiedName~ProfileTests|FullyQualifiedName~StatisticsTests|FullyQualifiedName~ScriptTests",
                     "--logger",
                     "trx;LogFileName=oracle.trx",
                     "--results-directory",
@@ -707,10 +865,10 @@ def check_dotnet():
             )
             assert trx.exists(), (process.stdout, process.stderr)
             results = ET.parse(trx).findall(".//{*}UnitTestResult")
-            assert len(results) == 436
+            assert len(results) == ORACLE_TESTS
             return process.returncode, [r.get("outcome") for r in results]
 
-        assert verify() == (0, ["Passed"] * 436)
+        assert verify() == (0, ["Passed"] * ORACLE_TESTS)
         for file, old, new in cases:
             path = root / "dotnet/Perturb" / file
             content = path.read_text(encoding="utf-8")
@@ -722,6 +880,79 @@ def check_dotnet():
             print("Rejected mutation:", old)
 
 
+def check_shared():
+    """Apply each SHARED pair to both SDKs at once and run conformance/compare.py.
+
+    A measurement for the review log, not a gate: compare.py checks that the
+    SDKs agree, so it can see a shared mistake only where an experiment's
+    expected outcome or a reader happens to. The pairs it misses are why the
+    reference interpreter exists."""
+    top = {".git", ".hypothesis", "artifacts", "dist", "site"}
+
+    def ignore(folder, names):
+        skip = shutil.ignore_patterns(
+            ".venv*", "*_cache", "bin", "obj", "TestResults", "__pycache__"
+        )(folder, names)
+        return skip | (top & set(names) if Path(folder) == ROOT else set())
+
+    with TemporaryDirectory() as scratch:
+        root = Path(scratch) / "repo"
+        shutil.copytree(ROOT, root, ignore=ignore)
+        env = {**os.environ, "PYTHONPATH": str(root / "python")}
+
+        def compare():
+            build = subprocess.run(
+                ["dotnet", "build", "dotnet/Perturb.Cli", "-c", "Release"],
+                cwd=root,
+                capture_output=True,
+            )
+            assert build.returncode == 0, build.stdout
+            process = subprocess.run(
+                [sys.executable, "-B", "conformance/compare.py"],
+                cwd=root,
+                env=env,
+                capture_output=True,
+                timeout=3600,
+            )
+            return "green" if process.returncode == 0 else "caught"
+
+        probe = subprocess.run(
+            [sys.executable, "-c", "import perturb; print(perturb.__file__)"],
+            cwd=root,
+            env=env,
+            capture_output=True,
+            text=True,
+            check=True,
+        )
+        assert Path(probe.stdout.strip()).is_relative_to(root), probe.stdout
+        assert compare() == "green"
+        green = []
+        for rule, python, dotnet in SHARED:
+            edits = [
+                (root / "python/perturb" / python[0], *python[1:]),
+                (root / "dotnet/Perturb" / dotnet[0], *dotnet[1:]),
+            ]
+            originals = []
+            for path, old, new in edits:
+                content = path.read_text(encoding="utf-8")
+                assert content.count(old) == 1, old
+                originals.append(content)
+                path.write_text(content.replace(old, new), encoding="utf-8")
+            outcome = compare()
+            for (path, _, _), content in zip(edits, originals, strict=True):
+                path.write_text(content, encoding="utf-8")
+            print(rule, outcome, flush=True)
+            if outcome == "green":
+                green.append(rule)
+        print(
+            f"compare.py stayed green on {len(green)} of {len(SHARED)} shared "
+            f"mutations: {', '.join(green)}"
+        )
+
+
 if __name__ == "__main__":
-    check()
-    check_dotnet()
+    if sys.argv[1:] == ["--shared"]:
+        check_shared()
+    else:
+        check()
+        check_dotnet()

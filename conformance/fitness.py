@@ -281,7 +281,75 @@ def dotnet_contract():
     )
 
 
+RULE = re.compile(r"\bR-[A-Z]+-\d+\b")
+
+
+def numbered_rules(contract: str, oracle: list[str], cases: list[dict]) -> list[str]:
+    """Every numbered rule of the contract is the oracle's, and the generated
+    vectors (conformance/oracle.json) accept and reject each one (#32)."""
+    defined = re.findall(r"^- \*\*(R-[A-Z]+-\d+)\.\*\*", contract, re.MULTILINE)
+    problems = [
+        f"{r} is defined twice" for r in sorted(set(defined)) if defined.count(r) > 1
+    ]
+    problems += [
+        f"{r} is cited but not defined"
+        for r in sorted(set(RULE.findall(contract)) - set(defined))
+    ]
+    if sorted(defined) != sorted(oracle):
+        problems.append(
+            f"The contract numbers {sorted(defined)}; the oracle implements {sorted(oracle)}"
+        )
+    for rule in defined:
+        for side in ("accepts", "rejects"):
+            if not any(rule in case[side] for case in cases):
+                problems.append(f"{rule} has no {side[:-1]}ing vector")
+    for case in cases:
+        for rule in [*case["accepts"], *case["rejects"], *case["forgeries"]]:
+            if rule not in defined:
+                problems.append(
+                    f"{case['name']} cites {rule}, which the contract does not define"
+                )
+    return problems
+
+
+def foreign_imports(source: str) -> list[str]:
+    """Modules outside the standard library that the reference interpreter or
+    its generator imports; an SDK among them would make the reference agree
+    with the SDK by construction (#32)."""
+    names = []
+    for node in ast.walk(ast.parse(source)):
+        if isinstance(node, ast.Import):
+            names += [alias.name for alias in node.names]
+        elif isinstance(node, ast.ImportFrom) and not node.level:
+            names.append(node.module or "")
+    allowed = {*sys.stdlib_module_names, "__future__", "oracle"}
+    return [name for name in names if name.split(".")[0] not in allowed]
+
+
+def check_numbered_rules():
+    sys.path.insert(0, str(ROOT / "conformance"))
+    from oracle import RULES
+
+    for name in ("oracle.py", "generate.py"):
+        source = (ROOT / "conformance" / name).read_text(encoding="utf-8")
+        assert not foreign_imports(source), (name, foreign_imports(source))
+    assert foreign_imports("import json\nfrom perturb.engine import _Schedule") == [
+        "perturb.engine"
+    ]
+    contract = (ROOT / "spec/contract.md").read_text(encoding="utf-8")
+    cases = json.loads((ROOT / "conformance/oracle.json").read_bytes())["cases"]
+    problems = numbered_rules(contract, list(RULES), cases)
+    assert not problems, problems
+    # Negative control: the gate notices a rule whose rejecting vectors are gone.
+    rule = next(iter(RULES))
+    stripped = [{**c, "rejects": [r for r in c["rejects"] if r != rule]} for c in cases]
+    assert numbered_rules(contract, list(RULES), stripped) == [
+        f"{rule} has no rejecting vector"
+    ]
+
+
 def main():
+    check_numbered_rules()
     for adapter in (ROOT / "integrations").iterdir():
         if not adapter.is_dir():
             continue
@@ -310,7 +378,7 @@ def main():
     assert json.loads(BASELINE.read_bytes()) == state, (
         "API surface changed. Review compatibility before updating api.json."
     )
-    print("Layer, import graph and public declaration gates passed")
+    print("Layer, import graph, public declaration and numbered rule gates passed")
 
 
 if __name__ == "__main__":

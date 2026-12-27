@@ -454,6 +454,30 @@ public sealed class AttemptTests
         Assert.Contains("needs apiVersion perturb.dev/v3alpha1", old.Results[0].Error!.Message);
     }
 
+    [Fact]
+    public async Task AnUnknownEffectOfAnotherCallAppliesADeferral()
+    {
+        // R-ATTEMPT-2: a mark or any event of another call, an unknown effect included, applies a deferral that holds
+        // its call meanwhile.
+        var definition = Cases().First(c => c!["valid"]!.GetValue<bool>())!["definition"]!.DeepClone();
+        definition["faults"] = JsonNode.Parse("""[{"operation":"post","kind":"defer","limit":2}]""");
+        definition["checks"] = JsonNode.Parse("""[{"kind":"max","metric":"postings","limit":2}]""");
+        var document = await ExecuteAsync(definition, new HashSet<int> { 2 }, null, new HashSet<int> { 1 });
+        var events = document["results"]![1]!["events"]!.AsArray();
+        Assert.Equal(
+            [("call", null, null), ("inject", 1, "applied"), ("call", null, null), ("inject", 3, "applied"),
+             ("unknown", 1, null), ("commit", 3, (string?)null)],
+            events.Select(e => (e!["kind"]!.GetValue<string>(), e["call"]?.GetValue<int?>(),
+                e["exposure"]?.GetValue<string>())));
+        Assert.True(Accepted(document));
+        // Negative control: without the unknown effect nothing happens while the second call is held, so its applied
+        // deferral is refused.
+        events.RemoveAt(4);
+        events[4]!["seq"] = 5;
+        var error = Assert.Throws<FormatException>(() => Run.Parse(Encoding.UTF8.GetBytes(document.ToJsonString())));
+        Assert.Contains("needs a mark or another call's event", error.Message);
+    }
+
     // A custom kind that continues: the workload stands in for its adapter.
     private static async Task<(string?[] Exposures, string Outcome, IReadOnlyList<string> Issues)> ExposedAsync(
         Action<Trial> report)

@@ -30,11 +30,15 @@ foreach ($project in $projects) { dotnet restore dotnet\$project --locked-mode }
 dotnet test dotnet\Perturb.Tests -c Release --no-restore
 foreach ($project in $projects) { dotnet format dotnet\$project\$project.csproj whitespace --verify-no-changes --no-restore }
 & $py conformance\fitness.py
+& $py conformance\generate.py --check --oracle-only
+& $py conformance\generate.py --sweep 10000
 & $py conformance\compare.py
 & $py conformance\mutations.py
 ```
 
 `fitness.py` checks dependency direction (no vendor imports in either core, each adapter limited to its own vendor) and compares the public API of both SDKs and all adapters with `conformance/api.json`.
+
+The reference interpreter, `conformance/oracle.py`, computes from the contract's [numbered rules](spec/contract.md#numbered-rules) the record each run must write, without either SDK ([ADR 0029](docs/adr/0029-reference-interpreter.md)). When you change a numbered rule, change the contract, the interpreter and its mutant for that rule together, then run `python conformance/generate.py` to rewrite `conformance/oracle.json` and review its difference like a golden file: a changed `expected` record is a change of meaning for both SDKs. `--check` also runs both SDKs' oracle tests; `--sweep N` runs them on N more sampled cases written to `artifacts/`. `python conformance/mutations.py --shared` applies each wrong rule of its `SHARED` list to both SDKs at once and reports which ones `compare.py` misses; it took 77 minutes on Windows and is a measurement, not a gate.
 
 The differential gate uses the Release CLI, validates JSON Schemas, compares exact decoded evidence, checks the refund golden sequence, JUnit and derived statistics, and replays each runtime's records on the other. A broken variant is **expected** to fail. The harness verifies that failure and returns success only when the expected counterexample and correction are both observed. Mutation checks change disposable copies; a compile error is not a killed mutation.
 

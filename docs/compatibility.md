@@ -115,6 +115,10 @@ Public API changes: Python `Experiment.sampling`, `tolerance` and `confidence` (
 
 Public API changes, all additive: Python `ProfileCase`, `Experiment.profile` (the last field), the keyword `control` of `evaluate`, and `Tape(session)` without `validate`, a tape that reports to the arm's row; C# `ProfileCase`, `Experiment.Profile` and the public constructor `Tape(Trial)`. A `v3alpha1` definition of `proposal.v1` parses only with `swap_subject` registered, like any custom kind.
 
+### Reference interpreter (unreleased)
+
+No definition, record shape, verdict or public API changes. Both `v3alpha1` readers now refuse a `defer` recorded as `applied` whose call commits, or records an unknown effect, with only notes and its own injections recorded since: nothing happened while it held its call, so it changed nothing (`R-ATTEMPT-2`, [ADR 0029](adr/0029-reference-interpreter.md)). A mark or any event of another call, an unknown effect included, makes a deferral applied, as before. No runtime writes the refused record, so only an edited record is affected. `v1` readers do not change.
+
 ## Migrating from 0.1.0
 
 1. Old definitions run unchanged. A `v1alpha1` definition executes under v1 with the default 300,000 ms deadline and produces a v1 record. `perturb validate` marks it as legacy.

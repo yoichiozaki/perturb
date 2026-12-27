@@ -1,0 +1,139 @@
+"""Both SDKs against the reference interpreter (#32).
+
+conformance/oracle.json holds the record that conformance/oracle.py computes
+for each script and definition. The SDK must write exactly that record, its
+reader must accept it, and its reader must refuse every mutant record the
+oracle marks as a forgery.
+"""
+
+import asyncio
+import json
+import os
+from pathlib import Path
+from typing import Any
+
+import pytest
+from perturb import Experiment, run
+from perturb.model import V3
+from perturb.reporting import _read_document
+from script import scenario
+
+ROOT = Path(__file__).resolve().parents[2]
+# generate.py --sweep points the tests at more sampled cases.
+VECTORS = Path(os.environ.get("PERTURB_ORACLE", ROOT / "conformance" / "oracle.json"))
+CASES = json.loads(VECTORS.read_text(encoding="utf-8"))["cases"]
+SCRIPTS = {
+    script["name"]: script
+    for script in (
+        json.loads(path.read_text(encoding="utf-8"))
+        for path in sorted((ROOT / "conformance" / "scripts").glob("*.json"))
+    )
+}
+FORGERIES = [(case, rule) for case in CASES for rule in case["forgeries"]]
+
+
+def _record(definition: dict[str, Any], name: str) -> dict[str, Any]:
+    script = SCRIPTS[name]
+    result = asyncio.run(
+        run(
+            Experiment.parse(definition),
+            scenario(script),
+            target=name,
+            operations=script["operations"],
+        )
+    )
+    return json.loads(json.dumps(result.document()))
+
+
+def _compact(document: dict[str, Any]) -> dict[str, Any]:
+    rows = []
+    for row in document["results"]:
+        events = []
+        for e in row["events"]:
+            item = [e["kind"], e["name"], e["agent"], e["rule"]]
+            if "call" in e:
+                item.append(e["call"])
+            if "stop" in e:
+                item += [e["stop"], e["exposure"]]
+            if e.get("gather"):
+                item.append("gather")
+            events.append(item)
+        rows.append(
+            {
+                **{k: row[k] for k in ("trial", "arm", "outcome", "issues", "metrics")},
+                "events": events,
+            }
+        )
+    return {"verdict": document["verdict"], "results": rows}
+
+
+def _expand(document: dict[str, Any], forged: dict[str, Any]) -> dict[str, Any]:
+    v3 = document["apiVersion"] == V3
+    rows = []
+    for row in forged["results"]:
+        events = []
+        for seq, item in enumerate(row["events"], 1):
+            kind, name, agent, rule, *rest = item
+            event: dict[str, Any] = {
+                "seq": seq,
+                "kind": kind,
+                "name": name,
+                "agent": agent,
+                "rule": rule,
+            }
+            if rest and rest[-1] == "gather":
+                rest.pop()
+                event["gather"] = True
+            if v3 and kind in ("inject", "commit"):
+                event["call"] = rest[0]
+                if kind == "inject":
+                    event["stop"], event["exposure"] = rest[1], rest[2]
+            events.append(event)
+        rows.append(
+            {**{k: v for k, v in row.items() if k != "events"}, "events": events}
+        )
+    return {**document, "verdict": forged["verdict"], "results": rows}
+
+
+def _accepted(document: dict[str, Any]) -> bool:
+    try:
+        _read_document(document)
+    except ValueError:
+        return False
+    return True
+
+
+@pytest.mark.parametrize("case", CASES, ids=[c["name"] for c in CASES])
+def test_the_sdk_writes_the_record_the_oracle_computes(case):
+    document = _record(case["definition"], case["script"])
+    assert _compact(document) == case["expected"]
+    assert _accepted(document)
+
+
+@pytest.mark.parametrize(
+    ("case", "rule"), FORGERIES, ids=[f"{c['name']}:{r}" for c, r in FORGERIES]
+)
+def test_the_reader_refuses_a_record_that_breaks_a_rule(case, rule):
+    document = _record(case["definition"], case["script"])
+    assert _accepted(document)
+    forged = _expand(document, case["forgeries"][rule])
+    assert _compact(forged) == case["forgeries"][rule]
+    assert not _accepted(forged), f"the reader accepted a record that breaks {rule}"
+
+
+def test_the_refund_scripts_reproduce_the_golden_trace():
+    golden = json.loads(
+        (ROOT / "conformance" / "refund.golden.json").read_text(encoding="utf-8")
+    )
+    definition = json.loads(
+        (ROOT / "experiments" / "refund.json").read_text(encoding="utf-8")
+    )
+    for variant in ("broken", "fixed"):
+        document = _record(
+            {**definition, "target": f"refund-{variant}"}, f"refund-{variant}"
+        )
+        treatments = [r for r in document["results"] if r["arm"] == "treatment"]
+        assert len(treatments) == definition["trials"]
+        for row in treatments:
+            assert [[e["kind"], e["name"]] for e in row["events"]] == golden[variant]
+        assert document["verdict"] == ("violation" if variant == "broken" else "passed")

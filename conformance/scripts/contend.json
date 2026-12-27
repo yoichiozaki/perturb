@@ -1,0 +1,12 @@
+{
+  "name": "contend",
+  "operations": {"post": "write"},
+  "steps": [
+    {"gather": [
+      [{"try": [{"write": "post", "key": "slot", "commit": "fresh", "agent": "worker"}], "catch": [{"count": "lost"}]}, {"mark": "one"}],
+      [{"try": [{"write": "post", "key": "slot", "commit": "fresh", "agent": "worker"}], "catch": [{"count": "lost"}]}, {"mark": "two"}]
+    ]},
+    {"mark": "done"}
+  ],
+  "metrics": {"posted": {"size": "ledger"}, "lost": {"count": "lost"}}
+}

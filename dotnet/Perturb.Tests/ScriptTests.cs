@@ -1,0 +1,189 @@
+using System.Text;
+using System.Text.Json.Nodes;
+using Xunit;
+
+namespace Perturb.Tests;
+
+/// <summary>
+/// Both SDKs against the reference interpreter (#32). conformance/oracle.json holds the record that
+/// conformance/oracle.py computes for each script and definition. The SDK must write exactly that record, its reader
+/// must accept it, and its reader must refuse every mutant record the oracle marks as a forgery.
+/// </summary>
+public sealed class ScriptTests
+{
+    private static readonly DirectoryInfo Root = FindRoot();
+    // generate.py --sweep points the tests at more sampled cases.
+    private static readonly JsonArray Cases = JsonNode.Parse(File.ReadAllBytes(
+        Environment.GetEnvironmentVariable("PERTURB_ORACLE") is { Length: > 0 } swept
+            ? swept
+            : Path.Combine(Root.FullName, "conformance", "oracle.json")))!["cases"]!.AsArray();
+    private static readonly Dictionary<string, JsonObject> Scripts = Directory
+        .GetFiles(Path.Combine(Root.FullName, "conformance", "scripts"), "*.json")
+        .Select(path => JsonNode.Parse(File.ReadAllBytes(path))!.AsObject())
+        .ToDictionary(script => (string)script["name"]!, StringComparer.Ordinal);
+
+    private static DirectoryInfo FindRoot()
+    {
+        var dir = new DirectoryInfo(AppContext.BaseDirectory);
+        while (dir != null && !File.Exists(Path.Combine(dir.FullName, "conformance", "oracle.json"))) dir = dir.Parent;
+        return dir ?? throw new DirectoryNotFoundException("conformance/oracle.json");
+    }
+
+    public static TheoryData<string> CaseNames()
+    {
+        var data = new TheoryData<string>();
+        foreach (var c in Cases) data.Add((string)c!["name"]!);
+        return data;
+    }
+
+    public static TheoryData<string, string> ForgeryNames()
+    {
+        var data = new TheoryData<string, string>();
+        foreach (var c in Cases)
+            foreach (var (rule, _) in c!["forgeries"]!.AsObject())
+                data.Add((string)c["name"]!, rule);
+        return data;
+    }
+
+    private static JsonObject Case(string name) => Cases.Single(c => (string)c!["name"]! == name)!.AsObject();
+
+    private static async Task<JsonObject> RecordAsync(JsonNode definition, string name)
+    {
+        var script = Scripts[name];
+        var registry = new ScenarioRegistry();
+        registry.Register(name, Script.Operations(script), _ => new Script(script));
+        var runner = new Runner(registry);
+        var run = await runner.RunAsync(runner.Parse(definition.ToJsonString()), "custom");
+        return JsonNode.Parse(run.ToJson())!.AsObject();
+    }
+
+    private static JsonObject Compact(JsonObject record)
+    {
+        var rows = new JsonArray();
+        foreach (var row in record["results"]!.AsArray())
+        {
+            var events = new JsonArray();
+            foreach (var e in row!["events"]!.AsArray())
+            {
+                var item = new JsonArray(e!["kind"]!.DeepClone(), e["name"]!.DeepClone(), e["agent"]!.DeepClone(),
+                    e["rule"]!.DeepClone());
+                if (e["call"] is { } call) item.Add(call.DeepClone());
+                if (e["stop"] is { } stop)
+                {
+                    item.Add(stop.DeepClone());
+                    item.Add(e["exposure"]!.DeepClone());
+                }
+                if ((bool?)e["gather"] == true) item.Add(JsonValue.Create("gather"));
+                events.Add(item);
+            }
+            rows.Add(new JsonObject
+            {
+                ["trial"] = row["trial"]!.DeepClone(),
+                ["arm"] = row["arm"]!.DeepClone(),
+                ["outcome"] = row["outcome"]!.DeepClone(),
+                ["issues"] = row["issues"]!.DeepClone(),
+                ["metrics"] = row["metrics"]!.DeepClone(),
+                ["events"] = events,
+            });
+        }
+        return new JsonObject { ["verdict"] = record["verdict"]!.DeepClone(), ["results"] = rows };
+    }
+
+    private static JsonObject Expand(JsonObject record, JsonObject forged)
+    {
+        bool attempts = (string)record["apiVersion"]! == Experiment.V3;
+        var rows = new JsonArray();
+        foreach (var row in forged["results"]!.AsArray())
+        {
+            var events = new JsonArray();
+            int seq = 0;
+            foreach (var node in row!["events"]!.AsArray())
+            {
+                var item = node!.AsArray().Select(x => x?.DeepClone()).ToList();
+                string kind = (string)item[0]!;
+                var e = new JsonObject
+                {
+                    ["seq"] = ++seq,
+                    ["kind"] = kind,
+                    ["name"] = item[1],
+                    ["agent"] = item[2],
+                    ["rule"] = item[3],
+                };
+                bool gather = item.Count > 4 && item[^1] is JsonValue last && last.TryGetValue(out string? text)
+                    && text == "gather";
+                if (attempts && kind is "inject" or "commit")
+                {
+                    e["call"] = item[4];
+                    if (kind == "inject")
+                    {
+                        e["stop"] = item[5];
+                        e["exposure"] = item[6];
+                    }
+                }
+                if (gather) e["gather"] = true;
+                events.Add(e);
+            }
+            var copy = row.DeepClone().AsObject();
+            copy["events"] = events;
+            rows.Add(copy);
+        }
+        var result = record.DeepClone().AsObject();
+        result["verdict"] = forged["verdict"]!.DeepClone();
+        result["results"] = rows;
+        return result;
+    }
+
+    private static bool Accepted(JsonObject record)
+    {
+        try
+        {
+            Run.Parse(Encoding.UTF8.GetBytes(record.ToJsonString()));
+            return true;
+        }
+        catch (FormatException)
+        {
+            return false;
+        }
+    }
+
+    [Theory]
+    [MemberData(nameof(CaseNames))]
+    public async Task TheSdkWritesTheRecordTheOracleComputes(string name)
+    {
+        var c = Case(name);
+        var record = await RecordAsync(c["definition"]!, (string)c["script"]!);
+        var actual = Compact(record);
+        Assert.True(JsonNode.DeepEquals(c["expected"], actual), $"{name}: {actual.ToJsonString()}");
+        Assert.True(Accepted(record));
+    }
+
+    [Theory]
+    [MemberData(nameof(ForgeryNames))]
+    public async Task TheReaderRefusesARecordThatBreaksARule(string name, string rule)
+    {
+        var c = Case(name);
+        var record = await RecordAsync(c["definition"]!, (string)c["script"]!);
+        Assert.True(Accepted(record));
+        var forged = Expand(record, c["forgeries"]![rule]!.AsObject());
+        Assert.True(JsonNode.DeepEquals(c["forgeries"]![rule], Compact(forged)));
+        Assert.False(Accepted(forged), $"The reader accepted a record that breaks {rule}.");
+    }
+
+    [Fact]
+    public async Task TheRefundScriptsReproduceTheGoldenTrace()
+    {
+        var golden = JsonNode.Parse(File.ReadAllBytes(Path.Combine(Root.FullName, "conformance", "refund.golden.json")))!;
+        var definition = JsonNode.Parse(File.ReadAllBytes(Path.Combine(Root.FullName, "experiments", "refund.json")))!.AsObject();
+        foreach (var variant in new[] { "broken", "fixed" })
+        {
+            definition["target"] = $"refund-{variant}";
+            var record = await RecordAsync(definition, $"refund-{variant}");
+            var treatments = record["results"]!.AsArray().Where(r => (string)r!["arm"]! == "treatment").ToList();
+            Assert.Equal((int)definition["trials"]!, treatments.Count);
+            foreach (var row in treatments)
+                Assert.Equal(golden[variant]!.ToJsonString(), new JsonArray(row!["events"]!.AsArray()
+                    .Select(e => (JsonNode)new JsonArray(e!["kind"]!.DeepClone(), e["name"]!.DeepClone())).ToArray()).ToJsonString());
+            Assert.Equal(variant == "broken" ? "violation" : "passed", (string)record["verdict"]!);
+        }
+    }
+}

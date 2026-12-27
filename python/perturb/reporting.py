@@ -133,6 +133,11 @@ def _attempts(row: Trial, plan: Experiment) -> tuple[bool, bool]:
     pending: list[int] = []
     owed: tuple[int, int] | None = None
     injected = False
+    # Calls whose deferral is recorded as applied while only notes and their
+    # own injections have been recorded since: a deferral is applied only if a
+    # mark or an event of another call happened while it held its call, and it
+    # holds the call before the call ends.
+    quiet: set[int] = set()
 
     def leave() -> None:
         if current not in deferred:
@@ -143,6 +148,13 @@ def _attempts(row: Trial, plan: Experiment) -> tuple[bool, bool]:
             raise ValueError("A selected response_loss must follow its commit")
         if event.kind == "note":
             continue
+        own = event.call if event.kind in ("inject", "commit", "unknown") else 0
+        if event.kind in ("commit", "unknown") and own in quiet:
+            raise ValueError(
+                "A deferral recorded as applied needs a mark or another call's "
+                "event before its call ends"
+            )
+        quiet &= {own}
         if event.kind == "mark":
             schedule.marks.add(event.name)
             continue
@@ -210,6 +222,8 @@ def _attempts(row: Trial, plan: Experiment) -> tuple[bool, bool]:
             owed = None
             if fault.kind == "defer":
                 deferred.add(source.seq)
+                if event.exposure == "applied":
+                    quiet.add(source.seq)
             if event.stop:
                 pending.clear()
                 eligible.discard(source.seq)

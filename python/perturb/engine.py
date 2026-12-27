@@ -960,8 +960,9 @@ class Session:
     ) -> None:
         """Let the other members of the group go first, releasing the lock so
         that they can. Outside a gather nothing else is in flight. The deferral
-        is applied when another call, mark or commit was recorded while it
-        waited; notes never count, so observing cannot change exposure."""
+        is applied when any event but a note was recorded while it waited: a
+        mark or an event of another call, an unknown effect included. Notes
+        never count, so observing cannot change exposure."""
         if member is None or not deferrals:
             return
         self._lock.release()

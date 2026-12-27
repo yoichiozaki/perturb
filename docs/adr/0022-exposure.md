@@ -37,7 +37,9 @@ never tested.
   report was rejected: it would add an ordering rule and a way to forge one.
 - **The runtime attests what it can see.** `fail`, `timeout`, `replace`,
   `delay` and `response_loss` are always `applied`. `defer` is `applied` only
-  if another call, mark or commit was recorded while it waited; notes never
+  if an event other than a note was recorded while it waited: a mark or an
+  event of another call, an `unknown` effect included (stated precisely as
+  `R-ATTEMPT-2` in [ADR 0029](0029-reference-interpreter.md)); notes never
   count, so observing cannot change exposure. Outside a gather nothing else is
   in flight and `defer` is `ineffective`. A custom kind whose handler fails
   its call is `applied`.

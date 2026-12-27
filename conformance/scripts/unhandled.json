@@ -1,0 +1,11 @@
+{
+  "name": "unhandled",
+  "operations": {"fetch": "read", "post": "write"},
+  "steps": [
+    {"mark": "begin"},
+    {"read": "fetch", "value": "ok"},
+    {"write": "post", "key": "k", "commit": "fresh"},
+    {"mark": "end"}
+  ],
+  "metrics": {"posted": {"size": "ledger"}}
+}

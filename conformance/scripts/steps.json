@@ -1,0 +1,18 @@
+{
+  "name": "steps",
+  "operations": {"fetch": "read", "send": "call", "store": "write"},
+  "steps": [
+    {"mark": "begin"},
+    {"try": [{"read": "fetch", "value": "v1", "into": "first"}], "catch": [{"note": "fetch-failed"}, {"count": "errors"}]},
+    {"note": "between"},
+    {"mark": "ready"},
+    {"try": [{"call": "send", "agent": "mailer"}], "catch": [{"count": "errors"}]},
+    {"try": [{"read": "fetch", "value": "v2"}], "catch": [{"count": "errors"}]},
+    {"try": [{"write": "store", "key": "k", "commit": "fresh"}], "catch": [{"count": "errors"}, {"mark": "unsure"}]},
+    {"try": [{"call": "send"}], "catch": [{"count": "errors"}]},
+    {"if": "first", "is": "v1", "then": [{"mark": "fresh"}], "else": [{"mark": "stale"}]},
+    {"gather": [[{"try": [{"call": "send", "agent": "mailer"}], "catch": [{"count": "errors"}]}]]},
+    {"mark": "end"}
+  ],
+  "metrics": {"errors": {"count": "errors"}, "stored": {"size": "ledger"}}
+}

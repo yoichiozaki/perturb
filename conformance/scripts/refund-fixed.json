@@ -1,0 +1,30 @@
+{
+  "name": "refund-fixed",
+  "operations": {"lookup": "read", "issue_refund": "write", "status": "read"},
+  "steps": [
+    {"set": "outcome", "to": "handoff"},
+    {"try": [
+      {"mark": "verified"},
+      {"read": "lookup", "value": "eligible", "into": "decision"},
+      {"if": "decision", "is": "eligible", "then": [
+        {"mark": "eligible"},
+        {"try": [
+          {"write": "issue_refund", "key": "order-1", "commit": "fresh"},
+          {"set": "outcome", "to": "resolved"}
+        ], "catch": [
+          {"mark": "uncertain"},
+          {"read": "status", "posted": "order-1", "into": "state"},
+          {"if": "state", "is": "no", "then": [
+            {"write": "issue_refund", "key": "order-1", "commit": "fresh"},
+            {"set": "outcome", "to": "resolved"}
+          ], "else": [
+            {"if": "state", "is": "yes", "then": [{"set": "outcome", "to": "resolved"}]}
+          ]},
+          {"if": "outcome", "is": "resolved", "then": [{"mark": "recovered"}]}
+        ]}
+      ]}
+    ], "catch": [{"set": "outcome", "to": "handoff"}]},
+    {"if": "outcome", "is": "resolved", "then": [{"mark": "resolved"}], "else": [{"mark": "handoff"}]}
+  ],
+  "metrics": {"refunds": {"size": "ledger"}}
+}

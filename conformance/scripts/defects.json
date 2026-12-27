@@ -1,0 +1,21 @@
+{
+  "name": "defects",
+  "operations": {"fetch": "read", "post": "write"},
+  "steps": [
+    {"mark": "begin"},
+    {"try": [{"read": "fetch", "value": "ok", "into": "answer"}], "catch": [{"mark": "failed"}]},
+    {"if": "answer", "is": "bad", "then": [
+      {"try": [{"call": "ghost"}], "catch": [{"mark": "swallowed"}], "all": true}
+    ]},
+    {"if": "answer", "is": "worse", "then": [{"write": "fetch", "key": "k", "commit": "fresh"}]},
+    {"if": "answer", "is": "nested", "then": [
+      {"gather": [[
+        {"try": [{"write": "post", "key": "k", "commit": "fresh"}], "catch": []},
+        {"try": [{"gather": [[{"read": "fetch", "value": "inner"}]]}], "catch": [{"mark": "refused"}], "all": true}
+      ]]}
+    ]},
+    {"try": [{"write": "post", "key": "z", "commit": "fresh"}], "catch": [{"mark": "lost"}]},
+    {"mark": "end"}
+  ],
+  "metrics": {"posted": {"size": "ledger"}}
+}

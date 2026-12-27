@@ -1,0 +1,642 @@
+"""Write the reference interpreter's answers to conformance/oracle.json (#32).
+
+    python conformance/generate.py                 # rewrite the file
+    python conformance/generate.py --check         # the file is current, and both
+                                                   # SDKs reproduce every case
+    python conformance/generate.py --check --oracle-only
+    python conformance/generate.py --sweep 10000   # both SDKs on N more sampled
+                                                   # cases, written to artifacts/
+
+Each case runs a script from conformance/scripts under a definition: curated
+ones that reach the rules random ones rarely do, and ones drawn by a fixed
+generator. ``accepts`` lists the rules whose decisions the case reaches,
+``rejects`` the rules whose mutant changes its record, and ``forgeries`` the
+mutant's records that every reader must refuse. Events are compact:
+``[kind, name, agent, rule]``, then in perturb.dev/v3alpha1 an injection's
+call, stop and exposure or a commit's call, and ``"gather"`` for a call made
+in a gather.
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import subprocess
+import sys
+from pathlib import Path
+from typing import Any
+
+from oracle import RULES, V1, V3, Oracle, load, validate
+
+ROOT = Path(__file__).resolve().parents[1]
+SCRIPTS = ROOT / "conformance" / "scripts"
+OUT = ROOT / "conformance" / "oracle.json"
+SWEPT = ROOT / "artifacts" / "oracle-sweep.json"
+SWEEP_SEED = 32
+SWEPT_FORGERIES = 100
+
+# Rules a reader can check from a record alone. A reader sees no gather
+# members, no host code and no swallowed defect, so the others have no forgery.
+READER = (
+    "R-SCHED-1",
+    "R-SCHED-2",
+    "R-SCHED-3",
+    "R-SCHED-4",
+    "R-SCHED-5",
+    "R-SCHED-6",
+    "R-SCHED-7",
+    "R-SCHED-8",
+    "R-SCHED-9",
+    "R-SCHED-10",
+    "R-ATTEMPT-1",
+    "R-ATTEMPT-2",
+    "R-OUT-1",
+    "R-OUT-2",
+    "R-OUT-3",
+    "R-OUT-4",
+    "R-OUT-5",
+    "R-OUT-8",
+    "R-OUT-9",
+)
+FORGERIES = 6
+SAMPLED = 24
+KEPT = 6
+
+
+class Lcg:
+    """A fixed generator, so the file does not depend on Python's random."""
+
+    def __init__(self, seed: int) -> None:
+        self.state = seed
+
+    def below(self, n: int) -> int:
+        self.state = (self.state * 6364136223846793005 + 1442695040888963407) % 2**64
+        return (self.state >> 33) % n
+
+    def pick(self, items: list[Any]) -> Any:
+        return items[self.below(len(items))]
+
+    def chance(self, percent: int) -> bool:
+        return self.below(100) < percent
+
+
+def _walk(steps: list[dict[str, Any]]):
+    for step in steps:
+        yield step
+        for key in ("then", "else", "try", "catch"):
+            yield from _walk(step.get(key, []))
+        for body in step.get("gather", []):
+            yield from _walk(body)
+
+
+def vocabulary(script: dict[str, Any]) -> dict[str, Any]:
+    agents: dict[str, set[str]] = {op: set() for op in script["operations"]}
+    marks: list[str] = []
+    labels: set[str] = {"other"}
+    for step in _walk(script["steps"]):
+        for kind in ("read", "write", "call"):
+            if kind in step and step[kind] in agents:
+                agents[step[kind]].add(step.get("agent", "agent"))
+        if "mark" in step and step["mark"] not in marks:
+            marks.append(step["mark"])
+        if "is" in step:
+            labels.add(step["is"])
+    return {
+        "operations": script["operations"],
+        "agents": {op: sorted(names) for op, names in agents.items()},
+        "marks": marks,
+        "labels": sorted(labels),
+        "metrics": sorted(script["metrics"]),
+    }
+
+
+KINDS = {
+    "read": ["fail", "timeout", "delay", "replace", "defer"],
+    "write": ["fail", "timeout", "delay", "response_loss", "defer"],
+    "call": ["fail", "timeout", "delay", "defer"],
+}
+
+
+def sample_fault(rng: Lcg, vocab: dict[str, Any]) -> dict[str, Any]:
+    op = rng.pick(sorted(vocab["operations"]))
+    kind = rng.pick(KINDS[vocab["operations"][op]])
+    fault: dict[str, Any] = {"kind": kind, "operation": op}
+    if kind == "delay":
+        fault["ms"] = 1
+    if kind == "replace":
+        fault["value"] = rng.pick(vocab["labels"])
+    if rng.chance(30):
+        fault["agent"] = rng.pick([*vocab["agents"][op], "nobody"])
+    if vocab["marks"] and rng.chance(35):
+        fault["after"] = rng.pick(vocab["marks"])
+    if rng.chance(35):
+        fault["invocation"] = rng.pick([1, 2, 3])
+    if rng.chance(30):
+        start = rng.pick([1, 2, 3])
+        fault["start"] = start
+        fault["end"] = start + rng.pick([0, 1, 2])
+    if rng.chance(30):
+        fault["chance"] = rng.pick([2500, 5000, 7500])
+    if rng.chance(30):
+        fault["limit"] = 2
+    return fault
+
+
+def sample_checks(rng: Lcg, vocab: dict[str, Any]) -> list[dict[str, Any]]:
+    checks: list[dict[str, Any]] = []
+    marks = vocab["marks"]
+    for _ in range(1 + rng.below(3)):
+        shape = rng.below(5)
+        if shape == 0 or len(marks) < 2:
+            if rng.chance(50):
+                checks.append({"kind": "require", "event": rng.pick(marks)})
+            else:
+                kind = rng.pick(["max", "min"])
+                metric = rng.pick([*vocab["metrics"], "absent"])
+                checks.append({"kind": kind, "metric": metric, "limit": rng.below(3)})
+            continue
+        event, prior = rng.pick(marks), rng.pick(marks)
+        if event == prior:
+            continue
+        if shape in (1, 2):
+            check: dict[str, Any] = {"kind": "before", "event": event, "prior": prior}
+            reset = rng.pick(marks)
+            if shape == 2 and reset not in (event, prior):
+                check["reset"] = reset
+            checks.append(check)
+        else:
+            checks.append(
+                {
+                    "kind": "within",
+                    "event": prior,
+                    "then": event,
+                    "steps": 1 + rng.below(4),
+                }
+            )
+    return checks or [{"kind": "require", "event": marks[-1]}]
+
+
+def definition(
+    name: str,
+    target: str,
+    version: str,
+    faults: list[dict[str, Any]],
+    checks: list[dict[str, Any]],
+    trials: int = 1,
+    seed: int = 0,
+    max_calls: int | None = None,
+) -> dict[str, Any]:
+    doc: dict[str, Any] = {
+        "apiVersion": version,
+        "name": name,
+        "target": target,
+        "hypothesis": "The reference interpreter and both SDKs agree.",
+        "trials": trials,
+        "seed": seed,
+        "faults": faults,
+        "checks": checks,
+    }
+    if max_calls is not None:
+        doc["max_calls"] = max_calls
+    return doc
+
+
+def _f(kind: str, op: str, **options: Any) -> dict[str, Any]:
+    fault = {"kind": kind, "operation": op, **options}
+    if kind == "delay":
+        fault.setdefault("ms", 1)
+    return fault
+
+
+REFUND = load(ROOT / "experiments" / "refund.json")
+
+# Definitions that reach what sampling rarely does: (faults, checks, options).
+CURATED: dict[
+    str, list[tuple[list[dict[str, Any]], list[dict[str, Any]], dict[str, Any]]]
+] = {
+    "refund-broken": [
+        (
+            REFUND["faults"],
+            REFUND["checks"],
+            {"trials": REFUND["trials"], "seed": REFUND["seed"]},
+        ),
+        (REFUND["faults"], REFUND["checks"], {"max_calls": 2}),
+    ],
+    "refund-fixed": [
+        (
+            REFUND["faults"],
+            REFUND["checks"],
+            {"trials": REFUND["trials"], "seed": REFUND["seed"]},
+        ),
+        (
+            [_f("replace", "status", value="no")],
+            [{"kind": "max", "metric": "refunds", "limit": 1}],
+            {},
+        ),
+    ],
+    "steps": [
+        (
+            [_f("delay", "fetch"), _f("fail", "fetch")],
+            [{"kind": "require", "event": "end"}],
+            {},
+        ),
+        (
+            [_f("timeout", "send", agent="mailer")],
+            [
+                {"kind": "within", "event": "begin", "then": "ready", "steps": 2},
+                {"kind": "before", "event": "end", "prior": "begin", "reset": "ready"},
+            ],
+            {},
+        ),
+        (
+            [_f("fail", "fetch", invocation=2), _f("fail", "send", start=2, end=4)],
+            [
+                {"kind": "max", "metric": "stored", "limit": 1},
+                {"kind": "max", "metric": "absent", "limit": 1},
+            ],
+            {"trials": 2},
+        ),
+        (
+            [_f("fail", "send", limit=2), _f("delay", "fetch", chance=5000)],
+            [{"kind": "max", "metric": "errors", "limit": 2}],
+            {"trials": 2, "seed": 7},
+        ),
+        (
+            [_f("fail", "store", invocation=9), _f("fail", "send")],
+            [{"kind": "max", "metric": "errors", "limit": 0}],
+            {},
+        ),
+        (
+            [_f("fail", "fetch", invocation=2, start=2)],
+            [{"kind": "require", "event": "end"}],
+            {},
+        ),
+        ([_f("defer", "send")], [{"kind": "require", "event": "end"}], {}),
+        (
+            [_f("fail", "fetch")],
+            [{"kind": "require", "event": "end"}],
+            {"max_calls": 3},
+        ),
+        ([_f("fail", "fetch")], [{"kind": "require", "event": "nope"}], {"trials": 2}),
+    ],
+    "pair": [
+        (
+            [_f("fail", "post", agent="second")],
+            [{"kind": "require", "event": "done"}],
+            {},
+        ),
+        (
+            [_f("defer", "post", agent="first")],
+            [{"kind": "before", "event": "second-posted", "prior": "first-posted"}],
+            {},
+        ),
+    ],
+    "contend": [
+        (
+            [_f("response_loss", "post", invocation=2)],
+            [{"kind": "max", "metric": "lost", "limit": 0}],
+            {},
+        ),
+        (
+            [_f("defer", "post", limit=2), _f("response_loss", "post")],
+            [{"kind": "max", "metric": "lost", "limit": 1}],
+            {},
+        ),
+    ],
+    "deferred": [
+        (
+            [_f("defer", "post", limit=2), _f("response_loss", "post")],
+            [{"kind": "max", "metric": "lost", "limit": 1}],
+            {},
+        ),
+        (
+            [_f("defer", "post"), _f("response_loss", "post", invocation=2)],
+            [{"kind": "max", "metric": "lost", "limit": 0}],
+            {},
+        ),
+        (
+            [_f("defer", "post", invocation=2)],
+            [{"kind": "require", "event": "done"}],
+            {},
+        ),
+    ],
+    "race": [
+        (
+            [_f("defer", "post"), _f("fail", "post"), _f("timeout", "fetch")],
+            [{"kind": "require", "event": "done"}],
+            {},
+        ),
+    ],
+    "defects": [
+        (
+            [_f("replace", "fetch", value="bad")],
+            [{"kind": "require", "event": "end"}],
+            {},
+        ),
+        (
+            [_f("replace", "fetch", value="worse")],
+            [{"kind": "require", "event": "end"}],
+            {},
+        ),
+        (
+            [_f("replace", "fetch", value="nested")],
+            [{"kind": "require", "event": "end"}],
+            {},
+        ),
+        ([_f("fail", "post")], [{"kind": "require", "event": "end"}], {}),
+    ],
+    "unhandled": [
+        ([_f("fail", "post")], [{"kind": "require", "event": "end"}], {}),
+        ([_f("delay", "fetch")], [{"kind": "require", "event": "end"}], {}),
+    ],
+}
+
+
+def compact(row: dict[str, Any]) -> dict[str, Any]:
+    events = []
+    for e in row["events"]:
+        item: list[Any] = [e["kind"], e["name"], e["agent"], e["rule"]]
+        if "call" in e:
+            item.append(e["call"])
+        if "stop" in e:
+            item += [e["stop"], e["exposure"]]
+        if e.get("gather"):
+            item.append("gather")
+        events.append(item)
+    return {
+        **{k: row[k] for k in ("trial", "arm", "outcome", "issues", "metrics")},
+        "events": events,
+    }
+
+
+def answer(run: dict[str, Any]) -> dict[str, Any]:
+    return {"verdict": run["verdict"], "results": [compact(r) for r in run["results"]]}
+
+
+def evaluate(script: dict[str, Any], doc: dict[str, Any]) -> dict[str, Any]:
+    oracle = Oracle(doc)
+    expected = answer(oracle.run(script))
+    rejects: dict[str, dict[str, Any]] = {}
+    for rule in RULES:
+        mutated = answer(Oracle(doc, rule).run(script))
+        if mutated != expected:
+            rejects[rule] = mutated
+    return {"expected": expected, "accepts": sorted(oracle.tags), "rejects": rejects}
+
+
+def sample_plan(
+    rng: Lcg, vocab: dict[str, Any]
+) -> tuple[list[dict[str, Any]], list[dict[str, Any]], dict[str, Any]] | None:
+    """Faults, checks and options for one sampled definition, or None when a
+    read would both be replaced and lose a write's acknowledgement."""
+    faults = [sample_fault(rng, vocab) for _ in range(1 + rng.below(3))]
+    if {f["operation"] for f in faults if f["kind"] == "replace"} & {
+        f["operation"] for f in faults if f["kind"] == "response_loss"
+    }:
+        return None
+    options: dict[str, Any] = {
+        "trials": 1 + rng.below(2),
+        "seed": rng.below(1000001),
+    }
+    if rng.chance(15):
+        options["max_calls"] = 2 + rng.below(4)
+    return faults, sample_checks(rng, vocab), options
+
+
+def candidates() -> list[dict[str, Any]]:
+    out = []
+    for path in sorted(SCRIPTS.glob("*.json")):
+        script = load(path)
+        validate(script)
+        name = script["name"]
+        vocab = vocabulary(script)
+        rng = Lcg(sum(path.name.encode()))
+        plans = [
+            (f"c{n}", faults, checks, options)
+            for n, (faults, checks, options) in enumerate(CURATED.get(name, []), 1)
+        ]
+        for n in range(1, SAMPLED + 1):
+            plan = sample_plan(rng, vocab)
+            if plan is not None:
+                plans.append((f"s{n}", *plan))
+        for tag, faults, checks, options in plans:
+            for version in (V1, V3):
+                short = "v1" if version == V1 else "v3"
+                doc = definition(
+                    f"{name}-{tag}-{short}", name, version, faults, checks, **options
+                )
+                out.append(
+                    {
+                        "name": f"{name}/{tag}/{short}",
+                        "script": name,
+                        "definition": doc,
+                        "curated": tag.startswith("c"),
+                        **evaluate(script, doc),
+                    }
+                )
+    return out
+
+
+def select(cases: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Every curated case, the first sampled ones of each script, and any
+    other sampled case that reaches a rule or a mutant no kept case does."""
+    accepted: set[str] = set()
+    rejected: set[str] = set()
+    kept = []
+    per_script: dict[str, int] = {}
+    for case in cases:
+        new = set(case["accepts"]) - accepted or set(case["rejects"]) - rejected
+        count = per_script.get(case["script"], 0)
+        if case["curated"] or count < KEPT or new:
+            kept.append(case)
+            accepted |= set(case["accepts"])
+            rejected |= set(case["rejects"])
+            if not case["curated"]:
+                per_script[case["script"]] = count + 1
+    forge(kept, FORGERIES)
+    for case in kept:
+        del case["curated"]
+    return kept
+
+
+def forge(cases: list[dict[str, Any]], limit: int) -> None:
+    """Give each case the mutant records every reader must refuse: for each
+    rule a reader can check, the first ``limit`` that a record alone refutes."""
+    forged: dict[str, int] = {}
+    for case in cases:
+        forgeries = {}
+        for rule, mutated in case["rejects"].items():
+            if (
+                rule in READER
+                and refutable(rule, mutated)
+                and forged.get(rule, 0) < limit
+            ):
+                forged[rule] = forged.get(rule, 0) + 1
+                forgeries[rule] = mutated
+        case["forgeries"] = forgeries
+        case["rejects"] = sorted(case["rejects"])
+
+
+def refutable(rule: str, mutated: dict[str, Any]) -> bool:
+    """Whether a record alone refutes the mutant. A reader sees neither gather
+    members nor the order in which held calls resume, so a commit bound to
+    another call of the same operation and agent, or a deferral applied while a
+    member may have run, can each be explained by another run."""
+    rows = [row["events"] for row in mutated["results"]]
+    if rule == "R-ATTEMPT-1":
+        return any(
+            e[0] in ("inject", "commit") and events[e[4] - 1][2] != e[2]
+            for events in rows
+            for e in events
+        )
+    if rule == "R-ATTEMPT-2":
+        return any(_quiet(events) for events in rows)
+    return True
+
+
+def _quiet(events: list[list[Any]]) -> bool:
+    """A deferral recorded as applied whose call commits before anything else
+    is recorded."""
+    quiet: set[int] = set()
+    for e in events:
+        if e[0] == "note":
+            continue
+        own = e[4] if e[0] in ("inject", "commit", "unknown") else 0
+        if e[0] in ("commit", "unknown") and own in quiet:
+            return True
+        quiet &= {own}
+        if e[0] == "inject" and e[1] == "defer" and e[6] == "applied":
+            quiet.add(own)
+    return False
+
+
+def render(cases: list[dict[str, Any]]) -> str:
+    lines = ",\n".join(json.dumps(case, separators=(",", ":")) for case in cases)
+    return (
+        "{\n"
+        '"description":"Generated by conformance/generate.py from conformance/oracle.py and '
+        "conformance/scripts; do not edit. Each case: a script, a definition, the record a run must "
+        "write (expected), the rules it reaches (accepts) and distinguishes from their mutants "
+        '(rejects), and mutant records every reader must refuse (forgeries).",\n'
+        f'"cases":[\n{lines}\n]\n}}\n'
+    )
+
+
+def coverage(cases: list[dict[str, Any]]) -> list[str]:
+    problems = []
+    for rule in RULES:
+        if not any(rule in c["accepts"] for c in cases):
+            problems.append(f"{rule} has no accepting vector")
+        if not any(rule in c["rejects"] for c in cases):
+            problems.append(f"{rule} has no rejecting vector")
+    return problems
+
+
+def sweep(count: int) -> list[dict[str, Any]]:
+    """``count`` sampled cases, cycling through the scripts and both versions,
+    with up to ``SWEPT_FORGERIES`` forgeries per rule. The release gate runs
+    both SDKs over 10,000 of them."""
+    scripts = [load(path) for path in sorted(SCRIPTS.glob("*.json"))]
+    vocabs = [vocabulary(script) for script in scripts]
+    rngs = [Lcg(SWEEP_SEED + n) for n in range(len(scripts))]
+    out: list[dict[str, Any]] = []
+    n = 0
+    while len(out) < count:
+        script, vocab, rng = (x[n % len(scripts)] for x in (scripts, vocabs, rngs))
+        n += 1
+        plan = sample_plan(rng, vocab)
+        if plan is None:
+            continue
+        faults, checks, options = plan
+        name = script["name"]
+        for version in (V1, V3)[: count - len(out)]:
+            short = "v1" if version == V1 else "v3"
+            doc = definition(
+                f"{name}-w{n}-{short}", name, version, faults, checks, **options
+            )
+            out.append(
+                {
+                    "name": f"{name}/w{n}/{short}",
+                    "script": name,
+                    "definition": doc,
+                    **evaluate(script, doc),
+                }
+            )
+    forge(out, SWEPT_FORGERIES)
+    return out
+
+
+def suites(path: Path) -> list[tuple[list[str], dict[str, str]]]:
+    """Both SDKs' tests against the cases in ``path``."""
+    env = {**os.environ, "PERTURB_ORACLE": str(path)}
+    return [
+        (
+            [
+                sys.executable,
+                "-m",
+                "pytest",
+                "-q",
+                "-p",
+                "no:cacheprovider",
+                "python/tests/test_oracle.py",
+            ],
+            env,
+        ),
+        (
+            [
+                "dotnet",
+                "test",
+                "dotnet/Perturb.Tests",
+                "-c",
+                "Release",
+                "--filter",
+                "FullyQualifiedName~ScriptTests",
+            ],
+            env,
+        ),
+    ]
+
+
+def main(argv: list[str]) -> int:
+    if argv[:1] == ["--sweep"]:
+        count = int(argv[1])
+        if not 1 <= count <= 100000:
+            print("--sweep needs a count from 1 to 100000")
+            return 2
+        SWEPT.parent.mkdir(parents=True, exist_ok=True)
+        cases = sweep(count)
+        SWEPT.write_text(render(cases), encoding="utf-8", newline="\n")
+        forgeries = sum(len(case["forgeries"]) for case in cases)
+        print(
+            f"Wrote {count} sampled cases and {forgeries} forgeries to "
+            f"{SWEPT.relative_to(ROOT)}"
+        )
+        for step, env in suites(SWEPT):
+            if subprocess.run(step, cwd=ROOT, env=env).returncode:
+                return 1
+        return 0
+    cases = select(candidates())
+    text = render(cases)
+    problems = coverage(cases)
+    for problem in problems:
+        print(problem)
+    if "--check" not in argv:
+        OUT.write_text(text, encoding="utf-8", newline="\n")
+        print(f"Wrote {len(cases)} cases, {len(text)} bytes")
+        return 1 if problems else 0
+    if problems:
+        return 1
+    if OUT.read_text(encoding="utf-8") != text:
+        print("conformance/oracle.json is stale: run python conformance/generate.py")
+        return 1
+    print(f"The oracle reproduces conformance/oracle.json: {len(cases)} cases")
+    if "--oracle-only" in argv:
+        return 0
+    for step, env in suites(OUT):
+        if subprocess.run(step, cwd=ROOT, env=env).returncode:
+            return 1
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))

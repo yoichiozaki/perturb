@@ -378,6 +378,10 @@ public sealed record Run(string ApiVersion, string Name, string Target, string V
         Queue<int> pending = new();
         (int Call, int Rule)? owed = null;
         bool injected = false;
+        // Calls whose deferral is recorded as applied while only notes and their own injections have been recorded
+        // since: a deferral is applied only if a mark or an event of another call happened while it held its call, and
+        // it holds the call before the call ends.
+        var quiet = new HashSet<int>();
 
         void Leave()
         {
@@ -404,6 +408,10 @@ public sealed record Run(string ApiVersion, string Name, string Target, string V
             if (owed is { } due && (e.Kind != "inject" || e.Call != due.Call))
                 throw new FormatException("A selected response_loss must follow its commit.");
             if (e.Kind == "note") continue;
+            int own = owner ? e.Call!.Value : 0;
+            if (e.Kind is "commit" or "unknown" && quiet.Contains(own))
+                throw new FormatException("A deferral recorded as applied needs a mark or another call's event before its call ends.");
+            quiet.RemoveWhere(held => held != own);
             if (e.Kind == "mark")
             {
                 schedule.Marks.Add(e.Name);
@@ -456,7 +464,11 @@ public sealed record Run(string ApiVersion, string Name, string Target, string V
                 schedule.Applications[index]++;
                 injected = true;
                 owed = null;
-                if (rule.Kind == "defer") deferred.Add(source);
+                if (rule.Kind == "defer")
+                {
+                    deferred.Add(source);
+                    if (e.Exposure == "applied") quiet.Add(source);
+                }
                 if (e.Stop == true)
                 {
                     pending.Clear();

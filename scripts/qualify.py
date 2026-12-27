@@ -74,6 +74,11 @@ def gates():
             "--no-restore",
         ]
     yield [PY, "conformance/fitness.py"]
+    # The reference interpreter must still compute every vector; the suites
+    # above already ran both SDKs against them.
+    yield [PY, "conformance/generate.py", "--check", "--oracle-only"]
+    # Both SDKs against the reference on 10,000 more sampled cases.
+    yield [PY, "conformance/generate.py", "--sweep", "10000"]
     yield [
         PY,
         "integrations/agents/table.py",

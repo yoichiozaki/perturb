@@ -1,0 +1,17 @@
+{
+  "name": "race",
+  "operations": {"post": "write", "fetch": "read"},
+  "steps": [
+    {"try": [
+      {"gather": [
+        [{"write": "post", "key": "a", "commit": "fresh"}, {"mark": "posted"}],
+        [{"read": "fetch", "value": "data"}, {"mark": "fetched"}]
+      ]}
+    ], "catch": [{"mark": "caught"}], "kind": "signal"},
+    {"if": "signal", "is": "fail", "then": [{"mark": "saw-fail"}]},
+    {"if": "signal", "is": "timeout", "then": [{"mark": "saw-timeout"}]},
+    {"if": "signal", "is": "response_loss", "then": [{"mark": "saw-loss"}]},
+    {"mark": "done"}
+  ],
+  "metrics": {"posted": {"size": "ledger"}}
+}

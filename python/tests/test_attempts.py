@@ -580,3 +580,30 @@ def test_an_unknown_effect_is_neither_zero_nor_a_commit():
     old = execute(VERSION, [{"kind": "max", "metric": "zero", "limit": 0}])
     assert old.results[0].outcome == "Infrastructure Error"
     assert "needs apiVersion perturb.dev/v3alpha1" in str(old.results[0].error)
+
+
+def test_an_unknown_effect_of_another_call_applies_a_deferral():
+    # R-ATTEMPT-2: a mark or any event of another call, an unknown effect
+    # included, applies a deferral that holds its call meanwhile.
+    definition = {
+        **VALID[0]["definition"],
+        "faults": [{"operation": "post", "kind": "defer", "limit": 2}],
+        "checks": [{"kind": "max", "metric": "postings", "limit": 2}],
+    }
+    document = _execute(definition, [2], None, unknown=[1])
+    events = document["results"][1]["events"]
+    assert [(e["kind"], e.get("call"), e.get("exposure")) for e in events] == [
+        ("call", None, None),
+        ("inject", 1, "applied"),
+        ("call", None, None),
+        ("inject", 3, "applied"),
+        ("unknown", 1, None),
+        ("commit", 3, None),
+    ]
+    assert _accepted(document)
+    # Negative control: without the unknown effect nothing happens while the
+    # second call is held, so its applied deferral is refused.
+    del events[4]
+    events[4]["seq"] = 5
+    with pytest.raises(ValueError, match="needs a mark or another call's event"):
+        _read_document(document)

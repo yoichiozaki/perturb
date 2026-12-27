@@ -574,8 +574,9 @@ public sealed class Trial
             List<int> deferrals = [];
 
             // Let the other members of the group go first, releasing the gate so that they can. Outside a gather
-            // nothing else is in flight. The deferral is applied when another call, mark or commit was recorded while
-            // it waited; notes never count, so observing cannot change exposure.
+            // nothing else is in flight. The deferral is applied when any event but a note was recorded while it
+            // waited: a mark or an event of another call, an unknown effect included. Notes never count, so observing
+            // cannot change exposure.
             async Task HoldAsync()
             {
                 if (deferrals.Count == 0 || membership is not { } later) return;

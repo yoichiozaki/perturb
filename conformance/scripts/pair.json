@@ -1,0 +1,21 @@
+{
+  "name": "pair",
+  "operations": {"post": "write", "audit": "call"},
+  "steps": [
+    {"mark": "start"},
+    {"gather": [
+      [{"try": [
+        {"write": "post", "key": "a", "commit": "fresh", "agent": "first"},
+        {"mark": "first-posted"},
+        {"call": "audit", "agent": "first"}
+      ], "catch": [{"mark": "first-lost"}]}],
+      [{"try": [
+        {"write": "post", "key": "b", "commit": "fresh", "agent": "second"},
+        {"mark": "second-posted"}
+      ], "catch": [{"mark": "second-lost"}]}]
+    ]},
+    {"try": [{"call": "audit"}], "catch": [{"note": "audit-failed"}]},
+    {"mark": "done"}
+  ],
+  "metrics": {"posted": {"size": "ledger"}}
+}
