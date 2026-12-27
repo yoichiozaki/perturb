@@ -217,7 +217,7 @@ public static class Reports
             else if (kind == "miss" && n >= 1 && n <= design.Faults.Count)
             {
                 var f = design.Faults[n - 1];
-                parts.Add($"{issue} ({f.Kind} on {f.Operation} never fired)");
+                parts.Add($"{issue} ({f.Kind} on {f.Domain ?? f.Operation} never fired)");
             }
             else if (kind == "unexposed" && n >= 1 && n <= design.Faults.Count)
             {

@@ -6,8 +6,25 @@ using System.Text.RegularExpressions;
 
 namespace Perturb;
 
+/// <summary>
+/// A fault rule. An <c>outage</c> (<see cref="Experiment.V3"/>, ADR 0030) takes down a declared domain rather than
+/// acting on the calls of one operation: its <see cref="Operation"/> is null and <see cref="Domain"/> names the domain.
+/// </summary>
 public sealed record Fault(string Operation, string Kind, string? Agent = null, string? After = null, int? Invocation = null,
-    int Chance = 10000, int Start = 1, int End = 256, int Limit = 1, int? Ms = null, string? Value = null);
+    int Chance = 10000, int Start = 1, int End = 256, int Limit = 1, int? Ms = null, string? Value = null)
+{
+    /// <summary>For an <c>outage</c>: the declared domain it takes down.</summary>
+    public string? Domain { get; init; }
+
+    /// <summary>For an <c>outage</c>: the mark that ends it.</summary>
+    public string? Until { get; init; }
+}
+
+/// <summary>
+/// A failure domain of a <see cref="Experiment.V3"/> definition (ADR 0030): operations that an <c>outage</c> takes down
+/// together, such as a payment service and its status check.
+/// </summary>
+public sealed record Domain(string Name, IReadOnlyList<string> Operations);
 
 /// <summary>
 /// A declared check. <c>evaluator</c> checks (v1 only) name a host evaluator registered with the <see cref="Runner"/>.
@@ -91,6 +108,8 @@ public sealed partial class Experiment
     /// <summary>The SDK release recorded as the perturb.version manifest entry.</summary>
     public const string SdkVersion = "1.0.0";
     public const int ByteLimit = 65536;
+    /// <summary>The most virtual milliseconds an arm's clock can reach (ADR 0030).</summary>
+    public const int ClockLimit = 86_400_000;
     private const int DefaultDeadlineMs = 300_000;
     public string Name { get; }
     public string Target { get; }
@@ -119,6 +138,13 @@ public sealed partial class Experiment
     /// </summary>
     public ProfileCase? Profile { get; }
     /// <summary>
+    /// The failure domains its outages take down (<see cref="V3"/> only, ADR 0030); empty when it declares none. A
+    /// definition that declares domains runs on a virtual clock and its records state the time of every event.
+    /// </summary>
+    public IReadOnlyList<Domain> Domains { get; }
+    /// <summary>Whether runs keep a virtual clock in their records: the definition declares domains (ADR 0030).</summary>
+    public bool Timed => Domains.Count != 0;
+    /// <summary>
     /// The evidence contract that runs of this definition record: <see cref="Version"/>, also for a legacy
     /// definition, or <see cref="V3"/>.
     /// </summary>
@@ -145,7 +171,11 @@ public sealed partial class Experiment
         [property: JsonPropertyName("profile")] ProfileCase? Profile = null,
         [property: JsonPropertyName("sampling")] string? Sampling = null,
         [property: JsonPropertyName("tolerance")] int? Tolerance = null,
-        [property: JsonPropertyName("confidence")] int? Confidence = null);
+        [property: JsonPropertyName("confidence")] int? Confidence = null)
+    {
+        [JsonPropertyName("domains")]
+        public IReadOnlyDictionary<string, IReadOnlyList<string>>? Domains { get; init; }
+    }
 
     /// <summary>Keeps the 1.x binary signature; source callers bind to the overload with <c>apiVersion</c>.</summary>
     [System.ComponentModel.EditorBrowsable(System.ComponentModel.EditorBrowsableState.Never)]
@@ -170,8 +200,13 @@ public sealed partial class Experiment
         string? name = null, int? seed = null) =>
         Parse(JsonSerializer.Serialize(
             new Document(ApiVersion, name ?? Name, Target, Hypothesis, trials ?? Trials, seed ?? Seed, MaxCalls, DeadlineMs,
-                faults, Checks, Facts.Count == 0 ? null : Facts, Profile, Sampling, Tolerance, Confidence),
+                faults, Checks, Facts.Count == 0 ? null : Facts, Profile, Sampling, Tolerance, Confidence)
+            { Domains = DomainMap() },
             DefinitionJson.Contract<Document>()), customFaults);
+
+    // The declared domains in definition order, or null when there are none.
+    private Dictionary<string, IReadOnlyList<string>>? DomainMap() =>
+        Domains.Count == 0 ? null : Domains.ToDictionary(d => d.Name, d => d.Operations, StringComparer.Ordinal);
 
     /// <summary>
     /// The expanded definition, in its own contract unless <paramref name="version"/> names another. The legacy form
@@ -206,7 +241,8 @@ public sealed partial class Experiment
             Profile,
             Sampling,
             Tolerance,
-            Confidence),
+            Confidence)
+        { Domains = DomainMap() },
         DefinitionJson.Contract<Document>());
 
     /// <summary>
@@ -241,7 +277,7 @@ public sealed partial class Experiment
         Fields(root, "apiVersion", "name", "target", "hypothesis", "trials", "seed", "max_calls", "faults", "checks",
             version == LegacyVersion ? null : "deadline_ms", version == LegacyVersion ? null : "facts",
             version == LegacyVersion ? null : "profile", version == LegacyVersion ? null : "sampling", version == LegacyVersion ? null : "tolerance",
-            version == LegacyVersion ? null : "confidence");
+            version == LegacyVersion ? null : "confidence", version == LegacyVersion ? null : "domains");
         Name = Label(root, "name");
         Target = Label(root, "target");
         Hypothesis = Text(root, "hypothesis");
@@ -254,8 +290,9 @@ public sealed partial class Experiment
         bool legacy = version == LegacyVersion;
         Faults = Array.AsReadOnly(Items(root, "faults", 16).Select(f => ReadFault(f, customFaults, legacy)).ToArray());
         for (int i = 0; i < Faults.Count; i++)
-            if (Faults[i].Ms is int ms && ms >= DeadlineMs)
+            if (Faults[i].Kind != "outage" && Faults[i].Ms is int ms && ms >= DeadlineMs)
                 throw new FormatException($"Fault {i + 1}: the delay must be shorter than deadline_ms.");
+        Domains = ReadDomains(root, version, Faults);
         string? conflict = Faults.Where(f => f.Kind == "replace").Select(f => f.Operation)
             .Intersect(Faults.Where(f => f.Kind == "response_loss").Select(f => f.Operation), StringComparer.Ordinal)
             .Order(StringComparer.Ordinal).FirstOrDefault();
@@ -394,14 +431,44 @@ public sealed partial class Experiment
         }
     }
 
+    // The declared domains, and that each outage names one (ADR 0030).
+    private static IReadOnlyList<Domain> ReadDomains(JsonElement root, string version, IReadOnlyList<Fault> faults)
+    {
+        bool declared = root.TryGetProperty("domains", out var value);
+        if (version != V3 && (declared || faults.Any(f => f.Kind == "outage")))
+            throw new FormatException($"Domains and outages need apiVersion {V3}: earlier records keep no virtual time.");
+        List<Domain> domains = [];
+        if (declared)
+        {
+            if (value.ValueKind != JsonValueKind.Object || value.EnumerateObject().Count() is < 1 or > 8)
+                throw new FormatException("Declare 1..8 domains, each a label for 1..16 operations.");
+            foreach (var domain in value.EnumerateObject())
+            {
+                var name = ValidateLabel(domain.Name);
+                if (domain.Value.ValueKind != JsonValueKind.Array || domain.Value.GetArrayLength() is < 1 or > 16)
+                    throw new FormatException("Declare 1..8 domains, each a label for 1..16 operations.");
+                var operations = domain.Value.EnumerateArray().Select(v => v.ValueKind == JsonValueKind.String
+                    ? ValidateLabel(v.GetString()!) : throw new FormatException("Expected operation labels.")).ToArray();
+                if (operations.Distinct(StringComparer.Ordinal).Count() != operations.Length)
+                    throw new FormatException($"Domain '{name}' names an operation twice.");
+                domains.Add(new(name, Array.AsReadOnly(operations)));
+            }
+        }
+        for (int i = 0; i < faults.Count; i++)
+            if (faults[i].Kind == "outage" && !domains.Any(d => d.Name == faults[i].Domain))
+                throw new FormatException($"Fault {i + 1} takes down '{faults[i].Domain}'; declare it in domains.");
+        return domains.AsReadOnly();
+    }
+
     private static Fault ReadFault(JsonElement item, IReadOnlySet<string>? customFaults, bool legacy)
     {
         var kind = Label(item, "kind");
+        if (kind == "outage") return ReadOutage(item, legacy);
         if (legacy && !IsLegacyBuiltIn(kind))
             throw new FormatException($"Fault kind '{kind}' needs apiVersion {Version}; {LegacyVersion} has built-in kinds only.");
         if (!IsBuiltIn(kind) && customFaults?.Contains(kind) != true)
-            throw new FormatException($"Unknown fault kind '{kind}': use delay, timeout, fail, replace, response_loss or defer, " +
-                "or register a handler for a custom kind with the Runner.");
+            throw new FormatException($"Unknown fault kind '{kind}': use delay, timeout, fail, replace, response_loss, defer " +
+                "or outage, or register a handler for a custom kind with the Runner.");
         Fields(item, "operation", "kind", "agent", "after", "invocation", "chance", "start", "end", "limit",
             kind == "delay" ? "ms" : null, kind == "replace" ? "value" : null);
         var start = Number(item, "start", 1, 256, 1);
@@ -412,7 +479,28 @@ public sealed partial class Experiment
             kind == "replace" ? Label(item, "value") : null);
     }
 
-    internal static bool IsBuiltIn(string kind) => IsLegacyBuiltIn(kind) || kind == "defer";
+    // An outage of a declared domain (ADR 0030). It begins before the arm's call start once its after mark is recorded
+    // and lasts until its until mark, ms virtual milliseconds, limit failed calls or the arm's call end, whichever comes
+    // first.
+    private static Fault ReadOutage(JsonElement item, bool legacy)
+    {
+        if (legacy) throw new FormatException($"An outage needs apiVersion {V3}.");
+        Fields(item, "kind", "domain", "after", "chance", "start", "end", "limit", "ms", "until");
+        if (Number(item, "chance", 0, 10000, 10000) != 10000)
+            throw new FormatException("An outage has no chance: it begins when its start and mark are reached.");
+        var start = Number(item, "start", 1, 256, 1);
+        string? after = OptionalLabel(item, "after"), until = OptionalLabel(item, "until");
+        if (after is not null && after == until) throw new FormatException("An outage cannot begin and end at the same mark.");
+        string domain = Label(item, "domain");
+        return new Fault(null!, "outage", null, after, null, 10000, start, Number(item, "end", start, 256, 256),
+            Number(item, "limit", 1, 256, 256), item.TryGetProperty("ms", out _) ? Number(item, "ms", 1, ClockLimit) : null)
+        {
+            Domain = domain,
+            Until = until
+        };
+    }
+
+    internal static bool IsBuiltIn(string kind) => IsLegacyBuiltIn(kind) || kind is "defer" or "outage";
 
     private static bool IsLegacyBuiltIn(string kind) =>
         kind is "delay" or "replace" or "timeout" or "fail" or "response_loss";

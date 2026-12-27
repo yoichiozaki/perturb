@@ -55,6 +55,7 @@ from .exploration import (
 from .model import (
     _PROFILES,
     BUILT_INS,
+    CLOCK_LIMIT,
     LEGACY,
     V3,
     VERSION,
@@ -133,19 +134,83 @@ def _attempts(row: Trial, plan: Experiment) -> tuple[bool, bool]:
     pending: list[int] = []
     owed: tuple[int, int] | None = None
     injected = False
-    # Calls whose deferral is recorded as applied while only notes and their
-    # own injections have been recorded since: a deferral is applied only if a
-    # mark or an event of another call happened while it held its call, and it
-    # holds the call before the call ends.
+    # Calls whose deferral is recorded as applied while only notes, transitions
+    # and their own injections have been recorded since: a deferral is applied
+    # only if a mark or an event of another call happened while it held its
+    # call, and it holds the call before the call ends.
     quiet: set[int] = set()
+    # Outages (ADR 0030): the transitions the record owes next, in order, and
+    # after transitions recorded before a call, how many there were.
+    timed = plan.timed
+    queue = schedule.opening()
+    before = 0
+    # The time a delay advanced the clock to, once the releases it passed are
+    # recorded; whether the current call has injections to record before any
+    # time can pass; and whether its next event must be the outage that fails
+    # it.
+    floor: int | None = None
+    still = False
+    strike = False
 
     def leave() -> None:
         if current not in deferred:
             eligible.discard(current)
 
+    def transition(event: Event, made: tuple[str, int, int]) -> None:
+        kind, idx, at = made
+        if (event.kind, event.rule, event.name, event.agent, event.time) != (
+            kind,
+            idx + 1,
+            plan.faults[idx].domain,
+            "perturb",
+            at,
+        ):
+            raise ValueError("Outage transition does not match its schedule")
+
     for event in row.events:
         if owed is not None and (event.kind, event.call) != ("inject", owed[0]):
             raise ValueError("A selected response_loss must follow its commit")
+        if strike and (event.kind, event.call) != ("inject", current):
+            raise ValueError("A call into a domain that is down fails at once")
+        strike = False
+        if timed:
+            time = event.time or 0
+            if time < schedule.clock:
+                raise ValueError("Virtual time cannot run backwards")
+            if floor is not None and not queue:
+                if time < floor:
+                    raise ValueError("A delay advances virtual time by its duration")
+                schedule.clock, floor = floor, None
+            # Only a delay or a custom effect can let time pass before a call
+            # has recorded its injections.
+            if still and not queue and time != schedule.clock:
+                raise ValueError("Virtual time passed before a call's injection")
+            due = schedule.due()
+            if due is not None and due[0] <= time:
+                # A timed release is recorded when the clock reaches it, before
+                # anything else at that time.
+                if queue or before:
+                    raise ValueError("Outage transition does not match its schedule")
+                transition(event, schedule.lapse(*due))
+                continue
+            if before and time != schedule.clock:
+                raise ValueError("Outage transitions before a call must precede it")
+            schedule.clock = time
+            if queue:
+                transition(event, queue.pop(0))
+                if before:
+                    before += 1
+                continue
+            if event.kind in ("outage", "release"):
+                # The transitions of the window of the call that follows.
+                made = schedule.entering() if not before else []
+                if not made:
+                    raise ValueError("Outage transition does not match its schedule")
+                transition(event, made[0])
+                queue, before = made[1:], 1
+                continue
+            if before and event.kind != "call":
+                raise ValueError("Outage transitions before a call must precede it")
         if event.kind == "note":
             continue
         own = event.call if event.kind in ("inject", "commit", "unknown") else 0
@@ -156,19 +221,31 @@ def _attempts(row: Trial, plan: Experiment) -> tuple[bool, bool]:
             )
         quiet &= {own}
         if event.kind == "mark":
-            schedule.marks.add(event.name)
+            queue = schedule.marked(event.name)
             continue
         if event.kind != "inject" and pending:
             raise ValueError("Selected injection missing after its call")
         if event.kind == "call":
-            if schedule.calls >= plan.max_calls or event.seq > 2029:
+            if schedule.calls >= plan.max_calls or event.seq - before > 2029:
                 raise ValueError("Recorded call exceeds the arm budget")
+            if not before and schedule.entering():
+                raise ValueError("Outage transition missing before a call")
+            before = 0
             leave()
             current = event.seq
             calls[current] = event
             rules = schedule.enter(event.name, event.agent)
-            pending = [i for i, f in rules if f.kind != "response_loss"]
-            losses[current] = [(i, f) for i, f in rules if f.kind == "response_loss"]
+            # A call into a domain that is down fails before any rule acts.
+            down = schedule.covering(event.name)
+            if down is not None:
+                pending, losses[current] = [down], []
+                strike = True
+            else:
+                pending = [i for i, f in rules if f.kind != "response_loss"]
+                losses[current] = [
+                    (i, f) for i, f in rules if f.kind == "response_loss"
+                ]
+            still = bool(pending)
             eligible.add(current)
         elif event.kind in ("commit", "unknown"):
             # An unknown effect ends its call where a commit would, but no
@@ -220,6 +297,17 @@ def _attempts(row: Trial, plan: Experiment) -> tuple[bool, bool]:
             schedule.hits[index] += 1
             injected = True
             owed = None
+            if fault.kind == "outage":
+                queue = schedule.struck(index)
+            if timed and fault.kind == "delay":
+                # The delay advanced the clock at once, recording the releases
+                # it passed at their own times.
+                start = schedule.clock
+                floor = start + int(fault.ms or 0)
+                if floor <= CLOCK_LIMIT:
+                    while (due := schedule.due()) is not None and due[0] <= floor:
+                        queue.append(schedule.lapse(*due))
+                    schedule.clock = start
             if fault.kind == "defer":
                 deferred.add(source.seq)
                 if event.exposure == "applied":
@@ -229,7 +317,9 @@ def _attempts(row: Trial, plan: Experiment) -> tuple[bool, bool]:
                 eligible.discard(source.seq)
                 if current == source.seq:
                     current = 0
-    return injected, bool(pending) or owed is not None
+            # A custom handler may wait on the clock inside the operation.
+            still = bool(pending) and fault.kind in _EXPOSURES
+    return injected, bool(pending) or owed is not None or bool(queue) or bool(before)
 
 
 # What each effect may record that it did. A built-in effect that ends the call
@@ -243,6 +333,7 @@ _EXPOSURES = {
     "response_loss": ("applied",),
     "delay": ("applied",),
     "defer": ("applied", "ineffective"),
+    "outage": ("applied",),
 }
 _CUSTOM = ("applied", "ineffective", "unknown")
 
@@ -255,6 +346,7 @@ _ENDS = {
     "response_loss": True,
     "delay": False,
     "defer": False,
+    "outage": True,
 }
 
 
@@ -442,11 +534,11 @@ def _within_structure(data: bytes) -> None:
     facts, decisions = 64, 32
     objects = 64 + 32 + text + rows * (events + 2 + facts + decisions)
     arrays = 64 + declared + text + rows * 4
-    # Per row: 8 per event (7 between the fields of a v3alpha1 injection, 1 after
-    # it), 7 between fields, 47 between at most 48 issues, 255 between metrics,
-    # and 9 per fact and 4 per decision.
+    # Per row: 9 per event (8 between the fields of a timed v3alpha1 injection,
+    # 1 after it), 7 between fields, 47 between at most 48 issues, 255 between
+    # metrics, and 9 per fact and 4 per decision.
     values = (
-        8192 + 32 * 64 + text + rows * (events * 8 + 322 + facts * 9 + decisions * 4)
+        8192 + 32 * 64 + text + rows * (events * 9 + 322 + facts * 9 + decisions * 4)
     )
     if (
         data.count(b"{") > objects
@@ -494,7 +586,7 @@ def _read_document(document: dict[str, object]) -> Run:
         obj["design"],
         "apiVersion name target hypothesis seed trials faults checks max_calls"
         + ("" if legacy else " deadline_ms"),
-        "facts profile sampling tolerance confidence" if attempts else "",
+        "facts profile sampling tolerance confidence domains" if attempts else "",
     )
     kinds = frozenset(
         label(f.get("kind"))
@@ -547,14 +639,26 @@ def _read_document(document: dict[str, object]) -> Run:
                 raw_event,
                 "seq kind name agent rule"
                 + (" call" if owner else "")
-                + (" stop exposure" if owner and named == "inject" else ""),
+                + (" stop exposure" if owner and named == "inject" else "")
+                + (" time" if plan.timed else ""),
                 "gather" if attempts and named == "call" else "",
             )
             kind = label(event["kind"])
             if (
-                kind not in ("call", "commit", "mark", "inject", "note", "unknown")
+                kind
+                not in (
+                    "call",
+                    "commit",
+                    "mark",
+                    "inject",
+                    "note",
+                    "unknown",
+                    "outage",
+                    "release",
+                )
                 or (kind == "note" and legacy)
                 or (kind == "unknown" and not attempts)
+                or (kind in ("outage", "release") and not plan.timed)
                 or integer(event["seq"], 1, 2048) != seq
             ):
                 raise ValueError("Invalid event sequence")
@@ -563,7 +667,7 @@ def _read_document(document: dict[str, object]) -> Run:
                 raise ValueError("A call states gather only when it was in one")
             rule = (
                 integer(event["rule"], 1, 16)
-                if kind == "inject"
+                if kind in ("inject", "outage", "release")
                 else integer(event["rule"], 0, 0)
             )
             if rule and arm == "control":
@@ -588,6 +692,7 @@ def _read_document(document: dict[str, object]) -> Run:
                     stop if isinstance(stop, bool) else None,
                     exposure if isinstance(exposure, str) else None,
                     "gather" in event,
+                    integer(event["time"], 0, CLOCK_LIMIT) if plan.timed else None,
                 )
             )
         status, issues, metrics = row["outcome"], row["issues"], row["metrics"]
@@ -948,7 +1053,7 @@ def _read_exploration(document: dict[str, object]) -> Exploration:
         obj["design"],
         "apiVersion name target hypothesis seed trials faults checks max_calls "
         "deadline_ms",
-        "facts profile sampling tolerance confidence",
+        "facts profile sampling tolerance confidence domains",
     )
     named = frozenset(
         label(f.get("kind"))
@@ -1687,7 +1792,7 @@ def explain(row: Trial, design: Experiment) -> str:
             parts.append(f"{issue} ({detail})")
         elif kind == "miss":
             f = design.faults[int(suffix) - 1]
-            parts.append(f"{issue} ({f.kind} on {f.operation} never fired)")
+            parts.append(f"{issue} ({f.kind} on {f.domain or f.operation} never fired)")
         elif kind == "unexposed":
             f = design.faults[int(suffix) - 1]
             states = [

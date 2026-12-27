@@ -183,9 +183,9 @@ public sealed record Run(string ApiVersion, string Name, string Target, string V
         const int declared = 32 * 6 + 32 * 4, facts = 64, decisions = 32;
         const int maxObjects = 64 + 32 + text + rows * (events + 2 + facts + decisions);
         const int maxArrays = 64 + declared + text + rows * 4;
-        // Per row: 8 per event (7 between the fields of a v3alpha1 injection, 1 after it), then fields, issues and
-        // metrics, and 9 per fact and 4 per decision.
-        const int maxValues = 8192 + 32 * 64 + text + rows * (events * 8 + 322 + facts * 9 + decisions * 4);
+        // Per row: 9 per event (8 between the fields of a timed v3alpha1 injection, 1 after it), then fields, issues
+        // and metrics, and 9 per fact and 4 per decision.
+        const int maxValues = 8192 + 32 * 64 + text + rows * (events * 9 + 322 + facts * 9 + decisions * 4);
         if (utf8.Count((byte)'{') > maxObjects || utf8.Count((byte)'[') > maxArrays || utf8.Count((byte)',') > maxValues)
             throw new FormatException("Record has more entries than a valid record can have.");
     }
@@ -340,6 +340,7 @@ public sealed record Run(string ApiVersion, string Name, string Target, string V
         ["response_loss"] = true,
         ["delay"] = false,
         ["defer"] = false,
+        ["outage"] = true,
     }.ToFrozenDictionary(StringComparer.Ordinal);
 
     // What each effect may record that it did. A built-in effect that ends the call or waits is applied; a deferral is
@@ -353,6 +354,7 @@ public sealed record Run(string ApiVersion, string Name, string Target, string V
         ["response_loss"] = ["applied"],
         ["delay"] = ["applied"],
         ["defer"] = ["applied", "ineffective"],
+        ["outage"] = ["applied"],
     }.ToFrozenDictionary(StringComparer.Ordinal);
     private static readonly string[] Custom = ["applied", "ineffective", "unknown"];
 
@@ -378,20 +380,39 @@ public sealed record Run(string ApiVersion, string Name, string Target, string V
         Queue<int> pending = new();
         (int Call, int Rule)? owed = null;
         bool injected = false;
-        // Calls whose deferral is recorded as applied while only notes and their own injections have been recorded
-        // since: a deferral is applied only if a mark or an event of another call happened while it held its call, and
-        // it holds the call before the call ends.
+        // Calls whose deferral is recorded as applied while only notes, transitions and their own injections have been
+        // recorded since: a deferral is applied only if a mark or an event of another call happened while it held its
+        // call, and it holds the call before the call ends.
         var quiet = new HashSet<int>();
+        // Outages (ADR 0030): the transitions the record owes next, in order, and after transitions recorded before a
+        // call, how many there were.
+        bool timed = plan.Timed;
+        var queue = new Queue<Schedule.Transition>(schedule.Opening());
+        int before = 0;
+        // The time a delay advanced the clock to, once the releases it passed are recorded; whether the current call
+        // has injections to record before any time can pass; and whether its next event must be the outage that fails
+        // it.
+        long? floor = null;
+        bool still = false, strike = false;
 
         void Leave()
         {
             if (!deferred.Contains(current)) eligible.Remove(current);
         }
 
+        void Transition(TraceEvent e, Schedule.Transition made)
+        {
+            if (e.Kind != made.Kind || e.Rule != made.Rule + 1 || e.Name != plan.Faults[made.Rule].Domain
+                || e.Agent != "perturb" || e.Time != made.Time)
+                throw new FormatException("Outage transition does not match its schedule.");
+        }
+
         foreach (var e in row.Events)
         {
             if (e == null || e.Seq != ++sequence
-                || e.Kind is not ("call" or "commit" or "unknown" or "inject" or "mark" or "note"))
+                || e.Kind is not ("call" or "commit" or "unknown" or "inject" or "mark" or "note" or "outage" or "release")
+                || (e.Kind is "outage" or "release" && !timed) || (e.Time != null) != timed
+                || e.Time is < 0 or > Experiment.ClockLimit)
                 throw new FormatException("Invalid event.");
             Experiment.ValidateLabel(e.Agent);
             Experiment.ValidateLabel(e.Name);
@@ -403,10 +424,58 @@ public sealed record Run(string ApiVersion, string Name, string Target, string V
             // Written only for a call inside a gather with another member.
             if (e.Gather != null && (e.Kind != "call" || e.Gather != true))
                 throw new FormatException("A call states gather only when it was in one.");
-            if (e.Kind == "inject" ? row.Arm == "control" || e.Rule < 1 || e.Rule > plan.Faults.Count : e.Rule != 0)
+            if (e.Kind is "inject" or "outage" or "release"
+                    ? row.Arm == "control" || e.Rule < 1 || e.Rule > plan.Faults.Count
+                    : e.Rule != 0)
                 throw new FormatException("Invalid injection.");
             if (owed is { } due && (e.Kind != "inject" || e.Call != due.Call))
                 throw new FormatException("A selected response_loss must follow its commit.");
+            if (strike && (e.Kind != "inject" || e.Call != current))
+                throw new FormatException("A call into a domain that is down fails at once.");
+            strike = false;
+            if (timed)
+            {
+                int time = e.Time!.Value;
+                if (time < schedule.Clock) throw new FormatException("Virtual time cannot run backwards.");
+                if (floor is { } reached && queue.Count == 0)
+                {
+                    if (time < reached) throw new FormatException("A delay advances virtual time by its duration.");
+                    schedule.Clock = (int)reached;
+                    floor = null;
+                }
+                // Only a delay or a custom effect can let time pass before a call has recorded its injections.
+                if (still && queue.Count == 0 && time != schedule.Clock)
+                    throw new FormatException("Virtual time passed before a call's injection.");
+                if (schedule.Due() is { } lapse && lapse.Time <= time)
+                {
+                    // A timed release is recorded when the clock reaches it, before anything else at that time.
+                    if (queue.Count != 0 || before != 0)
+                        throw new FormatException("Outage transition does not match its schedule.");
+                    Transition(e, schedule.Lapse(lapse.Time, lapse.Rule));
+                    continue;
+                }
+                if (before != 0 && time != schedule.Clock)
+                    throw new FormatException("Outage transitions before a call must precede it.");
+                schedule.Clock = time;
+                if (queue.TryDequeue(out var next))
+                {
+                    Transition(e, next);
+                    if (before != 0) before++;
+                    continue;
+                }
+                if (e.Kind is "outage" or "release")
+                {
+                    // The transitions of the window of the call that follows.
+                    var made = before == 0 ? schedule.Entering() : [];
+                    if (made.Count == 0) throw new FormatException("Outage transition does not match its schedule.");
+                    Transition(e, made[0]);
+                    queue = new(made.Skip(1));
+                    before = 1;
+                    continue;
+                }
+                if (before != 0 && e.Kind != "call")
+                    throw new FormatException("Outage transitions before a call must precede it.");
+            }
             if (e.Kind == "note") continue;
             int own = owner ? e.Call!.Value : 0;
             if (e.Kind is "commit" or "unknown" && quiet.Contains(own))
@@ -414,22 +483,34 @@ public sealed record Run(string ApiVersion, string Name, string Target, string V
             quiet.RemoveWhere(held => held != own);
             if (e.Kind == "mark")
             {
-                schedule.Marks.Add(e.Name);
+                queue = new(schedule.Marked(e.Name));
                 continue;
             }
             if (e.Kind != "inject" && pending.Count != 0) throw new FormatException("Selected injection missing after its call.");
             if (e.Kind == "call")
             {
-                if (schedule.Calls >= plan.MaxCalls || sequence > 2029)
+                if (schedule.Calls >= plan.MaxCalls || sequence - before > 2029)
                     throw new FormatException("Recorded call exceeds the arm budget.");
+                if (before == 0 && schedule.Entering().Count != 0)
+                    throw new FormatException("Outage transition missing before a call.");
+                before = 0;
                 Leave();
                 current = e.Seq;
                 List<int> losses = [];
-                foreach (var index in schedule.Enter(e.Name, e.Agent))
+                var selected = schedule.Enter(e.Name, e.Agent);
+                // A call into a domain that is down fails before any rule acts.
+                if (schedule.Covering(e.Name) is int down)
                 {
-                    if (plan.Faults[index].Kind == "response_loss") losses.Add(index);
-                    else pending.Enqueue(index);
+                    pending.Enqueue(down);
+                    strike = true;
                 }
+                else
+                    foreach (var index in selected)
+                    {
+                        if (plan.Faults[index].Kind == "response_loss") losses.Add(index);
+                        else pending.Enqueue(index);
+                    }
+                still = pending.Count != 0;
                 calls[current] = (e, losses);
                 eligible.Add(current);
             }
@@ -464,6 +545,20 @@ public sealed record Run(string ApiVersion, string Name, string Target, string V
                 schedule.Applications[index]++;
                 injected = true;
                 owed = null;
+                if (rule.Kind == "outage") queue = new(schedule.Struck(index));
+                if (timed && rule.Kind == "delay")
+                {
+                    // The delay advanced the clock at once, recording the releases it passed at their own times.
+                    int start = schedule.Clock;
+                    long target = (long)start + rule.Ms!.Value;
+                    floor = target;
+                    if (target <= Experiment.ClockLimit)
+                    {
+                        while (schedule.Due() is { } passed && passed.Time <= target)
+                            queue.Enqueue(schedule.Lapse(passed.Time, passed.Rule));
+                        schedule.Clock = start;
+                    }
+                }
                 if (rule.Kind == "defer")
                 {
                     deferred.Add(source);
@@ -475,9 +570,11 @@ public sealed record Run(string ApiVersion, string Name, string Target, string V
                     eligible.Remove(source);
                     if (current == source) current = 0;
                 }
+                // A custom handler may wait on the clock inside the operation.
+                still = pending.Count != 0 && Exposures.ContainsKey(rule.Kind);
             }
         }
-        return (injected, pending.Count != 0 || owed != null);
+        return (injected, pending.Count != 0 || owed != null || queue.Count != 0 || before != 0);
     }
 
     /// <summary>Replays a v1 or v1alpha1 trace; returns what <see cref="Attempts"/> returns.</summary>
@@ -501,7 +598,7 @@ public sealed record Run(string ApiVersion, string Name, string Target, string V
         {
             if (e == null || e.Seq != ++sequence || e.Kind is not ("call" or "commit" or "inject" or "mark" or "note")
                 || (legacy && e.Kind == "note") || e.Call != null || e.Stop != null || e.Exposure != null
-                || e.Gather != null)
+                || e.Gather != null || e.Time != null)
                 throw new FormatException("Invalid event.");
             Experiment.ValidateLabel(e.Agent);
             Experiment.ValidateLabel(e.Name);

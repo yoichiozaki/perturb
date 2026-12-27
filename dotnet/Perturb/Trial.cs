@@ -34,6 +34,14 @@ public sealed record TraceEvent(int Seq, string Kind, string Name, string Agent,
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     [JsonConverter(typeof(Stated.Flag))]
     public bool? Gather { get; init; }
+
+    /// <summary>
+    /// In records of a <see cref="Experiment.V3"/> definition that declares domains only (ADR 0030): the arm's virtual
+    /// clock, in milliseconds, when the event was recorded.
+    /// </summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    [JsonConverter(typeof(Stated.Integer))]
+    public int? Time { get; init; }
 }
 
 // A record omits an event field it does not state and never writes null, so readers refuse null there, as the Python
@@ -144,6 +152,88 @@ internal sealed class Schedule(Experiment experiment, int trial, bool enabled)
             if (experiment.Faults[i].Kind == "response_loss" && (!AtCommit || Applications[i] < experiment.Faults[i].Limit))
                 return i;
         return null;
+    }
+
+    // Outages (ADR 0030). The arm's virtual clock in milliseconds, the outages that are down with the time each began,
+    // and those that ended. Each method returns the transitions it makes, in the order they are recorded.
+    internal int Clock { get; set; }
+    private readonly Dictionary<int, int> down = [];
+    private readonly HashSet<int> over = [];
+    private readonly IReadOnlyList<Fault> rules = enabled ? experiment.Faults : [];
+    private readonly FrozenDictionary<string, FrozenSet<string>> members = experiment.Domains.ToFrozenDictionary(
+        d => d.Name, d => d.Operations.ToFrozenSet(StringComparer.Ordinal), StringComparer.Ordinal);
+
+    internal sealed record Transition(string Kind, int Rule, int Time);
+
+    private Transition Release(int index)
+    {
+        down.Remove(index);
+        over.Add(index);
+        return new("release", index, Clock);
+    }
+
+    // Begin each outage that is due: not yet begun, its mark recorded and the arm's next call inside its window.
+    private List<Transition> Begin()
+    {
+        List<Transition> begun = [];
+        for (int i = 0; i < rules.Count; i++)
+        {
+            var f = rules[i];
+            if (f.Kind == "outage" && !down.ContainsKey(i) && !over.Contains(i) && (f.After is null || Marks.Contains(f.After))
+                && f.Start <= Calls + 1 && Calls + 1 <= f.End)
+            {
+                down[i] = Clock;
+                begun.Add(new("outage", i, Clock));
+            }
+        }
+        return begun;
+    }
+
+    /// <summary>At the start of the arm.</summary>
+    internal List<Transition> Opening() => Begin();
+
+    /// <summary>After a mark: the outages it ends, then those it begins.</summary>
+    internal List<Transition> Marked(string name)
+    {
+        Marks.Add(name);
+        var ended = down.Keys.Order().Where(i => rules[i].Until == name).ToList().Select(Release).ToList();
+        return [.. ended, .. Begin()];
+    }
+
+    /// <summary>Before a call: the outages whose window it leaves, then those whose window it enters.</summary>
+    internal List<Transition> Entering()
+    {
+        var ended = down.Keys.Order().Where(i => rules[i].End < Calls + 1).ToList().Select(Release).ToList();
+        return [.. ended, .. Begin()];
+    }
+
+    /// <summary>The first outage that is down and takes down the operation.</summary>
+    internal int? Covering(string operation)
+    {
+        foreach (int i in down.Keys.Order())
+            if (members[rules[i].Domain!].Contains(operation)) return i;
+        return null;
+    }
+
+    /// <summary>After an outage fails a call: its release if that was its last.</summary>
+    internal List<Transition> Struck(int index) =>
+        down.ContainsKey(index) && Applications[index] >= rules[index].Limit ? [Release(index)] : [];
+
+    /// <summary>The next timed release, earliest first.</summary>
+    internal (int Time, int Rule)? Due()
+    {
+        (int Time, int Rule)? next = null;
+        foreach (var (i, begun) in down)
+            if (rules[i].Ms is int ms && (next is not { } best || (begun + ms, i).CompareTo(best) < 0))
+                next = (begun + ms, i);
+        return next;
+    }
+
+    /// <summary>Release a timed outage at its time, which <see cref="Due"/> gave.</summary>
+    internal Transition Lapse(int time, int index)
+    {
+        Clock = time;
+        return Release(index);
     }
 }
 
@@ -276,6 +366,8 @@ public sealed class Trial
     private readonly SemaphoreSlim gate = new(1, 1);
     private readonly AsyncLocal<int> executing = new();
     private readonly AsyncLocal<Membership?> member = new();
+    // Whether the running code is a forked task, which cannot wait on the arm's clock outside an operation.
+    private readonly AsyncLocal<bool> forked = new();
     private int members;
     private bool stopped;
     private bool deadlineExpired;
@@ -315,7 +407,12 @@ public sealed class Trial
         Number = number;
         Arm = arm;
         schedule = new(experiment, number, arm == "treatment");
+        Clock = new(this);
+        Transitions(schedule.Opening());
     }
+
+    /// <summary>The arm's virtual clock (ADR 0030).</summary>
+    public VirtualClock Clock { get; }
 
     /// <summary>Linked to the host token; also cancelled when the arm deadline elapses.</summary>
     internal CancellationToken Cancellation => cancellation;
@@ -327,9 +424,53 @@ public sealed class Trial
             EnsureActive();
             Experiment.ValidateLabel(name);
             Experiment.ValidateLabel(agent);
-            schedule.Marks.Add(name);
             Record("mark", name, agent);
+            Transitions(schedule.Marked(name));
         }
+    }
+
+    // The virtual time an event records now.
+    internal int Now
+    {
+        get { lock (events) return schedule.Clock; }
+    }
+
+    // Record the outages that began or ended (ADR 0030).
+    private void Transitions(List<Schedule.Transition> made)
+    {
+        lock (events)
+            foreach (var t in made) Record(t.Kind, experiment.Faults[t.Rule].Domain!, "perturb", t.Rule + 1);
+    }
+
+    // Advance the arm's clock, recording each timed release on the way. Past the clock's limit the arm stops.
+    private void Advance(int milliseconds)
+    {
+        lock (events)
+        {
+            long target = (long)schedule.Clock + milliseconds;
+            if (target > Experiment.ClockLimit) Stop();
+            while (schedule.Due() is { } due && due.Time <= target) Transitions([schedule.Lapse(due.Time, due.Rule)]);
+            schedule.Clock = (int)target;
+        }
+    }
+
+    internal async Task SleepAsync(int milliseconds, CancellationToken cancellationToken)
+    {
+        lock (events) EnsureActive();
+        if (milliseconds is < 0 or > Experiment.ClockLimit)
+            throw Fail(new ArgumentOutOfRangeException(nameof(milliseconds), $"Wait 0 to {Experiment.ClockLimit} virtual milliseconds."));
+        // Outside an operation, other running work could record events before or after the wait, so the time of its
+        // events would depend on timing.
+        bool running;
+        lock (events) running = children.Any(t => !t.IsCompleted) || memberTasks.Any(t => !t.IsCompleted);
+        if (executing.Value == 0 && (member.Value is not null || forked.Value || running))
+            throw Fail(new InvalidOperationException(
+                "Wait on the arm's clock outside an operation only when no forked task or gather member can run."));
+        Advance(milliseconds);
+        await Task.Yield();
+        lock (events) EnsureActive();
+        cancellationToken.ThrowIfCancellationRequested();
+        cancellation.ThrowIfCancellationRequested();
     }
 
     // The arm's stop, or a cancellation of the request itself, is not an outcome of an exchange: an adapter leaves the
@@ -410,7 +551,11 @@ public sealed class Trial
         {
             EnsureActive();
             if (children.Count + members >= 256) Stop();
-            var child = Task.Run(() => work(cancellation), cancellation);
+            var child = Task.Run(() =>
+            {
+                forked.Value = true;
+                return work(cancellation);
+            }, cancellation);
             children.Add(child);
             return child;
         }
@@ -574,9 +719,9 @@ public sealed class Trial
             List<int> deferrals = [];
 
             // Let the other members of the group go first, releasing the gate so that they can. Outside a gather
-            // nothing else is in flight. The deferral is applied when any event but a note was recorded while it
-            // waited: a mark or an event of another call, an unknown effect included. Notes never count, so observing
-            // cannot change exposure.
+            // nothing else is in flight. The deferral is applied when any event but a note or an outage transition was
+            // recorded while it waited: a mark or an event of another call, an unknown effect included. Notes never
+            // count, so observing cannot change exposure; a transition counts through the mark or call that caused it.
             async Task HoldAsync()
             {
                 if (deferrals.Count == 0 || membership is not { } later) return;
@@ -589,7 +734,7 @@ public sealed class Trial
                 await gate.WaitAsync(effective).ConfigureAwait(false);
                 held = true;
                 lock (events)
-                    if (events.Skip(start).Any(e => e.Kind != "note"))
+                    if (events.Skip(start).Any(e => e.Kind is not ("note" or "outage" or "release")))
                         foreach (int deferral in deferrals) Exposed(deferral, "applied");
                 EnsureActive();
                 effective.ThrowIfCancellationRequested();
@@ -597,20 +742,28 @@ public sealed class Trial
 
             try
             {
-                var (eligible, call, attempt) = Enter(operation, agent, membership is { Group.Size: > 1 }, offers);
+                var (eligible, call, attempt, struck) = Enter(operation, agent, membership is { Group.Size: > 1 }, offers);
                 executing.Value = attempt;
+                if (struck) throw new InjectedFault("outage");
                 foreach (var index in eligible)
                 {
                     var fault = experiment.Faults[index];
                     if (fault.Kind == "response_loss") continue;
-                    int injection = Apply(index, agent, attempt);
+                    int injection;
+                    lock (events)
+                    {
+                        injection = Apply(index, agent, attempt);
+                        // A delay advances the clock with its injection, so nothing is recorded between them.
+                        if (fault.Kind == "delay") Advance(fault.Ms!.Value);
+                    }
                     switch (fault.Kind)
                     {
                         case "defer":
                             deferrals.Add(injection);
                             break;
                         case "delay":
-                            await Task.Delay(fault.Ms!.Value, effective).ConfigureAwait(false);
+                            if (experiment.Timed) await Task.Yield();
+                            else await Task.Delay(fault.Ms!.Value, effective).ConfigureAwait(false);
                             break;
                         case "replace":
                             await HoldAsync().ConfigureAwait(false);
@@ -701,18 +854,26 @@ public sealed class Trial
         }
     }
 
-    private (List<int> Eligible, CallFacts Call, int Attempt) Enter(string operation, string agent, bool concurrent,
-        IReadOnlySet<string>? offers)
+    private (List<int> Eligible, CallFacts Call, int Attempt, bool Struck) Enter(string operation, string agent,
+        bool concurrent, IReadOnlySet<string>? offers)
     {
         lock (events)
         {
             EnsureActive();
             if (schedule.Calls == experiment.MaxCalls || events.Count > 2028) Stop();
+            Transitions(schedule.Entering());
             Record("call", operation, agent, gather: concurrent);
+            int attempt = events.Count;
             var call = new CallFacts(concurrent, (offers ?? FrozenSet<string>.Empty).Where(handlers.ContainsKey)
                 .ToFrozenSet(StringComparer.Ordinal));
-            facts[events.Count] = call;
-            return (schedule.Enter(operation, agent), call, events.Count);
+            facts[attempt] = call;
+            var eligible = schedule.Enter(operation, agent);
+            // A call into a domain that is down fails before any rule acts, and before a mark on another thread could
+            // end the outage.
+            if (schedule.Covering(operation) is not int down) return (eligible, call, attempt, false);
+            Apply(down, agent, attempt);
+            Transitions(schedule.Struck(down));
+            return (eligible, call, attempt, true);
         }
     }
 
@@ -726,7 +887,7 @@ public sealed class Trial
         string exposure = kind switch
         {
             "defer" => "ineffective",
-            "delay" or "replace" or "timeout" or "fail" or "response_loss" => "applied",
+            "delay" or "replace" or "timeout" or "fail" or "response_loss" or "outage" => "applied",
             _ => "unknown"
         };
         lock (events)
@@ -748,7 +909,7 @@ public sealed class Trial
         lock (events)
         {
             if (events.Count == 2048) Stop();
-            events.Add(schedule.AtCommit && kind is "inject" or "commit" or "unknown"
+            TraceEvent e = schedule.AtCommit && kind is "inject" or "commit" or "unknown"
                 ? new(events.Count + 1, kind, name, agent, rule)
                 {
                     Call = call,
@@ -757,7 +918,8 @@ public sealed class Trial
                 }
                 : schedule.AtCommit && gather
                 ? new(events.Count + 1, kind, name, agent, rule) { Gather = true }
-                : new(events.Count + 1, kind, name, agent, rule));
+                : new(events.Count + 1, kind, name, agent, rule);
+            events.Add(experiment.Timed ? e with { Time = schedule.Clock } : e);
         }
     }
 

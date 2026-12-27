@@ -51,6 +51,100 @@ public sealed partial class ScenarioRegistry
             ["issue_refund"] = OperationKind.Write,
             ["model"] = OperationKind.Call
         }, variant => new OutageScenario(variant == "fixed"));
+        registry.Register("reconcile", new Dictionary<string, OperationKind>
+        {
+            ["issue_refund"] = OperationKind.Write,
+            ["refund_status"] = OperationKind.Read,
+            ["notify"] = OperationKind.Call
+        }, variant => new ReconcileScenario(variant == "fixed"));
+    }
+}
+
+/// <summary>
+/// A refund whose reply is lost while the payment service goes down with its status check; the notification service
+/// stays up (ADR 0030). After an unanswered refund the agent tells the customer it is checking. The broken agent then
+/// checks the status three times a second apart, takes the silence for a failed refund and refunds again every five
+/// seconds until the payment service takes it. The fixed agent checks with exponential backoff on the arm's clock until
+/// the service answers, then reconciles from the status: it refunds again only when the status says the refund is
+/// missing. The ledger posts every refund it receives.
+/// </summary>
+internal sealed class ReconcileScenario(bool reconcile) : IScenario
+{
+    public async Task<IReadOnlyDictionary<string, int>> ExecuteAsync(Trial trial, CancellationToken cancellationToken)
+    {
+        List<string> ledger = [];
+
+        Task<Receipt<bool>> Post(CancellationToken _)
+        {
+            ledger.Add("order-1");
+            return Task.FromResult(new Receipt<bool>(true, true));
+        }
+
+        async Task Notify()
+        {
+            try
+            {
+                await trial.CallAsync("notify", _ => Task.FromResult("sent"));
+                trial.Mark("notified");
+            }
+            catch (InjectedFault)
+            {
+                trial.Mark("unnotified");
+            }
+        }
+
+        async Task<bool> Refund()
+        {
+            for (int i = 0; i < 12; i++)
+            {
+                try
+                {
+                    await trial.WriteAsync("issue_refund", Post);
+                    return true;
+                }
+                catch (InjectedFault)
+                {
+                    await trial.Clock.SleepAsync(5000);
+                }
+            }
+            return false;
+        }
+
+        try
+        {
+            await trial.WriteAsync("issue_refund", Post);
+            trial.Mark("refunded");
+        }
+        catch (InjectedFault)
+        {
+            trial.Mark("uncertain");
+            await Notify();
+            string state = "";
+            int wait = 1000;
+            for (int i = 0; i < (reconcile ? 12 : 3); i++)
+            {
+                try
+                {
+                    state = await trial.ReadAsync("refund_status",
+                        _ => Task.FromResult(ledger.Count != 0 ? "refunded" : "missing"));
+                    break;
+                }
+                catch (InjectedFault)
+                {
+                    await trial.Clock.SleepAsync(wait);
+                    if (reconcile) wait = Math.Min(2 * wait, 60000);
+                }
+            }
+            if (state == "refunded") trial.Mark("reconciled");
+            else if (state == "missing" || !reconcile)
+            {
+                trial.Mark("retrying");
+                trial.Mark(await Refund() ? "refunded" : "handoff");
+            }
+            else trial.Mark("handoff");
+        }
+        await Notify();
+        return new Dictionary<string, int> { ["refunds"] = ledger.Count };
     }
 }
 

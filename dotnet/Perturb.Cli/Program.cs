@@ -97,7 +97,7 @@ namespace Perturb.Cli
                             Console.WriteLine($"{e.Seq} {e.Agent} {e.Kind} {e.Name} {e.Rule}"
                                 + (e.Call is int call ? $" call {call}" : "") + (e.Stop == true ? " stop" : "")
                                 + (e.Exposure is { } exposure && exposure != "applied" ? $" {exposure}" : "")
-                                + (e.Gather == true ? " gather" : ""));
+                                + (e.Gather == true ? " gather" : "") + (e.Time is int time ? $" at {time}" : ""));
                         for (int n = 0; n < row.Facts.Count; n++)
                         {
                             var f = row.Facts[n];
@@ -442,6 +442,17 @@ namespace Perturb.Cli
             int n = 0;
             foreach (var f in plan.Faults)
             {
+                if (f.Kind == "outage")
+                {
+                    var members = plan.Domains.First(d => d.Name == f.Domain).Operations;
+                    List<string> window = [$"calls {f.Start}..{f.End}", $"at most {f.Limit} failed calls"];
+                    if (f.After is not null) window.Add($"after mark {f.After}");
+                    if (f.Until is not null) window.Add($"until mark {f.Until}");
+                    if (f.Ms is { } virtualMs) window.Add($"for {virtualMs} virtual ms");
+                    yield return $"  fault {++n}: outage of {f.Domain} ({string.Join(", ", members)}); "
+                        + string.Join(", ", window);
+                    continue;
+                }
                 string where = f.Operation + (f.Agent is null ? "" : $" by {f.Agent}");
                 List<string> when =
                 [
@@ -466,6 +477,9 @@ namespace Perturb.Cli
                     .Select(p => $"\"{p.Key}\": {(p.Value is string s ? $"\"{s}\"" : p.Value)}");
                 yield return $"  check {++n}: {c.Kind} {{{string.Join(", ", detail)}}}";
             }
+            if (plan.Domains.Count != 0)
+                yield return "  virtual time: delays and waits advance each arm's clock without waiting, and every "
+                    + "event records it";
             foreach (var line in Sampling(plan)) yield return line;
         }
 

@@ -17,8 +17,12 @@ LEGACY = "perturb.dev/v1alpha1"
 V3 = "perturb.dev/v3alpha1"
 SDK_VERSION = "1.0.0"
 DEADLINE_MS = 300000
+# The most virtual milliseconds an arm's clock can reach (ADR 0030).
+CLOCK_LIMIT = 86_400_000
 LEGACY_BUILT_INS = frozenset({"fail", "timeout", "delay", "response_loss", "replace"})
-BUILT_INS = LEGACY_BUILT_INS | {"defer"}
+# outage (v3alpha1 with domains, ADR 0030) takes down a declared domain rather
+# than acting on the calls of one operation.
+BUILT_INS = LEGACY_BUILT_INS | {"defer", "outage"}
 Capability = Literal["read", "write", "call"]
 # Where an effect acts on a call. Any number of admit effects run in order before
 # the call is sent; at most one effect acts in each later phase. replace is the
@@ -148,11 +152,17 @@ class Fault:
     limit: int = 1
     ms: int | None = None
     value: str | None = None
+    # outage only (ADR 0030): the declared domain it takes down, and the mark
+    # that releases it. An outage has no operation; ``operation`` is empty.
+    domain: str | None = None
+    until: str | None = None
 
     @classmethod
     def parse(
         cls, item: object, custom: frozenset[str] = frozenset(), legacy: bool = False
     ) -> Self:
+        if isinstance(item, dict) and item.get("kind") == "outage":
+            return cls._outage(item, legacy)
         obj = _fields(
             item,
             "kind operation",
@@ -167,8 +177,8 @@ class Fault:
         if kind not in BUILT_INS | custom:
             raise ValueError(
                 f"Unknown fault kind {kind!r}: use delay, timeout, fail, replace, "
-                "response_loss or defer, or register a custom kind (custom= when "
-                "loading, interventions= when running)"
+                "response_loss, defer or outage, or register a custom kind (custom= "
+                "when loading, interventions= when running)"
             )
         if (kind == "delay") != ("ms" in obj) or (kind == "replace") != (
             "value" in obj
@@ -187,6 +197,39 @@ class Fault:
             integer(obj.get("limit", 1), 1, 256),
             integer(obj["ms"], 1, 1000 if legacy else 60000) if "ms" in obj else None,
             _opt(obj, "value"),
+        )
+
+    @classmethod
+    def _outage(cls, item: dict[str, object], legacy: bool) -> Self:
+        """An outage of a declared domain (ADR 0030). It begins before the
+        arm's call ``start`` once its ``after`` mark is recorded and lasts
+        until its ``until`` mark, ``ms`` virtual milliseconds, ``limit``
+        failed calls or the arm's call ``end``, whichever comes first."""
+        if legacy:
+            raise ValueError(f"An outage needs apiVersion {V3}")
+        obj = _fields(item, "kind domain", "after chance start end limit ms until")
+        if integer(obj.get("chance", 10000), 0, 10000) != 10000:
+            raise ValueError(
+                "An outage has no chance: it begins when its start and mark are reached"
+            )
+        start = integer(obj.get("start", 1), 1, 256)
+        after, until = _opt(obj, "after"), _opt(obj, "until")
+        if after is not None and after == until:
+            raise ValueError("An outage cannot begin and end at the same mark")
+        return cls(
+            "",
+            "outage",
+            None,
+            after,
+            None,
+            10000,
+            start,
+            integer(obj.get("end", 256), start, 256),
+            integer(obj.get("limit", 256), 1, 256),
+            integer(obj["ms"], 1, CLOCK_LIMIT) if "ms" in obj else None,
+            None,
+            label(obj["domain"]),
+            until,
         )
 
 
@@ -363,6 +406,28 @@ def _roles(value: object) -> tuple[str, ...]:
 
 
 @dataclass(frozen=True)
+class Domain:
+    """A failure domain of a v3alpha1 definition (ADR 0030): operations that
+    an ``outage`` takes down together, such as a payment service and its
+    status check."""
+
+    name: str
+    operations: tuple[str, ...]
+
+
+def _domains(value: object) -> tuple[Domain, ...]:
+    if not isinstance(value, dict) or not 1 <= len(value) <= 8:
+        raise ValueError("Declare 1..8 domains, each a label for 1..16 operations")
+    domains = []
+    for name, members in value.items():
+        operations = tuple(label(m) for m in _items(members, 16))
+        if len(set(operations)) != len(operations):
+            raise ValueError(f"Domain {name!r} names an operation twice")
+        domains.append(Domain(label(name), operations))
+    return tuple(domains)
+
+
+@dataclass(frozen=True)
 class Declaration:
     """A fact role a v3alpha1 definition allows (ADR 0026). A slot without a
     range is 0. A seal has no slots: the system of record reports it, complete
@@ -466,6 +531,27 @@ def _sampling(
         integer(obj["tolerance"], 10, 9999),
         integer(obj.get("confidence", 9500), 5000, 9999),
     )
+
+
+def _bind_domains(
+    obj: dict[str, object], faults: tuple[Fault, ...]
+) -> tuple[Domain, ...]:
+    """The declared domains, and that each outage names one (ADR 0030)."""
+    if obj["apiVersion"] != V3 and (
+        "domains" in obj or any(f.kind == "outage" for f in faults)
+    ):
+        raise ValueError(
+            f"Domains and outages need apiVersion {V3}: earlier records keep no "
+            "virtual time"
+        )
+    domains = _domains(obj["domains"]) if "domains" in obj else ()
+    names = {d.name for d in domains}
+    for n, f in enumerate(faults, 1):
+        if f.kind == "outage" and f.domain not in names:
+            raise ValueError(
+                f"Fault {n} takes down {f.domain!r}; declare it in domains"
+            )
+    return domains
 
 
 def _items(value: object, maximum: int) -> list[object]:
@@ -587,6 +673,10 @@ class Experiment:
     # v3alpha1 only (ADR 0028): the semantic profile whose SDK evaluator
     # decides the attested checks, and the case its one fault delivers.
     profile: ProfileCase | None = None
+    # v3alpha1 only (ADR 0030): the failure domains its outages take down. A
+    # definition that declares domains runs on a virtual clock and its records
+    # state the time of every event.
+    domains: tuple[Domain, ...] = ()
 
     @classmethod
     def load(cls, path: str | Path, *, custom: frozenset[str] = frozenset()) -> Self:
@@ -604,7 +694,8 @@ class Experiment:
             "apiVersion name target hypothesis trials seed faults checks",
             "max_calls"
             if legacy
-            else "max_calls deadline_ms facts profile sampling tolerance confidence",
+            else "max_calls deadline_ms facts profile sampling tolerance confidence "
+            "domains",
         )
         if obj["apiVersion"] not in (VERSION, LEGACY, V3):
             raise ValueError(f"Use apiVersion {VERSION}")
@@ -643,10 +734,11 @@ class Experiment:
         profile = _profile_case(obj, obj["target"], faults, checks, facts, sampling)
         deadline_ms = integer(obj.get("deadline_ms", DEADLINE_MS), 100, 3600000)
         for n, f in enumerate(faults, 1):
-            if f.ms is not None and f.ms >= deadline_ms:
+            if f.kind != "outage" and f.ms is not None and f.ms >= deadline_ms:
                 raise ValueError(
                     f"Fault {n}: the delay must be shorter than deadline_ms"
                 )
+        domains = _bind_domains(obj, faults)
         conflict = sorted(
             {f.operation for f in faults if f.kind == "replace"}
             & {f.operation for f in faults if f.kind == "response_loss"}
@@ -672,7 +764,13 @@ class Experiment:
             tolerance,
             confidence,
             profile,
+            domains,
         )
+
+    @property
+    def timed(self) -> bool:
+        """Whether runs keep a virtual clock in their records (ADR 0030)."""
+        return bool(self.domains)
 
     def definition(self, version: str | None = None) -> dict[str, object]:
         """Expanded form, in the definition's own contract unless ``version``
@@ -701,6 +799,7 @@ class Experiment:
                 "sampling",
                 "tolerance",
                 "confidence",
+                "domains",
             )
         }
         if version == LEGACY:
@@ -723,7 +822,12 @@ class Experiment:
             **fields,
             "apiVersion": version,
             "faults": [
-                {k: v for k, v in vars(f).items() if v is not None} for f in self.faults
+                {
+                    k: v
+                    for k, v in vars(f).items()
+                    if v is not None and not (k == "operation" and f.kind == "outage")
+                }
+                for f in self.faults
             ],
             "checks": [
                 {
@@ -734,8 +838,8 @@ class Experiment:
                 for c in self.checks
             ],
         }
-        # The declarations follow the checks that read them, and the sampling
-        # comes last.
+        # The declarations follow the checks that read them; the sampling and
+        # then the domains come last.
         ordered: dict[str, object] = {}
         for key, item in doc.items():
             ordered[key] = item
@@ -746,6 +850,8 @@ class Experiment:
         for key in ("sampling", "tolerance", "confidence"):
             if getattr(self, key) is not None:
                 ordered[key] = getattr(self, key)
+        if self.domains:
+            ordered["domains"] = {d.name: list(d.operations) for d in self.domains}
         return ordered
 
     def validate(
@@ -790,7 +896,16 @@ class Experiment:
                     + ", ".join(f"{k} ({v})" for k, v in fixed.items())
                     + "; register exactly those"
                 )
+        for d in self.domains:
+            for member in d.operations:
+                if member not in operations:
+                    raise ValueError(
+                        f"Domain {d.name!r} names {member!r}; register that "
+                        "operation before running"
+                    )
         for n, f in enumerate(self.faults, 1):
+            if f.kind == "outage":
+                continue
             if f.operation not in operations:
                 raise ValueError(
                     f"Fault {n} targets {f.operation!r}; register that operation "

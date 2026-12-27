@@ -105,12 +105,19 @@
     "Perturb.Declaration.System.String Role read:True write:True",
     "Perturb.Declaration.Void .ctor(System.String) Role",
     "Perturb.Declaration: System.Object System.IEquatable`1[Perturb.Declaration]",
+    "Perturb.Domain.System.Collections.Generic.IReadOnlyList`1[System.String] Operations read:True write:True",
+    "Perturb.Domain.System.String Name read:True write:True",
+    "Perturb.Domain.Void .ctor(System.String, System.Collections.Generic.IReadOnlyList`1[System.String]) Name,Operations",
+    "Perturb.Domain: System.Object System.IEquatable`1[Perturb.Domain]",
     "Perturb.Evaluator.System.IAsyncResult BeginInvoke(Perturb.Observation, System.Threading.CancellationToken, System.AsyncCallback, System.Object) observation,cancellationToken,callback,object",
     "Perturb.Evaluator.System.Threading.Tasks.ValueTask`1[System.Nullable`1[System.Boolean]] EndInvoke(System.IAsyncResult) result",
     "Perturb.Evaluator.System.Threading.Tasks.ValueTask`1[System.Nullable`1[System.Boolean]] Invoke(Perturb.Observation, System.Threading.CancellationToken) observation,cancellationToken",
     "Perturb.Evaluator.Void .ctor(System.Object, IntPtr) object,method",
     "Perturb.Evaluator: System.MulticastDelegate System.ICloneable,System.Runtime.Serialization.ISerializable",
+    "Perturb.Experiment.Boolean Timed read:True write:",
+    "Perturb.Experiment.Boolean get_Timed()",
     "Perturb.Experiment.Int32 ByteLimit =65536",
+    "Perturb.Experiment.Int32 ClockLimit =86400000",
     "Perturb.Experiment.Int32 DeadlineMs read:True write:",
     "Perturb.Experiment.Int32 MaxCalls read:True write:",
     "Perturb.Experiment.Int32 Seed read:True write:",
@@ -122,6 +129,7 @@
     "Perturb.Experiment.Perturb.ProfileCase Profile read:True write:",
     "Perturb.Experiment.System.Collections.Generic.IReadOnlyList`1[Perturb.Check] Checks read:True write:",
     "Perturb.Experiment.System.Collections.Generic.IReadOnlyList`1[Perturb.Declaration] Facts read:True write:",
+    "Perturb.Experiment.System.Collections.Generic.IReadOnlyList`1[Perturb.Domain] Domains read:True write:",
     "Perturb.Experiment.System.Collections.Generic.IReadOnlyList`1[Perturb.Fault] Faults read:True write:",
     "Perturb.Experiment.System.Nullable`1[System.Int32] Confidence read:True write:",
     "Perturb.Experiment.System.Nullable`1[System.Int32] Tolerance read:True write:",
@@ -202,8 +210,10 @@
     "Perturb.Fault.System.Nullable`1[System.Int32] Ms read:True write:True",
     "Perturb.Fault.System.String After read:True write:True",
     "Perturb.Fault.System.String Agent read:True write:True",
+    "Perturb.Fault.System.String Domain read:True write:True",
     "Perturb.Fault.System.String Kind read:True write:True",
     "Perturb.Fault.System.String Operation read:True write:True",
+    "Perturb.Fault.System.String Until read:True write:True",
     "Perturb.Fault.System.String Value read:True write:True",
     "Perturb.Fault.Void .ctor(System.String, System.String, System.String, System.String, System.Nullable`1[System.Int32], Int32, Int32, Int32, Int32, System.Nullable`1[System.Int32], System.String) Operation,Kind,Agent=,After=,Invocation=,Chance=10000,Start=1,End=256,Limit=1,Ms=,Value=",
     "Perturb.Fault: System.Object System.IEquatable`1[Perturb.Fault]",
@@ -410,6 +420,7 @@
     "Perturb.TraceEvent.System.Nullable`1[System.Boolean] Gather read:True write:True",
     "Perturb.TraceEvent.System.Nullable`1[System.Boolean] Stop read:True write:True",
     "Perturb.TraceEvent.System.Nullable`1[System.Int32] Call read:True write:True",
+    "Perturb.TraceEvent.System.Nullable`1[System.Int32] Time read:True write:True",
     "Perturb.TraceEvent.System.String Agent read:True write:True",
     "Perturb.TraceEvent.System.String Exposure read:True write:True",
     "Perturb.TraceEvent.System.String Kind read:True write:True",
@@ -424,6 +435,7 @@
     "Perturb.Trial.Int32 Number read:True write:",
     "Perturb.Trial.Int32 Seed read:True write:",
     "Perturb.Trial.Int32 get_Seed()",
+    "Perturb.Trial.Perturb.VirtualClock Clock read:True write:",
     "Perturb.Trial.System.Collections.Generic.IReadOnlyDictionary`2[System.String,Perturb.OperationKind] Operations read:True write:",
     "Perturb.Trial.System.Collections.Generic.IReadOnlyDictionary`2[System.String,Perturb.OperationKind] get_Operations()",
     "Perturb.Trial.System.Nullable`1[System.Int32] Attempt read:True write:",
@@ -448,7 +460,11 @@
     "Perturb.VariedCall.System.String Agent read:True write:True",
     "Perturb.VariedCall.System.String Operation read:True write:True",
     "Perturb.VariedCall.Void .ctor(Int32, System.String, System.String, Int32, Int32) After,Operation,Agent,Invocation,Trials",
-    "Perturb.VariedCall: System.Object System.IEquatable`1[Perturb.VariedCall]"
+    "Perturb.VariedCall: System.Object System.IEquatable`1[Perturb.VariedCall]",
+    "Perturb.VirtualClock.Int32 Now read:True write:",
+    "Perturb.VirtualClock.Int32 get_Now()",
+    "Perturb.VirtualClock.System.Threading.Tasks.Task SleepAsync(Int32, System.Threading.CancellationToken) milliseconds,cancellationToken=",
+    "Perturb.VirtualClock: System.Object "
   ],
   "python": {
     "Boundary": [
@@ -501,6 +517,9 @@
     ],
     "Check.parse": "@classmethod\ndef parse(cls, item: object, legacy: bool=False) -> Self",
     "Check.roles": "@property\ndef roles(self) -> tuple[str, ...]",
+    "Clock": [],
+    "Clock.now": "@property\ndef now(self) -> int",
+    "Clock.sleep": "async def sleep(self, ms: int) -> None",
     "Decision": [
       "passed: bool | None",
       "reason: str",
@@ -519,6 +538,10 @@
     ],
     "Declaration.document": "def document(self) -> dict[str, object]",
     "Declaration.parse": "@classmethod\ndef parse(cls, item: object) -> Self",
+    "Domain": [
+      "name: str",
+      "operations: tuple[str, ...]"
+    ],
     "Event": [
       "seq: int",
       "kind: str",
@@ -528,7 +551,8 @@
       "call: int = 0",
       "stop: bool | None = None",
       "exposure: str | None = None",
-      "gather: bool = False"
+      "gather: bool = False",
+      "time: int | None = None"
     ],
     "Event.document": "def document(self, attempts: bool=False) -> dict[str, object]",
     "Experiment": [
@@ -546,11 +570,13 @@
       "sampling: Sampling | None = None",
       "tolerance: int | None = None",
       "confidence: int | None = None",
-      "profile: ProfileCase | None = None"
+      "profile: ProfileCase | None = None",
+      "domains: tuple[Domain, ...] = ()"
     ],
     "Experiment.definition": "def definition(self, version: str | None=None) -> dict[str, object]",
     "Experiment.load": "@classmethod\ndef load(cls, path: str | Path, *, custom: frozenset[str]=frozenset()) -> Self",
     "Experiment.parse": "@classmethod\ndef parse(cls, value: object, *, custom: frozenset[str]=frozenset()) -> Self",
+    "Experiment.timed": "@property\ndef timed(self) -> bool",
     "Experiment.validate": "def validate(self, target: str, operations: Mapping[str, Capability], *, custom: frozenset[str]=frozenset(), evaluators: frozenset[str]=frozenset(), phases: Mapping[str, Phase] | None=None) -> None",
     "ExperimentStopped": [],
     "Exploration": [
@@ -598,7 +624,9 @@
       "end: int = 256",
       "limit: int = 1",
       "ms: int | None = None",
-      "value: str | None = None"
+      "value: str | None = None",
+      "domain: str | None = None",
+      "until: str | None = None"
     ],
     "Fault.parse": "@classmethod\ndef parse(cls, item: object, custom: frozenset[str]=frozenset(), legacy: bool=False) -> Self",
     "FaultContext": [
@@ -693,6 +721,7 @@
     "Session": [],
     "Session.attempt": "@property\ndef attempt(self) -> int | None",
     "Session.call": "async def call(self, name: str, action: Callable[[], Awaitable[T]], *, agent: str='agent') -> T",
+    "Session.clock": "@property\ndef clock(self) -> Clock",
     "Session.expose": "def expose(self, attempt: int, rule: int, applied: bool) -> None",
     "Session.gather": "async def gather(self, *works: Callable[[], Awaitable[T]]) -> list[T]",
     "Session.instrument": "def instrument(self, name: str, *, agent: str='agent') -> Callable[[Callable[P, Awaitable[T]]], Callable[P, Awaitable[T]]]",
@@ -763,8 +792,10 @@
       "Candidate",
       "Capability",
       "Check",
+      "Clock",
       "Decision",
       "Declaration",
+      "Domain",
       "Event",
       "Experiment",
       "ExperimentStopped",

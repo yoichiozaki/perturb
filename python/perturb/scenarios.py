@@ -462,6 +462,72 @@ async def outage(s: Session, *, fixed: bool) -> dict[str, int]:
     return {"refunds": len(ledger), "retries": attempts - 1}
 
 
+async def reconcile(s: Session, *, fixed: bool) -> dict[str, int]:
+    """A refund whose reply is lost while the payment service goes down with
+    its status check; the notification service stays up (ADR 0030).
+
+    After an unanswered refund the agent tells the customer it is checking.
+    The broken agent then checks the status three times a second apart, takes
+    the silence for a failed refund and refunds again every five seconds until
+    the payment service takes it. The fixed agent checks with exponential
+    backoff on the arm's clock until the service answers, then reconciles from
+    the status: it refunds again only when the status says the refund is
+    missing. The ledger posts every refund it receives.
+    """
+    ledger: list[str] = []
+
+    async def post() -> Receipt[bool]:
+        ledger.append("order-1")
+        return Receipt(True, True)
+
+    async def status() -> str:
+        return "refunded" if ledger else "missing"
+
+    async def tell() -> str:
+        return "sent"
+
+    async def notify() -> None:
+        try:
+            await s.call("notify", tell)
+            s.mark("notified")
+        except Injected:
+            s.mark("unnotified")
+
+    async def refund() -> bool:
+        wait = 5000
+        for _ in range(12):
+            try:
+                await s.write("issue_refund", post)
+                return True
+            except Injected:
+                await s.clock.sleep(wait)
+        return False
+
+    try:
+        await s.write("issue_refund", post)
+        s.mark("refunded")
+    except Injected:
+        s.mark("uncertain")
+        await notify()
+        state, wait = "", 1000
+        for _ in range(12 if fixed else 3):
+            try:
+                state = await s.read("refund_status", status)
+                break
+            except Injected:
+                await s.clock.sleep(wait)
+                wait = min(2 * wait, 60000) if fixed else wait
+        if state == "refunded":
+            s.mark("reconciled")
+        elif state == "missing" or not fixed:
+            s.mark("retrying")
+            s.mark("refunded" if await refund() else "handoff")
+        else:
+            s.mark("handoff")
+    await notify()
+    return {"refunds": len(ledger)}
+
+
 _TARGETS: dict[str, tuple[Workload, dict[str, Capability]]] = {
     "refund": (refund, {"lookup": "read", "status": "read", "issue_refund": "write"}),
     "rag": (rag, {"search": "read", "reason": "call"}),
@@ -476,6 +542,10 @@ _TARGETS: dict[str, tuple[Workload, dict[str, Capability]]] = {
     ),
     "stock": (stock, {"stock": "read", "hold": "write", "release": "write"}),
     "outage": (outage, {"issue_refund": "write", "model": "call"}),
+    "reconcile": (
+        reconcile,
+        {"issue_refund": "write", "refund_status": "read", "notify": "call"},
+    ),
 }
 
 

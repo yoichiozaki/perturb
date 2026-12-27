@@ -301,6 +301,7 @@ public sealed partial record Exploration(Experiment Design, string Variant, int 
             if (e.Stop is { } stop) w.WriteBoolean("stop", stop);
             if (e.Exposure is { } exposure) w.WriteString("exposure", exposure);
             if (e.Gather is { } gather) w.WriteBoolean("gather", gather);
+            if (e.Time is { } at) w.WriteNumber("time", at);
             w.WriteEndObject();
         }
         w.WriteEndArray();
@@ -376,7 +377,8 @@ public sealed partial class Runner
         List<Effect> effects = [.. automatic.Select(kind => new Effect(kind))];
         effects.AddRange(kinds.Select(kind => new Effect(kind, Offered: true)));
         foreach (var f in experiment.Faults)
-            if (!(automatic.Contains(f.Kind) && f.Ms is null && f.Value is null))
+            // An outage takes down a domain, not a call; a search places none.
+            if (f.Kind != "outage" && !(automatic.Contains(f.Kind) && f.Ms is null && f.Value is null))
                 effects.Add(new Effect(f.Kind, f.Ms, f.Value, f.Operation, f.Agent));
         return effects;
     }

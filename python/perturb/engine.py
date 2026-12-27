@@ -7,7 +7,7 @@ import os
 import platform
 import time
 from collections.abc import Awaitable, Callable, Coroutine, Iterable, Mapping
-from contextvars import ContextVar
+from contextvars import ContextVar, copy_context
 from dataclasses import dataclass, field, replace
 from functools import wraps
 from types import MappingProxyType
@@ -24,6 +24,7 @@ from typing import (
 )
 
 from .model import (
+    CLOCK_LIMIT,
     LEGACY,
     SDK_VERSION,
     V3,
@@ -106,6 +107,9 @@ class Event:
     # perturb.dev/v3alpha1 only: a call made inside a gather with another
     # member, where exploration can hold it with defer.
     gather: bool = False
+    # perturb.dev/v3alpha1 with domains only (ADR 0030): the arm's virtual
+    # clock, in milliseconds, when the event was recorded.
+    time: int | None = None
 
     def document(self, attempts: bool = False) -> dict[str, object]:
         doc: dict[str, object] = {
@@ -122,6 +126,8 @@ class Event:
                 doc["exposure"] = self.exposure
         if attempts and self.gather:
             doc["gather"] = True
+        if self.time is not None:
+            doc["time"] = self.time
         return doc
 
 
@@ -467,7 +473,8 @@ def _killed() -> bool:
 
 
 class _Schedule:
-    """One arm's rule counters, shared by dispatch and evidence verification."""
+    """One arm's rule counters, outages and virtual clock, shared by dispatch
+    and evidence verification."""
 
     def __init__(self, plan: Experiment, trial: int, enabled: bool):
         self._seed = plan.seed
@@ -480,6 +487,12 @@ class _Schedule:
         # v3alpha1 consumes a response_loss limit when the write commits, not
         # when it is called, so deferred writes cannot exceed it.
         self.at_commit = plan.api_version == V3
+        # The arm's virtual clock in milliseconds (ADR 0030), the outages that
+        # are down with the time each began, and those that ended.
+        self.clock = 0
+        self._members = {d.name: frozenset(d.operations) for d in plan.domains}
+        self.down: dict[int, int] = {}
+        self._over: set[int] = set()
 
     def enter(self, name: str, agent: str) -> list[tuple[int, Fault]]:
         self.calls += 1
@@ -518,6 +531,87 @@ class _Schedule:
             ),
             None,
         )
+
+    # Outages (ADR 0030). Each returns the transitions it makes, in the order
+    # they are recorded: (kind, rule index, virtual time).
+
+    def _release(self, idx: int) -> tuple[str, int, int]:
+        del self.down[idx]
+        self._over.add(idx)
+        return ("release", idx, self.clock)
+
+    def _begin(self) -> list[tuple[str, int, int]]:
+        """Begin each outage that is due: not yet begun, its mark recorded and
+        the arm's next call inside its window."""
+        begun = []
+        for idx, f in enumerate(self.faults):
+            if (
+                f.kind == "outage"
+                and idx not in self.down
+                and idx not in self._over
+                and (f.after is None or f.after in self.marks)
+                and f.start <= self.calls + 1 <= f.end
+            ):
+                self.down[idx] = self.clock
+                begun.append(("outage", idx, self.clock))
+        return begun
+
+    def opening(self) -> list[tuple[str, int, int]]:
+        """At the start of the arm."""
+        return self._begin()
+
+    def marked(self, name: str) -> list[tuple[str, int, int]]:
+        """After a mark: the outages it ends, then those it begins."""
+        self.marks.add(name)
+        ended = [
+            self._release(idx)
+            for idx in sorted(self.down)
+            if self.faults[idx].until == name
+        ]
+        return ended + self._begin()
+
+    def entering(self) -> list[tuple[str, int, int]]:
+        """Before a call: the outages whose window it leaves, then those whose
+        window it enters."""
+        ended = [
+            self._release(idx)
+            for idx in sorted(self.down)
+            if self.faults[idx].end < self.calls + 1
+        ]
+        return ended + self._begin()
+
+    def covering(self, name: str) -> int | None:
+        """The first outage that is down and takes down ``name``."""
+        return next(
+            (
+                idx
+                for idx in sorted(self.down)
+                if name in self._members[str(self.faults[idx].domain)]
+            ),
+            None,
+        )
+
+    def struck(self, idx: int) -> list[tuple[str, int, int]]:
+        """After an outage fails a call: its release if that was its last."""
+        if idx in self.down and self.hits[idx] >= self.faults[idx].limit:
+            return [self._release(idx)]
+        return []
+
+    def due(self) -> tuple[int, int] | None:
+        """The next timed release: (time, rule index), earliest first."""
+        return min(
+            (
+                (begun + int(self.faults[idx].ms or 0), idx)
+                for idx, begun in self.down.items()
+                if self.faults[idx].ms is not None
+            ),
+            default=None,
+        )
+
+    def lapse(self, at: int, idx: int) -> tuple[str, int, int]:
+        """Release a timed outage at its time, which ``due`` gave."""
+        self.clock = at
+        return self._release(idx)
 
 
 class _Facts:
@@ -592,6 +686,32 @@ class _Group:
         self._pump()
 
 
+class Clock:
+    """An arm's virtual clock, in milliseconds from the start of the arm (ADR
+    0030). Waiting on it advances it at once instead of waiting in real time,
+    so a five-minute outage fits in a test. A definition that declares domains
+    records its time on every event; a ``delay`` advances it too, and with
+    domains it does not wait in real time either. The arm deadline stays on
+    the real clock, and the virtual clock is never a latency."""
+
+    __slots__ = ("_session",)
+
+    def __init__(self, session: Session) -> None:
+        self._session = session
+
+    @property
+    def now(self) -> int:
+        return self._session._schedule.clock
+
+    async def sleep(self, ms: int) -> None:
+        """Advance the clock by ``ms`` (0 to 86,400,000), ending each outage
+        whose time is up on the way. Waiting outside an operation from a
+        gather member or a spawned task, or while one can run, is a host
+        defect: the arm ends as Infrastructure Error. A wait past 86,400,000
+        ms stops the arm."""
+        await self._session._sleep(ms)
+
+
 class Session:
     def __init__(
         self,
@@ -626,6 +746,10 @@ class Session:
         # Injections whose handler continued, by (attempt, rule): the index of
         # the inject event that waits for an adapter to report its exposure.
         self._open: dict[tuple[int, int], int] = {}
+        # Whether the running code is a spawned task, which cannot wait on the
+        # arm's clock outside an operation.
+        self._forked: ContextVar[bool] = ContextVar("forked", default=False)
+        self._transitions(self._schedule.opening())
 
     def spawn(
         self, work: Callable[[], Coroutine[object, object, T]]
@@ -633,7 +757,11 @@ class Session:
         self._guard()
         if len(self._children) + len(self._members) >= 256:
             self.stop()
-        task = asyncio.create_task(work())
+
+        # The task runs in a copy of the caller's context that marks it forked.
+        context = copy_context()
+        context.run(self._forked.set, True)
+        task = asyncio.create_task(work(), context=context)
         self._children.append(task)
         return task
 
@@ -702,6 +830,11 @@ class Session:
         """The run's seed. With :attr:`number` it lets a host seed a stand-in
         for a model or service, so that a record reproduces its draws."""
         return self._plan.seed
+
+    @property
+    def clock(self) -> Clock:
+        """The arm's virtual clock (ADR 0030)."""
+        return Clock(self)
 
     @property
     def operations(self) -> Mapping[str, Capability]:
@@ -814,8 +947,51 @@ class Session:
                 stop,
                 exposure,
                 gather,
+                self._schedule.clock if self._plan.timed else None,
             )
         )
+
+    def _transitions(self, made: list[tuple[str, int, int]]) -> None:
+        """Record the outages that began or ended (ADR 0030)."""
+        for kind, idx, _ in made:
+            self._emit(kind, str(self._schedule.faults[idx].domain), "perturb", idx + 1)
+
+    def _advance(self, ms: int) -> None:
+        """Advance the arm's clock, recording each timed release on the way.
+        Past the clock's limit the arm stops."""
+        target = self._schedule.clock + ms
+        if target > CLOCK_LIMIT:
+            self.stop()
+        while (due := self._schedule.due()) is not None and due[0] <= target:
+            self._transitions([self._schedule.lapse(*due)])
+        self._schedule.clock = target
+
+    async def _sleep(self, ms: int) -> None:
+        self._guard()
+        if (
+            not isinstance(ms, int)
+            or isinstance(ms, bool)
+            or not 0 <= ms <= CLOCK_LIMIT
+        ):
+            raise self._fail(
+                ValueError(f"Wait 0 to {CLOCK_LIMIT} virtual milliseconds")
+            )
+        # Outside an operation, other running work could record events before
+        # or after the wait, so the time of its events would depend on timing.
+        if not self._executing.get() and (
+            self._member.get() is not None
+            or self._forked.get()
+            or any(not t.done() for t in (*self._children, *self._members))
+        ):
+            raise self._fail(
+                RuntimeError(
+                    "Wait on the arm's clock outside an operation only when no "
+                    "spawned task or gather member can run"
+                )
+            )
+        self._advance(ms)
+        await asyncio.sleep(0)
+        self._guard()
 
     def _exposed(self, index: int, exposure: str) -> None:
         if self._schedule.at_commit:
@@ -847,7 +1023,7 @@ class Session:
         """Record a state that rules (``after``) and checks can refer to."""
         self._guard()
         self._emit("mark", label(name), label(agent))
-        self._schedule.marks.add(name)
+        self._transitions(self._schedule.marked(name))
 
     def note(self, name: str, *, agent: str = "agent") -> None:
         """Record a diagnostic observation. Rules and checks ignore notes, and
@@ -960,9 +1136,10 @@ class Session:
     ) -> None:
         """Let the other members of the group go first, releasing the lock so
         that they can. Outside a gather nothing else is in flight. The deferral
-        is applied when any event but a note was recorded while it waited: a
-        mark or an event of another call, an unknown effect included. Notes
-        never count, so observing cannot change exposure."""
+        is applied when any event but a note or an outage transition was
+        recorded while it waited: a mark or an event of another call, an
+        unknown effect included. Notes never count, so observing cannot change
+        exposure; a transition counts through the mark or call that caused it."""
         if member is None or not deferrals:
             return
         self._lock.release()
@@ -971,7 +1148,9 @@ class Session:
         await member[0].wait(member[1], "deferred")
         await self._lock.acquire()
         held[0] = True
-        if any(e.kind != "note" for e in self._events[start:]):
+        if any(
+            e.kind not in ("note", "outage", "release") for e in self._events[start:]
+        ):
             for index in deferrals:
                 self._exposed(index, "applied")
         self._guard()
@@ -990,6 +1169,7 @@ class Session:
         self._guard()
         if self._schedule.calls >= self._plan.max_calls or len(self._events) > 2028:
             self.stop()
+        self._transitions(self._schedule.entering())
         call = len(self._events) + 1
         token = self._executing.set(call)
         try:
@@ -1000,6 +1180,13 @@ class Session:
             self._emit("call", name, label(agent), gather=facts.concurrent)
             self._facts[len(self._events)] = facts
             rules = self._schedule.enter(name, agent)
+            # A call into a domain that is down fails before any rule acts.
+            down = self._schedule.covering(name)
+            if down is not None:
+                self._schedule.hits[down] += 1
+                self._emit("inject", "outage", agent, down + 1, call, True, "applied")
+                self._transitions(self._schedule.struck(down))
+                raise Injected("outage")
             # A deferral waits after every injection of the call, right before
             # the call ends: its action, its replacement or its injected failure.
             deferrals: list[int] = []
@@ -1053,7 +1240,8 @@ class Session:
                         )
                     self._open[(call, idx + 1)] = injection
                 elif f.ms is not None:
-                    await asyncio.sleep(f.ms / 1000)
+                    self._advance(f.ms)
+                    await asyncio.sleep(0 if self._plan.timed else f.ms / 1000)
                 elif f.value is not None:
                     await self._defer(member, held, deferrals)
                     if replacement is None:

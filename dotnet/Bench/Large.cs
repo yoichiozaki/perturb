@@ -48,7 +48,8 @@ internal static class Large
         // Mirrors PLAN_V3 in benchmarks/large.py: v3alpha1 adds call, stop and exposure to injections, so its densest
         // record injects on almost every event, and the workload reports every custom effect as ineffective, the
         // longest exposure. Each arm also reports the most facts an arm can hold, every slot at its maximum, and 31
-        // fact checks decide over them.
+        // fact checks decide over them. It declares a domain, so every event records the arm's virtual time, and the
+        // arm first waits until the clock has eight digits.
         var plan = runner.Parse(dense ? JsonSerializer.Serialize(new Dictionary<string, object>
         {
             ["apiVersion"] = Experiment.V3,
@@ -74,7 +75,8 @@ internal static class Large
                     ["source"] = new[] { 255, 255 },
                     ["value"] = new[] { 1_000_000, 1_000_000 }
                 }
-            }
+            },
+            ["domains"] = new Dictionary<string, string[]> { [new string('d', Long)] = [Post] }
         })
         // Mirrors PLAN in benchmarks/large.py.
         : JsonSerializer.Serialize(new Dictionary<string, object>
@@ -135,6 +137,7 @@ internal static class Large
             // which the engine stops admitting calls.
             List<(int Attempt, int Rule)> pending = [];
             Pending.Value = pending;
+            await trial.Clock.SleepAsync(86_399_999, cancellationToken);
             for (int i = 0; i < 113; i++)
             {
                 try

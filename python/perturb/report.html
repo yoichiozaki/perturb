@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <!-- CSP hashes cover the literal contents of the two executable scripts and style, with LF line endings. -->
-<meta http-equiv="Content-Security-Policy" content="default-src 'none'; base-uri 'none'; form-action 'none'; script-src 'sha256-sFb337aMZWuXnQCEek4c/nhZdYHvZafjKHGC+geaiig=' 'sha256-kqRE/hY9Sgp3tuDFPy4B1+B2C5VYNhaHdRqvUwKnFMc='; style-src 'sha256-Z6vdRJAkZ7p0sguhIZ+a1X8ybkCl8fFM0ABGTMKsj9k='">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; base-uri 'none'; form-action 'none'; script-src 'sha256-sFb337aMZWuXnQCEek4c/nhZdYHvZafjKHGC+geaiig=' 'sha256-WyXjd/0qi8KlZKalU8zulxkOwMm2hdqRBmj/WinOYKI='; style-src 'sha256-Z6vdRJAkZ7p0sguhIZ+a1X8ybkCl8fFM0ABGTMKsj9k='">
 <title>Experiment report · Perturb</title>
 <!--
 The visual design follows the Fluent 2 design system (https://fluent2.microsoft.design/).
@@ -405,7 +405,8 @@ li.diagnostic::after { background: var(--colorNeutralBackground1); border: 1px d
       <code>tokens</code> and <code>cost_micros</code> appear only when reported, in the scenario’s units.
     </p>
     <p class="note">
-      Trace numbers show order within one arm, not elapsed time. Follow possible propagation and recovery
+      Trace numbers show order within one arm, not elapsed time. A time (“at 1,000 ms”) is the arm’s virtual
+      clock in a definition that declares failure domains, not a latency. Follow possible propagation and recovery
       through recorded state marks and actor changes (→). A recovery mark does not imply a passed check.
       Only commit events confirm writes. Notes are diagnostics, such as a real provider error seen by an adapter;
       no rule or check reads them.
@@ -630,17 +631,19 @@ function trace(row, arm) {
     if (event.kind === "inject") injected = true;
     if (filter === "after" && !injected) continue;
     if (filter === "actor" && !changed) continue;
-    if (filter === "boundary" && !["commit", "unknown", "inject"].includes(event.kind)) continue;
+    if (filter === "boundary" && !["commit", "unknown", "inject", "outage", "release"].includes(event.kind)) continue;
     if (filter === "mark" && event.kind !== "mark") continue;
     const kind = event.kind === "mark" ? "State" : event.kind === "inject" ? `Inject #${event.rule}`
       : event.kind === "commit" ? "Commit" : event.kind === "unknown" ? "Unknown effect"
+      : event.kind === "outage" ? `Outage #${event.rule}` : event.kind === "release" ? `Release #${event.rule}`
       : event.kind === "note" ? "Note" : "Call";
     const milestone = event.kind === "mark" && ["recovered", "propagated", "handoff"].includes(event.name);
     const item = el("li", null, milestone ? "milestone" : event.kind === "note" ? "diagnostic" : event.kind);
     const actor = changed ? `${previous} → ${event.agent}` : event.agent;
     const meta = el("small", `${event.seq} · `);
     meta.append(el("strong", kind), ` · ${actor}`, event.call ? ` · call ${event.call}` : "",
-      event.exposure && event.exposure !== "applied" ? ` · ${event.exposure}` : "");
+      event.exposure && event.exposure !== "applied" ? ` · ${event.exposure}` : "",
+      event.time != null ? ` · at ${number.format(event.time)} ms` : "");
     item.append(meta, el("code", event.name));
     list.append(item);
   }

@@ -119,6 +119,12 @@ Public API changes, all additive: Python `ProfileCase`, `Experiment.profile` (th
 
 No definition, record shape, verdict or public API changes. Both `v3alpha1` readers now refuse a `defer` recorded as `applied` whose call commits, or records an unknown effect, with only notes and its own injections recorded since: nothing happened while it held its call, so it changed nothing (`R-ATTEMPT-2`, [ADR 0029](adr/0029-reference-interpreter.md)). A mark or any event of another call, an unknown effect included, makes a deferral applied, as before. No runtime writes the refused record, so only an edited record is affected. `v1` readers do not change.
 
+### Outages and virtual time (unreleased)
+
+`v1` definitions and records do not change; the schemas and both parsers refuse `domains`, `outage` rules and an event `time` outside `v3alpha1` ([ADR 0030](adr/0030-outages-and-virtual-time.md)). A `v3alpha1` definition without `domains` writes the same records as before, and its `delay` still waits in real time. One with `domains` records `time` on every event and `outage` and `release` events in its treatments, and its delays and waits take no real time, so a host that measured wall time across a `delay` sees none. `replay` appends ` at T` to every event of such a record; other records print as before. The HTML report labels transitions and shows the time. The readers' pre-decode allowance grew from eight to nine values per event. The experiment schema requires `operation` only for kinds other than `outage`.
+
+Public API changes, all additive: Python `Clock`, `Domain`, `Session.clock`, `Experiment.domains` (the last field) and `Experiment.timed`, the `Fault` fields `domain` and `until` (after `value`), and `Event.time` (after `gather`); C# `VirtualClock`, `Domain`, `Trial.Clock`, `Experiment.Domains`, `Experiment.Timed`, `Experiment.ClockLimit`, init-only `Fault.Domain` and `Fault.Until` (the constructor is unchanged), and `TraceEvent.Time`.
+
 ## Migrating from 0.1.0
 
 1. Old definitions run unchanged. A `v1alpha1` definition executes under v1 with the default 300,000 ms deadline and produces a v1 record. `perturb validate` marks it as legacy.

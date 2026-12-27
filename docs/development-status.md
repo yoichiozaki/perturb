@@ -506,9 +506,61 @@ Qualification: `python scripts/qualify.py` passed in 3,113 seconds in a fresh Wi
 
 Next test: theme 6 (#37), one outage across `issue_refund` and `refund_status` from a commit until release.
 
+1.16, first slice (#37, theme 6, slice A): outages of failure domains in virtual time ([ADR 0030](adr/0030-outages-and-virtual-time.md), [contract](../spec/contract.md#outages-and-virtual-time), [review](reviews/1.16.0.md)).
+
+Measured first:
+- The issue's negative control holds: [`reconcile-v1.json`](../experiments/domains/reconcile-v1.json) loses the refund's reply and fails the first status read with an independent `fail` rule (`limit: 1`). The broken agent's second read succeeds, it does not refund again, and both agents pass in both CLIs (exit 0). One rule per operation cannot state that payments and their status check fail together and then recover.
+- A `delay` waited in real time, 13.4 ms on average for 1 ms on Windows ([measurement](measurement.md)), so a thirty-second outage would have cost thirty seconds per arm.
+
+Decision:
+- A `v3alpha1` definition declares `domains` (up to 8 labels of up to 16 registered operations). An `outage` rule names one domain and begins at the arm's start, a call window or a mark; it ends at a mark (`until`), after `limit` failed calls, when the calls leave its window or after `ms` virtual milliseconds. It has no operation, agent, invocation, value or chance.
+- The runtime begins and ends outages only at five check points: the arm's start, after a mark, before a call, after an outage fails a call, and while the clock advances. Each transition is an `outage` or `release` event by `perturb`, so readers replay the same points.
+- A call into a down domain fails right after its `call` event with the lowest-numbered covering outage's injection (`stop`, `applied`). The call's other rules count it but do not act.
+- Each arm has a virtual clock, 0 to 86,400,000 ms. `delay` advances it; hosts wait with `session.clock.sleep` / `trial.Clock.SleepAsync`. With `domains` every event records `time`, and a delay only yields. Past the limit the arm stops. A wait outside an operation while a gather member or spawned task can run is a host defect, because the recorded times would then depend on scheduling. The deadline stays on the real clock.
+- No `TimeProvider` in C#: advancing one would fire every timer created from it, including the deadline's cancellation. Exploration places no outages and keeps the domains.
+
+Exit test: [`experiments/domains/reconcile.json`](../experiments/domains/reconcile.json) on the new built-in target `reconcile`. The first refund's reply is lost, and from the next call payments (`issue_refund`, `refund_status`) are down for 30,000 virtual ms while `notify` stays up. Broken: three status reads 1,000 ms apart, then a refund every 5,000 ms; payments come back at 30,000 and the refund at 33,000 posts a second one, `check-2` (exit 1). Fixed: it backs off from 1,000 ms, doubling, until the status answers at 31,000, and refunds once (exit 0). Both CLIs write identical records and print the same replay and dry run, and each run takes milliseconds of real time.
+
+Vectors ([`conformance/outage.json`](../conformance/outage.json), run by `test_outage.py`, `OutageTests` and `compare.py` `verify_outage()`):
+- 4 definitions with their canonical forms;
+- 30 definitions both parsers refuse, of which the schema refuses all but 4 that need relations between fields;
+- 1 definition binding refuses (a domain names an unregistered operation);
+- 13 runs both runtimes write byte for byte: the exit test with both agents, untimed, `v1`, an outage ended by a mark, by its limit and by its window, a release during a delay, a mark that ends one outage and begins another, one from the arm's start, two trials, one that begins between calls and a release during a deferred call's delay;
+- 38 forgeries both readers and both CLIs refuse;
+- byte-identical explorations of the exit test.
+
+Found while building it:
+- The C# `explore.json` writer serialized evidence rows by hand and dropped `time`, so its own reader refused the file. It now writes `time`, and the explorations are byte-identical.
+- The Python exploration reader refused a design with `domains`.
+- The reader's check that a call's window transitions precede it never decided alone: every outage in the first vectors began at a mark. The `between-calls` run and the `unstruck-outage-dropped` forgery now make it the only defence, and its mutation control is caught.
+- The C# converter on `TraceEvent.Time` is what refuses `"time": null`, which Python refuses as an unexpected field; the forgery `time-null-in-untimed` pins it.
+- The densest `v3alpha1` record of `conformance/limits.py` now states an eight-digit time on all 409,600 events: 97,753,464 bytes (93.2 MiB, 97% of the limit), identical between the SDKs. Its 3,217,534 commas fit the earlier allowance too, but a timed injection has eight values between its fields, so the allowance is now nine per event.
+
+Code review (a separate reviewer, before the commit) found three forged records both readers accepted, and two races in the C# runtime that could write records the fixed readers refuse:
+- The readers never advanced the clock at a `delay`, so a record could drop the releases the delay passed and keep later times flat. They now owe those releases right after the injection, each at its own time, and refuse a later event before the delay's end (`delay-cut-short`, `delay-release-dropped`). C# recorded a delay's injection and advanced the clock under two separate locks, so a mark on a forked thread could fall between them; both now happen under one lock.
+- Time could pass between a call and its injections: a record could move a release between a call that an outage failed and its injection. Readers now require the outage injection right after the struck call, and a still clock until a call's injections are recorded unless the last was a custom effect, whose handler may wait (`release-inside-struck-call`, `mark-before-outage-failure`, `injection-later-than-call`). C# recorded the struck call's injection outside the lock of its `call` event, so a mark with `until` on another thread could release the outage in between; it is now recorded under the same lock.
+- A release passed by a call's own delay cleared the readers' record of an unproven applied deferral, so a forged `applied` was accepted. Transitions no longer count for `R-ATTEMPT-2`, in the runtimes or the readers; a transition during a hold always comes with the mark or the other call's event that made it, so no run changes (`defer-applied-by-release`, on the new `defer-and-delay` run).
+- The `time-backwards` forgery now changes a mark after a commit, because the still clock refused the earlier one too and its mutation control survived.
+
+Negative controls: `reconcile-v1.json` above, and 51 new mutation controls, all caught (25 Python, 26 C#: begin and end rules, covering, the clock limit, the wait refusals, the recorded time, every reader replay rule including the delay's releases and end, the still clock and the struck call, transitions left out of deferrals, the parser's domain and chance rules, the fixed agent's back-off, and the C# `time` converter), 223 in total (110 Python, 113 C#). Making a runtime's deferral count transitions again is an equivalent mutant, so it has no control.
+
+Tests: 1,067 Python, 994 C#. The HTML report labels transitions and shows the time; its script hash in the content security policy changed.
+
+No live model ran, and no money or message moved.
+
+Qualification: QUALIFIED
+
+Limits:
+- Waits outside operations are refused while other tasks can run; a discrete-event scheduler for gather members and spawned tasks is a later slice.
+- Late completions, an outage `chance`, per-agent outages and outages in exploration are not modelled.
+- The clock reaches no timer inside a vendor SDK, an HTTP client or the operating system.
+- The reference interpreter does not cover outages or virtual time.
+
+Next test: theme 8 (#39). A2A `task_failed_after_commit`: the broken orchestrator refunds again, the fixed one reconciles through `GetTask`, and 1.x `task_failed`, which never sends the message, is the negative control.
+
 ## Resume here
 
-1. Read [AGENTS.md](../AGENTS.md), the [known limitations](known-limitations.md), the [1.0.0 reviews](reviews/1.0.0.md) and the review logs for [1.1](reviews/1.1.0.md), [1.2](reviews/1.2.0.md), [1.3](reviews/1.3.0.md), [1.4](reviews/1.4.0.md), [1.5](reviews/1.5.0.md), [1.6](reviews/1.6.0.md), [1.7](reviews/1.7.0.md), [1.8](reviews/1.8.0.md), [1.9](reviews/1.9.0.md), [1.10](reviews/1.10.0.md), [1.11](reviews/1.11.0.md), [1.12](reviews/1.12.0.md), [1.14](reviews/1.14.0.md) and [1.15](reviews/1.15.0.md), and the [2.0 roadmap review](reviews/2.0.0-roadmap.md).
+1. Read [AGENTS.md](../AGENTS.md), the [known limitations](known-limitations.md), the [1.0.0 reviews](reviews/1.0.0.md) and the review logs for [1.1](reviews/1.1.0.md), [1.2](reviews/1.2.0.md), [1.3](reviews/1.3.0.md), [1.4](reviews/1.4.0.md), [1.5](reviews/1.5.0.md), [1.6](reviews/1.6.0.md), [1.7](reviews/1.7.0.md), [1.8](reviews/1.8.0.md), [1.9](reviews/1.9.0.md), [1.10](reviews/1.10.0.md), [1.11](reviews/1.11.0.md), [1.12](reviews/1.12.0.md), [1.14](reviews/1.14.0.md), [1.15](reviews/1.15.0.md) and [1.16](reviews/1.16.0.md), and the [2.0 roadmap review](reviews/2.0.0-roadmap.md).
 2. Run `python scripts/qualify.py` from a virtual environment. Every gate must pass before a commit. If your pip configuration delays new releases (for example `uploaded-prior-to`), set `PIP_CONFIG_FILE` to the null device for the run: the locks pin exact artifacts by hash.
 3. For a [live batch](integrations.md#live-batches), commit first, then use `integrations/agents/live.py` with fresh output per host and deployment. Review the records before adding them to `integrations/agents/results` and regenerate the tables with `integrations/agents/table.py --write README.md docs/integrations.md`.
 4. Pick the next roadmap item and write its exit test first.

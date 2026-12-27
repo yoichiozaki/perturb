@@ -1,0 +1,17 @@
+{
+  "apiVersion": "perturb.dev/v1",
+  "name": "reconcile-independent-rules",
+  "target": "reconcile",
+  "hypothesis": "When a refund's reply is lost and its first status check fails, the refund posts once.",
+  "trials": 1,
+  "seed": 37,
+  "faults": [
+    {"kind":"response_loss","operation":"issue_refund","invocation":1},
+    {"kind":"fail","operation":"refund_status","limit":1}
+  ],
+  "checks": [
+    {"kind":"min","metric":"refunds","limit":1},
+    {"kind":"max","metric":"refunds","limit":1},
+    {"kind":"require","event":"notified"}
+  ]
+}

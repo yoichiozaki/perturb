@@ -77,10 +77,15 @@ public sealed partial class ScenarioRegistry
                     $"{string.Join(", ", fixedOperations.Select(o => $"{o.Key} ({o.Value.ToString().ToLowerInvariant()})"))}; " +
                     "register exactly those.");
         }
+        foreach (var domain in experiment.Domains)
+            foreach (var member in domain.Operations)
+                if (!target.Operations.ContainsKey(member))
+                    throw new FormatException($"Domain '{domain.Name}' names '{member}'; register that operation before running.");
         int n = 0;
         foreach (var fault in experiment.Faults)
         {
             ++n;
+            if (fault.Kind == "outage") continue;
             if (!target.Operations.TryGetValue(fault.Operation, out var operation))
                 throw new FormatException($"Fault {n} targets '{fault.Operation}'; register that operation before running.");
             if (fault.Kind == "response_loss" && operation != OperationKind.Write)

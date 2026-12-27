@@ -305,7 +305,7 @@ def _ordered(definition: dict[str, object]) -> dict[str, object]:
     head = {k: definition[k] for k in order.split() if k in definition}
     tail: dict[str, object] = {
         k: definition[k]
-        for k in ("facts", "sampling", "tolerance", "confidence")
+        for k in ("facts", "sampling", "tolerance", "confidence", "domains")
         if k in definition
     }
     return {
@@ -528,6 +528,9 @@ def _effects(plan: Experiment, kinds: Sequence[str]) -> list[_Effect]:
     effects = [_Effect(k) for k in (*_SIGNALS, "defer")]
     effects += [_Effect(k, offered=True) for k in kinds]
     for f in plan.faults:
+        if f.kind == "outage":
+            # An outage takes down a domain, not a call; a search places none.
+            continue
         if not (f.kind in (*_SIGNALS, "defer") and f.ms is None and f.value is None):
             effects.append(_Effect(f.kind, f.ms, f.value, f.operation, f.agent))
     return effects

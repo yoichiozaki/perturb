@@ -370,6 +370,7 @@ def main() -> int:
                                 else ()
                             ),
                             *(("gather",) if e.gather else ()),
+                            *(("at", e.time) if e.time is not None else ()),
                         )
                     for n, f in enumerate(row.facts, 1):
                         print(
@@ -605,6 +606,20 @@ def _plan(plan: Experiment) -> list[str]:
         f"{plan.deadline_ms} ms per arm"
     ]
     for n, f in enumerate(plan.faults, 1):
+        if f.kind == "outage":
+            members = next(d.operations for d in plan.domains if d.name == f.domain)
+            when = [f"calls {f.start}..{f.end}", f"at most {f.limit} failed calls"]
+            if f.after:
+                when.append(f"after mark {f.after}")
+            if f.until:
+                when.append(f"until mark {f.until}")
+            if f.ms:
+                when.append(f"for {f.ms} virtual ms")
+            lines.append(
+                f"  fault {n}: outage of {f.domain} ({', '.join(members)}); "
+                + ", ".join(when)
+            )
+            continue
         where = f.operation + (f" by {f.agent}" if f.agent else "")
         when = [
             f"invocation {f.invocation}" if f.invocation else "every invocation",
@@ -623,6 +638,11 @@ def _plan(plan: Experiment) -> list[str]:
     for n, c in enumerate(plan.checks, 1):
         detail = {k: v for k, v in vars(c).items() if v is not None and k != "kind"}
         lines.append(f"  check {n}: {c.kind} {json.dumps(detail)}")
+    if plan.timed:
+        lines.append(
+            "  virtual time: delays and waits advance each arm's clock without "
+            "waiting, and every event records it"
+        )
     lines.extend(_sampling(plan))
     return lines
 

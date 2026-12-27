@@ -55,10 +55,13 @@ async def scenario(session: Session) -> dict[str, int]:
 # reports every custom effect as ineffective, the longest exposure, so each
 # treatment is Not Exercised with all fifteen rules unexposed. Each arm also
 # reports the most facts an arm can hold, 64, every slot at its maximum, and 31
-# fact checks decide over them (ADR 0026).
+# fact checks decide over them (ADR 0026). It declares a domain, so every event
+# records the arm's virtual time, and the arm first waits until the clock has
+# eight digits (ADR 0030).
 KINDS = tuple(f"kind{i:02d}".ljust(LONG, "k") for i in range(15))
 POST = "p" * LONG
 ROLE = "f" * LONG
+LATE = 86_399_999
 FACT = Fact(
     ROLE, subject=255, value=1_000_000, revision=255, actor=255, unit=255, source=255
 )
@@ -88,6 +91,7 @@ PLAN_V3 = Experiment.parse(
                 "value": [1_000_000, 1_000_000],
             }
         ],
+        "domains": {"d" * LONG: [POST]},
     },
     custom=frozenset(KINDS),
 )
@@ -110,6 +114,7 @@ async def scenario_v3(session: Session) -> dict[str, int]:
     # under the 2,028-event threshold at which the engine stops admitting calls.
     pending: list[tuple[int, int]] = []
     _PENDING.set(pending)
+    await session.clock.sleep(LATE)
     for _ in range(113):
         try:
             await session.write(POST, posting, agent="a" * LONG)

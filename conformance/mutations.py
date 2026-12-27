@@ -151,10 +151,10 @@ SHARED = [
 
 
 def _oracle_tests():
-    """The C# tests check_dotnet selects: 437 written by hand, plus ScriptTests'
+    """The C# tests check_dotnet selects: 535 written by hand, plus ScriptTests'
     record per case, refusal per forgery and refund golden trace."""
     cases = json.loads((ROOT / "conformance/oracle.json").read_bytes())["cases"]
-    return 437 + len(cases) + sum(len(c["forgeries"]) for c in cases) + 1
+    return 535 + len(cases) + sum(len(c["forgeries"]) for c in cases) + 1
 
 
 ORACLE_TESTS = _oracle_tests()
@@ -198,8 +198,8 @@ def check():
         ),
         (
             "engine.py",
-            'if any(e.kind != "note" for e in self._events[start:]):',
-            "if True:",
+            'e.kind not in ("note", "outage", "release") for e in self._events[start:]',
+            "True for e in [None]",
         ),
         ("reporting.py", 'and event.exposure != "applied"', "and False"),
         (
@@ -395,6 +395,110 @@ def check():
             'if False:\n        raise ValueError(\n            f"Profile',
         ),
         ("semantics.py", 'Decision(False, "post-count")', "decisions[posting]"),
+        # Outages in virtual time (ADR 0030): when an outage begins, the calls
+        # it fails, each way it ends, the clock and its refusals, and the
+        # reader's replay of each.
+        (
+            "engine.py",
+            "            if down is not None:\n                self._schedule.hits[down] += 1",
+            "            if down is not None and down < 0:\n"
+            "                self._schedule.hits[down] += 1",
+        ),
+        (
+            "engine.py",
+            "if self.faults[idx].until == name",
+            "if self.faults[idx].until == name and idx < 0",
+        ),
+        (
+            "engine.py",
+            "if self.faults[idx].end < self.calls + 1",
+            "if self.faults[idx].end < self.calls",
+        ),
+        (
+            "engine.py",
+            "self.hits[idx] >= self.faults[idx].limit:",
+            "self.hits[idx] > self.faults[idx].limit:",
+        ),
+        (
+            "engine.py",
+            "and f.start <= self.calls + 1 <= f.end",
+            "and f.start <= self.calls <= f.end",
+        ),
+        (
+            "engine.py",
+            "is not None and due[0] <= target:",
+            "is not None and due[0] < target:",
+        ),
+        (
+            "engine.py",
+            "or any(not t.done() for t in (*self._children, *self._members))",
+            "or False",
+        ),
+        ("engine.py", "if target > CLOCK_LIMIT:", "if target < 0:"),
+        ("engine.py", "not 0 <= ms <= CLOCK_LIMIT", "not -1 <= ms <= CLOCK_LIMIT"),
+        (
+            "engine.py",
+            "self._schedule.clock if self._plan.timed else None,",
+            "self._schedule.clock,",
+        ),
+        (
+            "reporting.py",
+            "if due is not None and due[0] <= time:",
+            "if due is not None and due[0] < time:",
+        ),
+        ("reporting.py", "if not before and schedule.entering():", "if False:"),
+        ("reporting.py", "if time < schedule.clock:", "if time < 0:"),
+        ("reporting.py", "event.agent, event.time) != (", "event.agent, at) != ("),
+        (
+            "reporting.py",
+            "pending, losses[current] = [down], []",
+            "pending, losses[current] = [], []",
+        ),
+        ("reporting.py", "queue = schedule.struck(index)", "schedule.struck(index)"),
+        # A delay advances the clock in replay, time stands still in a call
+        # until its injections, a struck call fails at once, and transitions
+        # never count as another call's event for a deferral.
+        ("reporting.py", "if time < floor:", "if False:"),
+        (
+            "reporting.py",
+            "queue.append(schedule.lapse(*due))",
+            "schedule.lapse(*due)",
+        ),
+        (
+            "reporting.py",
+            "if still and not queue and time != schedule.clock:",
+            "if False:",
+        ),
+        (
+            "reporting.py",
+            'if strike and (event.kind, event.call) != ("inject", current):',
+            "if False:",
+        ),
+        (
+            "reporting.py",
+            "transition(event, queue.pop(0))",
+            "transition(event, queue.pop(0)); quiet.clear()",
+        ),
+        (
+            "model.py",
+            "if after is not None and after == until:",
+            "if after is not None and after == until and start < 0:",
+        ),
+        (
+            "model.py",
+            'if f.kind == "outage" and f.domain not in names:',
+            'if f.kind == "outage" and f.domain is None:',
+        ),
+        (
+            "model.py",
+            'if integer(obj.get("chance", 10000), 0, 10000) != 10000:',
+            'if integer(obj.get("chance", 10000), 0, 10000) < 0:',
+        ),
+        (
+            "scenarios.py",
+            "wait = min(2 * wait, 60000) if fixed else wait",
+            "wait = min(wait, 60000) if fixed else wait",
+        ),
         *(python for _, python, _ in SHARED),
     ]
     with TemporaryDirectory() as scratch:
@@ -422,6 +526,7 @@ def check():
                     str(ROOT / "python/tests/test_boundary.py"),
                     str(ROOT / "python/tests/test_facts.py"),
                     str(ROOT / "python/tests/test_sampling.py"),
+                    str(ROOT / "python/tests/test_outage.py"),
                     str(ROOT / "python/tests/test_profiles.py"),
                     str(ROOT / "python/tests/test_statistics.py"),
                     str(ROOT / "python/tests/test_oracle.py"),
@@ -500,7 +605,7 @@ def check_dotnet():
         ),
         (
             "Trial.cs",
-            'if (events.Skip(start).Any(e => e.Kind != "note"))',
+            'if (events.Skip(start).Any(e => e.Kind is not ("note" or "outage" or "release")))',
             "if (start >= 0)",
         ),
         (
@@ -565,7 +670,11 @@ def check_dotnet():
             "if (e.Gather != null && e.Seq < 0)",
         ),
         # A record never writes null, so a stated field cannot be null.
-        ("Trial.cs", "[JsonConverter(typeof(Stated.Integer))]", ""),
+        (
+            "Trial.cs",
+            "[JsonConverter(typeof(Stated.Integer))]\n    public int? Call",
+            "public int? Call",
+        ),
         (
             "ExplorationReader.cs",
             "Result[] rows = n == 0 ? controls",
@@ -795,6 +904,125 @@ def check_dotnet():
             "Semantic.Profiles.Where(p => Semantic.Resolve(p).Simulate != null)",
             "Semantic.Profiles",
         ),
+        # Outages in virtual time (ADR 0030): when an outage begins, the calls
+        # it fails, each way it ends, the clock and its refusals, and the
+        # reader's replay of each.
+        (
+            "Trial.cs",
+            "if (schedule.Covering(operation) is not int down) return",
+            "if (schedule.Covering(operation) is not int down || down >= 0) return",
+        ),
+        (
+            "Trial.cs",
+            "Where(i => rules[i].Until == name)",
+            "Where(i => rules[i].Until == name && i < 0)",
+        ),
+        (
+            "Trial.cs",
+            "Where(i => rules[i].End < Calls + 1)",
+            "Where(i => rules[i].End < Calls)",
+        ),
+        (
+            "Trial.cs",
+            "Applications[index] >= rules[index].Limit",
+            "Applications[index] > rules[index].Limit",
+        ),
+        (
+            "Trial.cs",
+            "f.Start <= Calls + 1 && Calls + 1 <= f.End",
+            "f.Start <= Calls && Calls <= f.End",
+        ),
+        ("Trial.cs", "due.Time <= target", "due.Time < target"),
+        (
+            "Trial.cs",
+            "running = children.Any(t => !t.IsCompleted) || memberTasks.Any(t => !t.IsCompleted);",
+            "running = children.Count < 0;",
+        ),
+        (
+            "Trial.cs",
+            "if (target > Experiment.ClockLimit) Stop();",
+            "if (target < 0) Stop();",
+        ),
+        (
+            "Trial.cs",
+            "if (milliseconds is < 0 or > Experiment.ClockLimit)",
+            "if (milliseconds is < -1 or > Experiment.ClockLimit)",
+        ),
+        (
+            "Trial.cs",
+            "events.Add(experiment.Timed ? e with { Time = schedule.Clock } : e);",
+            "events.Add(e with { Time = schedule.Clock });",
+        ),
+        (
+            "Run.cs",
+            "if (schedule.Due() is { } lapse && lapse.Time <= time)",
+            "if (schedule.Due() is { } lapse && lapse.Time < time)",
+        ),
+        (
+            "Run.cs",
+            "if (before == 0 && schedule.Entering().Count != 0)",
+            "if (before < 0 && schedule.Entering().Count != 0)",
+        ),
+        ("Run.cs", "if (time < schedule.Clock) throw", "if (time < 0) throw"),
+        (
+            "Run.cs",
+            '|| e.Agent != "perturb" || e.Time != made.Time)',
+            '|| e.Agent != "perturb")',
+        ),
+        (
+            "Run.cs",
+            "if (schedule.Covering(e.Name) is int down)",
+            "if (schedule.Covering(e.Name) is int down && down < 0)",
+        ),
+        (
+            "Run.cs",
+            'if (rule.Kind == "outage") queue = new(schedule.Struck(index));',
+            'if (rule.Kind == "outage") schedule.Struck(index);',
+        ),
+        ("Run.cs", "if (time < reached) throw", "if (time < -1) throw"),
+        (
+            "Run.cs",
+            "queue.Enqueue(schedule.Lapse(passed.Time, passed.Rule));",
+            "schedule.Lapse(passed.Time, passed.Rule);",
+        ),
+        (
+            "Run.cs",
+            "if (still && queue.Count == 0 && time != schedule.Clock)",
+            "if (still && queue.Count < 0 && time != schedule.Clock)",
+        ),
+        (
+            "Run.cs",
+            'if (strike && (e.Kind != "inject" || e.Call != current))',
+            "if (strike && current < 0)",
+        ),
+        ("Run.cs", "Transition(e, next);", "Transition(e, next);\n quiet.Clear();"),
+        (
+            "Experiment.cs",
+            "if (after is not null && after == until) throw",
+            "if (after is not null && after == until && start < 0) throw",
+        ),
+        (
+            "Experiment.cs",
+            'if (faults[i].Kind == "outage" && !domains.Any(d => d.Name == faults[i].Domain))',
+            'if (faults[i].Kind == "outage" && faults[i].Domain is null)',
+        ),
+        (
+            "Experiment.cs",
+            'if (Number(item, "chance", 0, 10000, 10000) != 10000)',
+            'if (Number(item, "chance", 0, 10000, 10000) < 0)',
+        ),
+        (
+            "Additional.cs",
+            "if (reconcile) wait = Math.Min(2 * wait, 60000);",
+            "if (reconcile) wait = Math.Min(wait, 60000);",
+        ),
+        # A record never writes null: an untimed record's "time": null is a
+        # forgery, which the converter refuses and Python's field check too.
+        (
+            "Trial.cs",
+            "[JsonConverter(typeof(Stated.Integer))]\n    public int? Time",
+            "public int? Time",
+        ),
         *(dotnet for _, _, dotnet in SHARED),
     ]
     with TemporaryDirectory() as scratch:
@@ -823,6 +1051,9 @@ def check_dotnet():
             "conformance/boundary.json",
             "conformance/facts.json",
             "conformance/sampling.json",
+            "conformance/outage.json",
+            "experiments/domains/reconcile.json",
+            "experiments/domains/reconcile-v1.json",
             "conformance/assurance.json",
             "conformance/profiles.json",
             "conformance/semantic-refund.json",
@@ -854,7 +1085,7 @@ def check_dotnet():
                     "-c",
                     "Release",
                     "--filter",
-                    "FullyQualifiedName~RefundReconcilesAnActualLostAcknowledgement|FullyQualifiedName~WrongPredicateFailsOnlySupportAndQueueDriftFailsOnlyPair|FullyQualifiedName~GlobalApprovalAndOnePostingCannotDistinguishWrongSubject|FullyQualifiedName~AttemptTests|FullyQualifiedName~PhaseTests|FullyQualifiedName~PortTests|FullyQualifiedName~BoundaryTests|FullyQualifiedName~FactsTests|FullyQualifiedName~SamplingTests|FullyQualifiedName~ProfileTests|FullyQualifiedName~StatisticsTests|FullyQualifiedName~ScriptTests",
+                    "FullyQualifiedName~RefundReconcilesAnActualLostAcknowledgement|FullyQualifiedName~WrongPredicateFailsOnlySupportAndQueueDriftFailsOnlyPair|FullyQualifiedName~GlobalApprovalAndOnePostingCannotDistinguishWrongSubject|FullyQualifiedName~AttemptTests|FullyQualifiedName~PhaseTests|FullyQualifiedName~PortTests|FullyQualifiedName~BoundaryTests|FullyQualifiedName~FactsTests|FullyQualifiedName~SamplingTests|FullyQualifiedName~OutageTests|FullyQualifiedName~ProfileTests|FullyQualifiedName~StatisticsTests|FullyQualifiedName~ScriptTests",
                     "--logger",
                     "trx;LogFileName=oracle.trx",
                     "--results-directory",
