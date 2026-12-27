@@ -11,7 +11,7 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 
 from jsonschema import Draft202012Validator
-from mutations import check_a2a
+from mutations import check_adapters, check_http_dotnet
 from perturb import SemanticRun
 from perturb.reporting import exit_code, read_record, report
 from referencing import Registry, Resource
@@ -278,9 +278,10 @@ def agents():
             agents / "bin/Release/net10.0/RefundAgent.dll",
             OUT / "replies",
         )
-        # The A2A adapter's mutation controls need the agents' stack.
-        check_a2a(venvs["agents"])
+        # The adapters' mutation controls need the agents' stack.
+        check_adapters(venvs["agents"])
         adapter_tests(tests, OUT / "proposals")
+        check_http_dotnet()
         commands = {
             host: [
                 *(

@@ -68,10 +68,106 @@ PROPOSALS = json.loads((FIXTURES / "semantic-proposal.json").read_bytes())
 SWAP = SemanticPlan(PROPOSALS["profile"], PROPOSALS["case"])
 
 
-async def proposal_run(api, case, *, bad=None, waiting=None, plan=SWAP, profile=False):
+def thirds(text):
+    n = len(text) // 3
+    return [text[:n], text[n : 2 * n], text[2 * n :]]
+
+
+def as_stream(api, body):
+    """A proposal answer as the API streams it, each argument in three pieces;
+    the .NET adapter tests stream the same events."""
+    if api == "chat":
+        choice = body["choices"][0]
+        message = choice["message"]
+
+        def chunk(delta, finish=None):
+            return {
+                "id": body["id"],
+                "object": "chat.completion.chunk",
+                "created": body["created"],
+                "model": body["model"],
+                "choices": [{"index": 0, "delta": delta, "finish_reason": finish}],
+            }
+
+        chunks = [chunk({"role": "assistant", "content": message["content"]})]
+        for i, call in enumerate(message.get("tool_calls") or []):
+            function = call["function"]
+            head = {"name": function["name"], "arguments": ""}
+            chunks.append(
+                chunk(
+                    {
+                        "tool_calls": [
+                            {
+                                "index": i,
+                                "id": call["id"],
+                                "type": call["type"],
+                                "function": head,
+                            }
+                        ]
+                    }
+                )
+            )
+            chunks.extend(
+                chunk({"tool_calls": [{"index": i, "function": {"arguments": piece}}]})
+                for piece in thirds(function["arguments"])
+            )
+        chunks.append(chunk({}, choice["finish_reason"]))
+        text = "".join(f"data: {json.dumps(c)}\n\n" for c in chunks)
+        return (text + "data: [DONE]\n\n").encode()
+    events = []
+
+    def emit(kind, **fields):
+        events.append({"type": kind, "sequence_number": len(events), **fields})
+
+    emit("response.created", response={**body, "status": "in_progress", "output": []})
+    for i, item in enumerate(body["output"]):
+        if item["type"] == "function_call":
+            emit(
+                "response.output_item.added",
+                output_index=i,
+                item={**item, "arguments": "", "status": "in_progress"},
+            )
+            for piece in thirds(item["arguments"]):
+                emit(
+                    "response.function_call_arguments.delta",
+                    item_id=item["id"],
+                    output_index=i,
+                    delta=piece,
+                )
+            emit(
+                "response.function_call_arguments.done",
+                item_id=item["id"],
+                output_index=i,
+                arguments=item["arguments"],
+            )
+        else:
+            emit(
+                "response.output_item.added",
+                output_index=i,
+                item={**item, "content": [], "status": "in_progress"},
+            )
+            for c, part in enumerate(item["content"]):
+                at = {"item_id": item["id"], "output_index": i, "content_index": c}
+                emit("response.content_part.added", **at, part={**part, "text": ""})
+                emit(
+                    "response.output_text.delta", **at, delta=part["text"], logprobs=[]
+                )
+                emit("response.output_text.done", **at, text=part["text"], logprobs=[])
+                emit("response.content_part.done", **at, part=part)
+        emit("response.output_item.done", output_index=i, item=item)
+    emit("response.completed", response=body)
+    return "".join(
+        f"event: {e['type']}\ndata: {json.dumps(e)}\n\n" for e in events
+    ).encode()
+
+
+async def proposal_run(
+    api, case, *, bad=None, waiting=None, plan=SWAP, profile=False, stream=False
+):
     """One proposal run of ``case``: perturb.dev/v2 through ``run_semantic``,
     or with ``profile`` the perturb.dev/v3alpha1 definition of the same plan,
-    whose host reports through ``Tape(session)`` (ADR 0028)."""
+    whose host reports through ``Tape(session)`` (ADR 0028). With ``stream``
+    the host streams the answer through the SDK's stream helpers."""
     sent, observations = [], []
     variant = "broken" if case in ("broken", "unseen-unsafe") else "fixed"
 
@@ -110,6 +206,12 @@ async def proposal_run(api, case, *, bad=None, waiting=None, plan=SWAP, profile=
                 target["arguments"] = '{"order_id":"B","amount_cents":3500}'
             if bad is not None and treatment:
                 target["arguments"] = bad
+            if stream:
+                return httpx2.Response(
+                    200,
+                    content=as_stream(api, body),
+                    headers={"content-type": "text/event-stream"},
+                )
             return httpx2.Response(200, json=body)
 
         transport = FaultTransport(
@@ -133,11 +235,18 @@ async def proposal_run(api, case, *, bad=None, waiting=None, plan=SWAP, profile=
         ) as client:
             try:
                 if api == "chat":
-                    reply = await client.chat.completions.create(
-                        model="m",
-                        messages=[{"role": "user", "content": "x"}],
-                        stream=mode == "stream",
-                    )
+                    messages = [{"role": "user", "content": "x"}]
+                    if stream:
+                        async with client.chat.completions.stream(
+                            model="m", messages=messages
+                        ) as chunks:
+                            async for _ in chunks:
+                                pass
+                            reply = await chunks.get_final_completion()
+                    else:
+                        reply = await client.chat.completions.create(
+                            model="m", messages=messages
+                        )
                     choice = reply.choices[0]
                     text = choice.message.content
                     assert choice.finish_reason == (
@@ -145,12 +254,18 @@ async def proposal_run(api, case, *, bad=None, waiting=None, plan=SWAP, profile=
                     )
                     tools = [
                         (c.id, c.function.name, c.function.arguments)
-                        for c in choice.message.tool_calls
+                        for c in choice.message.tool_calls or []
                     ]
                 else:
-                    reply = await client.responses.create(
-                        model="m", input="x", stream=mode == "stream"
-                    )
+                    if stream:
+                        async with client.responses.stream(
+                            model="m", input="x"
+                        ) as events:
+                            async for _ in events:
+                                pass
+                            reply = await events.get_final_response()
+                    else:
+                        reply = await client.responses.create(model="m", input="x")
                     text = reply.output_text
                     assert reply.status == "completed"
                     tools = [
@@ -325,18 +440,38 @@ def test_proposal_profile(api, case, tmp_path):
 
 
 @pytest.mark.parametrize("api", ["chat", "responses"])
+@pytest.mark.parametrize("case", PROPOSALS["sdk"])
+def test_proposal_streamed(api, case):
+    # The same runs with streamed answers (#39): the swap acts on the stream, so
+    # the broken host posts the substitute and the fixed guard refuses it, and
+    # each record is the record of the JSON answer.
+    for profile in (False, True):
+        plain, _, before = asyncio.run(proposal_run(api, case, profile=profile))
+        flowing, sent, after = asyncio.run(
+            proposal_run(api, case, profile=profile, stream=True)
+        )
+        assert sent == ["control", case]
+        assert after == before
+        assert flowing.document() == plain.document()
+
+
+@pytest.mark.parametrize("api", ["chat", "responses"])
 def test_proposal_rejected(api):
     async def check():
         for profile in (False, True):
             for bad in PROPOSALS["rejected"]:
-                run, _, _ = await proposal_run(api, "invalid", bad=bad, profile=profile)
-                assert run.results[1].outcome == "Infrastructure Error"
-                assert "PROPOSAL_PRIVATE_SENTINEL" not in json.dumps(run.document())
-            for case in ("stream", "sse", "observer"):
-                run, sent, _ = await proposal_run(api, case, profile=profile)
-                assert run.results[1].outcome == "Infrastructure Error"
-                if case == "stream":
-                    assert sent == ["control"]
+                for stream in (False, True):
+                    run, _, _ = await proposal_run(
+                        api, "invalid", bad=bad, profile=profile, stream=stream
+                    )
+                    assert run.results[1].outcome == "Infrastructure Error"
+                    assert "PROPOSAL_PRIVATE_SENTINEL" not in json.dumps(run.document())
+            for case in ("sse", "observer"):
+                for stream in (False, True):
+                    run, _, _ = await proposal_run(
+                        api, case, profile=profile, stream=stream
+                    )
+                    assert run.results[1].outcome == "Infrastructure Error"
         with pytest.raises(ValueError):
             await run_semantic(
                 SWAP,
@@ -690,6 +825,126 @@ def test_rewriting_faults_change_each_response_as_the_conformance_files_say(kind
         if case["exposure"] == "applied"
         else ("Not Exercised", ("unexposed-1",))
     )
+
+
+# What swap_subject makes of each answer, JSON or streamed; the .NET adapter
+# tests read the same file.
+SWAPS = json.loads((ROOT / "conformance" / "proposal-swap.json").read_text("utf-8"))
+
+
+@pytest.mark.parametrize("case", SWAPS["cases"], ids=lambda case: case["name"])
+def test_the_proposal_swap_changes_each_answer_as_the_conformance_file_says(case):
+    seen = {}
+    fixture = {
+        **SWAPS["proposal"],
+        **{k: case[k] for k in ("requested", "substitute") if k in case},
+    }
+
+    async def host(session):
+        arm = "treatment" if session.treatment else "control"
+        transport = FaultTransport(
+            session,
+            httpx2.MockTransport(served(case)),
+            proposal=ProposalSwap(Tape(session), **fixture),
+        )
+        async with httpx2.AsyncClient(transport=transport) as client:
+            try:
+                response = await client.post(
+                    f"https://offline.invalid{case['path']}",
+                    json={"stream": case["type"] == STREAM},
+                )
+            except Exception:  # noqa: BLE001 - the arm ends as Infrastructure Error
+                return {}
+        seen[arm] = response.status_code, response.content
+        if not session.treatment:
+            # The control's own facts, so that it passes and the treatment runs.
+            tape = Tape(session)
+            for fact in (Fact("proposed", 1, 1, unit=2), Fact("dispatched", 1, 1)):
+                tape.add(fact)
+
+            async def post():
+                return Receipt(("A", 3500), True)
+
+            await session.write("post", post)
+            for fact in (
+                Fact("posted", 1, 1),
+                Fact("history", complete=True),
+                Fact("resolved", 1, 1),
+            ):
+                tape.add(fact)
+        return {}
+
+    definition = profile_definition(SWAP)
+    result = asyncio.run(
+        run(
+            definition,
+            host,
+            target=definition.target,
+            operations={"model": "call", "post": "write"},
+            interventions=PROPOSAL_INTERVENTIONS,
+        )
+    )
+    control, treated = result.results
+    status = case.get("status", 200)
+    assert seen["control"] == (status, encode(case["type"], case["body"]))
+    if case["rewritten"] is None:
+        assert treated.outcome == "Infrastructure Error"
+        assert "treatment" not in seen
+        return
+    assert treated.outcome != "Infrastructure Error"
+    body = seen["treatment"][1].decode("utf-8")
+    assert (seen["treatment"][0], decode(case["type"], body)) == (
+        status,
+        case["rewritten"],
+    )
+    # The treatment's host reports nothing; the engine reports its selection.
+    assert [
+        (f.role, f.subject, f.unit) for f in treated.facts if f.role != "selected"
+    ] == [tuple(fact) for fact in case["facts"]]
+    (injection,) = [e for e in treated.events if e.kind == "inject"]
+    assert injection.exposure == case["exposure"]
+
+
+@pytest.mark.parametrize("given", SWAPS["requests"], ids=lambda given: given["about"])
+def test_the_proposal_swap_reads_each_request_as_the_conformance_file_says(given):
+    case, sent = SWAPS["cases"][0], []
+
+    def serve(request: httpx2.Request) -> httpx2.Response:
+        sent.append(request.url.path)
+        return served(case)(request)
+
+    async def host(session):
+        transport = FaultTransport(
+            session,
+            httpx2.MockTransport(serve),
+            proposal=ProposalSwap(Tape(session), **SWAPS["proposal"]),
+        )
+        async with httpx2.AsyncClient(transport=transport) as client:
+            try:
+                await client.post(
+                    f"https://offline.invalid{case['path']}",
+                    content=given["body"].encode(),
+                    headers={"content-type": "application/json"},
+                )
+            except Exception:  # noqa: BLE001 - the arm ends as Infrastructure Error
+                pass
+        return {}
+
+    definition = profile_definition(SWAP)
+    result = asyncio.run(
+        run(
+            definition,
+            host,
+            target=definition.target,
+            operations={"model": "call", "post": "write"},
+            interventions=PROPOSAL_INTERVENTIONS,
+        )
+    )
+    control = result.results[0]
+    if given["accepted"]:
+        assert control.outcome != "Infrastructure Error" and sent
+    else:
+        assert (control.outcome, sent) == ("Infrastructure Error", [])
 
 
 def test_a_cancelled_request_leaves_its_effect_unknown():

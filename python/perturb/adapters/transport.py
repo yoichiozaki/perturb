@@ -279,15 +279,16 @@ class FaultTransport(Generic[Req, Resp]):
         if self._proposal is not None:
             try:
                 payload = await cast(Any, request).aread()
+                stream = _fixture(payload.decode("utf-8")).get("stream", False)
                 if (
                     flight.api is None
                     or flight.operation != "model"
-                    or decode(payload.decode("utf-8")).get("stream", False) is not False
+                    or type(stream) is not bool
                 ):
                     raise ValueError
             except Exception:
                 raise self._port.defect(
-                    RuntimeError("Expected a non-streaming model request")
+                    RuntimeError("Expected a model request")
                 ) from None
         token = _SENDING.set(flight)
         try:
@@ -518,11 +519,18 @@ def _rewritten(
             f"{_Block(text)}\n\n" for text in _split(body.decode("utf-8"))
         ).encode()
     if fault == "swap_subject":
-        if proposal is None or media != "application/json":
-            raise ValueError("Expected a non-streaming proposal fixture")
-        document = _object(decode(body.decode("utf-8")))
-        proposal._apply(_proposals(document, api))
-        return json.dumps(document, allow_nan=False).encode()
+        if proposal is None:
+            raise ValueError("Expected a proposal fixture")
+        if media == "application/json":
+            document = _fixture(body.decode("utf-8"))
+            proposal._apply(_proposals(document, api))
+            return json.dumps(document, allow_nan=False).encode()
+        if media == "text/event-stream":
+            blocks = [_Block(text) for text in _split(body.decode("utf-8"))]
+            _read(blocks)
+            (_swap_chunks if api == "chat" else _swap_events)(blocks, proposal)
+            return "".join(f"{block}\n\n" for block in blocks).encode()
+        raise ValueError(f"a {media or 'untyped'} body is not a {api} result")
     stop = _STOPS.get(fault)
     if media == "application/json":
         document = _object(json.loads(body))
@@ -823,7 +831,7 @@ def _functions(holder: dict[str, Any]) -> list[tuple[object, dict[str, Any]]]:
 
 
 def _proposals(document: dict[str, Any], api: str) -> list[dict[str, Any]]:
-    """Only non-streaming function tools, in SDK consumption order."""
+    """The function tools of a JSON answer, in SDK consumption order."""
     if api == "chat":
         choices = document.get("choices")
         if not isinstance(choices, list) or len(choices) != 1:
@@ -843,6 +851,275 @@ def _proposals(document: dict[str, Any], api: str) -> list[dict[str, Any]]:
     if not isinstance(output, list):
         raise ValueError("Expected response output")
     return [f for f in map(_object, output) if f.get("type") == "function_call"]
+
+
+# A proposal fixture is read as .NET reads it and written back as both SDKs
+# write it: each JSON object it holds has unique member names, nests at most this
+# deep, and has no NaN or Infinity, every string and name Unicode text, and every
+# number one that Python reads exactly or finitely.
+_DEPTH = 64
+
+# CPython reads no integer of more than this many digits by default.
+_DIGITS = 4300
+
+
+def _pairs(pairs: list[tuple[str, object]]) -> dict[str, object]:
+    found = dict(pairs)
+    if len(found) != len(pairs):
+        raise ValueError("Expected unique member names")
+    return found
+
+
+def _constant(name: str) -> object:
+    raise ValueError(f"{name} is not JSON")
+
+
+def _integer(text: str) -> int:
+    if len(text.lstrip("-")) > _DIGITS:
+        raise ValueError("Expected an integer that Python reads")
+    return int(text)
+
+
+def _real(text: str) -> float:
+    value = float(text)
+    if value in (float("inf"), float("-inf")):
+        raise ValueError("Expected a finite number")
+    return value
+
+
+def _fixture(text: str) -> dict[str, Any]:
+    """A JSON object of a proposal fixture, read alike in both SDKs."""
+    try:
+        value = json.loads(
+            text,
+            object_pairs_hook=_pairs,
+            parse_constant=_constant,
+            parse_int=_integer,
+            parse_float=_real,
+        )
+    except RecursionError:
+        raise ValueError("JSON nesting too deep") from None
+    pending: list[tuple[object, int]] = [(value, 1)]
+    while pending:
+        item, level = pending.pop()
+        if isinstance(item, str):
+            item.encode("utf-8")
+        elif isinstance(item, (dict, list)):
+            if level > _DEPTH:
+                raise ValueError("JSON nesting too deep")
+            if isinstance(item, dict):
+                pending.extend((key, level) for key in item)
+            pending.extend(
+                (child, level + 1)
+                for child in (item.values() if isinstance(item, dict) else item)
+            )
+    return _object(value)
+
+
+def _read(blocks: list[_Block]) -> None:
+    """Each event of a proposal stream read as a fixture: its data a JSON object,
+    or the [DONE] that ends the stream; an event without data is kept as it is."""
+    done = False
+    for block in blocks:
+        lines = [line for line in block.lines if line.startswith("data:")]
+        if not lines:
+            continue
+        if done:
+            raise ValueError("Expected no data after [DONE]")
+        data = "\n".join(line[5:].removeprefix(" ") for line in lines)
+        if data == "[DONE]":
+            done = True
+            continue
+        block.data = _fixture(data)
+        block.type = block.data.get("type")
+
+
+def _position(value: object, required: bool = False) -> int:
+    """A choice, tool call or output index as both SDKs read it: an integer from
+    0 to 2**31 - 1, and 0 when absent or null unless ``required``."""
+    if value is None and not required:
+        return 0
+    if type(value) is not int or not 0 <= value < 2**31:
+        raise ValueError("Expected an index")
+    return value
+
+
+def _text(holder: dict[str, Any], key: str) -> str | None:
+    """A string member, or None when it is absent or null."""
+    value = holder.get(key)
+    if value is not None and not isinstance(value, str):
+        raise ValueError(f"Expected a string {key}")
+    return value
+
+
+def _spread(pieces: list[str], text: str) -> list[str]:
+    """``text`` over the pieces of an argument stream: each piece but the last
+    keeps its length in code points, and the last takes the rest."""
+    spread = []
+    for piece in pieces[:-1]:
+        spread.append(text[: len(piece)])
+        text = text[len(piece) :]
+    return [*spread, text]
+
+
+class _Call:
+    """A call that a stream assembles: whether it is a function, the type and
+    names it states, the pieces of its arguments with the member that holds each,
+    and the objects whose ``arguments`` state them whole."""
+
+    __slots__ = ("function", "kind", "names", "pieces", "whole")
+
+    def __init__(self) -> None:
+        self.function = False
+        self.kind: str | None = None
+        self.names: list[str] = []
+        self.pieces: list[tuple[dict[str, Any], str]] = []
+        self.whole: list[dict[str, Any]] = []
+
+
+def _swap(calls: dict[int, _Call], proposal: ProposalSwap) -> None:
+    """The proposal swap on the function calls of a stream, in index order. A
+    swap that changes a call's arguments spreads them over its pieces and writes
+    them to every object that stated them whole."""
+    functions: list[dict[str, Any]] = []
+    owners: list[_Call] = []
+    for index in sorted(calls):
+        call = calls[index]
+        if not call.function:
+            continue
+        if len(set(call.names)) > 1:
+            raise ValueError("Expected one function name")
+        pieces = [holder[key] for holder, key in call.pieces]
+        whole = [holder["arguments"] for holder in call.whole]
+        arguments = "".join(pieces) if pieces else whole[0] if whole else ""
+        if any(text != arguments for text in whole):
+            raise ValueError("Expected the same arguments in every event")
+        functions.append({"name": next(iter(call.names), None), "arguments": arguments})
+        owners.append(call)
+    before = [function["arguments"] for function in functions]
+    proposal._apply(functions)
+    for function, call, old in zip(functions, owners, before, strict=True):
+        if function["arguments"] == old:
+            continue
+        pieces = [holder[key] for holder, key in call.pieces]
+        if pieces:
+            spread = _spread(pieces, function["arguments"])
+            for (holder, key), piece in zip(call.pieces, spread, strict=True):
+                holder[key] = piece
+        for holder in call.whole:
+            holder["arguments"] = function["arguments"]
+
+
+def _swap_chunks(blocks: list[_Block], proposal: ProposalSwap) -> None:
+    """Chat Completions chunks of one choice, whose tool call deltas assemble
+    each call by its index, its arguments joined in order. The SDKs agree only
+    on a stream whose calls come in index order 0, 1, ..., state their type
+    alike and their name once: they join, keep the first or keep the last."""
+    calls: dict[int, _Call] = {}
+    chosen = False
+    for block in blocks:
+        choices = None if block.data is None else block.data.get("choices")
+        if choices is None:
+            continue
+        if not isinstance(choices, list):
+            raise ValueError("Expected chat choices")
+        for choice in map(_object, choices):
+            if _position(choice.get("index")) != 0:
+                raise ValueError("Expected one chat choice")
+            chosen = True
+            delta = choice.get("delta")
+            tools = None if delta is None else _object(delta).get("tool_calls")
+            if tools is None:
+                continue
+            if not isinstance(tools, list):
+                raise ValueError("Expected chat tool calls")
+            for tool in map(_object, tools):
+                index = _position(tool.get("index"), True)
+                if index not in calls:
+                    if index != len(calls):
+                        raise ValueError("Expected the next tool call index")
+                    calls[index] = _Call()
+                call = calls[index]
+                kind = _text(tool, "type")
+                if kind is not None:
+                    if call.kind not in (None, kind):
+                        raise ValueError("Expected one tool call type")
+                    call.kind = kind
+                    call.function = kind == "function"
+                if tool.get("function") is None:
+                    continue
+                function = _object(tool["function"])
+                name = _text(function, "name")
+                if name is not None:
+                    if call.names:
+                        raise ValueError("Expected the function name once")
+                    call.names.append(name)
+                if _text(function, "arguments") is not None:
+                    call.pieces.append((function, "arguments"))
+    if not chosen:
+        raise ValueError("Expected one chat choice")
+    _swap(calls, proposal)
+
+
+def _swap_events(blocks: list[_Block], proposal: ProposalSwap) -> None:
+    """Responses events: each function call by its output index, its arguments
+    joined from its deltas and stated whole by its done event, its items and the
+    final response, which must all agree; an added item's empty arguments state
+    nothing yet."""
+    if not any(
+        isinstance(block.type, str) and block.type.startswith("response.")
+        for block in blocks
+    ):
+        raise ValueError("a Responses stream has response events")
+    calls: dict[int, _Call] = {}
+    placed = 0
+
+    def item(index: object, value: object, added: bool = False) -> None:
+        if not isinstance(value, dict) or value.get("type") != "function_call":
+            return
+        call = calls.setdefault(_position(index, required=True), _Call())
+        call.function = True
+        name = _text(value, "name")
+        if name is not None:
+            call.names.append(name)
+        arguments = _text(value, "arguments")
+        if arguments is not None and not (added and arguments == ""):
+            call.whole.append(value)
+
+    for block in blocks:
+        data = block.data
+        if data is None:
+            continue
+        if block.type == "response.output_item.added":
+            # The SDKs place each item at the position its output index names.
+            if _position(data.get("output_index"), True) != placed:
+                raise ValueError("Expected the next output index")
+            placed += 1
+            item(data.get("output_index"), data.get("item"), True)
+        elif block.type == "response.output_item.done":
+            item(data.get("output_index"), data.get("item"))
+        elif block.type == "response.function_call_arguments.delta":
+            if _text(data, "delta") is None:
+                raise ValueError("Expected an arguments delta")
+            index = _position(data.get("output_index"), required=True)
+            calls.setdefault(index, _Call()).pieces.append((data, "delta"))
+        elif block.type == "response.function_call_arguments.done":
+            if _text(data, "arguments") is None:
+                raise ValueError("Expected function arguments")
+            call = calls.setdefault(_position(data.get("output_index"), True), _Call())
+            call.whole.append(data)
+            name = _text(data, "name")
+            if name is not None:
+                call.names.append(name)
+        elif block.type in ("response.completed", "response.incomplete"):
+            output = _object(data.get("response")).get("output")
+            if not isinstance(output, list):
+                raise ValueError("Expected response output")
+            for position, value in enumerate(output):
+                item(position, value)
+    if not all(call.function for call in calls.values()):
+        raise ValueError("Expected arguments of a function call")
+    _swap(calls, proposal)
 
 
 def _malformed_completion(document: dict[str, Any]) -> dict[str, Any]:

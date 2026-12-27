@@ -604,8 +604,100 @@ A2A = [
 ]
 
 
-def check_a2a(python):
-    """Each A2A control must fail the adapter's tests, run by ``python``, an
+# The proposal swap of the model HTTP adapter on JSON and streamed answers (#39,
+# slice B), caught by the proposal tests through openai-python; HTTP_DOTNET holds
+# the C# half.
+HTTP = [
+    # The negative control: the gate that refused a streamed proposal request.
+    ("or type(stream) is not bool", "or stream is not False"),
+    (
+        '                stream = _fixture(payload.decode("utf-8")).get("stream", False)',
+        '                stream = decode(payload.decode("utf-8")).get("stream", False)',
+    ),
+    (
+        '            document = _fixture(body.decode("utf-8"))',
+        '            document = _object(decode(body.decode("utf-8")))',
+    ),
+    ("            _read(blocks)\n", ""),
+    # What both SDKs read alike.
+    ("            if level > _DEPTH:", "            if level > _DEPTH + 1:"),
+    (
+        '            item.encode("utf-8")',
+        '            item.encode("utf-8", "surrogatepass")',
+    ),
+    ('    if len(text.lstrip("-")) > _DIGITS:', "    if len(text) > _DIGITS:"),
+    ('    if value in (float("inf"), float("-inf")):', "    if value != value:"),
+    ("            parse_constant=_constant,\n", ""),
+    ("    if len(found) != len(pairs):", "    if len(found) < 0:"),
+    (
+        '        if done:\n            raise ValueError("Expected no data after [DONE]")',
+        '        if done and not done:\n            raise ValueError("Expected no data after [DONE]")',
+    ),
+    (
+        "    if type(value) is not int or not 0 <= value < 2**31:",
+        "    if type(value) not in (int, float) or not 0 <= value < 2**31:",
+    ),
+    ("    if value is None and not required:", "    if value is None:"),
+    # How the SDKs assemble a stream.
+    (
+        "                    if index != len(calls):",
+        "                    if index < 0:",
+    ),
+    (
+        "                    if call.names:\n",
+        "                    if len(call.names) > 1:\n",
+    ),
+    (
+        "                    if call.kind not in (None, kind):",
+        "                    if call.kind is None and kind is None:",
+    ),
+    (
+        '            if _position(choice.get("index")) != 0:',
+        '            if _position(choice.get("index")) > 1:',
+    ),
+    ("    if not chosen:", "    if chosen and not chosen:"),
+    (
+        '            if _position(data.get("output_index"), True) != placed:',
+        '            if _position(data.get("output_index"), True) < 0:',
+    ),
+    (
+        '        if arguments is not None and not (added and arguments == ""):',
+        "        if arguments is not None:",
+    ),
+    (
+        "    if not all(call.function for call in calls.values()):",
+        "    if not all(call.function or True for call in calls.values()):",
+    ),
+    ("        if len(set(call.names)) > 1:", "        if len(set(call.names)) > 2:"),
+    (
+        '            call.whole.append(data)\n            name = _text(data, "name")\n'
+        "            if name is not None:\n                call.names.append(name)",
+        "            call.whole.append(data)",
+    ),
+    # How the swap writes the substitute back.
+    (
+        "        if any(text != arguments for text in whole):",
+        "        if any(text is None for text in whole):",
+    ),
+    (
+        "        spread.append(text[: len(piece)])",
+        "        spread.append(text[: len(piece) + 1])",
+    ),
+    (
+        '        for holder in call.whole:\n            holder["arguments"] = function["arguments"]',
+        '        for holder in call.whole[:1]:\n            holder["arguments"] = function["arguments"]',
+    ),
+]
+
+# Each Python adapter's controls, with the adapter tests that must catch them.
+ADAPTER_CONTROLS = [
+    ("adapters/a2a.py", "a2a or task_failed", A2A),
+    ("adapters/transport.py", "proposal", HTTP),
+]
+
+
+def check_adapters(python):
+    """Each adapter control must fail the adapter's tests, run by ``python``, an
     interpreter with the agents' locked stack, against a mutated copy of the
     package that shadows the installed one."""
     with TemporaryDirectory() as scratch:
@@ -625,7 +717,7 @@ def check_a2a(python):
         )
         assert Path(found.stdout.decode().strip()).parent == package, found.stdout
 
-        def verify():
+        def verify(selected):
             return subprocess.run(
                 [
                     python,
@@ -637,29 +729,218 @@ def check_a2a(python):
                     "no:cacheprovider",
                     str(ROOT / "integrations/agents/test_adapters.py"),
                     "-k",
-                    "a2a or task_failed",
+                    selected,
                 ],
                 cwd=scratch,
                 env=env,
                 capture_output=True,
-                timeout=120,
+                timeout=300,
             )
 
-        baseline = verify()
-        assert baseline.returncode == 0, baseline.stdout
-        path = package / "adapters/a2a.py"
-        content = path.read_text(encoding="utf-8")
-        for old, new in A2A:
+        for file, selected, controls in ADAPTER_CONTROLS:
+            baseline = verify(selected)
+            assert baseline.returncode == 0, baseline.stdout
+            path = package / file
+            content = path.read_text(encoding="utf-8")
+            for old, new in controls:
+                assert content.count(old) == 1, old
+                path.write_text(content.replace(old, new), encoding="utf-8")
+                # 1 is pytest's exit code for failed tests, not for a collection error.
+                result = verify(selected)
+                assert result.returncode == 1 and b" failed" in result.stdout, (
+                    old,
+                    result.stdout,
+                )
+                print("Rejected mutation:", old)
+            path.write_text(content, encoding="utf-8")
+
+
+# The C# half of HTTP, caught by the adapter tests through the OpenAI .NET SDK.
+# There is none for a lone surrogate in a member name: System.Text.Json throws
+# when it first reads the object's names.
+HTTP_DOTNET = [
+    (
+        "Adapters/FaultHttpHandler.cs",
+        "stream?.GetValueKind() is not (JsonValueKind.True or JsonValueKind.False))",
+        "stream?.GetValueKind() is not JsonValueKind.False)",
+    ),
+    (
+        "Adapters/FaultHttpHandler.cs",
+        "var fixture = ModelResponses.Fixture(ModelResponses.StrictUtf8.GetString(payload));",
+        "var fixture = System.Text.Json.Nodes.JsonNode.Parse(payload)!.AsObject();",
+    ),
+    (
+        "Adapters/ModelResponses.cs",
+        "var fixture = Fixture(StrictUtf8.GetString(body));",
+        "var fixture = Object(JsonNode.Parse(body, documentOptions: new() { AllowDuplicateProperties = false }));",
+    ),
+    (
+        "Adapters/ModelResponses.cs",
+        "                    Read(events);",
+        "                    _ = events;",
+    ),
+    (
+        "Adapters/ModelResponses.cs",
+        "AllowDuplicateProperties = false, MaxDepth = Depth }",
+        "AllowDuplicateProperties = false, MaxDepth = Depth + 1 }",
+    ),
+    (
+        "Adapters/ModelResponses.cs",
+        "Unicode(value.GetValue<string>());",
+        "_ = value.GetValueKind();",
+    ),
+    (
+        "Adapters/ModelResponses.cs",
+        "? number.TrimStart('-').Length <= Digits",
+        "? number.Length <= Digits",
+    ),
+    (
+        "Adapters/ModelResponses.cs",
+        "private const int Digits = 4300;",
+        "private const int Digits = 4301;",
+    ),
+    (
+        "Adapters/ModelResponses.cs",
+        ": !double.IsInfinity(double.Parse(number, System.Globalization.CultureInfo.InvariantCulture));",
+        ": !double.IsNaN(double.Parse(number, System.Globalization.CultureInfo.InvariantCulture));",
+    ),
+    (
+        "Adapters/ModelResponses.cs",
+        'if (done) throw new FormatException("Expected no data after [DONE].");',
+        'if (done && !done) throw new FormatException("Expected no data after [DONE].");',
+    ),
+    (
+        "Adapters/ModelResponses.cs",
+        "if (node is null && !required) return 0;",
+        "if (node is null) return 0;",
+    ),
+    (
+        "Adapters/ModelResponses.cs",
+        "if (index != calls.Count) throw",
+        "if (index < 0) throw",
+    ),
+    (
+        "Adapters/ModelResponses.cs",
+        "if (call.Names.Count > 0) throw",
+        "if (call.Names.Count > 1) throw",
+    ),
+    (
+        "Adapters/ModelResponses.cs",
+        "if (call.Kind is not null && call.Kind != kind)",
+        "if (call.Kind is null && kind is null)",
+    ),
+    (
+        "Adapters/ModelResponses.cs",
+        'if (Position(choice["index"]) != 0) throw',
+        'if (Position(choice["index"]) > 1) throw',
+    ),
+    (
+        "Adapters/ModelResponses.cs",
+        "if (!chosen) throw",
+        "if (chosen && !chosen) throw",
+    ),
+    (
+        "Adapters/ModelResponses.cs",
+        'if (Position(data["output_index"], required: true) != placed++)',
+        'if (Position(data["output_index"], required: true) < 0 && placed++ < 0)',
+    ),
+    (
+        "Adapters/ModelResponses.cs",
+        "&& !(added && arguments.Length == 0)) call.Whole.Add(item);",
+        "&& arguments.Length >= 0) call.Whole.Add(item);",
+    ),
+    (
+        "Adapters/ModelResponses.cs",
+        "if (calls.Values.Any(call => !call.Function)) throw",
+        "if (calls.Values.Any(call => call is null)) throw",
+    ),
+    (
+        "Adapters/ModelResponses.cs",
+        "if (call.Names.Distinct(StringComparer.Ordinal).Count() > 1)",
+        "if (call.Names.Distinct(StringComparer.Ordinal).Count() > 2)",
+    ),
+    (
+        "Adapters/ModelResponses.cs",
+        'if (Member(data, "name") is { } stated) done.Names.Add(stated);',
+        '_ = Member(data, "name");',
+    ),
+    (
+        "Adapters/ModelResponses.cs",
+        "if (whole.Exists(text => text != arguments))",
+        "if (whole.Exists(text => text is null))",
+    ),
+    (
+        "Adapters/ModelResponses.cs",
+        "var part = Prefix(text, CodePoints(piece));",
+        "var part = Prefix(text, CodePoints(piece) + 1);",
+    ),
+    (
+        "Adapters/ModelResponses.cs",
+        'foreach (var holder in call.Whole) holder["arguments"] = after;',
+        'foreach (var holder in call.Whole.Take(1)) holder["arguments"] = after;',
+    ),
+]
+
+
+def check_http_dotnet():
+    """Each control of HTTP_DOTNET must fail the proposal tests of
+    Perturb.Extensions.AI.Tests in a scratch copy."""
+    with TemporaryDirectory() as scratch:
+        root = Path(scratch)
+        shutil.copytree(
+            ROOT / "dotnet",
+            root / "dotnet",
+            ignore=shutil.ignore_patterns("bin", "obj", "TestResults"),
+        )
+        shutil.copytree(ROOT / "experiments", root / "experiments")
+        # Perturb.csproj embeds the Python package's report pages.
+        for folder, pattern in (
+            ("conformance", "*.json"),
+            ("python/perturb", "*.html"),
+        ):
+            (root / folder).mkdir(parents=True)
+            for path in sorted((ROOT / folder).glob(pattern)):
+                shutil.copyfile(path, root / folder / path.name)
+        tests = root / "dotnet/Perturb.Extensions.AI.Tests"
+        subprocess.run(["dotnet", "restore", tests, "--locked-mode"], check=True)
+
+        def verify():
+            trx = root / "http.trx"
+            trx.unlink(missing_ok=True)
+            process = subprocess.run(
+                [
+                    "dotnet",
+                    "test",
+                    tests,
+                    "--no-restore",
+                    "-c",
+                    "Release",
+                    "--filter",
+                    "FullyQualifiedName~Proposal",
+                    "--logger",
+                    "trx;LogFileName=http.trx",
+                    "--results-directory",
+                    root,
+                ],
+                capture_output=True,
+                timeout=600,
+            )
+            assert trx.exists(), (process.stdout, process.stderr)
+            results = ET.parse(trx).findall(".//{*}UnitTestResult")
+            return process.returncode, [r.get("outcome") for r in results]
+
+        code, outcomes = verify()
+        assert code == 0 and outcomes and set(outcomes) == {"Passed"}, (code, outcomes)
+        for file, old, new in HTTP_DOTNET:
+            path = root / "dotnet/Perturb" / file
+            content = path.read_text(encoding="utf-8")
             assert content.count(old) == 1, old
             path.write_text(content.replace(old, new), encoding="utf-8")
-            # 1 is pytest's exit code for failed tests, not for a collection error.
-            result = verify()
-            assert result.returncode == 1 and b" failed" in result.stdout, (
-                old,
-                result.stdout,
-            )
+            code, mutated = verify()
+            assert code == 1 and len(mutated) == len(outcomes), (old, code)
+            assert "Failed" in mutated, (old, code)
+            path.write_text(content, encoding="utf-8")
             print("Rejected mutation:", old)
-        path.write_text(content, encoding="utf-8")
 
 
 def check_dotnet():
@@ -1133,7 +1414,7 @@ def check_dotnet():
             "public int? Time",
         ),
         # A2A tasks that fail after the work (#39, slice A), caught by A2AWireTests;
-        # check_a2a holds the Python half.
+        # check_adapters holds the Python half.
         (
             "Adapters/A2AWireHandler.cs",
             "[AfterCommit] = FaultPhases.Phased(FaultPhase.Response, FailAfterCommit),",

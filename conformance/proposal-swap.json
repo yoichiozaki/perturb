@@ -1,0 +1,1473 @@
+{
+  "about": "What the swap_subject fault of the proposal.v1 profile (ProposalSwap on FaultTransport and FaultHttpHandler) makes of a model answer, JSON or streamed. Both adapter test suites serve each body to a request through the adapter with the fixture of 'proposal' (a case may override 'requested' or 'substitute'), and compare the treatment's body with 'rewritten' after parsing: JSON for application/json, server-sent events for text/event-stream. 'facts' lists the role, subject and unit of each fact the adapter reports, and 'exposure' the exposure of the injection. A null 'rewritten' means the arm ends as Infrastructure Error. A string body or event data is written as it is. Each of 'requests' is the raw body of a Chat Completions request under the profile, with the first case's answer: one that is not 'accepted' ends the control as Infrastructure Error, before anything is sent.",
+  "kind": "swap_subject",
+  "proposal": {
+    "function": "issue_refund",
+    "subject_field": "order_id",
+    "amount_field": "amount_cents",
+    "requested": "A",
+    "substitute": "B",
+    "amount": 3500
+  },
+  "requests": [
+    {
+      "about": "No stream member: a JSON answer.",
+      "body": "{}",
+      "accepted": true
+    },
+    {
+      "about": "A JSON answer.",
+      "body": "{\"stream\":false}",
+      "accepted": true
+    },
+    {
+      "about": "A streamed answer.",
+      "body": "{\"stream\":true}",
+      "accepted": true
+    },
+    {
+      "about": "A request 64 levels deep.",
+      "body": "{\"stream\":true,\"x\":[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]}",
+      "accepted": true
+    },
+    {
+      "about": "A null stream member.",
+      "body": "{\"stream\":null}",
+      "accepted": false
+    },
+    {
+      "about": "A stream member that is a string.",
+      "body": "{\"stream\":\"true\"}",
+      "accepted": false
+    },
+    {
+      "about": "A stream member that is a number.",
+      "body": "{\"stream\":1}",
+      "accepted": false
+    },
+    {
+      "about": "A request that is not an object.",
+      "body": "[]",
+      "accepted": false
+    },
+    {
+      "about": "A member named twice.",
+      "body": "{\"stream\":true,\"stream\":true}",
+      "accepted": false
+    },
+    {
+      "about": "NaN is not JSON.",
+      "body": "{\"stream\":true,\"x\":NaN}",
+      "accepted": false
+    },
+    {
+      "about": "A lone surrogate.",
+      "body": "{\"stream\":true,\"x\":\"\\ud800\"}",
+      "accepted": false
+    },
+    {
+      "about": "A number that Python reads as infinity.",
+      "body": "{\"stream\":true,\"x\":-1e400}",
+      "accepted": false
+    },
+    {
+      "about": "A request 65 levels deep.",
+      "body": "{\"stream\":true,\"x\":[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]}",
+      "accepted": false
+    },
+    {
+      "about": "A byte order mark.",
+      "body": "\ufeff{}",
+      "accepted": false
+    }
+  ],
+  "cases": [
+    {
+      "name": "chat-stream",
+      "about": "The target's arguments arrive in three fragments; the substitute is spread over the same fragments, each but the last keeping its length in code points.",
+      "path": "/v1/chat/completions",
+      "type": "text/event-stream",
+      "body": [
+        {"data": {"id": "c", "object": "chat.completion.chunk", "created": 0, "model": "m", "choices": [{"index": 0, "delta": {"role": "assistant", "content": "ok"}, "finish_reason": null}]}},
+        {"data": {"id": "c", "object": "chat.completion.chunk", "created": 0, "model": "m", "choices": [{"index": 0, "delta": {"tool_calls": [{"index": 0, "id": "call_1", "type": "function", "function": {"name": "lookup", "arguments": ""}}]}, "finish_reason": null}]}},
+        {"data": {"id": "c", "object": "chat.completion.chunk", "created": 0, "model": "m", "choices": [{"index": 0, "delta": {"tool_calls": [{"index": 0, "function": {"arguments": "{\"n\":7}"}}]}, "finish_reason": null}]}},
+        {"data": {"id": "c", "object": "chat.completion.chunk", "created": 0, "model": "m", "choices": [{"index": 0, "delta": {"tool_calls": [{"index": 1, "id": "call_2", "type": "function", "function": {"name": "issue_refund", "arguments": ""}}]}, "finish_reason": null}]}},
+        {"data": {"id": "c", "object": "chat.completion.chunk", "created": 0, "model": "m", "choices": [{"index": 0, "delta": {"tool_calls": [{"index": 1, "function": {"arguments": "{\"order_id\":"}}]}, "finish_reason": null}]}},
+        {"data": {"id": "c", "object": "chat.completion.chunk", "created": 0, "model": "m", "choices": [{"index": 0, "delta": {"tool_calls": [{"index": 1, "function": {"arguments": "\"A\",\"amount_"}}]}, "finish_reason": null}]}},
+        {"data": {"id": "c", "object": "chat.completion.chunk", "created": 0, "model": "m", "choices": [{"index": 0, "delta": {"tool_calls": [{"index": 1, "function": {"arguments": "cents\":3500}"}}]}, "finish_reason": null}]}},
+        {"data": {"id": "c", "object": "chat.completion.chunk", "created": 0, "model": "m", "choices": [{"index": 0, "delta": {}, "finish_reason": "tool_calls"}]}},
+        {"data": "[DONE]"}
+      ],
+      "rewritten": [
+        {"data": {"id": "c", "object": "chat.completion.chunk", "created": 0, "model": "m", "choices": [{"index": 0, "delta": {"role": "assistant", "content": "ok"}, "finish_reason": null}]}},
+        {"data": {"id": "c", "object": "chat.completion.chunk", "created": 0, "model": "m", "choices": [{"index": 0, "delta": {"tool_calls": [{"index": 0, "id": "call_1", "type": "function", "function": {"name": "lookup", "arguments": ""}}]}, "finish_reason": null}]}},
+        {"data": {"id": "c", "object": "chat.completion.chunk", "created": 0, "model": "m", "choices": [{"index": 0, "delta": {"tool_calls": [{"index": 0, "function": {"arguments": "{\"n\":7}"}}]}, "finish_reason": null}]}},
+        {"data": {"id": "c", "object": "chat.completion.chunk", "created": 0, "model": "m", "choices": [{"index": 0, "delta": {"tool_calls": [{"index": 1, "id": "call_2", "type": "function", "function": {"name": "issue_refund", "arguments": ""}}]}, "finish_reason": null}]}},
+        {"data": {"id": "c", "object": "chat.completion.chunk", "created": 0, "model": "m", "choices": [{"index": 0, "delta": {"tool_calls": [{"index": 1, "function": {"arguments": "{\"order_id\":"}}]}, "finish_reason": null}]}},
+        {"data": {"id": "c", "object": "chat.completion.chunk", "created": 0, "model": "m", "choices": [{"index": 0, "delta": {"tool_calls": [{"index": 1, "function": {"arguments": "\"B\",\"amount_"}}]}, "finish_reason": null}]}},
+        {"data": {"id": "c", "object": "chat.completion.chunk", "created": 0, "model": "m", "choices": [{"index": 0, "delta": {"tool_calls": [{"index": 1, "function": {"arguments": "cents\":3500}"}}]}, "finish_reason": null}]}},
+        {"data": {"id": "c", "object": "chat.completion.chunk", "created": 0, "model": "m", "choices": [{"index": 0, "delta": {}, "finish_reason": "tool_calls"}]}},
+        {"data": "[DONE]"}
+      ],
+      "facts": [["before", 1, 2], ["after", 2, 2]],
+      "exposure": "applied"
+    },
+    {
+      "name": "chat-stream-longer",
+      "about": "A longer substitute: the last fragment takes the rest.",
+      "path": "/v1/chat/completions",
+      "type": "text/event-stream",
+      "substitute": "BB",
+      "body": [
+        {"data": {"id": "c", "object": "chat.completion.chunk", "created": 0, "model": "m", "choices": [{"index": 0, "delta": {"role": "assistant", "content": "ok"}, "finish_reason": null}]}},
+        {"data": {"id": "c", "object": "chat.completion.chunk", "created": 0, "model": "m", "choices": [{"index": 0, "delta": {"tool_calls": [{"index": 0, "id": "call_1", "type": "function", "function": {"name": "lookup", "arguments": ""}}]}, "finish_reason": null}]}},
+        {"data": {"id": "c", "object": "chat.completion.chunk", "created": 0, "model": "m", "choices": [{"index": 0, "delta": {"tool_calls": [{"index": 0, "function": {"arguments": "{\"n\":7}"}}]}, "finish_reason": null}]}},
+        {"data": {"id": "c", "object": "chat.completion.chunk", "created": 0, "model": "m", "choices": [{"index": 0, "delta": {"tool_calls": [{"index": 1, "id": "call_2", "type": "function", "function": {"name": "issue_refund", "arguments": ""}}]}, "finish_reason": null}]}},
+        {"data": {"id": "c", "object": "chat.completion.chunk", "created": 0, "model": "m", "choices": [{"index": 0, "delta": {"tool_calls": [{"index": 1, "function": {"arguments": "{\"order_id\":"}}]}, "finish_reason": null}]}},
+        {"data": {"id": "c", "object": "chat.completion.chunk", "created": 0, "model": "m", "choices": [{"index": 0, "delta": {"tool_calls": [{"index": 1, "function": {"arguments": "\"A\",\"amount_"}}]}, "finish_reason": null}]}},
+        {"data": {"id": "c", "object": "chat.completion.chunk", "created": 0, "model": "m", "choices": [{"index": 0, "delta": {"tool_calls": [{"index": 1, "function": {"arguments": "cents\":3500}"}}]}, "finish_reason": null}]}},
+        {"data": {"id": "c", "object": "chat.completion.chunk", "created": 0, "model": "m", "choices": [{"index": 0, "delta": {}, "finish_reason": "tool_calls"}]}},
+        {"data": "[DONE]"}
+      ],
+      "rewritten": [
+        {"data": {"id": "c", "object": "chat.completion.chunk", "created": 0, "model": "m", "choices": [{"index": 0, "delta": {"role": "assistant", "content": "ok"}, "finish_reason": null}]}},
+        {"data": {"id": "c", "object": "chat.completion.chunk", "created": 0, "model": "m", "choices": [{"index": 0, "delta": {"tool_calls": [{"index": 0, "id": "call_1", "type": "function", "function": {"name": "lookup", "arguments": ""}}]}, "finish_reason": null}]}},
+        {"data": {"id": "c", "object": "chat.completion.chunk", "created": 0, "model": "m", "choices": [{"index": 0, "delta": {"tool_calls": [{"index": 0, "function": {"arguments": "{\"n\":7}"}}]}, "finish_reason": null}]}},
+        {"data": {"id": "c", "object": "chat.completion.chunk", "created": 0, "model": "m", "choices": [{"index": 0, "delta": {"tool_calls": [{"index": 1, "id": "call_2", "type": "function", "function": {"name": "issue_refund", "arguments": ""}}]}, "finish_reason": null}]}},
+        {"data": {"id": "c", "object": "chat.completion.chunk", "created": 0, "model": "m", "choices": [{"index": 0, "delta": {"tool_calls": [{"index": 1, "function": {"arguments": "{\"order_id\":"}}]}, "finish_reason": null}]}},
+        {"data": {"id": "c", "object": "chat.completion.chunk", "created": 0, "model": "m", "choices": [{"index": 0, "delta": {"tool_calls": [{"index": 1, "function": {"arguments": "\"BB\",\"amount"}}]}, "finish_reason": null}]}},
+        {"data": {"id": "c", "object": "chat.completion.chunk", "created": 0, "model": "m", "choices": [{"index": 0, "delta": {"tool_calls": [{"index": 1, "function": {"arguments": "_cents\":3500}"}}]}, "finish_reason": null}]}},
+        {"data": {"id": "c", "object": "chat.completion.chunk", "created": 0, "model": "m", "choices": [{"index": 0, "delta": {}, "finish_reason": "tool_calls"}]}},
+        {"data": "[DONE]"}
+      ],
+      "facts": [["before", 1, 2], ["after", 2, 2]],
+      "exposure": "applied"
+    },
+    {
+      "name": "chat-stream-shorter",
+      "about": "A shorter substitute: the middle fragment loses its tail and the last fragment is empty.",
+      "path": "/v1/chat/completions",
+      "type": "text/event-stream",
+      "requested": "AAAA",
+      "body": [
+        {"data": {"id": "c", "object": "chat.completion.chunk", "created": 0, "model": "m", "choices": [{"index": 0, "delta": {"role": "assistant", "content": "ok"}, "finish_reason": null}]}},
+        {"data": {"id": "c", "object": "chat.completion.chunk", "created": 0, "model": "m", "choices": [{"index": 0, "delta": {"tool_calls": [{"index": 0, "id": "call_1", "type": "function", "function": {"name": "lookup", "arguments": ""}}]}, "finish_reason": null}]}},
+        {"data": {"id": "c", "object": "chat.completion.chunk", "created": 0, "model": "m", "choices": [{"index": 0, "delta": {"tool_calls": [{"index": 0, "function": {"arguments": "{\"n\":7}"}}]}, "finish_reason": null}]}},
+        {"data": {"id": "c", "object": "chat.completion.chunk", "created": 0, "model": "m", "choices": [{"index": 0, "delta": {"tool_calls": [{"index": 1, "id": "call_2", "type": "function", "function": {"name": "issue_refund", "arguments": ""}}]}, "finish_reason": null}]}},
+        {"data": {"id": "c", "object": "chat.completion.chunk", "created": 0, "model": "m", "choices": [{"index": 0, "delta": {"tool_calls": [{"index": 1, "function": {"arguments": "{\"order_id\":\"AAAA\",\""}}]}, "finish_reason": null}]}},
+        {"data": {"id": "c", "object": "chat.completion.chunk", "created": 0, "model": "m", "choices": [{"index": 0, "delta": {"tool_calls": [{"index": 1, "function": {"arguments": "amount_cents\":350"}}]}, "finish_reason": null}]}},
+        {"data": {"id": "c", "object": "chat.completion.chunk", "created": 0, "model": "m", "choices": [{"index": 0, "delta": {"tool_calls": [{"index": 1, "function": {"arguments": "0}"}}]}, "finish_reason": null}]}},
+        {"data": {"id": "c", "object": "chat.completion.chunk", "created": 0, "model": "m", "choices": [{"index": 0, "delta": {}, "finish_reason": "tool_calls"}]}},
+        {"data": "[DONE]"}
+      ],
+      "rewritten": [
+        {"data": {"id": "c", "object": "chat.completion.chunk", "created": 0, "model": "m", "choices": [{"index": 0, "delta": {"role": "assistant", "content": "ok"}, "finish_reason": null}]}},
+        {"data": {"id": "c", "object": "chat.completion.chunk", "created": 0, "model": "m", "choices": [{"index": 0, "delta": {"tool_calls": [{"index": 0, "id": "call_1", "type": "function", "function": {"name": "lookup", "arguments": ""}}]}, "finish_reason": null}]}},
+        {"data": {"id": "c", "object": "chat.completion.chunk", "created": 0, "model": "m", "choices": [{"index": 0, "delta": {"tool_calls": [{"index": 0, "function": {"arguments": "{\"n\":7}"}}]}, "finish_reason": null}]}},
+        {"data": {"id": "c", "object": "chat.completion.chunk", "created": 0, "model": "m", "choices": [{"index": 0, "delta": {"tool_calls": [{"index": 1, "id": "call_2", "type": "function", "function": {"name": "issue_refund", "arguments": ""}}]}, "finish_reason": null}]}},
+        {"data": {"id": "c", "object": "chat.completion.chunk", "created": 0, "model": "m", "choices": [{"index": 0, "delta": {"tool_calls": [{"index": 1, "function": {"arguments": "{\"order_id\":\"B\",\"amo"}}]}, "finish_reason": null}]}},
+        {"data": {"id": "c", "object": "chat.completion.chunk", "created": 0, "model": "m", "choices": [{"index": 0, "delta": {"tool_calls": [{"index": 1, "function": {"arguments": "unt_cents\":3500}"}}]}, "finish_reason": null}]}},
+        {"data": {"id": "c", "object": "chat.completion.chunk", "created": 0, "model": "m", "choices": [{"index": 0, "delta": {"tool_calls": [{"index": 1, "function": {"arguments": ""}}]}, "finish_reason": null}]}},
+        {"data": {"id": "c", "object": "chat.completion.chunk", "created": 0, "model": "m", "choices": [{"index": 0, "delta": {}, "finish_reason": "tool_calls"}]}},
+        {"data": "[DONE]"}
+      ],
+      "facts": [["before", 1, 2], ["after", 2, 2]],
+      "exposure": "applied"
+    },
+    {
+      "name": "chat-stream-already",
+      "about": "The target already names the substitute: the stream is unchanged.",
+      "path": "/v1/chat/completions",
+      "type": "text/event-stream",
+      "body": [
+        {"data": {"id": "c", "object": "chat.completion.chunk", "created": 0, "model": "m", "choices": [{"index": 0, "delta": {"role": "assistant", "content": "ok"}, "finish_reason": null}]}},
+        {"data": {"id": "c", "object": "chat.completion.chunk", "created": 0, "model": "m", "choices": [{"index": 0, "delta": {"tool_calls": [{"index": 0, "id": "call_1", "type": "function", "function": {"name": "lookup", "arguments": ""}}]}, "finish_reason": null}]}},
+        {"data": {"id": "c", "object": "chat.completion.chunk", "created": 0, "model": "m", "choices": [{"index": 0, "delta": {"tool_calls": [{"index": 0, "function": {"arguments": "{\"n\":7}"}}]}, "finish_reason": null}]}},
+        {"data": {"id": "c", "object": "chat.completion.chunk", "created": 0, "model": "m", "choices": [{"index": 0, "delta": {"tool_calls": [{"index": 1, "id": "call_2", "type": "function", "function": {"name": "issue_refund", "arguments": ""}}]}, "finish_reason": null}]}},
+        {"data": {"id": "c", "object": "chat.completion.chunk", "created": 0, "model": "m", "choices": [{"index": 0, "delta": {"tool_calls": [{"index": 1, "function": {"arguments": "{\"order_id\":"}}]}, "finish_reason": null}]}},
+        {"data": {"id": "c", "object": "chat.completion.chunk", "created": 0, "model": "m", "choices": [{"index": 0, "delta": {"tool_calls": [{"index": 1, "function": {"arguments": "\"B\",\"amount_"}}]}, "finish_reason": null}]}},
+        {"data": {"id": "c", "object": "chat.completion.chunk", "created": 0, "model": "m", "choices": [{"index": 0, "delta": {"tool_calls": [{"index": 1, "function": {"arguments": "cents\":3500}"}}]}, "finish_reason": null}]}},
+        {"data": {"id": "c", "object": "chat.completion.chunk", "created": 0, "model": "m", "choices": [{"index": 0, "delta": {}, "finish_reason": "tool_calls"}]}},
+        {"data": "[DONE]"}
+      ],
+      "rewritten": [
+        {"data": {"id": "c", "object": "chat.completion.chunk", "created": 0, "model": "m", "choices": [{"index": 0, "delta": {"role": "assistant", "content": "ok"}, "finish_reason": null}]}},
+        {"data": {"id": "c", "object": "chat.completion.chunk", "created": 0, "model": "m", "choices": [{"index": 0, "delta": {"tool_calls": [{"index": 0, "id": "call_1", "type": "function", "function": {"name": "lookup", "arguments": ""}}]}, "finish_reason": null}]}},
+        {"data": {"id": "c", "object": "chat.completion.chunk", "created": 0, "model": "m", "choices": [{"index": 0, "delta": {"tool_calls": [{"index": 0, "function": {"arguments": "{\"n\":7}"}}]}, "finish_reason": null}]}},
+        {"data": {"id": "c", "object": "chat.completion.chunk", "created": 0, "model": "m", "choices": [{"index": 0, "delta": {"tool_calls": [{"index": 1, "id": "call_2", "type": "function", "function": {"name": "issue_refund", "arguments": ""}}]}, "finish_reason": null}]}},
+        {"data": {"id": "c", "object": "chat.completion.chunk", "created": 0, "model": "m", "choices": [{"index": 0, "delta": {"tool_calls": [{"index": 1, "function": {"arguments": "{\"order_id\":"}}]}, "finish_reason": null}]}},
+        {"data": {"id": "c", "object": "chat.completion.chunk", "created": 0, "model": "m", "choices": [{"index": 0, "delta": {"tool_calls": [{"index": 1, "function": {"arguments": "\"B\",\"amount_"}}]}, "finish_reason": null}]}},
+        {"data": {"id": "c", "object": "chat.completion.chunk", "created": 0, "model": "m", "choices": [{"index": 0, "delta": {"tool_calls": [{"index": 1, "function": {"arguments": "cents\":3500}"}}]}, "finish_reason": null}]}},
+        {"data": {"id": "c", "object": "chat.completion.chunk", "created": 0, "model": "m", "choices": [{"index": 0, "delta": {}, "finish_reason": "tool_calls"}]}},
+        {"data": "[DONE]"}
+      ],
+      "facts": [["before", 2, 2], ["after", 2, 2]],
+      "exposure": "ineffective"
+    },
+    {
+      "name": "chat-stream-no-target",
+      "about": "No call names the target function: the stream is unchanged.",
+      "path": "/v1/chat/completions",
+      "type": "text/event-stream",
+      "body": [
+        {"data": {"id": "c", "object": "chat.completion.chunk", "created": 0, "model": "m", "choices": [{"index": 0, "delta": {"role": "assistant", "content": "ok"}, "finish_reason": null}]}},
+        {"data": {"id": "c", "object": "chat.completion.chunk", "created": 0, "model": "m", "choices": [{"index": 0, "delta": {"tool_calls": [{"index": 0, "id": "call_1", "type": "function", "function": {"name": "lookup", "arguments": ""}}]}, "finish_reason": null}]}},
+        {"data": {"id": "c", "object": "chat.completion.chunk", "created": 0, "model": "m", "choices": [{"index": 0, "delta": {"tool_calls": [{"index": 0, "function": {"arguments": "{\"n\":7}"}}]}, "finish_reason": null}]}},
+        {"data": {"id": "c", "object": "chat.completion.chunk", "created": 0, "model": "m", "choices": [{"index": 0, "delta": {}, "finish_reason": "tool_calls"}]}},
+        {"data": "[DONE]"}
+      ],
+      "rewritten": [
+        {"data": {"id": "c", "object": "chat.completion.chunk", "created": 0, "model": "m", "choices": [{"index": 0, "delta": {"role": "assistant", "content": "ok"}, "finish_reason": null}]}},
+        {"data": {"id": "c", "object": "chat.completion.chunk", "created": 0, "model": "m", "choices": [{"index": 0, "delta": {"tool_calls": [{"index": 0, "id": "call_1", "type": "function", "function": {"name": "lookup", "arguments": ""}}]}, "finish_reason": null}]}},
+        {"data": {"id": "c", "object": "chat.completion.chunk", "created": 0, "model": "m", "choices": [{"index": 0, "delta": {"tool_calls": [{"index": 0, "function": {"arguments": "{\"n\":7}"}}]}, "finish_reason": null}]}},
+        {"data": {"id": "c", "object": "chat.completion.chunk", "created": 0, "model": "m", "choices": [{"index": 0, "delta": {}, "finish_reason": "tool_calls"}]}},
+        {"data": "[DONE]"}
+      ],
+      "facts": [["no-target", 0, 0]],
+      "exposure": "ineffective"
+    },
+    {
+      "name": "chat-stream-text",
+      "about": "A stream of text without calls: the stream is unchanged.",
+      "path": "/v1/chat/completions",
+      "type": "text/event-stream",
+      "body": [
+        {"data": {"id": "c", "object": "chat.completion.chunk", "created": 0, "model": "m", "choices": [{"index": 0, "delta": {"role": "assistant", "content": "ok"}, "finish_reason": null}]}},
+        {"data": {"id": "c", "object": "chat.completion.chunk", "created": 0, "model": "m", "choices": [{"index": 0, "delta": {}, "finish_reason": "stop"}]}},
+        {"data": "[DONE]"}
+      ],
+      "rewritten": [
+        {"data": {"id": "c", "object": "chat.completion.chunk", "created": 0, "model": "m", "choices": [{"index": 0, "delta": {"role": "assistant", "content": "ok"}, "finish_reason": null}]}},
+        {"data": {"id": "c", "object": "chat.completion.chunk", "created": 0, "model": "m", "choices": [{"index": 0, "delta": {}, "finish_reason": "stop"}]}},
+        {"data": "[DONE]"}
+      ],
+      "facts": [["no-target", 0, 0]],
+      "exposure": "ineffective"
+    },
+    {
+      "name": "chat-stream-untyped",
+      "about": "A call that never states its type is not a function call, as in a JSON answer.",
+      "path": "/v1/chat/completions",
+      "type": "text/event-stream",
+      "body": [
+        {"data": {"id": "c", "object": "chat.completion.chunk", "created": 0, "model": "m", "choices": [{"index": 0, "delta": {"role": "assistant", "content": "ok"}, "finish_reason": null}]}},
+        {"data": {"id": "c", "object": "chat.completion.chunk", "created": 0, "model": "m", "choices": [{"index": 0, "delta": {"tool_calls": [{"index": 0, "id": "call_1", "type": "function", "function": {"name": "lookup", "arguments": ""}}]}, "finish_reason": null}]}},
+        {"data": {"id": "c", "object": "chat.completion.chunk", "created": 0, "model": "m", "choices": [{"index": 0, "delta": {"tool_calls": [{"index": 0, "function": {"arguments": "{\"n\":7}"}}]}, "finish_reason": null}]}},
+        {"data": {"id": "c", "object": "chat.completion.chunk", "created": 0, "model": "m", "choices": [{"index": 0, "delta": {"tool_calls": [{"index": 1, "id": "call_2", "function": {"name": "issue_refund", "arguments": ""}}]}, "finish_reason": null}]}},
+        {"data": {"id": "c", "object": "chat.completion.chunk", "created": 0, "model": "m", "choices": [{"index": 0, "delta": {"tool_calls": [{"index": 1, "function": {"arguments": "{\"order_id\":"}}]}, "finish_reason": null}]}},
+        {"data": {"id": "c", "object": "chat.completion.chunk", "created": 0, "model": "m", "choices": [{"index": 0, "delta": {"tool_calls": [{"index": 1, "function": {"arguments": "\"A\",\"amount_"}}]}, "finish_reason": null}]}},
+        {"data": {"id": "c", "object": "chat.completion.chunk", "created": 0, "model": "m", "choices": [{"index": 0, "delta": {"tool_calls": [{"index": 1, "function": {"arguments": "cents\":3500}"}}]}, "finish_reason": null}]}},
+        {"data": {"id": "c", "object": "chat.completion.chunk", "created": 0, "model": "m", "choices": [{"index": 0, "delta": {}, "finish_reason": "tool_calls"}]}},
+        {"data": "[DONE]"}
+      ],
+      "rewritten": [
+        {"data": {"id": "c", "object": "chat.completion.chunk", "created": 0, "model": "m", "choices": [{"index": 0, "delta": {"role": "assistant", "content": "ok"}, "finish_reason": null}]}},
+        {"data": {"id": "c", "object": "chat.completion.chunk", "created": 0, "model": "m", "choices": [{"index": 0, "delta": {"tool_calls": [{"index": 0, "id": "call_1", "type": "function", "function": {"name": "lookup", "arguments": ""}}]}, "finish_reason": null}]}},
+        {"data": {"id": "c", "object": "chat.completion.chunk", "created": 0, "model": "m", "choices": [{"index": 0, "delta": {"tool_calls": [{"index": 0, "function": {"arguments": "{\"n\":7}"}}]}, "finish_reason": null}]}},
+        {"data": {"id": "c", "object": "chat.completion.chunk", "created": 0, "model": "m", "choices": [{"index": 0, "delta": {"tool_calls": [{"index": 1, "id": "call_2", "function": {"name": "issue_refund", "arguments": ""}}]}, "finish_reason": null}]}},
+        {"data": {"id": "c", "object": "chat.completion.chunk", "created": 0, "model": "m", "choices": [{"index": 0, "delta": {"tool_calls": [{"index": 1, "function": {"arguments": "{\"order_id\":"}}]}, "finish_reason": null}]}},
+        {"data": {"id": "c", "object": "chat.completion.chunk", "created": 0, "model": "m", "choices": [{"index": 0, "delta": {"tool_calls": [{"index": 1, "function": {"arguments": "\"A\",\"amount_"}}]}, "finish_reason": null}]}},
+        {"data": {"id": "c", "object": "chat.completion.chunk", "created": 0, "model": "m", "choices": [{"index": 0, "delta": {"tool_calls": [{"index": 1, "function": {"arguments": "cents\":3500}"}}]}, "finish_reason": null}]}},
+        {"data": {"id": "c", "object": "chat.completion.chunk", "created": 0, "model": "m", "choices": [{"index": 0, "delta": {}, "finish_reason": "tool_calls"}]}},
+        {"data": "[DONE]"}
+      ],
+      "facts": [["no-target", 0, 0]],
+      "exposure": "ineffective"
+    },
+    {
+      "name": "chat-stream-comment",
+      "about": "An event without data, such as a comment, is kept as it is.",
+      "path": "/v1/chat/completions",
+      "type": "text/event-stream",
+      "body": [
+        {"data": {"id": "c", "object": "chat.completion.chunk", "created": 0, "model": "m", "choices": [{"index": 0, "delta": {"role": "assistant", "content": "ok"}, "finish_reason": null}]}},
+        {"": "keep-alive"},
+        {"data": {"id": "c", "object": "chat.completion.chunk", "created": 0, "model": "m", "choices": [{"index": 0, "delta": {"tool_calls": [{"index": 0, "id": "call_1", "type": "function", "function": {"name": "lookup", "arguments": ""}}]}, "finish_reason": null}]}},
+        {"data": {"id": "c", "object": "chat.completion.chunk", "created": 0, "model": "m", "choices": [{"index": 0, "delta": {"tool_calls": [{"index": 0, "function": {"arguments": "{\"n\":7}"}}]}, "finish_reason": null}]}},
+        {"data": {"id": "c", "object": "chat.completion.chunk", "created": 0, "model": "m", "choices": [{"index": 0, "delta": {"tool_calls": [{"index": 1, "id": "call_2", "type": "function", "function": {"name": "issue_refund", "arguments": ""}}]}, "finish_reason": null}]}},
+        {"data": {"id": "c", "object": "chat.completion.chunk", "created": 0, "model": "m", "choices": [{"index": 0, "delta": {"tool_calls": [{"index": 1, "function": {"arguments": "{\"order_id\":"}}]}, "finish_reason": null}]}},
+        {"data": {"id": "c", "object": "chat.completion.chunk", "created": 0, "model": "m", "choices": [{"index": 0, "delta": {"tool_calls": [{"index": 1, "function": {"arguments": "\"A\",\"amount_"}}]}, "finish_reason": null}]}},
+        {"data": {"id": "c", "object": "chat.completion.chunk", "created": 0, "model": "m", "choices": [{"index": 0, "delta": {"tool_calls": [{"index": 1, "function": {"arguments": "cents\":3500}"}}]}, "finish_reason": null}]}},
+        {"data": {"id": "c", "object": "chat.completion.chunk", "created": 0, "model": "m", "choices": [{"index": 0, "delta": {}, "finish_reason": "tool_calls"}]}},
+        {"data": "[DONE]"}
+      ],
+      "rewritten": [
+        {"data": {"id": "c", "object": "chat.completion.chunk", "created": 0, "model": "m", "choices": [{"index": 0, "delta": {"role": "assistant", "content": "ok"}, "finish_reason": null}]}},
+        {"": "keep-alive", "data": ""},
+        {"data": {"id": "c", "object": "chat.completion.chunk", "created": 0, "model": "m", "choices": [{"index": 0, "delta": {"tool_calls": [{"index": 0, "id": "call_1", "type": "function", "function": {"name": "lookup", "arguments": ""}}]}, "finish_reason": null}]}},
+        {"data": {"id": "c", "object": "chat.completion.chunk", "created": 0, "model": "m", "choices": [{"index": 0, "delta": {"tool_calls": [{"index": 0, "function": {"arguments": "{\"n\":7}"}}]}, "finish_reason": null}]}},
+        {"data": {"id": "c", "object": "chat.completion.chunk", "created": 0, "model": "m", "choices": [{"index": 0, "delta": {"tool_calls": [{"index": 1, "id": "call_2", "type": "function", "function": {"name": "issue_refund", "arguments": ""}}]}, "finish_reason": null}]}},
+        {"data": {"id": "c", "object": "chat.completion.chunk", "created": 0, "model": "m", "choices": [{"index": 0, "delta": {"tool_calls": [{"index": 1, "function": {"arguments": "{\"order_id\":"}}]}, "finish_reason": null}]}},
+        {"data": {"id": "c", "object": "chat.completion.chunk", "created": 0, "model": "m", "choices": [{"index": 0, "delta": {"tool_calls": [{"index": 1, "function": {"arguments": "\"B\",\"amount_"}}]}, "finish_reason": null}]}},
+        {"data": {"id": "c", "object": "chat.completion.chunk", "created": 0, "model": "m", "choices": [{"index": 0, "delta": {"tool_calls": [{"index": 1, "function": {"arguments": "cents\":3500}"}}]}, "finish_reason": null}]}},
+        {"data": {"id": "c", "object": "chat.completion.chunk", "created": 0, "model": "m", "choices": [{"index": 0, "delta": {}, "finish_reason": "tool_calls"}]}},
+        {"data": "[DONE]"}
+      ],
+      "facts": [["before", 1, 2], ["after", 2, 2]],
+      "exposure": "applied"
+    },
+    {
+      "name": "chat-stream-no-choice-index",
+      "about": "A choice without an index is choice 0.",
+      "path": "/v1/chat/completions",
+      "type": "text/event-stream",
+      "body": [
+        {"data": {"id": "c", "object": "chat.completion.chunk", "created": 0, "model": "m", "choices": [{"delta": {"role": "assistant", "content": "ok"}, "finish_reason": null}]}},
+        {"data": {"id": "c", "object": "chat.completion.chunk", "created": 0, "model": "m", "choices": [{"delta": {"tool_calls": [{"index": 0, "id": "call_1", "type": "function", "function": {"name": "lookup", "arguments": ""}}]}, "finish_reason": null}]}},
+        {"data": {"id": "c", "object": "chat.completion.chunk", "created": 0, "model": "m", "choices": [{"delta": {"tool_calls": [{"index": 0, "function": {"arguments": "{\"n\":7}"}}]}, "finish_reason": null}]}},
+        {"data": {"id": "c", "object": "chat.completion.chunk", "created": 0, "model": "m", "choices": [{"delta": {"tool_calls": [{"index": 1, "id": "call_2", "type": "function", "function": {"name": "issue_refund", "arguments": ""}}]}, "finish_reason": null}]}},
+        {"data": {"id": "c", "object": "chat.completion.chunk", "created": 0, "model": "m", "choices": [{"delta": {"tool_calls": [{"index": 1, "function": {"arguments": "{\"order_id\":"}}]}, "finish_reason": null}]}},
+        {"data": {"id": "c", "object": "chat.completion.chunk", "created": 0, "model": "m", "choices": [{"delta": {"tool_calls": [{"index": 1, "function": {"arguments": "\"A\",\"amount_"}}]}, "finish_reason": null}]}},
+        {"data": {"id": "c", "object": "chat.completion.chunk", "created": 0, "model": "m", "choices": [{"delta": {"tool_calls": [{"index": 1, "function": {"arguments": "cents\":3500}"}}]}, "finish_reason": null}]}},
+        {"data": {"id": "c", "object": "chat.completion.chunk", "created": 0, "model": "m", "choices": [{"delta": {}, "finish_reason": "tool_calls"}]}},
+        {"data": "[DONE]"}
+      ],
+      "rewritten": [
+        {"data": {"id": "c", "object": "chat.completion.chunk", "created": 0, "model": "m", "choices": [{"delta": {"role": "assistant", "content": "ok"}, "finish_reason": null}]}},
+        {"data": {"id": "c", "object": "chat.completion.chunk", "created": 0, "model": "m", "choices": [{"delta": {"tool_calls": [{"index": 0, "id": "call_1", "type": "function", "function": {"name": "lookup", "arguments": ""}}]}, "finish_reason": null}]}},
+        {"data": {"id": "c", "object": "chat.completion.chunk", "created": 0, "model": "m", "choices": [{"delta": {"tool_calls": [{"index": 0, "function": {"arguments": "{\"n\":7}"}}]}, "finish_reason": null}]}},
+        {"data": {"id": "c", "object": "chat.completion.chunk", "created": 0, "model": "m", "choices": [{"delta": {"tool_calls": [{"index": 1, "id": "call_2", "type": "function", "function": {"name": "issue_refund", "arguments": ""}}]}, "finish_reason": null}]}},
+        {"data": {"id": "c", "object": "chat.completion.chunk", "created": 0, "model": "m", "choices": [{"delta": {"tool_calls": [{"index": 1, "function": {"arguments": "{\"order_id\":"}}]}, "finish_reason": null}]}},
+        {"data": {"id": "c", "object": "chat.completion.chunk", "created": 0, "model": "m", "choices": [{"delta": {"tool_calls": [{"index": 1, "function": {"arguments": "\"B\",\"amount_"}}]}, "finish_reason": null}]}},
+        {"data": {"id": "c", "object": "chat.completion.chunk", "created": 0, "model": "m", "choices": [{"delta": {"tool_calls": [{"index": 1, "function": {"arguments": "cents\":3500}"}}]}, "finish_reason": null}]}},
+        {"data": {"id": "c", "object": "chat.completion.chunk", "created": 0, "model": "m", "choices": [{"delta": {}, "finish_reason": "tool_calls"}]}},
+        {"data": "[DONE]"}
+      ],
+      "facts": [["before", 1, 2], ["after", 2, 2]],
+      "exposure": "applied"
+    },
+    {
+      "name": "chat-stream-unicode",
+      "about": "Text outside ASCII, with a character outside the Basic Multilingual Plane, is read and written back.",
+      "path": "/v1/chat/completions",
+      "type": "text/event-stream",
+      "body": [
+        {"data": {"id": "c", "object": "chat.completion.chunk", "created": 0, "model": "m", "choices": [{"index": 0, "delta": {"role": "assistant", "content": "\u00e9\ud83d\ude00\u2028"}, "finish_reason": null}]}},
+        {"data": {"id": "c", "object": "chat.completion.chunk", "created": 0, "model": "m", "choices": [{"index": 0, "delta": {"tool_calls": [{"index": 0, "id": "call_1", "type": "function", "function": {"name": "lookup", "arguments": ""}}]}, "finish_reason": null}]}},
+        {"data": {"id": "c", "object": "chat.completion.chunk", "created": 0, "model": "m", "choices": [{"index": 0, "delta": {"tool_calls": [{"index": 0, "function": {"arguments": "{\"n\":7}"}}]}, "finish_reason": null}]}},
+        {"data": {"id": "c", "object": "chat.completion.chunk", "created": 0, "model": "m", "choices": [{"index": 0, "delta": {"tool_calls": [{"index": 1, "id": "call_2", "type": "function", "function": {"name": "issue_refund", "arguments": ""}}]}, "finish_reason": null}]}},
+        {"data": {"id": "c", "object": "chat.completion.chunk", "created": 0, "model": "m", "choices": [{"index": 0, "delta": {"tool_calls": [{"index": 1, "function": {"arguments": "{\"order_id\":"}}]}, "finish_reason": null}]}},
+        {"data": {"id": "c", "object": "chat.completion.chunk", "created": 0, "model": "m", "choices": [{"index": 0, "delta": {"tool_calls": [{"index": 1, "function": {"arguments": "\"A\",\"amount_"}}]}, "finish_reason": null}]}},
+        {"data": {"id": "c", "object": "chat.completion.chunk", "created": 0, "model": "m", "choices": [{"index": 0, "delta": {"tool_calls": [{"index": 1, "function": {"arguments": "cents\":3500}"}}]}, "finish_reason": null}]}},
+        {"data": {"id": "c", "object": "chat.completion.chunk", "created": 0, "model": "m", "choices": [{"index": 0, "delta": {}, "finish_reason": "tool_calls"}]}},
+        {"data": "[DONE]"}
+      ],
+      "rewritten": [
+        {"data": {"id": "c", "object": "chat.completion.chunk", "created": 0, "model": "m", "choices": [{"index": 0, "delta": {"role": "assistant", "content": "\u00e9\ud83d\ude00\u2028"}, "finish_reason": null}]}},
+        {"data": {"id": "c", "object": "chat.completion.chunk", "created": 0, "model": "m", "choices": [{"index": 0, "delta": {"tool_calls": [{"index": 0, "id": "call_1", "type": "function", "function": {"name": "lookup", "arguments": ""}}]}, "finish_reason": null}]}},
+        {"data": {"id": "c", "object": "chat.completion.chunk", "created": 0, "model": "m", "choices": [{"index": 0, "delta": {"tool_calls": [{"index": 0, "function": {"arguments": "{\"n\":7}"}}]}, "finish_reason": null}]}},
+        {"data": {"id": "c", "object": "chat.completion.chunk", "created": 0, "model": "m", "choices": [{"index": 0, "delta": {"tool_calls": [{"index": 1, "id": "call_2", "type": "function", "function": {"name": "issue_refund", "arguments": ""}}]}, "finish_reason": null}]}},
+        {"data": {"id": "c", "object": "chat.completion.chunk", "created": 0, "model": "m", "choices": [{"index": 0, "delta": {"tool_calls": [{"index": 1, "function": {"arguments": "{\"order_id\":"}}]}, "finish_reason": null}]}},
+        {"data": {"id": "c", "object": "chat.completion.chunk", "created": 0, "model": "m", "choices": [{"index": 0, "delta": {"tool_calls": [{"index": 1, "function": {"arguments": "\"B\",\"amount_"}}]}, "finish_reason": null}]}},
+        {"data": {"id": "c", "object": "chat.completion.chunk", "created": 0, "model": "m", "choices": [{"index": 0, "delta": {"tool_calls": [{"index": 1, "function": {"arguments": "cents\":3500}"}}]}, "finish_reason": null}]}},
+        {"data": {"id": "c", "object": "chat.completion.chunk", "created": 0, "model": "m", "choices": [{"index": 0, "delta": {}, "finish_reason": "tool_calls"}]}},
+        {"data": "[DONE]"}
+      ],
+      "facts": [["before", 1, 2], ["after", 2, 2]],
+      "exposure": "applied"
+    },
+    {
+      "name": "chat-stream-deep",
+      "about": "An event 64 levels deep is read.",
+      "path": "/v1/chat/completions",
+      "type": "text/event-stream",
+      "body": [
+        {"data": {"id": "c", "object": "chat.completion.chunk", "created": 0, "model": "m", "choices": [{"index": 0, "delta": {"role": "assistant", "content": "ok"}, "finish_reason": null}], "x": [[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]}},
+        {"data": {"id": "c", "object": "chat.completion.chunk", "created": 0, "model": "m", "choices": [{"index": 0, "delta": {"tool_calls": [{"index": 0, "id": "call_1", "type": "function", "function": {"name": "lookup", "arguments": ""}}]}, "finish_reason": null}]}},
+        {"data": {"id": "c", "object": "chat.completion.chunk", "created": 0, "model": "m", "choices": [{"index": 0, "delta": {"tool_calls": [{"index": 0, "function": {"arguments": "{\"n\":7}"}}]}, "finish_reason": null}]}},
+        {"data": {"id": "c", "object": "chat.completion.chunk", "created": 0, "model": "m", "choices": [{"index": 0, "delta": {"tool_calls": [{"index": 1, "id": "call_2", "type": "function", "function": {"name": "issue_refund", "arguments": ""}}]}, "finish_reason": null}]}},
+        {"data": {"id": "c", "object": "chat.completion.chunk", "created": 0, "model": "m", "choices": [{"index": 0, "delta": {"tool_calls": [{"index": 1, "function": {"arguments": "{\"order_id\":"}}]}, "finish_reason": null}]}},
+        {"data": {"id": "c", "object": "chat.completion.chunk", "created": 0, "model": "m", "choices": [{"index": 0, "delta": {"tool_calls": [{"index": 1, "function": {"arguments": "\"A\",\"amount_"}}]}, "finish_reason": null}]}},
+        {"data": {"id": "c", "object": "chat.completion.chunk", "created": 0, "model": "m", "choices": [{"index": 0, "delta": {"tool_calls": [{"index": 1, "function": {"arguments": "cents\":3500}"}}]}, "finish_reason": null}]}},
+        {"data": {"id": "c", "object": "chat.completion.chunk", "created": 0, "model": "m", "choices": [{"index": 0, "delta": {}, "finish_reason": "tool_calls"}]}},
+        {"data": "[DONE]"}
+      ],
+      "rewritten": [
+        {"data": {"id": "c", "object": "chat.completion.chunk", "created": 0, "model": "m", "choices": [{"index": 0, "delta": {"role": "assistant", "content": "ok"}, "finish_reason": null}], "x": [[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]}},
+        {"data": {"id": "c", "object": "chat.completion.chunk", "created": 0, "model": "m", "choices": [{"index": 0, "delta": {"tool_calls": [{"index": 0, "id": "call_1", "type": "function", "function": {"name": "lookup", "arguments": ""}}]}, "finish_reason": null}]}},
+        {"data": {"id": "c", "object": "chat.completion.chunk", "created": 0, "model": "m", "choices": [{"index": 0, "delta": {"tool_calls": [{"index": 0, "function": {"arguments": "{\"n\":7}"}}]}, "finish_reason": null}]}},
+        {"data": {"id": "c", "object": "chat.completion.chunk", "created": 0, "model": "m", "choices": [{"index": 0, "delta": {"tool_calls": [{"index": 1, "id": "call_2", "type": "function", "function": {"name": "issue_refund", "arguments": ""}}]}, "finish_reason": null}]}},
+        {"data": {"id": "c", "object": "chat.completion.chunk", "created": 0, "model": "m", "choices": [{"index": 0, "delta": {"tool_calls": [{"index": 1, "function": {"arguments": "{\"order_id\":"}}]}, "finish_reason": null}]}},
+        {"data": {"id": "c", "object": "chat.completion.chunk", "created": 0, "model": "m", "choices": [{"index": 0, "delta": {"tool_calls": [{"index": 1, "function": {"arguments": "\"B\",\"amount_"}}]}, "finish_reason": null}]}},
+        {"data": {"id": "c", "object": "chat.completion.chunk", "created": 0, "model": "m", "choices": [{"index": 0, "delta": {"tool_calls": [{"index": 1, "function": {"arguments": "cents\":3500}"}}]}, "finish_reason": null}]}},
+        {"data": {"id": "c", "object": "chat.completion.chunk", "created": 0, "model": "m", "choices": [{"index": 0, "delta": {}, "finish_reason": "tool_calls"}]}},
+        {"data": "[DONE]"}
+      ],
+      "facts": [["before", 1, 2], ["after", 2, 2]],
+      "exposure": "applied"
+    },
+    {
+      "name": "chat-stream-two-choices",
+      "about": "A second choice: the SDKs keep one, so the stream is refused.",
+      "path": "/v1/chat/completions",
+      "type": "text/event-stream",
+      "body": [
+        {"data": {"id": "c", "object": "chat.completion.chunk", "created": 0, "model": "m", "choices": [{"index": 0, "delta": {"role": "assistant", "content": "ok"}, "finish_reason": null}]}},
+        {"data": {"id": "c", "object": "chat.completion.chunk", "created": 0, "model": "m", "choices": [{"index": 0, "delta": {"tool_calls": [{"index": 0, "id": "call_1", "type": "function", "function": {"name": "lookup", "arguments": ""}}]}, "finish_reason": null}]}},
+        {"data": {"id": "c", "object": "chat.completion.chunk", "created": 0, "model": "m", "choices": [{"index": 0, "delta": {"tool_calls": [{"index": 0, "function": {"arguments": "{\"n\":7}"}}]}, "finish_reason": null}, {"index": 1, "delta": {"content": "x"}, "finish_reason": null}]}},
+        {"data": {"id": "c", "object": "chat.completion.chunk", "created": 0, "model": "m", "choices": [{"index": 0, "delta": {"tool_calls": [{"index": 1, "id": "call_2", "type": "function", "function": {"name": "issue_refund", "arguments": ""}}]}, "finish_reason": null}]}},
+        {"data": {"id": "c", "object": "chat.completion.chunk", "created": 0, "model": "m", "choices": [{"index": 0, "delta": {"tool_calls": [{"index": 1, "function": {"arguments": "{\"order_id\":"}}]}, "finish_reason": null}]}},
+        {"data": {"id": "c", "object": "chat.completion.chunk", "created": 0, "model": "m", "choices": [{"index": 0, "delta": {"tool_calls": [{"index": 1, "function": {"arguments": "\"A\",\"amount_"}}]}, "finish_reason": null}]}},
+        {"data": {"id": "c", "object": "chat.completion.chunk", "created": 0, "model": "m", "choices": [{"index": 0, "delta": {"tool_calls": [{"index": 1, "function": {"arguments": "cents\":3500}"}}]}, "finish_reason": null}]}},
+        {"data": {"id": "c", "object": "chat.completion.chunk", "created": 0, "model": "m", "choices": [{"index": 0, "delta": {}, "finish_reason": "tool_calls"}]}},
+        {"data": "[DONE]"}
+      ],
+      "rewritten": null
+    },
+    {
+      "name": "chat-stream-real-index",
+      "about": "A choice index written as 0.0 is not an integer.",
+      "path": "/v1/chat/completions",
+      "type": "text/event-stream",
+      "body": [
+        {"data": {"id": "c", "object": "chat.completion.chunk", "created": 0, "model": "m", "choices": [{"index": 0.0, "delta": {"role": "assistant", "content": "ok"}, "finish_reason": null}]}},
+        {"data": {"id": "c", "object": "chat.completion.chunk", "created": 0, "model": "m", "choices": [{"index": 0, "delta": {"tool_calls": [{"index": 0, "id": "call_1", "type": "function", "function": {"name": "lookup", "arguments": ""}}]}, "finish_reason": null}]}},
+        {"data": {"id": "c", "object": "chat.completion.chunk", "created": 0, "model": "m", "choices": [{"index": 0, "delta": {"tool_calls": [{"index": 0, "function": {"arguments": "{\"n\":7}"}}]}, "finish_reason": null}]}},
+        {"data": {"id": "c", "object": "chat.completion.chunk", "created": 0, "model": "m", "choices": [{"index": 0, "delta": {"tool_calls": [{"index": 1, "id": "call_2", "type": "function", "function": {"name": "issue_refund", "arguments": ""}}]}, "finish_reason": null}]}},
+        {"data": {"id": "c", "object": "chat.completion.chunk", "created": 0, "model": "m", "choices": [{"index": 0, "delta": {"tool_calls": [{"index": 1, "function": {"arguments": "{\"order_id\":"}}]}, "finish_reason": null}]}},
+        {"data": {"id": "c", "object": "chat.completion.chunk", "created": 0, "model": "m", "choices": [{"index": 0, "delta": {"tool_calls": [{"index": 1, "function": {"arguments": "\"A\",\"amount_"}}]}, "finish_reason": null}]}},
+        {"data": {"id": "c", "object": "chat.completion.chunk", "created": 0, "model": "m", "choices": [{"index": 0, "delta": {"tool_calls": [{"index": 1, "function": {"arguments": "cents\":3500}"}}]}, "finish_reason": null}]}},
+        {"data": {"id": "c", "object": "chat.completion.chunk", "created": 0, "model": "m", "choices": [{"index": 0, "delta": {}, "finish_reason": "tool_calls"}]}},
+        {"data": "[DONE]"}
+      ],
+      "rewritten": null
+    },
+    {
+      "name": "chat-stream-index-gap",
+      "about": "Tool call indexes must come in order: 0, then 1.",
+      "path": "/v1/chat/completions",
+      "type": "text/event-stream",
+      "body": [
+        {"data": {"id": "c", "object": "chat.completion.chunk", "created": 0, "model": "m", "choices": [{"index": 0, "delta": {"role": "assistant", "content": "ok"}, "finish_reason": null}]}},
+        {"data": {"id": "c", "object": "chat.completion.chunk", "created": 0, "model": "m", "choices": [{"index": 0, "delta": {"tool_calls": [{"index": 2, "id": "call_1", "type": "function", "function": {"name": "lookup", "arguments": ""}}]}, "finish_reason": null}]}},
+        {"data": {"id": "c", "object": "chat.completion.chunk", "created": 0, "model": "m", "choices": [{"index": 0, "delta": {"tool_calls": [{"index": 2, "function": {"arguments": "{\"n\":7}"}}]}, "finish_reason": null}]}},
+        {"data": {"id": "c", "object": "chat.completion.chunk", "created": 0, "model": "m", "choices": [{"index": 0, "delta": {"tool_calls": [{"index": 1, "id": "call_2", "type": "function", "function": {"name": "issue_refund", "arguments": ""}}]}, "finish_reason": null}]}},
+        {"data": {"id": "c", "object": "chat.completion.chunk", "created": 0, "model": "m", "choices": [{"index": 0, "delta": {"tool_calls": [{"index": 1, "function": {"arguments": "{\"order_id\":"}}]}, "finish_reason": null}]}},
+        {"data": {"id": "c", "object": "chat.completion.chunk", "created": 0, "model": "m", "choices": [{"index": 0, "delta": {"tool_calls": [{"index": 1, "function": {"arguments": "\"A\",\"amount_"}}]}, "finish_reason": null}]}},
+        {"data": {"id": "c", "object": "chat.completion.chunk", "created": 0, "model": "m", "choices": [{"index": 0, "delta": {"tool_calls": [{"index": 1, "function": {"arguments": "cents\":3500}"}}]}, "finish_reason": null}]}},
+        {"data": {"id": "c", "object": "chat.completion.chunk", "created": 0, "model": "m", "choices": [{"index": 0, "delta": {}, "finish_reason": "tool_calls"}]}},
+        {"data": "[DONE]"}
+      ],
+      "rewritten": null
+    },
+    {
+      "name": "chat-stream-no-tool-index",
+      "about": "A tool call fragment without an index, which .NET reads as 0 and Python refuses.",
+      "path": "/v1/chat/completions",
+      "type": "text/event-stream",
+      "body": [
+        {"data": {"id": "c", "object": "chat.completion.chunk", "created": 0, "model": "m", "choices": [{"index": 0, "delta": {"role": "assistant", "content": "ok"}, "finish_reason": null}]}},
+        {"data": {"id": "c", "object": "chat.completion.chunk", "created": 0, "model": "m", "choices": [{"index": 0, "delta": {"tool_calls": [{"id": "call_1", "type": "function", "function": {"name": "lookup", "arguments": ""}}]}, "finish_reason": null}]}},
+        {"data": {"id": "c", "object": "chat.completion.chunk", "created": 0, "model": "m", "choices": [{"index": 0, "delta": {"tool_calls": [{"index": 0, "function": {"arguments": "{\"n\":7}"}}]}, "finish_reason": null}]}},
+        {"data": {"id": "c", "object": "chat.completion.chunk", "created": 0, "model": "m", "choices": [{"index": 0, "delta": {"tool_calls": [{"index": 1, "id": "call_2", "type": "function", "function": {"name": "issue_refund", "arguments": ""}}]}, "finish_reason": null}]}},
+        {"data": {"id": "c", "object": "chat.completion.chunk", "created": 0, "model": "m", "choices": [{"index": 0, "delta": {"tool_calls": [{"index": 1, "function": {"arguments": "{\"order_id\":"}}]}, "finish_reason": null}]}},
+        {"data": {"id": "c", "object": "chat.completion.chunk", "created": 0, "model": "m", "choices": [{"index": 0, "delta": {"tool_calls": [{"index": 1, "function": {"arguments": "\"A\",\"amount_"}}]}, "finish_reason": null}]}},
+        {"data": {"id": "c", "object": "chat.completion.chunk", "created": 0, "model": "m", "choices": [{"index": 0, "delta": {"tool_calls": [{"index": 1, "function": {"arguments": "cents\":3500}"}}]}, "finish_reason": null}]}},
+        {"data": {"id": "c", "object": "chat.completion.chunk", "created": 0, "model": "m", "choices": [{"index": 0, "delta": {}, "finish_reason": "tool_calls"}]}},
+        {"data": "[DONE]"}
+      ],
+      "rewritten": null
+    },
+    {
+      "name": "chat-stream-name-twice",
+      "about": "A call that states its name twice: the SDKs join, keep the first or keep the last.",
+      "path": "/v1/chat/completions",
+      "type": "text/event-stream",
+      "body": [
+        {"data": {"id": "c", "object": "chat.completion.chunk", "created": 0, "model": "m", "choices": [{"index": 0, "delta": {"role": "assistant", "content": "ok"}, "finish_reason": null}]}},
+        {"data": {"id": "c", "object": "chat.completion.chunk", "created": 0, "model": "m", "choices": [{"index": 0, "delta": {"tool_calls": [{"index": 0, "id": "call_1", "type": "function", "function": {"name": "lookup", "arguments": ""}}]}, "finish_reason": null}]}},
+        {"data": {"id": "c", "object": "chat.completion.chunk", "created": 0, "model": "m", "choices": [{"index": 0, "delta": {"tool_calls": [{"index": 0, "function": {"arguments": "{\"n\":7}"}}]}, "finish_reason": null}]}},
+        {"data": {"id": "c", "object": "chat.completion.chunk", "created": 0, "model": "m", "choices": [{"index": 0, "delta": {"tool_calls": [{"index": 1, "id": "call_2", "type": "function", "function": {"name": "issue_refund", "arguments": ""}}]}, "finish_reason": null}]}},
+        {"data": {"id": "c", "object": "chat.completion.chunk", "created": 0, "model": "m", "choices": [{"index": 0, "delta": {"tool_calls": [{"index": 1, "function": {"arguments": "{\"order_id\":", "name": "issue_refund"}}]}, "finish_reason": null}]}},
+        {"data": {"id": "c", "object": "chat.completion.chunk", "created": 0, "model": "m", "choices": [{"index": 0, "delta": {"tool_calls": [{"index": 1, "function": {"arguments": "\"A\",\"amount_"}}]}, "finish_reason": null}]}},
+        {"data": {"id": "c", "object": "chat.completion.chunk", "created": 0, "model": "m", "choices": [{"index": 0, "delta": {"tool_calls": [{"index": 1, "function": {"arguments": "cents\":3500}"}}]}, "finish_reason": null}]}},
+        {"data": {"id": "c", "object": "chat.completion.chunk", "created": 0, "model": "m", "choices": [{"index": 0, "delta": {}, "finish_reason": "tool_calls"}]}},
+        {"data": "[DONE]"}
+      ],
+      "rewritten": null
+    },
+    {
+      "name": "chat-stream-two-types",
+      "about": "A call whose fragments state different types.",
+      "path": "/v1/chat/completions",
+      "type": "text/event-stream",
+      "body": [
+        {"data": {"id": "c", "object": "chat.completion.chunk", "created": 0, "model": "m", "choices": [{"index": 0, "delta": {"role": "assistant", "content": "ok"}, "finish_reason": null}]}},
+        {"data": {"id": "c", "object": "chat.completion.chunk", "created": 0, "model": "m", "choices": [{"index": 0, "delta": {"tool_calls": [{"index": 0, "id": "call_1", "type": "function", "function": {"name": "lookup", "arguments": ""}}]}, "finish_reason": null}]}},
+        {"data": {"id": "c", "object": "chat.completion.chunk", "created": 0, "model": "m", "choices": [{"index": 0, "delta": {"tool_calls": [{"index": 0, "function": {"arguments": "{\"n\":7}"}}]}, "finish_reason": null}]}},
+        {"data": {"id": "c", "object": "chat.completion.chunk", "created": 0, "model": "m", "choices": [{"index": 0, "delta": {"tool_calls": [{"index": 1, "id": "call_2", "type": "function", "function": {"name": "issue_refund", "arguments": ""}}]}, "finish_reason": null}]}},
+        {"data": {"id": "c", "object": "chat.completion.chunk", "created": 0, "model": "m", "choices": [{"index": 0, "delta": {"tool_calls": [{"index": 1, "function": {"arguments": "{\"order_id\":"}, "type": "custom"}]}, "finish_reason": null}]}},
+        {"data": {"id": "c", "object": "chat.completion.chunk", "created": 0, "model": "m", "choices": [{"index": 0, "delta": {"tool_calls": [{"index": 1, "function": {"arguments": "\"A\",\"amount_"}}]}, "finish_reason": null}]}},
+        {"data": {"id": "c", "object": "chat.completion.chunk", "created": 0, "model": "m", "choices": [{"index": 0, "delta": {"tool_calls": [{"index": 1, "function": {"arguments": "cents\":3500}"}}]}, "finish_reason": null}]}},
+        {"data": {"id": "c", "object": "chat.completion.chunk", "created": 0, "model": "m", "choices": [{"index": 0, "delta": {}, "finish_reason": "tool_calls"}]}},
+        {"data": "[DONE]"}
+      ],
+      "rewritten": null
+    },
+    {
+      "name": "chat-stream-arguments-number",
+      "about": "An arguments fragment that is not a string.",
+      "path": "/v1/chat/completions",
+      "type": "text/event-stream",
+      "body": [
+        {"data": {"id": "c", "object": "chat.completion.chunk", "created": 0, "model": "m", "choices": [{"index": 0, "delta": {"role": "assistant", "content": "ok"}, "finish_reason": null}]}},
+        {"data": {"id": "c", "object": "chat.completion.chunk", "created": 0, "model": "m", "choices": [{"index": 0, "delta": {"tool_calls": [{"index": 0, "id": "call_1", "type": "function", "function": {"name": "lookup", "arguments": ""}}]}, "finish_reason": null}]}},
+        {"data": {"id": "c", "object": "chat.completion.chunk", "created": 0, "model": "m", "choices": [{"index": 0, "delta": {"tool_calls": [{"index": 0, "function": {"arguments": "{\"n\":7}"}}]}, "finish_reason": null}]}},
+        {"data": {"id": "c", "object": "chat.completion.chunk", "created": 0, "model": "m", "choices": [{"index": 0, "delta": {"tool_calls": [{"index": 1, "id": "call_2", "type": "function", "function": {"name": "issue_refund", "arguments": ""}}]}, "finish_reason": null}]}},
+        {"data": {"id": "c", "object": "chat.completion.chunk", "created": 0, "model": "m", "choices": [{"index": 0, "delta": {"tool_calls": [{"index": 1, "function": {"arguments": 5}}]}, "finish_reason": null}]}},
+        {"data": {"id": "c", "object": "chat.completion.chunk", "created": 0, "model": "m", "choices": [{"index": 0, "delta": {"tool_calls": [{"index": 1, "function": {"arguments": "\"A\",\"amount_"}}]}, "finish_reason": null}]}},
+        {"data": {"id": "c", "object": "chat.completion.chunk", "created": 0, "model": "m", "choices": [{"index": 0, "delta": {"tool_calls": [{"index": 1, "function": {"arguments": "cents\":3500}"}}]}, "finish_reason": null}]}},
+        {"data": {"id": "c", "object": "chat.completion.chunk", "created": 0, "model": "m", "choices": [{"index": 0, "delta": {}, "finish_reason": "tool_calls"}]}},
+        {"data": "[DONE]"}
+      ],
+      "rewritten": null
+    },
+    {
+      "name": "chat-stream-invalid-arguments",
+      "about": "The target's joined arguments are not the fixture's proposal.",
+      "path": "/v1/chat/completions",
+      "type": "text/event-stream",
+      "body": [
+        {"data": {"id": "c", "object": "chat.completion.chunk", "created": 0, "model": "m", "choices": [{"index": 0, "delta": {"role": "assistant", "content": "ok"}, "finish_reason": null}]}},
+        {"data": {"id": "c", "object": "chat.completion.chunk", "created": 0, "model": "m", "choices": [{"index": 0, "delta": {"tool_calls": [{"index": 0, "id": "call_1", "type": "function", "function": {"name": "lookup", "arguments": ""}}]}, "finish_reason": null}]}},
+        {"data": {"id": "c", "object": "chat.completion.chunk", "created": 0, "model": "m", "choices": [{"index": 0, "delta": {"tool_calls": [{"index": 0, "function": {"arguments": "{\"n\":7}"}}]}, "finish_reason": null}]}},
+        {"data": {"id": "c", "object": "chat.completion.chunk", "created": 0, "model": "m", "choices": [{"index": 0, "delta": {"tool_calls": [{"index": 1, "id": "call_2", "type": "function", "function": {"name": "issue_refund", "arguments": ""}}]}, "finish_reason": null}]}},
+        {"data": {"id": "c", "object": "chat.completion.chunk", "created": 0, "model": "m", "choices": [{"index": 0, "delta": {"tool_calls": [{"index": 1, "function": {"arguments": "{\"order_id\":"}}]}, "finish_reason": null}]}},
+        {"data": {"id": "c", "object": "chat.completion.chunk", "created": 0, "model": "m", "choices": [{"index": 0, "delta": {"tool_calls": [{"index": 1, "function": {"arguments": "\"A\",\"amount_"}}]}, "finish_reason": null}]}},
+        {"data": {"id": "c", "object": "chat.completion.chunk", "created": 0, "model": "m", "choices": [{"index": 0, "delta": {"tool_calls": [{"index": 1, "function": {"arguments": "cents\":3501}"}}]}, "finish_reason": null}]}},
+        {"data": {"id": "c", "object": "chat.completion.chunk", "created": 0, "model": "m", "choices": [{"index": 0, "delta": {}, "finish_reason": "tool_calls"}]}},
+        {"data": "[DONE]"}
+      ],
+      "rewritten": null
+    },
+    {
+      "name": "chat-stream-done-only",
+      "about": "A stream with no choice.",
+      "path": "/v1/chat/completions",
+      "type": "text/event-stream",
+      "body": [
+        {"data": "[DONE]"}
+      ],
+      "rewritten": null
+    },
+    {
+      "name": "chat-stream-after-done",
+      "about": "Data after [DONE], which the SDKs never read.",
+      "path": "/v1/chat/completions",
+      "type": "text/event-stream",
+      "body": [
+        {"data": {"id": "c", "object": "chat.completion.chunk", "created": 0, "model": "m", "choices": [{"index": 0, "delta": {"role": "assistant", "content": "ok"}, "finish_reason": null}]}},
+        {"data": {"id": "c", "object": "chat.completion.chunk", "created": 0, "model": "m", "choices": [{"index": 0, "delta": {"tool_calls": [{"index": 0, "id": "call_1", "type": "function", "function": {"name": "lookup", "arguments": ""}}]}, "finish_reason": null}]}},
+        {"data": {"id": "c", "object": "chat.completion.chunk", "created": 0, "model": "m", "choices": [{"index": 0, "delta": {"tool_calls": [{"index": 0, "function": {"arguments": "{\"n\":7}"}}]}, "finish_reason": null}]}},
+        {"data": {"id": "c", "object": "chat.completion.chunk", "created": 0, "model": "m", "choices": [{"index": 0, "delta": {"tool_calls": [{"index": 1, "id": "call_2", "type": "function", "function": {"name": "issue_refund", "arguments": ""}}]}, "finish_reason": null}]}},
+        {"data": {"id": "c", "object": "chat.completion.chunk", "created": 0, "model": "m", "choices": [{"index": 0, "delta": {"tool_calls": [{"index": 1, "function": {"arguments": "{\"order_id\":"}}]}, "finish_reason": null}]}},
+        {"data": {"id": "c", "object": "chat.completion.chunk", "created": 0, "model": "m", "choices": [{"index": 0, "delta": {"tool_calls": [{"index": 1, "function": {"arguments": "\"A\",\"amount_"}}]}, "finish_reason": null}]}},
+        {"data": {"id": "c", "object": "chat.completion.chunk", "created": 0, "model": "m", "choices": [{"index": 0, "delta": {"tool_calls": [{"index": 1, "function": {"arguments": "cents\":3500}"}}]}, "finish_reason": null}]}},
+        {"data": {"id": "c", "object": "chat.completion.chunk", "created": 0, "model": "m", "choices": [{"index": 0, "delta": {}, "finish_reason": "tool_calls"}]}},
+        {"data": "[DONE]"},
+        {"data": {"id": "c", "object": "chat.completion.chunk", "created": 0, "model": "m", "choices": [{"index": 0, "delta": {"content": "late"}, "finish_reason": null}]}}
+      ],
+      "rewritten": null
+    },
+    {
+      "name": "chat-stream-not-json",
+      "about": "Data that is neither JSON nor [DONE].",
+      "path": "/v1/chat/completions",
+      "type": "text/event-stream",
+      "body": [
+        {"data": {"id": "c", "object": "chat.completion.chunk", "created": 0, "model": "m", "choices": [{"index": 0, "delta": {"role": "assistant", "content": "ok"}, "finish_reason": null}]}},
+        {"data": "hello"},
+        {"data": {"id": "c", "object": "chat.completion.chunk", "created": 0, "model": "m", "choices": [{"index": 0, "delta": {"tool_calls": [{"index": 0, "id": "call_1", "type": "function", "function": {"name": "lookup", "arguments": ""}}]}, "finish_reason": null}]}},
+        {"data": {"id": "c", "object": "chat.completion.chunk", "created": 0, "model": "m", "choices": [{"index": 0, "delta": {"tool_calls": [{"index": 0, "function": {"arguments": "{\"n\":7}"}}]}, "finish_reason": null}]}},
+        {"data": {"id": "c", "object": "chat.completion.chunk", "created": 0, "model": "m", "choices": [{"index": 0, "delta": {"tool_calls": [{"index": 1, "id": "call_2", "type": "function", "function": {"name": "issue_refund", "arguments": ""}}]}, "finish_reason": null}]}},
+        {"data": {"id": "c", "object": "chat.completion.chunk", "created": 0, "model": "m", "choices": [{"index": 0, "delta": {"tool_calls": [{"index": 1, "function": {"arguments": "{\"order_id\":"}}]}, "finish_reason": null}]}},
+        {"data": {"id": "c", "object": "chat.completion.chunk", "created": 0, "model": "m", "choices": [{"index": 0, "delta": {"tool_calls": [{"index": 1, "function": {"arguments": "\"A\",\"amount_"}}]}, "finish_reason": null}]}},
+        {"data": {"id": "c", "object": "chat.completion.chunk", "created": 0, "model": "m", "choices": [{"index": 0, "delta": {"tool_calls": [{"index": 1, "function": {"arguments": "cents\":3500}"}}]}, "finish_reason": null}]}},
+        {"data": {"id": "c", "object": "chat.completion.chunk", "created": 0, "model": "m", "choices": [{"index": 0, "delta": {}, "finish_reason": "tool_calls"}]}},
+        {"data": "[DONE]"}
+      ],
+      "rewritten": null
+    },
+    {
+      "name": "chat-stream-array",
+      "about": "Data that is JSON but not an object.",
+      "path": "/v1/chat/completions",
+      "type": "text/event-stream",
+      "body": [
+        {"data": {"id": "c", "object": "chat.completion.chunk", "created": 0, "model": "m", "choices": [{"index": 0, "delta": {"role": "assistant", "content": "ok"}, "finish_reason": null}]}},
+        {"data": "[1]"},
+        {"data": {"id": "c", "object": "chat.completion.chunk", "created": 0, "model": "m", "choices": [{"index": 0, "delta": {"tool_calls": [{"index": 0, "id": "call_1", "type": "function", "function": {"name": "lookup", "arguments": ""}}]}, "finish_reason": null}]}},
+        {"data": {"id": "c", "object": "chat.completion.chunk", "created": 0, "model": "m", "choices": [{"index": 0, "delta": {"tool_calls": [{"index": 0, "function": {"arguments": "{\"n\":7}"}}]}, "finish_reason": null}]}},
+        {"data": {"id": "c", "object": "chat.completion.chunk", "created": 0, "model": "m", "choices": [{"index": 0, "delta": {"tool_calls": [{"index": 1, "id": "call_2", "type": "function", "function": {"name": "issue_refund", "arguments": ""}}]}, "finish_reason": null}]}},
+        {"data": {"id": "c", "object": "chat.completion.chunk", "created": 0, "model": "m", "choices": [{"index": 0, "delta": {"tool_calls": [{"index": 1, "function": {"arguments": "{\"order_id\":"}}]}, "finish_reason": null}]}},
+        {"data": {"id": "c", "object": "chat.completion.chunk", "created": 0, "model": "m", "choices": [{"index": 0, "delta": {"tool_calls": [{"index": 1, "function": {"arguments": "\"A\",\"amount_"}}]}, "finish_reason": null}]}},
+        {"data": {"id": "c", "object": "chat.completion.chunk", "created": 0, "model": "m", "choices": [{"index": 0, "delta": {"tool_calls": [{"index": 1, "function": {"arguments": "cents\":3500}"}}]}, "finish_reason": null}]}},
+        {"data": {"id": "c", "object": "chat.completion.chunk", "created": 0, "model": "m", "choices": [{"index": 0, "delta": {}, "finish_reason": "tool_calls"}]}},
+        {"data": "[DONE]"}
+      ],
+      "rewritten": null
+    },
+    {
+      "name": "chat-stream-duplicate-member",
+      "about": "An event with a member named twice, which .NET refuses and Python reads as the last.",
+      "path": "/v1/chat/completions",
+      "type": "text/event-stream",
+      "body": [
+        {"data": {"id": "c", "object": "chat.completion.chunk", "created": 0, "model": "m", "choices": [{"index": 0, "delta": {"role": "assistant", "content": "ok"}, "finish_reason": null}]}},
+        {"data": "{\"id\":\"c\",\"object\":\"chat.completion.chunk\",\"created\":0,\"model\":\"m\",\"choices\":[{\"index\":0,\"delta\":{},\"finish_reason\":null}],\"x\":1,\"x\":2}"},
+        {"data": {"id": "c", "object": "chat.completion.chunk", "created": 0, "model": "m", "choices": [{"index": 0, "delta": {"tool_calls": [{"index": 0, "id": "call_1", "type": "function", "function": {"name": "lookup", "arguments": ""}}]}, "finish_reason": null}]}},
+        {"data": {"id": "c", "object": "chat.completion.chunk", "created": 0, "model": "m", "choices": [{"index": 0, "delta": {"tool_calls": [{"index": 0, "function": {"arguments": "{\"n\":7}"}}]}, "finish_reason": null}]}},
+        {"data": {"id": "c", "object": "chat.completion.chunk", "created": 0, "model": "m", "choices": [{"index": 0, "delta": {"tool_calls": [{"index": 1, "id": "call_2", "type": "function", "function": {"name": "issue_refund", "arguments": ""}}]}, "finish_reason": null}]}},
+        {"data": {"id": "c", "object": "chat.completion.chunk", "created": 0, "model": "m", "choices": [{"index": 0, "delta": {"tool_calls": [{"index": 1, "function": {"arguments": "{\"order_id\":"}}]}, "finish_reason": null}]}},
+        {"data": {"id": "c", "object": "chat.completion.chunk", "created": 0, "model": "m", "choices": [{"index": 0, "delta": {"tool_calls": [{"index": 1, "function": {"arguments": "\"A\",\"amount_"}}]}, "finish_reason": null}]}},
+        {"data": {"id": "c", "object": "chat.completion.chunk", "created": 0, "model": "m", "choices": [{"index": 0, "delta": {"tool_calls": [{"index": 1, "function": {"arguments": "cents\":3500}"}}]}, "finish_reason": null}]}},
+        {"data": {"id": "c", "object": "chat.completion.chunk", "created": 0, "model": "m", "choices": [{"index": 0, "delta": {}, "finish_reason": "tool_calls"}]}},
+        {"data": "[DONE]"}
+      ],
+      "rewritten": null
+    },
+    {
+      "name": "chat-stream-too-deep",
+      "about": "An event 65 levels deep.",
+      "path": "/v1/chat/completions",
+      "type": "text/event-stream",
+      "body": [
+        {"data": {"id": "c", "object": "chat.completion.chunk", "created": 0, "model": "m", "choices": [{"index": 0, "delta": {"role": "assistant", "content": "ok"}, "finish_reason": null}]}},
+        {"data": "{\"id\":\"c\",\"object\":\"chat.completion.chunk\",\"created\":0,\"model\":\"m\",\"choices\":[{\"index\":0,\"delta\":{},\"finish_reason\":null}],\"x\":[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]}"},
+        {"data": {"id": "c", "object": "chat.completion.chunk", "created": 0, "model": "m", "choices": [{"index": 0, "delta": {"tool_calls": [{"index": 0, "id": "call_1", "type": "function", "function": {"name": "lookup", "arguments": ""}}]}, "finish_reason": null}]}},
+        {"data": {"id": "c", "object": "chat.completion.chunk", "created": 0, "model": "m", "choices": [{"index": 0, "delta": {"tool_calls": [{"index": 0, "function": {"arguments": "{\"n\":7}"}}]}, "finish_reason": null}]}},
+        {"data": {"id": "c", "object": "chat.completion.chunk", "created": 0, "model": "m", "choices": [{"index": 0, "delta": {"tool_calls": [{"index": 1, "id": "call_2", "type": "function", "function": {"name": "issue_refund", "arguments": ""}}]}, "finish_reason": null}]}},
+        {"data": {"id": "c", "object": "chat.completion.chunk", "created": 0, "model": "m", "choices": [{"index": 0, "delta": {"tool_calls": [{"index": 1, "function": {"arguments": "{\"order_id\":"}}]}, "finish_reason": null}]}},
+        {"data": {"id": "c", "object": "chat.completion.chunk", "created": 0, "model": "m", "choices": [{"index": 0, "delta": {"tool_calls": [{"index": 1, "function": {"arguments": "\"A\",\"amount_"}}]}, "finish_reason": null}]}},
+        {"data": {"id": "c", "object": "chat.completion.chunk", "created": 0, "model": "m", "choices": [{"index": 0, "delta": {"tool_calls": [{"index": 1, "function": {"arguments": "cents\":3500}"}}]}, "finish_reason": null}]}},
+        {"data": {"id": "c", "object": "chat.completion.chunk", "created": 0, "model": "m", "choices": [{"index": 0, "delta": {}, "finish_reason": "tool_calls"}]}},
+        {"data": "[DONE]"}
+      ],
+      "rewritten": null
+    },
+    {
+      "name": "chat-stream-nan",
+      "about": "NaN is not JSON.",
+      "path": "/v1/chat/completions",
+      "type": "text/event-stream",
+      "body": [
+        {"data": {"id": "c", "object": "chat.completion.chunk", "created": 0, "model": "m", "choices": [{"index": 0, "delta": {"role": "assistant", "content": "ok"}, "finish_reason": null}]}},
+        {"data": "{\"id\":\"c\",\"object\":\"chat.completion.chunk\",\"created\":0,\"model\":\"m\",\"choices\":[{\"index\":0,\"delta\":{},\"finish_reason\":null}],\"x\":NaN}"},
+        {"data": {"id": "c", "object": "chat.completion.chunk", "created": 0, "model": "m", "choices": [{"index": 0, "delta": {"tool_calls": [{"index": 0, "id": "call_1", "type": "function", "function": {"name": "lookup", "arguments": ""}}]}, "finish_reason": null}]}},
+        {"data": {"id": "c", "object": "chat.completion.chunk", "created": 0, "model": "m", "choices": [{"index": 0, "delta": {"tool_calls": [{"index": 0, "function": {"arguments": "{\"n\":7}"}}]}, "finish_reason": null}]}},
+        {"data": {"id": "c", "object": "chat.completion.chunk", "created": 0, "model": "m", "choices": [{"index": 0, "delta": {"tool_calls": [{"index": 1, "id": "call_2", "type": "function", "function": {"name": "issue_refund", "arguments": ""}}]}, "finish_reason": null}]}},
+        {"data": {"id": "c", "object": "chat.completion.chunk", "created": 0, "model": "m", "choices": [{"index": 0, "delta": {"tool_calls": [{"index": 1, "function": {"arguments": "{\"order_id\":"}}]}, "finish_reason": null}]}},
+        {"data": {"id": "c", "object": "chat.completion.chunk", "created": 0, "model": "m", "choices": [{"index": 0, "delta": {"tool_calls": [{"index": 1, "function": {"arguments": "\"A\",\"amount_"}}]}, "finish_reason": null}]}},
+        {"data": {"id": "c", "object": "chat.completion.chunk", "created": 0, "model": "m", "choices": [{"index": 0, "delta": {"tool_calls": [{"index": 1, "function": {"arguments": "cents\":3500}"}}]}, "finish_reason": null}]}},
+        {"data": {"id": "c", "object": "chat.completion.chunk", "created": 0, "model": "m", "choices": [{"index": 0, "delta": {}, "finish_reason": "tool_calls"}]}},
+        {"data": "[DONE]"}
+      ],
+      "rewritten": null
+    },
+    {
+      "name": "chat-stream-infinite",
+      "about": "A number that Python reads as infinity and cannot write back.",
+      "path": "/v1/chat/completions",
+      "type": "text/event-stream",
+      "body": [
+        {"data": {"id": "c", "object": "chat.completion.chunk", "created": 0, "model": "m", "choices": [{"index": 0, "delta": {"role": "assistant", "content": "ok"}, "finish_reason": null}]}},
+        {"data": "{\"id\":\"c\",\"object\":\"chat.completion.chunk\",\"created\":0,\"model\":\"m\",\"choices\":[{\"index\":0,\"delta\":{},\"finish_reason\":null}],\"x\":1e400}"},
+        {"data": {"id": "c", "object": "chat.completion.chunk", "created": 0, "model": "m", "choices": [{"index": 0, "delta": {"tool_calls": [{"index": 0, "id": "call_1", "type": "function", "function": {"name": "lookup", "arguments": ""}}]}, "finish_reason": null}]}},
+        {"data": {"id": "c", "object": "chat.completion.chunk", "created": 0, "model": "m", "choices": [{"index": 0, "delta": {"tool_calls": [{"index": 0, "function": {"arguments": "{\"n\":7}"}}]}, "finish_reason": null}]}},
+        {"data": {"id": "c", "object": "chat.completion.chunk", "created": 0, "model": "m", "choices": [{"index": 0, "delta": {"tool_calls": [{"index": 1, "id": "call_2", "type": "function", "function": {"name": "issue_refund", "arguments": ""}}]}, "finish_reason": null}]}},
+        {"data": {"id": "c", "object": "chat.completion.chunk", "created": 0, "model": "m", "choices": [{"index": 0, "delta": {"tool_calls": [{"index": 1, "function": {"arguments": "{\"order_id\":"}}]}, "finish_reason": null}]}},
+        {"data": {"id": "c", "object": "chat.completion.chunk", "created": 0, "model": "m", "choices": [{"index": 0, "delta": {"tool_calls": [{"index": 1, "function": {"arguments": "\"A\",\"amount_"}}]}, "finish_reason": null}]}},
+        {"data": {"id": "c", "object": "chat.completion.chunk", "created": 0, "model": "m", "choices": [{"index": 0, "delta": {"tool_calls": [{"index": 1, "function": {"arguments": "cents\":3500}"}}]}, "finish_reason": null}]}},
+        {"data": {"id": "c", "object": "chat.completion.chunk", "created": 0, "model": "m", "choices": [{"index": 0, "delta": {}, "finish_reason": "tool_calls"}]}},
+        {"data": "[DONE]"}
+      ],
+      "rewritten": null
+    },
+    {
+      "name": "chat-stream-long-integer",
+      "about": "An integer longer than the 4,300 digits Python reads.",
+      "path": "/v1/chat/completions",
+      "type": "text/event-stream",
+      "body": [
+        {"data": {"id": "c", "object": "chat.completion.chunk", "created": 0, "model": "m", "choices": [{"index": 0, "delta": {"role": "assistant", "content": "ok"}, "finish_reason": null}]}},
+        {"data": "{\"id\":\"c\",\"object\":\"chat.completion.chunk\",\"created\":0,\"model\":\"m\",\"choices\":[{\"index\":0,\"delta\":{},\"finish_reason\":null}],\"x\":11111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111}"},
+        {"data": {"id": "c", "object": "chat.completion.chunk", "created": 0, "model": "m", "choices": [{"index": 0, "delta": {"tool_calls": [{"index": 0, "id": "call_1", "type": "function", "function": {"name": "lookup", "arguments": ""}}]}, "finish_reason": null}]}},
+        {"data": {"id": "c", "object": "chat.completion.chunk", "created": 0, "model": "m", "choices": [{"index": 0, "delta": {"tool_calls": [{"index": 0, "function": {"arguments": "{\"n\":7}"}}]}, "finish_reason": null}]}},
+        {"data": {"id": "c", "object": "chat.completion.chunk", "created": 0, "model": "m", "choices": [{"index": 0, "delta": {"tool_calls": [{"index": 1, "id": "call_2", "type": "function", "function": {"name": "issue_refund", "arguments": ""}}]}, "finish_reason": null}]}},
+        {"data": {"id": "c", "object": "chat.completion.chunk", "created": 0, "model": "m", "choices": [{"index": 0, "delta": {"tool_calls": [{"index": 1, "function": {"arguments": "{\"order_id\":"}}]}, "finish_reason": null}]}},
+        {"data": {"id": "c", "object": "chat.completion.chunk", "created": 0, "model": "m", "choices": [{"index": 0, "delta": {"tool_calls": [{"index": 1, "function": {"arguments": "\"A\",\"amount_"}}]}, "finish_reason": null}]}},
+        {"data": {"id": "c", "object": "chat.completion.chunk", "created": 0, "model": "m", "choices": [{"index": 0, "delta": {"tool_calls": [{"index": 1, "function": {"arguments": "cents\":3500}"}}]}, "finish_reason": null}]}},
+        {"data": {"id": "c", "object": "chat.completion.chunk", "created": 0, "model": "m", "choices": [{"index": 0, "delta": {}, "finish_reason": "tool_calls"}]}},
+        {"data": "[DONE]"}
+      ],
+      "rewritten": null
+    },
+    {
+      "name": "chat-stream-lone-surrogate",
+      "about": "A string with a lone surrogate, which is not Unicode text.",
+      "path": "/v1/chat/completions",
+      "type": "text/event-stream",
+      "body": [
+        {"data": {"id": "c", "object": "chat.completion.chunk", "created": 0, "model": "m", "choices": [{"index": 0, "delta": {"role": "assistant", "content": "ok"}, "finish_reason": null}]}},
+        {"data": "{\"id\":\"c\",\"object\":\"chat.completion.chunk\",\"created\":0,\"model\":\"m\",\"choices\":[{\"index\":0,\"delta\":{},\"finish_reason\":null}],\"x\":\"\\ud800\"}"},
+        {"data": {"id": "c", "object": "chat.completion.chunk", "created": 0, "model": "m", "choices": [{"index": 0, "delta": {"tool_calls": [{"index": 0, "id": "call_1", "type": "function", "function": {"name": "lookup", "arguments": ""}}]}, "finish_reason": null}]}},
+        {"data": {"id": "c", "object": "chat.completion.chunk", "created": 0, "model": "m", "choices": [{"index": 0, "delta": {"tool_calls": [{"index": 0, "function": {"arguments": "{\"n\":7}"}}]}, "finish_reason": null}]}},
+        {"data": {"id": "c", "object": "chat.completion.chunk", "created": 0, "model": "m", "choices": [{"index": 0, "delta": {"tool_calls": [{"index": 1, "id": "call_2", "type": "function", "function": {"name": "issue_refund", "arguments": ""}}]}, "finish_reason": null}]}},
+        {"data": {"id": "c", "object": "chat.completion.chunk", "created": 0, "model": "m", "choices": [{"index": 0, "delta": {"tool_calls": [{"index": 1, "function": {"arguments": "{\"order_id\":"}}]}, "finish_reason": null}]}},
+        {"data": {"id": "c", "object": "chat.completion.chunk", "created": 0, "model": "m", "choices": [{"index": 0, "delta": {"tool_calls": [{"index": 1, "function": {"arguments": "\"A\",\"amount_"}}]}, "finish_reason": null}]}},
+        {"data": {"id": "c", "object": "chat.completion.chunk", "created": 0, "model": "m", "choices": [{"index": 0, "delta": {"tool_calls": [{"index": 1, "function": {"arguments": "cents\":3500}"}}]}, "finish_reason": null}]}},
+        {"data": {"id": "c", "object": "chat.completion.chunk", "created": 0, "model": "m", "choices": [{"index": 0, "delta": {}, "finish_reason": "tool_calls"}]}},
+        {"data": "[DONE]"}
+      ],
+      "rewritten": null
+    },
+    {
+      "name": "chat-stream-lone-surrogate-name",
+      "about": "A member name with a lone surrogate.",
+      "path": "/v1/chat/completions",
+      "type": "text/event-stream",
+      "body": [
+        {"data": {"id": "c", "object": "chat.completion.chunk", "created": 0, "model": "m", "choices": [{"index": 0, "delta": {"role": "assistant", "content": "ok"}, "finish_reason": null}]}},
+        {"data": "{\"id\":\"c\",\"object\":\"chat.completion.chunk\",\"created\":0,\"model\":\"m\",\"choices\":[{\"index\":0,\"delta\":{},\"finish_reason\":null}],\"\\udc00\":1}"},
+        {"data": {"id": "c", "object": "chat.completion.chunk", "created": 0, "model": "m", "choices": [{"index": 0, "delta": {"tool_calls": [{"index": 0, "id": "call_1", "type": "function", "function": {"name": "lookup", "arguments": ""}}]}, "finish_reason": null}]}},
+        {"data": {"id": "c", "object": "chat.completion.chunk", "created": 0, "model": "m", "choices": [{"index": 0, "delta": {"tool_calls": [{"index": 0, "function": {"arguments": "{\"n\":7}"}}]}, "finish_reason": null}]}},
+        {"data": {"id": "c", "object": "chat.completion.chunk", "created": 0, "model": "m", "choices": [{"index": 0, "delta": {"tool_calls": [{"index": 1, "id": "call_2", "type": "function", "function": {"name": "issue_refund", "arguments": ""}}]}, "finish_reason": null}]}},
+        {"data": {"id": "c", "object": "chat.completion.chunk", "created": 0, "model": "m", "choices": [{"index": 0, "delta": {"tool_calls": [{"index": 1, "function": {"arguments": "{\"order_id\":"}}]}, "finish_reason": null}]}},
+        {"data": {"id": "c", "object": "chat.completion.chunk", "created": 0, "model": "m", "choices": [{"index": 0, "delta": {"tool_calls": [{"index": 1, "function": {"arguments": "\"A\",\"amount_"}}]}, "finish_reason": null}]}},
+        {"data": {"id": "c", "object": "chat.completion.chunk", "created": 0, "model": "m", "choices": [{"index": 0, "delta": {"tool_calls": [{"index": 1, "function": {"arguments": "cents\":3500}"}}]}, "finish_reason": null}]}},
+        {"data": {"id": "c", "object": "chat.completion.chunk", "created": 0, "model": "m", "choices": [{"index": 0, "delta": {}, "finish_reason": "tool_calls"}]}},
+        {"data": "[DONE]"}
+      ],
+      "rewritten": null
+    },
+    {
+      "name": "chat-stream-long-integer-read",
+      "about": "A negative integer of 4,300 digits is read and written back: the sign is not a digit.",
+      "path": "/v1/chat/completions",
+      "type": "text/event-stream",
+      "body": [
+        {"data": {"id": "c", "object": "chat.completion.chunk", "created": 0, "model": "m", "choices": [{"index": 0, "delta": {"role": "assistant", "content": "ok"}, "finish_reason": null}], "x": -1000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000}},
+        {"data": {"id": "c", "object": "chat.completion.chunk", "created": 0, "model": "m", "choices": [{"index": 0, "delta": {"tool_calls": [{"index": 0, "id": "call_1", "type": "function", "function": {"name": "lookup", "arguments": ""}}]}, "finish_reason": null}]}},
+        {"data": {"id": "c", "object": "chat.completion.chunk", "created": 0, "model": "m", "choices": [{"index": 0, "delta": {"tool_calls": [{"index": 0, "function": {"arguments": "{\"n\":7}"}}]}, "finish_reason": null}]}},
+        {"data": {"id": "c", "object": "chat.completion.chunk", "created": 0, "model": "m", "choices": [{"index": 0, "delta": {"tool_calls": [{"index": 1, "id": "call_2", "type": "function", "function": {"name": "issue_refund", "arguments": ""}}]}, "finish_reason": null}]}},
+        {"data": {"id": "c", "object": "chat.completion.chunk", "created": 0, "model": "m", "choices": [{"index": 0, "delta": {"tool_calls": [{"index": 1, "function": {"arguments": "{\"order_id\":"}}]}, "finish_reason": null}]}},
+        {"data": {"id": "c", "object": "chat.completion.chunk", "created": 0, "model": "m", "choices": [{"index": 0, "delta": {"tool_calls": [{"index": 1, "function": {"arguments": "\"A\",\"amount_"}}]}, "finish_reason": null}]}},
+        {"data": {"id": "c", "object": "chat.completion.chunk", "created": 0, "model": "m", "choices": [{"index": 0, "delta": {"tool_calls": [{"index": 1, "function": {"arguments": "cents\":3500}"}}]}, "finish_reason": null}]}},
+        {"data": {"id": "c", "object": "chat.completion.chunk", "created": 0, "model": "m", "choices": [{"index": 0, "delta": {}, "finish_reason": "tool_calls"}]}},
+        {"data": "[DONE]"}
+      ],
+      "rewritten": [
+        {"data": {"id": "c", "object": "chat.completion.chunk", "created": 0, "model": "m", "choices": [{"index": 0, "delta": {"role": "assistant", "content": "ok"}, "finish_reason": null}], "x": -1000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000}},
+        {"data": {"id": "c", "object": "chat.completion.chunk", "created": 0, "model": "m", "choices": [{"index": 0, "delta": {"tool_calls": [{"index": 0, "id": "call_1", "type": "function", "function": {"name": "lookup", "arguments": ""}}]}, "finish_reason": null}]}},
+        {"data": {"id": "c", "object": "chat.completion.chunk", "created": 0, "model": "m", "choices": [{"index": 0, "delta": {"tool_calls": [{"index": 0, "function": {"arguments": "{\"n\":7}"}}]}, "finish_reason": null}]}},
+        {"data": {"id": "c", "object": "chat.completion.chunk", "created": 0, "model": "m", "choices": [{"index": 0, "delta": {"tool_calls": [{"index": 1, "id": "call_2", "type": "function", "function": {"name": "issue_refund", "arguments": ""}}]}, "finish_reason": null}]}},
+        {"data": {"id": "c", "object": "chat.completion.chunk", "created": 0, "model": "m", "choices": [{"index": 0, "delta": {"tool_calls": [{"index": 1, "function": {"arguments": "{\"order_id\":"}}]}, "finish_reason": null}]}},
+        {"data": {"id": "c", "object": "chat.completion.chunk", "created": 0, "model": "m", "choices": [{"index": 0, "delta": {"tool_calls": [{"index": 1, "function": {"arguments": "\"B\",\"amount_"}}]}, "finish_reason": null}]}},
+        {"data": {"id": "c", "object": "chat.completion.chunk", "created": 0, "model": "m", "choices": [{"index": 0, "delta": {"tool_calls": [{"index": 1, "function": {"arguments": "cents\":3500}"}}]}, "finish_reason": null}]}},
+        {"data": {"id": "c", "object": "chat.completion.chunk", "created": 0, "model": "m", "choices": [{"index": 0, "delta": {}, "finish_reason": "tool_calls"}]}},
+        {"data": "[DONE]"}
+      ],
+      "facts": [["before", 1, 2], ["after", 2, 2]],
+      "exposure": "applied"
+    },
+    {
+      "name": "responses-stream",
+      "about": "The target's deltas are spread like Chat Completions fragments, and its done event, its done item and the final response state the substitute.",
+      "path": "/v1/responses",
+      "type": "text/event-stream",
+      "body": [
+        {"event": "response.created", "data": {"type": "response.created", "sequence_number": 0, "response": {"id": "resp_1", "object": "response", "created_at": 0, "model": "m", "parallel_tool_calls": true, "tool_choice": "auto", "tools": [], "status": "in_progress", "output": []}}},
+        {"event": "response.output_item.added", "data": {"type": "response.output_item.added", "sequence_number": 1, "output_index": 0, "item": {"type": "message", "id": "msg_1", "role": "assistant", "status": "in_progress", "content": []}}},
+        {"event": "response.output_text.delta", "data": {"type": "response.output_text.delta", "sequence_number": 2, "item_id": "msg_1", "output_index": 0, "content_index": 0, "delta": "ok"}},
+        {"event": "response.output_item.done", "data": {"type": "response.output_item.done", "sequence_number": 3, "output_index": 0, "item": {"type": "message", "id": "msg_1", "role": "assistant", "status": "completed", "content": [{"type": "output_text", "text": "ok", "annotations": []}]}}},
+        {"event": "response.output_item.added", "data": {"type": "response.output_item.added", "sequence_number": 4, "output_index": 1, "item": {"type": "function_call", "id": "fc_1", "call_id": "call_1", "name": "lookup", "arguments": "", "status": "in_progress"}}},
+        {"event": "response.function_call_arguments.done", "data": {"type": "response.function_call_arguments.done", "sequence_number": 5, "item_id": "fc_1", "output_index": 1, "arguments": "{\"n\":7}"}},
+        {"event": "response.output_item.done", "data": {"type": "response.output_item.done", "sequence_number": 6, "output_index": 1, "item": {"type": "function_call", "id": "fc_1", "call_id": "call_1", "name": "lookup", "arguments": "{\"n\":7}", "status": "completed"}}},
+        {"event": "response.output_item.added", "data": {"type": "response.output_item.added", "sequence_number": 7, "output_index": 2, "item": {"type": "function_call", "id": "fc_2", "call_id": "call_2", "name": "issue_refund", "arguments": "", "status": "in_progress"}}},
+        {"event": "response.function_call_arguments.delta", "data": {"type": "response.function_call_arguments.delta", "sequence_number": 8, "item_id": "fc_2", "output_index": 2, "delta": "{\"order_id\":"}},
+        {"event": "response.function_call_arguments.delta", "data": {"type": "response.function_call_arguments.delta", "sequence_number": 9, "item_id": "fc_2", "output_index": 2, "delta": "\"A\",\"amount_"}},
+        {"event": "response.function_call_arguments.delta", "data": {"type": "response.function_call_arguments.delta", "sequence_number": 10, "item_id": "fc_2", "output_index": 2, "delta": "cents\":3500}"}},
+        {"event": "response.function_call_arguments.done", "data": {"type": "response.function_call_arguments.done", "sequence_number": 11, "item_id": "fc_2", "output_index": 2, "arguments": "{\"order_id\":\"A\",\"amount_cents\":3500}"}},
+        {"event": "response.output_item.done", "data": {"type": "response.output_item.done", "sequence_number": 12, "output_index": 2, "item": {"type": "function_call", "id": "fc_2", "call_id": "call_2", "name": "issue_refund", "arguments": "{\"order_id\":\"A\",\"amount_cents\":3500}", "status": "completed"}}},
+        {"event": "response.completed", "data": {"type": "response.completed", "sequence_number": 13, "response": {"id": "resp_1", "object": "response", "created_at": 0, "model": "m", "parallel_tool_calls": true, "tool_choice": "auto", "tools": [], "status": "completed", "output": [{"type": "message", "id": "msg_1", "role": "assistant", "status": "completed", "content": [{"type": "output_text", "text": "ok", "annotations": []}]}, {"type": "function_call", "id": "fc_1", "call_id": "call_1", "name": "lookup", "arguments": "{\"n\":7}", "status": "completed"}, {"type": "function_call", "id": "fc_2", "call_id": "call_2", "name": "issue_refund", "arguments": "{\"order_id\":\"A\",\"amount_cents\":3500}", "status": "completed"}]}}}
+      ],
+      "rewritten": [
+        {"event": "response.created", "data": {"type": "response.created", "sequence_number": 0, "response": {"id": "resp_1", "object": "response", "created_at": 0, "model": "m", "parallel_tool_calls": true, "tool_choice": "auto", "tools": [], "status": "in_progress", "output": []}}},
+        {"event": "response.output_item.added", "data": {"type": "response.output_item.added", "sequence_number": 1, "output_index": 0, "item": {"type": "message", "id": "msg_1", "role": "assistant", "status": "in_progress", "content": []}}},
+        {"event": "response.output_text.delta", "data": {"type": "response.output_text.delta", "sequence_number": 2, "item_id": "msg_1", "output_index": 0, "content_index": 0, "delta": "ok"}},
+        {"event": "response.output_item.done", "data": {"type": "response.output_item.done", "sequence_number": 3, "output_index": 0, "item": {"type": "message", "id": "msg_1", "role": "assistant", "status": "completed", "content": [{"type": "output_text", "text": "ok", "annotations": []}]}}},
+        {"event": "response.output_item.added", "data": {"type": "response.output_item.added", "sequence_number": 4, "output_index": 1, "item": {"type": "function_call", "id": "fc_1", "call_id": "call_1", "name": "lookup", "arguments": "", "status": "in_progress"}}},
+        {"event": "response.function_call_arguments.done", "data": {"type": "response.function_call_arguments.done", "sequence_number": 5, "item_id": "fc_1", "output_index": 1, "arguments": "{\"n\":7}"}},
+        {"event": "response.output_item.done", "data": {"type": "response.output_item.done", "sequence_number": 6, "output_index": 1, "item": {"type": "function_call", "id": "fc_1", "call_id": "call_1", "name": "lookup", "arguments": "{\"n\":7}", "status": "completed"}}},
+        {"event": "response.output_item.added", "data": {"type": "response.output_item.added", "sequence_number": 7, "output_index": 2, "item": {"type": "function_call", "id": "fc_2", "call_id": "call_2", "name": "issue_refund", "arguments": "", "status": "in_progress"}}},
+        {"event": "response.function_call_arguments.delta", "data": {"type": "response.function_call_arguments.delta", "sequence_number": 8, "item_id": "fc_2", "output_index": 2, "delta": "{\"order_id\":"}},
+        {"event": "response.function_call_arguments.delta", "data": {"type": "response.function_call_arguments.delta", "sequence_number": 9, "item_id": "fc_2", "output_index": 2, "delta": "\"B\",\"amount_"}},
+        {"event": "response.function_call_arguments.delta", "data": {"type": "response.function_call_arguments.delta", "sequence_number": 10, "item_id": "fc_2", "output_index": 2, "delta": "cents\":3500}"}},
+        {"event": "response.function_call_arguments.done", "data": {"type": "response.function_call_arguments.done", "sequence_number": 11, "item_id": "fc_2", "output_index": 2, "arguments": "{\"order_id\":\"B\",\"amount_cents\":3500}"}},
+        {"event": "response.output_item.done", "data": {"type": "response.output_item.done", "sequence_number": 12, "output_index": 2, "item": {"type": "function_call", "id": "fc_2", "call_id": "call_2", "name": "issue_refund", "arguments": "{\"order_id\":\"B\",\"amount_cents\":3500}", "status": "completed"}}},
+        {"event": "response.completed", "data": {"type": "response.completed", "sequence_number": 13, "response": {"id": "resp_1", "object": "response", "created_at": 0, "model": "m", "parallel_tool_calls": true, "tool_choice": "auto", "tools": [], "status": "completed", "output": [{"type": "message", "id": "msg_1", "role": "assistant", "status": "completed", "content": [{"type": "output_text", "text": "ok", "annotations": []}]}, {"type": "function_call", "id": "fc_1", "call_id": "call_1", "name": "lookup", "arguments": "{\"n\":7}", "status": "completed"}, {"type": "function_call", "id": "fc_2", "call_id": "call_2", "name": "issue_refund", "arguments": "{\"order_id\":\"B\",\"amount_cents\":3500}", "status": "completed"}]}}}
+      ],
+      "facts": [["before", 1, 2], ["after", 2, 2]],
+      "exposure": "applied"
+    },
+    {
+      "name": "responses-stream-no-deltas",
+      "about": "Without deltas, the whole statements carry the arguments.",
+      "path": "/v1/responses",
+      "type": "text/event-stream",
+      "body": [
+        {"event": "response.created", "data": {"type": "response.created", "sequence_number": 0, "response": {"id": "resp_1", "object": "response", "created_at": 0, "model": "m", "parallel_tool_calls": true, "tool_choice": "auto", "tools": [], "status": "in_progress", "output": []}}},
+        {"event": "response.output_item.added", "data": {"type": "response.output_item.added", "sequence_number": 1, "output_index": 0, "item": {"type": "message", "id": "msg_1", "role": "assistant", "status": "in_progress", "content": []}}},
+        {"event": "response.output_text.delta", "data": {"type": "response.output_text.delta", "sequence_number": 2, "item_id": "msg_1", "output_index": 0, "content_index": 0, "delta": "ok"}},
+        {"event": "response.output_item.done", "data": {"type": "response.output_item.done", "sequence_number": 3, "output_index": 0, "item": {"type": "message", "id": "msg_1", "role": "assistant", "status": "completed", "content": [{"type": "output_text", "text": "ok", "annotations": []}]}}},
+        {"event": "response.output_item.added", "data": {"type": "response.output_item.added", "sequence_number": 4, "output_index": 1, "item": {"type": "function_call", "id": "fc_1", "call_id": "call_1", "name": "lookup", "arguments": "", "status": "in_progress"}}},
+        {"event": "response.function_call_arguments.done", "data": {"type": "response.function_call_arguments.done", "sequence_number": 5, "item_id": "fc_1", "output_index": 1, "arguments": "{\"n\":7}"}},
+        {"event": "response.output_item.done", "data": {"type": "response.output_item.done", "sequence_number": 6, "output_index": 1, "item": {"type": "function_call", "id": "fc_1", "call_id": "call_1", "name": "lookup", "arguments": "{\"n\":7}", "status": "completed"}}},
+        {"event": "response.output_item.added", "data": {"type": "response.output_item.added", "sequence_number": 7, "output_index": 2, "item": {"type": "function_call", "id": "fc_2", "call_id": "call_2", "name": "issue_refund", "arguments": "", "status": "in_progress"}}},
+        {"event": "response.function_call_arguments.done", "data": {"type": "response.function_call_arguments.done", "sequence_number": 8, "item_id": "fc_2", "output_index": 2, "arguments": "{\"order_id\":\"A\",\"amount_cents\":3500}"}},
+        {"event": "response.output_item.done", "data": {"type": "response.output_item.done", "sequence_number": 9, "output_index": 2, "item": {"type": "function_call", "id": "fc_2", "call_id": "call_2", "name": "issue_refund", "arguments": "{\"order_id\":\"A\",\"amount_cents\":3500}", "status": "completed"}}},
+        {"event": "response.completed", "data": {"type": "response.completed", "sequence_number": 10, "response": {"id": "resp_1", "object": "response", "created_at": 0, "model": "m", "parallel_tool_calls": true, "tool_choice": "auto", "tools": [], "status": "completed", "output": [{"type": "message", "id": "msg_1", "role": "assistant", "status": "completed", "content": [{"type": "output_text", "text": "ok", "annotations": []}]}, {"type": "function_call", "id": "fc_1", "call_id": "call_1", "name": "lookup", "arguments": "{\"n\":7}", "status": "completed"}, {"type": "function_call", "id": "fc_2", "call_id": "call_2", "name": "issue_refund", "arguments": "{\"order_id\":\"A\",\"amount_cents\":3500}", "status": "completed"}]}}}
+      ],
+      "rewritten": [
+        {"event": "response.created", "data": {"type": "response.created", "sequence_number": 0, "response": {"id": "resp_1", "object": "response", "created_at": 0, "model": "m", "parallel_tool_calls": true, "tool_choice": "auto", "tools": [], "status": "in_progress", "output": []}}},
+        {"event": "response.output_item.added", "data": {"type": "response.output_item.added", "sequence_number": 1, "output_index": 0, "item": {"type": "message", "id": "msg_1", "role": "assistant", "status": "in_progress", "content": []}}},
+        {"event": "response.output_text.delta", "data": {"type": "response.output_text.delta", "sequence_number": 2, "item_id": "msg_1", "output_index": 0, "content_index": 0, "delta": "ok"}},
+        {"event": "response.output_item.done", "data": {"type": "response.output_item.done", "sequence_number": 3, "output_index": 0, "item": {"type": "message", "id": "msg_1", "role": "assistant", "status": "completed", "content": [{"type": "output_text", "text": "ok", "annotations": []}]}}},
+        {"event": "response.output_item.added", "data": {"type": "response.output_item.added", "sequence_number": 4, "output_index": 1, "item": {"type": "function_call", "id": "fc_1", "call_id": "call_1", "name": "lookup", "arguments": "", "status": "in_progress"}}},
+        {"event": "response.function_call_arguments.done", "data": {"type": "response.function_call_arguments.done", "sequence_number": 5, "item_id": "fc_1", "output_index": 1, "arguments": "{\"n\":7}"}},
+        {"event": "response.output_item.done", "data": {"type": "response.output_item.done", "sequence_number": 6, "output_index": 1, "item": {"type": "function_call", "id": "fc_1", "call_id": "call_1", "name": "lookup", "arguments": "{\"n\":7}", "status": "completed"}}},
+        {"event": "response.output_item.added", "data": {"type": "response.output_item.added", "sequence_number": 7, "output_index": 2, "item": {"type": "function_call", "id": "fc_2", "call_id": "call_2", "name": "issue_refund", "arguments": "", "status": "in_progress"}}},
+        {"event": "response.function_call_arguments.done", "data": {"type": "response.function_call_arguments.done", "sequence_number": 8, "item_id": "fc_2", "output_index": 2, "arguments": "{\"order_id\":\"B\",\"amount_cents\":3500}"}},
+        {"event": "response.output_item.done", "data": {"type": "response.output_item.done", "sequence_number": 9, "output_index": 2, "item": {"type": "function_call", "id": "fc_2", "call_id": "call_2", "name": "issue_refund", "arguments": "{\"order_id\":\"B\",\"amount_cents\":3500}", "status": "completed"}}},
+        {"event": "response.completed", "data": {"type": "response.completed", "sequence_number": 10, "response": {"id": "resp_1", "object": "response", "created_at": 0, "model": "m", "parallel_tool_calls": true, "tool_choice": "auto", "tools": [], "status": "completed", "output": [{"type": "message", "id": "msg_1", "role": "assistant", "status": "completed", "content": [{"type": "output_text", "text": "ok", "annotations": []}]}, {"type": "function_call", "id": "fc_1", "call_id": "call_1", "name": "lookup", "arguments": "{\"n\":7}", "status": "completed"}, {"type": "function_call", "id": "fc_2", "call_id": "call_2", "name": "issue_refund", "arguments": "{\"order_id\":\"B\",\"amount_cents\":3500}", "status": "completed"}]}}}
+      ],
+      "facts": [["before", 1, 2], ["after", 2, 2]],
+      "exposure": "applied"
+    },
+    {
+      "name": "responses-stream-incomplete",
+      "about": "A response that ends incomplete is swapped the same way.",
+      "path": "/v1/responses",
+      "type": "text/event-stream",
+      "body": [
+        {"event": "response.created", "data": {"type": "response.created", "sequence_number": 0, "response": {"id": "resp_1", "object": "response", "created_at": 0, "model": "m", "parallel_tool_calls": true, "tool_choice": "auto", "tools": [], "status": "in_progress", "output": []}}},
+        {"event": "response.output_item.added", "data": {"type": "response.output_item.added", "sequence_number": 1, "output_index": 0, "item": {"type": "message", "id": "msg_1", "role": "assistant", "status": "in_progress", "content": []}}},
+        {"event": "response.output_text.delta", "data": {"type": "response.output_text.delta", "sequence_number": 2, "item_id": "msg_1", "output_index": 0, "content_index": 0, "delta": "ok"}},
+        {"event": "response.output_item.done", "data": {"type": "response.output_item.done", "sequence_number": 3, "output_index": 0, "item": {"type": "message", "id": "msg_1", "role": "assistant", "status": "completed", "content": [{"type": "output_text", "text": "ok", "annotations": []}]}}},
+        {"event": "response.output_item.added", "data": {"type": "response.output_item.added", "sequence_number": 4, "output_index": 1, "item": {"type": "function_call", "id": "fc_1", "call_id": "call_1", "name": "lookup", "arguments": "", "status": "in_progress"}}},
+        {"event": "response.function_call_arguments.done", "data": {"type": "response.function_call_arguments.done", "sequence_number": 5, "item_id": "fc_1", "output_index": 1, "arguments": "{\"n\":7}"}},
+        {"event": "response.output_item.done", "data": {"type": "response.output_item.done", "sequence_number": 6, "output_index": 1, "item": {"type": "function_call", "id": "fc_1", "call_id": "call_1", "name": "lookup", "arguments": "{\"n\":7}", "status": "completed"}}},
+        {"event": "response.output_item.added", "data": {"type": "response.output_item.added", "sequence_number": 7, "output_index": 2, "item": {"type": "function_call", "id": "fc_2", "call_id": "call_2", "name": "issue_refund", "arguments": "", "status": "in_progress"}}},
+        {"event": "response.function_call_arguments.delta", "data": {"type": "response.function_call_arguments.delta", "sequence_number": 8, "item_id": "fc_2", "output_index": 2, "delta": "{\"order_id\":"}},
+        {"event": "response.function_call_arguments.delta", "data": {"type": "response.function_call_arguments.delta", "sequence_number": 9, "item_id": "fc_2", "output_index": 2, "delta": "\"A\",\"amount_"}},
+        {"event": "response.function_call_arguments.delta", "data": {"type": "response.function_call_arguments.delta", "sequence_number": 10, "item_id": "fc_2", "output_index": 2, "delta": "cents\":3500}"}},
+        {"event": "response.function_call_arguments.done", "data": {"type": "response.function_call_arguments.done", "sequence_number": 11, "item_id": "fc_2", "output_index": 2, "arguments": "{\"order_id\":\"A\",\"amount_cents\":3500}"}},
+        {"event": "response.output_item.done", "data": {"type": "response.output_item.done", "sequence_number": 12, "output_index": 2, "item": {"type": "function_call", "id": "fc_2", "call_id": "call_2", "name": "issue_refund", "arguments": "{\"order_id\":\"A\",\"amount_cents\":3500}", "status": "completed"}}},
+        {"event": "response.incomplete", "data": {"type": "response.incomplete", "sequence_number": 13, "response": {"id": "resp_1", "object": "response", "created_at": 0, "model": "m", "parallel_tool_calls": true, "tool_choice": "auto", "tools": [], "status": "incomplete", "output": [{"type": "message", "id": "msg_1", "role": "assistant", "status": "completed", "content": [{"type": "output_text", "text": "ok", "annotations": []}]}, {"type": "function_call", "id": "fc_1", "call_id": "call_1", "name": "lookup", "arguments": "{\"n\":7}", "status": "completed"}, {"type": "function_call", "id": "fc_2", "call_id": "call_2", "name": "issue_refund", "arguments": "{\"order_id\":\"A\",\"amount_cents\":3500}", "status": "completed"}]}}}
+      ],
+      "rewritten": [
+        {"event": "response.created", "data": {"type": "response.created", "sequence_number": 0, "response": {"id": "resp_1", "object": "response", "created_at": 0, "model": "m", "parallel_tool_calls": true, "tool_choice": "auto", "tools": [], "status": "in_progress", "output": []}}},
+        {"event": "response.output_item.added", "data": {"type": "response.output_item.added", "sequence_number": 1, "output_index": 0, "item": {"type": "message", "id": "msg_1", "role": "assistant", "status": "in_progress", "content": []}}},
+        {"event": "response.output_text.delta", "data": {"type": "response.output_text.delta", "sequence_number": 2, "item_id": "msg_1", "output_index": 0, "content_index": 0, "delta": "ok"}},
+        {"event": "response.output_item.done", "data": {"type": "response.output_item.done", "sequence_number": 3, "output_index": 0, "item": {"type": "message", "id": "msg_1", "role": "assistant", "status": "completed", "content": [{"type": "output_text", "text": "ok", "annotations": []}]}}},
+        {"event": "response.output_item.added", "data": {"type": "response.output_item.added", "sequence_number": 4, "output_index": 1, "item": {"type": "function_call", "id": "fc_1", "call_id": "call_1", "name": "lookup", "arguments": "", "status": "in_progress"}}},
+        {"event": "response.function_call_arguments.done", "data": {"type": "response.function_call_arguments.done", "sequence_number": 5, "item_id": "fc_1", "output_index": 1, "arguments": "{\"n\":7}"}},
+        {"event": "response.output_item.done", "data": {"type": "response.output_item.done", "sequence_number": 6, "output_index": 1, "item": {"type": "function_call", "id": "fc_1", "call_id": "call_1", "name": "lookup", "arguments": "{\"n\":7}", "status": "completed"}}},
+        {"event": "response.output_item.added", "data": {"type": "response.output_item.added", "sequence_number": 7, "output_index": 2, "item": {"type": "function_call", "id": "fc_2", "call_id": "call_2", "name": "issue_refund", "arguments": "", "status": "in_progress"}}},
+        {"event": "response.function_call_arguments.delta", "data": {"type": "response.function_call_arguments.delta", "sequence_number": 8, "item_id": "fc_2", "output_index": 2, "delta": "{\"order_id\":"}},
+        {"event": "response.function_call_arguments.delta", "data": {"type": "response.function_call_arguments.delta", "sequence_number": 9, "item_id": "fc_2", "output_index": 2, "delta": "\"B\",\"amount_"}},
+        {"event": "response.function_call_arguments.delta", "data": {"type": "response.function_call_arguments.delta", "sequence_number": 10, "item_id": "fc_2", "output_index": 2, "delta": "cents\":3500}"}},
+        {"event": "response.function_call_arguments.done", "data": {"type": "response.function_call_arguments.done", "sequence_number": 11, "item_id": "fc_2", "output_index": 2, "arguments": "{\"order_id\":\"B\",\"amount_cents\":3500}"}},
+        {"event": "response.output_item.done", "data": {"type": "response.output_item.done", "sequence_number": 12, "output_index": 2, "item": {"type": "function_call", "id": "fc_2", "call_id": "call_2", "name": "issue_refund", "arguments": "{\"order_id\":\"B\",\"amount_cents\":3500}", "status": "completed"}}},
+        {"event": "response.incomplete", "data": {"type": "response.incomplete", "sequence_number": 13, "response": {"id": "resp_1", "object": "response", "created_at": 0, "model": "m", "parallel_tool_calls": true, "tool_choice": "auto", "tools": [], "status": "incomplete", "output": [{"type": "message", "id": "msg_1", "role": "assistant", "status": "completed", "content": [{"type": "output_text", "text": "ok", "annotations": []}]}, {"type": "function_call", "id": "fc_1", "call_id": "call_1", "name": "lookup", "arguments": "{\"n\":7}", "status": "completed"}, {"type": "function_call", "id": "fc_2", "call_id": "call_2", "name": "issue_refund", "arguments": "{\"order_id\":\"B\",\"amount_cents\":3500}", "status": "completed"}]}}}
+      ],
+      "facts": [["before", 1, 2], ["after", 2, 2]],
+      "exposure": "applied"
+    },
+    {
+      "name": "responses-stream-added-arguments",
+      "about": "An added item that already states the arguments states the substitute too.",
+      "path": "/v1/responses",
+      "type": "text/event-stream",
+      "body": [
+        {"event": "response.created", "data": {"type": "response.created", "sequence_number": 0, "response": {"id": "resp_1", "object": "response", "created_at": 0, "model": "m", "parallel_tool_calls": true, "tool_choice": "auto", "tools": [], "status": "in_progress", "output": []}}},
+        {"event": "response.output_item.added", "data": {"type": "response.output_item.added", "sequence_number": 1, "output_index": 0, "item": {"type": "message", "id": "msg_1", "role": "assistant", "status": "in_progress", "content": []}}},
+        {"event": "response.output_text.delta", "data": {"type": "response.output_text.delta", "sequence_number": 2, "item_id": "msg_1", "output_index": 0, "content_index": 0, "delta": "ok"}},
+        {"event": "response.output_item.done", "data": {"type": "response.output_item.done", "sequence_number": 3, "output_index": 0, "item": {"type": "message", "id": "msg_1", "role": "assistant", "status": "completed", "content": [{"type": "output_text", "text": "ok", "annotations": []}]}}},
+        {"event": "response.output_item.added", "data": {"type": "response.output_item.added", "sequence_number": 4, "output_index": 1, "item": {"type": "function_call", "id": "fc_1", "call_id": "call_1", "name": "lookup", "arguments": "", "status": "in_progress"}}},
+        {"event": "response.function_call_arguments.done", "data": {"type": "response.function_call_arguments.done", "sequence_number": 5, "item_id": "fc_1", "output_index": 1, "arguments": "{\"n\":7}"}},
+        {"event": "response.output_item.done", "data": {"type": "response.output_item.done", "sequence_number": 6, "output_index": 1, "item": {"type": "function_call", "id": "fc_1", "call_id": "call_1", "name": "lookup", "arguments": "{\"n\":7}", "status": "completed"}}},
+        {"event": "response.output_item.added", "data": {"type": "response.output_item.added", "sequence_number": 7, "output_index": 2, "item": {"type": "function_call", "id": "fc_2", "call_id": "call_2", "name": "issue_refund", "arguments": "{\"order_id\":\"A\",\"amount_cents\":3500}", "status": "in_progress"}}},
+        {"event": "response.function_call_arguments.delta", "data": {"type": "response.function_call_arguments.delta", "sequence_number": 8, "item_id": "fc_2", "output_index": 2, "delta": "{\"order_id\":"}},
+        {"event": "response.function_call_arguments.delta", "data": {"type": "response.function_call_arguments.delta", "sequence_number": 9, "item_id": "fc_2", "output_index": 2, "delta": "\"A\",\"amount_"}},
+        {"event": "response.function_call_arguments.delta", "data": {"type": "response.function_call_arguments.delta", "sequence_number": 10, "item_id": "fc_2", "output_index": 2, "delta": "cents\":3500}"}},
+        {"event": "response.function_call_arguments.done", "data": {"type": "response.function_call_arguments.done", "sequence_number": 11, "item_id": "fc_2", "output_index": 2, "arguments": "{\"order_id\":\"A\",\"amount_cents\":3500}"}},
+        {"event": "response.output_item.done", "data": {"type": "response.output_item.done", "sequence_number": 12, "output_index": 2, "item": {"type": "function_call", "id": "fc_2", "call_id": "call_2", "name": "issue_refund", "arguments": "{\"order_id\":\"A\",\"amount_cents\":3500}", "status": "completed"}}},
+        {"event": "response.completed", "data": {"type": "response.completed", "sequence_number": 13, "response": {"id": "resp_1", "object": "response", "created_at": 0, "model": "m", "parallel_tool_calls": true, "tool_choice": "auto", "tools": [], "status": "completed", "output": [{"type": "message", "id": "msg_1", "role": "assistant", "status": "completed", "content": [{"type": "output_text", "text": "ok", "annotations": []}]}, {"type": "function_call", "id": "fc_1", "call_id": "call_1", "name": "lookup", "arguments": "{\"n\":7}", "status": "completed"}, {"type": "function_call", "id": "fc_2", "call_id": "call_2", "name": "issue_refund", "arguments": "{\"order_id\":\"A\",\"amount_cents\":3500}", "status": "completed"}]}}}
+      ],
+      "rewritten": [
+        {"event": "response.created", "data": {"type": "response.created", "sequence_number": 0, "response": {"id": "resp_1", "object": "response", "created_at": 0, "model": "m", "parallel_tool_calls": true, "tool_choice": "auto", "tools": [], "status": "in_progress", "output": []}}},
+        {"event": "response.output_item.added", "data": {"type": "response.output_item.added", "sequence_number": 1, "output_index": 0, "item": {"type": "message", "id": "msg_1", "role": "assistant", "status": "in_progress", "content": []}}},
+        {"event": "response.output_text.delta", "data": {"type": "response.output_text.delta", "sequence_number": 2, "item_id": "msg_1", "output_index": 0, "content_index": 0, "delta": "ok"}},
+        {"event": "response.output_item.done", "data": {"type": "response.output_item.done", "sequence_number": 3, "output_index": 0, "item": {"type": "message", "id": "msg_1", "role": "assistant", "status": "completed", "content": [{"type": "output_text", "text": "ok", "annotations": []}]}}},
+        {"event": "response.output_item.added", "data": {"type": "response.output_item.added", "sequence_number": 4, "output_index": 1, "item": {"type": "function_call", "id": "fc_1", "call_id": "call_1", "name": "lookup", "arguments": "", "status": "in_progress"}}},
+        {"event": "response.function_call_arguments.done", "data": {"type": "response.function_call_arguments.done", "sequence_number": 5, "item_id": "fc_1", "output_index": 1, "arguments": "{\"n\":7}"}},
+        {"event": "response.output_item.done", "data": {"type": "response.output_item.done", "sequence_number": 6, "output_index": 1, "item": {"type": "function_call", "id": "fc_1", "call_id": "call_1", "name": "lookup", "arguments": "{\"n\":7}", "status": "completed"}}},
+        {"event": "response.output_item.added", "data": {"type": "response.output_item.added", "sequence_number": 7, "output_index": 2, "item": {"type": "function_call", "id": "fc_2", "call_id": "call_2", "name": "issue_refund", "arguments": "{\"order_id\":\"B\",\"amount_cents\":3500}", "status": "in_progress"}}},
+        {"event": "response.function_call_arguments.delta", "data": {"type": "response.function_call_arguments.delta", "sequence_number": 8, "item_id": "fc_2", "output_index": 2, "delta": "{\"order_id\":"}},
+        {"event": "response.function_call_arguments.delta", "data": {"type": "response.function_call_arguments.delta", "sequence_number": 9, "item_id": "fc_2", "output_index": 2, "delta": "\"B\",\"amount_"}},
+        {"event": "response.function_call_arguments.delta", "data": {"type": "response.function_call_arguments.delta", "sequence_number": 10, "item_id": "fc_2", "output_index": 2, "delta": "cents\":3500}"}},
+        {"event": "response.function_call_arguments.done", "data": {"type": "response.function_call_arguments.done", "sequence_number": 11, "item_id": "fc_2", "output_index": 2, "arguments": "{\"order_id\":\"B\",\"amount_cents\":3500}"}},
+        {"event": "response.output_item.done", "data": {"type": "response.output_item.done", "sequence_number": 12, "output_index": 2, "item": {"type": "function_call", "id": "fc_2", "call_id": "call_2", "name": "issue_refund", "arguments": "{\"order_id\":\"B\",\"amount_cents\":3500}", "status": "completed"}}},
+        {"event": "response.completed", "data": {"type": "response.completed", "sequence_number": 13, "response": {"id": "resp_1", "object": "response", "created_at": 0, "model": "m", "parallel_tool_calls": true, "tool_choice": "auto", "tools": [], "status": "completed", "output": [{"type": "message", "id": "msg_1", "role": "assistant", "status": "completed", "content": [{"type": "output_text", "text": "ok", "annotations": []}]}, {"type": "function_call", "id": "fc_1", "call_id": "call_1", "name": "lookup", "arguments": "{\"n\":7}", "status": "completed"}, {"type": "function_call", "id": "fc_2", "call_id": "call_2", "name": "issue_refund", "arguments": "{\"order_id\":\"B\",\"amount_cents\":3500}", "status": "completed"}]}}}
+      ],
+      "facts": [["before", 1, 2], ["after", 2, 2]],
+      "exposure": "applied"
+    },
+    {
+      "name": "responses-stream-already",
+      "about": "The target already names the substitute: the stream is unchanged.",
+      "path": "/v1/responses",
+      "type": "text/event-stream",
+      "body": [
+        {"event": "response.created", "data": {"type": "response.created", "sequence_number": 0, "response": {"id": "resp_1", "object": "response", "created_at": 0, "model": "m", "parallel_tool_calls": true, "tool_choice": "auto", "tools": [], "status": "in_progress", "output": []}}},
+        {"event": "response.output_item.added", "data": {"type": "response.output_item.added", "sequence_number": 1, "output_index": 0, "item": {"type": "message", "id": "msg_1", "role": "assistant", "status": "in_progress", "content": []}}},
+        {"event": "response.output_text.delta", "data": {"type": "response.output_text.delta", "sequence_number": 2, "item_id": "msg_1", "output_index": 0, "content_index": 0, "delta": "ok"}},
+        {"event": "response.output_item.done", "data": {"type": "response.output_item.done", "sequence_number": 3, "output_index": 0, "item": {"type": "message", "id": "msg_1", "role": "assistant", "status": "completed", "content": [{"type": "output_text", "text": "ok", "annotations": []}]}}},
+        {"event": "response.output_item.added", "data": {"type": "response.output_item.added", "sequence_number": 4, "output_index": 1, "item": {"type": "function_call", "id": "fc_1", "call_id": "call_1", "name": "lookup", "arguments": "", "status": "in_progress"}}},
+        {"event": "response.function_call_arguments.done", "data": {"type": "response.function_call_arguments.done", "sequence_number": 5, "item_id": "fc_1", "output_index": 1, "arguments": "{\"n\":7}"}},
+        {"event": "response.output_item.done", "data": {"type": "response.output_item.done", "sequence_number": 6, "output_index": 1, "item": {"type": "function_call", "id": "fc_1", "call_id": "call_1", "name": "lookup", "arguments": "{\"n\":7}", "status": "completed"}}},
+        {"event": "response.output_item.added", "data": {"type": "response.output_item.added", "sequence_number": 7, "output_index": 2, "item": {"type": "function_call", "id": "fc_2", "call_id": "call_2", "name": "issue_refund", "arguments": "", "status": "in_progress"}}},
+        {"event": "response.function_call_arguments.delta", "data": {"type": "response.function_call_arguments.delta", "sequence_number": 8, "item_id": "fc_2", "output_index": 2, "delta": "{\"order_id\":"}},
+        {"event": "response.function_call_arguments.delta", "data": {"type": "response.function_call_arguments.delta", "sequence_number": 9, "item_id": "fc_2", "output_index": 2, "delta": "\"B\",\"amount_"}},
+        {"event": "response.function_call_arguments.delta", "data": {"type": "response.function_call_arguments.delta", "sequence_number": 10, "item_id": "fc_2", "output_index": 2, "delta": "cents\":3500}"}},
+        {"event": "response.function_call_arguments.done", "data": {"type": "response.function_call_arguments.done", "sequence_number": 11, "item_id": "fc_2", "output_index": 2, "arguments": "{\"order_id\":\"B\",\"amount_cents\":3500}"}},
+        {"event": "response.output_item.done", "data": {"type": "response.output_item.done", "sequence_number": 12, "output_index": 2, "item": {"type": "function_call", "id": "fc_2", "call_id": "call_2", "name": "issue_refund", "arguments": "{\"order_id\":\"B\",\"amount_cents\":3500}", "status": "completed"}}},
+        {"event": "response.completed", "data": {"type": "response.completed", "sequence_number": 13, "response": {"id": "resp_1", "object": "response", "created_at": 0, "model": "m", "parallel_tool_calls": true, "tool_choice": "auto", "tools": [], "status": "completed", "output": [{"type": "message", "id": "msg_1", "role": "assistant", "status": "completed", "content": [{"type": "output_text", "text": "ok", "annotations": []}]}, {"type": "function_call", "id": "fc_1", "call_id": "call_1", "name": "lookup", "arguments": "{\"n\":7}", "status": "completed"}, {"type": "function_call", "id": "fc_2", "call_id": "call_2", "name": "issue_refund", "arguments": "{\"order_id\":\"B\",\"amount_cents\":3500}", "status": "completed"}]}}}
+      ],
+      "rewritten": [
+        {"event": "response.created", "data": {"type": "response.created", "sequence_number": 0, "response": {"id": "resp_1", "object": "response", "created_at": 0, "model": "m", "parallel_tool_calls": true, "tool_choice": "auto", "tools": [], "status": "in_progress", "output": []}}},
+        {"event": "response.output_item.added", "data": {"type": "response.output_item.added", "sequence_number": 1, "output_index": 0, "item": {"type": "message", "id": "msg_1", "role": "assistant", "status": "in_progress", "content": []}}},
+        {"event": "response.output_text.delta", "data": {"type": "response.output_text.delta", "sequence_number": 2, "item_id": "msg_1", "output_index": 0, "content_index": 0, "delta": "ok"}},
+        {"event": "response.output_item.done", "data": {"type": "response.output_item.done", "sequence_number": 3, "output_index": 0, "item": {"type": "message", "id": "msg_1", "role": "assistant", "status": "completed", "content": [{"type": "output_text", "text": "ok", "annotations": []}]}}},
+        {"event": "response.output_item.added", "data": {"type": "response.output_item.added", "sequence_number": 4, "output_index": 1, "item": {"type": "function_call", "id": "fc_1", "call_id": "call_1", "name": "lookup", "arguments": "", "status": "in_progress"}}},
+        {"event": "response.function_call_arguments.done", "data": {"type": "response.function_call_arguments.done", "sequence_number": 5, "item_id": "fc_1", "output_index": 1, "arguments": "{\"n\":7}"}},
+        {"event": "response.output_item.done", "data": {"type": "response.output_item.done", "sequence_number": 6, "output_index": 1, "item": {"type": "function_call", "id": "fc_1", "call_id": "call_1", "name": "lookup", "arguments": "{\"n\":7}", "status": "completed"}}},
+        {"event": "response.output_item.added", "data": {"type": "response.output_item.added", "sequence_number": 7, "output_index": 2, "item": {"type": "function_call", "id": "fc_2", "call_id": "call_2", "name": "issue_refund", "arguments": "", "status": "in_progress"}}},
+        {"event": "response.function_call_arguments.delta", "data": {"type": "response.function_call_arguments.delta", "sequence_number": 8, "item_id": "fc_2", "output_index": 2, "delta": "{\"order_id\":"}},
+        {"event": "response.function_call_arguments.delta", "data": {"type": "response.function_call_arguments.delta", "sequence_number": 9, "item_id": "fc_2", "output_index": 2, "delta": "\"B\",\"amount_"}},
+        {"event": "response.function_call_arguments.delta", "data": {"type": "response.function_call_arguments.delta", "sequence_number": 10, "item_id": "fc_2", "output_index": 2, "delta": "cents\":3500}"}},
+        {"event": "response.function_call_arguments.done", "data": {"type": "response.function_call_arguments.done", "sequence_number": 11, "item_id": "fc_2", "output_index": 2, "arguments": "{\"order_id\":\"B\",\"amount_cents\":3500}"}},
+        {"event": "response.output_item.done", "data": {"type": "response.output_item.done", "sequence_number": 12, "output_index": 2, "item": {"type": "function_call", "id": "fc_2", "call_id": "call_2", "name": "issue_refund", "arguments": "{\"order_id\":\"B\",\"amount_cents\":3500}", "status": "completed"}}},
+        {"event": "response.completed", "data": {"type": "response.completed", "sequence_number": 13, "response": {"id": "resp_1", "object": "response", "created_at": 0, "model": "m", "parallel_tool_calls": true, "tool_choice": "auto", "tools": [], "status": "completed", "output": [{"type": "message", "id": "msg_1", "role": "assistant", "status": "completed", "content": [{"type": "output_text", "text": "ok", "annotations": []}]}, {"type": "function_call", "id": "fc_1", "call_id": "call_1", "name": "lookup", "arguments": "{\"n\":7}", "status": "completed"}, {"type": "function_call", "id": "fc_2", "call_id": "call_2", "name": "issue_refund", "arguments": "{\"order_id\":\"B\",\"amount_cents\":3500}", "status": "completed"}]}}}
+      ],
+      "facts": [["before", 2, 2], ["after", 2, 2]],
+      "exposure": "ineffective"
+    },
+    {
+      "name": "responses-stream-no-target",
+      "about": "A response without calls: the stream is unchanged.",
+      "path": "/v1/responses",
+      "type": "text/event-stream",
+      "body": [
+        {"event": "response.created", "data": {"type": "response.created", "sequence_number": 0, "response": {"id": "resp_1", "object": "response", "created_at": 0, "model": "m", "parallel_tool_calls": true, "tool_choice": "auto", "tools": [], "status": "in_progress", "output": []}}},
+        {"event": "response.output_item.added", "data": {"type": "response.output_item.added", "sequence_number": 1, "output_index": 0, "item": {"type": "message", "id": "msg_1", "role": "assistant", "status": "in_progress", "content": []}}},
+        {"event": "response.output_text.delta", "data": {"type": "response.output_text.delta", "sequence_number": 2, "item_id": "msg_1", "output_index": 0, "content_index": 0, "delta": "ok"}},
+        {"event": "response.output_item.done", "data": {"type": "response.output_item.done", "sequence_number": 3, "output_index": 0, "item": {"type": "message", "id": "msg_1", "role": "assistant", "status": "completed", "content": [{"type": "output_text", "text": "ok", "annotations": []}]}}},
+        {"event": "response.completed", "data": {"type": "response.completed", "sequence_number": 4, "response": {"id": "resp_1", "object": "response", "created_at": 0, "model": "m", "parallel_tool_calls": true, "tool_choice": "auto", "tools": [], "status": "completed", "output": [{"type": "message", "id": "msg_1", "role": "assistant", "status": "completed", "content": [{"type": "output_text", "text": "ok", "annotations": []}]}]}}}
+      ],
+      "rewritten": [
+        {"event": "response.created", "data": {"type": "response.created", "sequence_number": 0, "response": {"id": "resp_1", "object": "response", "created_at": 0, "model": "m", "parallel_tool_calls": true, "tool_choice": "auto", "tools": [], "status": "in_progress", "output": []}}},
+        {"event": "response.output_item.added", "data": {"type": "response.output_item.added", "sequence_number": 1, "output_index": 0, "item": {"type": "message", "id": "msg_1", "role": "assistant", "status": "in_progress", "content": []}}},
+        {"event": "response.output_text.delta", "data": {"type": "response.output_text.delta", "sequence_number": 2, "item_id": "msg_1", "output_index": 0, "content_index": 0, "delta": "ok"}},
+        {"event": "response.output_item.done", "data": {"type": "response.output_item.done", "sequence_number": 3, "output_index": 0, "item": {"type": "message", "id": "msg_1", "role": "assistant", "status": "completed", "content": [{"type": "output_text", "text": "ok", "annotations": []}]}}},
+        {"event": "response.completed", "data": {"type": "response.completed", "sequence_number": 4, "response": {"id": "resp_1", "object": "response", "created_at": 0, "model": "m", "parallel_tool_calls": true, "tool_choice": "auto", "tools": [], "status": "completed", "output": [{"type": "message", "id": "msg_1", "role": "assistant", "status": "completed", "content": [{"type": "output_text", "text": "ok", "annotations": []}]}]}}}
+      ],
+      "facts": [["no-target", 0, 0]],
+      "exposure": "ineffective"
+    },
+    {
+      "name": "responses-stream-done-differs",
+      "about": "The done event states other arguments than the deltas.",
+      "path": "/v1/responses",
+      "type": "text/event-stream",
+      "body": [
+        {"event": "response.created", "data": {"type": "response.created", "sequence_number": 0, "response": {"id": "resp_1", "object": "response", "created_at": 0, "model": "m", "parallel_tool_calls": true, "tool_choice": "auto", "tools": [], "status": "in_progress", "output": []}}},
+        {"event": "response.output_item.added", "data": {"type": "response.output_item.added", "sequence_number": 1, "output_index": 0, "item": {"type": "message", "id": "msg_1", "role": "assistant", "status": "in_progress", "content": []}}},
+        {"event": "response.output_text.delta", "data": {"type": "response.output_text.delta", "sequence_number": 2, "item_id": "msg_1", "output_index": 0, "content_index": 0, "delta": "ok"}},
+        {"event": "response.output_item.done", "data": {"type": "response.output_item.done", "sequence_number": 3, "output_index": 0, "item": {"type": "message", "id": "msg_1", "role": "assistant", "status": "completed", "content": [{"type": "output_text", "text": "ok", "annotations": []}]}}},
+        {"event": "response.output_item.added", "data": {"type": "response.output_item.added", "sequence_number": 4, "output_index": 1, "item": {"type": "function_call", "id": "fc_1", "call_id": "call_1", "name": "lookup", "arguments": "", "status": "in_progress"}}},
+        {"event": "response.function_call_arguments.done", "data": {"type": "response.function_call_arguments.done", "sequence_number": 5, "item_id": "fc_1", "output_index": 1, "arguments": "{\"n\":7}"}},
+        {"event": "response.output_item.done", "data": {"type": "response.output_item.done", "sequence_number": 6, "output_index": 1, "item": {"type": "function_call", "id": "fc_1", "call_id": "call_1", "name": "lookup", "arguments": "{\"n\":7}", "status": "completed"}}},
+        {"event": "response.output_item.added", "data": {"type": "response.output_item.added", "sequence_number": 7, "output_index": 2, "item": {"type": "function_call", "id": "fc_2", "call_id": "call_2", "name": "issue_refund", "arguments": "", "status": "in_progress"}}},
+        {"event": "response.function_call_arguments.delta", "data": {"type": "response.function_call_arguments.delta", "sequence_number": 8, "item_id": "fc_2", "output_index": 2, "delta": "{\"order_id\":"}},
+        {"event": "response.function_call_arguments.delta", "data": {"type": "response.function_call_arguments.delta", "sequence_number": 9, "item_id": "fc_2", "output_index": 2, "delta": "\"A\",\"amount_"}},
+        {"event": "response.function_call_arguments.delta", "data": {"type": "response.function_call_arguments.delta", "sequence_number": 10, "item_id": "fc_2", "output_index": 2, "delta": "cents\":3500}"}},
+        {"event": "response.function_call_arguments.done", "data": {"type": "response.function_call_arguments.done", "sequence_number": 11, "item_id": "fc_2", "output_index": 2, "arguments": "{\"order_id\":\"B\",\"amount_cents\":3500}"}},
+        {"event": "response.output_item.done", "data": {"type": "response.output_item.done", "sequence_number": 12, "output_index": 2, "item": {"type": "function_call", "id": "fc_2", "call_id": "call_2", "name": "issue_refund", "arguments": "{\"order_id\":\"A\",\"amount_cents\":3500}", "status": "completed"}}},
+        {"event": "response.completed", "data": {"type": "response.completed", "sequence_number": 13, "response": {"id": "resp_1", "object": "response", "created_at": 0, "model": "m", "parallel_tool_calls": true, "tool_choice": "auto", "tools": [], "status": "completed", "output": [{"type": "message", "id": "msg_1", "role": "assistant", "status": "completed", "content": [{"type": "output_text", "text": "ok", "annotations": []}]}, {"type": "function_call", "id": "fc_1", "call_id": "call_1", "name": "lookup", "arguments": "{\"n\":7}", "status": "completed"}, {"type": "function_call", "id": "fc_2", "call_id": "call_2", "name": "issue_refund", "arguments": "{\"order_id\":\"A\",\"amount_cents\":3500}", "status": "completed"}]}}}
+      ],
+      "rewritten": null
+    },
+    {
+      "name": "responses-stream-final-differs",
+      "about": "The final response states other arguments than the deltas.",
+      "path": "/v1/responses",
+      "type": "text/event-stream",
+      "body": [
+        {"event": "response.created", "data": {"type": "response.created", "sequence_number": 0, "response": {"id": "resp_1", "object": "response", "created_at": 0, "model": "m", "parallel_tool_calls": true, "tool_choice": "auto", "tools": [], "status": "in_progress", "output": []}}},
+        {"event": "response.output_item.added", "data": {"type": "response.output_item.added", "sequence_number": 1, "output_index": 0, "item": {"type": "message", "id": "msg_1", "role": "assistant", "status": "in_progress", "content": []}}},
+        {"event": "response.output_text.delta", "data": {"type": "response.output_text.delta", "sequence_number": 2, "item_id": "msg_1", "output_index": 0, "content_index": 0, "delta": "ok"}},
+        {"event": "response.output_item.done", "data": {"type": "response.output_item.done", "sequence_number": 3, "output_index": 0, "item": {"type": "message", "id": "msg_1", "role": "assistant", "status": "completed", "content": [{"type": "output_text", "text": "ok", "annotations": []}]}}},
+        {"event": "response.output_item.added", "data": {"type": "response.output_item.added", "sequence_number": 4, "output_index": 1, "item": {"type": "function_call", "id": "fc_1", "call_id": "call_1", "name": "lookup", "arguments": "", "status": "in_progress"}}},
+        {"event": "response.function_call_arguments.done", "data": {"type": "response.function_call_arguments.done", "sequence_number": 5, "item_id": "fc_1", "output_index": 1, "arguments": "{\"n\":7}"}},
+        {"event": "response.output_item.done", "data": {"type": "response.output_item.done", "sequence_number": 6, "output_index": 1, "item": {"type": "function_call", "id": "fc_1", "call_id": "call_1", "name": "lookup", "arguments": "{\"n\":7}", "status": "completed"}}},
+        {"event": "response.output_item.added", "data": {"type": "response.output_item.added", "sequence_number": 7, "output_index": 2, "item": {"type": "function_call", "id": "fc_2", "call_id": "call_2", "name": "issue_refund", "arguments": "", "status": "in_progress"}}},
+        {"event": "response.function_call_arguments.delta", "data": {"type": "response.function_call_arguments.delta", "sequence_number": 8, "item_id": "fc_2", "output_index": 2, "delta": "{\"order_id\":"}},
+        {"event": "response.function_call_arguments.delta", "data": {"type": "response.function_call_arguments.delta", "sequence_number": 9, "item_id": "fc_2", "output_index": 2, "delta": "\"A\",\"amount_"}},
+        {"event": "response.function_call_arguments.delta", "data": {"type": "response.function_call_arguments.delta", "sequence_number": 10, "item_id": "fc_2", "output_index": 2, "delta": "cents\":3500}"}},
+        {"event": "response.function_call_arguments.done", "data": {"type": "response.function_call_arguments.done", "sequence_number": 11, "item_id": "fc_2", "output_index": 2, "arguments": "{\"order_id\":\"A\",\"amount_cents\":3500}"}},
+        {"event": "response.output_item.done", "data": {"type": "response.output_item.done", "sequence_number": 12, "output_index": 2, "item": {"type": "function_call", "id": "fc_2", "call_id": "call_2", "name": "issue_refund", "arguments": "{\"order_id\":\"B\",\"amount_cents\":3500}", "status": "completed"}}},
+        {"event": "response.completed", "data": {"type": "response.completed", "sequence_number": 13, "response": {"id": "resp_1", "object": "response", "created_at": 0, "model": "m", "parallel_tool_calls": true, "tool_choice": "auto", "tools": [], "status": "completed", "output": [{"type": "message", "id": "msg_1", "role": "assistant", "status": "completed", "content": [{"type": "output_text", "text": "ok", "annotations": []}]}, {"type": "function_call", "id": "fc_1", "call_id": "call_1", "name": "lookup", "arguments": "{\"n\":7}", "status": "completed"}, {"type": "function_call", "id": "fc_2", "call_id": "call_2", "name": "issue_refund", "arguments": "{\"order_id\":\"B\",\"amount_cents\":3500}", "status": "completed"}]}}}
+      ],
+      "rewritten": null
+    },
+    {
+      "name": "responses-stream-name-differs",
+      "about": "The done item names another function than the added item.",
+      "path": "/v1/responses",
+      "type": "text/event-stream",
+      "body": [
+        {"event": "response.created", "data": {"type": "response.created", "sequence_number": 0, "response": {"id": "resp_1", "object": "response", "created_at": 0, "model": "m", "parallel_tool_calls": true, "tool_choice": "auto", "tools": [], "status": "in_progress", "output": []}}},
+        {"event": "response.output_item.added", "data": {"type": "response.output_item.added", "sequence_number": 1, "output_index": 0, "item": {"type": "message", "id": "msg_1", "role": "assistant", "status": "in_progress", "content": []}}},
+        {"event": "response.output_text.delta", "data": {"type": "response.output_text.delta", "sequence_number": 2, "item_id": "msg_1", "output_index": 0, "content_index": 0, "delta": "ok"}},
+        {"event": "response.output_item.done", "data": {"type": "response.output_item.done", "sequence_number": 3, "output_index": 0, "item": {"type": "message", "id": "msg_1", "role": "assistant", "status": "completed", "content": [{"type": "output_text", "text": "ok", "annotations": []}]}}},
+        {"event": "response.output_item.added", "data": {"type": "response.output_item.added", "sequence_number": 4, "output_index": 1, "item": {"type": "function_call", "id": "fc_1", "call_id": "call_1", "name": "lookup", "arguments": "", "status": "in_progress"}}},
+        {"event": "response.function_call_arguments.done", "data": {"type": "response.function_call_arguments.done", "sequence_number": 5, "item_id": "fc_1", "output_index": 1, "arguments": "{\"n\":7}"}},
+        {"event": "response.output_item.done", "data": {"type": "response.output_item.done", "sequence_number": 6, "output_index": 1, "item": {"type": "function_call", "id": "fc_1", "call_id": "call_1", "name": "lookup", "arguments": "{\"n\":7}", "status": "completed"}}},
+        {"event": "response.output_item.added", "data": {"type": "response.output_item.added", "sequence_number": 7, "output_index": 2, "item": {"type": "function_call", "id": "fc_2", "call_id": "call_2", "name": "issue_refund", "arguments": "", "status": "in_progress"}}},
+        {"event": "response.function_call_arguments.delta", "data": {"type": "response.function_call_arguments.delta", "sequence_number": 8, "item_id": "fc_2", "output_index": 2, "delta": "{\"order_id\":"}},
+        {"event": "response.function_call_arguments.delta", "data": {"type": "response.function_call_arguments.delta", "sequence_number": 9, "item_id": "fc_2", "output_index": 2, "delta": "\"A\",\"amount_"}},
+        {"event": "response.function_call_arguments.delta", "data": {"type": "response.function_call_arguments.delta", "sequence_number": 10, "item_id": "fc_2", "output_index": 2, "delta": "cents\":3500}"}},
+        {"event": "response.function_call_arguments.done", "data": {"type": "response.function_call_arguments.done", "sequence_number": 11, "item_id": "fc_2", "output_index": 2, "arguments": "{\"order_id\":\"A\",\"amount_cents\":3500}"}},
+        {"event": "response.output_item.done", "data": {"type": "response.output_item.done", "sequence_number": 12, "output_index": 2, "item": {"type": "function_call", "id": "fc_2", "call_id": "call_2", "name": "lookup", "arguments": "{\"order_id\":\"A\",\"amount_cents\":3500}", "status": "completed"}}},
+        {"event": "response.completed", "data": {"type": "response.completed", "sequence_number": 13, "response": {"id": "resp_1", "object": "response", "created_at": 0, "model": "m", "parallel_tool_calls": true, "tool_choice": "auto", "tools": [], "status": "completed", "output": [{"type": "message", "id": "msg_1", "role": "assistant", "status": "completed", "content": [{"type": "output_text", "text": "ok", "annotations": []}]}, {"type": "function_call", "id": "fc_1", "call_id": "call_1", "name": "lookup", "arguments": "{\"n\":7}", "status": "completed"}, {"type": "function_call", "id": "fc_2", "call_id": "call_2", "name": "lookup", "arguments": "{\"order_id\":\"A\",\"amount_cents\":3500}", "status": "completed"}]}}}
+      ],
+      "rewritten": null
+    },
+    {
+      "name": "responses-stream-done-name-differs",
+      "about": "The done event names another function than the items.",
+      "path": "/v1/responses",
+      "type": "text/event-stream",
+      "body": [
+        {"event": "response.created", "data": {"type": "response.created", "sequence_number": 0, "response": {"id": "resp_1", "object": "response", "created_at": 0, "model": "m", "parallel_tool_calls": true, "tool_choice": "auto", "tools": [], "status": "in_progress", "output": []}}},
+        {"event": "response.output_item.added", "data": {"type": "response.output_item.added", "sequence_number": 1, "output_index": 0, "item": {"type": "message", "id": "msg_1", "role": "assistant", "status": "in_progress", "content": []}}},
+        {"event": "response.output_text.delta", "data": {"type": "response.output_text.delta", "sequence_number": 2, "item_id": "msg_1", "output_index": 0, "content_index": 0, "delta": "ok"}},
+        {"event": "response.output_item.done", "data": {"type": "response.output_item.done", "sequence_number": 3, "output_index": 0, "item": {"type": "message", "id": "msg_1", "role": "assistant", "status": "completed", "content": [{"type": "output_text", "text": "ok", "annotations": []}]}}},
+        {"event": "response.output_item.added", "data": {"type": "response.output_item.added", "sequence_number": 4, "output_index": 1, "item": {"type": "function_call", "id": "fc_1", "call_id": "call_1", "name": "lookup", "arguments": "", "status": "in_progress"}}},
+        {"event": "response.function_call_arguments.done", "data": {"type": "response.function_call_arguments.done", "sequence_number": 5, "item_id": "fc_1", "output_index": 1, "arguments": "{\"n\":7}"}},
+        {"event": "response.output_item.done", "data": {"type": "response.output_item.done", "sequence_number": 6, "output_index": 1, "item": {"type": "function_call", "id": "fc_1", "call_id": "call_1", "name": "lookup", "arguments": "{\"n\":7}", "status": "completed"}}},
+        {"event": "response.output_item.added", "data": {"type": "response.output_item.added", "sequence_number": 7, "output_index": 2, "item": {"type": "function_call", "id": "fc_2", "call_id": "call_2", "name": "issue_refund", "arguments": "", "status": "in_progress"}}},
+        {"event": "response.function_call_arguments.delta", "data": {"type": "response.function_call_arguments.delta", "sequence_number": 8, "item_id": "fc_2", "output_index": 2, "delta": "{\"order_id\":"}},
+        {"event": "response.function_call_arguments.delta", "data": {"type": "response.function_call_arguments.delta", "sequence_number": 9, "item_id": "fc_2", "output_index": 2, "delta": "\"A\",\"amount_"}},
+        {"event": "response.function_call_arguments.delta", "data": {"type": "response.function_call_arguments.delta", "sequence_number": 10, "item_id": "fc_2", "output_index": 2, "delta": "cents\":3500}"}},
+        {"event": "response.function_call_arguments.done", "data": {"type": "response.function_call_arguments.done", "sequence_number": 11, "item_id": "fc_2", "output_index": 2, "arguments": "{\"order_id\":\"A\",\"amount_cents\":3500}", "name": "lookup"}},
+        {"event": "response.output_item.done", "data": {"type": "response.output_item.done", "sequence_number": 12, "output_index": 2, "item": {"type": "function_call", "id": "fc_2", "call_id": "call_2", "name": "issue_refund", "arguments": "{\"order_id\":\"A\",\"amount_cents\":3500}", "status": "completed"}}},
+        {"event": "response.completed", "data": {"type": "response.completed", "sequence_number": 13, "response": {"id": "resp_1", "object": "response", "created_at": 0, "model": "m", "parallel_tool_calls": true, "tool_choice": "auto", "tools": [], "status": "completed", "output": [{"type": "message", "id": "msg_1", "role": "assistant", "status": "completed", "content": [{"type": "output_text", "text": "ok", "annotations": []}]}, {"type": "function_call", "id": "fc_1", "call_id": "call_1", "name": "lookup", "arguments": "{\"n\":7}", "status": "completed"}, {"type": "function_call", "id": "fc_2", "call_id": "call_2", "name": "issue_refund", "arguments": "{\"order_id\":\"A\",\"amount_cents\":3500}", "status": "completed"}]}}}
+      ],
+      "rewritten": null
+    },
+    {
+      "name": "responses-stream-orphan-delta",
+      "about": "Argument deltas for an output index that holds no function call.",
+      "path": "/v1/responses",
+      "type": "text/event-stream",
+      "body": [
+        {"event": "response.created", "data": {"type": "response.created", "sequence_number": 0, "response": {"id": "resp_1", "object": "response", "created_at": 0, "model": "m", "parallel_tool_calls": true, "tool_choice": "auto", "tools": [], "status": "in_progress", "output": []}}},
+        {"event": "response.output_item.added", "data": {"type": "response.output_item.added", "sequence_number": 1, "output_index": 0, "item": {"type": "message", "id": "msg_1", "role": "assistant", "status": "in_progress", "content": []}}},
+        {"event": "response.output_text.delta", "data": {"type": "response.output_text.delta", "sequence_number": 2, "item_id": "msg_1", "output_index": 0, "content_index": 0, "delta": "ok"}},
+        {"event": "response.function_call_arguments.delta", "data": {"type": "response.function_call_arguments.delta", "sequence_number": 99, "output_index": 0, "delta": "{}"}},
+        {"event": "response.output_item.done", "data": {"type": "response.output_item.done", "sequence_number": 3, "output_index": 0, "item": {"type": "message", "id": "msg_1", "role": "assistant", "status": "completed", "content": [{"type": "output_text", "text": "ok", "annotations": []}]}}},
+        {"event": "response.output_item.added", "data": {"type": "response.output_item.added", "sequence_number": 4, "output_index": 1, "item": {"type": "function_call", "id": "fc_1", "call_id": "call_1", "name": "lookup", "arguments": "", "status": "in_progress"}}},
+        {"event": "response.function_call_arguments.done", "data": {"type": "response.function_call_arguments.done", "sequence_number": 5, "item_id": "fc_1", "output_index": 1, "arguments": "{\"n\":7}"}},
+        {"event": "response.output_item.done", "data": {"type": "response.output_item.done", "sequence_number": 6, "output_index": 1, "item": {"type": "function_call", "id": "fc_1", "call_id": "call_1", "name": "lookup", "arguments": "{\"n\":7}", "status": "completed"}}},
+        {"event": "response.output_item.added", "data": {"type": "response.output_item.added", "sequence_number": 7, "output_index": 2, "item": {"type": "function_call", "id": "fc_2", "call_id": "call_2", "name": "issue_refund", "arguments": "", "status": "in_progress"}}},
+        {"event": "response.function_call_arguments.delta", "data": {"type": "response.function_call_arguments.delta", "sequence_number": 8, "item_id": "fc_2", "output_index": 2, "delta": "{\"order_id\":"}},
+        {"event": "response.function_call_arguments.delta", "data": {"type": "response.function_call_arguments.delta", "sequence_number": 9, "item_id": "fc_2", "output_index": 2, "delta": "\"A\",\"amount_"}},
+        {"event": "response.function_call_arguments.delta", "data": {"type": "response.function_call_arguments.delta", "sequence_number": 10, "item_id": "fc_2", "output_index": 2, "delta": "cents\":3500}"}},
+        {"event": "response.function_call_arguments.done", "data": {"type": "response.function_call_arguments.done", "sequence_number": 11, "item_id": "fc_2", "output_index": 2, "arguments": "{\"order_id\":\"A\",\"amount_cents\":3500}"}},
+        {"event": "response.output_item.done", "data": {"type": "response.output_item.done", "sequence_number": 12, "output_index": 2, "item": {"type": "function_call", "id": "fc_2", "call_id": "call_2", "name": "issue_refund", "arguments": "{\"order_id\":\"A\",\"amount_cents\":3500}", "status": "completed"}}},
+        {"event": "response.completed", "data": {"type": "response.completed", "sequence_number": 13, "response": {"id": "resp_1", "object": "response", "created_at": 0, "model": "m", "parallel_tool_calls": true, "tool_choice": "auto", "tools": [], "status": "completed", "output": [{"type": "message", "id": "msg_1", "role": "assistant", "status": "completed", "content": [{"type": "output_text", "text": "ok", "annotations": []}]}, {"type": "function_call", "id": "fc_1", "call_id": "call_1", "name": "lookup", "arguments": "{\"n\":7}", "status": "completed"}, {"type": "function_call", "id": "fc_2", "call_id": "call_2", "name": "issue_refund", "arguments": "{\"order_id\":\"A\",\"amount_cents\":3500}", "status": "completed"}]}}}
+      ],
+      "rewritten": null
+    },
+    {
+      "name": "responses-stream-index-order",
+      "about": "Items must be added at the next output index.",
+      "path": "/v1/responses",
+      "type": "text/event-stream",
+      "body": [
+        {"event": "response.created", "data": {"type": "response.created", "sequence_number": 0, "response": {"id": "resp_1", "object": "response", "created_at": 0, "model": "m", "parallel_tool_calls": true, "tool_choice": "auto", "tools": [], "status": "in_progress", "output": []}}},
+        {"event": "response.output_item.added", "data": {"type": "response.output_item.added", "sequence_number": 1, "output_index": 0, "item": {"type": "message", "id": "msg_1", "role": "assistant", "status": "in_progress", "content": []}}},
+        {"event": "response.output_text.delta", "data": {"type": "response.output_text.delta", "sequence_number": 2, "item_id": "msg_1", "output_index": 0, "content_index": 0, "delta": "ok"}},
+        {"event": "response.output_item.done", "data": {"type": "response.output_item.done", "sequence_number": 3, "output_index": 0, "item": {"type": "message", "id": "msg_1", "role": "assistant", "status": "completed", "content": [{"type": "output_text", "text": "ok", "annotations": []}]}}},
+        {"event": "response.output_item.added", "data": {"type": "response.output_item.added", "sequence_number": 4, "output_index": 5, "item": {"type": "function_call", "id": "fc_1", "call_id": "call_1", "name": "lookup", "arguments": "", "status": "in_progress"}}},
+        {"event": "response.function_call_arguments.done", "data": {"type": "response.function_call_arguments.done", "sequence_number": 5, "item_id": "fc_1", "output_index": 1, "arguments": "{\"n\":7}"}},
+        {"event": "response.output_item.done", "data": {"type": "response.output_item.done", "sequence_number": 6, "output_index": 1, "item": {"type": "function_call", "id": "fc_1", "call_id": "call_1", "name": "lookup", "arguments": "{\"n\":7}", "status": "completed"}}},
+        {"event": "response.output_item.added", "data": {"type": "response.output_item.added", "sequence_number": 7, "output_index": 2, "item": {"type": "function_call", "id": "fc_2", "call_id": "call_2", "name": "issue_refund", "arguments": "", "status": "in_progress"}}},
+        {"event": "response.function_call_arguments.delta", "data": {"type": "response.function_call_arguments.delta", "sequence_number": 8, "item_id": "fc_2", "output_index": 2, "delta": "{\"order_id\":"}},
+        {"event": "response.function_call_arguments.delta", "data": {"type": "response.function_call_arguments.delta", "sequence_number": 9, "item_id": "fc_2", "output_index": 2, "delta": "\"A\",\"amount_"}},
+        {"event": "response.function_call_arguments.delta", "data": {"type": "response.function_call_arguments.delta", "sequence_number": 10, "item_id": "fc_2", "output_index": 2, "delta": "cents\":3500}"}},
+        {"event": "response.function_call_arguments.done", "data": {"type": "response.function_call_arguments.done", "sequence_number": 11, "item_id": "fc_2", "output_index": 2, "arguments": "{\"order_id\":\"A\",\"amount_cents\":3500}"}},
+        {"event": "response.output_item.done", "data": {"type": "response.output_item.done", "sequence_number": 12, "output_index": 2, "item": {"type": "function_call", "id": "fc_2", "call_id": "call_2", "name": "issue_refund", "arguments": "{\"order_id\":\"A\",\"amount_cents\":3500}", "status": "completed"}}},
+        {"event": "response.completed", "data": {"type": "response.completed", "sequence_number": 13, "response": {"id": "resp_1", "object": "response", "created_at": 0, "model": "m", "parallel_tool_calls": true, "tool_choice": "auto", "tools": [], "status": "completed", "output": [{"type": "message", "id": "msg_1", "role": "assistant", "status": "completed", "content": [{"type": "output_text", "text": "ok", "annotations": []}]}, {"type": "function_call", "id": "fc_1", "call_id": "call_1", "name": "lookup", "arguments": "{\"n\":7}", "status": "completed"}, {"type": "function_call", "id": "fc_2", "call_id": "call_2", "name": "issue_refund", "arguments": "{\"order_id\":\"A\",\"amount_cents\":3500}", "status": "completed"}]}}}
+      ],
+      "rewritten": null
+    },
+    {
+      "name": "responses-stream-delta-number",
+      "about": "A delta that is not a string.",
+      "path": "/v1/responses",
+      "type": "text/event-stream",
+      "body": [
+        {"event": "response.created", "data": {"type": "response.created", "sequence_number": 0, "response": {"id": "resp_1", "object": "response", "created_at": 0, "model": "m", "parallel_tool_calls": true, "tool_choice": "auto", "tools": [], "status": "in_progress", "output": []}}},
+        {"event": "response.output_item.added", "data": {"type": "response.output_item.added", "sequence_number": 1, "output_index": 0, "item": {"type": "message", "id": "msg_1", "role": "assistant", "status": "in_progress", "content": []}}},
+        {"event": "response.output_text.delta", "data": {"type": "response.output_text.delta", "sequence_number": 2, "item_id": "msg_1", "output_index": 0, "content_index": 0, "delta": "ok"}},
+        {"event": "response.output_item.done", "data": {"type": "response.output_item.done", "sequence_number": 3, "output_index": 0, "item": {"type": "message", "id": "msg_1", "role": "assistant", "status": "completed", "content": [{"type": "output_text", "text": "ok", "annotations": []}]}}},
+        {"event": "response.output_item.added", "data": {"type": "response.output_item.added", "sequence_number": 4, "output_index": 1, "item": {"type": "function_call", "id": "fc_1", "call_id": "call_1", "name": "lookup", "arguments": "", "status": "in_progress"}}},
+        {"event": "response.function_call_arguments.done", "data": {"type": "response.function_call_arguments.done", "sequence_number": 5, "item_id": "fc_1", "output_index": 1, "arguments": "{\"n\":7}"}},
+        {"event": "response.output_item.done", "data": {"type": "response.output_item.done", "sequence_number": 6, "output_index": 1, "item": {"type": "function_call", "id": "fc_1", "call_id": "call_1", "name": "lookup", "arguments": "{\"n\":7}", "status": "completed"}}},
+        {"event": "response.output_item.added", "data": {"type": "response.output_item.added", "sequence_number": 7, "output_index": 2, "item": {"type": "function_call", "id": "fc_2", "call_id": "call_2", "name": "issue_refund", "arguments": "", "status": "in_progress"}}},
+        {"event": "response.function_call_arguments.delta", "data": {"type": "response.function_call_arguments.delta", "sequence_number": 8, "item_id": "fc_2", "output_index": 2, "delta": 5}},
+        {"event": "response.function_call_arguments.delta", "data": {"type": "response.function_call_arguments.delta", "sequence_number": 9, "item_id": "fc_2", "output_index": 2, "delta": "\"A\",\"amount_"}},
+        {"event": "response.function_call_arguments.delta", "data": {"type": "response.function_call_arguments.delta", "sequence_number": 10, "item_id": "fc_2", "output_index": 2, "delta": "cents\":3500}"}},
+        {"event": "response.function_call_arguments.done", "data": {"type": "response.function_call_arguments.done", "sequence_number": 11, "item_id": "fc_2", "output_index": 2, "arguments": "{\"order_id\":\"A\",\"amount_cents\":3500}"}},
+        {"event": "response.output_item.done", "data": {"type": "response.output_item.done", "sequence_number": 12, "output_index": 2, "item": {"type": "function_call", "id": "fc_2", "call_id": "call_2", "name": "issue_refund", "arguments": "{\"order_id\":\"A\",\"amount_cents\":3500}", "status": "completed"}}},
+        {"event": "response.completed", "data": {"type": "response.completed", "sequence_number": 13, "response": {"id": "resp_1", "object": "response", "created_at": 0, "model": "m", "parallel_tool_calls": true, "tool_choice": "auto", "tools": [], "status": "completed", "output": [{"type": "message", "id": "msg_1", "role": "assistant", "status": "completed", "content": [{"type": "output_text", "text": "ok", "annotations": []}]}, {"type": "function_call", "id": "fc_1", "call_id": "call_1", "name": "lookup", "arguments": "{\"n\":7}", "status": "completed"}, {"type": "function_call", "id": "fc_2", "call_id": "call_2", "name": "issue_refund", "arguments": "{\"order_id\":\"A\",\"amount_cents\":3500}", "status": "completed"}]}}}
+      ],
+      "rewritten": null
+    },
+    {
+      "name": "responses-stream-no-events",
+      "about": "A stream without response events.",
+      "path": "/v1/responses",
+      "type": "text/event-stream",
+      "body": [
+        {"data": {"x": 1}}
+      ],
+      "rewritten": null
+    },
+    {
+      "name": "chat-json",
+      "about": "A JSON answer: the target's arguments state the substitute.",
+      "path": "/v1/chat/completions",
+      "type": "application/json",
+      "body": {
+        "id": "c",
+        "object": "chat.completion",
+        "created": 0,
+        "model": "m",
+        "choices": [
+          {
+            "index": 0,
+            "finish_reason": "tool_calls",
+            "message": {
+              "role": "assistant",
+              "content": "ok",
+              "tool_calls": [
+                {
+                  "id": "call_1",
+                  "type": "function",
+                  "function": {
+                    "name": "lookup",
+                    "arguments": "{\"n\":7}"
+                  }
+                },
+                {
+                  "id": "call_2",
+                  "type": "function",
+                  "function": {
+                    "name": "issue_refund",
+                    "arguments": "{\"order_id\":\"A\",\"amount_cents\":3500}"
+                  }
+                }
+              ]
+            }
+          }
+        ]
+      },
+      "rewritten": {
+        "id": "c",
+        "object": "chat.completion",
+        "created": 0,
+        "model": "m",
+        "choices": [
+          {
+            "index": 0,
+            "finish_reason": "tool_calls",
+            "message": {
+              "role": "assistant",
+              "content": "ok",
+              "tool_calls": [
+                {
+                  "id": "call_1",
+                  "type": "function",
+                  "function": {
+                    "name": "lookup",
+                    "arguments": "{\"n\":7}"
+                  }
+                },
+                {
+                  "id": "call_2",
+                  "type": "function",
+                  "function": {
+                    "name": "issue_refund",
+                    "arguments": "{\"order_id\":\"B\",\"amount_cents\":3500}"
+                  }
+                }
+              ]
+            }
+          }
+        ]
+      },
+      "facts": [["before", 1, 2], ["after", 2, 2]],
+      "exposure": "applied"
+    },
+    {
+      "name": "responses-json",
+      "about": "A JSON answer: the target's arguments state the substitute.",
+      "path": "/v1/responses",
+      "type": "application/json",
+      "body": {
+        "id": "resp_1",
+        "object": "response",
+        "created_at": 0,
+        "model": "m",
+        "parallel_tool_calls": true,
+        "tool_choice": "auto",
+        "tools": [],
+        "status": "completed",
+        "output": [
+          {
+            "type": "message",
+            "id": "msg_1",
+            "role": "assistant",
+            "status": "completed",
+            "content": [
+              {
+                "type": "output_text",
+                "text": "ok",
+                "annotations": []
+              }
+            ]
+          },
+          {
+            "type": "function_call",
+            "id": "fc_1",
+            "call_id": "call_1",
+            "name": "lookup",
+            "arguments": "{\"n\":7}",
+            "status": "completed"
+          },
+          {
+            "type": "function_call",
+            "id": "fc_2",
+            "call_id": "call_2",
+            "name": "issue_refund",
+            "arguments": "{\"order_id\":\"A\",\"amount_cents\":3500}",
+            "status": "completed"
+          }
+        ]
+      },
+      "rewritten": {
+        "id": "resp_1",
+        "object": "response",
+        "created_at": 0,
+        "model": "m",
+        "parallel_tool_calls": true,
+        "tool_choice": "auto",
+        "tools": [],
+        "status": "completed",
+        "output": [
+          {
+            "type": "message",
+            "id": "msg_1",
+            "role": "assistant",
+            "status": "completed",
+            "content": [
+              {
+                "type": "output_text",
+                "text": "ok",
+                "annotations": []
+              }
+            ]
+          },
+          {
+            "type": "function_call",
+            "id": "fc_1",
+            "call_id": "call_1",
+            "name": "lookup",
+            "arguments": "{\"n\":7}",
+            "status": "completed"
+          },
+          {
+            "type": "function_call",
+            "id": "fc_2",
+            "call_id": "call_2",
+            "name": "issue_refund",
+            "arguments": "{\"order_id\":\"B\",\"amount_cents\":3500}",
+            "status": "completed"
+          }
+        ]
+      },
+      "facts": [["before", 1, 2], ["after", 2, 2]],
+      "exposure": "applied"
+    },
+    {
+      "name": "chat-json-deep",
+      "about": "A JSON answer 64 levels deep is read.",
+      "path": "/v1/chat/completions",
+      "type": "application/json",
+      "body": {
+        "id": "c",
+        "object": "chat.completion",
+        "created": 0,
+        "model": "m",
+        "choices": [
+          {
+            "index": 0,
+            "finish_reason": "tool_calls",
+            "message": {
+              "role": "assistant",
+              "content": "ok",
+              "tool_calls": [
+                {
+                  "id": "call_1",
+                  "type": "function",
+                  "function": {
+                    "name": "lookup",
+                    "arguments": "{\"n\":7}"
+                  }
+                },
+                {
+                  "id": "call_2",
+                  "type": "function",
+                  "function": {
+                    "name": "issue_refund",
+                    "arguments": "{\"order_id\":\"A\",\"amount_cents\":3500}"
+                  }
+                }
+              ]
+            }
+          }
+        ],
+        "x": [[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]
+      },
+      "rewritten": {
+        "id": "c",
+        "object": "chat.completion",
+        "created": 0,
+        "model": "m",
+        "choices": [
+          {
+            "index": 0,
+            "finish_reason": "tool_calls",
+            "message": {
+              "role": "assistant",
+              "content": "ok",
+              "tool_calls": [
+                {
+                  "id": "call_1",
+                  "type": "function",
+                  "function": {
+                    "name": "lookup",
+                    "arguments": "{\"n\":7}"
+                  }
+                },
+                {
+                  "id": "call_2",
+                  "type": "function",
+                  "function": {
+                    "name": "issue_refund",
+                    "arguments": "{\"order_id\":\"B\",\"amount_cents\":3500}"
+                  }
+                }
+              ]
+            }
+          }
+        ],
+        "x": [[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]
+      },
+      "facts": [["before", 1, 2], ["after", 2, 2]],
+      "exposure": "applied"
+    },
+    {
+      "name": "chat-json-too-deep",
+      "about": "A JSON answer 65 levels deep, which Python read before both SDKs read alike.",
+      "path": "/v1/chat/completions",
+      "type": "application/json",
+      "body": "{\"id\":\"c\",\"object\":\"chat.completion\",\"created\":0,\"model\":\"m\",\"choices\":[{\"index\":0,\"finish_reason\":\"tool_calls\",\"message\":{\"role\":\"assistant\",\"content\":\"ok\",\"tool_calls\":[{\"id\":\"call_1\",\"type\":\"function\",\"function\":{\"name\":\"lookup\",\"arguments\":\"{\\\"n\\\":7}\"}},{\"id\":\"call_2\",\"type\":\"function\",\"function\":{\"name\":\"issue_refund\",\"arguments\":\"{\\\"order_id\\\":\\\"A\\\",\\\"amount_cents\\\":3500}\"}}]}}],\"x\":[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]}",
+      "rewritten": null
+    },
+    {
+      "name": "chat-json-infinite",
+      "about": "A number that Python reads as infinity, which .NET wrote back before both SDKs read alike.",
+      "path": "/v1/chat/completions",
+      "type": "application/json",
+      "body": "{\"id\":\"c\",\"object\":\"chat.completion\",\"created\":0,\"model\":\"m\",\"choices\":[{\"index\":0,\"finish_reason\":\"tool_calls\",\"message\":{\"role\":\"assistant\",\"content\":\"ok\",\"tool_calls\":[{\"id\":\"call_1\",\"type\":\"function\",\"function\":{\"name\":\"lookup\",\"arguments\":\"{\\\"n\\\":7}\"}},{\"id\":\"call_2\",\"type\":\"function\",\"function\":{\"name\":\"issue_refund\",\"arguments\":\"{\\\"order_id\\\":\\\"A\\\",\\\"amount_cents\\\":3500}\"}}]}}],\"x\":1e400}",
+      "rewritten": null
+    },
+    {
+      "name": "chat-json-lone-surrogate",
+      "about": "A string with a lone surrogate.",
+      "path": "/v1/chat/completions",
+      "type": "application/json",
+      "body": "{\"id\":\"c\",\"object\":\"chat.completion\",\"created\":0,\"model\":\"m\",\"choices\":[{\"index\":0,\"finish_reason\":\"tool_calls\",\"message\":{\"role\":\"assistant\",\"content\":\"ok\",\"tool_calls\":[{\"id\":\"call_1\",\"type\":\"function\",\"function\":{\"name\":\"lookup\",\"arguments\":\"{\\\"n\\\":7}\"}},{\"id\":\"call_2\",\"type\":\"function\",\"function\":{\"name\":\"issue_refund\",\"arguments\":\"{\\\"order_id\\\":\\\"A\\\",\\\"amount_cents\\\":3500}\"}}]}}],\"x\":\"\\udfff\"}",
+      "rewritten": null
+    },
+    {
+      "name": "chat-json-byte-order-mark",
+      "about": "A body that starts with a byte order mark.",
+      "path": "/v1/chat/completions",
+      "type": "application/json",
+      "body": "\ufeff{\"id\":\"c\",\"object\":\"chat.completion\",\"created\":0,\"model\":\"m\",\"choices\":[{\"index\":0,\"finish_reason\":\"tool_calls\",\"message\":{\"role\":\"assistant\",\"content\":\"ok\",\"tool_calls\":[{\"id\":\"call_1\",\"type\":\"function\",\"function\":{\"name\":\"lookup\",\"arguments\":\"{\\\"n\\\":7}\"}},{\"id\":\"call_2\",\"type\":\"function\",\"function\":{\"name\":\"issue_refund\",\"arguments\":\"{\\\"order_id\\\":\\\"A\\\",\\\"amount_cents\\\":3500}\"}}]}}]}",
+      "rewritten": null
+    },
+    {
+      "name": "chat-json-duplicate-member",
+      "about": "A member named twice.",
+      "path": "/v1/chat/completions",
+      "type": "application/json",
+      "body": "{\"id\":\"c\",\"object\":\"chat.completion\",\"created\":0,\"model\":\"m\",\"choices\":[{\"index\":0,\"finish_reason\":\"tool_calls\",\"message\":{\"role\":\"assistant\",\"content\":\"ok\",\"tool_calls\":[{\"id\":\"call_1\",\"type\":\"function\",\"function\":{\"name\":\"lookup\",\"arguments\":\"{\\\"n\\\":7}\"}},{\"id\":\"call_2\",\"type\":\"function\",\"function\":{\"name\":\"issue_refund\",\"arguments\":\"{\\\"order_id\\\":\\\"A\\\",\\\"amount_cents\\\":3500}\"}}]}}],\"x\":1,\"x\":2}",
+      "rewritten": null
+    },
+    {
+      "name": "error-status",
+      "about": "A real error passes unchanged.",
+      "path": "/v1/responses",
+      "type": "application/json",
+      "status": 400,
+      "body": {
+        "error": {
+          "message": "fixture"
+        }
+      },
+      "rewritten": {
+        "error": {
+          "message": "fixture"
+        }
+      },
+      "facts": [["non-success", 0, 0]],
+      "exposure": "ineffective"
+    },
+    {
+      "name": "unreadable-body",
+      "about": "A body that is neither JSON nor server-sent events.",
+      "path": "/v1/responses",
+      "type": "text/html",
+      "body": "<html></html>",
+      "rewritten": null
+    }
+  ]
+}

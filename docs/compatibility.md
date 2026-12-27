@@ -131,6 +131,19 @@ No definition, record or `explore.json` shape changes. `perturb.adapters.a2a.INT
 
 Requests are read more strictly, in both SDKs. A `SendMessage` or `SendStreamingMessage` request to a named agent that both SDKs could not write back in an answer now ends the arm as Infrastructure Error, even with no fault: one with a lone surrogate in any string or property name, an integer of more than 4300 digits, or a number beyond the largest double. Before, it passed when no fault acted, and `task_failed`, which echoes the message, raised in .NET for a lone surrogate and in Python for a non-streaming message. The Python adapter now reads a request's bytes as the .NET one does: a body with a byte-order mark, in UTF-16 or UTF-32, or with NaN or Infinity passes unobserved, as it already did in .NET, where Python used to observe it. In .NET, a request whose method is not Unicode text now passes unobserved, as in Python, where it used to throw. In both SDKs, a request nested more than 64 arrays and objects deep now passes unobserved: .NET used to read requests up to 1024 deep and Python up to its recursion limit, and `task_failed` threw in .NET on a message nested more than 64 deep while Python answered with the failed task.
 
+### Streamed proposal swap (unreleased)
+
+No definition, record, `explore.json` shape or public API changes. A model request under `ProposalSwap` may now stream. Before, a request with `"stream": true` ended the arm as Infrastructure Error. Now `swap_subject` acts on the streamed Chat Completions or Responses answer, and the records equal those of the same run without streaming ([ADR 0032](adr/0032-streamed-proposal-swap.md)). A `stream` member that is neither `true` nor `false`, such as `null`, is still refused. A streamed answer that the SDKs would assemble differently ends the arm as Infrastructure Error instead of being rewritten: several choices, tool calls whose indexes do not come in order, a call that states its name twice, or Responses events whose statements of a call's arguments disagree.
+
+The proposal fixture is read more strictly, in both SDKs, and the JSON path changes too. These now end the arm as Infrastructure Error:
+
+- a request or answer nested more than 64 arrays and objects deep;
+- one with NaN or Infinity, an integer of more than 4300 digits, or a number beyond the largest double;
+- a lone surrogate in any string or member name;
+- a byte-order mark.
+
+Before this change, Python read a JSON answer nested 65 to about 990 levels deep that .NET refused. An answer with a number beyond the largest double, such as `1e400`, went the other way: .NET passed it through, and Python failed. The other HTTP kinds do not change.
+
 ## Migrating from 0.1.0
 
 1. Old definitions run unchanged. A `v1alpha1` definition executes under v1 with the default 300,000 ms deadline and produces a v1 record. `perturb validate` marks it as legacy.

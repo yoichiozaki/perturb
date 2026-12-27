@@ -108,7 +108,7 @@ internal static class ModelResponses
         return null;
     }
 
-    private static readonly Encoding StrictUtf8 = new UTF8Encoding(encoderShouldEmitUTF8Identifier: false, throwOnInvalidBytes: true);
+    internal static readonly Encoding StrictUtf8 = new UTF8Encoding(encoderShouldEmitUTF8Identifier: false, throwOnInvalidBytes: true);
 
     /// <summary>The body as <paramref name="fault"/> rewrites it; <see cref="FormatException"/> if it is not a
     /// result of the API.</summary>
@@ -120,11 +120,22 @@ internal static class ModelResponses
         {
             if (fault == "swap_subject")
             {
-                if (proposal is null || media != "application/json")
-                    throw new FormatException("Expected a non-streaming proposal fixture.");
-                var fixture = Object(JsonNode.Parse(body, documentOptions: new() { AllowDuplicateProperties = false }));
-                proposal.Apply(Proposals(fixture, api));
-                return Encoding.UTF8.GetBytes(fixture.ToJsonString());
+                if (proposal is null) throw new FormatException("Expected a proposal fixture.");
+                if (media == "application/json")
+                {
+                    var fixture = Fixture(StrictUtf8.GetString(body));
+                    proposal.Apply(Proposals(fixture, api));
+                    return Encoding.UTF8.GetBytes(fixture.ToJsonString());
+                }
+                if (media == "text/event-stream")
+                {
+                    var events = Split(StrictUtf8.GetString(body)).Select(text => new Block(text)).ToList();
+                    Read(events);
+                    if (api == Chat) SwapChunks(events, proposal);
+                    else SwapEvents(events, proposal);
+                    return Encoding.UTF8.GetBytes(string.Concat(events.Select(b => b + "\n\n")));
+                }
+                throw new FormatException($"a {(media.Length > 0 ? media : "untyped")} body is not a {api} result");
             }
             if (media == "application/json")
             {
@@ -271,12 +282,19 @@ internal static class ModelResponses
 
         public string[] Lines { get; }
 
-        public JsonObject? Data { get; }
+        public JsonObject? Data { get; private set; }
 
         // The type the event had when it arrived.
-        public string? Type { get; }
+        public string? Type { get; private set; }
 
         public bool Kept { get; set; } = true;
+
+        // The event's data as a proposal fixture reads it.
+        public void Read(JsonObject data)
+        {
+            Data = data;
+            Type = Text(data["type"]);
+        }
 
         public override string ToString()
         {
@@ -295,6 +313,263 @@ internal static class ModelResponses
             }
             return string.Join('\n', lines);
         }
+    }
+
+    // A proposal fixture is read as .NET reads it and written back as both SDKs write it: each JSON object it holds has
+    // unique member names, nests at most this deep, and has no NaN or Infinity, every string and name Unicode text,
+    // and every number one that Python reads exactly or finitely.
+    private const int Depth = 64;
+
+    // CPython reads no integer of more than this many digits by default, and reads any other number as a double.
+    private const int Digits = 4300;
+
+    /// <summary>A JSON object of a proposal fixture, read alike in both SDKs.</summary>
+    internal static JsonObject Fixture(string json)
+    {
+        var root = Object(JsonNode.Parse(json, documentOptions: new() { AllowDuplicateProperties = false, MaxDepth = Depth }));
+        var pending = new Stack<JsonNode?>([root]);
+        while (pending.TryPop(out var item))
+            switch (item)
+            {
+                case JsonObject members:
+                    foreach (var (name, child) in members)
+                    {
+                        Unicode(name);
+                        pending.Push(child);
+                    }
+                    break;
+                case JsonArray items:
+                    foreach (var child in items) pending.Push(child);
+                    break;
+                case JsonValue value when value.GetValueKind() == JsonValueKind.String:
+                    Unicode(value.GetValue<string>());
+                    break;
+                case JsonValue value when value.GetValueKind() == JsonValueKind.Number && !Finite(value.ToJsonString()):
+                    throw new FormatException("Expected a number that Python reads.");
+            }
+        return root;
+    }
+
+    private static void Unicode(string text)
+    {
+        for (var i = 0; i < text.Length; i++)
+        {
+            if (!char.IsSurrogate(text[i])) continue;
+            if (char.IsHighSurrogate(text[i]) && i + 1 < text.Length && char.IsLowSurrogate(text[i + 1])) i++;
+            else throw new FormatException("Expected Unicode text.");
+        }
+    }
+
+    private static bool Finite(string number) =>
+        number.AsSpan().IndexOfAny('.', 'e', 'E') < 0
+            ? number.TrimStart('-').Length <= Digits
+            : !double.IsInfinity(double.Parse(number, System.Globalization.CultureInfo.InvariantCulture));
+
+    // Each event of a proposal stream read as a fixture: its data a JSON object, or the [DONE] that ends the stream; an
+    // event without data is kept as it is.
+    private static void Read(List<Block> blocks)
+    {
+        var done = false;
+        foreach (var block in blocks)
+        {
+            var lines = block.Lines.Where(line => line.StartsWith("data:", StringComparison.Ordinal)).ToList();
+            if (lines.Count == 0) continue;
+            if (done) throw new FormatException("Expected no data after [DONE].");
+            var data = string.Join('\n', lines.Select(line => line[5..]).Select(v => v.StartsWith(' ') ? v[1..] : v));
+            if (data == "[DONE]") done = true;
+            else block.Read(Fixture(data));
+        }
+    }
+
+    // A choice, tool call or output index as both SDKs read it: an integer from 0 to 2^31 - 1, and 0 when absent or
+    // null unless it is required.
+    private static int Position(JsonNode? node, bool required = false)
+    {
+        if (node is null && !required) return 0;
+        return node is JsonValue value && value.GetValueKind() == JsonValueKind.Number &&
+            value.TryGetValue<int>(out var index) && index >= 0
+            ? index
+            : throw new FormatException("Expected an index.");
+    }
+
+    // A string member, or null when it is absent or null.
+    private static string? Member(JsonObject holder, string key) => holder[key] switch
+    {
+        null => null,
+        JsonValue value when value.GetValueKind() == JsonValueKind.String => value.GetValue<string>(),
+        _ => throw new FormatException($"Expected a string {key}."),
+    };
+
+    // The text over the pieces of an argument stream: each piece but the last keeps its length in code points, and the
+    // last takes the rest.
+    private static List<string> Spread(List<string> pieces, string text)
+    {
+        List<string> spread = [];
+        foreach (var piece in pieces.Take(pieces.Count - 1))
+        {
+            var part = Prefix(text, CodePoints(piece));
+            spread.Add(part);
+            text = text[part.Length..];
+        }
+        spread.Add(text);
+        return spread;
+    }
+
+    // A call that a stream assembles: whether it is a function, the type and names it states, the pieces of its
+    // arguments with the member that holds each, and the objects whose arguments state them whole.
+    private sealed class Call
+    {
+        public bool Function { get; set; }
+
+        public string? Kind { get; set; }
+
+        public List<string> Names { get; } = [];
+
+        public List<(JsonObject Holder, string Key)> Pieces { get; } = [];
+
+        public List<JsonObject> Whole { get; } = [];
+    }
+
+    // The proposal swap on the function calls of a stream, in index order. A swap that changes a call's arguments
+    // spreads them over its pieces and writes them to every object that stated them whole.
+    private static void Swap(Dictionary<int, Call> calls, ProposalSwap proposal)
+    {
+        List<JsonObject> functions = [];
+        List<Call> owners = [];
+        foreach (var call in calls.OrderBy(pair => pair.Key).Select(pair => pair.Value))
+        {
+            if (!call.Function) continue;
+            if (call.Names.Distinct(StringComparer.Ordinal).Count() > 1)
+                throw new FormatException("Expected one function name.");
+            var pieces = call.Pieces.Select(p => Text(p.Holder[p.Key])!).ToList();
+            var whole = call.Whole.Select(holder => Text(holder["arguments"])!).ToList();
+            var arguments = pieces.Count > 0 ? string.Concat(pieces) : whole.FirstOrDefault() ?? "";
+            if (whole.Exists(text => text != arguments))
+                throw new FormatException("Expected the same arguments in every event.");
+            functions.Add(new JsonObject { ["name"] = call.Names.FirstOrDefault(), ["arguments"] = arguments });
+            owners.Add(call);
+        }
+        var before = functions.Select(f => Text(f["arguments"])!).ToList();
+        proposal.Apply(functions);
+        for (var i = 0; i < functions.Count; i++)
+        {
+            var after = Text(functions[i]["arguments"])!;
+            if (after == before[i]) continue;
+            var call = owners[i];
+            if (call.Pieces.Count > 0)
+            {
+                var spread = Spread(call.Pieces.Select(p => Text(p.Holder[p.Key])!).ToList(), after);
+                for (var j = 0; j < spread.Count; j++) call.Pieces[j].Holder[call.Pieces[j].Key] = spread[j];
+            }
+            foreach (var holder in call.Whole) holder["arguments"] = after;
+        }
+    }
+
+    private static Call At(Dictionary<int, Call> calls, JsonNode? index)
+    {
+        var at = Position(index, required: true);
+        if (!calls.TryGetValue(at, out var call)) calls[at] = call = new Call();
+        return call;
+    }
+
+    // Chat Completions chunks of one choice, whose tool call deltas assemble each call by its index, its arguments joined
+    // in order. The SDKs agree only on a stream whose calls come in index order 0, 1, ..., state their type alike and
+    // their name once: they join, keep the first or keep the last.
+    private static void SwapChunks(List<Block> blocks, ProposalSwap proposal)
+    {
+        Dictionary<int, Call> calls = [];
+        var chosen = false;
+        foreach (var block in blocks)
+        {
+            if (block.Data?["choices"] is not { } node) continue;
+            if (node is not JsonArray choices) throw new FormatException("Expected chat choices.");
+            foreach (var choice in choices.Select(Object))
+            {
+                if (Position(choice["index"]) != 0) throw new FormatException("Expected one chat choice.");
+                chosen = true;
+                if (choice["delta"] is null || Object(choice["delta"])["tool_calls"] is not { } tools) continue;
+                if (tools is not JsonArray list) throw new FormatException("Expected chat tool calls.");
+                foreach (var tool in list.Select(Object))
+                {
+                    var index = Position(tool["index"], required: true);
+                    if (!calls.TryGetValue(index, out var call))
+                    {
+                        if (index != calls.Count) throw new FormatException("Expected the next tool call index.");
+                        calls[index] = call = new Call();
+                    }
+                    if (Member(tool, "type") is { } kind)
+                    {
+                        if (call.Kind is not null && call.Kind != kind)
+                            throw new FormatException("Expected one tool call type.");
+                        call.Kind = kind;
+                        call.Function = kind == "function";
+                    }
+                    if (tool["function"] is null) continue;
+                    var function = Object(tool["function"]);
+                    if (Member(function, "name") is { } name)
+                    {
+                        if (call.Names.Count > 0) throw new FormatException("Expected the function name once.");
+                        call.Names.Add(name);
+                    }
+                    if (Member(function, "arguments") is not null) call.Pieces.Add((function, "arguments"));
+                }
+            }
+        }
+        if (!chosen) throw new FormatException("Expected one chat choice.");
+        Swap(calls, proposal);
+    }
+
+    // Responses events: each function call by its output index, its arguments joined from its deltas and stated whole
+    // by its done event, its items and the final response, which must all agree; an added item's empty arguments state
+    // nothing yet.
+    private static void SwapEvents(List<Block> blocks, ProposalSwap proposal)
+    {
+        if (!blocks.Any(b => b.Type?.StartsWith("response.", StringComparison.Ordinal) == true))
+            throw new FormatException("a Responses stream has response events");
+        Dictionary<int, Call> calls = [];
+        var placed = 0;
+        void Item(JsonNode? index, JsonNode? value, bool added = false)
+        {
+            if (value is not JsonObject item || Text(item["type"]) != "function_call") return;
+            var call = At(calls, index);
+            call.Function = true;
+            if (Member(item, "name") is { } name) call.Names.Add(name);
+            if (Member(item, "arguments") is { } arguments && !(added && arguments.Length == 0)) call.Whole.Add(item);
+        }
+        foreach (var block in blocks)
+        {
+            if (block.Data is not { } data) continue;
+            switch (block.Type)
+            {
+                case "response.output_item.added":
+                    // The SDKs place each item at the position its output index names.
+                    if (Position(data["output_index"], required: true) != placed++)
+                        throw new FormatException("Expected the next output index.");
+                    Item(data["output_index"], data["item"], added: true);
+                    break;
+                case "response.output_item.done":
+                    Item(data["output_index"], data["item"]);
+                    break;
+                case "response.function_call_arguments.delta":
+                    if (Member(data, "delta") is null) throw new FormatException("Expected an arguments delta.");
+                    At(calls, data["output_index"]).Pieces.Add((data, "delta"));
+                    break;
+                case "response.function_call_arguments.done":
+                    if (Member(data, "arguments") is null) throw new FormatException("Expected function arguments.");
+                    var done = At(calls, data["output_index"]);
+                    done.Whole.Add(data);
+                    if (Member(data, "name") is { } stated) done.Names.Add(stated);
+                    break;
+                case "response.completed" or "response.incomplete":
+                    if (Object(data["response"])["output"] is not JsonArray output)
+                        throw new FormatException("Expected response output.");
+                    for (var position = 0; position < output.Count; position++)
+                        Item(JsonValue.Create(position), output[position]);
+                    break;
+            }
+        }
+        if (calls.Values.Any(call => !call.Function)) throw new FormatException("Expected arguments of a function call.");
+        Swap(calls, proposal);
     }
 
     private static IEnumerable<JsonObject> Choices(Block block) =>

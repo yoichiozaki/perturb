@@ -541,7 +541,7 @@ result = await run(plan, host, target=plan.target,
                    variant="fixed", interventions=PROPOSAL_INTERVENTIONS)
 ```
 
-The definition targets `proposal.v1`, states `{"operation": "model", "kind": "swap_subject", "invocation": 1}` and the attested checks `exposure`, `dispatch`, `posting` and `disposition`, with `profile` `{"name": "proposal.v1", "case": "swap"}`. The CLI cannot run it, as it registers no proposal host, but `replay` verifies its records. Unlike `v2`, the record keeps whether the swap changed the response: when it changed nothing the client parsed (no refund proposed, B already proposed, an error response), the injection is `ineffective` and the treatment adds `unexposed-1`.
+The definition targets `proposal.v1`, states `{"operation": "model", "kind": "swap_subject", "invocation": 1}` and the attested checks `exposure`, `dispatch`, `posting` and `disposition`, with `profile` `{"name": "proposal.v1", "case": "swap"}`. The CLI cannot run it, as it registers no proposal host, but `replay` verifies its records. Unlike `v2`, the record keeps whether the swap changed the response: when it changed nothing the client parsed (no refund proposed, B already proposed, an error response), the injection is `ineffective` and the treatment adds `unexposed-1`. The model call may stream: the swap acts on a streamed Chat Completions or Responses answer as on a JSON one, and the records are the same ([ADR 0032](adr/0032-streamed-proposal-swap.md)).
 
 ### Outages in virtual time
 

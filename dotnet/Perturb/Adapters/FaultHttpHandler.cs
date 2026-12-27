@@ -85,7 +85,7 @@ public sealed class FaultHttpHandler : DelegatingHandler
     public static IReadOnlyDictionary<string, FaultHandler> ProposalFaults { get; } =
         new Dictionary<string, FaultHandler> { [Swap] = Response }.ToFrozenDictionary();
 
-    /// <summary>The arm-local fixture for the non-streaming proposal.v1 profile.</summary>
+    /// <summary>The arm-local fixture for the proposal.v1 profile, on a JSON or streamed answer.</summary>
     public ProposalSwap? Proposal { get; init; }
 
     // What Azure OpenAI answers a filtered prompt; conformance/prompt-filter.json pins it for both languages.
@@ -132,13 +132,14 @@ public sealed class FaultHttpHandler : DelegatingHandler
                 if (operation != "model" || flight.Api is null || request.Content is null)
                     throw new FormatException();
                 var payload = await request.Content.ReadAsByteArrayAsync(cancellationToken).ConfigureAwait(false);
-                using var document = JsonDocument.Parse(payload, new() { AllowDuplicateProperties = false });
-                if (document.RootElement.TryGetProperty("stream", out var stream) && stream.ValueKind != JsonValueKind.False)
+                var fixture = ModelResponses.Fixture(ModelResponses.StrictUtf8.GetString(payload));
+                if (fixture.TryGetPropertyValue("stream", out var stream) &&
+                    stream?.GetValueKind() is not (JsonValueKind.True or JsonValueKind.False))
                     throw new FormatException();
             }
             catch (Exception error) when (error is not OperationCanceledException and not ExperimentStoppedException)
             {
-                throw port.Defect(new InvalidOperationException("Expected a non-streaming model request."));
+                throw port.Defect(new InvalidOperationException("Expected a model request."));
             }
         }
         Sending.Value = flight;

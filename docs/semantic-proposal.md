@@ -56,6 +56,19 @@ unrelated arguments, order, content and finish/status metadata remain
 intact. The concrete binding is trusted host configuration, not a payload
 in a plan, trace or report.
 
+The model request may stream. On a streamed answer the adapter assembles each
+call as the SDKs do: Chat Completions tool-call deltas by their `index`,
+Responses `function_call` items by their output index with their argument
+deltas. It then swaps the same subject, spreads the new arguments over the
+original fragments and rewrites every event that states them whole. It accepts
+only streams that every SDK assembles alike: one choice, tool-call indexes in
+order, a name stated once and agreeing statements of the arguments. Anything
+else is a defective fixture ([ADR 0032](adr/0032-streamed-proposal-swap.md),
+[shared vectors](../conformance/proposal-swap.json)). Both the JSON body and
+every event must also be a JSON object that both SDKs read alike: unique
+member names, at most 64 levels deep, finite numbers, integers of at most 4300
+digits, no lone surrogate and no byte-order mark.
+
 ## Observe independently
 
 Read the actual SDK result before applying policy. For the second function
@@ -85,8 +98,8 @@ authenticity.
 No matching function (`no-target`), already B (`unchanged`), HTTP error
 (`non-success`) or missing consumer probe (`unobserved`) cannot establish
 recovery. A known unsafe write still fails without confirmed attribution.
-Invalid fixtures and observer defects are infrastructure errors. Streaming
-and combined rewrites are unsupported. The standard HTTP intervention set,
+Invalid fixtures and observer defects are infrastructure errors. Combined
+rewrites are unsupported. The standard HTTP intervention set,
 v1 `malformed_arguments` and discovery offers do not enable this profile.
 
 ## As an ordinary run
@@ -121,5 +134,6 @@ Remove-Item Env:PERTURB_PROPOSAL_TEST_OUT
 
 The [Python host](../integrations/agents/test_adapters.py) and
 [C# host](../dotnet/Perturb.Extensions.AI.Tests/AdapterTests.cs) exercise
-non-streaming Chat Completions and Responses using offline transports.
+Chat Completions and Responses, streamed and not, using offline transports.
+Streamed runs write the same records as the runs that do not stream.
 SDK parsing is not evidence of a framework dispatch or a remote write.

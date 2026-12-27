@@ -4,7 +4,7 @@ Perturb connects to an agent at two seams: the **tool call**, where side effects
 
 ## Valid but wrong tool arguments (opt-in)
 
-The [proposal experiment](semantic-proposal.md) uses real OpenAI Python and .NET clients with **scripted HTTP** for non-streaming Chat Completions and Responses. It changes the second function call's order from A to B, captures the SDK's decoded proposal before the guard, then observes dispatch and a separate synthetic ledger. An ID guard can block B and still confirm exposure. The control and treatment each post once; the wrong subject alone is enough to fail. No default transport, discovery candidate, live deployment or framework loop enables the transformation. CLI replay does not need the client SDK.
+The [proposal experiment](semantic-proposal.md) uses real OpenAI Python and .NET clients with **scripted HTTP** for Chat Completions and Responses, streamed and not. It changes the second function call's order from A to B, captures the SDK's decoded proposal before the guard, then observes dispatch and a separate synthetic ledger. An ID guard can block B and still confirm exposure. The control and treatment each post once; the wrong subject alone is enough to fail. No default transport, discovery candidate, live deployment or framework loop enables the transformation. CLI replay does not need the client SDK.
 
 ## Evidence by framework and service
 

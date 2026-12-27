@@ -658,7 +658,59 @@ Limits:
 - The 4,300-digit rule follows CPython's default; a host that lowers `sys.set_int_max_str_digits` makes the Python adapter pass shorter integers on unobserved.
 - The MCP wire adapters have not had the same reading review. C# `McpWireHandler` reads the tool name with `GetString`, which throws on a lone surrogate, and echoes the id through `JsonNode.Parse` at the default depth of 64, while it reads requests up to 1,024 deep ([#43](https://github.com/yoichiozaki/perturb/issues/43)).
 
-Next test: #39 slice B. Observe the A2A task methods, so that a fixed orchestrator can reconcile through `GetTask` and an injected failure stays consistent with what `GetTask` answers. Then `task_canceled` and `task_input_required`.
+Next test: #39, a later slice. Observe the A2A task methods, so that a fixed orchestrator can reconcile through `GetTask` and an injected failure stays consistent with what `GetTask` answers. Then `task_canceled` and `task_input_required`.
+
+1.16, third slice (#39, theme 8, slice B): the proposal swap on a streamed answer ([ADR 0032](adr/0032-streamed-proposal-swap.md), [semantic proposal](semantic-proposal.md), [review](reviews/1.16.0.md#a-swapped-proposal-on-a-streamed-answer-39-slice-b)). The A2A task methods move to a later slice: the streamed swap reaches the path most hosts use for every model call, and it needed no protocol the adapters do not already observe.
+
+Measured first:
+- The negative control holds: `FaultTransport` and `FaultHttpHandler` refused a proposal request with `"stream": true` as Infrastructure Error, so no streaming host could run `proposal.v1`.
+- The SDKs assemble a streamed call differently. openai-python's `accumulate_delta` joins every string fragment, the name included. The OpenAI .NET sample keeps the last name and Microsoft.Extensions.AI the first. openai-python places tool calls and output items at the position their index names.
+
+Decision:
+- A proposal request may stream. The response's media type decides how the answer is read: JSON as before, an event stream as the SDKs assemble it, anything else refused.
+- The adapters accept only a stream that every SDK assembles alike:
+  - for Chat Completions, one choice, tool-call indexes in order, types that agree and a name stated once;
+  - for Responses, items added at the next output index, every whole statement of a call's arguments equal to its joined deltas, and names that agree.
+- They swap the subject with the JSON path's validation and spread the new arguments over the original fragments. Each fragment but the last keeps its length in code points, and the last takes the rest. Every whole statement then gets the new text.
+- The request, the JSON answer and every event are read alike in both SDKs:
+  - a JSON object with unique names, at most 64 deep;
+  - no NaN or Infinity, integers of at most 4,300 digits and finite numbers;
+  - no lone surrogate.
+
+  This closes two latent JSON-path differences: depths 65 to about 990 (Python read them, .NET refused them) and `1e400` (.NET passed it, Python failed).
+
+Exit test: both adapter suites run the 13 cases of [`semantic-proposal.json`](../conformance/semantic-proposal.json) streamed on both APIs through the real OpenAI SDKs:
+- Python uses `chat.completions.stream(...).get_final_completion()` and `responses.stream(...).get_final_response()`.
+- .NET uses `CompleteChatStreamingAsync`, accumulating tool-call updates by index, and `CreateResponseStreamingAsync`.
+- The `v2` and `v3alpha1` documents equal those of the runs that do not stream, and the model was asked `control` then the case.
+- With the old gate restored, 75 Python proposal tests fail: all 45 streamed answer vectors, all 26 streamed runs, 2 refusal tests and 2 request vectors. The C# control is caught by the C# proposal tests.
+
+Vectors: [`conformance/proposal-swap.json`](../conformance/proposal-swap.json), written from the rules by a generator outside the repository, not from either implementation. It holds 14 requests (4 accepted) and 55 answers:
+- 31 Chat Completions streams;
+- 14 Responses streams;
+- 10 JSON or other bodies.
+
+Each answer states what it becomes, its facts and its exposure, or Infrastructure Error. Both suites post each answer through a profile run whose control passes. They compare the control's bytes, the treatment's decoded answer, the facts (without the engine's `selected`) and the exposure.
+
+Negative controls: 50 new mutation controls, all caught.
+- 26 Python controls (`HTTP`) run against the agents' proposal tests from `conformance/adapters.py`, together with the A2A controls (`check_adapters`).
+- 24 C# controls (`HTTP_DOTNET`, `check_http_dotnet`) run against the proposal tests of `Perturb.Extensions.AI.Tests` in a scratch copy.
+- They cover the gate, the fixture reader, the event reader, each assembly rule and the write-back.
+- A lone surrogate in a member name has no C# control: System.Text.Json throws when it first reads an object's names, so removing the explicit check changes nothing.
+
+That makes 303 in total (152 Python, 151 C#).
+
+Tests: 1,067 Python core, 310 agents tests, 1,023 C# core, 211 C# Extensions.AI.
+
+No live model ran, and no money or message moved.
+
+Limits:
+- `truncate`, `content_filter` and `malformed_arguments` still read an event stream leniently, so the two SDKs may read a repeated member, a deep event or a lone surrogate there differently.
+- A stream the SDKs assemble differently is refused, not rewritten.
+- An untyped chat tool call is not a function, as on the JSON path, although the OpenAI .NET SDK assumes `function`.
+- The swap rewrites a whole buffered stream; a client that acts on a partial call is not exercised.
+
+Next test: #39, a later slice. Observe the A2A task methods, so that a fixed orchestrator can reconcile through `GetTask` and an injected failure stays consistent with what `GetTask` answers. Then `task_canceled` and `task_input_required`.
 
 ## Resume here
 

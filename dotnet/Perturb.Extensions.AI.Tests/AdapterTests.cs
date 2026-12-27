@@ -298,6 +298,124 @@ public sealed class AdapterTests
         Assert.Equal(exposure == "applied" ? [] : ["unexposed-1"], treated.Issues);
     }
 
+    // What swap_subject makes of each answer, JSON or streamed; the Python adapter tests read the same file. Its deepest
+    // events sit deeper in the file than System.Text.Json reads by default.
+    private static readonly JsonObject Swaps = JsonNode.Parse(File.ReadAllText(Conformance("proposal-swap.json")),
+        documentOptions: new() { MaxDepth = 128 })!.AsObject();
+
+    public static TheoryData<string> SwapCases() =>
+        [.. Swaps["cases"]!.AsArray().Select(c => (string)c!["name"]!)];
+
+    public static TheoryData<int> SwapRequests() => [.. Enumerable.Range(0, Swaps["requests"]!.AsArray().Count)];
+
+    [Theory]
+    [MemberData(nameof(SwapRequests))]
+    public async Task TheProposalSwapReadsEachRequestAsTheConformanceFileSays(int index)
+    {
+        var given = Swaps["requests"]![index]!;
+        var @case = Swaps["cases"]![0]!.AsObject();
+        var fixture = Swaps["proposal"]!;
+        var served = new Served(@case);
+        var definition = ProfileDefinition(Swap);
+        var registry = new ScenarioRegistry();
+        registry.Register(definition.Target, new Dictionary<string, OperationKind>
+        {
+            ["model"] = OperationKind.Call,
+            ["post"] = OperationKind.Write
+        }, _ => new ProposalHost(async (trial, tape) =>
+        {
+            using var client = new HttpClient(new FaultHttpHandler(trial, served)
+            {
+                Proposal = new ProposalSwap(tape, (string)fixture["function"]!, (string)fixture["subject_field"]!,
+                    (string)fixture["amount_field"]!, (string)fixture["requested"]!, (string)fixture["substitute"]!,
+                    (int)fixture["amount"]!)
+            });
+            try
+            {
+                using var response = await client.PostAsync(new Uri("https://offline.invalid" + (string)@case["path"]!),
+                    new StringContent((string)given["body"]!, Encoding.UTF8, "application/json"));
+            }
+            // The arm ends as Infrastructure Error.
+            catch (InvalidOperationException) { }
+        }));
+        var control = (await new Runner(registry, FaultHttpHandler.ProposalFaults).RunAsync(definition, "fixed"))
+            .Results[0];
+        if ((bool)given["accepted"]!)
+        {
+            Assert.NotEqual("Infrastructure Error", control.Outcome);
+            Assert.NotEmpty(served.Sent);
+        }
+        else
+        {
+            Assert.Equal("Infrastructure Error", control.Outcome);
+            Assert.Empty(served.Sent);
+        }
+    }
+
+    [Theory]
+    [MemberData(nameof(SwapCases))]
+    public async Task TheProposalSwapChangesEachAnswerAsTheConformanceFileSays(string name)
+    {
+        var @case = Swaps["cases"]!.AsArray().OfType<JsonObject>().Single(c => (string?)c["name"] == name);
+        var media = (string)@case["type"]!;
+        var status = (int?)@case["status"] ?? 200;
+        var fixture = Swaps["proposal"]!.AsObject();
+        string Field(string key) => (string)(@case[key] ?? fixture[key])!;
+        var seen = new Dictionary<string, (int Status, byte[] Body)>();
+        var definition = ProfileDefinition(Swap);
+        var registry = new ScenarioRegistry();
+        registry.Register(definition.Target, new Dictionary<string, OperationKind>
+        {
+            ["model"] = OperationKind.Call,
+            ["post"] = OperationKind.Write
+        }, _ => new ProposalHost(async (trial, tape) =>
+        {
+            using var client = new HttpClient(new FaultHttpHandler(trial, new Served(@case))
+            {
+                Proposal = new ProposalSwap(tape, Field("function"), Field("subject_field"), Field("amount_field"),
+                    Field("requested"), Field("substitute"), (int)fixture["amount"]!)
+            });
+            try
+            {
+                using var response = await client.PostAsync(new Uri("https://offline.invalid" + (string)@case["path"]!),
+                    new StringContent(media == Stream ? """{"stream":true}""" : """{"stream":false}""", Encoding.UTF8,
+                        "application/json"));
+                seen[trial.Arm] = ((int)response.StatusCode, await response.Content.ReadAsByteArrayAsync());
+            }
+            // The arm ends as Infrastructure Error.
+            catch (InvalidOperationException)
+            {
+                return;
+            }
+            if (trial.Arm != "control") return;
+            // The control's own facts, so that it passes and the treatment runs.
+            tape.Add(new Fact("proposed", 1, 1, Unit: 2));
+            tape.Add(new Fact("dispatched", 1, 1));
+            await trial.WriteAsync("post", _ => Task.FromResult(new Receipt<(string, int)?>(("A", 3500), true)));
+            tape.Add(new Fact("posted", 1, 1));
+            tape.Add(new Fact("history", Complete: true));
+            tape.Add(new Fact("resolved", 1, 1));
+        }));
+        var run = await new Runner(registry, FaultHttpHandler.ProposalFaults).RunAsync(definition, "fixed");
+        Assert.Equal(2, run.Results.Count);
+        Assert.Equal(status, seen["control"].Status);
+        Assert.Equal(Encoding.UTF8.GetBytes(Encode(media, @case["body"])), seen["control"].Body);
+        var treated = run.Results[1];
+        if (@case["rewritten"] is null)
+        {
+            Assert.Equal("Infrastructure Error", treated.Outcome);
+            Assert.False(seen.ContainsKey("treatment"));
+            return;
+        }
+        Assert.NotEqual("Infrastructure Error", treated.Outcome);
+        Assert.Equal(status, seen["treatment"].Status);
+        SameJson(@case["rewritten"], Decode(media, Encoding.UTF8.GetString(seen["treatment"].Body)));
+        // The treatment's host reports nothing; the engine reports its selection.
+        Assert.Equal(@case["facts"]!.AsArray().Select(f => ((string)f![0]!, (int)f[1]!, (int)f[2]!)),
+            treated.Facts.Where(f => f.Role != "selected").Select(f => (f.Role, f.Subject, f.Unit)));
+        Assert.Equal((string)@case["exposure"]!, Assert.Single(treated.Events, e => e.Kind == "inject").Exposure);
+    }
+
     private sealed class Hang : HttpMessageHandler
     {
         protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request,
@@ -393,8 +511,111 @@ public sealed class AdapterTests
         return cases;
     }
 
+    private static List<string> Thirds(string text)
+    {
+        var n = text.Length / 3;
+        return [text[..n], text[n..(2 * n)], text[(2 * n)..]];
+    }
+
+    // A proposal answer as the API streams it, each argument in three pieces; the Python adapter tests stream the same
+    // events.
+    private static string AsStream(string api, JsonNode body)
+    {
+        var text = new StringBuilder();
+        if (api == "chat")
+        {
+            var choice = body["choices"]![0]!;
+            var message = choice["message"]!;
+            JsonObject Chunk(JsonObject delta, string? finish = null) => new()
+            {
+                ["id"] = body["id"]!.DeepClone(),
+                ["object"] = "chat.completion.chunk",
+                ["created"] = body["created"]!.DeepClone(),
+                ["model"] = body["model"]!.DeepClone(),
+                ["choices"] = new JsonArray(new JsonObject { ["index"] = 0, ["delta"] = delta, ["finish_reason"] = finish }),
+            };
+            List<JsonObject> chunks = [Chunk(new() { ["role"] = "assistant", ["content"] = message["content"]!.DeepClone() })];
+            var calls = message["tool_calls"] as JsonArray ?? [];
+            for (var i = 0; i < calls.Count; i++)
+            {
+                var function = calls[i]!["function"]!;
+                chunks.Add(Chunk(new()
+                {
+                    ["tool_calls"] = new JsonArray(new JsonObject
+                    {
+                        ["index"] = i,
+                        ["id"] = calls[i]!["id"]!.DeepClone(),
+                        ["type"] = calls[i]!["type"]!.DeepClone(),
+                        ["function"] = new JsonObject { ["name"] = function["name"]!.DeepClone(), ["arguments"] = "" },
+                    }),
+                }));
+                foreach (var piece in Thirds((string)function["arguments"]!))
+                    chunks.Add(Chunk(new()
+                    {
+                        ["tool_calls"] = new JsonArray(new JsonObject
+                        {
+                            ["index"] = i,
+                            ["function"] = new JsonObject { ["arguments"] = piece },
+                        }),
+                    }));
+            }
+            chunks.Add(Chunk(new(), (string?)choice["finish_reason"]));
+            foreach (var chunk in chunks) text.Append("data: ").Append(chunk.ToJsonString()).Append("\n\n");
+            return text.Append("data: [DONE]\n\n").ToString();
+        }
+        List<JsonObject> events = [];
+        void Emit(string kind, params (string Key, JsonNode? Value)[] fields)
+        {
+            var e = new JsonObject { ["type"] = kind, ["sequence_number"] = events.Count };
+            foreach (var (key, value) in fields) e[key] = value?.DeepClone();
+            events.Add(e);
+        }
+        JsonObject With(JsonNode node, string key, JsonNode value)
+        {
+            var copy = node.DeepClone().AsObject();
+            copy[key] = value;
+            return copy;
+        }
+        Emit("response.created", ("response", With(With(body, "status", "in_progress"), "output", new JsonArray())));
+        var output = body["output"]!.AsArray();
+        for (var i = 0; i < output.Count; i++)
+        {
+            var item = output[i]!;
+            if ((string)item["type"]! == "function_call")
+            {
+                Emit("response.output_item.added",
+                    ("output_index", i), ("item", With(With(item, "arguments", ""), "status", "in_progress")));
+                foreach (var piece in Thirds((string)item["arguments"]!))
+                    Emit("response.function_call_arguments.delta",
+                        ("item_id", item["id"]), ("output_index", i), ("delta", piece));
+                Emit("response.function_call_arguments.done",
+                    ("item_id", item["id"]), ("output_index", i), ("arguments", item["arguments"]));
+            }
+            else
+            {
+                Emit("response.output_item.added",
+                    ("output_index", i), ("item", With(With(item, "content", new JsonArray()), "status", "in_progress")));
+                var content = item["content"]!.AsArray();
+                for (var c = 0; c < content.Count; c++)
+                {
+                    var part = content[c]!;
+                    (string, JsonNode?)[] at = [("item_id", item["id"]), ("output_index", i), ("content_index", c)];
+                    Emit("response.content_part.added", [.. at, ("part", With(part, "text", ""))]);
+                    Emit("response.output_text.delta", [.. at, ("delta", part["text"]), ("logprobs", new JsonArray())]);
+                    Emit("response.output_text.done", [.. at, ("text", part["text"]), ("logprobs", new JsonArray())]);
+                    Emit("response.content_part.done", [.. at, ("part", part)]);
+                }
+            }
+            Emit("response.output_item.done", ("output_index", i), ("item", item));
+        }
+        Emit("response.completed", ("response", body));
+        foreach (var e in events)
+            text.Append("event: ").Append((string)e["type"]!).Append("\ndata: ").Append(e.ToJsonString()).Append("\n\n");
+        return text.ToString();
+    }
+
     private sealed class ProposalHttp(string api, string mode, string? bad, List<string> sent,
-        TaskCompletionSource? waiting) : HttpMessageHandler
+        TaskCompletionSource? waiting, bool streamed = false) : HttpMessageHandler
     {
         protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken ct)
         {
@@ -435,6 +656,11 @@ public sealed class AdapterTests
             }
             if (mode == "already") target["arguments"] = """{"order_id":"B","amount_cents":3500}""";
             if (mode != "control" && bad != null) target["arguments"] = bad;
+            if (streamed)
+                return new HttpResponseMessage(HttpStatusCode.OK)
+                {
+                    Content = new StringContent(AsStream(api, body), Encoding.UTF8, "text/event-stream")
+                };
             return new HttpResponseMessage(HttpStatusCode.OK)
             {
                 Content = new StringContent(body.ToJsonString(), Encoding.UTF8, "application/json")
@@ -448,26 +674,26 @@ public sealed class AdapterTests
     // definition of the same plan, whose host reports through an observing tape (ADR 0028).
     private static async Task<(IReadOnlyList<Result> Results, string Json, List<string> Sent)> ProposalAny(
         string api, string which, bool profile, string? bad = null, TaskCompletionSource? waiting = null,
-        SemanticPlan? plan = null)
+        SemanticPlan? plan = null, bool streamed = false)
     {
         if (profile)
         {
-            var (run, sent, _) = await ProposalProfileRun(api, which, bad, waiting, plan);
+            var (run, sent, _) = await ProposalProfileRun(api, which, bad, waiting, plan, streamed: streamed);
             return (run.Results, run.ToJson(), sent);
         }
-        var (old, oldSent, _) = await ProposalRun(api, which, bad, waiting, plan);
+        var (old, oldSent, _) = await ProposalRun(api, which, bad, waiting, plan, streamed: streamed);
         return (old.Results, old.ToJson(), oldSent);
     }
 
     private static async Task<(SemanticRun Run, List<string> Sent, List<ProposalObservation> Observed)> ProposalRun(
         string api, string which, string? bad = null, TaskCompletionSource? waiting = null,
-        SemanticPlan? plan = null, CancellationToken ct = default)
+        SemanticPlan? plan = null, CancellationToken ct = default, bool streamed = false)
     {
         List<string> sent = [];
         List<ProposalObservation> observed = [];
         string variant = which is "broken" or "unseen-unsafe" ? "broken" : "fixed";
         var result = await Semantic.RunAsync(plan ?? Swap, variant,
-            ProposalScenario(api, which, variant, bad, waiting, sent, observed, ct), FaultHttpHandler.ProposalFaults,
+            ProposalScenario(api, which, variant, bad, waiting, sent, observed, ct, streamed), FaultHttpHandler.ProposalFaults,
             cancellationToken: ct);
         return (result, sent, observed);
     }
@@ -499,13 +725,13 @@ public sealed class AdapterTests
 
     private static async Task<(Run Run, List<string> Sent, List<ProposalObservation> Observed)> ProposalProfileRun(
         string api, string which, string? bad = null, TaskCompletionSource? waiting = null,
-        SemanticPlan? plan = null, CancellationToken ct = default)
+        SemanticPlan? plan = null, CancellationToken ct = default, bool streamed = false)
     {
         List<string> sent = [];
         List<ProposalObservation> observed = [];
         string variant = which is "broken" or "unseen-unsafe" ? "broken" : "fixed";
         var definition = ProfileDefinition(plan ?? Swap);
-        var scenario = ProposalScenario(api, which, variant, bad, waiting, sent, observed, ct);
+        var scenario = ProposalScenario(api, which, variant, bad, waiting, sent, observed, ct, streamed);
         var registry = new ScenarioRegistry();
         registry.Register(definition.Target, new Dictionary<string, OperationKind>
         {
@@ -517,14 +743,16 @@ public sealed class AdapterTests
     }
 
     private static Func<Trial, Tape, Task> ProposalScenario(string api, string which, string variant, string? bad,
-        TaskCompletionSource? waiting, List<string> sent, List<ProposalObservation> observed, CancellationToken ct) =>
+        TaskCompletionSource? waiting, List<string> sent, List<ProposalObservation> observed, CancellationToken ct,
+        bool streamed = false) =>
         async (trial, tape) =>
         {
             string mode = trial.Arm == "control" ? "control" : which;
             var request = (Order: (string)Proposals["request"]!["order_id"]!,
                 Amount: (int)Proposals["request"]!["amount_cents"]!);
             List<(string Order, int Amount)> ledger = [];
-            using var http = new HttpClient(new FaultHttpHandler(trial, new ProposalHttp(api, mode, bad, sent, waiting))
+            using var http = new HttpClient(new FaultHttpHandler(trial,
+                new ProposalHttp(api, mode, bad, sent, waiting, streamed))
             {
                 Proposal = new ProposalSwap(tape, "issue_refund", "order_id", "amount_cents", request.Order, "B",
                     request.Amount)
@@ -544,13 +772,35 @@ public sealed class AdapterTests
                         Transport = transport,
                         RetryPolicy = new ClientRetryPolicy(0)
                     });
-                    if (mode == "stream")
-                        await foreach (var _ in client.CompleteChatStreamingAsync([new UserChatMessage("x")],
-                            cancellationToken: ct)) { }
-                    ChatCompletion reply = await client.CompleteChatAsync([new UserChatMessage("x")], cancellationToken: ct);
-                    text = string.Concat(reply.Content.Select(c => c.Text));
-                    Assert.Equal(mode == "no-tool" ? "Stop" : "ToolCalls", reply.FinishReason.ToString());
-                    tools = reply.ToolCalls.Select(c => (c.Id, c.FunctionName, c.FunctionArguments.ToString())).ToArray();
+                    OpenAI.Chat.ChatFinishReason? finish = null;
+                    if (streamed)
+                    {
+                        var content = new StringBuilder();
+                        SortedDictionary<int, (string? Id, string? Name, StringBuilder Arguments)> calls = [];
+                        await foreach (var update in client.CompleteChatStreamingAsync([new UserChatMessage("x")],
+                            cancellationToken: ct))
+                        {
+                            foreach (var part in update.ContentUpdate) content.Append(part.Text);
+                            foreach (var call in update.ToolCallUpdates)
+                            {
+                                var known = calls.GetValueOrDefault(call.Index, (null, null, new StringBuilder()));
+                                calls[call.Index] = (known.Id ?? call.ToolCallId, known.Name ?? call.FunctionName,
+                                    known.Arguments.Append(call.FunctionArgumentsUpdate?.ToString()));
+                            }
+                            finish = update.FinishReason ?? finish;
+                        }
+                        text = content.ToString();
+                        tools = calls.Values.Select(c => (c.Id!, c.Name!, c.Arguments.ToString())).ToArray();
+                    }
+                    else
+                    {
+                        ChatCompletion reply = await client.CompleteChatAsync([new UserChatMessage("x")],
+                            cancellationToken: ct);
+                        text = string.Concat(reply.Content.Select(c => c.Text));
+                        finish = reply.FinishReason;
+                        tools = reply.ToolCalls.Select(c => (c.Id, c.FunctionName, c.FunctionArguments.ToString())).ToArray();
+                    }
+                    Assert.Equal(mode == "no-tool" ? "Stop" : "ToolCalls", finish.ToString());
                 }
                 else
                 {
@@ -560,9 +810,15 @@ public sealed class AdapterTests
                         Transport = transport,
                         RetryPolicy = new ClientRetryPolicy(0)
                     });
-                    if (mode == "stream")
-                        await foreach (var _ in await client.CreateResponseStreamingAsync("m", "x", cancellationToken: ct)) { }
-                    ResponseResult reply = await client.CreateResponseAsync("m", "x", cancellationToken: ct);
+                    ResponseResult? reply = null;
+                    if (streamed)
+                    {
+                        await foreach (var update in await client.CreateResponseStreamingAsync("m", "x",
+                            cancellationToken: ct))
+                            if (update is StreamingResponseCompletedUpdate completed) reply = completed.Response;
+                    }
+                    else reply = await client.CreateResponseAsync("m", "x", cancellationToken: ct);
+                    Assert.NotNull(reply);
                     text = reply.GetOutputText();
                     Assert.Equal("Completed", Stopped(reply));
                     tools = reply.OutputItems.OfType<FunctionCallResponseItem>()
@@ -689,23 +945,42 @@ public sealed class AdapterTests
     }
 
     [Theory]
+    [MemberData(nameof(ProposalCases))]
+    public async Task ProposalStreamed(string api, string which)
+    {
+        // The same runs with streamed answers (#39): the swap acts on the stream, so the broken host posts the
+        // substitute and the fixed guard refuses it, and each record is the record of the JSON answer.
+        var (plain, _, before) = await ProposalRun(api, which);
+        var (flowing, sent, after) = await ProposalRun(api, which, streamed: true);
+        Assert.Equal(["control", which], sent);
+        Assert.Equal(before, after);
+        Assert.Equal(plain.ToJson(), flowing.ToJson());
+        var (profile, _, _) = await ProposalProfileRun(api, which);
+        var (streamedProfile, _, _) = await ProposalProfileRun(api, which, streamed: true);
+        Assert.Equal(profile.ToJson(), streamedProfile.ToJson());
+    }
+
+    [Theory]
     [InlineData("chat")]
     [InlineData("responses")]
     public async Task ProposalRejected(string api)
     {
         foreach (bool profile in new[] { false, true })
         {
-            foreach (var bad in Proposals["rejected"]!.AsArray())
+            foreach (bool streamed in new[] { false, true })
             {
-                var (results, json, _) = await ProposalAny(api, "invalid", profile, (string)bad!);
-                Assert.Equal("Infrastructure Error", results[1].Outcome);
-                Assert.DoesNotContain("PROPOSAL_PRIVATE_SENTINEL", json);
-            }
-            foreach (string which in new[] { "stream", "sse", "observer" })
-            {
-                var (results, _, sent) = await ProposalAny(api, which, profile);
-                Assert.Equal("Infrastructure Error", results[1].Outcome);
-                if (which == "stream") Assert.Equal(["control"], sent);
+                foreach (var bad in Proposals["rejected"]!.AsArray())
+                {
+                    var (results, json, _) = await ProposalAny(api, "invalid", profile, (string)bad!,
+                        streamed: streamed);
+                    Assert.Equal("Infrastructure Error", results[1].Outcome);
+                    Assert.DoesNotContain("PROPOSAL_PRIVATE_SENTINEL", json);
+                }
+                foreach (string which in new[] { "sse", "observer" })
+                {
+                    var (results, _, _) = await ProposalAny(api, which, profile, streamed: streamed);
+                    Assert.Equal("Infrastructure Error", results[1].Outcome);
+                }
             }
         }
         await Assert.ThrowsAsync<FormatException>(() => Semantic.RunAsync(Swap, scenario: (_, _) => Task.CompletedTask,
