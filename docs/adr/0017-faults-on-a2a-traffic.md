@@ -34,7 +34,7 @@ Agents delegate work to other agents. With A2A, a caller sends a remote agent a 
 - **The remote agents run inside the host's process**, without a network, proxies or real timeouts.
 - **JSON-RPC and protocol 1.0 only.** The gRPC and HTTP+JSON bindings of A2A, and protocol 0.3, are not observed; a 0.3 message to a named agent fails closed.
 - **Faults act on a whole exchange.** `delay` holds the request, not the reply, and nothing cuts a streaming message's events halfway. The reference hosts send only non-streaming messages, so streaming is covered by the conformance fixture alone.
-- **Task methods pass unobserved.** A client that follows a lost reply with `GetTask` or `SubscribeToTask` reaches the remote agent unhindered; neither reference client does.
+- **Task methods pass unobserved.** A client that follows a lost reply with `GetTask` or `SubscribeToTask` reaches the remote agent unhindered; neither reference client does. About a task that a fault failed, the adapters now answer them as the failure says ([ADR 0033](0033-task-methods-agree.md)).
 - **`task_failed` never sends the message.** A remote agent that commits and then fails the task, the A2A form of a lost reply, needs a custom kind of the host's.
 - **The client packages are previews.** `agent-framework-a2a` is a beta, and `Microsoft.Agents.AI.A2A` and the A2A .NET SDK are release candidates or previews ([known limitations](../known-limitations.md)).
 

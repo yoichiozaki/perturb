@@ -51,6 +51,10 @@ if (args is ["--test-replies", var fixtures, var output])
     return await ReplyTests.RunAsync(fixtures, output);
 if (args.Contains("--test-replies"))
     throw new ArgumentException("Usage: RefundAgent --test-replies <fixtures> <output>");
+if (args is ["--test-tasks"])
+    return await TaskTests.RunAsync();
+if (args.Contains("--test-tasks"))
+    throw new ArgumentException("Usage: RefundAgent --test-tasks");
 
 var options = Arguments.Parse(args);
 var operations = options.Tools == "mcp" ? await RefundScenario.ServedOperationsAsync() : RefundScenario.Operations;
@@ -321,7 +325,7 @@ sealed class RefundScenario(string variant, Func<Trial, (IChatClient Client, Met
     /// A remote agent that runs one refund tool: the task's text is the tool's arguments as JSON, and the tool's result
     /// is the task's artifact.
     /// </summary>
-    private sealed class Delegate(AIFunction tool) : IAgentHandler
+    internal sealed class Delegate(AIFunction tool) : IAgentHandler
     {
         public async Task ExecuteAsync(RequestContext context, AgentEventQueue eventQueue,
             CancellationToken cancellationToken)

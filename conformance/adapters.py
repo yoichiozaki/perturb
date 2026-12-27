@@ -278,6 +278,13 @@ def agents():
             agents / "bin/Release/net10.0/RefundAgent.dll",
             OUT / "replies",
         )
+        # The A2A .NET SDK's client and server read a task that a fault failed; the
+        # Python SDK's run in test_adapters.py above.
+        subprocess.run(
+            ["dotnet", agents / "bin/Release/net10.0/RefundAgent.dll", "--test-tasks"],
+            check=True,
+            timeout=120,
+        )
         # The adapters' mutation controls need the agents' stack.
         check_adapters(venvs["agents"])
         adapter_tests(tests, OUT / "proposals")

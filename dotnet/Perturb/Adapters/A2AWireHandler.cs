@@ -22,7 +22,8 @@ namespace Perturb.Adapters;
 /// batch with a message, or a message request that both SDKs could not write back in an answer (a lone surrogate, an
 /// integer of more than 4300 digits or a number beyond a double) to one of the agents ends the arm as Infrastructure
 /// Error. A request nested more than 64 arrays and objects deep is not read. Every other request, response and
-/// stream passes unobserved, including the agent card and the task methods. A message's response, including the whole
+/// stream passes unobserved, including the agent card and the task methods, except for a task that a fault failed
+/// (below). A message's response, including the whole
 /// event stream of a streaming message, is read before it is returned, so a write's commit probe runs after the remote
 /// agent has answered. <c>fail</c>, and any custom kind that fails, does not send the message and answers 500, as a
 /// failing agent or gateway does. <c>timeout</c> does not send it and throws <see cref="TaskCanceledException"/> with an
@@ -43,6 +44,15 @@ namespace Perturb.Adapters;
 /// string of Unicode text is skipped. It is ineffective, and the agent's answer reaches the client unchanged, when the
 /// message was not sent, the agent answered anything else, or a later rule or the exchange ended the call. A streaming
 /// message gets either failed task as a stream of one event.
+/// <para>The handler keeps each task that it answered as failed, so that the agent's answers about it agree with the
+/// fault. A <c>GetTask</c>, <c>CancelTask</c> or <c>SubscribeToTask</c> request of protocol 1.0 for that task id, to
+/// the same agent, is not sent and is answered as the A2A Python SDK's server answers about a failed task:
+/// <c>GetTask</c> with the task, without its history when the request's <c>historyLength</c> is 0; <c>CancelTask</c>
+/// with the JSON-RPC error -32002, <c>Task cannot be canceled</c>; and <c>SubscribeToTask</c> with the JSON-RPC error
+/// -32004, <c>Task &lt;id&gt; is in terminal state: TASK_STATE_FAILED</c>. These answers are not invocations and record
+/// nothing. A <c>GetTask</c> whose
+/// <c>historyLength</c> is not an integer from 0 to 2^31 - 1, and a request read as a message request would not be,
+/// passes to the agent.</para>
 /// </remarks>
 public sealed class A2AWireHandler : DelegatingHandler
 {
@@ -57,6 +67,10 @@ public sealed class A2AWireHandler : DelegatingHandler
     private static readonly FrozenSet<string> Offers = FrozenSet.Create(StringComparer.Ordinal, TaskFailed, AfterCommit);
     private static readonly FrozenSet<string> Sends = FrozenSet.Create(StringComparer.Ordinal, "SendMessage", Streaming);
     private static readonly FrozenSet<string> Legacy = FrozenSet.Create(StringComparer.Ordinal, "message/send", "message/stream");
+
+    // The methods that ask a remote agent about a task, in protocol 1.0.
+    private static readonly FrozenSet<string> TaskMethods =
+        FrozenSet.Create(StringComparer.Ordinal, "GetTask", "CancelTask", "SubscribeToTask");
 
     // The members of an answer's results that name its task and context, with the member that holds the task id.
     private static readonly (string Key, string Field)[] Named =
@@ -88,6 +102,10 @@ public sealed class A2AWireHandler : DelegatingHandler
     private readonly IReadOnlyDictionary<string, Func<CancellationToken, ValueTask<object?>>> commits;
     private readonly IReadOnlyDictionary<string, Func<string, JsonElement, JsonNode?>> fixtures;
     private readonly string agent;
+
+    // The tasks answered as failed, by agent and task id.
+    private readonly System.Collections.Concurrent.ConcurrentDictionary<(string Endpoint, string Task), JsonObject> failed =
+        new();
 
     /// <summary>
     /// Observe the messages that pass to <paramref name="inner"/> for <paramref name="agents"/>, which map each remote
@@ -161,6 +179,11 @@ public sealed class A2AWireHandler : DelegatingHandler
     {
         if (request.RequestUri is not { IsAbsoluteUri: true } uri || !endpoints.TryGetValue(Endpoint(uri), out var name))
             return await base.SendAsync(request, cancellationToken).ConfigureAwait(false);
+        var endpoint = Endpoint(uri);
+        if (await TaskRequestAsync(request, cancellationToken).ConfigureAwait(false) is { } asked)
+            return failed.TryGetValue((endpoint, asked.Task), out var task)
+                ? About(request, asked.Id, asked.Method, task, asked.History)
+                : await base.SendAsync(request, cancellationToken).ConfigureAwait(false);
         var found = await MessageAsync(request, cancellationToken).ConfigureAwait(false);
         if (found is null) return await base.SendAsync(request, cancellationToken).ConfigureAwait(false);
         var (id, method, message, shape) = found.Value;
@@ -203,7 +226,10 @@ public sealed class A2AWireHandler : DelegatingHandler
         }
         catch (InjectedFault fault) when (fault.Kind == TaskFailed)
         {
-            return Reply(request, id, method, Failed(message, TaskFailed));
+            var result = Failed(message, TaskFailed);
+            var reply = Reply(request, id, method, result);
+            Remember(endpoint, result);
+            return reply;
         }
         catch (InjectedFault fault)
         {
@@ -226,10 +252,12 @@ public sealed class A2AWireHandler : DelegatingHandler
             port.Expose(reported.Attempt, reported.Rule, false);
             return response;
         }
-        var failed = Reply(request, id, method, Failed(message, AfterCommit, remote.Task, remote.Context));
+        var answered = Failed(message, AfterCommit, remote.Task, remote.Context);
+        var replaced = Reply(request, id, method, answered);
+        Remember(endpoint, answered);
         port.Expose(reported.Attempt, reported.Rule, true);
         response.Dispose();
-        return failed;
+        return replaced;
     }
 
     private async Task<HttpResponseMessage> DispatchAsync(HttpRequestMessage request, JsonElement id, string method,
@@ -329,18 +357,7 @@ public sealed class A2AWireHandler : DelegatingHandler
     private static async Task<(JsonElement Id, string Method, JsonElement Message, Shape Shape)?> MessageAsync(
         HttpRequestMessage request, CancellationToken cancellationToken)
     {
-        if (request.Method != HttpMethod.Post || request.Content is null) return null;
-        var body = await request.Content.ReadAsByteArrayAsync(cancellationToken).ConfigureAwait(false);
-        JsonElement root;
-        try
-        {
-            using var document = JsonDocument.Parse(body, new JsonDocumentOptions { MaxDepth = Depth });
-            root = document.RootElement.Clone();
-        }
-        catch (JsonException)
-        {
-            return null;
-        }
+        if (await BodyAsync(request, cancellationToken).ConfigureAwait(false) is not { } root) return null;
         if (root.ValueKind == JsonValueKind.Array)
         {
             foreach (var item in root.EnumerateArray())
@@ -357,6 +374,76 @@ public sealed class A2AWireHandler : DelegatingHandler
             ? given
             : EmptyObject;
         return (id, method, message, Shape.Message);
+    }
+
+    // The JSON body of a POST request, at most Depth deep, or null.
+    private static async Task<JsonElement?> BodyAsync(HttpRequestMessage request, CancellationToken cancellationToken)
+    {
+        if (request.Method != HttpMethod.Post || request.Content is null) return null;
+        var body = await request.Content.ReadAsByteArrayAsync(cancellationToken).ConfigureAwait(false);
+        try
+        {
+            using var document = JsonDocument.Parse(body, new JsonDocumentOptions { MaxDepth = Depth });
+            return document.RootElement.Clone();
+        }
+        catch (JsonException)
+        {
+            return null;
+        }
+    }
+
+    private void Remember(string endpoint, JsonObject result)
+    {
+        var task = (JsonObject)result["task"]!.DeepClone();
+        failed[(endpoint, (string)task["id"]!)] = task;
+    }
+
+    // The id, method, task id and history length of a request about a task, or null. Its JSON-RPC id must be one that
+    // both SDKs can write back, its task id a non-empty string of Unicode text, and a GetTask's historyLength, when
+    // stated, an integer from 0 to 2^31 - 1.
+    private static async Task<(JsonElement Id, string Method, string Task, int? History)?> TaskRequestAsync(
+        HttpRequestMessage request, CancellationToken cancellationToken)
+    {
+        if (await BodyAsync(request, cancellationToken).ConfigureAwait(false) is not { } root) return null;
+        if (MethodOf(root) is not { } method || !TaskMethods.Contains(method) || !root.TryGetProperty("id", out var id) ||
+            !Writable(root) || !root.TryGetProperty("params", out var parameters) ||
+            parameters.ValueKind != JsonValueKind.Object || Text(parameters, "id") is not { } task)
+            return null;
+        if (method != "GetTask" || !parameters.TryGetProperty("historyLength", out var stated) ||
+            stated.ValueKind == JsonValueKind.Null)
+            return (id, method, task, null);
+        return stated.ValueKind == JsonValueKind.Number && stated.TryGetInt32(out var history) && history >= 0
+            ? (id, method, task, history)
+            : null;
+    }
+
+    // What the A2A Python SDK's server answers about a failed task. GetTask gets the task, without its history, which
+    // holds one message, when historyLength is 0; the others get the SDK's errors without their ErrorInfo data.
+    private static HttpResponseMessage About(HttpRequestMessage request, JsonElement id, string method, JsonObject task,
+        int? history)
+    {
+        var reply = new JsonObject { ["jsonrpc"] = "2.0", ["id"] = Node(id) };
+        if (method == "GetTask")
+        {
+            var result = (JsonObject)task.DeepClone();
+            if (history == 0) result.Remove("history");
+            reply["result"] = result;
+        }
+        else
+        {
+            reply["error"] = method == "CancelTask"
+                ? new JsonObject { ["code"] = -32002, ["message"] = "Task cannot be canceled" }
+                : new JsonObject
+                {
+                    ["code"] = -32004,
+                    ["message"] = $"Task {(string)task["id"]!} is in terminal state: TASK_STATE_FAILED",
+                };
+        }
+        return new HttpResponseMessage(HttpStatusCode.OK)
+        {
+            RequestMessage = request,
+            Content = new StringContent(reply.ToJsonString(), Encoding.UTF8, "application/json"),
+        };
     }
 
     private static string? MethodOf(JsonElement message)
@@ -376,6 +463,23 @@ public sealed class A2AWireHandler : DelegatingHandler
     }
 
     private static readonly JsonElement EmptyObject = JsonDocument.Parse("{}").RootElement.Clone();
+
+    // A JSON value of a request as a node, each repeated property with its last value in its first place, as both
+    // SDKs read it. A node parsed from the text would keep every repetition, and throw when enumerated.
+    private static JsonNode? Node(JsonElement value)
+    {
+        switch (value.ValueKind)
+        {
+            case JsonValueKind.Object:
+                var node = new JsonObject();
+                foreach (var property in value.EnumerateObject()) node[property.Name] = Node(property.Value);
+                return node;
+            case JsonValueKind.Array:
+                return new JsonArray([.. value.EnumerateArray().Select(Node)]);
+            default:
+                return JsonValue.Create(value);
+        }
+    }
 
     private static string NewId() => Guid.NewGuid().ToString("N");
 
@@ -455,7 +559,7 @@ public sealed class A2AWireHandler : DelegatingHandler
     {
         task ??= Text(message, "taskId") ?? NewId();
         context ??= Text(message, "contextId") ?? NewId();
-        var asked = JsonNode.Parse(message.GetRawText())!.AsObject();
+        var asked = (JsonObject)Node(message)!;
         asked["contextId"] = context;
         asked["taskId"] = task;
         return new JsonObject
@@ -554,7 +658,7 @@ public sealed class A2AWireHandler : DelegatingHandler
         var envelope = new JsonObject
         {
             ["jsonrpc"] = "2.0",
-            ["id"] = JsonNode.Parse(id.GetRawText()),
+            ["id"] = Node(id),
             ["result"] = result,
         }.ToJsonString();
         return new HttpResponseMessage(HttpStatusCode.OK)

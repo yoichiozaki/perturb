@@ -161,6 +161,63 @@ public sealed class A2AWireTests
             ? p.GetString()!
             : string.Concat(Enumerable.Repeat(p[0].GetString()!, p[1].GetInt32()))));
 
+    // The value with each string in angle brackets replaced by the id bound to that name.
+    private static JsonNode? Named(JsonNode? value, Dictionary<string, string> names) => value switch
+    {
+        JsonValue v when v.TryGetValue<string>(out var text) && names.TryGetValue(text, out var made) => JsonValue.Create(made),
+        JsonObject o => new JsonObject(o.Select(p => KeyValuePair.Create(p.Key, Named(p.Value, names)))),
+        JsonArray a => new JsonArray(a.Select(i => Named(i, names)).ToArray()),
+        _ => value?.DeepClone(),
+    };
+
+    // What happened to each of the case's later requests: whether the server received it and, when it did not, what
+    // the adapter answered.
+    private static async Task<List<(bool Sent, int? Status, JsonNode? Result, JsonNode? Error)>> Then(HttpClient http,
+        JsonElement @case, List<JsonNode?> sent, Dictionary<string, string> names, CancellationToken ct)
+    {
+        var seen = new List<(bool, int?, JsonNode?, JsonNode?)>();
+        if (!@case.TryGetProperty("then", out var steps)) return seen;
+        foreach (var step in steps.EnumerateArray())
+        {
+            var before = sent.Count;
+            using var request = new HttpRequestMessage(HttpMethod.Post,
+                $"http://agents.test/{step.GetProperty("agent").GetString()}")
+            {
+                Content = step.TryGetProperty("body", out var raw)
+                    ? new ByteArrayContent(Encoding.Latin1.GetBytes(Pieces(raw)))
+                    {
+                        Headers = { ContentType = new("application/json") },
+                    }
+                    : new StringContent(Named(JsonNode.Parse(step.GetProperty("request").GetRawText()), names)!
+                        .ToJsonString(), Encoding.UTF8, "application/json"),
+            };
+            HttpResponseMessage? response;
+            try
+            {
+                response = await http.SendAsync(request, ct);
+            }
+            catch (Exception)
+            {
+                // The server's answer is not stated.
+                response = null;
+            }
+            using (response)
+            {
+                var received = sent.Count > before;
+                if (received || response is null)
+                {
+                    seen.Add((received, null, null, null));
+                    continue;
+                }
+                var reply = JsonNode.Parse(await response.Content.ReadAsStringAsync(ct), documentOptions: Deep)!;
+                Assert.True(JsonNode.DeepEquals(reply["id"],
+                    JsonNode.Parse(step.GetProperty("request").GetProperty("id").GetRawText())));
+                seen.Add((false, (int)response.StatusCode, reply["result"]?.DeepClone(), reply["error"]?.DeepClone()));
+            }
+        }
+        return seen;
+    }
+
     private static JsonArray StreamResults(string body, JsonNode? id)
     {
         var results = new JsonArray();
@@ -185,6 +242,7 @@ public sealed class A2AWireTests
         var ledger = new List<string>();
         var sent = new List<JsonNode?>();
         var seen = new Dictionary<string, object?>();
+        var then = new List<(bool Sent, int? Status, JsonNode? Result, JsonNode? Error)>();
         var run = await Execute(new Fault(fault.GetProperty("operation").GetString()!,
             fault.GetProperty("kind").GetString()!,
             Value: fault.TryGetProperty("value", out var value) ? value.GetString() : null), operations,
@@ -193,6 +251,7 @@ public sealed class A2AWireTests
                 ledger.Clear();
                 sent.Clear();
                 seen.Clear();
+                then.Clear();
                 var fixtures = @case.TryGetProperty("fixture", out var answer)
                     ? new Dictionary<string, Func<string, JsonElement, JsonNode?>>
                     {
@@ -251,6 +310,13 @@ public sealed class A2AWireTests
                 {
                     seen["error"] = "infrastructure";
                 }
+                seen["sent"] = sent.Count > 0;
+                if (!@case.TryGetProperty("then", out _)) return;
+                var names = new Dictionary<string, string>();
+                foreach (var key in new[] { "result", "rpcError", "stream" })
+                    Bound(@case.TryGetProperty(key, out var given) ? JsonNode.Parse(given.GetRawText(), documentOptions: Deep) : null,
+                        seen.GetValueOrDefault(key) as JsonNode, names);
+                then.AddRange(await Then(http, @case, sent, names, ct));
             }, @case.TryGetProperty("apiVersion", out var version) ? version.GetString() : null);
         // The last arm that ran: the treatment, or a control that failed closed.
         var row = run.Results[^1];
@@ -262,7 +328,7 @@ public sealed class A2AWireTests
                 row.Events.Where(e => e.Kind == "inject").Select(e => e.Exposure));
         if (@case.TryGetProperty("issues", out var issues))
             Assert.Equal(issues.EnumerateArray().Select(e => e.GetString()!), row.Issues);
-        Assert.Equal(@case.GetProperty("sent").GetBoolean(), sent.Count > 0);
+        Assert.Equal(@case.GetProperty("sent").GetBoolean(), seen["sent"]);
         if (row.Outcome == "Infrastructure Error") return;
         Assert.Equal(@case.TryGetProperty("status", out var status) ? status.GetInt32() : null,
             seen.GetValueOrDefault("status") as int?);
@@ -271,11 +337,22 @@ public sealed class A2AWireTests
         Assert.Equal(@case.TryGetProperty("verbatim", out var whole) && whole.GetBoolean()
             ? Pieces(@case.GetProperty("answer"))
             : null, seen.GetValueOrDefault("body") as string);
+        var bound = new Dictionary<string, string>();
         foreach (var key in new[] { "result", "rpcError", "stream" })
         {
             var expected = @case.TryGetProperty(key, out var given) ? JsonNode.Parse(given.GetRawText(), documentOptions: Deep) : null;
             var actual = seen.GetValueOrDefault(key) as JsonNode;
-            Assert.True(Bound(expected, actual, []), $"{key}: {actual?.ToJsonString()}");
+            Assert.True(Bound(expected, actual, bound), $"{key}: {actual?.ToJsonString()}");
+        }
+        var steps = @case.TryGetProperty("then", out var later) ? later.EnumerateArray().ToList() : [];
+        Assert.Equal(steps.Count, then.Count);
+        foreach (var (step, record) in steps.Zip(then))
+        {
+            Assert.True(step.GetProperty("sent").GetBoolean() == record.Sent, step.GetRawText());
+            Assert.Equal(step.TryGetProperty("status", out var code) ? code.GetInt32() : null, record.Status);
+            JsonNode? Stated(string key) => step.TryGetProperty(key, out var given) ? JsonNode.Parse(given.GetRawText()) : null;
+            Assert.True(Bound(Stated("result"), record.Result, bound), $"{step.GetRawText()}: {record.Result?.ToJsonString()}");
+            Assert.True(Bound(Stated("rpcError"), record.Error, bound), $"{step.GetRawText()}: {record.Error?.ToJsonString()}");
         }
     }
 

@@ -109,7 +109,8 @@ calling the remote agent itself.
 ## Limits
 
 - The task methods still pass unobserved, so a client's `GetTask` reads the
-  remote agent's real state, which says completed. Routing them as observed
-  operations, `task_canceled` and `task_input_required` are later slices.
+  remote agent's real state, which says completed. Slice C answers them as the
+  failure says ([ADR 0033](0033-task-methods-agree.md)); `task_canceled` and
+  `task_input_required` are later slices.
 - Neither reference client asks about the task after a failure; the
   reconciliation in the exit test goes through the `refund_status` tool.

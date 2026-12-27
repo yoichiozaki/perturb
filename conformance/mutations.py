@@ -582,8 +582,8 @@ A2A = [
     # What the two SDKs read alike in the agent's answer and in the request.
     ("_DEPTH = 64", "_DEPTH = 65"),
     (
-        "parse_constant=_constant, parse_int=_number)",
-        "parse_constant=_constant)",
+        "                parse_int=_number,\n",
+        "",
     ),
     (
         "isinstance(value, str) and value and _scalars(value)",
@@ -594,13 +594,65 @@ A2A = [
         '(await request.aread()).decode("utf-8", "surrogateescape"),',
         "(await request.aread()),",
     ),
-    ("if not _within(body, _DEPTH):", "if not _within(body, _DEPTH + 1):"),
+    (
+        "return body if _within(body, _DEPTH) else None",
+        "return body if _within(body, _DEPTH + 1) else None",
+    ),
     (
         "            parse_constant=_constant,\n            parse_int=_integer,",
         "            parse_int=_integer,",
     ),
     ("_DIGITS = 4300", "_DIGITS = 4301"),
     ("_UNWRITABLE if math.isinf(value) else value", "value"),
+    # Task methods that agree with the failed task (#39, slice C).
+    (
+        '                self._failed[endpoint, result["task"]["id"]] = result["task"]\n'
+        "                return cast(Resp, reply)",
+        "                return cast(Resp, reply)",
+    ),
+    (
+        '        self._failed[endpoint, result["task"]["id"]] = result["task"]\n'
+        "        self._session.expose(*flight.after, True)",
+        "        self._session.expose(*flight.after, True)",
+    ),
+    (
+        "failed = self._failed.get((endpoint, task_id))",
+        "failed = {k[1]: v for k, v in self._failed.items()}.get(task_id)",
+    ),
+    (
+        '_TASK_METHODS = frozenset({"GetTask", "CancelTask", "SubscribeToTask"})',
+        '_TASK_METHODS = frozenset({"GetTask", "SubscribeToTask"})',
+    ),
+    ('if k != "history" or history != 0', "if True"),
+    ("0 <= history < 2**31", "history < 2**31"),
+    ("0 <= history < 2**31", "0 <= history <= 2**31"),
+    ("type(history) is int", "isinstance(history, int)"),
+    ('"code": -32002', '"code": -32001'),
+    (
+        "f\"Task {task['id']} is in terminal state: TASK_STATE_FAILED\"",
+        "f\"Task {task['id']} is in terminal state: TASK_STATE_COMPLETED\"",
+    ),
+    (
+        '        or "id" not in body\n        or not _writable(body)\n',
+        '        or "id" not in body\n',
+    ),
+    (
+        '        or method not in _TASK_METHODS\n        or "id" not in body\n',
+        "        or method not in _TASK_METHODS\n",
+    ),
+    ("return method if isinstance(method, str) else None", "return method"),
+    # A repeated property: its last value counts, and the values it hides count
+    # for depth and writing, as .NET reads them.
+    (
+        "            object_pairs_hook=_object,\n            parse_constant=_constant,\n",
+        "            parse_constant=_constant,\n",
+    ),
+    ("                object_pairs_hook=_object,\n", ""),
+    (
+        "children: Iterable[object] = _stated(item)",
+        "children: Iterable[object] = item.values()",
+    ),
+    ("pending.extend(_stated(item))", "pending.extend(item.values())"),
 ]
 
 
@@ -893,7 +945,10 @@ def check_http_dotnet():
     """Each control of HTTP_DOTNET must fail the proposal tests of
     Perturb.Extensions.AI.Tests in a scratch copy."""
     with TemporaryDirectory() as scratch:
-        root = Path(scratch)
+        # Resolved, because macOS reaches its temporary folders through a link,
+        # and restore then names the projects that the tests reach through
+        # Perturb.Extensions.AI by another path than the build does.
+        root = Path(scratch).resolve()
         shutil.copytree(
             ROOT / "dotnet",
             root / "dotnet",
@@ -1491,6 +1546,75 @@ def check_dotnet():
             "Adapters/A2AWireHandler.cs",
             "!double.IsInfinity(double.Parse(number, CultureInfo.InvariantCulture))",
             "!double.IsNaN(double.Parse(number, CultureInfo.InvariantCulture))",
+        ),
+        # Task methods that agree with the failed task (#39, slice C).
+        (
+            "Adapters/A2AWireHandler.cs",
+            "            Remember(endpoint, result);",
+            "            _ = result;",
+        ),
+        (
+            "Adapters/A2AWireHandler.cs",
+            "        Remember(endpoint, answered);",
+            "        _ = answered;",
+        ),
+        (
+            "Adapters/A2AWireHandler.cs",
+            "var endpoint = Endpoint(uri);",
+            'var endpoint = "";',
+        ),
+        (
+            "Adapters/A2AWireHandler.cs",
+            'FrozenSet.Create(StringComparer.Ordinal, "GetTask", "CancelTask", "SubscribeToTask");',
+            'FrozenSet.Create(StringComparer.Ordinal, "GetTask", "SubscribeToTask");',
+        ),
+        (
+            "Adapters/A2AWireHandler.cs",
+            'if (history == 0) result.Remove("history");',
+            "_ = history;",
+        ),
+        (
+            "Adapters/A2AWireHandler.cs",
+            "stated.TryGetInt32(out var history) && history >= 0",
+            "stated.TryGetInt32(out var history)",
+        ),
+        (
+            "Adapters/A2AWireHandler.cs",
+            "return stated.ValueKind == JsonValueKind.Number && stated.TryGetInt32",
+            "return stated.TryGetInt32",
+        ),
+        (
+            "Adapters/A2AWireHandler.cs",
+            '!Writable(root) || !root.TryGetProperty("params", out var parameters) ||',
+            '!root.TryGetProperty("params", out var parameters) ||',
+        ),
+        ("Adapters/A2AWireHandler.cs", '["code"] = -32002', '["code"] = -32001'),
+        (
+            "Adapters/A2AWireHandler.cs",
+            'is in terminal state: TASK_STATE_FAILED",',
+            'is in terminal state: TASK_STATE_COMPLETED",',
+        ),
+        # A repeated property of a request: its last value counts, in its first place.
+        (
+            "Adapters/A2AWireHandler.cs",
+            '            ["id"] = Node(id),\n            ["result"] = result,',
+            '            ["id"] = JsonNode.Parse(id.GetRawText()),\n            ["result"] = result,',
+        ),
+        (
+            "Adapters/A2AWireHandler.cs",
+            '["id"] = Node(id) };',
+            '["id"] = JsonNode.Parse(id.GetRawText()) };',
+        ),
+        (
+            "Adapters/A2AWireHandler.cs",
+            "var asked = (JsonObject)Node(message)!;",
+            "var asked = JsonNode.Parse(message.GetRawText())!.AsObject();",
+        ),
+        (
+            "Adapters/A2AWireHandler.cs",
+            "foreach (var property in value.EnumerateObject()) node[property.Name] = Node(property.Value);",
+            "foreach (var property in value.EnumerateObject())\n"
+            "                    if (!node.ContainsKey(property.Name)) node[property.Name] = Node(property.Value);",
         ),
         *(dotnet for _, _, dotnet in SHARED),
     ]

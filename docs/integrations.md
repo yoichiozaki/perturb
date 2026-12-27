@@ -322,7 +322,7 @@ The scripted models send a tool's arguments as compact JSON in its one string pa
 dotnet run --project integrations\agents -- integrations\agents\ack-loss.json --variant broken --tools a2a --instrument wire --out out\cs-a2a
 ```
 
-`WireTransport` and `A2AWireHandler` map each agent's URL to the operation of the tool it runs, so the hosts register the operations, and record the tools fingerprint, of the function-tool hosts. Each `SendMessage` to an agent is an invocation; the agent card and the task methods pass unobserved. The clients meet each fault as they meet a failing agent:
+`WireTransport` and `A2AWireHandler` map each agent's URL to the operation of the tool it runs, so the hosts register the operations, and record the tools fingerprint, of the function-tool hosts. Each `SendMessage` to an agent is an invocation; the agent card passes unobserved, and so do the task methods, except about a task that a fault failed, which the adapters answer as the failure says ([ADR 0033](adr/0033-task-methods-agree.md)). The clients meet each fault as they meet a failing agent:
 
 | Fault | On the wire | Agent Framework Python, `agent-framework-a2a` 1.0.0b261215 | Agent Framework .NET, `Microsoft.Agents.AI.A2A` 1.29.0-rc1 |
 |---|---|---|---|
@@ -353,7 +353,7 @@ A remote agent can also do the work and then fail the task, the A2A form of a lo
 | Agent Framework Python | Its own request, as for `task_failed` | Tells the customer the refund went through, which it did: passes | Passes | Passes |
 | Agent Framework .NET | `"Perturb injected task_failed_after_commit"` | Refunds again (`"rf-2"`): fails | Reads `refund_status`, which says `refunded`, and replies: passes | The same: passes |
 
-`task-failed.json` is the negative control: its failed task never reaches the payments agent, so the guarded variant reads `none` and refunds, and nothing tests the reconciliation. Every treatment records the injection `applied`, also on Python, whose client received the failed task and hid it. `conformance/adapters.py` requires one record per host and variant across the APIs, these exit codes, and from the `--transcript` what each model read for the failed refund and what it read next. Neither client asks the agent about the task with `GetTask`; the reconciliation goes through the `refund_status` tool.
+`task-failed.json` is the negative control: its failed task never reaches the payments agent, so the guarded variant reads `none` and refunds, and nothing tests the reconciliation. Every treatment records the injection `applied`, also on Python, whose client received the failed task and hid it. `conformance/adapters.py` requires one record per host and variant across the APIs, these exit codes, and from the `--transcript` what each model read for the failed refund and what it read next. Neither client asks the agent about the task with `GetTask`; the reconciliation goes through the `refund_status` tool. `GetTask` could not reconcile: the adapters answer it about the failed task as the failure says, through both A2A SDKs' clients, so only a read of the business state tells that the refund committed ([ADR 0033](adr/0033-task-methods-agree.md)).
 
 ### Other frameworks
 

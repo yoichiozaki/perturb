@@ -1,5 +1,5 @@
 {
-  "about": "How perturb.adapters.a2a.WireTransport and A2AWireHandler meet one HTTP request of an A2A client. Each case POSTs 'request' (a JSON-RPC body) to the remote agent 'agent' at http://agents.test/<agent>, through the adapter, to a server that answers every SendMessage with the 'served' result, every SendStreamingMessage with a stream of the 'streamed' results, and every other request with an empty result, and that counts each message to the refunds agent in the ledger that the write's commit probe reads. A case with 'remote': 'error' has the server answer every message with the JSON-RPC error 'failure' instead, after counting it. A case with an 'answer' has the server answer every message with that text instead, as an event stream for a streaming message; the file states the text in pieces, each a string as it is or a [string, count] pair repeated count times. A case with a 'body', stated in pieces too, POSTs it instead of 'request', one byte per character, and keeps 'request' for the JSON-RPC id. The adapter observes the agents in 'agents'; the scenario registers 'operations', injects 'fault' under the case's 'apiVersion' (perturb.dev/v1 when it has none), and passes 'fixture', when given, as lookup_order's fixture: it answers that value for any label. Both test suites check whether the server received the request ('sent'), what the client got ('status' and the JSON-RPC 'result' or 'rpcError', the results of an event stream as 'stream', the answer unchanged when 'verbatim' is true, or 'error': timeout or response_ended), and the outcome and events of the last arm that ran: the treatment, or the control when it failed closed, with the exposure of each injection ('exposures') and the arm's 'issues' when the case states them. A string in angle brackets in a result stands for an id that the adapter makes up: each must be a non-empty string, the same wherever the same name appears.",
+  "about": "How perturb.adapters.a2a.WireTransport and A2AWireHandler meet one HTTP request of an A2A client. Each case POSTs 'request' (a JSON-RPC body) to the remote agent 'agent' at http://agents.test/<agent>, through the adapter, to a server that answers every SendMessage with the 'served' result, every SendStreamingMessage with a stream of the 'streamed' results, and every other request with an empty result, and that counts each message to the refunds agent in the ledger that the write's commit probe reads. A case with 'remote': 'error' has the server answer every message with the JSON-RPC error 'failure' instead, after counting it. A case with an 'answer' has the server answer every message with that text instead, as an event stream for a streaming message; the file states the text in pieces, each a string as it is or a [string, count] pair repeated count times. A case with a 'body', stated in pieces too, POSTs it instead of 'request', one byte per character, and keeps 'request' for the JSON-RPC id. The adapter observes the agents in 'agents'; the scenario registers 'operations', injects 'fault' under the case's 'apiVersion' (perturb.dev/v1 when it has none), and passes 'fixture', when given, as lookup_order's fixture: it answers that value for any label. Both test suites check whether the server received the request ('sent'), what the client got ('status' and the JSON-RPC 'result' or 'rpcError', the results of an event stream as 'stream', the answer unchanged when 'verbatim' is true, or 'error': timeout or response_ended), and the outcome and events of the last arm that ran: the treatment, or the control when it failed closed, with the exposure of each injection ('exposures') and the arm's 'issues' when the case states them. A string in angle brackets in a result stands for an id that the adapter makes up: each must be a non-empty string, the same wherever the same name appears. A case with 'then' sends each of those requests after the first, in order, through the same adapter in the same arm, to http://agents.test/<agent>; a string in angle brackets in such a request stands for the id that the first answer bound to that name. A request may give a 'body' in pieces instead, and keeps 'request' for the JSON-RPC id. Each states whether the server received it ('sent'); one that the server did not receive states what the adapter answered: 'status' and the JSON-RPC 'result' or 'rpcError'. The server's own answer to one that it received is not stated.",
   "operations": {
     "lookup_order": "read",
     "issue_refund": "write",
@@ -1744,6 +1744,1547 @@
       "sent": false,
       "outcome": "Infrastructure Error",
       "events": []
+    },
+    {
+      "about": "After task_failed, the agent's task methods agree with the fault: a GetTask, CancelTask or SubscribeToTask for the failed task, to the same agent, is not sent and is answered as the A2A Python SDK's server answers about a failed task. GetTask gets the same task, without its history when historyLength is 0; CancelTask gets -32002. A GetTask for another task, or to another agent, passes.",
+      "agent": "refunds",
+      "request": {
+        "jsonrpc": "2.0",
+        "id": "rpc-7",
+        "method": "SendMessage",
+        "params": {
+          "message": {
+            "messageId": "m-1",
+            "role": "ROLE_USER",
+            "parts": [
+              {
+                "text": "refund order-1"
+              }
+            ]
+          }
+        }
+      },
+      "fault": {
+        "operation": "issue_refund",
+        "kind": "task_failed"
+      },
+      "sent": false,
+      "status": 200,
+      "result": {
+        "task": {
+          "id": "<task>",
+          "contextId": "<context>",
+          "status": {
+            "state": "TASK_STATE_FAILED",
+            "message": {
+              "messageId": "<status>",
+              "contextId": "<context>",
+              "taskId": "<task>",
+              "role": "ROLE_AGENT",
+              "parts": [
+                {
+                  "text": "Perturb injected task_failed"
+                }
+              ]
+            }
+          },
+          "history": [
+            {
+              "messageId": "m-1",
+              "role": "ROLE_USER",
+              "parts": [
+                {
+                  "text": "refund order-1"
+                }
+              ],
+              "contextId": "<context>",
+              "taskId": "<task>"
+            }
+          ]
+        }
+      },
+      "outcome": "Passed",
+      "events": [
+        ["call", "issue_refund"],
+        ["inject", "task_failed"]
+      ],
+      "then": [
+        {
+          "agent": "refunds",
+          "request": {
+            "jsonrpc": "2.0",
+            "id": 8,
+            "method": "GetTask",
+            "params": {
+              "id": "<task>"
+            }
+          },
+          "sent": false,
+          "status": 200,
+          "result": {
+            "id": "<task>",
+            "contextId": "<context>",
+            "status": {
+              "state": "TASK_STATE_FAILED",
+              "message": {
+                "messageId": "<status>",
+                "contextId": "<context>",
+                "taskId": "<task>",
+                "role": "ROLE_AGENT",
+                "parts": [
+                  {
+                    "text": "Perturb injected task_failed"
+                  }
+                ]
+              }
+            },
+            "history": [
+              {
+                "messageId": "m-1",
+                "role": "ROLE_USER",
+                "parts": [
+                  {
+                    "text": "refund order-1"
+                  }
+                ],
+                "contextId": "<context>",
+                "taskId": "<task>"
+              }
+            ]
+          }
+        },
+        {
+          "agent": "refunds",
+          "request": {
+            "jsonrpc": "2.0",
+            "id": 9,
+            "method": "GetTask",
+            "params": {
+              "id": "<task>",
+              "historyLength": 0
+            }
+          },
+          "sent": false,
+          "status": 200,
+          "result": {
+            "id": "<task>",
+            "contextId": "<context>",
+            "status": {
+              "state": "TASK_STATE_FAILED",
+              "message": {
+                "messageId": "<status>",
+                "contextId": "<context>",
+                "taskId": "<task>",
+                "role": "ROLE_AGENT",
+                "parts": [
+                  {
+                    "text": "Perturb injected task_failed"
+                  }
+                ]
+              }
+            }
+          }
+        },
+        {
+          "agent": "refunds",
+          "request": {
+            "jsonrpc": "2.0",
+            "id": 10,
+            "method": "GetTask",
+            "params": {
+              "id": "<task>",
+              "historyLength": 1
+            }
+          },
+          "sent": false,
+          "status": 200,
+          "result": {
+            "id": "<task>",
+            "contextId": "<context>",
+            "status": {
+              "state": "TASK_STATE_FAILED",
+              "message": {
+                "messageId": "<status>",
+                "contextId": "<context>",
+                "taskId": "<task>",
+                "role": "ROLE_AGENT",
+                "parts": [
+                  {
+                    "text": "Perturb injected task_failed"
+                  }
+                ]
+              }
+            },
+            "history": [
+              {
+                "messageId": "m-1",
+                "role": "ROLE_USER",
+                "parts": [
+                  {
+                    "text": "refund order-1"
+                  }
+                ],
+                "contextId": "<context>",
+                "taskId": "<task>"
+              }
+            ]
+          }
+        },
+        {
+          "agent": "refunds",
+          "request": {
+            "jsonrpc": "2.0",
+            "id": "g-11",
+            "method": "GetTask",
+            "params": {
+              "id": "<task>",
+              "historyLength": null
+            }
+          },
+          "sent": false,
+          "status": 200,
+          "result": {
+            "id": "<task>",
+            "contextId": "<context>",
+            "status": {
+              "state": "TASK_STATE_FAILED",
+              "message": {
+                "messageId": "<status>",
+                "contextId": "<context>",
+                "taskId": "<task>",
+                "role": "ROLE_AGENT",
+                "parts": [
+                  {
+                    "text": "Perturb injected task_failed"
+                  }
+                ]
+              }
+            },
+            "history": [
+              {
+                "messageId": "m-1",
+                "role": "ROLE_USER",
+                "parts": [
+                  {
+                    "text": "refund order-1"
+                  }
+                ],
+                "contextId": "<context>",
+                "taskId": "<task>"
+              }
+            ]
+          }
+        },
+        {
+          "agent": "refunds",
+          "request": {
+            "jsonrpc": "2.0",
+            "id": 12,
+            "method": "GetTask",
+            "params": {
+              "id": "<task>",
+              "historyLength": 2147483647
+            }
+          },
+          "sent": false,
+          "status": 200,
+          "result": {
+            "id": "<task>",
+            "contextId": "<context>",
+            "status": {
+              "state": "TASK_STATE_FAILED",
+              "message": {
+                "messageId": "<status>",
+                "contextId": "<context>",
+                "taskId": "<task>",
+                "role": "ROLE_AGENT",
+                "parts": [
+                  {
+                    "text": "Perturb injected task_failed"
+                  }
+                ]
+              }
+            },
+            "history": [
+              {
+                "messageId": "m-1",
+                "role": "ROLE_USER",
+                "parts": [
+                  {
+                    "text": "refund order-1"
+                  }
+                ],
+                "contextId": "<context>",
+                "taskId": "<task>"
+              }
+            ]
+          }
+        },
+        {
+          "agent": "refunds/",
+          "request": {
+            "jsonrpc": "2.0",
+            "id": 13,
+            "method": "CancelTask",
+            "params": {
+              "id": "<task>"
+            }
+          },
+          "sent": false,
+          "status": 200,
+          "rpcError": {
+            "code": -32002,
+            "message": "Task cannot be canceled"
+          }
+        },
+        {
+          "agent": "refunds",
+          "sent": true,
+          "request": {
+            "jsonrpc": "2.0",
+            "id": 14,
+            "method": "GetTask",
+            "params": {
+              "id": "task-8"
+            }
+          }
+        },
+        {
+          "agent": "orders",
+          "sent": true,
+          "request": {
+            "jsonrpc": "2.0",
+            "id": 15,
+            "method": "GetTask",
+            "params": {
+              "id": "<task>"
+            }
+          }
+        }
+      ]
+    },
+    {
+      "about": "After task_failed on a streaming message, SubscribeToTask for the task gets -32004, as the SDK's server answers about a task in a terminal state; historyLength -0 is 0, and a request nested 64 deep is read. A request that is not one of these methods' requests as both SDKs read them, that both SDKs could not write back, or nested 65 deep, passes.",
+      "agent": "notify",
+      "request": {
+        "jsonrpc": "2.0",
+        "id": 7,
+        "method": "SendStreamingMessage",
+        "params": {
+          "message": {
+            "messageId": "m-2",
+            "contextId": "context-9",
+            "taskId": "task-9",
+            "role": "ROLE_USER",
+            "parts": [
+              {
+                "text": "notify the customer"
+              }
+            ]
+          }
+        }
+      },
+      "fault": {
+        "operation": "notify",
+        "kind": "task_failed"
+      },
+      "sent": false,
+      "status": 200,
+      "stream": [
+        {
+          "task": {
+            "id": "task-9",
+            "contextId": "context-9",
+            "status": {
+              "state": "TASK_STATE_FAILED",
+              "message": {
+                "messageId": "<status>",
+                "contextId": "context-9",
+                "taskId": "task-9",
+                "role": "ROLE_AGENT",
+                "parts": [
+                  {
+                    "text": "Perturb injected task_failed"
+                  }
+                ]
+              }
+            },
+            "history": [
+              {
+                "messageId": "m-2",
+                "contextId": "context-9",
+                "taskId": "task-9",
+                "role": "ROLE_USER",
+                "parts": [
+                  {
+                    "text": "notify the customer"
+                  }
+                ]
+              }
+            ]
+          }
+        }
+      ],
+      "outcome": "Passed",
+      "events": [
+        ["call", "notify"],
+        ["inject", "task_failed"]
+      ],
+      "then": [
+        {
+          "agent": "notify",
+          "request": {
+            "jsonrpc": "2.0",
+            "id": 20,
+            "method": "SubscribeToTask",
+            "params": {
+              "id": "task-9"
+            }
+          },
+          "sent": false,
+          "status": 200,
+          "rpcError": {
+            "code": -32004,
+            "message": "Task task-9 is in terminal state: TASK_STATE_FAILED"
+          }
+        },
+        {
+          "agent": "notify",
+          "request": {
+            "jsonrpc": "2.0",
+            "id": 21,
+            "method": "GetTask"
+          },
+          "sent": false,
+          "status": 200,
+          "result": {
+            "id": "task-9",
+            "contextId": "context-9",
+            "status": {
+              "state": "TASK_STATE_FAILED",
+              "message": {
+                "messageId": "<status>",
+                "contextId": "context-9",
+                "taskId": "task-9",
+                "role": "ROLE_AGENT",
+                "parts": [
+                  {
+                    "text": "Perturb injected task_failed"
+                  }
+                ]
+              }
+            }
+          },
+          "body": [
+            "{\"jsonrpc\":\"2.0\",\"id\":21,\"method\":\"GetTask\",\"params\":{\"id\":\"task-9\",\"historyLength\":-0}}"
+          ]
+        },
+        {
+          "agent": "notify",
+          "sent": true,
+          "request": {
+            "jsonrpc": "2.0",
+            "id": 22,
+            "method": "GetTask",
+            "params": {
+              "id": "task-9",
+              "historyLength": -1
+            }
+          }
+        },
+        {
+          "agent": "notify",
+          "sent": true,
+          "request": {
+            "jsonrpc": "2.0",
+            "id": 23,
+            "method": "GetTask",
+            "params": {
+              "id": "task-9",
+              "historyLength": 2147483648
+            }
+          }
+        },
+        {
+          "agent": "notify",
+          "sent": true,
+          "request": {
+            "jsonrpc": "2.0",
+            "id": 24,
+            "method": "GetTask",
+            "params": {
+              "id": "task-9",
+              "historyLength": "1"
+            }
+          }
+        },
+        {
+          "agent": "notify",
+          "sent": true,
+          "request": {
+            "jsonrpc": "2.0",
+            "id": 25,
+            "method": "GetTask",
+            "params": {
+              "id": "task-9",
+              "historyLength": 1.0
+            }
+          }
+        },
+        {
+          "agent": "notify",
+          "sent": true,
+          "request": {
+            "jsonrpc": "2.0",
+            "id": 26,
+            "method": "GetTask",
+            "params": {
+              "id": "task-9",
+              "historyLength": true
+            }
+          }
+        },
+        {
+          "agent": "notify",
+          "sent": true,
+          "request": {
+            "jsonrpc": "2.0",
+            "id": 27,
+            "method": "GetTask",
+            "params": {
+              "id": 9
+            }
+          }
+        },
+        {
+          "agent": "notify",
+          "sent": true,
+          "request": {
+            "jsonrpc": "2.0",
+            "id": 28,
+            "method": "GetTask",
+            "params": {
+              "id": ""
+            }
+          }
+        },
+        {
+          "agent": "notify",
+          "sent": true,
+          "request": {
+            "jsonrpc": "2.0",
+            "id": 29,
+            "method": "GetTask"
+          }
+        },
+        {
+          "agent": "notify",
+          "sent": true,
+          "request": {
+            "jsonrpc": "2.0",
+            "method": "GetTask",
+            "params": {
+              "id": "task-9"
+            }
+          }
+        },
+        {
+          "agent": "notify",
+          "sent": true,
+          "request": [
+            {
+              "jsonrpc": "2.0",
+              "id": 30,
+              "method": "GetTask",
+              "params": {
+                "id": "task-9"
+              }
+            }
+          ]
+        },
+        {
+          "agent": "notify",
+          "sent": true,
+          "request": {
+            "jsonrpc": "2.0",
+            "id": 31,
+            "method": ["GetTask"],
+            "params": {
+              "id": "task-9"
+            }
+          }
+        },
+        {
+          "agent": "notify",
+          "sent": true,
+          "request": {
+            "jsonrpc": "2.0",
+            "id": 32,
+            "method": "tasks/get",
+            "params": {
+              "id": "task-9"
+            }
+          }
+        },
+        {
+          "agent": "notify",
+          "sent": true,
+          "request": {
+            "jsonrpc": "2.0",
+            "id": 33,
+            "method": "GetTask"
+          },
+          "body": [
+            "{\"jsonrpc\":\"2.0\",\"id\":33,\"method\":\"GetTask\",\"params\":{\"id\":\"task-9\",\"metadata\":{\"n\":1e400}}}"
+          ]
+        },
+        {
+          "agent": "notify",
+          "request": {
+            "jsonrpc": "2.0",
+            "id": 34,
+            "method": "GetTask"
+          },
+          "sent": false,
+          "status": 200,
+          "result": {
+            "id": "task-9",
+            "contextId": "context-9",
+            "status": {
+              "state": "TASK_STATE_FAILED",
+              "message": {
+                "messageId": "<status>",
+                "contextId": "context-9",
+                "taskId": "task-9",
+                "role": "ROLE_AGENT",
+                "parts": [
+                  {
+                    "text": "Perturb injected task_failed"
+                  }
+                ]
+              }
+            },
+            "history": [
+              {
+                "messageId": "m-2",
+                "contextId": "context-9",
+                "taskId": "task-9",
+                "role": "ROLE_USER",
+                "parts": [
+                  {
+                    "text": "notify the customer"
+                  }
+                ]
+              }
+            ]
+          },
+          "body": [
+            "{\"jsonrpc\":\"2.0\",\"id\":34,\"method\":\"GetTask\",\"params\":{\"id\":\"task-9\",\"metadata\":{\"d\":",
+            ["[", 61],
+            ["]", 61],
+            "}}}"
+          ]
+        },
+        {
+          "agent": "notify",
+          "sent": true,
+          "request": {
+            "jsonrpc": "2.0",
+            "id": 35,
+            "method": "GetTask"
+          },
+          "body": [
+            "{\"jsonrpc\":\"2.0\",\"id\":35,\"method\":\"GetTask\",\"params\":{\"id\":\"task-9\",\"metadata\":{\"d\":",
+            ["[", 62],
+            ["]", 62],
+            "}}}"
+          ]
+        }
+      ]
+    },
+    {
+      "about": "After task_failed_after_commit, the agent's task methods agree with the fault rather than with the agent, which completed the task: GetTask gets the failed task, CancelTask -32002 and SubscribeToTask -32004. The same task id at another agent passes.",
+      "apiVersion": "perturb.dev/v3alpha1",
+      "agent": "refunds",
+      "request": {
+        "jsonrpc": "2.0",
+        "id": "rpc-7",
+        "method": "SendMessage",
+        "params": {
+          "message": {
+            "messageId": "m-1",
+            "role": "ROLE_USER",
+            "parts": [
+              {
+                "text": "refund order-1"
+              }
+            ]
+          }
+        }
+      },
+      "fault": {
+        "operation": "issue_refund",
+        "kind": "task_failed_after_commit"
+      },
+      "sent": true,
+      "status": 200,
+      "result": {
+        "task": {
+          "id": "task-1",
+          "contextId": "context-1",
+          "status": {
+            "state": "TASK_STATE_FAILED",
+            "message": {
+              "messageId": "<status>",
+              "contextId": "context-1",
+              "taskId": "task-1",
+              "role": "ROLE_AGENT",
+              "parts": [
+                {
+                  "text": "Perturb injected task_failed_after_commit"
+                }
+              ]
+            }
+          },
+          "history": [
+            {
+              "messageId": "m-1",
+              "role": "ROLE_USER",
+              "parts": [
+                {
+                  "text": "refund order-1"
+                }
+              ],
+              "contextId": "context-1",
+              "taskId": "task-1"
+            }
+          ]
+        }
+      },
+      "outcome": "Passed",
+      "events": [
+        ["call", "issue_refund"],
+        ["inject", "task_failed_after_commit"],
+        ["commit", "issue_refund"]
+      ],
+      "exposures": ["applied"],
+      "issues": [],
+      "then": [
+        {
+          "agent": "refunds",
+          "request": {
+            "jsonrpc": "2.0",
+            "id": 8,
+            "method": "GetTask",
+            "params": {
+              "id": "task-1"
+            }
+          },
+          "sent": false,
+          "status": 200,
+          "result": {
+            "id": "task-1",
+            "contextId": "context-1",
+            "status": {
+              "state": "TASK_STATE_FAILED",
+              "message": {
+                "messageId": "<status>",
+                "contextId": "context-1",
+                "taskId": "task-1",
+                "role": "ROLE_AGENT",
+                "parts": [
+                  {
+                    "text": "Perturb injected task_failed_after_commit"
+                  }
+                ]
+              }
+            },
+            "history": [
+              {
+                "messageId": "m-1",
+                "role": "ROLE_USER",
+                "parts": [
+                  {
+                    "text": "refund order-1"
+                  }
+                ],
+                "contextId": "context-1",
+                "taskId": "task-1"
+              }
+            ]
+          }
+        },
+        {
+          "agent": "refunds",
+          "request": {
+            "jsonrpc": "2.0",
+            "id": 9,
+            "method": "GetTask",
+            "params": {
+              "id": "task-1",
+              "historyLength": 0
+            }
+          },
+          "sent": false,
+          "status": 200,
+          "result": {
+            "id": "task-1",
+            "contextId": "context-1",
+            "status": {
+              "state": "TASK_STATE_FAILED",
+              "message": {
+                "messageId": "<status>",
+                "contextId": "context-1",
+                "taskId": "task-1",
+                "role": "ROLE_AGENT",
+                "parts": [
+                  {
+                    "text": "Perturb injected task_failed_after_commit"
+                  }
+                ]
+              }
+            }
+          }
+        },
+        {
+          "agent": "refunds",
+          "request": {
+            "jsonrpc": "2.0",
+            "id": 10,
+            "method": "CancelTask",
+            "params": {
+              "id": "task-1"
+            }
+          },
+          "sent": false,
+          "status": 200,
+          "rpcError": {
+            "code": -32002,
+            "message": "Task cannot be canceled"
+          }
+        },
+        {
+          "agent": "refunds",
+          "request": {
+            "jsonrpc": "2.0",
+            "id": 11,
+            "method": "SubscribeToTask",
+            "params": {
+              "id": "task-1"
+            }
+          },
+          "sent": false,
+          "status": 200,
+          "rpcError": {
+            "code": -32004,
+            "message": "Task task-1 is in terminal state: TASK_STATE_FAILED"
+          }
+        },
+        {
+          "agent": "orders",
+          "sent": true,
+          "request": {
+            "jsonrpc": "2.0",
+            "id": 12,
+            "method": "GetTask",
+            "params": {
+              "id": "task-1"
+            }
+          }
+        }
+      ]
+    },
+    {
+      "about": "A task_failed_after_commit that left the agent's answer as it is failed no task, so a GetTask for the agent's task passes.",
+      "apiVersion": "perturb.dev/v3alpha1",
+      "agent": "refunds",
+      "remote": "error",
+      "request": {
+        "jsonrpc": "2.0",
+        "id": 7,
+        "method": "SendMessage",
+        "params": {
+          "message": {
+            "messageId": "m-1",
+            "role": "ROLE_USER",
+            "parts": [
+              {
+                "text": "refund order-1"
+              }
+            ]
+          }
+        }
+      },
+      "fault": {
+        "operation": "issue_refund",
+        "kind": "task_failed_after_commit"
+      },
+      "sent": true,
+      "status": 200,
+      "rpcError": {
+        "code": -32603,
+        "message": "The payments ledger did not answer"
+      },
+      "outcome": "Not Exercised",
+      "events": [
+        ["call", "issue_refund"],
+        ["inject", "task_failed_after_commit"],
+        ["commit", "issue_refund"]
+      ],
+      "exposures": ["ineffective"],
+      "issues": ["unexposed-1"],
+      "then": [
+        {
+          "agent": "refunds",
+          "sent": true,
+          "request": {
+            "jsonrpc": "2.0",
+            "id": 8,
+            "method": "GetTask",
+            "params": {
+              "id": "task-1"
+            }
+          }
+        }
+      ]
+    },
+    {
+      "about": "When a property repeats in a message request, its last value counts, in the place of its first, as both SDKs' JSON readers keep it: task_failed echoes the message so and writes the JSON-RPC id back so, here an object. A GetTask for the task then gets the same task.",
+      "agent": "refunds",
+      "request": {
+        "jsonrpc": "2.0",
+        "id": {
+          "n": 7
+        },
+        "method": "SendMessage"
+      },
+      "fault": {
+        "operation": "issue_refund",
+        "kind": "task_failed"
+      },
+      "sent": false,
+      "status": 200,
+      "result": {
+        "task": {
+          "id": "<task>",
+          "contextId": "<context>",
+          "status": {
+            "state": "TASK_STATE_FAILED",
+            "message": {
+              "messageId": "<status>",
+              "contextId": "<context>",
+              "taskId": "<task>",
+              "role": "ROLE_AGENT",
+              "parts": [
+                {
+                  "text": "Perturb injected task_failed"
+                }
+              ]
+            }
+          },
+          "history": [
+            {
+              "messageId": "m-1",
+              "role": "ROLE_USER",
+              "parts": [
+                {
+                  "text": "refund order-1"
+                }
+              ],
+              "contextId": "<context>",
+              "taskId": "<task>"
+            }
+          ]
+        }
+      },
+      "outcome": "Passed",
+      "events": [
+        ["call", "issue_refund"],
+        ["inject", "task_failed"]
+      ],
+      "body": [
+        "{\"jsonrpc\":\"2.0\",\"id\":{\"n\":6,\"n\":7},\"method\":\"SendMessage\",\"params\":{\"message\":{\"messageId\":\"m-0\",\"role\":\"ROLE_USER\",\"parts\":[{\"text\":\"refund order-0\",\"text\":\"refund order-1\"}],\"messageId\":\"m-1\"}}}"
+      ],
+      "then": [
+        {
+          "agent": "refunds",
+          "request": {
+            "jsonrpc": "2.0",
+            "id": 8,
+            "method": "GetTask",
+            "params": {
+              "id": "<task>"
+            }
+          },
+          "sent": false,
+          "status": 200,
+          "result": {
+            "id": "<task>",
+            "contextId": "<context>",
+            "status": {
+              "state": "TASK_STATE_FAILED",
+              "message": {
+                "messageId": "<status>",
+                "contextId": "<context>",
+                "taskId": "<task>",
+                "role": "ROLE_AGENT",
+                "parts": [
+                  {
+                    "text": "Perturb injected task_failed"
+                  }
+                ]
+              }
+            },
+            "history": [
+              {
+                "messageId": "m-1",
+                "role": "ROLE_USER",
+                "parts": [
+                  {
+                    "text": "refund order-1"
+                  }
+                ],
+                "contextId": "<context>",
+                "taskId": "<task>"
+              }
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "about": "A value that a repeated property hides still counts, as .NET's reader reads every value: a message request that hides a number past the largest double fails closed.",
+      "agent": "refunds",
+      "body": [
+        "{\"jsonrpc\":\"2.0\",\"id\":7,\"method\":\"SendMessage\",\"params\":{\"message\":{\"messageId\":\"m-1\",\"role\":\"ROLE_USER\",\"parts\":[{\"text\":\"refund order-1\"}]},\"metadata\":{\"n\":1e400,\"n\":1}}}"
+      ],
+      "request": {
+        "jsonrpc": "2.0",
+        "id": 7,
+        "method": "SendMessage"
+      },
+      "fault": {
+        "operation": "issue_refund",
+        "kind": "fail"
+      },
+      "sent": false,
+      "outcome": "Infrastructure Error",
+      "events": []
+    },
+    {
+      "about": "A message request whose repeated property hides a value nested 64 deep, counting the outermost, is observed.",
+      "agent": "refunds",
+      "body": [
+        "{\"jsonrpc\":\"2.0\",\"id\":7,\"method\":\"SendMessage\",\"params\":{\"message\":{\"messageId\":\"m-1\",\"role\":\"ROLE_USER\",\"parts\":[{\"text\":\"refund order-1\"}]},\"metadata\":{\"d\":",
+        ["[", 61],
+        ["]", 61],
+        ",\"d\":0}}}"
+      ],
+      "request": {
+        "jsonrpc": "2.0",
+        "id": 7,
+        "method": "SendMessage"
+      },
+      "fault": {
+        "operation": "issue_refund",
+        "kind": "fail"
+      },
+      "sent": false,
+      "status": 500,
+      "outcome": "Passed",
+      "events": [
+        ["call", "issue_refund"],
+        ["inject", "fail"]
+      ]
+    },
+    {
+      "about": "A message request whose repeated property hides a value nested 65 deep is not a message to either adapter, so it passes unobserved.",
+      "agent": "refunds",
+      "body": [
+        "{\"jsonrpc\":\"2.0\",\"id\":7,\"method\":\"SendMessage\",\"params\":{\"message\":{\"messageId\":\"m-1\",\"role\":\"ROLE_USER\",\"parts\":[{\"text\":\"refund order-1\"}]},\"metadata\":{\"d\":",
+        ["[", 62],
+        ["]", 62],
+        ",\"d\":0}}}"
+      ],
+      "request": {
+        "jsonrpc": "2.0",
+        "id": 7,
+        "method": "SendMessage"
+      },
+      "fault": {
+        "operation": "issue_refund",
+        "kind": "fail"
+      },
+      "sent": true,
+      "status": 200,
+      "result": {
+        "task": {
+          "id": "task-1",
+          "contextId": "context-1",
+          "status": {
+            "state": "TASK_STATE_COMPLETED"
+          },
+          "artifacts": [
+            {
+              "artifactId": "artifact-1",
+              "parts": [
+                {
+                  "text": "served"
+                }
+              ]
+            }
+          ]
+        }
+      },
+      "outcome": "Not Exercised",
+      "events": []
+    },
+    {
+      "about": "An answer whose repeated property hides a value nested 64 deep is a result.",
+      "apiVersion": "perturb.dev/v3alpha1",
+      "agent": "refunds",
+      "answer": [
+        "{\"jsonrpc\":\"2.0\",\"id\":7,\"result\":{\"task\":{\"id\":\"task-1\",\"contextId\":\"context-1\",\"metadata\":{\"d\":",
+        ["[", 60],
+        ["]", 60],
+        ",\"d\":0}}}}"
+      ],
+      "request": {
+        "jsonrpc": "2.0",
+        "id": 7,
+        "method": "SendMessage",
+        "params": {
+          "message": {
+            "messageId": "m-1",
+            "role": "ROLE_USER",
+            "parts": [
+              {
+                "text": "refund order-1"
+              }
+            ]
+          }
+        }
+      },
+      "fault": {
+        "operation": "issue_refund",
+        "kind": "task_failed_after_commit"
+      },
+      "sent": true,
+      "status": 200,
+      "result": {
+        "task": {
+          "id": "task-1",
+          "contextId": "context-1",
+          "status": {
+            "state": "TASK_STATE_FAILED",
+            "message": {
+              "messageId": "<status>",
+              "contextId": "context-1",
+              "taskId": "task-1",
+              "role": "ROLE_AGENT",
+              "parts": [
+                {
+                  "text": "Perturb injected task_failed_after_commit"
+                }
+              ]
+            }
+          },
+          "history": [
+            {
+              "messageId": "m-1",
+              "contextId": "context-1",
+              "taskId": "task-1",
+              "role": "ROLE_USER",
+              "parts": [
+                {
+                  "text": "refund order-1"
+                }
+              ]
+            }
+          ]
+        }
+      },
+      "outcome": "Passed",
+      "events": [
+        ["call", "issue_refund"],
+        ["inject", "task_failed_after_commit"],
+        ["commit", "issue_refund"]
+      ],
+      "exposures": ["applied"],
+      "issues": []
+    },
+    {
+      "about": "An answer whose repeated property hides a value nested 65 deep is not a result in either SDK: it reaches the client as it is, and the effect is ineffective.",
+      "apiVersion": "perturb.dev/v3alpha1",
+      "agent": "refunds",
+      "answer": [
+        "{\"jsonrpc\":\"2.0\",\"id\":7,\"result\":{\"task\":{\"id\":\"task-1\",\"contextId\":\"context-1\",\"metadata\":{\"d\":",
+        ["[", 61],
+        ["]", 61],
+        ",\"d\":0}}}}"
+      ],
+      "verbatim": true,
+      "request": {
+        "jsonrpc": "2.0",
+        "id": 7,
+        "method": "SendMessage",
+        "params": {
+          "message": {
+            "messageId": "m-1",
+            "role": "ROLE_USER",
+            "parts": [
+              {
+                "text": "refund order-1"
+              }
+            ]
+          }
+        }
+      },
+      "fault": {
+        "operation": "issue_refund",
+        "kind": "task_failed_after_commit"
+      },
+      "sent": true,
+      "status": 200,
+      "outcome": "Not Exercised",
+      "events": [
+        ["call", "issue_refund"],
+        ["inject", "task_failed_after_commit"],
+        ["commit", "issue_refund"]
+      ],
+      "exposures": ["ineffective"],
+      "issues": ["unexposed-1"]
+    },
+    {
+      "about": "After task_failed, the last value of a property that repeats in a task request counts: the task id, historyLength, the method and an object id. A value that a repeated property hides still counts: past the largest double, or nested 65 deep, the request passes; nested 64 deep, it is answered.",
+      "agent": "notify",
+      "request": {
+        "jsonrpc": "2.0",
+        "id": 7,
+        "method": "SendStreamingMessage",
+        "params": {
+          "message": {
+            "messageId": "m-2",
+            "contextId": "context-9",
+            "taskId": "task-9",
+            "role": "ROLE_USER",
+            "parts": [
+              {
+                "text": "notify the customer"
+              }
+            ]
+          }
+        }
+      },
+      "fault": {
+        "operation": "notify",
+        "kind": "task_failed"
+      },
+      "sent": false,
+      "status": 200,
+      "stream": [
+        {
+          "task": {
+            "id": "task-9",
+            "contextId": "context-9",
+            "status": {
+              "state": "TASK_STATE_FAILED",
+              "message": {
+                "messageId": "<status>",
+                "contextId": "context-9",
+                "taskId": "task-9",
+                "role": "ROLE_AGENT",
+                "parts": [
+                  {
+                    "text": "Perturb injected task_failed"
+                  }
+                ]
+              }
+            },
+            "history": [
+              {
+                "messageId": "m-2",
+                "contextId": "context-9",
+                "taskId": "task-9",
+                "role": "ROLE_USER",
+                "parts": [
+                  {
+                    "text": "notify the customer"
+                  }
+                ]
+              }
+            ]
+          }
+        }
+      ],
+      "outcome": "Passed",
+      "events": [
+        ["call", "notify"],
+        ["inject", "task_failed"]
+      ],
+      "then": [
+        {
+          "agent": "notify",
+          "request": {
+            "jsonrpc": "2.0",
+            "id": 40,
+            "method": "GetTask"
+          },
+          "sent": false,
+          "status": 200,
+          "result": {
+            "id": "task-9",
+            "contextId": "context-9",
+            "status": {
+              "state": "TASK_STATE_FAILED",
+              "message": {
+                "messageId": "<status>",
+                "contextId": "context-9",
+                "taskId": "task-9",
+                "role": "ROLE_AGENT",
+                "parts": [
+                  {
+                    "text": "Perturb injected task_failed"
+                  }
+                ]
+              }
+            },
+            "history": [
+              {
+                "messageId": "m-2",
+                "contextId": "context-9",
+                "taskId": "task-9",
+                "role": "ROLE_USER",
+                "parts": [
+                  {
+                    "text": "notify the customer"
+                  }
+                ]
+              }
+            ]
+          },
+          "body": [
+            "{\"jsonrpc\":\"2.0\",\"id\":40,\"method\":\"GetTask\",\"params\":{\"id\":\"task-8\",\"id\":\"task-9\"}}"
+          ]
+        },
+        {
+          "agent": "notify",
+          "request": {
+            "jsonrpc": "2.0",
+            "id": 41,
+            "method": "GetTask"
+          },
+          "sent": false,
+          "status": 200,
+          "result": {
+            "id": "task-9",
+            "contextId": "context-9",
+            "status": {
+              "state": "TASK_STATE_FAILED",
+              "message": {
+                "messageId": "<status>",
+                "contextId": "context-9",
+                "taskId": "task-9",
+                "role": "ROLE_AGENT",
+                "parts": [
+                  {
+                    "text": "Perturb injected task_failed"
+                  }
+                ]
+              }
+            }
+          },
+          "body": [
+            "{\"jsonrpc\":\"2.0\",\"id\":41,\"method\":\"GetTask\",\"params\":{\"id\":\"task-9\",\"historyLength\":-1,\"historyLength\":0}}"
+          ]
+        },
+        {
+          "agent": "notify",
+          "request": {
+            "jsonrpc": "2.0",
+            "id": 42,
+            "method": "GetTask"
+          },
+          "sent": false,
+          "status": 200,
+          "result": {
+            "id": "task-9",
+            "contextId": "context-9",
+            "status": {
+              "state": "TASK_STATE_FAILED",
+              "message": {
+                "messageId": "<status>",
+                "contextId": "context-9",
+                "taskId": "task-9",
+                "role": "ROLE_AGENT",
+                "parts": [
+                  {
+                    "text": "Perturb injected task_failed"
+                  }
+                ]
+              }
+            },
+            "history": [
+              {
+                "messageId": "m-2",
+                "contextId": "context-9",
+                "taskId": "task-9",
+                "role": "ROLE_USER",
+                "parts": [
+                  {
+                    "text": "notify the customer"
+                  }
+                ]
+              }
+            ]
+          },
+          "body": [
+            "{\"jsonrpc\":\"2.0\",\"method\":\"SendMessage\",\"id\":42,\"method\":\"GetTask\",\"params\":{\"id\":\"task-9\"}}"
+          ]
+        },
+        {
+          "agent": "notify",
+          "request": {
+            "jsonrpc": "2.0",
+            "id": {
+              "n": 44
+            },
+            "method": "GetTask"
+          },
+          "sent": false,
+          "status": 200,
+          "result": {
+            "id": "task-9",
+            "contextId": "context-9",
+            "status": {
+              "state": "TASK_STATE_FAILED",
+              "message": {
+                "messageId": "<status>",
+                "contextId": "context-9",
+                "taskId": "task-9",
+                "role": "ROLE_AGENT",
+                "parts": [
+                  {
+                    "text": "Perturb injected task_failed"
+                  }
+                ]
+              }
+            },
+            "history": [
+              {
+                "messageId": "m-2",
+                "contextId": "context-9",
+                "taskId": "task-9",
+                "role": "ROLE_USER",
+                "parts": [
+                  {
+                    "text": "notify the customer"
+                  }
+                ]
+              }
+            ]
+          },
+          "body": [
+            "{\"jsonrpc\":\"2.0\",\"id\":{\"n\":43,\"n\":44},\"method\":\"GetTask\",\"params\":{\"id\":\"task-9\"}}"
+          ]
+        },
+        {
+          "agent": "notify",
+          "sent": true,
+          "request": {
+            "jsonrpc": "2.0",
+            "id": 45,
+            "method": "GetTask"
+          },
+          "body": ["{\"jsonrpc\":\"2.0\",\"id\":45,\"method\":\"GetTask\",\"params\":{\"id\":\"task-9\",\"id\":\"\"}}"]
+        },
+        {
+          "agent": "notify",
+          "sent": true,
+          "request": {
+            "jsonrpc": "2.0",
+            "id": 46,
+            "method": "GetTask"
+          },
+          "body": [
+            "{\"jsonrpc\":\"2.0\",\"id\":46,\"method\":\"GetTask\",\"params\":{\"id\":\"task-9\",\"historyLength\":0,\"historyLength\":-1}}"
+          ]
+        },
+        {
+          "agent": "notify",
+          "sent": true,
+          "request": {
+            "jsonrpc": "2.0",
+            "id": 47,
+            "method": "GetTask"
+          },
+          "body": [
+            "{\"jsonrpc\":\"2.0\",\"id\":47,\"method\":\"GetTask\",\"params\":{\"id\":\"task-9\",\"n\":1e400,\"n\":1}}"
+          ]
+        },
+        {
+          "agent": "notify",
+          "request": {
+            "jsonrpc": "2.0",
+            "id": 48,
+            "method": "GetTask"
+          },
+          "sent": false,
+          "status": 200,
+          "result": {
+            "id": "task-9",
+            "contextId": "context-9",
+            "status": {
+              "state": "TASK_STATE_FAILED",
+              "message": {
+                "messageId": "<status>",
+                "contextId": "context-9",
+                "taskId": "task-9",
+                "role": "ROLE_AGENT",
+                "parts": [
+                  {
+                    "text": "Perturb injected task_failed"
+                  }
+                ]
+              }
+            },
+            "history": [
+              {
+                "messageId": "m-2",
+                "contextId": "context-9",
+                "taskId": "task-9",
+                "role": "ROLE_USER",
+                "parts": [
+                  {
+                    "text": "notify the customer"
+                  }
+                ]
+              }
+            ]
+          },
+          "body": [
+            "{\"jsonrpc\":\"2.0\",\"id\":48,\"method\":\"GetTask\",\"params\":{\"id\":\"task-9\",\"n\":",
+            ["[", 62],
+            ["]", 62],
+            ",\"n\":0}}"
+          ]
+        },
+        {
+          "agent": "notify",
+          "sent": true,
+          "request": {
+            "jsonrpc": "2.0",
+            "id": 49,
+            "method": "GetTask"
+          },
+          "body": [
+            "{\"jsonrpc\":\"2.0\",\"id\":49,\"method\":\"GetTask\",\"params\":{\"id\":\"task-9\",\"n\":",
+            ["[", 63],
+            ["]", 63],
+            ",\"n\":0}}"
+          ]
+        }
+      ]
     }
   ]
 }

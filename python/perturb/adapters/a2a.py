@@ -87,6 +87,9 @@ _LEGACY = frozenset({"message/send", "message/stream"})
 _TASK_FAILED = "task_failed"
 _AFTER_COMMIT = "task_failed_after_commit"
 
+# The methods that ask a remote agent about a task, in protocol 1.0.
+_TASK_METHODS = frozenset({"GetTask", "CancelTask", "SubscribeToTask"})
+
 
 # The message in flight in this async context. The task_failed handlers check it;
 # task_failed_after_commit marks it with the injection's attempt and rule, and the
@@ -210,7 +213,8 @@ class WireTransport(Generic[Req, Resp]):
     more than 4300 digits or a number beyond a double) to one of the agents ends the
     arm as Infrastructure Error. A request nested more than 64 arrays and objects
     deep is not read. Every other request, response and
-    stream passes unobserved, including the agent card and the task methods. A
+    stream passes unobserved, including the agent card and the task methods,
+    except for a task that a fault failed (below). A
     message's response, including the whole event stream of a streaming message, is
     read before it is returned, so a write's commit probe runs after the remote agent
     has answered.
@@ -240,6 +244,18 @@ class WireTransport(Generic[Req, Resp]):
     client unchanged, when the message was not sent, the agent answered anything
     else, or a later rule or the exchange ended the call. A streaming message gets
     either failed task as a stream of one event.
+
+    The transport keeps each task that it answered as failed, so that the agent's
+    answers about it agree with the fault. A ``GetTask``, ``CancelTask`` or
+    ``SubscribeToTask`` request of protocol 1.0 for that task id, to the same agent,
+    is not sent and is answered as the A2A Python SDK's server answers about a
+    failed task: ``GetTask`` with the task, without its history when the request's
+    ``historyLength`` is 0; ``CancelTask`` with the JSON-RPC error -32002, ``Task
+    cannot be canceled``; and ``SubscribeToTask`` with the JSON-RPC error -32004,
+    ``Task <id> is in terminal state: TASK_STATE_FAILED``. These answers are not
+    invocations and record nothing.
+    A ``GetTask`` whose ``historyLength`` is not an integer from 0 to 2**31 - 1,
+    and a request read as a message request would not be, passes to the agent.
     """
 
     def __init__(
@@ -287,13 +303,24 @@ class WireTransport(Generic[Req, Resp]):
         self._commits = commits
         self._fixtures = fixtures
         self._agent = label(agent)
+        # The tasks answered as failed, by agent and task id.
+        self._failed: dict[tuple[tuple[str, str, int, str], str], dict[str, Any]] = {}
 
     async def handle_async_request(self, request: Req) -> Resp:
         real: Any = request
         endpoint = _try_endpoint(str(real.url))
         name = None if endpoint is None else self._endpoints.get(endpoint)
-        message = None if name is None else await _message(real)
-        if name is None or message is None:
+        if endpoint is None or name is None:
+            return await self._inner.handle_async_request(request)
+        asked = await _task_request(real)
+        if asked is not None:
+            rpc_id, method, task_id, history = asked
+            failed = self._failed.get((endpoint, task_id))
+            if failed is None:
+                return await self._inner.handle_async_request(request)
+            return cast(Resp, _about(real, rpc_id, method, failed, history))
+        message = await _message(real)
+        if message is None:
             return await self._inner.handle_async_request(request)
         if message == "batch":
             raise self._port.defect(
@@ -343,9 +370,10 @@ class WireTransport(Generic[Req, Resp]):
                     request=request,
                 ) from None
             if fault.kind == _TASK_FAILED:
-                return cast(
-                    Resp, _reply(real, rpc_id, method, _failed(sent, _TASK_FAILED))
-                )
+                result = _failed(sent, _TASK_FAILED)
+                reply = _reply(real, rpc_id, method, result)
+                self._failed[endpoint, result["task"]["id"]] = result["task"]
+                return cast(Resp, reply)
             return cast(
                 Resp,
                 lib.Response(
@@ -360,7 +388,9 @@ class WireTransport(Generic[Req, Resp]):
         if ids is None:
             self._session.expose(*flight.after, False)
             return response
-        failed = _reply(real, rpc_id, method, _failed(sent, _AFTER_COMMIT, *ids))
+        result = _failed(sent, _AFTER_COMMIT, *ids)
+        failed = _reply(real, rpc_id, method, result)
+        self._failed[endpoint, result["task"]["id"]] = result["task"]
         self._session.expose(*flight.after, True)
         return cast(Resp, failed)
 
@@ -446,27 +476,13 @@ async def _message(
     The body is read as .NET reads it: UTF-8 without a byte order mark, any byte
     that is not UTF-8 standing for a lone surrogate, without NaN or Infinity, at
     most ``_DEPTH`` deep."""
-    if getattr(request, "method", None) != "POST":
-        return None
-    try:
-        body = json.loads(
-            (await request.aread()).decode("utf-8", "surrogateescape"),
-            parse_constant=_constant,
-            parse_int=_integer,
-            parse_float=_real,
-        )
-    except (ValueError, RecursionError):
-        return None
-    if not _within(body, _DEPTH):
-        return None
+    body = await _body(request)
     if isinstance(body, list):
-        sends = any(
-            isinstance(m, Mapping) and m.get("method") in _SENDS | _LEGACY for m in body
-        )
+        sends = any(_method(m) in _SENDS | _LEGACY for m in body)
         return "batch" if sends else None
     if not isinstance(body, Mapping):
         return None
-    method = body.get("method")
+    method = _method(body)
     if method in _LEGACY:
         return "legacy"
     if method not in _SENDS or "id" not in body:
@@ -476,6 +492,77 @@ async def _message(
     params = body.get("params")
     message = params.get("message") if isinstance(params, Mapping) else None
     return body["id"], method, dict(message) if isinstance(message, Mapping) else {}
+
+
+def _method(message: object) -> str | None:
+    """The method of a JSON-RPC request, when it is a string."""
+    method = message.get("method") if isinstance(message, Mapping) else None
+    return method if isinstance(method, str) else None
+
+
+async def _body(request: Any) -> object:
+    """The JSON body of a POST request, read as .NET reads it: UTF-8 without a
+    byte order mark, any byte that is not UTF-8 standing for a lone surrogate,
+    without NaN or Infinity, at most ``_DEPTH`` deep, the last value of a repeated
+    property counting; otherwise None."""
+    if getattr(request, "method", None) != "POST":
+        return None
+    try:
+        body = json.loads(
+            (await request.aread()).decode("utf-8", "surrogateescape"),
+            object_pairs_hook=_object,
+            parse_constant=_constant,
+            parse_int=_integer,
+            parse_float=_real,
+        )
+    except (ValueError, RecursionError):
+        return None
+    return body if _within(body, _DEPTH) else None
+
+
+async def _task_request(request: Any) -> tuple[object, str, str, int | None] | None:
+    """The id, method, task id and history length of a request about a task, or
+    None. Its JSON-RPC id must be one that both SDKs can write back, its task id a
+    non-empty string of Unicode text, and a GetTask's ``historyLength``, when
+    stated, an integer from 0 to 2**31 - 1."""
+    body = await _body(request)
+    method = _method(body)
+    if (
+        not isinstance(body, Mapping)
+        or method not in _TASK_METHODS
+        or "id" not in body
+        or not _writable(body)
+    ):
+        return None
+    params = body.get("params")
+    task = _id(params.get("id")) if isinstance(params, Mapping) else None
+    if task is None or method is None:
+        return None
+    history = cast(Mapping[str, Any], params).get("historyLength")
+    if method != "GetTask":
+        history = None
+    elif history is not None and not (type(history) is int and 0 <= history < 2**31):
+        return None
+    return body["id"], method, task, history
+
+
+def _about(
+    request: Any, rpc_id: object, method: str, task: dict[str, Any], history: int | None
+) -> Any:
+    """What the A2A Python SDK's server answers about a failed task. GetTask gets
+    the task, without its history, which holds one message, when historyLength is
+    0; the others get the SDK's errors without their ErrorInfo data."""
+    if method == "GetTask":
+        result = {k: v for k, v in task.items() if k != "history" or history != 0}
+        reply: dict[str, object] = {"result": result}
+    elif method == "CancelTask":
+        reply = {"error": {"code": -32002, "message": "Task cannot be canceled"}}
+    else:
+        message = f"Task {task['id']} is in terminal state: TASK_STATE_FAILED"
+        reply = {"error": {"code": -32004, "message": message}}
+    return _library(request).Response(
+        200, json={"jsonrpc": "2.0", "id": rpc_id, **reply}, request=request
+    )
 
 
 async def _whole(request: object, response: Resp) -> Resp:
@@ -583,13 +670,40 @@ def _number(text: str) -> object:
 _DEPTH = 64
 
 
+class _Object(dict[str, object]):
+    """A JSON object that states a property more than once. Its last value counts,
+    in its first place, as in both SDKs' readers; ``shadowed`` keeps the earlier
+    values, which .NET's reader also checks for depth and writing."""
+
+    __slots__ = ("shadowed",)
+
+    def __init__(self, pairs: list[tuple[str, object]]) -> None:
+        super().__init__(pairs)
+        last = {key: i for i, (key, _) in enumerate(pairs)}
+        self.shadowed = [v for i, (key, v) in enumerate(pairs) if last[key] != i]
+
+
+def _object(pairs: list[tuple[str, object]]) -> dict[str, object]:
+    value = dict(pairs)
+    return value if len(value) == len(pairs) else _Object(pairs)
+
+
+def _stated(item: dict[str, object]) -> Iterable[object]:
+    """Every value that a JSON object states, those that a repeated property hides
+    too."""
+    if isinstance(item, _Object):
+        return [*item.values(), *item.shadowed]
+    return item.values()
+
+
 def _within(value: object, depth: int) -> bool:
-    """Whether the JSON value nests at most ``depth`` arrays and objects."""
+    """Whether the JSON value nests at most ``depth`` arrays and objects, counting
+    the values that a repeated property hides."""
     pending = [(value, 1)]
     while pending:
         item, level = pending.pop()
         if isinstance(item, dict):
-            children: Iterable[object] = item.values()
+            children: Iterable[object] = _stated(item)
         elif isinstance(item, list):
             children = item
         else:
@@ -630,7 +744,8 @@ def _real(text: str) -> object:
 
 def _writable(value: object) -> bool:
     """Whether both SDKs can write the JSON value back: every string and key
-    Unicode text, and every number one that Python reads exactly or finitely."""
+    Unicode text, and every number one that Python reads exactly or finitely,
+    counting the values that a repeated property hides."""
     pending = [value]
     while pending:
         item = pending.pop()
@@ -638,7 +753,7 @@ def _writable(value: object) -> bool:
             return False
         if isinstance(item, dict):
             pending.extend(item.keys())
-            pending.extend(item.values())
+            pending.extend(_stated(item))
         elif isinstance(item, list):
             pending.extend(item)
     return True
@@ -664,7 +779,12 @@ def _remote(response: object) -> tuple[str | None, str | None] | None:
     results: list[object] = []
     for body in bodies:
         try:
-            reply = json.loads(body, parse_constant=_constant, parse_int=_number)
+            reply = json.loads(
+                body,
+                object_pairs_hook=_object,
+                parse_constant=_constant,
+                parse_int=_number,
+            )
         except (ValueError, RecursionError):
             return None
         if not _within(reply, _DEPTH):

@@ -1805,6 +1805,51 @@ def a2a_server(
     return answer_for
 
 
+def named(value: object, names: dict[str, object]) -> object:
+    """The value with each string in angle brackets replaced by the id bound to
+    that name."""
+    if isinstance(value, str) and value in names:
+        return names[value]
+    if isinstance(value, dict):
+        return {k: named(v, names) for k, v in value.items()}
+    if isinstance(value, list):
+        return [named(v, names) for v in value]
+    return value
+
+
+async def a2a_then(
+    http: httpx.AsyncClient, case: dict, sent: list[object], names: dict[str, object]
+) -> list[dict[str, object]]:
+    """What happened to each of the case's later requests: whether the server
+    received it and, when it did not, what the adapter answered."""
+    seen = []
+    for step in case.get("then", []):
+        before = len(sent)
+        body = (
+            a2a_text(step["body"]).encode("latin-1")
+            if "body" in step
+            else json.dumps(named(step["request"], names)).encode()
+        )
+        record: dict[str, object] = {}
+        try:
+            response = await http.post(
+                f"http://agents.test/{step['agent']}",
+                content=body,
+                headers={"content-type": "application/json"},
+            )
+        except Exception:  # noqa: BLE001 - the server's answer is not stated
+            response = None
+        record["sent"] = len(sent) > before
+        if not record["sent"] and response is not None:
+            record["status"] = response.status_code
+            reply = json.loads(response.text)
+            assert reply["id"] == step["request"]["id"]
+            key = "rpcError" if "error" in reply else "result"
+            record[key] = reply["error" if key == "rpcError" else "result"]
+        seen.append(record)
+    return seen
+
+
 def stream_results(response: httpx.Response, rpc_id: object) -> list[object]:
     results = []
     for event in response.text.split("\n\n"):
@@ -1884,7 +1929,12 @@ def test_a2a_wire_faults_meet_agent_messages_as_the_conformance_file_says(case):
                         seen["rpcError"] = reply["error"]
                     else:
                         seen["result"] = reply["result"]
-        seen["sent"] = bool(sent)
+            seen["sent"] = bool(sent)
+            names: dict[str, object] = {}
+            if "then" in case:
+                for key in ("result", "rpcError", "stream"):
+                    bound(case.get(key), seen.get(key), names)
+            seen["then"] = await a2a_then(http, case, sent, names)
         got.append(seen)
         return {"done": 1}
 
@@ -1919,8 +1969,16 @@ def test_a2a_wire_faults_meet_agent_messages_as_the_conformance_file_says(case):
     assert seen.get("error") == case.get("error")
     verbatim = a2a_text(case["answer"]) if case.get("verbatim") else None
     assert seen.get("body") == verbatim
+    names: dict[str, object] = {}
     for key in ("result", "rpcError", "stream"):
-        assert bound(case.get(key), seen.get(key), {}), (key, seen.get(key))
+        assert bound(case.get(key), seen.get(key), names), (key, seen.get(key))
+    then = case.get("then", [])
+    assert len(seen["then"]) == len(then)
+    for step, record in zip(then, seen["then"], strict=True):
+        assert record["sent"] is step["sent"], step
+        assert record.get("status") == step.get("status"), (step, record)
+        for key in ("result", "rpcError"):
+            assert bound(step.get(key), record.get(key), names), (step, record)
 
 
 def test_a2a_wire_transport_checks_its_agents_probes_and_fixtures():
@@ -2090,6 +2148,186 @@ def test_a_task_failed_after_commit_records_whether_the_client_saw_it(
     assert bool(messages) is sent
     # Nothing the client received says that the agent failed the task.
     assert "TASK_STATE_FAILED" not in json.dumps(replies)
+
+
+@pytest.mark.parametrize("kind", ["task_failed", "task_failed_after_commit"])
+def test_the_a2a_sdk_reads_a_task_that_a_fault_failed_as_a_task_the_agent_failed(kind):
+    """Through WireTransport, the A2A SDK's client reads a task that the fault
+    failed as the A2A SDK's server answers about a task that the agent itself
+    failed, while the agent knows the task as it is: completed, or not at all."""
+    from a2a.client import ClientConfig, create_client
+    from a2a.server.request_handlers import DefaultRequestHandler
+    from a2a.server.routes import create_jsonrpc_routes
+    from a2a.server.tasks import InMemoryTaskStore
+    from a2a.types import (
+        AgentCapabilities,
+        AgentCard,
+        AgentInterface,
+        AgentSkill,
+        CancelTaskRequest,
+        GetTaskRequest,
+        Message,
+        Part,
+        Role,
+        SendMessageRequest,
+        SubscribeToTaskRequest,
+        TaskState,
+    )
+    from a2a.utils.errors import A2AError
+    from refund_agent import AGENTS, Delegate
+    from starlette.applications import Starlette
+
+    url = f"{AGENTS}/refunds"
+    card = AgentCard(
+        name="refunds",
+        description="Issues a refund.",
+        version="1.0.0",
+        supported_interfaces=[
+            AgentInterface(url=url, protocol_binding="JSONRPC", protocol_version="1.0")
+        ],
+        capabilities=AgentCapabilities(streaming=True),
+        default_input_modes=["text/plain"],
+        default_output_modes=["text/plain"],
+        skills=[
+            AgentSkill(
+                id="issue_refund",
+                name="issue_refund",
+                description="Issues a refund.",
+                tags=["refunds"],
+            )
+        ],
+    )
+    ledger: list[str] = []
+    seen: list[dict[str, object]] = []
+
+    async def issue_refund(order_id: str, amount_cents: int) -> str:
+        ledger.append(order_id)
+        return "refunded"
+
+    async def send(client, text: str) -> str:
+        request = SendMessageRequest(
+            message=Message(
+                message_id="m-1", role=Role.ROLE_USER, parts=[Part(text=text)]
+            )
+        )
+        tasks = [
+            r.task.id async for r in client.send_message(request) if r.HasField("task")
+        ]
+        return tasks[0]
+
+    async def observe(client, task: str) -> tuple[object, ...]:
+        """The state and history that GetTask reads, and what CancelTask and
+        SubscribeToTask raise, with the task id as <task>."""
+
+        async def error(call) -> tuple[str, str] | None:
+            try:
+                await call()
+            except A2AError as raised:
+                return type(raised).__name__, str(raised).replace(task, "<task>")
+            return None
+
+        async def subscribe() -> None:
+            async for _ in client.subscribe(SubscribeToTaskRequest(id=task)):
+                pass
+
+        found = await error(lambda: client.get_task(GetTaskRequest(id=task)))
+        if found is not None:
+            return (found,)
+        whole = await client.get_task(GetTaskRequest(id=task))
+        short = await client.get_task(GetTaskRequest(id=task, history_length=0))
+        return (
+            TaskState.Name(whole.status.state),
+            len(whole.history),
+            len(short.history),
+            await error(lambda: client.cancel_task(CancelTaskRequest(id=task))),
+            await error(subscribe),
+        )
+
+    async def scenario(session):
+        ledger.clear()
+        handler = DefaultRequestHandler(
+            agent_executor=Delegate(issue_refund),
+            task_store=InMemoryTaskStore(),
+            agent_card=card,
+        )
+        app = Starlette(routes=create_jsonrpc_routes(handler, "/agents/refunds"))
+        wire = A2AWireTransport(
+            session,
+            httpx.ASGITransport(app=app),
+            agents={url: "issue_refund"},
+            commits={"issue_refund": lambda: len(ledger)},
+        )
+        config = {"streaming": True}
+        async with (
+            httpx.AsyncClient(transport=wire) as through,
+            httpx.AsyncClient(transport=httpx.ASGITransport(app=app)) as direct,
+        ):
+            client = await create_client(
+                card, ClientConfig(httpx_client=through, **config)
+            )
+            agent = await create_client(
+                card, ClientConfig(httpx_client=direct, **config)
+            )
+            refund = json.dumps({"order_id": "order-1", "amount_cents": 3500})
+            task = await send(client, refund)
+            # A task that the agent itself fails: its text is not the tool's arguments.
+            rejected = await send(agent, "refund order-1")
+            seen.append(
+                {
+                    "client": await observe(client, task),
+                    "agent": await observe(agent, task),
+                    "failed": await observe(agent, rejected),
+                    "refunds": len(ledger),
+                }
+            )
+        return {"done": 1}
+
+    plan = replace(PLAN, faults=(Fault("issue_refund", kind),), api_version=V3)
+    control, treated = asyncio.run(
+        run(
+            plan,
+            scenario,
+            target="adapters",
+            operations=A2A_CASES["operations"],
+            interventions=A2A,
+        )
+    ).results
+    after = kind == "task_failed_after_commit"
+    assert [e.kind for e in treated.events] == ["call", "inject"] + ["commit"] * after
+    failed = (
+        "TASK_STATE_FAILED",
+        1,
+        0,
+        ("TaskNotCancelableError", "Task cannot be canceled"),
+        (
+            "UnsupportedOperationError",
+            "Task <task> is in terminal state: TASK_STATE_FAILED",
+        ),
+    )
+    completed = (
+        "TASK_STATE_COMPLETED",
+        1,
+        0,
+        ("TaskNotCancelableError", "Task cannot be canceled"),
+        (
+            "UnsupportedOperationError",
+            "Task <task> is in terminal state: TASK_STATE_COMPLETED",
+        ),
+    )
+    _, treatment = seen
+    # The agent's own failure, which the fault imitates.
+    assert treatment["failed"] == failed
+    assert treatment["client"] == failed
+    # The agent knows otherwise: the write ran and completed, or never arrived.
+    if after:
+        assert treatment["agent"] == completed
+        assert treatment["refunds"] == 1
+    else:
+        assert treatment["agent"] == (("TaskNotFoundError", "Task not found"),)
+        assert treatment["refunds"] == 0
+    # Without a fault, the client and the agent agree.
+    assert seen[0]["client"] == seen[0]["agent"] == completed
+    assert control.outcome == "Passed"
 
 
 def test_two_task_failed_after_commit_rules_cannot_meet_on_one_call():

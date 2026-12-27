@@ -714,6 +714,78 @@ Limits:
 
 Next test: #39, a later slice. Observe the A2A task methods, so that a fixed orchestrator can reconcile through `GetTask` and an injected failure stays consistent with what `GetTask` answers. Then `task_canceled` and `task_input_required`.
 
+1.16, fourth slice (#39, theme 8, slice C): task methods that agree with a failed A2A task ([ADR 0033](adr/0033-task-methods-agree.md), [review](reviews/1.16.0.md#task-methods-that-agree-with-a-failed-task-39-slice-c)).
+
+Measured first:
+- Through `WireTransport`, the a2a-sdk 1.4.1 client and server contradicted the fault:
+  - after `task_failed_after_commit`, `get_task` read `TASK_STATE_COMPLETED` and `subscribe` raised `Task <id> is in terminal state: TASK_STATE_COMPLETED`;
+  - after `task_failed`, `get_task` raised `TaskNotFoundError`.
+- The a2a-sdk server answers `SubscribeToTask` about a finished task with a JSON error, not an event stream. It reads a `historyLength` of `"1"` or `1.0` as 1, as protobuf's JSON mapping does. Its errors carry an `ErrorInfo` whose metadata is empty.
+- The A2A .NET server answers with the same codes and other messages, and keeps no history for the host's delegate tasks.
+
+Decision:
+- Each adapter remembers, for its arm, the tasks it answered as failed, by agent endpoint and task id.
+- It answers the protocol 1.0 requests `GetTask`, `CancelTask` and `SubscribeToTask` about them without sending them, as the Python SDK's server answers about a task its agent failed. These answers record nothing.
+- Requests are read with the message reader. A `historyLength` that is not a JSON integer from 0 to 2^31 - 1 passes to the agent, and so does a request about another task or to another agent, or with another method.
+- Python no longer raises `TypeError` on a `method` that is not a string.
+
+Exit test, through the SDKs' own clients:
+- Python, `test_the_a2a_sdk_reads_a_task_that_a_fault_failed_as_a_task_the_agent_failed`, for both kinds:
+  - through the adapter, the client reads exactly what the same server answers about a task that its agent rejected;
+  - asked directly, the agent says completed with one refund, or not found with none;
+  - in the control arm, the client and the agent agree that the task completed.
+- .NET, `RefundAgent --test-tasks`, run by `conformance/adapters.py`: the client reads `Failed`, `TaskNotCancelable` and `UnsupportedOperation`, the state and codes of the agent's own failure. The agent says `Completed` or `TaskNotFound`.
+- With the previous adapters both fail. The Python client reads `TaskNotFoundError` and `TASK_STATE_COMPLETED`, and the .NET check stops at `agreement`.
+
+Finding: a task method that agrees with the failure cannot reveal the commit. The 2.0 roadmap's exit test said that the fixed orchestrator reconciles through `GetTask`. Against a consistent failure, that orchestrator reads the task as failed and refunds again. Slice A's hosts reconcile through `refund_status`, the only way that works, and the roadmap now says so.
+
+Vectors: [`conformance/a2a-wire.json`](../conformance/a2a-wire.json) gains an optional `then`: requests sent after the first, through the same adapter. It also gains four cases, 43 in all:
+- after `task_failed`: answered requests, and requests that pass for another task or agent;
+- after `task_failed` on a streaming message: `SubscribeToTask`, `-0`, the 64- and 65-deep boundary, and thirteen requests that pass;
+- after `task_failed_after_commit`: all three methods, and another agent;
+- after a `task_failed_after_commit` that changed nothing: a `GetTask` that passes.
+
+With the previous adapters, the three cases whose requests the adapter answers fail in both suites.
+
+Review: the code review of this slice found that the SDKs read a property that repeats in a request differently.
+- Python's reader kept the last value and checked only it. .NET's reader checks every repetition for depth and for writing.
+  - So a request that hid a number past the largest double, or a value nested 65 deep, behind a later value was a task request or an observed message in Python and passed or failed closed in .NET.
+  - The reviewer ran both readers on two such `GetTask` bodies: Python returned a task request, and .NET returned none.
+- .NET's `task_failed` threw `ArgumentException` on a message that repeats a property, because it parsed the message into a node. It also wrote an id that repeats a property back with every repetition.
+- Both now read the last value, in the place of its first, and count the hidden values toward the depth and the writing. Python keeps the hidden values beside the object, and .NET builds the echoed message and the id from their last values. An answer's hidden values count toward its depth in both.
+- Seven more cases pin it, 50 in all: a message echo and an object id, a message request and an answer each on both sides of the depth boundary, a hidden number past the largest double, and task requests whose task id, `historyLength`, method or object id repeat.
+- Without the fix, four cases fail in Python and two in .NET.
+
+Negative controls: 31 new mutation controls, all caught.
+- 17 Python controls in `A2A`, run by `check_adapters`.
+- 14 C# controls in `check_dotnet`, caught by `A2AWireTests`.
+- They cover:
+  - the memory after each kind, and the endpoint in its key;
+  - the method set, and the method that is not a string;
+  - the history cut, and the bounds and type of `historyLength`;
+  - the writability and id checks;
+  - both error answers;
+  - the hidden values in the request's and the answer's readers, in the depth and the writing, and the last-value echo and ids in .NET.
+- Two Python anchors moved: one to the shared body reader, one to the answer's reader.
+
+That makes 334 in total (169 Python, 165 C#).
+
+Tests: 1,067 Python core, 323 agents tests (2 of them real-client tests), 1,034 C# core, 211 C# Extensions.AI, and `RefundAgent --test-tasks`.
+
+CI: on macOS, the run of `be27cbc` failed the baseline of `check_http_dotnet`, slice B's C# controls, before any control ran. The scratch copy's restore named the projects that `Perturb.Extensions.AI.Tests` reaches through `Perturb.Extensions.AI` by their resolved `/private/var` paths, the build used `/var`, and the tests compiled without Perturb's types. `check_dotnet`, whose tests reference Perturb directly, passed. The scratch root is now resolved, as `check_adapters`' already was; only CI runs macOS, so its next run is the test. The same run passed on Ubuntu and on Windows (56 minutes).
+
+Qualification: `python scripts/qualify.py` passed in 2,941 seconds in a fresh Windows copy (CPython 3.13.17, .NET SDK 10.0.405); all 334 mutation controls were caught.
+
+No live model ran, and no money or message moved.
+
+Limits:
+- Only `GetTask`, `CancelTask` and `SubscribeToTask` of JSON-RPC protocol 1.0 are answered. `ListTasks`, the push notification methods, the other bindings and protocol 0.3 reach the agent.
+- A `historyLength` of `"1"` or `1.0` passes to the agent, although the Python SDK's server reads it as 1.
+- The answers' messages are the Python SDK's. A .NET server words the same codes differently.
+- A message that continues a failed task reaches the agent.
+
+Next test: [#43](https://github.com/yoichiozaki/perturb/issues/43), the MCP wire adapters reading requests as the A2A ones now do, repeated properties included. Then #39, a later slice: either MCP session eviction that persists until the client re-initializes, or `task_canceled` and `task_input_required`.
+
 ## Resume here
 
 1. Read [AGENTS.md](../AGENTS.md), the [known limitations](known-limitations.md), the [1.0.0 reviews](reviews/1.0.0.md) and the review logs for [1.1](reviews/1.1.0.md), [1.2](reviews/1.2.0.md), [1.3](reviews/1.3.0.md), [1.4](reviews/1.4.0.md), [1.5](reviews/1.5.0.md), [1.6](reviews/1.6.0.md), [1.7](reviews/1.7.0.md), [1.8](reviews/1.8.0.md), [1.9](reviews/1.9.0.md), [1.10](reviews/1.10.0.md), [1.11](reviews/1.11.0.md), [1.12](reviews/1.12.0.md), [1.14](reviews/1.14.0.md), [1.15](reviews/1.15.0.md) and [1.16](reviews/1.16.0.md), and the [2.0 roadmap review](reviews/2.0.0-roadmap.md).
