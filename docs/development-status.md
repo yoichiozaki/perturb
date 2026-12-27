@@ -542,13 +542,15 @@ Code review (a separate reviewer, before the commit) found three forged records 
 - A release passed by a call's own delay cleared the readers' record of an unproven applied deferral, so a forged `applied` was accepted. Transitions no longer count for `R-ATTEMPT-2`, in the runtimes or the readers; a transition during a hold always comes with the mark or the other call's event that made it, so no run changes (`defer-applied-by-release`, on the new `defer-and-delay` run).
 - The `time-backwards` forgery now changes a mark after a commit, because the still clock refused the earlier one too and its mutation control survived.
 
+CI: the qualification run of the #32 commit was cancelled on Windows at its 45-minute timeout, in `conformance/adapters.py`; the mutation gate had taken 30 of those minutes (16 Python, 14 C#). The two halves now run side by side and the job timeout is 75 minutes. Stopping each Python mutant at its first failing test was tried and dropped: the first failure of a caught mutant can be an exception other than an assertion, which the gate requires.
+
 Negative controls: `reconcile-v1.json` above, and 51 new mutation controls, all caught (25 Python, 26 C#: begin and end rules, covering, the clock limit, the wait refusals, the recorded time, every reader replay rule including the delay's releases and end, the still clock and the struck call, transitions left out of deferrals, the parser's domain and chance rules, the fixed agent's back-off, and the C# `time` converter), 223 in total (110 Python, 113 C#). Making a runtime's deferral count transitions again is an equivalent mutant, so it has no control.
 
 Tests: 1,067 Python, 994 C#. The HTML report labels transitions and shows the time; its script hash in the content security policy changed.
 
 No live model ran, and no money or message moved.
 
-Qualification: QUALIFIED
+Qualification: `python scripts/qualify.py` passed in 2,801 seconds in a fresh Windows copy (CPython 3.13.17, .NET SDK 10.0.405), with the mutation halves side by side; all 223 mutation controls were caught.
 
 Limits:
 - Waits outside operations are refused while other tasks can run; a discrete-event scheduler for gather members and spawned tasks is a later slice.

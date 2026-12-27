@@ -5,6 +5,7 @@ import os
 import shutil
 import subprocess
 import sys
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from xml.etree import ElementTree as ET
@@ -1185,5 +1186,8 @@ if __name__ == "__main__":
     if sys.argv[1:] == ["--shared"]:
         check_shared()
     else:
-        check()
-        check_dotnet()
+        # Each SDK's mutations run in their own scratch copy, so the two halves
+        # run side by side; either failure fails the gate.
+        with ThreadPoolExecutor(2) as pool:
+            for gate in [pool.submit(check), pool.submit(check_dotnet)]:
+                gate.result()
