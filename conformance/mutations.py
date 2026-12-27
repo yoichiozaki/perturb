@@ -715,7 +715,9 @@ def check_adapters(python):
             capture_output=True,
             check=True,
         )
-        assert Path(found.stdout.decode().strip()).parent == package, found.stdout
+        # Resolved, because macOS reaches its temporary folders through a link.
+        imported = Path(found.stdout.decode().strip()).resolve()
+        assert imported.parent == package.resolve(), found.stdout
 
         def verify(selected):
             return subprocess.run(
@@ -727,6 +729,11 @@ def check_adapters(python):
                     "-q",
                     "-p",
                     "no:cacheprovider",
+                    # Otherwise the root is the folder that holds both the scratch
+                    # copy and the checkout, often the temporary folder, and
+                    # collection fails when another process removes an entry.
+                    "--rootdir",
+                    str(ROOT / "integrations/agents"),
                     str(ROOT / "integrations/agents/test_adapters.py"),
                     "-k",
                     selected,
@@ -1618,7 +1625,9 @@ def check_shared():
             text=True,
             check=True,
         )
-        assert Path(probe.stdout.strip()).is_relative_to(root), probe.stdout
+        assert Path(probe.stdout.strip()).resolve().is_relative_to(root.resolve()), (
+            probe.stdout
+        )
         assert compare() == "green"
         green = []
         for rule, python, dotnet in SHARED:

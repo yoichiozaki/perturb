@@ -702,6 +702,8 @@ That makes 303 in total (152 Python, 151 C#).
 
 Tests: 1,067 Python core, 310 agents tests, 1,023 C# core, 211 C# Extensions.AI.
 
+Qualification: `python scripts/qualify.py` passed in 2,628 seconds in a fresh Windows copy (CPython 3.13.17, .NET SDK 10.0.405); all 303 mutation controls were caught. The hosted run of slice A had failed on macOS in `check_a2a`, which compared an unresolved temporary path; both import checks now resolve paths, and `check_adapters` pins pytest's root.
+
 No live model ran, and no money or message moved.
 
 Limits:
