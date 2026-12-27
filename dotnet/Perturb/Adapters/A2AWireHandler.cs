@@ -1,4 +1,5 @@
 using System.Collections.Frozen;
+using System.Globalization;
 using System.Net;
 using System.Text;
 using System.Text.Json;
@@ -17,8 +18,10 @@ namespace Perturb.Adapters;
 /// The agents map the URL of each remote agent's JSON-RPC endpoint, as its agent card states it, to the operation that a
 /// message to it invokes; the scheme, host, port and path must match, apart from a trailing slash. Each operation must
 /// be registered, a <see cref="OperationKind.Write"/> needs a commit probe, and fixtures answer only reads. A message is
-/// a <c>SendMessage</c> or <c>SendStreamingMessage</c> request of protocol 1.0. A message of protocol 0.3, or a JSON-RPC
-/// batch with a message, to one of the agents ends the arm as Infrastructure Error. Every other request, response and
+/// a <c>SendMessage</c> or <c>SendStreamingMessage</c> request of protocol 1.0. A message of protocol 0.3, a JSON-RPC
+/// batch with a message, or a message request that both SDKs could not write back in an answer (a lone surrogate, an
+/// integer of more than 4300 digits or a number beyond a double) to one of the agents ends the arm as Infrastructure
+/// Error. A request nested more than 64 arrays and objects deep is not read. Every other request, response and
 /// stream passes unobserved, including the agent card and the task methods. A message's response, including the whole
 /// event stream of a streaming message, is read before it is returned, so a write's commit probe runs after the remote
 /// agent has answered. <c>fail</c>, and any custom kind that fails, does not send the message and answers 500, as a
@@ -32,30 +35,52 @@ namespace Perturb.Adapters;
 /// is and other values as compact JSON. <c>task_failed</c>, enabled by <see cref="Faults"/>, does not send the message
 /// and answers that the agent failed the task: a task in <c>TASK_STATE_FAILED</c> whose status message says
 /// <c>Perturb injected task_failed</c> and whose history holds the message, as the A2A Python SDK's server reports a
-/// failed task. A streaming message gets the answer as a stream of one event.
+/// failed task. <c>task_failed_after_commit</c>, also enabled by <see cref="Faults"/>, acts in the response phase: it
+/// sends the message, so the remote agent runs it and a write commits, and then answers in the same shape that the
+/// agent failed the task, with the task and context ids of the agent's own answer, saying
+/// <c>Perturb injected task_failed_after_commit</c>. It is applied only when the agent answered with a JSON-RPC result,
+/// every event of a stream being one, nested at most 64 arrays and objects deep; an id in it that is not a non-empty
+/// string of Unicode text is skipped. It is ineffective, and the agent's answer reaches the client unchanged, when the
+/// message was not sent, the agent answered anything else, or a later rule or the exchange ended the call. A streaming
+/// message gets either failed task as a stream of one event.
 /// </remarks>
 public sealed class A2AWireHandler : DelegatingHandler
 {
     private const string TaskFailed = "task_failed";
-    private const string FailedText = "Perturb injected task_failed";
+    private const string AfterCommit = "task_failed_after_commit";
     private const string Streaming = "SendStreamingMessage";
 
-    private static readonly FrozenSet<string> Offers = FrozenSet.Create(StringComparer.Ordinal, TaskFailed);
+    // A request or answer nested deeper than this is not read, in either SDK. A failed task's history holds the message
+    // two levels deeper than the request does, so both SDKs parse and write every echo with their defaults.
+    private const int Depth = 64;
+
+    private static readonly FrozenSet<string> Offers = FrozenSet.Create(StringComparer.Ordinal, TaskFailed, AfterCommit);
     private static readonly FrozenSet<string> Sends = FrozenSet.Create(StringComparer.Ordinal, "SendMessage", Streaming);
     private static readonly FrozenSet<string> Legacy = FrozenSet.Create(StringComparer.Ordinal, "message/send", "message/stream");
 
-    // The message in flight in this async flow, which the task_failed handler checks.
+    // The members of an answer's results that name its task and context, with the member that holds the task id.
+    private static readonly (string Key, string Field)[] Named =
+        [("task", "id"), ("message", "taskId"), ("statusUpdate", "taskId"), ("artifactUpdate", "taskId")];
+
+    // The message in flight in this async flow. The task_failed handlers check it; task_failed_after_commit marks it
+    // with the injection's attempt and rule, and the handler answers it after the remote agent has.
     private sealed class Call(string operation)
     {
         public string Operation { get; } = operation;
+
+        public (int Attempt, int Rule)? After { get; set; }
+
+        public bool Sent { get; set; }
     }
 
     private static readonly AsyncLocal<Call?> Calling = new();
 
-    /// <summary>Pass to the <see cref="Runner"/>, with any others, to enable <c>task_failed</c>.</summary>
+    /// <summary>Pass to the <see cref="Runner"/>, with any others, to enable <c>task_failed</c> and
+    /// <c>task_failed_after_commit</c>.</summary>
     public static IReadOnlyDictionary<string, FaultHandler> Faults { get; } = new Dictionary<string, FaultHandler>
     {
         [TaskFailed] = FailTask,
+        [AfterCommit] = FaultPhases.Phased(FaultPhase.Response, FailAfterCommit),
     };
 
     private readonly Port port;
@@ -144,10 +169,27 @@ public sealed class A2AWireHandler : DelegatingHandler
         if (shape == Shape.Legacy)
             throw port.Defect(new InvalidOperationException("A2A protocol 0.3 is not supported; send messages with " +
                 "protocol 1.0's SendMessage or SendStreamingMessage."));
-        Calling.Value = new Call(name);
+        if (shape == Shape.Unwritable)
+            throw port.Defect(new InvalidOperationException(
+                "An A2A message request must hold only Unicode text, integers of at most 4300 digits and finite " +
+                "numbers, which both SDKs can write back; this one does not."));
+        var flight = new Call(name);
+        Calling.Value = flight;
+        HttpResponseMessage response;
         try
         {
-            return await DispatchAsync(request, id, method, name, message, cancellationToken).ConfigureAwait(false);
+            try
+            {
+                response = await DispatchAsync(request, id, method, name, message, flight, cancellationToken)
+                    .ConfigureAwait(false);
+            }
+            catch (Exception error) when (flight.After is { } after && !Port.Interrupted(error, cancellationToken))
+            {
+                // A later rule or the exchange ended the call before the failed task. A stop or a cancellation leaves
+                // it unknown.
+                port.Expose(after.Attempt, after.Rule, false);
+                throw;
+            }
         }
         catch (InjectedFault fault) when (fault.Kind == "timeout")
         {
@@ -161,7 +203,7 @@ public sealed class A2AWireHandler : DelegatingHandler
         }
         catch (InjectedFault fault) when (fault.Kind == TaskFailed)
         {
-            return Reply(request, id, method, Failed(message));
+            return Reply(request, id, method, Failed(message, TaskFailed));
         }
         catch (InjectedFault fault)
         {
@@ -175,10 +217,23 @@ public sealed class A2AWireHandler : DelegatingHandler
         {
             Calling.Value = null;
         }
+        if (flight.After is not { } reported) return response;
+        var ids = flight.Sent
+            ? Remote(response, await response.Content.ReadAsByteArrayAsync(CancellationToken.None).ConfigureAwait(false))
+            : null;
+        if (ids is not { } remote)
+        {
+            port.Expose(reported.Attempt, reported.Rule, false);
+            return response;
+        }
+        var failed = Reply(request, id, method, Failed(message, AfterCommit, remote.Task, remote.Context));
+        port.Expose(reported.Attempt, reported.Rule, true);
+        response.Dispose();
+        return failed;
     }
 
     private async Task<HttpResponseMessage> DispatchAsync(HttpRequestMessage request, JsonElement id, string method,
-        string name, JsonElement message, CancellationToken cancellationToken)
+        string name, JsonElement message, Call flight, CancellationToken cancellationToken)
     {
         async Task<HttpResponseMessage> Send(CancellationToken token)
         {
@@ -192,6 +247,7 @@ public sealed class A2AWireHandler : DelegatingHandler
                 response.Dispose();
                 throw;
             }
+            flight.Sent = true;
             return response;
         }
 
@@ -241,11 +297,23 @@ public sealed class A2AWireHandler : DelegatingHandler
 
     private static ValueTask<FaultEffect> FailTask(FaultContext context, CancellationToken cancellationToken)
     {
+        Flight(context, TaskFailed);
+        return ValueTask.FromResult(FaultEffect.Fail);
+    }
+
+    private static ValueTask<FaultEffect> FailAfterCommit(FaultContext context, CancellationToken cancellationToken)
+    {
+        Flight(context, AfterCommit).After = (context.Attempt, context.Rule);
+        return ValueTask.FromResult(FaultEffect.Continue);
+    }
+
+    private static Call Flight(FaultContext context, string kind)
+    {
         var call = Calling.Value;
         if (call is null || call.Operation != context.Fault.Operation)
-            throw new InvalidOperationException("Fault kind 'task_failed' acts on a message to a remote A2A agent, so " +
+            throw new InvalidOperationException($"Fault kind '{kind}' acts on a message to a remote A2A agent, so " +
                 $"'{context.Fault.Operation}' must be the operation of an agent that an A2AWireHandler observes.");
-        return ValueTask.FromResult(FaultEffect.Fail);
+        return call;
     }
 
     private enum Shape
@@ -253,9 +321,11 @@ public sealed class A2AWireHandler : DelegatingHandler
         Message,
         Batch,
         Legacy,
+        Unwritable,
     }
 
-    // The id, method and A2A message of a request that sends one, or null; the shape marks a batch or protocol 0.3.
+    // The id, method and A2A message of a request that sends one, or null; the shape marks a batch, protocol 0.3, or a
+    // request that both SDKs could not write back in an answer.
     private static async Task<(JsonElement Id, string Method, JsonElement Message, Shape Shape)?> MessageAsync(
         HttpRequestMessage request, CancellationToken cancellationToken)
     {
@@ -264,7 +334,7 @@ public sealed class A2AWireHandler : DelegatingHandler
         JsonElement root;
         try
         {
-            using var document = JsonDocument.Parse(body, new JsonDocumentOptions { MaxDepth = 1024 });
+            using var document = JsonDocument.Parse(body, new JsonDocumentOptions { MaxDepth = Depth });
             root = document.RootElement.Clone();
         }
         catch (JsonException)
@@ -281,6 +351,7 @@ public sealed class A2AWireHandler : DelegatingHandler
         var method = MethodOf(root);
         if (method is not null && Legacy.Contains(method)) return (default, method, default, Shape.Legacy);
         if (method is null || !Sends.Contains(method) || !root.TryGetProperty("id", out var id)) return null;
+        if (!Writable(root)) return (default, method, default, Shape.Unwritable);
         var message = root.TryGetProperty("params", out var parameters) && parameters.ValueKind == JsonValueKind.Object &&
             parameters.TryGetProperty("message", out var given) && given.ValueKind == JsonValueKind.Object
             ? given
@@ -288,21 +359,75 @@ public sealed class A2AWireHandler : DelegatingHandler
         return (id, method, message, Shape.Message);
     }
 
-    private static string? MethodOf(JsonElement message) =>
-        message.ValueKind == JsonValueKind.Object && message.TryGetProperty("method", out var method) &&
-        method.ValueKind == JsonValueKind.String
-            ? method.GetString()
-            : null;
+    private static string? MethodOf(JsonElement message)
+    {
+        if (message.ValueKind != JsonValueKind.Object || !message.TryGetProperty("method", out var method) ||
+            method.ValueKind != JsonValueKind.String)
+            return null;
+        try
+        {
+            return method.GetString();
+        }
+        catch (InvalidOperationException)
+        {
+            // A method that is not Unicode text names nothing this adapter knows.
+            return null;
+        }
+    }
 
     private static readonly JsonElement EmptyObject = JsonDocument.Parse("{}").RootElement.Clone();
 
     private static string NewId() => Guid.NewGuid().ToString("N");
 
-    private static string? Text(JsonElement message, string property) =>
-        message.TryGetProperty(property, out var value) && value.ValueKind == JsonValueKind.String &&
-        value.GetString() is { Length: > 0 } text
-            ? text
-            : null;
+    // A task or context id: a non-empty string of Unicode text. Reading a lone surrogate throws.
+    private static string? Text(JsonElement message, string property)
+    {
+        if (!message.TryGetProperty(property, out var value) || value.ValueKind != JsonValueKind.String) return null;
+        try
+        {
+            return value.GetString() is { Length: > 0 } text ? text : null;
+        }
+        catch (InvalidOperationException)
+        {
+            return null;
+        }
+    }
+
+    // Whether both SDKs can write the JSON back: every string and property name Unicode text, whose reading throws for
+    // a lone surrogate, and every number one that Python reads exactly or finitely.
+    private static bool Writable(JsonElement root)
+    {
+        var pending = new Stack<JsonElement>([root]);
+        try
+        {
+            while (pending.TryPop(out var item))
+            {
+                if (item.ValueKind == JsonValueKind.String) _ = item.GetString();
+                else if (item.ValueKind == JsonValueKind.Number && !Finite(item.GetRawText())) return false;
+                else if (item.ValueKind == JsonValueKind.Array)
+                    foreach (var child in item.EnumerateArray()) pending.Push(child);
+                else if (item.ValueKind == JsonValueKind.Object)
+                    foreach (var property in item.EnumerateObject())
+                    {
+                        _ = property.Name;
+                        pending.Push(property.Value);
+                    }
+            }
+        }
+        catch (InvalidOperationException)
+        {
+            return false;
+        }
+        return true;
+    }
+
+    // CPython writes no integer of more than this many digits by default, and reads any other number as a double.
+    private const int Digits = 4300;
+
+    private static bool Finite(string number) =>
+        number.AsSpan().IndexOfAny('.', 'e', 'E') < 0
+            ? number.TrimStart('-').Length <= Digits
+            : !double.IsInfinity(double.Parse(number, CultureInfo.InvariantCulture));
 
     // The result of a replaced message: an object as it is, anything else as the text of the agent's message.
     private static JsonObject Answer(JsonElement message, JsonNode? answer)
@@ -324,11 +449,12 @@ public sealed class A2AWireHandler : DelegatingHandler
         return new JsonObject { ["message"] = reply };
     }
 
-    // The result of a task that the agent failed: the message's task, or a new one, with the message in its history.
-    private static JsonObject Failed(JsonElement message)
+    // The result of a task that the agent failed: the agent's own task, else the message's, else a new one, with the
+    // message in its history.
+    private static JsonObject Failed(JsonElement message, string kind, string? task = null, string? context = null)
     {
-        var task = Text(message, "taskId") ?? NewId();
-        var context = Text(message, "contextId") ?? NewId();
+        task ??= Text(message, "taskId") ?? NewId();
+        context ??= Text(message, "contextId") ?? NewId();
         var asked = JsonNode.Parse(message.GetRawText())!.AsObject();
         asked["contextId"] = context;
         asked["taskId"] = task;
@@ -347,12 +473,79 @@ public sealed class A2AWireHandler : DelegatingHandler
                         ["contextId"] = context,
                         ["taskId"] = task,
                         ["role"] = "ROLE_AGENT",
-                        ["parts"] = new JsonArray(new JsonObject { ["text"] = FailedText }),
+                        ["parts"] = new JsonArray(new JsonObject { ["text"] = $"Perturb injected {kind}" }),
                     },
                 },
                 ["history"] = new JsonArray(asked),
             },
         };
+    }
+
+    // The data of each server-sent event in the text. Lines end with CR, LF or CRLF, a blank line ends an event, an
+    // event's data lines join with LF, and an event that the body leaves unterminated is dropped, as a client drops it.
+    private static List<string> Events(string text)
+    {
+        var events = new List<string>();
+        var data = new List<string>();
+        var lines = text.Replace("\r\n", "\n", StringComparison.Ordinal).Replace('\r', '\n').Split('\n');
+        foreach (var line in lines.AsSpan(0, lines.Length - 1))
+        {
+            if (line.Length == 0)
+            {
+                if (data.Count > 0) events.Add(string.Join('\n', data));
+                data.Clear();
+                continue;
+            }
+            var colon = line.IndexOf(':', StringComparison.Ordinal);
+            if ((colon < 0 ? line : line[..colon]) != "data") continue;
+            var value = colon < 0 ? "" : line[(colon + 1)..];
+            data.Add(value.StartsWith(' ') ? value[1..] : value);
+        }
+        return events;
+    }
+
+    // The task and context ids of the agent's answer to a message, or null when the answer is not a JSON-RPC result:
+    // a 200 response whose JSON body has a result, or whose event stream has at least one event and a result in every
+    // event, nested at most Depth deep. An id that is not a non-empty string of Unicode text is skipped.
+    private static (string? Task, string? Context)? Remote(HttpResponseMessage response, byte[] body)
+    {
+        if (response.StatusCode != HttpStatusCode.OK) return null;
+        var text = Encoding.UTF8.GetString(body);
+        if (text.StartsWith('\uFEFF')) text = text[1..];
+        var stream = string.Equals(response.Content.Headers.ContentType?.MediaType, "text/event-stream",
+            StringComparison.OrdinalIgnoreCase);
+        var results = new List<JsonElement>();
+        foreach (var item in stream ? Events(text) : [text])
+        {
+            JsonElement reply;
+            try
+            {
+                using var document = JsonDocument.Parse(item, new JsonDocumentOptions { MaxDepth = Depth });
+                reply = document.RootElement.Clone();
+            }
+            catch (JsonException)
+            {
+                return null;
+            }
+            if (reply.ValueKind != JsonValueKind.Object || !reply.TryGetProperty("result", out var result) ||
+                reply.TryGetProperty("error", out _))
+                return null;
+            results.Add(result);
+        }
+        if (results.Count == 0) return null;
+        string? task = null;
+        string? context = null;
+        foreach (var result in results)
+        {
+            if (result.ValueKind != JsonValueKind.Object) continue;
+            foreach (var (key, field) in Named)
+            {
+                if (!result.TryGetProperty(key, out var part) || part.ValueKind != JsonValueKind.Object) continue;
+                task ??= Text(part, field);
+                context ??= Text(part, "contextId");
+            }
+        }
+        return (task, context);
     }
 
     // A JSON-RPC response with the result: a stream of one event for a streaming message.

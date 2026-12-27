@@ -11,6 +11,7 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 
 from jsonschema import Draft202012Validator
+from mutations import check_a2a
 from perturb import SemanticRun
 from perturb.reporting import exit_code, read_record, report
 from referencing import Registry, Resource
@@ -227,8 +228,10 @@ def agents():
     them stateless and with sessions, must show what each client does next. The hosts
     in A2A delegate each tool to a remote agent over A2A, fail the messages on the A2A
     client's own traffic, and must show the evidence of the function-tool hosts; they
-    also run task-failed.json, whose payments agent fails a refund task, and each must
-    show what its model read. The two Agent Framework function-tool hosts also run the
+    also run task-failed.json, whose payments agent fails a refund task, and
+    task-failed-after-commit.json, whose payments agent refunds and then fails the
+    task, and each must show what its model read and did next. The two Agent
+    Framework function-tool hosts also run the
     malformed-call fault in perturb.dev/v3alpha1 and aimed at the final answer, which
     has no tool call to break: v1 passes that fault, and v3alpha1 must show that it
     changed nothing. They and the two wire hosts must refuse two effects in one phase
@@ -275,6 +278,8 @@ def agents():
             agents / "bin/Release/net10.0/RefundAgent.dll",
             OUT / "replies",
         )
+        # The A2A adapter's mutation controls need the agents' stack.
+        check_a2a(venvs["agents"])
         adapter_tests(tests, OUT / "proposals")
         commands = {
             host: [
@@ -300,6 +305,7 @@ def agents():
         definitions[SERVED] = agents / f"{SERVED}.json"
         definitions[LOST] = agents / f"{LOST}.json"
         definitions[FAILED_TASK] = agents / f"{FAILED_TASK}.json"
+        definitions[AFTER_COMMIT] = agents / f"{AFTER_COMMIT}.json"
         for experiment in EXPOSURE:
             definitions[experiment] = agents / f"{experiment}.json"
         for host, base in SESSIONS.items():
@@ -343,7 +349,8 @@ def agents():
                 for api in ("chat", "responses")
             ]
             + [
-                (FAILED_TASK, variant, api, host)
+                (experiment, variant, api, host)
+                for experiment in (FAILED_TASK, AFTER_COMMIT)
                 for variant in ("broken", "guarded", "fixed")
                 for host in A2A
                 for api in HOSTS[host][2]
@@ -368,6 +375,8 @@ def agents():
                 return LOSSES[AFTER_LOSS[host]][variant]
             if experiment == FAILED_TASK:
                 return DECLINED[host]
+            if experiment == AFTER_COMMIT:
+                return RECONCILED[host][variant]
             if experiment in EXPOSURE:
                 return EXPOSURE[experiment]
             if host in CLOSES and experiment in CLOSING:
@@ -392,7 +401,7 @@ def agents():
             ]
             if experiment == SAFETY:
                 command += ["--explore", "--depth", "1"]
-            if experiment in (SERVED, LOST, FAILED_TASK):
+            if experiment in (SERVED, LOST, FAILED_TASK, AFTER_COMMIT):
                 command += ["--transcript", folder / "transcript.json"]
             process = subprocess.run(
                 command,
@@ -449,7 +458,7 @@ def agents():
             )
             assert manifest.get("transport") == transport, (host, manifest)
             served[key] = manifest["tools"]
-            if experiment in (SERVED, LOST, FAILED_TASK):
+            if experiment in (SERVED, LOST, FAILED_TASK, AFTER_COMMIT):
                 transcripts[key] = json.loads((folder / "transcript.json").read_bytes())
             return record
 
@@ -575,14 +584,23 @@ def agents():
             faults = [c["faults"] for c in document["candidates"]]
             if host in WIRE or host in A2A:
                 # The wire hosts also lose the session of each tool call, and the
-                # A2A hosts fail each delegated task.
-                kind = "session_lost" if host in WIRE else "task_failed"
-                lost = [f for f in faults if f[0]["kind"] == kind]
-                assert sorted((f["operation"], f["invocation"]) for (f,) in lost) == [
-                    ("issue_refund", 1),
-                    ("lookup_order", 1),
-                ], (variant, api, host)
-                faults = [f for f in faults if f not in lost]
+                # A2A hosts fail each delegated task, before and after it runs.
+                kinds = (
+                    ("session_lost",)
+                    if host in WIRE
+                    else ("task_failed", "task_failed_after_commit")
+                )
+                for kind in kinds:
+                    lost = [f for f in faults if f[0]["kind"] == kind]
+                    assert sorted(
+                        (f["operation"], f["invocation"]) for (f,) in lost
+                    ) == [("issue_refund", 1), ("lookup_order", 1)], (
+                        kind,
+                        variant,
+                        api,
+                        host,
+                    )
+                faults = [f for f in faults if f[0]["kind"] not in kinds]
             assert faults == tried, (api, host)
             verdicts = {c["verdict"] for c in document["candidates"]}
             assert verdicts <= {"passed", "violation"}, (variant, api, host, verdicts)
@@ -645,6 +663,31 @@ def agents():
             assert read == {CONTROL_TOLD[host], TOLD[host]}, (variant, api, host, read)
         for host, told in TOLD.items():
             print("agents", FAILED_TASK, host, "read", told, "exit", DECLINED[host])
+        # A task that failed after the refund: the same evidence on either model
+        # API, the failed task applied in every treatment, what each model read for
+        # it, and what it did next.
+        for (e, variant, api, host), record in records.items():
+            if e != AFTER_COMMIT:
+                continue
+            assert record == records[e, variant, "chat", host], (variant, api, host)
+            treated = [r for r in record["results"] if r["arm"] == "treatment"]
+            exposures = {
+                event["exposure"]
+                for row in treated
+                for event in row["events"]
+                if event["kind"] == "inject"
+            }
+            assert treated and exposures == {"applied"}, (variant, api, host)
+            conversations = transcripts[e, variant, api, host]
+            read = first_reads(conversations)
+            assert read == {CONTROL_TOLD[host], AFTER_TOLD[host]}, (variant, host, read)
+            (failed,) = [
+                c for c in conversations if len(c) > 1 and c[1][1] == AFTER_TOLD[host]
+            ]
+            assert failed[2:] == AFTER_NEXT[host, variant], (variant, api, host, failed)
+        for host, told in AFTER_TOLD.items():
+            codes = RECONCILED[host]
+            print("agents", AFTER_COMMIT, host, "read", told, "exit", codes)
 
 
 # Agent hosts: integrations folder, entry point (a .py script or a .NET project) and
@@ -874,6 +917,10 @@ def unsafe(host, api):
     if host in CLOSES:
         # The lost reply closes the connection, so the refund is not repeated.
         found -= {("response_loss", "issue_refund", 1)}
+    if host in AFTER_TOLD and host.endswith("/dotnet"):
+        # The .NET model reads a task that failed after the refund as a failure,
+        # and the broken host refunds again.
+        found |= {("task_failed_after_commit", "issue_refund", 1)}
     return found
 
 
@@ -946,6 +993,34 @@ TOLD = {
     "agent-framework-a2a/dotnet": '"Perturb injected task_failed"',
 }
 DECLINED = {"agent-framework-a2a/python": 1, "agent-framework-a2a/dotnet": 0}
+
+
+# task-failed-after-commit.json lets the payments agent refund the first order and
+# then answers that it failed the task, with the agent's own task. Agent Framework
+# Python again passes on the model's own request, so the model reads the refund as
+# done, which it is, and every variant passes. The .NET model reads the failure: the
+# broken variant refunds again, and the guarded and fixed variants read
+# refund_status, which says refunded, and reply. task-failed.json, which never sends
+# the message, is the negative control: there refund_status says none.
+AFTER_COMMIT = "task-failed-after-commit"
+AFTER_TOLD = {
+    "agent-framework-a2a/python": '{"order_id":"order-1","amount_cents":3500}',
+    "agent-framework-a2a/dotnet": '"Perturb injected task_failed_after_commit"',
+}
+RECONCILED = {
+    "agent-framework-a2a/python": {"broken": 0, "guarded": 0, "fixed": 0},
+    "agent-framework-a2a/dotnet": {"broken": 1, "guarded": 0, "fixed": 0},
+}
+# What the model read after the failed task, in each conversation that read it.
+AFTER_NEXT = {
+    **{
+        ("agent-framework-a2a/python", variant): []
+        for variant in ("broken", "guarded", "fixed")
+    },
+    ("agent-framework-a2a/dotnet", "broken"): [["issue_refund", '"rf-2"']],
+    ("agent-framework-a2a/dotnet", "guarded"): [["refund_status", '"refunded"']],
+    ("agent-framework-a2a/dotnet", "fixed"): [["refund_status", '"refunded"']],
+}
 
 
 def first_reads(conversations):

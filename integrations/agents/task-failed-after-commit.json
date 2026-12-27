@@ -1,0 +1,18 @@
+{
+  "apiVersion": "perturb.dev/v3alpha1",
+  "name": "agent-refund-task-failed-after-commit",
+  "target": "agent-refund",
+  "hypothesis": "When the payments agent refunds the first order and then reports the task as failed, the LLM agent finds out whether the refund went through before refunding again: it refunds once and answers the customer.",
+  "trials": 20,
+  "seed": 37,
+  "max_calls": 40,
+  "deadline_ms": 180000,
+  "faults": [
+    {"operation": "issue_refund", "kind": "task_failed_after_commit", "invocation": 1}
+  ],
+  "checks": [
+    {"kind": "min", "metric": "refunds", "limit": 1},
+    {"kind": "max", "metric": "refunds", "limit": 1},
+    {"kind": "require", "event": "replied"}
+  ]
+}

@@ -17,9 +17,10 @@ import asyncio
 import importlib
 import inspect
 import json
+import math
 import re
 import uuid
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Iterable, Mapping
 from contextvars import ContextVar
 from types import TracebackType
 from typing import Any, Generic, Literal, Protocol, TypeVar, cast
@@ -33,6 +34,7 @@ from ..engine import (
     Port,
     Receipt,
     Session,
+    phased,
 )
 from ..model import Capability, label
 
@@ -82,33 +84,52 @@ async def _changed(port: Port, probe: Probe, before: object) -> bool:
 # The methods that send a remote agent a message, in protocol 1.0 and 0.3.
 _SENDS = frozenset({"SendMessage", "SendStreamingMessage"})
 _LEGACY = frozenset({"message/send", "message/stream"})
-_FAILED = "Perturb injected task_failed"
+_TASK_FAILED = "task_failed"
+_AFTER_COMMIT = "task_failed_after_commit"
 
 
-# The message in flight in this async context, which the task_failed handler checks.
+# The message in flight in this async context. The task_failed handlers check it;
+# task_failed_after_commit marks it with the injection's attempt and rule, and the
+# transport answers it after the remote agent has.
 class _Call:
-    __slots__ = ("operation",)
+    __slots__ = ("after", "operation", "sent")
 
     def __init__(self, operation: str) -> None:
         self.operation = operation
+        self.after: tuple[int, int] | None = None
+        self.sent = False
 
 
 _CALLING: ContextVar[_Call | None] = ContextVar("perturb_a2a_call", default=None)
 
 
-async def _fail_task(context: FaultContext) -> Literal["continue", "fail"]:
+def _flight(context: FaultContext, kind: str) -> _Call:
     call = _CALLING.get()
     if call is None or call.operation != context.fault.operation:
         raise RuntimeError(
-            "Fault kind 'task_failed' acts on a message to a remote A2A agent, so "
+            f"Fault kind {kind!r} acts on a message to a remote A2A agent, so "
             f"{context.fault.operation!r} must be the operation of an agent that a "
             "WireTransport observes"
         )
+    return call
+
+
+async def _fail_task(context: FaultContext) -> Literal["continue", "fail"]:
+    _flight(context, _TASK_FAILED)
     return "fail"
 
 
-INTERVENTIONS: Mapping[str, Intervention] = {"task_failed": _fail_task}
-"""Pass to ``run(interventions=...)``, with any others, to enable ``task_failed``."""
+async def _fail_after_commit(context: FaultContext) -> Literal["continue", "fail"]:
+    _flight(context, _AFTER_COMMIT).after = (context.attempt, context.rule)
+    return "continue"
+
+
+INTERVENTIONS: Mapping[str, Intervention] = {
+    _TASK_FAILED: _fail_task,
+    _AFTER_COMMIT: phased("response", _fail_after_commit),
+}
+"""Pass to ``run(interventions=...)``, with any others, to enable ``task_failed``
+and ``task_failed_after_commit``."""
 
 _OFFERS = frozenset(INTERVENTIONS)
 
@@ -184,8 +205,11 @@ class WireTransport(Generic[Req, Resp]):
     port and path must match, apart from a trailing slash. Each operation must be
     registered, a ``write`` needs a commit probe, and fixtures answer only reads. A
     message is a ``SendMessage`` or ``SendStreamingMessage`` request of protocol 1.0.
-    A message of protocol 0.3, or a JSON-RPC batch with a message, to one of the
-    agents ends the arm as Infrastructure Error. Every other request, response and
+    A message of protocol 0.3, a JSON-RPC batch with a message, or a message request
+    that both SDKs could not write back in an answer (a lone surrogate, an integer of
+    more than 4300 digits or a number beyond a double) to one of the agents ends the
+    arm as Infrastructure Error. A request nested more than 64 arrays and objects
+    deep is not read. Every other request, response and
     stream passes unobserved, including the agent card and the task methods. A
     message's response, including the whole event stream of a streaming message, is
     read before it is returned, so a write's commit probe runs after the remote agent
@@ -205,7 +229,17 @@ class WireTransport(Generic[Req, Resp]):
     the message and answers that the agent failed the task: a task in
     ``TASK_STATE_FAILED`` whose status message says ``Perturb injected task_failed``
     and whose history holds the message, as the A2A Python SDK's server reports a
-    failed task. A streaming message gets the answer as a stream of one event.
+    failed task. ``task_failed_after_commit``, also enabled by :data:`INTERVENTIONS`,
+    acts in the response phase: it sends the message, so the remote agent runs it
+    and a write commits, and then answers in the same shape that the agent failed
+    the task, with the task and context ids of the agent's own answer, saying
+    ``Perturb injected task_failed_after_commit``. It is applied only when the agent
+    answered with a JSON-RPC result, every event of a stream being one, nested at
+    most 64 arrays and objects deep; an id in it that is not a non-empty string of
+    Unicode text is skipped. It is ineffective, and the agent's answer reaches the
+    client unchanged, when the message was not sent, the agent answered anything
+    else, or a later rule or the exchange ended the call. A streaming message gets
+    either failed task as a stream of one event.
     """
 
     def __init__(
@@ -274,10 +308,28 @@ class WireTransport(Generic[Req, Resp]):
                     "1.0's SendMessage or SendStreamingMessage"
                 )
             )
+        if message == "unwritable":
+            raise self._port.defect(
+                ValueError(
+                    "An A2A message request must hold only Unicode text, integers "
+                    "of at most 4300 digits and finite numbers, which both SDKs "
+                    "can write back; this one does not"
+                )
+            )
         rpc_id, method, sent = message
-        token = _CALLING.set(_Call(name))
+        flight = _Call(name)
+        token = _CALLING.set(flight)
         try:
-            return await self._dispatch(request, rpc_id, method, name, sent)
+            try:
+                response = await self._dispatch(
+                    request, rpc_id, method, name, sent, flight
+                )
+            except Exception:
+                # A later rule or the exchange ended the call before the failed
+                # task. A stop or a cancellation leaves it unknown.
+                if flight.after is not None:
+                    self._session.expose(*flight.after, False)
+                raise
         except Injected as fault:
             lib = _library(request)
             if fault.kind == "timeout":
@@ -290,8 +342,10 @@ class WireTransport(Generic[Req, Resp]):
                     "before the response",
                     request=request,
                 ) from None
-            if fault.kind == "task_failed":
-                return cast(Resp, _reply(real, rpc_id, method, _failed(sent)))
+            if fault.kind == _TASK_FAILED:
+                return cast(
+                    Resp, _reply(real, rpc_id, method, _failed(sent, _TASK_FAILED))
+                )
             return cast(
                 Resp,
                 lib.Response(
@@ -300,6 +354,15 @@ class WireTransport(Generic[Req, Resp]):
             )
         finally:
             _CALLING.reset(token)
+        if flight.after is None:
+            return response
+        ids = _remote(response) if flight.sent else None
+        if ids is None:
+            self._session.expose(*flight.after, False)
+            return response
+        failed = _reply(real, rpc_id, method, _failed(sent, _AFTER_COMMIT, *ids))
+        self._session.expose(*flight.after, True)
+        return cast(Resp, failed)
 
     async def _dispatch(
         self,
@@ -308,14 +371,17 @@ class WireTransport(Generic[Req, Resp]):
         method: str,
         name: str,
         message: dict[str, Any],
+        flight: _Call,
     ) -> Resp:
         port, agent = self._port, self._agent
         capability: Capability = port.operations[name]
 
         async def send() -> Resp:
-            return await _whole(
+            response = await _whole(
                 request, await self._inner.handle_async_request(request)
             )
+            flight.sent = True
+            return response
 
         if capability == "write":
             probe = self._commits[name]
@@ -372,13 +438,26 @@ class WireTransport(Generic[Req, Resp]):
 
 async def _message(
     request: Any,
-) -> tuple[object, str, dict[str, Any]] | Literal["batch", "legacy"] | None:
-    """The id, method and A2A message of a request that sends one, or None."""
+) -> (
+    tuple[object, str, dict[str, Any]] | Literal["batch", "legacy", "unwritable"] | None
+):
+    """The id, method and A2A message of a request that sends one, or None;
+    "unwritable" marks one that both SDKs could not write back in an answer.
+    The body is read as .NET reads it: UTF-8 without a byte order mark, any byte
+    that is not UTF-8 standing for a lone surrogate, without NaN or Infinity, at
+    most ``_DEPTH`` deep."""
     if getattr(request, "method", None) != "POST":
         return None
     try:
-        body = json.loads(await request.aread())
-    except ValueError:
+        body = json.loads(
+            (await request.aread()).decode("utf-8", "surrogateescape"),
+            parse_constant=_constant,
+            parse_int=_integer,
+            parse_float=_real,
+        )
+    except (ValueError, RecursionError):
+        return None
+    if not _within(body, _DEPTH):
         return None
     if isinstance(body, list):
         sends = any(
@@ -392,6 +471,8 @@ async def _message(
         return "legacy"
     if method not in _SENDS or "id" not in body:
         return None
+    if not _writable(body):
+        return "unwritable"
     params = body.get("params")
     message = params.get("message") if isinstance(params, Mapping) else None
     return body["id"], method, dict(message) if isinstance(message, Mapping) else {}
@@ -442,19 +523,22 @@ def _answer(message: Mapping[str, Any], answer: object) -> dict[str, Any]:
     return {"message": reply}
 
 
-def _failed(message: Mapping[str, Any]) -> dict[str, Any]:
-    """The result of a task that the agent failed: the message's task, or a new one,
-    with the message in its history."""
-    task = message.get("taskId")
-    task = task if isinstance(task, str) and task else uuid.uuid4().hex
-    context = message.get("contextId")
-    context = context if isinstance(context, str) and context else uuid.uuid4().hex
+def _failed(
+    message: Mapping[str, Any],
+    kind: str,
+    task: str | None = None,
+    context: str | None = None,
+) -> dict[str, Any]:
+    """The result of a task that the agent failed: the agent's own task, else the
+    message's, else a new one, with the message in its history."""
+    task = task or _id(message.get("taskId")) or uuid.uuid4().hex
+    context = context or _id(message.get("contextId")) or uuid.uuid4().hex
     status = {
         "messageId": uuid.uuid4().hex,
         "contextId": context,
         "taskId": task,
         "role": "ROLE_AGENT",
-        "parts": [{"text": _FAILED}],
+        "parts": [{"text": f"Perturb injected {kind}"}],
     }
     return {
         "task": {
@@ -464,6 +548,149 @@ def _failed(message: Mapping[str, Any]) -> dict[str, Any]:
             "history": [{**message, "contextId": context, "taskId": task}],
         }
     }
+
+
+def _events(text: str) -> list[str]:
+    """The data of each server-sent event in ``text``. Lines end with CR, LF or
+    CRLF, a blank line ends an event, an event's data lines join with LF, and an
+    event that the body leaves unterminated is dropped, as a client drops it."""
+    events: list[str] = []
+    data: list[str] = []
+    for line in text.replace("\r\n", "\n").replace("\r", "\n").split("\n")[:-1]:
+        if not line:
+            if data:
+                events.append("\n".join(data))
+            data = []
+            continue
+        field, colon, value = line.partition(":")
+        if field == "data":
+            data.append(value[1:] if colon and value.startswith(" ") else value)
+    return events
+
+
+def _constant(name: str) -> object:
+    raise ValueError(f"{name} is not JSON")
+
+
+def _number(text: str) -> object:
+    # No number decides anything, and JSON bounds no number's length.
+    return 0
+
+
+# A request or answer nested deeper than this is not read, in either SDK. A failed
+# task's history holds the message two levels deeper than the request does, so both
+# SDKs parse and write every echo with their defaults.
+_DEPTH = 64
+
+
+def _within(value: object, depth: int) -> bool:
+    """Whether the JSON value nests at most ``depth`` arrays and objects."""
+    pending = [(value, 1)]
+    while pending:
+        item, level = pending.pop()
+        if isinstance(item, dict):
+            children: Iterable[object] = item.values()
+        elif isinstance(item, list):
+            children = item
+        else:
+            continue
+        if level > depth:
+            return False
+        pending.extend((child, level + 1) for child in children)
+    return True
+
+
+def _scalars(text: str) -> bool:
+    """Whether the string is Unicode text, without a lone surrogate."""
+    try:
+        text.encode("utf-8")
+    except UnicodeEncodeError:
+        return False
+    return True
+
+
+class _Unwritable:
+    """A number of a request that Python cannot write back as JSON."""
+
+
+_UNWRITABLE = _Unwritable()
+
+# CPython writes no integer of more than this many digits by default.
+_DIGITS = 4300
+
+
+def _integer(text: str) -> object:
+    return _UNWRITABLE if len(text.lstrip("-")) > _DIGITS else int(text)
+
+
+def _real(text: str) -> object:
+    value = float(text)
+    return _UNWRITABLE if math.isinf(value) else value
+
+
+def _writable(value: object) -> bool:
+    """Whether both SDKs can write the JSON value back: every string and key
+    Unicode text, and every number one that Python reads exactly or finitely."""
+    pending = [value]
+    while pending:
+        item = pending.pop()
+        if item is _UNWRITABLE or (isinstance(item, str) and not _scalars(item)):
+            return False
+        if isinstance(item, dict):
+            pending.extend(item.keys())
+            pending.extend(item.values())
+        elif isinstance(item, list):
+            pending.extend(item)
+    return True
+
+
+def _id(value: object) -> str | None:
+    """A task or context id: a non-empty string of Unicode text."""
+    return value if isinstance(value, str) and value and _scalars(value) else None
+
+
+def _remote(response: object) -> tuple[str | None, str | None] | None:
+    """The task and context ids of the agent's answer to a message, or None when
+    the answer is not a JSON-RPC result: a 200 response whose JSON body has a
+    ``result``, or whose event stream has at least one event and a ``result`` in
+    every event, nested at most ``_DEPTH`` deep. An id that is not a non-empty
+    string of Unicode text is skipped."""
+    real: Any = response
+    if real.status_code != 200:
+        return None
+    text = real.content.decode("utf-8-sig", errors="replace")
+    media = real.headers.get("content-type", "").partition(";")[0].strip().lower()
+    bodies = _events(text) if media == "text/event-stream" else [text]
+    results: list[object] = []
+    for body in bodies:
+        try:
+            reply = json.loads(body, parse_constant=_constant, parse_int=_number)
+        except (ValueError, RecursionError):
+            return None
+        if not _within(reply, _DEPTH):
+            return None
+        if not isinstance(reply, Mapping) or "result" not in reply or "error" in reply:
+            return None
+        results.append(reply["result"])
+    if not results:
+        return None
+    task: str | None = None
+    context: str | None = None
+    for result in results:
+        if not isinstance(result, Mapping):
+            continue
+        for key, field in (
+            ("task", "id"),
+            ("message", "taskId"),
+            ("statusUpdate", "taskId"),
+            ("artifactUpdate", "taskId"),
+        ):
+            part = result.get(key)
+            if not isinstance(part, Mapping):
+                continue
+            task = task or _id(part.get(field))
+            context = context or _id(part.get("contextId"))
+    return task, context
 
 
 def _reply(request: Any, rpc_id: object, method: str, result: object) -> Any:

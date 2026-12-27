@@ -375,6 +375,7 @@ public sealed class AdapterTests
             ["swap_subject"] = FaultPhase.Response,
             ["session_lost"] = FaultPhase.Dispatch,
             ["task_failed"] = FaultPhase.Admit,
+            ["task_failed_after_commit"] = FaultPhase.Response,
         }, kinds);
     }
 
@@ -1328,7 +1329,9 @@ public sealed class AdapterTests
             });
         Assert.Equal("passed", gzRun.Verdict);
 
-        // 5. Deep valid JSON-RPC (>64 levels) is still observed by McpWireHandler and A2AWireHandler (ASTRA-26).
+        // 5. Deep valid JSON-RPC (>64 levels) is still observed by McpWireHandler (ASTRA-26). A2AWireHandler reads a
+        // request at most 64 deep, as the Python adapter does, so every failed task can echo its message (ADR 0031):
+        // a deeper message passes unobserved and the fault never acts.
         string deep = new string('[', 75) + "1" + new string(']', 75);
         string mcpBody = "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"tools/call\",\"params\":{\"name\":\"quote\",\"arguments\":{\"d\":" + deep + "}}}";
         var mcpDeep = await Execute(Plan(new Fault("quote", "fail")), new() { ["quote"] = OperationKind.Read },
@@ -1350,9 +1353,10 @@ public sealed class AdapterTests
                     new FixedHandler(_ => new HttpResponseMessage(HttpStatusCode.OK) { Content = new StringContent("""{"jsonrpc":"2.0","id":1,"result":{}}""") }),
                     new Dictionary<string, string> { ["http://agents.test/quote"] = "quote" }));
                 using var resp = await client.PostAsync("http://agents.test/quote", new StringContent(a2aBody, Encoding.UTF8, "application/json"), ct);
-                Assert.Equal(trial.Arm == "treatment" ? HttpStatusCode.InternalServerError : HttpStatusCode.OK, resp.StatusCode);
+                Assert.Equal(HttpStatusCode.OK, resp.StatusCode);
                 return new Dictionary<string, int> { ["done"] = 1 };
             });
-        Assert.Equal("passed", a2aDeep.Verdict);
+        Assert.Equal("incomplete", a2aDeep.Verdict);
+        Assert.Equal("Not Exercised", a2aDeep.Results[^1].Outcome);
     }
 }

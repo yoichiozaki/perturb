@@ -6,6 +6,7 @@ import asyncio
 import json
 import os
 from dataclasses import replace
+from decimal import Decimal
 from pathlib import Path
 
 import httpx
@@ -728,6 +729,7 @@ def test_the_adapters_declare_where_their_effects_act():
         "swap_subject": "response",
         "session_lost": "dispatch",
         "task_failed": "admit",
+        "task_failed_after_commit": "response",
     }
 
 
@@ -1481,12 +1483,34 @@ def bound(expected: object, actual: object, names: dict[str, object]) -> bool:
     return expected == actual and type(expected) is type(actual)
 
 
-def a2a_server(ledger: list[str], sent: list[object]):
-    """The conformance file's agents: a served task, a stream of the streamed
-    results, or an empty result, with each message to the refunds agent counted."""
+def a2a_text(pieces: list[object]) -> str:
+    """A text the conformance file states in pieces: a string as it is, and a
+    string with a count repeated that many times."""
+    return "".join(p if isinstance(p, str) else p[0] * p[1] for p in pieces)
 
-    def answer(request: httpx.Request) -> httpx.Response:
-        message = json.loads(request.content)
+
+def a2a_refuse(name: str) -> object:
+    raise ValueError(f"{name} is not JSON")
+
+
+def a2a_server(
+    ledger: list[str],
+    sent: list[object],
+    remote: str | None = None,
+    answer: str | None = None,
+):
+    """The conformance file's agents: a served task, a stream of the streamed
+    results, or an empty result, with each message to the refunds agent counted.
+    With ``remote`` "error", every message gets the file's JSON-RPC failure, and
+    with an ``answer``, every message gets that text, as an event stream for a
+    streaming message."""
+
+    def answer_for(request: httpx.Request) -> httpx.Response:
+        # A body that .NET would not parse, such as one with NaN, has no method.
+        try:
+            message = json.loads(request.content, parse_constant=a2a_refuse)
+        except ValueError:
+            message = None
         sent.append(message)
         method = message.get("method") if isinstance(message, dict) else None
         if method in ("SendMessage", "SendStreamingMessage") and (
@@ -1494,6 +1518,20 @@ def a2a_server(ledger: list[str], sent: list[object]):
         ):
             ledger.append("refunded")
         rpc_id = message.get("id") if isinstance(message, dict) else None
+        if method in ("SendMessage", "SendStreamingMessage") and answer is not None:
+            media = (
+                "text/event-stream"
+                if method == "SendStreamingMessage"
+                else "application/json"
+            )
+            return httpx.Response(
+                200, headers={"content-type": media}, content=answer.encode()
+            )
+        if method in ("SendMessage", "SendStreamingMessage") and remote == "error":
+            return httpx.Response(
+                200,
+                json={"jsonrpc": "2.0", "id": rpc_id, "error": A2A_CASES["failure"]},
+            )
         if method == "SendStreamingMessage":
             events = b"".join(
                 b"data: "
@@ -1509,7 +1547,7 @@ def a2a_server(ledger: list[str], sent: list[object]):
             200, json={"jsonrpc": "2.0", "id": rpc_id, "result": result}
         )
 
-    return answer
+    return answer_for
 
 
 def stream_results(response: httpx.Response, rpc_id: object) -> list[object]:
@@ -1541,16 +1579,30 @@ def test_a2a_wire_faults_meet_agent_messages_as_the_conformance_file_says(case):
         )
         wire = A2AWireTransport(
             session,
-            httpx.MockTransport(a2a_server(ledger, sent)),
+            httpx.MockTransport(
+                a2a_server(
+                    ledger,
+                    sent,
+                    case.get("remote"),
+                    a2a_text(case["answer"]) if "answer" in case else None,
+                )
+            ),
             agents=A2A_CASES["agents"],
             commits={"issue_refund": lambda: len(ledger)},
             fixtures=fixtures,
         )
         seen: dict[str, object] = {}
+        body = (
+            a2a_text(case["body"]).encode("latin-1")
+            if "body" in case
+            else json.dumps(case["request"]).encode()
+        )
         async with httpx.AsyncClient(transport=wire) as http:
             try:
                 response = await http.post(
-                    f"http://agents.test/{case['agent']}", json=case["request"]
+                    f"http://agents.test/{case['agent']}",
+                    content=body,
+                    headers={"content-type": "application/json"},
                 )
             except httpx.ReadTimeout:
                 seen["error"] = "timeout"
@@ -1561,14 +1613,22 @@ def test_a2a_wire_faults_meet_agent_messages_as_the_conformance_file_says(case):
             else:
                 seen["status"] = response.status_code
                 rpc_id = case["request"]["id"]
-                if response.headers.get("content-type", "").startswith(
+                if case.get("verbatim"):
+                    seen["body"] = response.text
+                elif response.headers.get("content-type", "").startswith(
                     "text/event-stream"
                 ):
                     seen["stream"] = stream_results(response, rpc_id)
                 elif response.status_code == 200:
-                    reply = response.json()
+                    # A client that reads an integer of any length, as .NET's does.
+                    reply = json.loads(
+                        response.text, parse_int=lambda s: int(Decimal(s))
+                    )
                     assert reply["id"] == rpc_id
-                    seen["result"] = reply["result"]
+                    if "error" in reply:
+                        seen["rpcError"] = reply["error"]
+                    else:
+                        seen["result"] = reply["result"]
         seen["sent"] = bool(sent)
         got.append(seen)
         return {"done": 1}
@@ -1577,6 +1637,7 @@ def test_a2a_wire_faults_meet_agent_messages_as_the_conformance_file_says(case):
     plan = replace(
         PLAN,
         faults=(Fault(fault["operation"], fault["kind"], value=fault.get("value")),),
+        api_version=case.get("apiVersion", PLAN.api_version),
     )
     # The last arm that ran: the treatment, or a control that failed closed.
     treated = asyncio.run(
@@ -1591,12 +1652,19 @@ def test_a2a_wire_faults_meet_agent_messages_as_the_conformance_file_says(case):
     seen = got[-1]
     assert treated.outcome == case["outcome"], treated.error
     assert [[e.kind, e.name] for e in treated.events] == case["events"]
+    if "exposures" in case:
+        exposures = [e.exposure for e in treated.events if e.kind == "inject"]
+        assert exposures == case["exposures"]
+    if "issues" in case:
+        assert list(treated.issues) == case["issues"]
     assert seen["sent"] is case["sent"]
     if case["outcome"] == "Infrastructure Error":
         return
     assert seen.get("status") == case.get("status")
     assert seen.get("error") == case.get("error")
-    for key in ("result", "stream"):
+    verbatim = a2a_text(case["answer"]) if case.get("verbatim") else None
+    assert seen.get("body") == verbatim
+    for key in ("result", "rpcError", "stream"):
         assert bound(case.get(key), seen.get(key), {}), (key, seen.get(key))
 
 
@@ -1664,18 +1732,134 @@ def test_a2a_wire_transport_checks_its_agents_probes_and_fixtures():
             pass
         return {"done": 1}
 
-    plan = replace(PLAN, faults=(Fault("pay", "task_failed"),))
-    treated = asyncio.run(
+    for kind in ("task_failed", "task_failed_after_commit"):
+        plan = replace(PLAN, faults=(Fault("pay", kind),))
+        treated = asyncio.run(
+            run(
+                plan,
+                outside,
+                target="adapters",
+                operations={"pay": "call"},
+                interventions=A2A,
+            )
+        ).results[1]
+        assert treated.outcome == "Infrastructure Error"
+        assert f"Fault kind {kind!r}" in str(treated.error)
+        assert "WireTransport" in str(treated.error)
+
+
+@pytest.mark.parametrize(
+    ("operation", "faults", "exposures", "outcome", "sent"),
+    [
+        # A later rule fails the message before it is sent.
+        (
+            "issue_refund",
+            (
+                Fault("issue_refund", "task_failed_after_commit"),
+                Fault("issue_refund", "fail"),
+            ),
+            ["ineffective", "applied"],
+            ("Not Exercised", ("unexposed-1",)),
+            False,
+        ),
+        # The reply is lost after the write commits, so no failed task arrives.
+        (
+            "issue_refund",
+            (
+                Fault("issue_refund", "task_failed_after_commit"),
+                Fault("issue_refund", "response_loss"),
+            ),
+            ["ineffective", "applied"],
+            ("Not Exercised", ("unexposed-1",)),
+            True,
+        ),
+        # replace answers the read without sending it: the agent never ran it.
+        (
+            "lookup_order",
+            (
+                Fault("lookup_order", "task_failed_after_commit"),
+                Fault("lookup_order", "replace", value="cached"),
+            ),
+            ["ineffective", "applied"],
+            ("Not Exercised", ("unexposed-1",)),
+            False,
+        ),
+    ],
+)
+def test_a_task_failed_after_commit_records_whether_the_client_saw_it(
+    operation, faults, exposures, outcome, sent
+):
+    ledger: list[str] = []
+    messages: list[object] = []
+    replies: list[object] = []
+
+    async def scenario(session):
+        ledger.clear()
+        messages.clear()
+        wire = A2AWireTransport(
+            session,
+            httpx.MockTransport(a2a_server(ledger, messages)),
+            agents=A2A_CASES["agents"],
+            commits={"issue_refund": lambda: len(ledger)},
+        )
+        agent = "refunds" if operation == "issue_refund" else "orders"
+        request = {
+            "jsonrpc": "2.0",
+            "id": 1,
+            "method": "SendMessage",
+            "params": {"message": {"messageId": "m-1", "role": "ROLE_USER"}},
+        }
+        async with httpx.AsyncClient(transport=wire) as http:
+            try:
+                response = await http.post(f"http://agents.test/{agent}", json=request)
+            except httpx.RemoteProtocolError:
+                replies.append("response_ended")
+            else:
+                replies.append(response.status_code)
+                if response.status_code == 200:
+                    replies.append(response.json()["result"])
+        return {"done": 1}
+
+    plan = replace(PLAN, faults=faults, api_version=V3)
+    _, treated = asyncio.run(
         run(
             plan,
-            outside,
+            scenario,
             target="adapters",
-            operations={"pay": "call"},
+            operations=A2A_CASES["operations"],
             interventions=A2A,
         )
-    ).results[1]
-    assert treated.outcome == "Infrastructure Error"
-    assert "WireTransport" in str(treated.error)
+    ).results
+    assert [e.exposure for e in treated.events if e.kind == "inject"] == exposures
+    assert (treated.outcome, treated.issues) == outcome
+    assert bool(messages) is sent
+    # Nothing the client received says that the agent failed the task.
+    assert "TASK_STATE_FAILED" not in json.dumps(replies)
+
+
+def test_two_task_failed_after_commit_rules_cannot_meet_on_one_call():
+    started: list[int] = []
+
+    async def scenario(session):
+        started.append(1)
+        return {"done": 1}
+
+    faults = (Fault("issue_refund", "task_failed_after_commit"),) * 2
+    refusal = (
+        r"Faults 1 \(task_failed_after_commit\) and 2 \(task_failed_after_commit\) "
+        r"can act in the response phase of one call of 'issue_refund'"
+    )
+    with pytest.raises(ValueError, match=refusal):
+        asyncio.run(
+            run(
+                replace(PLAN, faults=faults, api_version=V3),
+                scenario,
+                target="adapters",
+                operations=A2A_CASES["operations"],
+                interventions=A2A,
+            )
+        )
+    assert not started
 
 
 def test_wave3_probe_latching_sse_utf8_gzip_stream_cleanup_and_a2a_url_parity():

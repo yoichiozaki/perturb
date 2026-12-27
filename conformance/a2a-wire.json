@@ -1,5 +1,5 @@
 {
-  "about": "How perturb.adapters.a2a.WireTransport and A2AWireHandler meet one HTTP request of an A2A client. Each case POSTs 'request' (a JSON-RPC body) to the remote agent 'agent' at http://agents.test/<agent>, through the adapter, to a server that answers every SendMessage with the 'served' result, every SendStreamingMessage with a stream of the 'streamed' results, and every other request with an empty result, and that counts each message to the refunds agent in the ledger that the write's commit probe reads. The adapter observes the agents in 'agents'; the scenario registers 'operations', injects 'fault', and passes 'fixture', when given, as lookup_order's fixture: it answers that value for any label. Both test suites check whether the server received the request ('sent'), what the client got ('status' and the JSON-RPC 'result', the results of an event stream as 'stream', or 'error': timeout or response_ended), and the outcome and events of the last arm that ran: the treatment, or the control when it failed closed. A string in angle brackets in a result stands for an id that the adapter makes up: each must be a non-empty string, the same wherever the same name appears.",
+  "about": "How perturb.adapters.a2a.WireTransport and A2AWireHandler meet one HTTP request of an A2A client. Each case POSTs 'request' (a JSON-RPC body) to the remote agent 'agent' at http://agents.test/<agent>, through the adapter, to a server that answers every SendMessage with the 'served' result, every SendStreamingMessage with a stream of the 'streamed' results, and every other request with an empty result, and that counts each message to the refunds agent in the ledger that the write's commit probe reads. A case with 'remote': 'error' has the server answer every message with the JSON-RPC error 'failure' instead, after counting it. A case with an 'answer' has the server answer every message with that text instead, as an event stream for a streaming message; the file states the text in pieces, each a string as it is or a [string, count] pair repeated count times. A case with a 'body', stated in pieces too, POSTs it instead of 'request', one byte per character, and keeps 'request' for the JSON-RPC id. The adapter observes the agents in 'agents'; the scenario registers 'operations', injects 'fault' under the case's 'apiVersion' (perturb.dev/v1 when it has none), and passes 'fixture', when given, as lookup_order's fixture: it answers that value for any label. Both test suites check whether the server received the request ('sent'), what the client got ('status' and the JSON-RPC 'result' or 'rpcError', the results of an event stream as 'stream', the answer unchanged when 'verbatim' is true, or 'error': timeout or response_ended), and the outcome and events of the last arm that ran: the treatment, or the control when it failed closed, with the exposure of each injection ('exposures') and the arm's 'issues' when the case states them. A string in angle brackets in a result stands for an id that the adapter makes up: each must be a non-empty string, the same wherever the same name appears.",
   "operations": {
     "lookup_order": "read",
     "issue_refund": "write",
@@ -49,6 +49,10 @@
       }
     }
   ],
+  "failure": {
+    "code": -32603,
+    "message": "The payments ledger did not answer"
+  },
   "cases": [
     {
       "about": "fail does not send the message and answers 500, as a failing agent or gateway does; the agent's URL matches without its trailing slash.",
@@ -275,6 +279,591 @@
         ["call", "notify"],
         ["inject", "task_failed"]
       ]
+    },
+    {
+      "about": "task_failed_after_commit sends the message, sees the write commit, and then answers that the agent failed the task: the agent's own task and context, a status message that says so, and the message in its history. The failed task reached the client, so the effect is applied.",
+      "apiVersion": "perturb.dev/v3alpha1",
+      "agent": "refunds",
+      "request": {
+        "jsonrpc": "2.0",
+        "id": "rpc-7",
+        "method": "SendMessage",
+        "params": {
+          "message": {
+            "messageId": "m-1",
+            "role": "ROLE_USER",
+            "parts": [
+              {
+                "text": "refund order-1"
+              }
+            ]
+          }
+        }
+      },
+      "fault": {
+        "operation": "issue_refund",
+        "kind": "task_failed_after_commit"
+      },
+      "sent": true,
+      "status": 200,
+      "result": {
+        "task": {
+          "id": "task-1",
+          "contextId": "context-1",
+          "status": {
+            "state": "TASK_STATE_FAILED",
+            "message": {
+              "messageId": "<status>",
+              "contextId": "context-1",
+              "taskId": "task-1",
+              "role": "ROLE_AGENT",
+              "parts": [
+                {
+                  "text": "Perturb injected task_failed_after_commit"
+                }
+              ]
+            }
+          },
+          "history": [
+            {
+              "messageId": "m-1",
+              "role": "ROLE_USER",
+              "parts": [
+                {
+                  "text": "refund order-1"
+                }
+              ],
+              "contextId": "context-1",
+              "taskId": "task-1"
+            }
+          ]
+        }
+      },
+      "outcome": "Passed",
+      "events": [
+        ["call", "issue_refund"],
+        ["inject", "task_failed_after_commit"],
+        ["commit", "issue_refund"]
+      ],
+      "exposures": ["applied"],
+      "issues": []
+    },
+    {
+      "about": "A streaming message that task_failed_after_commit fails gets the failed task as a stream of one event, with the task and context that the agent's stream named rather than those of the message.",
+      "apiVersion": "perturb.dev/v3alpha1",
+      "agent": "notify",
+      "request": {
+        "jsonrpc": "2.0",
+        "id": 7,
+        "method": "SendStreamingMessage",
+        "params": {
+          "message": {
+            "messageId": "m-2",
+            "contextId": "context-9",
+            "taskId": "task-9",
+            "role": "ROLE_USER",
+            "parts": [
+              {
+                "text": "notify the customer"
+              }
+            ]
+          }
+        }
+      },
+      "fault": {
+        "operation": "notify",
+        "kind": "task_failed_after_commit"
+      },
+      "sent": true,
+      "status": 200,
+      "stream": [
+        {
+          "task": {
+            "id": "task-1",
+            "contextId": "context-1",
+            "status": {
+              "state": "TASK_STATE_FAILED",
+              "message": {
+                "messageId": "<status>",
+                "contextId": "context-1",
+                "taskId": "task-1",
+                "role": "ROLE_AGENT",
+                "parts": [
+                  {
+                    "text": "Perturb injected task_failed_after_commit"
+                  }
+                ]
+              }
+            },
+            "history": [
+              {
+                "messageId": "m-2",
+                "contextId": "context-1",
+                "taskId": "task-1",
+                "role": "ROLE_USER",
+                "parts": [
+                  {
+                    "text": "notify the customer"
+                  }
+                ]
+              }
+            ]
+          }
+        }
+      ],
+      "outcome": "Passed",
+      "events": [
+        ["call", "notify"],
+        ["inject", "task_failed_after_commit"]
+      ],
+      "exposures": ["applied"],
+      "issues": []
+    },
+    {
+      "about": "An agent that answers a message with a JSON-RPC error has reported its own failure: task_failed_after_commit leaves the answer as it is, so its effect is ineffective and the treatment is Not Exercised, although the write committed.",
+      "apiVersion": "perturb.dev/v3alpha1",
+      "agent": "refunds",
+      "remote": "error",
+      "request": {
+        "jsonrpc": "2.0",
+        "id": 7,
+        "method": "SendMessage",
+        "params": {
+          "message": {
+            "messageId": "m-1",
+            "role": "ROLE_USER",
+            "parts": [
+              {
+                "text": "refund order-1"
+              }
+            ]
+          }
+        }
+      },
+      "fault": {
+        "operation": "issue_refund",
+        "kind": "task_failed_after_commit"
+      },
+      "sent": true,
+      "status": 200,
+      "rpcError": {
+        "code": -32603,
+        "message": "The payments ledger did not answer"
+      },
+      "outcome": "Not Exercised",
+      "events": [
+        ["call", "issue_refund"],
+        ["inject", "task_failed_after_commit"],
+        ["commit", "issue_refund"]
+      ],
+      "exposures": ["ineffective"],
+      "issues": ["unexposed-1"]
+    },
+    {
+      "about": "An id in the agent's answer that is not Unicode text, here a lone surrogate, is skipped, so the failed task takes the message's task and context and nothing throws.",
+      "apiVersion": "perturb.dev/v3alpha1",
+      "agent": "refunds",
+      "answer": [
+        "{\"jsonrpc\":\"2.0\",\"id\":7,\"result\":{\"task\":{\"id\":\"\\ud800\",\"contextId\":\"\\udc00\",\"status\":{\"state\":\"TASK_STATE_COMPLETED\"}}}}"
+      ],
+      "request": {
+        "jsonrpc": "2.0",
+        "id": 7,
+        "method": "SendMessage",
+        "params": {
+          "message": {
+            "messageId": "m-1",
+            "contextId": "context-9",
+            "taskId": "task-9",
+            "role": "ROLE_USER",
+            "parts": [
+              {
+                "text": "refund order-1"
+              }
+            ]
+          }
+        }
+      },
+      "fault": {
+        "operation": "issue_refund",
+        "kind": "task_failed_after_commit"
+      },
+      "sent": true,
+      "status": 200,
+      "result": {
+        "task": {
+          "id": "task-9",
+          "contextId": "context-9",
+          "status": {
+            "state": "TASK_STATE_FAILED",
+            "message": {
+              "messageId": "<status>",
+              "contextId": "context-9",
+              "taskId": "task-9",
+              "role": "ROLE_AGENT",
+              "parts": [
+                {
+                  "text": "Perturb injected task_failed_after_commit"
+                }
+              ]
+            }
+          },
+          "history": [
+            {
+              "messageId": "m-1",
+              "contextId": "context-9",
+              "taskId": "task-9",
+              "role": "ROLE_USER",
+              "parts": [
+                {
+                  "text": "refund order-1"
+                }
+              ]
+            }
+          ]
+        }
+      },
+      "outcome": "Passed",
+      "events": [
+        ["call", "issue_refund"],
+        ["inject", "task_failed_after_commit"],
+        ["commit", "issue_refund"]
+      ],
+      "exposures": ["applied"],
+      "issues": []
+    },
+    {
+      "about": "In a stream, an id that is not Unicode text is skipped and a later event's id counts.",
+      "apiVersion": "perturb.dev/v3alpha1",
+      "agent": "notify",
+      "answer": [
+        "data: {\"jsonrpc\":\"2.0\",\"id\":7,\"result\":{\"statusUpdate\":{\"taskId\":\"\\ud800\",\"contextId\":\"context-1\",\"status\":{\"state\":\"TASK_STATE_WORKING\"}}}}\n\n",
+        "data: {\"jsonrpc\":\"2.0\",\"id\":7,\"result\":{\"artifactUpdate\":{\"taskId\":\"task-1\",\"contextId\":\"context-1\",\"artifact\":{\"artifactId\":\"artifact-1\",\"parts\":[]}}}}\n\n"
+      ],
+      "request": {
+        "jsonrpc": "2.0",
+        "id": 7,
+        "method": "SendStreamingMessage",
+        "params": {
+          "message": {
+            "messageId": "m-2",
+            "role": "ROLE_USER",
+            "parts": [
+              {
+                "text": "notify the customer"
+              }
+            ]
+          }
+        }
+      },
+      "fault": {
+        "operation": "notify",
+        "kind": "task_failed_after_commit"
+      },
+      "sent": true,
+      "status": 200,
+      "stream": [
+        {
+          "task": {
+            "id": "task-1",
+            "contextId": "context-1",
+            "status": {
+              "state": "TASK_STATE_FAILED",
+              "message": {
+                "messageId": "<status>",
+                "contextId": "context-1",
+                "taskId": "task-1",
+                "role": "ROLE_AGENT",
+                "parts": [
+                  {
+                    "text": "Perturb injected task_failed_after_commit"
+                  }
+                ]
+              }
+            },
+            "history": [
+              {
+                "messageId": "m-2",
+                "contextId": "context-1",
+                "taskId": "task-1",
+                "role": "ROLE_USER",
+                "parts": [
+                  {
+                    "text": "notify the customer"
+                  }
+                ]
+              }
+            ]
+          }
+        }
+      ],
+      "outcome": "Passed",
+      "events": [
+        ["call", "notify"],
+        ["inject", "task_failed_after_commit"]
+      ],
+      "exposures": ["applied"],
+      "issues": []
+    },
+    {
+      "about": "No number decides anything: an answer with an integer of 5,000 digits, more than Python reads by default, is a result.",
+      "apiVersion": "perturb.dev/v3alpha1",
+      "agent": "refunds",
+      "answer": [
+        "{\"jsonrpc\":\"2.0\",\"id\":7,\"result\":{\"task\":{\"id\":\"task-1\",\"contextId\":\"context-1\",\"metadata\":{\"n\":",
+        ["9", 5000],
+        "}}}}"
+      ],
+      "request": {
+        "jsonrpc": "2.0",
+        "id": 7,
+        "method": "SendMessage",
+        "params": {
+          "message": {
+            "messageId": "m-1",
+            "role": "ROLE_USER",
+            "parts": [
+              {
+                "text": "refund order-1"
+              }
+            ]
+          }
+        }
+      },
+      "fault": {
+        "operation": "issue_refund",
+        "kind": "task_failed_after_commit"
+      },
+      "sent": true,
+      "status": 200,
+      "result": {
+        "task": {
+          "id": "task-1",
+          "contextId": "context-1",
+          "status": {
+            "state": "TASK_STATE_FAILED",
+            "message": {
+              "messageId": "<status>",
+              "contextId": "context-1",
+              "taskId": "task-1",
+              "role": "ROLE_AGENT",
+              "parts": [
+                {
+                  "text": "Perturb injected task_failed_after_commit"
+                }
+              ]
+            }
+          },
+          "history": [
+            {
+              "messageId": "m-1",
+              "contextId": "context-1",
+              "taskId": "task-1",
+              "role": "ROLE_USER",
+              "parts": [
+                {
+                  "text": "refund order-1"
+                }
+              ]
+            }
+          ]
+        }
+      },
+      "outcome": "Passed",
+      "events": [
+        ["call", "issue_refund"],
+        ["inject", "task_failed_after_commit"],
+        ["commit", "issue_refund"]
+      ],
+      "exposures": ["applied"],
+      "issues": []
+    },
+    {
+      "about": "An answer nested 64 arrays and objects deep, counting the outermost, is a result.",
+      "apiVersion": "perturb.dev/v3alpha1",
+      "agent": "refunds",
+      "answer": [
+        "{\"jsonrpc\":\"2.0\",\"id\":7,\"result\":{\"task\":{\"id\":\"task-1\",\"contextId\":\"context-1\",\"metadata\":{\"d\":",
+        ["[", 60],
+        ["]", 60],
+        "}}}}"
+      ],
+      "request": {
+        "jsonrpc": "2.0",
+        "id": 7,
+        "method": "SendMessage",
+        "params": {
+          "message": {
+            "messageId": "m-1",
+            "role": "ROLE_USER",
+            "parts": [
+              {
+                "text": "refund order-1"
+              }
+            ]
+          }
+        }
+      },
+      "fault": {
+        "operation": "issue_refund",
+        "kind": "task_failed_after_commit"
+      },
+      "sent": true,
+      "status": 200,
+      "result": {
+        "task": {
+          "id": "task-1",
+          "contextId": "context-1",
+          "status": {
+            "state": "TASK_STATE_FAILED",
+            "message": {
+              "messageId": "<status>",
+              "contextId": "context-1",
+              "taskId": "task-1",
+              "role": "ROLE_AGENT",
+              "parts": [
+                {
+                  "text": "Perturb injected task_failed_after_commit"
+                }
+              ]
+            }
+          },
+          "history": [
+            {
+              "messageId": "m-1",
+              "contextId": "context-1",
+              "taskId": "task-1",
+              "role": "ROLE_USER",
+              "parts": [
+                {
+                  "text": "refund order-1"
+                }
+              ]
+            }
+          ]
+        }
+      },
+      "outcome": "Passed",
+      "events": [
+        ["call", "issue_refund"],
+        ["inject", "task_failed_after_commit"],
+        ["commit", "issue_refund"]
+      ],
+      "exposures": ["applied"],
+      "issues": []
+    },
+    {
+      "about": "An answer nested 65 deep is not a result in either SDK: it reaches the client as it is, and the effect is ineffective.",
+      "apiVersion": "perturb.dev/v3alpha1",
+      "agent": "refunds",
+      "answer": [
+        "{\"jsonrpc\":\"2.0\",\"id\":7,\"result\":{\"task\":{\"id\":\"task-1\",\"contextId\":\"context-1\",\"metadata\":{\"d\":",
+        ["[", 61],
+        ["]", 61],
+        "}}}}"
+      ],
+      "verbatim": true,
+      "request": {
+        "jsonrpc": "2.0",
+        "id": 7,
+        "method": "SendMessage",
+        "params": {
+          "message": {
+            "messageId": "m-1",
+            "role": "ROLE_USER",
+            "parts": [
+              {
+                "text": "refund order-1"
+              }
+            ]
+          }
+        }
+      },
+      "fault": {
+        "operation": "issue_refund",
+        "kind": "task_failed_after_commit"
+      },
+      "sent": true,
+      "status": 200,
+      "outcome": "Not Exercised",
+      "events": [
+        ["call", "issue_refund"],
+        ["inject", "task_failed_after_commit"],
+        ["commit", "issue_refund"]
+      ],
+      "exposures": ["ineffective"],
+      "issues": ["unexposed-1"]
+    },
+    {
+      "about": "When a property repeats in the agent's answer, its last value counts, as both SDKs' JSON readers keep it.",
+      "apiVersion": "perturb.dev/v3alpha1",
+      "agent": "refunds",
+      "answer": [
+        "{\"jsonrpc\":\"2.0\",\"id\":7,\"result\":{\"task\":{\"id\":\"task-a\",\"contextId\":\"context-a\",\"id\":\"task-b\",\"contextId\":\"context-b\"}}}"
+      ],
+      "request": {
+        "jsonrpc": "2.0",
+        "id": 7,
+        "method": "SendMessage",
+        "params": {
+          "message": {
+            "messageId": "m-1",
+            "role": "ROLE_USER",
+            "parts": [
+              {
+                "text": "refund order-1"
+              }
+            ]
+          }
+        }
+      },
+      "fault": {
+        "operation": "issue_refund",
+        "kind": "task_failed_after_commit"
+      },
+      "sent": true,
+      "status": 200,
+      "result": {
+        "task": {
+          "id": "task-b",
+          "contextId": "context-b",
+          "status": {
+            "state": "TASK_STATE_FAILED",
+            "message": {
+              "messageId": "<status>",
+              "contextId": "context-b",
+              "taskId": "task-b",
+              "role": "ROLE_AGENT",
+              "parts": [
+                {
+                  "text": "Perturb injected task_failed_after_commit"
+                }
+              ]
+            }
+          },
+          "history": [
+            {
+              "messageId": "m-1",
+              "contextId": "context-b",
+              "taskId": "task-b",
+              "role": "ROLE_USER",
+              "parts": [
+                {
+                  "text": "refund order-1"
+                }
+              ]
+            }
+          ]
+        }
+      },
+      "outcome": "Passed",
+      "events": [
+        ["call", "issue_refund"],
+        ["inject", "task_failed_after_commit"],
+        ["commit", "issue_refund"]
+      ],
+      "exposures": ["applied"],
+      "issues": []
     },
     {
       "about": "replace without a fixture answers the label as the text of the agent's message, without sending the message.",
@@ -658,6 +1247,496 @@
           }
         }
       ],
+      "fault": {
+        "operation": "issue_refund",
+        "kind": "fail"
+      },
+      "sent": false,
+      "outcome": "Infrastructure Error",
+      "events": []
+    },
+    {
+      "about": "A message request with a lone surrogate in a string, which no answer could echo, fails closed, without sending it.",
+      "agent": "refunds",
+      "request": {
+        "jsonrpc": "2.0",
+        "id": 7,
+        "method": "SendMessage",
+        "params": {
+          "message": {
+            "messageId": "m-1",
+            "role": "ROLE_USER",
+            "parts": [
+              {
+                "text": "refund order-1 \ud800"
+              }
+            ]
+          }
+        }
+      },
+      "fault": {
+        "operation": "issue_refund",
+        "kind": "fail"
+      },
+      "sent": false,
+      "outcome": "Infrastructure Error",
+      "events": []
+    },
+    {
+      "about": "A lone surrogate in a property name fails closed too.",
+      "agent": "refunds",
+      "request": {
+        "jsonrpc": "2.0",
+        "id": 7,
+        "method": "SendMessage",
+        "params": {
+          "message": {
+            "messageId": "m-1",
+            "role": "ROLE_USER",
+            "parts": [
+              {
+                "text": "refund order-1"
+              }
+            ]
+          },
+          "metadata": {
+            "\udc00": "x"
+          }
+        }
+      },
+      "fault": {
+        "operation": "issue_refund",
+        "kind": "fail"
+      },
+      "sent": false,
+      "outcome": "Infrastructure Error",
+      "events": []
+    },
+    {
+      "about": "A byte in a string that is not UTF-8 reads as a lone surrogate, so the message fails closed.",
+      "agent": "refunds",
+      "body": [
+        "{\"jsonrpc\":\"2.0\",\"id\":7,\"method\":\"SendMessage\",\"params\":{\"message\":{\"messageId\":\"m-1\",\"role\":\"ROLE_USER\",\"parts\":[{\"text\":\"refund order-1 \u00ff\"}]}}}"
+      ],
+      "request": {
+        "jsonrpc": "2.0",
+        "id": 7,
+        "method": "SendMessage"
+      },
+      "fault": {
+        "operation": "issue_refund",
+        "kind": "fail"
+      },
+      "sent": false,
+      "outcome": "Infrastructure Error",
+      "events": []
+    },
+    {
+      "about": "A surrogate encoded in UTF-8 bytes, which UTF-8 does not allow, fails closed too.",
+      "agent": "refunds",
+      "body": [
+        "{\"jsonrpc\":\"2.0\",\"id\":7,\"method\":\"SendMessage\",\"params\":{\"message\":{\"messageId\":\"m-1\",\"role\":\"ROLE_USER\",\"parts\":[{\"text\":\"refund order-1 \u00ed\u00a0\u0080\"}]}}}"
+      ],
+      "request": {
+        "jsonrpc": "2.0",
+        "id": 7,
+        "method": "SendMessage"
+      },
+      "fault": {
+        "operation": "issue_refund",
+        "kind": "fail"
+      },
+      "sent": false,
+      "outcome": "Infrastructure Error",
+      "events": []
+    },
+    {
+      "about": "A body that starts with a byte order mark is not JSON to either adapter, so it passes unobserved.",
+      "agent": "refunds",
+      "body": [
+        "\u00ef\u00bb\u00bf{\"jsonrpc\":\"2.0\",\"id\":7,\"method\":\"SendMessage\",\"params\":{\"message\":{\"messageId\":\"m-1\",\"role\":\"ROLE_USER\",\"parts\":[{\"text\":\"refund order-1\"}]}}}"
+      ],
+      "request": {
+        "jsonrpc": "2.0",
+        "id": 7,
+        "method": "SendMessage"
+      },
+      "fault": {
+        "operation": "issue_refund",
+        "kind": "fail"
+      },
+      "sent": true,
+      "status": 200,
+      "result": {
+        "task": {
+          "id": "task-1",
+          "contextId": "context-1",
+          "status": {
+            "state": "TASK_STATE_COMPLETED"
+          },
+          "artifacts": [
+            {
+              "artifactId": "artifact-1",
+              "parts": [
+                {
+                  "text": "served"
+                }
+              ]
+            }
+          ]
+        }
+      },
+      "outcome": "Not Exercised",
+      "events": []
+    },
+    {
+      "about": "A message request nested 64 arrays and objects deep, counting the outermost, is observed.",
+      "agent": "refunds",
+      "body": [
+        "{\"jsonrpc\":\"2.0\",\"id\":7,\"method\":\"SendMessage\",\"params\":{\"message\":{\"messageId\":\"m-1\",\"role\":\"ROLE_USER\",\"parts\":[{\"text\":\"refund order-1\"}]},\"metadata\":{\"d\":",
+        ["[", 61],
+        ["]", 61],
+        "}}}"
+      ],
+      "request": {
+        "jsonrpc": "2.0",
+        "id": 7,
+        "method": "SendMessage"
+      },
+      "fault": {
+        "operation": "issue_refund",
+        "kind": "fail"
+      },
+      "sent": false,
+      "status": 500,
+      "outcome": "Passed",
+      "events": [
+        ["call", "issue_refund"],
+        ["inject", "fail"]
+      ]
+    },
+    {
+      "about": "A message request nested 65 deep is not a message to either adapter, so it passes unobserved.",
+      "agent": "refunds",
+      "body": [
+        "{\"jsonrpc\":\"2.0\",\"id\":7,\"method\":\"SendMessage\",\"params\":{\"message\":{\"messageId\":\"m-1\",\"role\":\"ROLE_USER\",\"parts\":[{\"text\":\"refund order-1\"}]},\"metadata\":{\"d\":",
+        ["[", 62],
+        ["]", 62],
+        "}}}"
+      ],
+      "request": {
+        "jsonrpc": "2.0",
+        "id": 7,
+        "method": "SendMessage"
+      },
+      "fault": {
+        "operation": "issue_refund",
+        "kind": "fail"
+      },
+      "sent": true,
+      "status": 200,
+      "result": {
+        "task": {
+          "id": "task-1",
+          "contextId": "context-1",
+          "status": {
+            "state": "TASK_STATE_COMPLETED"
+          },
+          "artifacts": [
+            {
+              "artifactId": "artifact-1",
+              "parts": [
+                {
+                  "text": "served"
+                }
+              ]
+            }
+          ]
+        }
+      },
+      "outcome": "Not Exercised",
+      "events": []
+    },
+    {
+      "about": "task_failed echoes a message as deep as a request may be: the request nests 64 deep, so the failed task's history nests 66 deep in the answer, which both SDKs write.",
+      "agent": "refunds",
+      "body": [
+        "{\"jsonrpc\":\"2.0\",\"id\":7,\"method\":\"SendMessage\",\"params\":{\"message\":{\"messageId\":\"m-1\",\"role\":\"ROLE_USER\",\"parts\":[{\"text\":\"refund order-1\"}],\"contextId\":\"context-9\",\"taskId\":\"task-9\",\"metadata\":{\"d\":",
+        ["[", 60],
+        ["]", 60],
+        "}}}}"
+      ],
+      "request": {
+        "jsonrpc": "2.0",
+        "id": 7,
+        "method": "SendMessage"
+      },
+      "fault": {
+        "operation": "issue_refund",
+        "kind": "task_failed"
+      },
+      "sent": false,
+      "status": 200,
+      "result": {
+        "task": {
+          "id": "task-9",
+          "contextId": "context-9",
+          "status": {
+            "state": "TASK_STATE_FAILED",
+            "message": {
+              "messageId": "<status>",
+              "contextId": "context-9",
+              "taskId": "task-9",
+              "role": "ROLE_AGENT",
+              "parts": [{"text": "Perturb injected task_failed"}]
+            }
+          },
+          "history": [
+            {
+              "messageId": "m-1",
+              "role": "ROLE_USER",
+              "parts": [{"text": "refund order-1"}],
+              "contextId": "context-9",
+              "taskId": "task-9",
+              "metadata": {"d": [[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]}
+            }
+          ]
+        }
+      },
+      "outcome": "Passed",
+      "events": [
+        ["call", "issue_refund"],
+        ["inject", "task_failed"]
+      ]
+    },
+    {
+      "about": "task_failed_after_commit echoes a message nested 64 deep with the agent's own task and context ids.",
+      "apiVersion": "perturb.dev/v3alpha1",
+      "agent": "refunds",
+      "body": [
+        "{\"jsonrpc\":\"2.0\",\"id\":7,\"method\":\"SendMessage\",\"params\":{\"message\":{\"messageId\":\"m-1\",\"role\":\"ROLE_USER\",\"parts\":[{\"text\":\"refund order-1\"}],\"contextId\":\"context-9\",\"taskId\":\"task-9\",\"metadata\":{\"d\":",
+        ["[", 60],
+        ["]", 60],
+        "}}}}"
+      ],
+      "request": {
+        "jsonrpc": "2.0",
+        "id": 7,
+        "method": "SendMessage"
+      },
+      "fault": {
+        "operation": "issue_refund",
+        "kind": "task_failed_after_commit"
+      },
+      "sent": true,
+      "status": 200,
+      "result": {
+        "task": {
+          "id": "task-1",
+          "contextId": "context-1",
+          "status": {
+            "state": "TASK_STATE_FAILED",
+            "message": {
+              "messageId": "<status>",
+              "contextId": "context-1",
+              "taskId": "task-1",
+              "role": "ROLE_AGENT",
+              "parts": [{"text": "Perturb injected task_failed_after_commit"}]
+            }
+          },
+          "history": [
+            {
+              "messageId": "m-1",
+              "role": "ROLE_USER",
+              "parts": [{"text": "refund order-1"}],
+              "contextId": "context-1",
+              "taskId": "task-1",
+              "metadata": {"d": [[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]}
+            }
+          ]
+        }
+      },
+      "outcome": "Passed",
+      "events": [
+        ["call", "issue_refund"],
+        ["inject", "task_failed_after_commit"],
+        ["commit", "issue_refund"]
+      ],
+      "exposures": ["applied"],
+      "issues": []
+    },
+    {
+      "about": "A message nested 65 deep is not read, so task_failed never echoes it: the request passes unobserved.",
+      "agent": "refunds",
+      "body": [
+        "{\"jsonrpc\":\"2.0\",\"id\":7,\"method\":\"SendMessage\",\"params\":{\"message\":{\"messageId\":\"m-1\",\"role\":\"ROLE_USER\",\"parts\":[{\"text\":\"refund order-1\"}],\"contextId\":\"context-9\",\"taskId\":\"task-9\",\"metadata\":{\"d\":",
+        ["[", 61],
+        ["]", 61],
+        "}}}}"
+      ],
+      "request": {
+        "jsonrpc": "2.0",
+        "id": 7,
+        "method": "SendMessage"
+      },
+      "fault": {
+        "operation": "issue_refund",
+        "kind": "task_failed"
+      },
+      "sent": true,
+      "status": 200,
+      "result": {
+        "task": {
+          "id": "task-1",
+          "contextId": "context-1",
+          "status": {
+            "state": "TASK_STATE_COMPLETED"
+          },
+          "artifacts": [
+            {
+              "artifactId": "artifact-1",
+              "parts": [
+                {
+                  "text": "served"
+                }
+              ]
+            }
+          ]
+        }
+      },
+      "outcome": "Not Exercised",
+      "events": []
+    },
+    {
+      "about": "A body with NaN is not JSON to either adapter, so it passes unobserved; the test servers cannot read it either and answer an empty result without an id.",
+      "agent": "refunds",
+      "body": [
+        "{\"jsonrpc\":\"2.0\",\"id\":7,\"method\":\"SendMessage\",\"params\":{\"message\":{\"messageId\":\"m-1\",\"role\":\"ROLE_USER\",\"parts\":[{\"text\":\"refund order-1\"}]},\"metadata\":{\"n\":NaN}}}"
+      ],
+      "request": {
+        "jsonrpc": "2.0",
+        "id": null,
+        "method": "SendMessage"
+      },
+      "fault": {
+        "operation": "issue_refund",
+        "kind": "fail"
+      },
+      "sent": true,
+      "status": 200,
+      "result": {},
+      "outcome": "Not Exercised",
+      "events": []
+    },
+    {
+      "about": "A method that is not Unicode text names nothing either adapter knows, so the request passes unobserved.",
+      "agent": "refunds",
+      "request": {
+        "jsonrpc": "2.0",
+        "id": 7,
+        "method": "\ud800",
+        "params": {
+          "message": {
+            "messageId": "m-1",
+            "role": "ROLE_USER",
+            "parts": [
+              {
+                "text": "refund order-1"
+              }
+            ]
+          }
+        }
+      },
+      "fault": {
+        "operation": "issue_refund",
+        "kind": "fail"
+      },
+      "sent": true,
+      "status": 200,
+      "result": {},
+      "outcome": "Not Exercised",
+      "events": []
+    },
+    {
+      "about": "A message request with an integer of 4300 digits, which both SDKs write back, is observed.",
+      "agent": "refunds",
+      "body": [
+        "{\"jsonrpc\":\"2.0\",\"id\":7,\"method\":\"SendMessage\",\"params\":{\"message\":{\"messageId\":\"m-1\",\"role\":\"ROLE_USER\",\"parts\":[{\"text\":\"refund order-1\"}]},\"metadata\":{\"n\":",
+        ["9", 4300],
+        "}}}"
+      ],
+      "request": {
+        "jsonrpc": "2.0",
+        "id": 7,
+        "method": "SendMessage"
+      },
+      "fault": {
+        "operation": "issue_refund",
+        "kind": "fail"
+      },
+      "sent": false,
+      "status": 500,
+      "outcome": "Passed",
+      "events": [
+        ["call", "issue_refund"],
+        ["inject", "fail"]
+      ]
+    },
+    {
+      "about": "An integer of 4301 digits, which CPython does not write by default, fails closed.",
+      "agent": "refunds",
+      "body": [
+        "{\"jsonrpc\":\"2.0\",\"id\":7,\"method\":\"SendMessage\",\"params\":{\"message\":{\"messageId\":\"m-1\",\"role\":\"ROLE_USER\",\"parts\":[{\"text\":\"refund order-1\"}]},\"metadata\":{\"n\":",
+        ["9", 4301],
+        "}}}"
+      ],
+      "request": {
+        "jsonrpc": "2.0",
+        "id": 7,
+        "method": "SendMessage"
+      },
+      "fault": {
+        "operation": "issue_refund",
+        "kind": "fail"
+      },
+      "sent": false,
+      "outcome": "Infrastructure Error",
+      "events": []
+    },
+    {
+      "about": "The largest double is observed.",
+      "agent": "refunds",
+      "body": [
+        "{\"jsonrpc\":\"2.0\",\"id\":7,\"method\":\"SendMessage\",\"params\":{\"message\":{\"messageId\":\"m-1\",\"role\":\"ROLE_USER\",\"parts\":[{\"text\":\"refund order-1\"}]},\"metadata\":{\"n\":1.7976931348623157e308}}}"
+      ],
+      "request": {
+        "jsonrpc": "2.0",
+        "id": 7,
+        "method": "SendMessage"
+      },
+      "fault": {
+        "operation": "issue_refund",
+        "kind": "fail"
+      },
+      "sent": false,
+      "status": 500,
+      "outcome": "Passed",
+      "events": [
+        ["call", "issue_refund"],
+        ["inject", "fail"]
+      ]
+    },
+    {
+      "about": "A number that both runtimes round past the largest double fails closed.",
+      "agent": "refunds",
+      "body": [
+        "{\"jsonrpc\":\"2.0\",\"id\":7,\"method\":\"SendMessage\",\"params\":{\"message\":{\"messageId\":\"m-1\",\"role\":\"ROLE_USER\",\"parts\":[{\"text\":\"refund order-1\"}]},\"metadata\":{\"n\":1.7976931348623159e308}}}"
+      ],
+      "request": {
+        "jsonrpc": "2.0",
+        "id": 7,
+        "method": "SendMessage"
+      },
       "fault": {
         "operation": "issue_refund",
         "kind": "fail"

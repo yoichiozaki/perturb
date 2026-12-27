@@ -152,10 +152,12 @@ SHARED = [
 
 
 def _oracle_tests():
-    """The C# tests check_dotnet selects: 535 written by hand, plus ScriptTests'
+    """The C# tests check_dotnet selects: 540 written by hand (5 of them
+    A2AWireTests), plus A2AWireTests' case per A2A request, and ScriptTests'
     record per case, refusal per forgery and refund golden trace."""
     cases = json.loads((ROOT / "conformance/oracle.json").read_bytes())["cases"]
-    return 535 + len(cases) + sum(len(c["forgeries"]) for c in cases) + 1
+    a2a = json.loads((ROOT / "conformance/a2a-wire.json").read_bytes())["cases"]
+    return 540 + len(a2a) + len(cases) + sum(len(c["forgeries"]) for c in cases) + 1
 
 
 ORACLE_TESTS = _oracle_tests()
@@ -552,6 +554,112 @@ def check():
             )
             path.write_text(content, encoding="utf-8")
             print("Rejected mutation:", old)
+
+
+# A2A tasks that fail after the work (#39, slice A). The adapter's tests need httpx
+# and Agent Framework, so conformance/adapters.py runs these in the agents
+# environment; check_dotnet holds the C# half.
+A2A = [
+    (
+        '_AFTER_COMMIT: phased("response", _fail_after_commit),',
+        "_AFTER_COMMIT: _fail_after_commit,",
+    ),
+    ('    return "continue"', '    return "fail"'),
+    ("ids = _remote(response) if flight.sent else None", "ids = _remote(response)"),
+    (
+        "self._session.expose(*flight.after, False)\n                raise",
+        "self._session.expose(*flight.after, True)\n                raise",
+    ),
+    (
+        "self._session.expose(*flight.after, False)\n            return response",
+        "self._session.expose(*flight.after, True)\n            return response",
+    ),
+    ("task = task or _id(part.get(field))", "task = task or None"),
+    (
+        'bodies = _events(text) if media == "text/event-stream" else [text]',
+        'bodies = _events(text) if media == "text/plain" else [text]',
+    ),
+    # What the two SDKs read alike in the agent's answer and in the request.
+    ("_DEPTH = 64", "_DEPTH = 65"),
+    (
+        "parse_constant=_constant, parse_int=_number)",
+        "parse_constant=_constant)",
+    ),
+    (
+        "isinstance(value, str) and value and _scalars(value)",
+        "isinstance(value, str) and value",
+    ),
+    ("if not _writable(body):", "if not _writable({}):"),
+    (
+        '(await request.aread()).decode("utf-8", "surrogateescape"),',
+        "(await request.aread()),",
+    ),
+    ("if not _within(body, _DEPTH):", "if not _within(body, _DEPTH + 1):"),
+    (
+        "            parse_constant=_constant,\n            parse_int=_integer,",
+        "            parse_int=_integer,",
+    ),
+    ("_DIGITS = 4300", "_DIGITS = 4301"),
+    ("_UNWRITABLE if math.isinf(value) else value", "value"),
+]
+
+
+def check_a2a(python):
+    """Each A2A control must fail the adapter's tests, run by ``python``, an
+    interpreter with the agents' locked stack, against a mutated copy of the
+    package that shadows the installed one."""
+    with TemporaryDirectory() as scratch:
+        package = Path(scratch) / "perturb"
+        shutil.copytree(
+            ROOT / "python/perturb",
+            package,
+            ignore=shutil.ignore_patterns("__pycache__"),
+        )
+        env = {**os.environ, "PYTHONPATH": scratch}
+        found = subprocess.run(
+            [python, "-B", "-c", "import perturb; print(perturb.__file__)"],
+            cwd=scratch,
+            env=env,
+            capture_output=True,
+            check=True,
+        )
+        assert Path(found.stdout.decode().strip()).parent == package, found.stdout
+
+        def verify():
+            return subprocess.run(
+                [
+                    python,
+                    "-B",
+                    "-m",
+                    "pytest",
+                    "-q",
+                    "-p",
+                    "no:cacheprovider",
+                    str(ROOT / "integrations/agents/test_adapters.py"),
+                    "-k",
+                    "a2a or task_failed",
+                ],
+                cwd=scratch,
+                env=env,
+                capture_output=True,
+                timeout=120,
+            )
+
+        baseline = verify()
+        assert baseline.returncode == 0, baseline.stdout
+        path = package / "adapters/a2a.py"
+        content = path.read_text(encoding="utf-8")
+        for old, new in A2A:
+            assert content.count(old) == 1, old
+            path.write_text(content.replace(old, new), encoding="utf-8")
+            # 1 is pytest's exit code for failed tests, not for a collection error.
+            result = verify()
+            assert result.returncode == 1 and b" failed" in result.stdout, (
+                old,
+                result.stdout,
+            )
+            print("Rejected mutation:", old)
+        path.write_text(content, encoding="utf-8")
 
 
 def check_dotnet():
@@ -1024,6 +1132,78 @@ def check_dotnet():
             "[JsonConverter(typeof(Stated.Integer))]\n    public int? Time",
             "public int? Time",
         ),
+        # A2A tasks that fail after the work (#39, slice A), caught by A2AWireTests;
+        # check_a2a holds the Python half.
+        (
+            "Adapters/A2AWireHandler.cs",
+            "[AfterCommit] = FaultPhases.Phased(FaultPhase.Response, FailAfterCommit),",
+            "[AfterCommit] = FailAfterCommit,",
+        ),
+        (
+            "Adapters/A2AWireHandler.cs",
+            "return ValueTask.FromResult(FaultEffect.Continue);",
+            "return ValueTask.FromResult(FaultEffect.Fail);",
+        ),
+        (
+            "Adapters/A2AWireHandler.cs",
+            "var ids = flight.Sent",
+            "var ids = true",
+        ),
+        (
+            "Adapters/A2AWireHandler.cs",
+            "port.Expose(after.Attempt, after.Rule, false);",
+            "port.Expose(after.Attempt, after.Rule, true);",
+        ),
+        (
+            "Adapters/A2AWireHandler.cs",
+            "task ??= Text(part, field);",
+            "_ = field;",
+        ),
+        (
+            "Adapters/A2AWireHandler.cs",
+            'response.Content.Headers.ContentType?.MediaType, "text/event-stream",',
+            'response.Content.Headers.ContentType?.MediaType, "text/plain",',
+        ),
+        (
+            "Adapters/A2AWireHandler.cs",
+            "port.Expose(reported.Attempt, reported.Rule, false);",
+            "port.Expose(reported.Attempt, reported.Rule, true);",
+        ),
+        (
+            "Adapters/A2AWireHandler.cs",
+            "private const int Depth = 64;",
+            "private const int Depth = 65;",
+        ),
+        (
+            "Adapters/A2AWireHandler.cs",
+            "catch (InvalidOperationException)\n        {\n            return null;",
+            "catch (ArgumentException)\n        {\n            return null;",
+        ),
+        (
+            "Adapters/A2AWireHandler.cs",
+            "if (!Writable(root)) return (default, method, default, Shape.Unwritable);",
+            "_ = Writable(root);",
+        ),
+        (
+            "Adapters/A2AWireHandler.cs",
+            "JsonDocument.Parse(body, new JsonDocumentOptions { MaxDepth = Depth });",
+            "JsonDocument.Parse(body, new JsonDocumentOptions { MaxDepth = Depth + 1 });",
+        ),
+        (
+            "Adapters/A2AWireHandler.cs",
+            "catch (InvalidOperationException)\n        {\n            // A method that is not Unicode text",
+            "catch (ArgumentException)\n        {\n            // A method that is not Unicode text",
+        ),
+        (
+            "Adapters/A2AWireHandler.cs",
+            "private const int Digits = 4300;",
+            "private const int Digits = 4301;",
+        ),
+        (
+            "Adapters/A2AWireHandler.cs",
+            "!double.IsInfinity(double.Parse(number, CultureInfo.InvariantCulture))",
+            "!double.IsNaN(double.Parse(number, CultureInfo.InvariantCulture))",
+        ),
         *(dotnet for _, _, dotnet in SHARED),
     ]
     with TemporaryDirectory() as scratch:
@@ -1040,6 +1220,7 @@ def check_dotnet():
             ),
             "conformance/oracle.json",
             "conformance/refund.golden.json",
+            "conformance/a2a-wire.json",
             "experiments/refund.json",
             "python/perturb/report.html",
             "python/perturb/explore.html",
@@ -1086,7 +1267,7 @@ def check_dotnet():
                     "-c",
                     "Release",
                     "--filter",
-                    "FullyQualifiedName~RefundReconcilesAnActualLostAcknowledgement|FullyQualifiedName~WrongPredicateFailsOnlySupportAndQueueDriftFailsOnlyPair|FullyQualifiedName~GlobalApprovalAndOnePostingCannotDistinguishWrongSubject|FullyQualifiedName~AttemptTests|FullyQualifiedName~PhaseTests|FullyQualifiedName~PortTests|FullyQualifiedName~BoundaryTests|FullyQualifiedName~FactsTests|FullyQualifiedName~SamplingTests|FullyQualifiedName~OutageTests|FullyQualifiedName~ProfileTests|FullyQualifiedName~StatisticsTests|FullyQualifiedName~ScriptTests",
+                    "FullyQualifiedName~RefundReconcilesAnActualLostAcknowledgement|FullyQualifiedName~WrongPredicateFailsOnlySupportAndQueueDriftFailsOnlyPair|FullyQualifiedName~GlobalApprovalAndOnePostingCannotDistinguishWrongSubject|FullyQualifiedName~AttemptTests|FullyQualifiedName~PhaseTests|FullyQualifiedName~PortTests|FullyQualifiedName~BoundaryTests|FullyQualifiedName~FactsTests|FullyQualifiedName~SamplingTests|FullyQualifiedName~OutageTests|FullyQualifiedName~ProfileTests|FullyQualifiedName~StatisticsTests|FullyQualifiedName~ScriptTests|FullyQualifiedName~A2AWireTests",
                     "--logger",
                     "trx;LogFileName=oracle.trx",
                     "--results-directory",

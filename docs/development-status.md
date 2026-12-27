@@ -560,6 +560,106 @@ Limits:
 
 Next test: theme 8 (#39). A2A `task_failed_after_commit`: the broken orchestrator refunds again, the fixed one reconciles through `GetTask`, and 1.x `task_failed`, which never sends the message, is the negative control.
 
+1.16, second slice (#39, theme 8, slice A): a remote A2A agent that does the work and then fails the task ([ADR 0031](adr/0031-protocol-lifecycles.md), [integrations](integrations.md#failed-delegations), [review](reviews/1.16.0.md#a2a-tasks-that-fail-after-the-work-39-slice-a)).
+
+Measured first:
+- The issue's negative control holds: [`task-failed.json`](../integrations/agents/task-failed.json) never sends the message, so the payments ledger stays empty and no variant can refund twice.
+  - Through Agent Framework .NET every variant reads `"Perturb injected task_failed"`, refunds once more and passes (exit 0).
+  - Through Agent Framework Python every variant reads its own request, `{"order_id":"order-1","amount_cents":3500}`, takes the refund as done and fails `min refunds 1` (exit 1).
+  - Neither host tells the broken orchestrator from the fixed one.
+
+Decision:
+- `task_failed_after_commit` is a custom kind of both A2A wire adapters, enabled by the same `INTERVENTIONS` / `A2AWireHandler.Faults` and declared in the `response` phase (`phased` / `FaultPhases.Phased`), so two such rules on one call are refused at binding in `v3alpha1`.
+- Its handler only marks the call and continues. The message is sent, and a write's commit probe records the commit, so the events are call, inject, commit.
+- After the exchange, the adapter replaces the agent's answer with a task in `TASK_STATE_FAILED` whose status message says `Perturb injected task_failed_after_commit` and whose history holds the message. A streaming message gets a stream of one event.
+  - The task and context ids are the first found in the agent's answer (`task.id`, `message.taskId`, `statusUpdate.taskId`, `artifactUpdate.taskId`, and `contextId`), else the message's, else new ones.
+  - The event-stream parser follows the HTML specification: CR, LF and CRLF line ends, an unterminated last event dropped, one byte-order mark stripped. It refuses NaN and Infinity.
+- Exposure is `applied` only when the replacement took the place of a JSON-RPC result: a 200 body with `result` and no `error`, or a stream in which every event has one.
+- It is `ineffective`, leaving the answer as it is, in three cases:
+  - the message was not sent (a later `replace`);
+  - the agent answered an error or no result;
+  - a later `fail` or `response_loss`, or a transport error, ended the call.
+- A stop or cancellation leaves it `unknown`.
+
+Exit test: [`task-failed-after-commit.json`](../integrations/agents/task-failed-after-commit.json) (`v3alpha1`, 20 trials, `issue_refund` #1, min and max refunds 1, `replied`). `conformance/adapters.py` runs it on both A2A hosts × both model APIs × three variants.
+- Through Agent Framework .NET:
+  - the broken variant reads `"Perturb injected task_failed_after_commit"`, refunds again (`"rf-2"`) and fails `max refunds 1` (exit 1);
+  - the guarded and fixed variants read `refund_status`, which says `refunded`, and reply (exit 0).
+- Agent Framework Python hands the model its own request again, as for `task_failed`. Every variant takes the refund as done, which it now is, and passes.
+- The matrix requires:
+  - one record per host across the two APIs;
+  - every treatment injection `applied`;
+  - the first refund results `{"rf-1", told}`;
+  - exactly the tool calls above after the failed task.
+- Deviation: the fixed orchestrator reconciles through the payments agent's `refund_status`, not `GetTask`. Neither client issues `GetTask`, and the adapters do not observe task methods yet; that is slice B.
+
+Vectors: [`conformance/a2a-wire.json`](../conformance/a2a-wire.json) gains 25 requests (39 in all) and optional `apiVersion`, `remote`, `answer` (the agent's raw answer, stated in pieces), `verbatim`, `body` (raw request bytes), `rpcError`, `exposures` and `issues`.
+- Three show the kind:
+  - an applied write;
+  - a streaming `notify`, where the agent's ids `task-1` / `context-1` win over the message's;
+  - an agent that answers a JSON-RPC error, which stays unchanged and is `ineffective` (Not Exercised).
+- Six pin how both SDKs read the agent's answer:
+  - lone-surrogate ids, in a body and in a stream, are skipped;
+  - an integer of 5,000 digits is still a result;
+  - 64 levels deep is a result, and 65 levels is not (it passes verbatim and is `ineffective`);
+  - a repeated property's last value counts.
+- Sixteen pin how both SDKs read a message request:
+  - lone surrogates in a string or a property name, a byte that is not UTF-8, a surrogate encoded in UTF-8, an integer of 4,301 digits and a number past the largest double fail closed;
+  - a byte-order mark, NaN, a method that is not Unicode text and 65 levels pass unobserved, the last both with `fail` and with `task_failed`;
+  - 64 levels, 4,300 digits and the largest double are observed;
+  - `task_failed` and `task_failed_after_commit` echo a message from a request 64 deep, so both SDKs write an answer 66 deep.
+
+Both suites also run three masked placements: a later `fail`, a later `response_loss`, and `replace` after it on a read. Each is `ineffective` and the agent's or the later rule's answer reaches the client. Both suites also refuse two such rules on one call.
+
+Found in review: a separate code reviewer read the slice three times before the commit.
+- First pass: the SDKs decided the same answer differently.
+  - C# threw on a lone-surrogate id before reporting exposure, while Python recorded `applied`.
+  - Python refused an integer of more than 4,300 digits, and the two JSON readers stopped at different depths.
+  - The adapters now state these rules themselves, as listed under Vectors. Python's non-streaming reply would also have raised `UnicodeEncodeError` after reporting `applied`, so both SDKs now build the reply first.
+  - .NET cannot write a lone surrogate back at all (`JsonNode.ToJsonString` throws). A message request with one now fails closed, and Python reads request bytes as .NET does.
+- Second pass: three request-side differences remained:
+  - NaN or Infinity (observed by Python only);
+  - an integer of more than 4,300 digits (observed by .NET only, and Python could not echo it);
+  - a lone surrogate in `method` (.NET threw).
+  - Both SDKs now pass NaN on unobserved and refuse numbers that one runtime cannot write back. Both runtimes round to the largest double at the same boundary, 1.7976931348623158e308 against …59e308.
+- Third pass: no further issue.
+
+Found after the review: `task_failed` and `task_failed_after_commit` echo the message into the failed task's history, and C# parses it again with System.Text.Json's default depth of 64.
+- A message nested 70 deep, in a request 72 deep, was read by both SDKs. Python answered with the failed task (Passed, `applied`). C# threw from `Failed`, so the client got an exception under `task_failed` and the arm recorded Not Exercised under `task_failed_after_commit`.
+- A request of 1,024 levels, which the second pass allowed, would also need an answer 1,026 deep. .NET's writer stops at 1,000 by default and Python 3.11's recursion limit is 1,000.
+- So both SDKs now read requests to the same depth as answers, 64. A deeper request passes unobserved, and every echo stays within each runtime's defaults. With the old limit restored, the two 65-level vectors fail in both SDKs.
+- This narrows, for A2A, the 1.9 decision (ASTRA-26) that .NET reads 1,024 deep. Its test now asserts that a 75-deep A2A message passes unobserved and the treatment is Not Exercised; MCP still reads 1,024 deep.
+
+Real SDK paths:
+- Agent Framework Python `A2AAgent` over `httpx` with `a2a-sdk`, and Agent Framework .NET `A2AAgent` over `HttpClient`, each with the real OpenAI client on Chat Completions and Responses against scripted HTTP.
+- The remote payments agent is the hosts' in-process A2A server.
+- The safety exploration on the A2A hosts now tries 30 single faults. The broken .NET host also finds `task_failed_after_commit` on `issue_refund` #1; the Python host finds what the function-tool hosts find.
+
+Negative controls: 30 new mutation controls, all caught:
+- 16 Python, run by `conformance/adapters.py` against the agents' A2A tests in a scratch copy of the package. They cover:
+  - the phase, continuing and the sent check;
+  - both ineffective exposures, the message-id fallback and the stream parser;
+  - the answer's depth, number and id rules;
+  - the request's write-back, byte, depth, NaN, digit and overflow rules;
+- 14 C#, the same rules in `A2AWireTests`, which joins the mutation gate, and the undecodable method.
+
+That makes 253 in total (126 Python, 127 C#).
+
+Tests: 1,067 Python core, 215 agents tests, 1,023 C# core, 116 C# Extensions.AI.
+
+Qualification: `python scripts/qualify.py` passed in 2,793 seconds in a fresh Windows copy (CPython 3.13.17, .NET SDK 10.0.405); all 253 mutation controls were caught.
+
+No live model ran, and no money or message moved.
+
+Limits:
+- The adapters still do not observe `GetTask`, `CancelTask` or `SubscribeToTask`.
+- A task that is canceled or needs input is not modelled.
+- Agent Framework Python never shows the model a failed task's status, so on that host neither kind can test an orchestrator.
+- The 4,300-digit rule follows CPython's default; a host that lowers `sys.set_int_max_str_digits` makes the Python adapter pass shorter integers on unobserved.
+- The MCP wire adapters have not had the same reading review. C# `McpWireHandler` reads the tool name with `GetString`, which throws on a lone surrogate, and echoes the id through `JsonNode.Parse` at the default depth of 64, while it reads requests up to 1,024 deep ([#43](https://github.com/yoichiozaki/perturb/issues/43)).
+
+Next test: #39 slice B. Observe the A2A task methods, so that a fixed orchestrator can reconcile through `GetTask` and an injected failure stays consistent with what `GetTask` answers. Then `task_canceled` and `task_input_required`.
+
 ## Resume here
 
 1. Read [AGENTS.md](../AGENTS.md), the [known limitations](known-limitations.md), the [1.0.0 reviews](reviews/1.0.0.md) and the review logs for [1.1](reviews/1.1.0.md), [1.2](reviews/1.2.0.md), [1.3](reviews/1.3.0.md), [1.4](reviews/1.4.0.md), [1.5](reviews/1.5.0.md), [1.6](reviews/1.6.0.md), [1.7](reviews/1.7.0.md), [1.8](reviews/1.8.0.md), [1.9](reviews/1.9.0.md), [1.10](reviews/1.10.0.md), [1.11](reviews/1.11.0.md), [1.12](reviews/1.12.0.md), [1.14](reviews/1.14.0.md), [1.15](reviews/1.15.0.md) and [1.16](reviews/1.16.0.md), and the [2.0 roadmap review](reviews/2.0.0-roadmap.md).
