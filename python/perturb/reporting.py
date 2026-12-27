@@ -30,6 +30,7 @@ from .engine import (
     evaluate,
 )
 from .exploration import (
+    _PROFILED,
     _SAMPLED,
     MAX_BUDGET,
     MAX_DEPTH,
@@ -52,6 +53,7 @@ from .exploration import (
     _sites,
 )
 from .model import (
+    _PROFILES,
     BUILT_INS,
     LEGACY,
     V3,
@@ -68,7 +70,7 @@ from .model import (
     label,
     text,
 )
-from .obligations import KINDS, decide, read_decisions, read_facts
+from .obligations import KINDS, Fact, decide, read_decisions, read_facts
 
 _STATUS: tuple[Outcome, ...] = (
     "Passed",
@@ -80,7 +82,12 @@ _STATUS: tuple[Outcome, ...] = (
 )
 
 
-def _verify(row: Trial, plan: Experiment, legacy: bool = False) -> None:
+def _verify(
+    row: Trial,
+    plan: Experiment,
+    legacy: bool = False,
+    control: tuple[Fact, ...] | None = None,
+) -> None:
     injected, unfinished = (_attempts if plan.api_version == V3 else _trace)(row, plan)
     incomplete = {
         ("aborted",): "Aborted",
@@ -98,7 +105,7 @@ def _verify(row: Trial, plan: Experiment, legacy: bool = False) -> None:
         return
     if unfinished:
         raise ValueError("A completed arm cannot end before its selected injections")
-    _verdict(row, plan, legacy)
+    _verdict(row, plan, legacy, control)
 
 
 def _attempts(row: Trial, plan: Experiment) -> tuple[bool, bool]:
@@ -352,13 +359,19 @@ def _trace(row: Trial, plan: Experiment) -> tuple[bool, bool]:
     return injected, bool(pending) or owed_loss
 
 
-def _verdict(row: Trial, plan: Experiment, legacy: bool) -> None:
+def _verdict(
+    row: Trial,
+    plan: Experiment,
+    legacy: bool,
+    control: tuple[Fact, ...] | None = None,
+) -> None:
     _, expected = evaluate(
         plan,
         row.events,
         row.metrics,
         treatment=row.arm == "treatment",
         facts=row.facts,
+        control=control,
     )
     declared = []
     seen_miss = False
@@ -467,7 +480,7 @@ def _read_document(document: dict[str, object]) -> Run:
         obj["design"],
         "apiVersion name target hypothesis seed trials faults checks max_calls"
         + ("" if legacy else " deadline_ms"),
-        "facts sampling tolerance confidence" if attempts else "",
+        "facts profile sampling tolerance confidence" if attempts else "",
     )
     kinds = frozenset(
         label(f.get("kind"))
@@ -494,11 +507,14 @@ def _read_document(document: dict[str, object]) -> Run:
     rows: list[Trial] = []
     arm: Literal["control", "treatment"] = "control"
     number = 1
+    # Rows keep facts for declared facts or a profile (ADR 0026, ADR 0028).
+    evidence = bool(plan.facts) or plan.profile is not None
+    profiled = _PROFILES[plan.profile.name] if plan.profile is not None else None
     for raw in _items(obj["results"], 200):
         row = _fields(
             raw,
             "trial arm outcome issues metrics events"
-            + (" facts decisions" if plan.facts else ""),
+            + (" facts decisions" if evidence else ""),
         )
         if (
             integer(row["trial"], 1, 100) != number
@@ -589,13 +605,19 @@ def _read_document(document: dict[str, object]) -> Run:
         terminal = status in ("Aborted", "Infrastructure Error") or issues == [
             "unhandled"
         ]
-        facts = read_facts(plan, row["facts"], len(events)) if plan.facts else ()
+        if profiled is not None and any(
+            (e.kind == "call" and e.name not in profiled.operations)
+            or (e.kind == "commit" and profiled.operations.get(e.name) != "write")
+            for e in events
+        ):
+            raise ValueError("The row calls an operation outside its profile")
+        facts = read_facts(plan, row["facts"], len(events)) if evidence else ()
         if terminal and facts:
             raise ValueError("A row that ended without a decision keeps no facts")
-        expected = () if terminal else decide(plan, facts)
-        decisions = (
-            read_decisions(row["decisions"], len(expected)) if plan.facts else ()
-        )
+        # A treatment follows the passing control of its trial.
+        control = rows[-1].facts if arm == "treatment" else None
+        expected = () if terminal else decide(plan, facts, control, tuple(events))
+        decisions = read_decisions(row["decisions"], len(expected)) if evidence else ()
         if decisions != expected:
             raise ValueError("The decisions differ from what the row's facts show")
         rows.append(
@@ -610,7 +632,7 @@ def _read_document(document: dict[str, object]) -> Run:
                 decisions=decisions,
             )
         )
-        _verify(rows[-1], plan, legacy)
+        _verify(rows[-1], plan, legacy, control)
         if arm == "control" and status == "Passed":
             arm = "treatment"
         else:
@@ -912,7 +934,7 @@ def _read_exploration(document: dict[str, object]) -> Exploration:
         obj["design"],
         "apiVersion name target hypothesis seed trials faults checks max_calls "
         "deadline_ms",
-        "facts sampling tolerance confidence",
+        "facts profile sampling tolerance confidence",
     )
     named = frozenset(
         label(f.get("kind"))
@@ -922,6 +944,8 @@ def _read_exploration(document: dict[str, object]) -> Exploration:
     plan = Experiment.parse(design, custom=named - BUILT_INS)
     if plan.sampling == "independent":
         raise ValueError(_SAMPLED)
+    if plan.profile is not None:
+        raise ValueError(_PROFILED)
     if (
         plan.api_version != V3
         or _ordered(plan.definition()) != design
@@ -1563,8 +1587,11 @@ def comparison(
 
 
 def _obligation(c: Check, number: int, row: Trial, design: Experiment) -> str:
-    """A fact check, and what the row's facts decided for it (ADR 0026)."""
-    if c.kind == "count":
+    """A fact check or an attested check, and what the row's facts decided
+    for it (ADR 0026, ADR 0028)."""
+    if c.kind == "attested":
+        rule = f"{design.profile.name if design.profile else 'profile'} {c.name}"
+    elif c.kind == "count":
         rule = f"count {c.role}" + (f" per {', '.join(c.per)}" if c.per else "")
         rule += "".join(
             f" {name} {limit}"
@@ -1576,7 +1603,9 @@ def _obligation(c: Check, number: int, row: Trial, design: Experiment) -> str:
         rule += f", revoked by {', '.join(c.revoke)}" if c.revoke else ""
         rule += f" per {', '.join(c.scope)}" if c.scope else ""
     rule += f", closed by {c.closed}" if c.closed else ""
-    order = sum(1 for d in design.checks[: number - 1] if d.kind in KINDS)
+    order = sum(
+        1 for d in design.checks[: number - 1] if d.kind in (*KINDS, "attested")
+    )
     if order >= len(row.decisions):
         return rule
     decision = row.decisions[order]
@@ -1637,7 +1666,7 @@ def explain(row: Trial, design: Experiment) -> str:
                 detail = f"require {c.event}"
             elif c.kind == "before":
                 detail = f"{c.prior} before {c.event}"
-            elif c.kind in KINDS:
+            elif c.kind in (*KINDS, "attested"):
                 detail = _obligation(c, int(suffix), row, design)
             else:
                 detail = f"{c.then} within {c.steps} steps of {c.event}"

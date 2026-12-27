@@ -63,6 +63,13 @@ internal static class Obligations
     /// </summary>
     internal static void Admit(Experiment plan, IReadOnlyList<Fact> facts, Fact fact)
     {
+        if (plan.Profile is { } profile)
+        {
+            // A profile's SDK evaluator owns its roles and their slots (ADR 0028).
+            fact.Check(Semantic.Resolve(profile.Name).Validate);
+            if (facts.Count >= Limit) throw new FormatException($"An arm reports at most {Limit} facts.");
+            return;
+        }
         fact.Check(_ => { });
         var declared = plan.Facts.FirstOrDefault(d => d.Role == fact.Role)
             ?? throw new FormatException($"The definition declares no fact role '{fact.Role}'.");
@@ -158,10 +165,20 @@ internal static class Obligations
         return closed ? Ok : new(null, "open", seal);
     }
 
-    /// <summary>One decision for each fact check, in check order.</summary>
-    internal static IReadOnlyList<Decision> Decide(Experiment plan, IReadOnlyList<Fact> facts) =>
-        Array.AsReadOnly(plan.Checks.Where(Reads).Select(c => c.Kind == "count" ? Count(c, facts) : Permits(c, facts))
-            .ToArray());
+    /// <summary>Whether the obligations decide a check: a fact check, or a profile's attested check.</summary>
+    internal static bool Decided(Check check) => Reads(check) || check.Kind == "attested";
+
+    /// <summary>
+    /// One decision for each fact check, in check order. A profile's SDK evaluator decides its attested checks from the
+    /// arm's facts, the facts of the same trial's control when the arm is a treatment, and the arm's events; it refuses
+    /// facts that its operations do not bind (ADR 0028).
+    /// </summary>
+    internal static IReadOnlyList<Decision> Decide(Experiment plan, IReadOnlyList<Fact> facts,
+        IReadOnlyList<Fact>? control = null, IReadOnlyList<TraceEvent>? events = null) =>
+        plan.Profile is { } profile
+            ? Array.AsReadOnly(Semantic.Decide(profile.Name, profile.Case, facts, control, events ?? []))
+            : Array.AsReadOnly(plan.Checks.Where(Reads).Select(c => c.Kind == "count" ? Count(c, facts) : Permits(c, facts))
+                .ToArray());
 
     private static JsonElement Field(JsonElement obj, string name) =>
         obj.TryGetProperty(name, out var value) && value.ValueKind != JsonValueKind.Null

@@ -38,6 +38,12 @@ _SAMPLED = (
     "A search enumerates fault schedules; it cannot sample independent trials. "
     "Explore a copy without sampling, or with scripted sampling"
 )
+# A profile fixes the one fault that delivers its case (ADR 0028); a search
+# would judge schedules the profile's evaluator does not bind.
+_PROFILED = (
+    "A profile fixes the one fault that delivers its case; a search cannot "
+    "vary it. Explore the scenario with a definition that names no profile"
+)
 
 
 @dataclass(frozen=True)
@@ -646,6 +652,8 @@ async def explore(
     budget = _bounded("budget", budget, MAX_BUDGET)
     if plan.sampling == "independent":
         raise ValueError(_SAMPLED)
+    if plan.profile is not None:
+        raise ValueError(_PROFILED)
 
     async def execute(
         design: Experiment,

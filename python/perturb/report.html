@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <!-- CSP hashes cover the literal contents of the two executable scripts and style, with LF line endings. -->
-<meta http-equiv="Content-Security-Policy" content="default-src 'none'; base-uri 'none'; form-action 'none'; script-src 'sha256-sFb337aMZWuXnQCEek4c/nhZdYHvZafjKHGC+geaiig=' 'sha256-3w0e9Gc2cqNMyKVM1u6KAJ2k+UMhTFODNFOrev310uE='; style-src 'sha256-Z6vdRJAkZ7p0sguhIZ+a1X8ybkCl8fFM0ABGTMKsj9k='">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; base-uri 'none'; form-action 'none'; script-src 'sha256-sFb337aMZWuXnQCEek4c/nhZdYHvZafjKHGC+geaiig=' 'sha256-kqRE/hY9Sgp3tuDFPy4B1+B2C5VYNhaHdRqvUwKnFMc='; style-src 'sha256-Z6vdRJAkZ7p0sguhIZ+a1X8ybkCl8fFM0ABGTMKsj9k='">
 <title>Experiment report · Perturb</title>
 <!--
 The visual design follows the Fluent 2 design system (https://fluent2.microsoft.design/).
@@ -597,7 +597,19 @@ function issues(row) {
     const index = Number(code.split("-")[1]) - 1;
     const rule = fault ? after.design.faults[index] : after.design.checks[index];
     const detail = rule ? Object.entries(rule).map(([key, value]) => `${key}: ${value}`).join(", ") : "";
-    cell.append(el("div", `${label}: ${code} ${detail}`, "fail"));
+    let text = `${label}: ${code} ${detail}`;
+    const decided = ["count", "permits", "attested"];
+    if (!fault && rule && decided.includes(rule.kind)) {
+      // Fact and attested checks state the decision and the facts it cites.
+      const order = after.design.checks.slice(0, index).filter(c => decided.includes(c.kind)).length;
+      const decision = row.decisions?.[order];
+      const fact = n => n > 0 && row.facts?.[n - 1] ? `fact ${n} (${row.facts[n - 1].role})` : "";
+      if (decision) {
+        text += ` — ${decision.reason}` + (fact(decision.fact) ? ` at ${fact(decision.fact)}` : "")
+          + (fact(decision.reference) ? `, after ${fact(decision.reference)}` : "");
+      }
+    }
+    cell.append(el("div", text, "fail"));
   }
   return cell;
 }

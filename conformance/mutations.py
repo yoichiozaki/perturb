@@ -180,6 +180,62 @@ def check():
         ("model.py", 'obj.get("confidence", 9500)', 'obj.get("confidence", 9000)'),
         ("scenarios.py", '"big") % 10 == 0', '"big") % 10 == 1'),
         ("reporting.py", '"error" if gate else "skipped"', '"skipped"'),
+        # Semantic profiles (ADR 0028): the attested checks, the evidence they
+        # keep, the pairing with the trial's control, the injection that must
+        # deliver the case, and every refusal a profile adds.
+        (
+            "engine.py",
+            'if c.kind in KINDS or c.kind == "attested":',
+            "if c.kind in KINDS:",
+        ),
+        (
+            "engine.py",
+            "if not self._plan.facts and self._plan.profile is None:",
+            "if not self._plan.facts:",
+        ),
+        (
+            "engine.py",
+            "facts = bool(self.design.facts) or self.design.profile is not None",
+            "facts = bool(self.design.facts)",
+        ),
+        (
+            "reporting.py",
+            "evidence = bool(plan.facts) or plan.profile is not None",
+            "evidence = bool(plan.facts)",
+        ),
+        (
+            "reporting.py",
+            'raise ValueError("The row calls an operation outside its profile")',
+            "pass",
+        ),
+        (
+            "reporting.py",
+            'control = rows[-1].facts if arm == "treatment" else None',
+            'control = rows[0].facts if arm == "treatment" else None',
+        ),
+        ("reporting.py", "raise ValueError(_PROFILED)", "pass"),
+        ("exploration.py", "raise ValueError(_PROFILED)", "pass"),
+        (
+            "semantics.py",
+            'raise ValueError("The case must be delivered at the profile\'s first call")',
+            "pass",
+        ),
+        ("model.py", "if spec is None or name in _HOSTED:", "if spec is None:"),
+        (
+            "model.py",
+            "tuple(c.name for c in checks) != names",
+            "set(c.name for c in checks) != set(names)",
+        ),
+        ("model.py", "if faults != (spec.fault(case),):", "if len(faults) != 1:"),
+        ("model.py", "if target != name:", "if False:"),
+        ("model.py", "if dict(operations) != dict(fixed):", "if False:"),
+        (
+            "model.py",
+            'if sampling == "independent":\n        raise ValueError(\n'
+            '            f"Profile',
+            'if False:\n        raise ValueError(\n            f"Profile',
+        ),
+        ("semantics.py", 'Decision(False, "post-count")', "decisions[posting]"),
     ]
     with TemporaryDirectory() as scratch:
         package = Path(scratch) / "perturb"
@@ -206,6 +262,7 @@ def check():
                     str(ROOT / "python/tests/test_boundary.py"),
                     str(ROOT / "python/tests/test_facts.py"),
                     str(ROOT / "python/tests/test_sampling.py"),
+                    str(ROOT / "python/tests/test_profiles.py"),
                     str(ROOT / "python/tests/test_statistics.py"),
                 ],
                 cwd=scratch,
@@ -484,6 +541,84 @@ def check_dotnet():
             'bool gate = assurance?.Reason is "no_tolerance" or "too_few";',
             'bool gate = assurance?.Reason is "unknown";',
         ),
+        # Semantic profiles (ADR 0028): the attested checks, the evidence they
+        # keep, the pairing with the trial's control, the injection that must
+        # deliver the case, and every refusal a profile adds.
+        (
+            "Obligations.cs",
+            'Reads(check) || check.Kind == "attested";',
+            "Reads(check);",
+        ),
+        (
+            "Trial.cs",
+            "if (experiment.Facts.Count == 0 && experiment.Profile is null) return;",
+            "if (experiment.Facts.Count == 0) return;",
+        ),
+        (
+            "Runner.cs",
+            "Declared = experiment.Facts.Count != 0 || experiment.Profile is not null",
+            "Declared = experiment.Facts.Count != 0",
+        ),
+        (
+            "Run.cs",
+            "if (plan.Facts.Count == 0 && plan.Profile is null)",
+            "if (plan.Facts.Count == 0)",
+        ),
+        (
+            "Run.cs",
+            'throw new FormatException("The row calls an operation outside its '
+            'profile.");',
+            "{ }",
+        ),
+        (
+            "Run.cs",
+            'var control = arm == "treatment" ? results[^1].Facts : null;',
+            'var control = arm == "treatment" ? results[0].Facts : null;',
+        ),
+        (
+            "Exploration.cs",
+            "throw new ArgumentException(Exploration.Profiled, nameof(experiment));",
+            "{ }",
+        ),
+        (
+            "ExplorationReader.cs",
+            "throw new FormatException(Exploration.Profiled);",
+            "{ }",
+        ),
+        (
+            "Semantic.cs",
+            'throw new FormatException("The case must be delivered at the '
+            "profile's first call.\");",
+            "{ }",
+        ),
+        (
+            "Semantic.cs",
+            'Profiles = ["refund.v1", "policy.v1", "authority.v1"];',
+            'Profiles = ["refund.v1", "policy.v1", "authority.v1", "proposal.v1"];',
+        ),
+        (
+            "Experiment.cs",
+            "!Checks.Select(c => c.Name).SequenceEqual(names)",
+            "!Checks.Select(c => c.Name).ToHashSet().SetEquals(names)",
+        ),
+        (
+            "Experiment.cs",
+            "if (Faults is not [var only] || only != fault)",
+            "if (Faults is not [var only])",
+        ),
+        ("Experiment.cs", "if (Target != name) throw", "if (Target == null) throw"),
+        (
+            "ScenarioRegistry.cs",
+            "if (experiment.Profile is { } profile)",
+            'if (experiment.Profile is { } profile && profile.Name == "")',
+        ),
+        (
+            "Experiment.cs",
+            'if (Sampling == "independent")\n            throw new '
+            'FormatException($"Profile',
+            'if (Sampling == "unknown")\n            throw new FormatException($"Profile',
+        ),
+        ("Semantic.cs", 'decisions[posting] = new(false, "post-count");', "{ }"),
     ]
     with TemporaryDirectory() as scratch:
         root = Path(scratch)
@@ -506,6 +641,9 @@ def check_dotnet():
             "conformance/facts.json",
             "conformance/sampling.json",
             "conformance/assurance.json",
+            "conformance/profiles.json",
+            "conformance/semantic-refund.json",
+            "experiments/profiles/refund-stale.json",
             "experiments/outage/outage.json",
             "experiments/stock/hold.json",
             "experiments/stock/hold-v1.json",
@@ -533,7 +671,7 @@ def check_dotnet():
                     "-c",
                     "Release",
                     "--filter",
-                    "FullyQualifiedName~RefundReconcilesAnActualLostAcknowledgement|FullyQualifiedName~WrongPredicateFailsOnlySupportAndQueueDriftFailsOnlyPair|FullyQualifiedName~GlobalApprovalAndOnePostingCannotDistinguishWrongSubject|FullyQualifiedName~AttemptTests|FullyQualifiedName~PhaseTests|FullyQualifiedName~PortTests|FullyQualifiedName~BoundaryTests|FullyQualifiedName~FactsTests|FullyQualifiedName~SamplingTests|FullyQualifiedName~StatisticsTests",
+                    "FullyQualifiedName~RefundReconcilesAnActualLostAcknowledgement|FullyQualifiedName~WrongPredicateFailsOnlySupportAndQueueDriftFailsOnlyPair|FullyQualifiedName~GlobalApprovalAndOnePostingCannotDistinguishWrongSubject|FullyQualifiedName~AttemptTests|FullyQualifiedName~PhaseTests|FullyQualifiedName~PortTests|FullyQualifiedName~BoundaryTests|FullyQualifiedName~FactsTests|FullyQualifiedName~SamplingTests|FullyQualifiedName~ProfileTests|FullyQualifiedName~StatisticsTests",
                     "--logger",
                     "trx;LogFileName=oracle.trx",
                     "--results-directory",
@@ -544,10 +682,10 @@ def check_dotnet():
             )
             assert trx.exists(), (process.stdout, process.stderr)
             results = ET.parse(trx).findall(".//{*}UnitTestResult")
-            assert len(results) == 314
+            assert len(results) == 430
             return process.returncode, [r.get("outcome") for r in results]
 
-        assert verify() == (0, ["Passed"] * 314)
+        assert verify() == (0, ["Passed"] * 430)
         for file, old, new in cases:
             path = root / "dotnet/Perturb" / file
             content = path.read_text(encoding="utf-8")

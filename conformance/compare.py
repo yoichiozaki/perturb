@@ -1311,6 +1311,179 @@ def verify_tolerance():
     )
 
 
+def verify_profiles():
+    """The exit test of #35 slice B1 (ADR 0028). A semantic profile named by a
+    v3alpha1 definition runs as an ordinary run: both CLIs write the same
+    records, which decide each of the 65 shared cases as the v2 record of the
+    case does, print the same replay, refuse every forgery in profiles.json,
+    refuse to explore a profile, and pool and compare its runs while refusing
+    to mix them with v2 records."""
+    from perturb.model import _PROFILES
+
+    vectors = json.loads(Path("conformance/profiles.json").read_bytes())
+    base = json.loads(Path(vectors["base"]).read_bytes())
+    exits = {v: k for k, v in VERDICT.items()}
+    root = OUT / "profiles"
+    root.mkdir(parents=True, exist_ok=True)
+
+    def definition(changes):
+        document = deepcopy(base)
+        for key, value in changes.items():
+            if value is None:
+                document.pop(key, None)
+            else:
+                document[key] = deepcopy(value)
+        return document
+
+    records = {}
+    for case in vectors["runs"]:
+        path = root / f"{case['name']}.json"
+        document = definition(case["changes"])
+        Draft202012Validator(PLAN).validate(document)
+        path.write_text(json.dumps(document), encoding="utf-8")
+        expected = exits[case["verdict"]]
+        rows = compare(path, case["variant"], expected)
+        assert [r["issues"] for r in rows] == case["issues"], case["name"]
+        record = OUT / "python" / path.stem / case["variant"] / "run.json"
+        records[case["name"]] = record
+        lines = [invoke(cli, "replay", record, expected=expected) for cli in (PY, CS)]
+        assert lines[0] == lines[1], case["name"]
+        decided = [line for line in lines[0] if line.startswith("decision ")]
+        assert len(decided) == sum(len(r["decisions"]) for r in rows), case["name"]
+        if case["name"] == "refund-broken":
+            assert "decision check-2 failed truth fact 4 reference 2" in decided
+    # Every shared case decides as its v2 record: the C# CLI writes the v2
+    # record and both CLIs the v3alpha1 one.
+    v2 = json.loads(Path("experiments/semantic/refund.json").read_bytes())
+    source = root / "v2.json"
+    path = root / "case.json"
+    cases = 0
+    for name in vectors["equivalence"]:
+        profile = Path(name).stem.removeprefix("semantic-") + ".v1"
+        spec = _PROFILES[profile]
+        for case, variant, verdict, _ in json.loads(Path(name).read_bytes()):
+            expected = exits[verdict]
+            source.write_text(
+                json.dumps({**v2, "profile": profile, "case": case}), encoding="utf-8"
+            )
+            invoke(
+                CS,
+                "semantic",
+                "run",
+                source,
+                "--variant",
+                variant,
+                "--out",
+                root / "v2",
+                expected=expected,
+            )
+            old = json.loads((root / "v2" / "run.json").read_bytes())
+            fault = spec.fault(case)
+            document = {
+                **base,
+                "name": case,
+                "target": profile,
+                "trials": v2["trials"],
+                "seed": v2["seed"],
+                "deadline_ms": v2["deadline_ms"],
+                "faults": [
+                    {
+                        "operation": fault.operation,
+                        "kind": fault.kind,
+                        "invocation": 1,
+                        "value": fault.value,
+                    }
+                ],
+                "checks": [{"kind": "attested", "name": n} for n in spec.checks(case)],
+                "profile": {"name": profile, "case": case},
+            }
+            Draft202012Validator(PLAN).validate(document)
+            path.write_text(json.dumps(document), encoding="utf-8")
+            new = []
+            for lang, cli in (("python", PY), ("dotnet", CS)):
+                output = root / lang
+                invoke(
+                    cli,
+                    "run",
+                    path,
+                    "--variant",
+                    variant,
+                    "--out",
+                    output,
+                    expected=expected,
+                )
+                raw = json.loads((output / "run.json").read_bytes())
+                RECORD.validate(raw)
+                new.append(evidence(raw))
+            assert new[0] == new[1], (profile, case, variant)
+            assert old["verdict"] == new[0]["verdict"] == verdict, (profile, case)
+            for before, after in zip(old["results"], new[0]["results"], strict=True):
+                assert [before[k] for k in ("trial", "arm", "outcome", "issues")] == [
+                    after[k] for k in ("trial", "arm", "outcome", "issues")
+                ], (profile, case, variant)
+                assert [f["fact"] for f in before["facts"]] == after["facts"]
+                assert [
+                    {k: v for k, v in d.items() if v is not None}
+                    for d in before["decisions"]
+                ] == after["decisions"], (profile, case, variant)
+            cases += 1
+    assert cases == 65, cases
+    with TemporaryDirectory() as directory:
+        directory = Path(directory)
+        for case in vectors["forgeries"]:
+            document = _edited(
+                json.loads(records[case["run"]].read_bytes()), case["edits"]
+            )
+            forged = directory / f"{case['name']}.json"
+            forged.write_text(json.dumps(document, indent=2), encoding="utf-8")
+            accepted = case.get("accepted")
+            expected = 2 if accepted is None else exits[accepted["verdict"]]
+            for cli in (PY, CS):
+                invoke(cli, "replay", forged, expected=expected)
+        refund = root / "refund-broken.json"
+        for cli in (PY, CS):
+            invoke(cli, "explore", refund, "--out", directory / "explore", expected=2)
+        # A search record cannot claim a profile either.
+        outage = json.loads(Path("experiments/outage/outage.json").read_bytes())
+        outage.update(trials=2, sampling="scripted")
+        for key in ("tolerance", "confidence"):
+            outage.pop(key, None)
+        scripted = directory / "scripted.json"
+        scripted.write_text(json.dumps(outage), encoding="utf-8")
+        produce(PY, "explore", scripted, "--depth", "1", "--out", directory / "s")
+        document = json.loads((directory / "s" / "explore.json").read_bytes())
+        document["design"] = json.loads(refund.read_bytes())
+        forged = directory / "profile-explore.json"
+        forged.write_text(json.dumps(document), encoding="utf-8")
+        for cli in (PY, CS):
+            invoke(cli, "verify-search", forged, expected=2)
+        # Profile runs pool and compare like any run; a v2 record does not mix.
+        broken = records["refund-broken"]
+        fixed = OUT / "dotnet" / "refund-fixed" / "fixed" / "run.json"
+        for name, cli in (("python", PY), ("dotnet", CS)):
+            output = directory / f"compare-{name}"
+            produce(cli, "compare", broken, fixed, "--out", output)
+            change = json.loads((output / "comparison.json").read_bytes())
+            assert change["verdict"] == "improved", change
+            output = directory / f"pool-{name}"
+            invoke(cli, "pool", broken, "--out", output, expected=1)
+            assert json.loads((output / "pool.json").read_bytes())["verdict"] == (
+                "violation"
+            )
+            semantic = root / "v2" / "run.json"
+            invoke(
+                cli, "compare", semantic, fixed, "--out", directory / "x", expected=2
+            )
+            invoke(cli, "pool", semantic, broken, "--out", directory / "x", expected=2)
+    refused = sum("accepted" not in c for c in vectors["forgeries"])
+    print(
+        f"Semantic profiles: {len(vectors['runs'])} runs and the 65 shared cases "
+        "decide as their v2 records in both CLIs, both readers refuse "
+        f"{refused} forged profile records, and neither explores a profile or "
+        "mixes it with a v2 record"
+    )
+
+
 def main():
     Draft202012Validator.check_schema(PLAN)
     Draft202012Validator.check_schema(SCHEMA)
@@ -1352,6 +1525,7 @@ def main():
     verify_search_boundary()
     verify_facts()
     verify_tolerance()
+    verify_profiles()
     verify_cli_text()
     verify_semantic_refund()
     verify_semantic_profiles()

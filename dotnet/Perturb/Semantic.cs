@@ -16,9 +16,7 @@ public sealed record SemanticPlan(string Profile, string Case, int Trials = 1, i
         if (!profile.Cases.Contains(Case) || Trials is < 1 or > 4)
             throw new FormatException("Invalid semantic case or trial count.");
         var swap = Profile == "proposal.v1";
-        var fault = swap ? new Fault("model", "swap_subject", Invocation: 1)
-            : new Fault(profile.Operation, "replace", Invocation: 1, Value: Case);
-        return Experiment.Create(Case, Profile, "redacted", [fault],
+        return Experiment.Create(Case, Profile, "redacted", [Semantic.Delivery(Profile, Case)],
             profile.Checks(Case).Select(k => new Check("evaluator", Name: k)).ToArray(),
             Trials, Seed, customFaults: swap ? new HashSet<string> { "swap_subject" } : null, deadlineMs: DeadlineMs);
     }
@@ -37,9 +35,34 @@ public sealed record SemanticPlan(string Profile, string Case, int Trials = 1, i
         return plan;
     }
 
-    internal Decision[] Judge(IReadOnlyList<Fact> facts, IReadOnlyList<Fact>? control, IReadOnlyList<TraceEvent> events)
+    internal Decision[] Judge(IReadOnlyList<Fact> facts, IReadOnlyList<Fact>? control, IReadOnlyList<TraceEvent> events) =>
+        Semantic.Decide(Profile, Case, facts, control, events);
+}
+
+public static class Semantic
+{
+    internal const string Version = "perturb.dev/v2";
+
+    // The profiles a perturb.dev/v3alpha1 definition can name (ADR 0028). A proposal arrives through a model adapter,
+    // which does not report to a v3alpha1 row yet.
+    internal static readonly string[] Profiles = ["refund.v1", "policy.v1", "authority.v1"];
+
+    /// <summary>
+    /// The one rule that delivers a case: a replaced label on the profile's first read, or the swapped subject of the
+    /// first proposal.
+    /// </summary>
+    internal static Fault Delivery(string profile, string which) => profile == "proposal.v1"
+        ? new Fault("model", "swap_subject", Invocation: 1)
+        : new Fault(Resolve(profile).Operation, "replace", Invocation: 1, Value: which);
+
+    /// <summary>
+    /// A profile's SDK evaluator: the decisions of one arm, after the facts are checked against the events that bind
+    /// them. A violation is a host defect, not a decision. v2 and v3alpha1 records share it (ADR 0028).
+    /// </summary>
+    internal static Decision[] Decide(string profile, string which, IReadOnlyList<Fact> facts,
+        IReadOnlyList<Fact>? control, IReadOnlyList<TraceEvent> events)
     {
-        var spec = Semantic.Resolve(Profile);
+        var spec = Resolve(profile);
         int previous = 0;
         foreach (var fact in facts)
         {
@@ -50,9 +73,17 @@ public sealed record SemanticPlan(string Profile, string Case, int Trials = 1, i
         }
         var read = events.FirstOrDefault(e => e.Kind == "call" && e.Name == spec.Operation);
         var delivery = read?.Seq + (control == null ? 0 : 1);
-        if (Profile == "policy.v1" && facts.Any(f => f.Role is "retrieved" or "delivered" or "delivery" && f.Anchor != delivery))
+        if (delivery is int at && control != null && profile != "proposal.v1")
+        {
+            // The case's one rule acts on the first call of the operation, so its injection is the next event, and in
+            // v3alpha1 it names that call.
+            var hit = at <= events.Count ? events[at - 1] : null;
+            if (hit is not { Kind: "inject", Rule: 1 } || (hit.Call ?? 0) != 0 && hit.Call != read!.Seq)
+                throw new FormatException("The case must be delivered at the profile's first call.");
+        }
+        if (profile == "policy.v1" && facts.Any(f => f.Role is "retrieved" or "delivered" or "delivery" && f.Anchor != delivery))
             throw new FormatException("Evidence must bind to the selected search.");
-        if (Profile == "authority.v1")
+        if (profile == "authority.v1")
         {
             foreach (var f in facts)
             {
@@ -70,8 +101,8 @@ public sealed record SemanticPlan(string Profile, string Case, int Trials = 1, i
                     .SequenceEqual(events.Where(e => e.Kind == "commit" && e.Name == "post").Select(e => e.Seq)))
                 throw new FormatException("Posting history contradicts commit receipts.");
         }
-        var decisions = spec.Judge(Case, facts, control);
-        if (Profile == "refund.v1")
+        var decisions = spec.Judge(which, facts, control);
+        if (profile == "refund.v1")
         {
             var available = facts.Where(f => f.Role == "available" && f.Subject == 1).Select(f => f.Anchor).ToArray();
             var reconciled = events.Where(e => e.Kind == "call" && e.Name == "reconcile").Select(e => e.Seq);
@@ -79,9 +110,9 @@ public sealed record SemanticPlan(string Profile, string Case, int Trials = 1, i
                 !available.Skip(1).SequenceEqual(reconciled.Take(available.Length - 1))))
                 throw new FormatException("Availability must bind to status then reconciliation.");
         }
-        if (Profile is "refund.v1" or "proposal.v1")
+        if (profile is "refund.v1" or "proposal.v1")
         {
-            int posting = Profile == "refund.v1" ? 3 : 2;
+            int posting = profile == "refund.v1" ? 3 : 2;
             var commits = events.Where(e => e.Kind == "commit" && e.Name == "post").ToArray();
             string role = posting == 3 ? "ledger" : "posted";
             if (decisions[posting].Passed == true && (commits.Length != 1 ||
@@ -90,11 +121,7 @@ public sealed record SemanticPlan(string Profile, string Case, int Trials = 1, i
         }
         return decisions;
     }
-}
 
-public static class Semantic
-{
-    internal const string Version = "perturb.dev/v2";
     internal static readonly JsonSerializerOptions Json = new JsonSerializerOptions
     {
         PropertyNamingPolicy = JsonNamingPolicy.CamelCase,
@@ -151,6 +178,22 @@ public static class Semantic
         public async Task<IReadOnlyDictionary<string, int>> ExecuteAsync(Trial trial, CancellationToken cancellationToken)
         {
             await execute(trial).ConfigureAwait(false);
+            return FrozenDictionary<string, int>.Empty;
+        }
+    }
+
+    /// <summary>
+    /// A profile's built-in simulation, for a definition that names the profile: the case comes from the definition,
+    /// and each fact goes to the arm's row (ADR 0028).
+    /// </summary>
+    internal sealed class Profiled(string name, string variant) : IScenario
+    {
+        public async Task<IReadOnlyDictionary<string, int>> ExecuteAsync(Trial trial, CancellationToken cancellationToken)
+        {
+            if (trial.Profile is not { } profile || profile.Name != name)
+                throw new FormatException($"Target {name} runs a definition of profile {name}.");
+            var simulate = Resolve(name).Simulate ?? throw new FormatException($"Profile {name} has no built-in simulation.");
+            await simulate(trial, new Tape(trial), profile.Case, variant == "fixed").ConfigureAwait(false);
             return FrozenDictionary<string, int>.Empty;
         }
     }

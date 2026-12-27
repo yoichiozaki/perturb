@@ -71,6 +71,12 @@ public sealed record Declaration(string Role)
     public IReadOnlyList<int>? Source { get; init; }
 }
 
+/// <summary>
+/// A semantic profile and one of its cases (<see cref="Experiment.V3"/>, ADR 0028). The SDK's evaluator for the profile
+/// decides the definition's attested checks over the facts its host reports.
+/// </summary>
+public sealed record ProfileCase(string Name, string Case);
+
 /// <summary>An immutable, validated experiment definition. Bind its target with Runner.Validate before execution.</summary>
 public sealed partial class Experiment
 {
@@ -108,6 +114,11 @@ public sealed partial class Experiment
     /// <summary>The confidence in basis points for <see cref="Tolerance"/>: 9500 unless stated, null without a tolerance.</summary>
     public int? Confidence { get; }
     /// <summary>
+    /// The semantic profile whose SDK evaluator decides the attested checks, and the case its one fault delivers
+    /// (<see cref="V3"/> only, ADR 0028); null when the definition names none.
+    /// </summary>
+    public ProfileCase? Profile { get; }
+    /// <summary>
     /// The evidence contract that runs of this definition record: <see cref="Version"/>, also for a legacy
     /// definition, or <see cref="V3"/>.
     /// </summary>
@@ -131,6 +142,7 @@ public sealed partial class Experiment
         [property: JsonPropertyName("faults")] IReadOnlyList<Fault> Faults,
         [property: JsonPropertyName("checks")] IReadOnlyList<Check> Checks,
         [property: JsonPropertyName("facts")] IReadOnlyList<Declaration>? Facts = null,
+        [property: JsonPropertyName("profile")] ProfileCase? Profile = null,
         [property: JsonPropertyName("sampling")] string? Sampling = null,
         [property: JsonPropertyName("tolerance")] int? Tolerance = null,
         [property: JsonPropertyName("confidence")] int? Confidence = null);
@@ -158,7 +170,7 @@ public sealed partial class Experiment
         string? name = null, int? seed = null) =>
         Parse(JsonSerializer.Serialize(
             new Document(ApiVersion, name ?? Name, Target, Hypothesis, trials ?? Trials, seed ?? Seed, MaxCalls, DeadlineMs,
-                faults, Checks, Facts.Count == 0 ? null : Facts, Sampling, Tolerance, Confidence),
+                faults, Checks, Facts.Count == 0 ? null : Facts, Profile, Sampling, Tolerance, Confidence),
             DefinitionJson.Contract<Document>()), customFaults);
 
     /// <summary>
@@ -191,6 +203,7 @@ public sealed partial class Experiment
             Faults,
             Checks,
             Facts.Count == 0 ? null : Facts,
+            Profile,
             Sampling,
             Tolerance,
             Confidence),
@@ -227,7 +240,7 @@ public sealed partial class Experiment
         ApiVersion = version == V3 ? V3 : Version;
         Fields(root, "apiVersion", "name", "target", "hypothesis", "trials", "seed", "max_calls", "faults", "checks",
             version == LegacyVersion ? null : "deadline_ms", version == LegacyVersion ? null : "facts",
-            version == LegacyVersion ? null : "sampling", version == LegacyVersion ? null : "tolerance",
+            version == LegacyVersion ? null : "profile", version == LegacyVersion ? null : "sampling", version == LegacyVersion ? null : "tolerance",
             version == LegacyVersion ? null : "confidence");
         Name = Label(root, "name");
         Target = Label(root, "target");
@@ -259,6 +272,39 @@ public sealed partial class Experiment
             : [];
         BindFacts(Facts, Checks);
         (Sampling, Tolerance, Confidence) = ReadSampling(root, version);
+        Profile = ReadProfile(root, version);
+    }
+
+    // The profile a definition names, and what it fixes: the target, the one fault that delivers the case and the
+    // profile's attested checks, in order (ADR 0028).
+    private ProfileCase? ReadProfile(JsonElement root, string version)
+    {
+        int attested = Checks.Count(c => c.Kind == "attested");
+        if (!root.TryGetProperty("profile", out var item))
+            return attested == 0 ? null : throw new FormatException(
+                "An attested check needs a profile: the profile's SDK evaluator decides it.");
+        if (version != V3) throw new FormatException($"A profile needs apiVersion {V3}: earlier records keep no facts.");
+        Fields(item, "name", "case");
+        string name = Label(item, "name"), which = Label(item, "case");
+        if (!Semantic.Profiles.Contains(name))
+            throw new FormatException(
+                $"Use one of the profiles {string.Join(", ", Semantic.Profiles.Order(StringComparer.Ordinal))}, not '{name}'.");
+        var spec = Semantic.Resolve(name);
+        if (!spec.Cases.Contains(which)) throw new FormatException($"Profile {name} has no case '{which}'.");
+        if (Facts.Count != 0)
+            throw new FormatException($"Profile {name} declares its own facts; remove the definition's facts.");
+        if (Target != name) throw new FormatException($"A definition of profile {name} targets '{name}'.");
+        var names = spec.Checks(which);
+        if (attested != Checks.Count || !Checks.Select(c => c.Name).SequenceEqual(names))
+            throw new FormatException(
+                $"Profile {name} decides the attested checks {string.Join(", ", names)}, in that order, and no others.");
+        var fault = Semantic.Delivery(name, which);
+        if (Faults is not [var only] || only != fault)
+            throw new FormatException($"Profile {name} delivers case '{which}' with one fault: {fault.Kind} on " +
+                $"'{fault.Operation}' at invocation 1" + (fault.Value is { } value ? $" with value '{value}'." : "."));
+        if (Sampling == "independent")
+            throw new FormatException($"Profile {name} replays one scripted case; it cannot sample independent trials.");
+        return new(name, which);
     }
 
     // The declared sampling, tolerance and confidence (ADR 0027). A tolerance needs independent trials and a confidence
@@ -381,6 +427,11 @@ public sealed partial class Experiment
                 return new(kind, Name: Label(item, "name"));
             case "evaluator":
                 throw new FormatException($"Evaluator checks need apiVersion {Version}.");
+            case "attested" when !legacy:
+                Fields(item, "kind", "name");
+                return new(kind, Name: Label(item, "name"));
+            case "attested":
+                throw new FormatException($"Attested checks need apiVersion {V3}.");
             case "agrees" or "changed":
                 if (legacy) throw new FormatException($"Metric relations need apiVersion {Version}.");
                 Fields(item, "kind", "metric", "reference");
@@ -442,7 +493,7 @@ public sealed partial class Experiment
                 }
             default:
                 throw new FormatException(
-                    $"Unknown check kind '{kind}': use max, min, require, before, within, agrees, changed, evaluator, committed, count or permits.");
+                    $"Unknown check kind '{kind}': use max, min, require, before, within, agrees, changed, evaluator, committed, count, permits or attested.");
         }
     }
 

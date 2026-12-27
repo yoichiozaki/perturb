@@ -389,7 +389,7 @@ def main() -> int:
                     numbers = [
                         n
                         for n, c in enumerate(result.design.checks, 1)
-                        if c.kind in KINDS
+                        if c.kind in (*KINDS, "attested")
                     ]
                     # A row without a decision, such as an aborted one, has none.
                     for n, d in zip(numbers, row.decisions, strict=False):

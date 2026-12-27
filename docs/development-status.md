@@ -384,6 +384,66 @@ Limits:
 
 Next test: #35 slice B, the four `v2` profiles as data and the kill criterion. After it, #32: one reference interpreter that both SDKs' records must agree with.
 
+1.15, third slice (#35, slice B1): semantic profiles as attested evaluators in one envelope ([ADR 0028](adr/0028-semantic-profiles.md), [contract](../spec/contract.md#semantic-profiles)).
+
+Measured first: the kill criterion. A study prototyped the four `v2` profiles as data over closed operators against every arm record of the shared vectors.
+- Six operators reproduce refund (14 arm records), authority (68) and proposal checks 2–4 (52), but only after `permits.quorum`, a check-level `settled` flag and a citation convention are added.
+- They cannot express four rules the vectors never fire: the post-count override, the proposal anchor order, authority's witnessed grants and the driver's event bindings. A port would pass the vectors and silently weaken the checks.
+- Policy needs a reference table, a per-arm edition, a keyed join, a quantifier and a distinct count: a query language, which ADR 0019 refuses.
+
+The criterion fires, so the profiles stay code and get one envelope.
+
+Decision:
+- A `v3alpha1` definition names `profile` (`refund.v1`, `policy.v1` or `authority.v1` and a case). It targets the profile, states the one `replace` that delivers the case, and lists the profile's checks in order as `attested`. Both parsers refuse anything else, including facts, other checks, independent sampling and `proposal.v1`.
+- The SDK's immutable evaluator, the same function that decides `v2` records, decides each attested check from the arm's facts, the facts of the trial's control and the arm's events. It adds one binding rule: a treatment's first call of the profile's read must be followed by the case's injection.
+- Issues are the `v3alpha1` engine's, not a copy of `v2`'s list. A treatment's control is the previous row in both runtimes and both readers.
+- Rows carry `facts` and `decisions`. Readers refuse rows that call other operations, and a host registers exactly the profile's operations.
+- A profile run has stats, JUnit, HTML, `replay`, `explain`, pools and comparisons. Exploration refuses it. The `v2` commands are unchanged.
+
+Exit test, in both CLIs with identical records and replays both ways ([`refund-stale.json`](../experiments/profiles/refund-stale.json), two trials):
+- broken exits 1: `agrees` fails with `truth` at fact 4 (the reply), after fact 2 (the ledger), in both treatments;
+- fixed exits 0;
+- each of the 65 shared cases, as a one-trial `v3alpha1` definition, gives the verdict, outcomes, issues, facts and decisions of the C# `v2` record of that case, in both CLIs (`verify_profiles()`, 83 seconds);
+- negative control: a host whose treatment's post returns no commit receipt but reports a paid ledger and the metric `paid` 1. A definition that checks `min paid 1` passes it, and the profile fails `posted` (`post-count`) in every treatment.
+
+Found while implementing:
+- Both CLIs printed `decision` lines only for `count` and `permits` checks, so `replay` hid attested decisions. They now print one per attested check.
+- No forgery reached the new adjacency rule, because the attempt reader already refuses most misplaced injections. It allows a `mark` between a call and its injection, so the vector `injection-not-adjacent` inserts one; only the new rule refuses it.
+- The refused proposal definition was refused for its fault kind and checks before the profile rule could act, so its mutation control survived. The vector now states a complete proposal definition with `swap_subject` registered.
+- A JSON Schema can state each profile's cases, faults and check names, but not their order or that the fault's value is the case. Only the SDKs refuse those two vectors.
+
+Vectors: [`conformance/profiles.json`](../conformance/profiles.json) holds the equivalence over the 65 cases, 5 definitions with canonical tails, 16 refused definitions, 5 runs, 18 edits of recorded runs (16 refused by both readers and both CLIs; accepted: reordered decision keys, and a first control that took another route, after which only the second treatment fails), and the negative control. Python and C# run all of it; `conformance/compare.py` runs the runs, the 65 cases, the forgeries, exploration and the pool and comparison refusals through both CLIs.
+
+Mutation controls: 32 new, sixteen per SDK, all caught:
+- attested checks decided;
+- facts recorded and written;
+- evidence read;
+- operations outside the profile;
+- pairing with the trial's control;
+- exploration's refusal in each entry point and reader;
+- injection adjacency;
+- the proposal refusal;
+- check order;
+- the delivering fault;
+- the target;
+- registered operations;
+- independent sampling;
+- the post-count override.
+
+Mutation controls in total: 143 (71 Python, 72 C#).
+
+Tests: 772 Python, 701 C# and 90 `Perturb.Extensions.AI`. The site builds 64 pages.
+
+No adapter, real SDK path or live model was involved: the vectors run the profiles' built-in simulations and a synthetic host through both SDKs' public runtimes and CLIs.
+
+Limits:
+- A reader verifies an attested decision only with its own SDK's evaluator; the SDKs agree as far as the vectors show.
+- A domain added as a profile is code in both SDKs. New domains use `count` and `permits`.
+- `proposal.v1` waits for the adapters to report facts to a `v3alpha1` row.
+- With scripted simulations every control has the same facts, so only the forged vector shows which control a treatment was judged against.
+
+Next test: #35 slice B2. Report the proposal adapter's facts to a `v3alpha1` row, run the 26 proposal records as profile definitions in both SDKs, and decide whether the `v2` `semantic` commands can retire at the release candidate. After it, #32.
+
 ## Resume here
 
 1. Read [AGENTS.md](../AGENTS.md), the [known limitations](known-limitations.md), the [1.0.0 reviews](reviews/1.0.0.md) and the review logs for [1.1](reviews/1.1.0.md), [1.2](reviews/1.2.0.md), [1.3](reviews/1.3.0.md), [1.4](reviews/1.4.0.md), [1.5](reviews/1.5.0.md), [1.6](reviews/1.6.0.md), [1.7](reviews/1.7.0.md), [1.8](reviews/1.8.0.md), [1.9](reviews/1.9.0.md), [1.10](reviews/1.10.0.md), [1.11](reviews/1.11.0.md), [1.14](reviews/1.14.0.md) and [1.15](reviews/1.15.0.md), and the [2.0 roadmap review](reviews/2.0.0-roadmap.md).

@@ -41,6 +41,9 @@ public sealed partial class ScenarioRegistry
             ["status"] = OperationKind.Read
         }, variant => new RefundScenario(variant));
         RegisterAdditional(registry);
+        // A profile's built-in simulation runs a definition that names the profile (ADR 0028).
+        foreach (string profile in Semantic.Profiles)
+            registry.Register(profile, Semantic.Resolve(profile).Operations, variant => new Semantic.Profiled(profile, variant));
         foreach (string name in registry.targets.Keys.ToArray())
             registry.targets[name] = registry.targets[name] with { BuiltIn = true };
         return registry;
@@ -65,6 +68,15 @@ public sealed partial class ScenarioRegistry
         if (!targets.TryGetValue(experiment.Target, out var target))
             throw new FormatException($"Target '{experiment.Target}' is not registered; register it with the ScenarioRegistry " +
                 $"or use one of: {string.Join(", ", targets.Keys.Order(StringComparer.Ordinal))}.");
+        if (experiment.Profile is { } profile)
+        {
+            var fixedOperations = Semantic.Resolve(profile.Name).Operations;
+            if (fixedOperations.Count != target.Operations.Count
+                || fixedOperations.Any(o => !target.Operations.TryGetValue(o.Key, out var kind) || kind != o.Value))
+                throw new FormatException($"Profile {profile.Name} reads its facts from the operations " +
+                    $"{string.Join(", ", fixedOperations.Select(o => $"{o.Key} ({o.Value.ToString().ToLowerInvariant()})"))}; " +
+                    "register exactly those.");
+        }
         int n = 0;
         foreach (var fault in experiment.Faults)
         {

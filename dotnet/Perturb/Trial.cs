@@ -390,10 +390,13 @@ public sealed class Trial
     {
         if (fact is not { Anchor: 0 }) throw new FormatException("Report a Fact without an anchor.");
         fact.Check(_ => { });
-        if (experiment.Facts.Count == 0) return;
+        if (experiment.Facts.Count == 0 && experiment.Profile is null) return;
         Obligations.Admit(experiment, observed, fact);
         observed.Add(fact with { Anchor = anchor });
     });
+
+    // The profile of the definition the arm runs, for a profile's built-in simulation (ADR 0028).
+    internal ProfileCase? Profile => experiment.Profile;
 
     /// <summary>The facts reported so far.</summary>
     internal IReadOnlyList<Fact> Observed

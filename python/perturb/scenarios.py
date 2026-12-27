@@ -6,8 +6,10 @@ from functools import partial
 from typing import Any, NamedTuple
 
 from .engine import Injected, Receipt, Scenario, Session
+from .evidence import Tape
 from .model import Capability
 from .obligations import Fact
+from .semantics import _profile
 
 
 async def refund(s: Session, *, fixed: bool) -> dict[str, int]:
@@ -475,6 +477,33 @@ _TARGETS: dict[str, tuple[Workload, dict[str, Capability]]] = {
     "stock": (stock, {"stock": "read", "hold": "write", "release": "write"}),
     "outage": (outage, {"issue_refund": "write", "model": "call"}),
 }
+
+
+class _Observed(Tape):
+    """A semantic tape that reports each fact to the arm's row (ADR 0028)."""
+
+    def add(self, fact: Fact) -> None:
+        self._session.observe(fact)
+
+
+async def _profiled(s: Session, *, name: str, fixed: bool) -> dict[str, int]:
+    """A profile's built-in simulation, for a definition that names the
+    profile: the case comes from the definition."""
+    profile = s._plan.profile
+    if profile is None or profile.name != name:
+        raise ValueError(f"Target {name} runs a definition of profile {name}")
+    simulate = _profile(name).simulate
+    if simulate is None:
+        raise ValueError(f"Profile {name} has no built-in simulation")
+    await simulate(s, _Observed(s, lambda _: None), profile.case, fixed)
+    return {}
+
+
+for _name in ("refund.v1", "policy.v1", "authority.v1"):
+    _TARGETS[_name] = (
+        partial(_profiled, name=_name),
+        dict(_profile(_name).operations),
+    )
 
 
 def builtin(target: str, variant: str) -> tuple[Scenario, dict[str, Capability]]:

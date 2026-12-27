@@ -5,10 +5,10 @@ from __future__ import annotations
 import hashlib
 import json
 import re
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Literal, Self
+from typing import Any, Literal, Self
 
 VERSION = "perturb.dev/v1"
 LEGACY = "perturb.dev/v1alpha1"
@@ -332,12 +332,17 @@ class Check:
             if legacy:
                 raise ValueError(f"Evaluator checks need apiVersion {VERSION}")
             return cls(kind, name=label(_fields(item, "kind name")["name"]))
+        if kind == "attested":
+            if legacy:
+                raise ValueError(f"Attested checks need apiVersion {V3}")
+            return cls(kind, name=label(_fields(item, "kind name")["name"]))
         raise ValueError(
             "Expected max, min, require, before, within"
             + (
                 ""
                 if legacy
-                else ", agrees, changed, evaluator, committed, count or permits"
+                else ", agrees, changed, evaluator, committed, count, permits or "
+                "attested"
             )
         )
 
@@ -469,6 +474,97 @@ def _items(value: object, maximum: int) -> list[object]:
     return value
 
 
+@dataclass(frozen=True, slots=True)
+class ProfileCase:
+    """A semantic profile and one of its cases (perturb.dev/v3alpha1, ADR
+    0028). The SDK's evaluator for the profile decides the definition's attested
+    checks over the facts its host reports."""
+
+    name: str
+    case: str
+
+
+@dataclass(frozen=True)
+class _Profile:
+    """What a profile fixes in a definition, and its SDK evaluator. Facts,
+    decisions and events are typed in the layers above the model."""
+
+    cases: tuple[str, ...]
+    operations: Mapping[str, Capability]
+    checks: Callable[[str], tuple[str, ...]]
+    fault: Callable[[str], Fault]
+    validate: Callable[[Any], None]
+    decide: Callable[
+        [str, tuple[Any, ...], tuple[Any, ...] | None, tuple[Any, ...]],
+        tuple[Any, ...],
+    ]
+
+
+# Registered by the semantic modules when the package is imported. Their
+# simulations need the engine, which the model cannot import.
+_PROFILES: dict[str, _Profile] = {}
+# A proposal arrives through a model adapter, which does not report to a
+# v3alpha1 row yet.
+_HOSTED = frozenset({"proposal.v1"})
+
+
+def _profile_case(
+    obj: dict[str, object],
+    target: object,
+    faults: tuple[Fault, ...],
+    checks: tuple[Check, ...],
+    facts: tuple[Declaration, ...],
+    sampling: Sampling | None,
+) -> ProfileCase | None:
+    """The profile a definition names, and what it fixes: the target, the one
+    fault that delivers the case and the profile's attested checks, in order."""
+    attested = sum(c.kind == "attested" for c in checks)
+    if "profile" not in obj:
+        if attested:
+            raise ValueError(
+                "An attested check needs a profile: the profile's SDK evaluator "
+                "decides it"
+            )
+        return None
+    if obj["apiVersion"] != V3:
+        raise ValueError(
+            f"A profile needs apiVersion {V3}: earlier records keep no facts"
+        )
+    d = _fields(obj["profile"], "name case")
+    name, case = label(d["name"]), label(d["case"])
+    spec = _PROFILES.get(name)
+    if spec is None or name in _HOSTED:
+        known = ", ".join(sorted(set(_PROFILES) - _HOSTED))
+        raise ValueError(f"Use one of the profiles {known}, not {name!r}")
+    if case not in spec.cases:
+        raise ValueError(f"Profile {name} has no case {case!r}")
+    if facts:
+        raise ValueError(
+            f"Profile {name} declares its own facts; remove the definition's facts"
+        )
+    if target != name:
+        raise ValueError(f"A definition of profile {name} targets {name!r}")
+    names = spec.checks(case)
+    if attested != len(checks) or tuple(c.name for c in checks) != names:
+        raise ValueError(
+            f"Profile {name} decides the attested checks {', '.join(names)}, "
+            "in that order, and no others"
+        )
+    if faults != (spec.fault(case),):
+        fault = spec.fault(case)
+        raise ValueError(
+            f"Profile {name} delivers case {case!r} with one fault: {fault.kind} "
+            f"on {fault.operation!r} at invocation 1"
+            + (f" with value {fault.value!r}" if fault.value is not None else "")
+        )
+    if sampling == "independent":
+        raise ValueError(
+            f"Profile {name} replays one scripted case; it cannot sample "
+            "independent trials"
+        )
+    return ProfileCase(name, case)
+
+
 @dataclass(frozen=True)
 class Experiment:
     name: str
@@ -491,6 +587,9 @@ class Experiment:
     sampling: Sampling | None = None
     tolerance: int | None = None
     confidence: int | None = None
+    # v3alpha1 only (ADR 0028): the semantic profile whose SDK evaluator
+    # decides the attested checks, and the case its one fault delivers.
+    profile: ProfileCase | None = None
 
     @classmethod
     def load(cls, path: str | Path, *, custom: frozenset[str] = frozenset()) -> Self:
@@ -508,7 +607,7 @@ class Experiment:
             "apiVersion name target hypothesis trials seed faults checks",
             "max_calls"
             if legacy
-            else "max_calls deadline_ms facts sampling tolerance confidence",
+            else "max_calls deadline_ms facts profile sampling tolerance confidence",
         )
         if obj["apiVersion"] not in (VERSION, LEGACY, V3):
             raise ValueError(f"Use apiVersion {VERSION}")
@@ -544,6 +643,7 @@ class Experiment:
         )
         _bind_facts(facts, checks)
         sampling, tolerance, confidence = _sampling(obj)
+        profile = _profile_case(obj, obj["target"], faults, checks, facts, sampling)
         deadline_ms = integer(obj.get("deadline_ms", DEADLINE_MS), 100, 3600000)
         for n, f in enumerate(faults, 1):
             if f.ms is not None and f.ms >= deadline_ms:
@@ -574,6 +674,7 @@ class Experiment:
             sampling,
             tolerance,
             confidence,
+            profile,
         )
 
     def definition(self, version: str | None = None) -> dict[str, object]:
@@ -595,7 +696,15 @@ class Experiment:
         fields = {
             k: v
             for k, v in vars(self).items()
-            if k not in ("api_version", "facts", "sampling", "tolerance", "confidence")
+            if k
+            not in (
+                "api_version",
+                "facts",
+                "profile",
+                "sampling",
+                "tolerance",
+                "confidence",
+            )
         }
         if version == LEGACY:
             if (
@@ -635,6 +744,8 @@ class Experiment:
             ordered[key] = item
             if key == "checks" and self.facts:
                 ordered["facts"] = [d.document() for d in self.facts]
+        if self.profile is not None:
+            ordered["profile"] = {"name": self.profile.name, "case": self.profile.case}
         for key in ("sampling", "tolerance", "confidence"):
             if getattr(self, key) is not None:
                 ordered[key] = getattr(self, key)
@@ -673,6 +784,15 @@ class Experiment:
             label(name)
             if capability not in ("read", "write", "call"):
                 raise ValueError(f"Declare {name!r} as read, write or call")
+        if self.profile is not None:
+            fixed = _PROFILES[self.profile.name].operations
+            if dict(operations) != dict(fixed):
+                raise ValueError(
+                    f"Profile {self.profile.name} reads its facts from the "
+                    "operations "
+                    + ", ".join(f"{k} ({v})" for k, v in fixed.items())
+                    + "; register exactly those"
+                )
         for n, f in enumerate(self.faults, 1):
             if f.operation not in operations:
                 raise ValueError(

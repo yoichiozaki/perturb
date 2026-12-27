@@ -288,7 +288,7 @@ class Run:
     api_version: str = VERSION
 
     def document(self) -> dict[str, object]:
-        facts = bool(self.design.facts)
+        facts = bool(self.design.facts) or self.design.profile is not None
 
         def row(r: Trial) -> dict[str, object]:
             doc: dict[str, object] = {
@@ -860,17 +860,17 @@ class Session:
         complete ledger, for the definition's fact checks (perturb.dev/v3alpha1,
         ADR 0026). The record anchors it after the events recorded so far.
 
-        A definition without declared facts records none, so one simulator
-        serves v1 definitions too. A fact the definition does not allow (an
+        A definition without declared facts or a profile records none, so one
+        simulator serves v1 definitions too. A fact the definition does not allow (an
         undeclared role, a slot outside its range, a second seal, a fact after
-        the seal that closes it, or more than 64 in an arm) is a host defect:
-        the arm ends as Infrastructure Error."""
+        the seal that closes it, a fact the profile's evaluator refuses, or more
+        than 64 in an arm) is a host defect: the arm ends as Infrastructure Error."""
         self._guard()
         try:
             if type(fact) is not Fact or fact.anchor != 0:
                 raise ValueError("Report a Fact without an anchor")
             fact._validate(lambda _: None)
-            if not self._plan.facts:
+            if not self._plan.facts and self._plan.profile is None:
                 return
             admit(self._plan, self._observed, fact)
         except ValueError as error:
@@ -1303,18 +1303,21 @@ def evaluate(
     trial: int = 1,
     evaluators: Mapping[str, Evaluator] | None = None,
     facts: tuple[Fact, ...] = (),
+    control: tuple[Fact, ...] | None = None,
 ) -> tuple[Outcome, tuple[str, ...]]:
     """Judge one arm. Without ``evaluators`` (a record reader), evaluator checks
     are skipped: their recorded verdicts are attested by the host that ran them.
-    Fact checks decide over ``facts`` (ADR 0026)."""
+    Fact checks decide over ``facts`` (ADR 0026), and a profile's attested
+    checks also over ``control``, the facts of the same trial's control when
+    the arm is a treatment (ADR 0028)."""
     issues: list[str] = []
     observation = Observation(
         trial, treatment, events, MappingProxyType(dict(metrics)), facts
     )
-    decisions = iter(decide(plan, facts))
+    decisions = iter(decide(plan, facts, control if treatment else None, events))
     verdicts: list[bool | None] = []
     for n, c in enumerate(plan.checks, 1):
-        if c.kind in KINDS:
+        if c.kind in KINDS or c.kind == "attested":
             result = next(decisions).passed
         elif c.kind != "evaluator":
             result = _check(c, events, metrics, treatment)
@@ -1482,6 +1485,8 @@ async def _run(
                         label(k): integer(v, 0, 1000000) for k, v in observed.items()
                     }
                     reported = tuple(session._observed)
+                    # A treatment follows the passing control of its trial.
+                    control = rows[-1].facts if treatment else None
                     outcome, issues = evaluate(
                         plan,
                         events,
@@ -1490,8 +1495,9 @@ async def _run(
                         trial=number,
                         evaluators=judges,
                         facts=reported,
+                        control=control,
                     )
-                    decided = decide(plan, reported)
+                    decided = decide(plan, reported, control, events)
             except ExperimentStopped:
                 outcome, issues, metrics = "Aborted", ("aborted",), {}
             except Injected as exc:

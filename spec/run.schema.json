@@ -20,7 +20,13 @@
      "if":{"properties":{"design":{"required":["sampling"],"properties":{"sampling":{"const":"independent"}}}}},
      "then":{"required":["assurance"]},
      "else":{"not":{"required":["assurance"]}}},
-     "else":{"not":{"required":["assurance"]},"properties":{"results":{"items":{"not":{"anyOf":[{"required":["facts"]},{"required":["decisions"]}]},"properties":{"events":{"items":{"not":{"anyOf":[{"required":["call"]},{"required":["stop"]},{"required":["exposure"]},{"required":["gather"]},{"required":["kind"],"properties":{"kind":{"const":"unknown"}}}]}}}}}}}}}
+     "else":{"not":{"required":["assurance"]},"properties":{"results":{"items":{"not":{"anyOf":[{"required":["facts"]},{"required":["decisions"]}]},"properties":{"events":{"items":{"not":{"anyOf":[{"required":["call"]},{"required":["stop"]},{"required":["exposure"]},{"required":["gather"]},{"required":["kind"],"properties":{"kind":{"const":"unknown"}}}]}}}}}}}}},
+    {"if":{"properties":{"design":{"anyOf":[{"required":["facts"]},{"required":["profile"]}]}}},
+     "then":{"properties":{"results":{"items":{"required":["facts","decisions"]}}}},
+     "else":{"properties":{"results":{"items":{"not":{"anyOf":[{"required":["facts"]},{"required":["decisions"]}]}}}}}},
+    {"if":{"properties":{"design":{"required":["profile"]}}},
+     "then":true,
+     "else":{"properties":{"results":{"items":{"properties":{"decisions":{"items":{"$ref":"#/$defs/obligation"}}}}}}}}
   ],
   "properties":{
     "apiVersion":{"enum":["perturb.dev/v1","perturb.dev/v1alpha1","perturb.dev/v3alpha1"]},
@@ -94,7 +100,7 @@
           }
         }},
         "facts":{"type":"array","maxItems":64,"items":{"$ref":"#/$defs/fact"},"description":"v3alpha1 only, in every row when the design declares facts (ADR 0026): the facts the host reported, as the runtime admitted them. Empty in an Aborted or Infrastructure Error row and in a row whose agent raised."},
-        "decisions":{"type":"array","maxItems":32,"items":{"$ref":"#/$defs/decision"},"description":"One per count or permits check, in check order, recomputed by readers from the facts; empty when facts is."}
+        "decisions":{"type":"array","maxItems":32,"items":{"$ref":"#/$defs/decision"},"description":"One per count, permits or attested check, in check order, recomputed by readers from the facts (and for a treatment of a profile, the facts of its trial's control); empty when facts is."}
       }
     },
     "fact":{
@@ -110,6 +116,17 @@
     "slot":{"type":"integer","minimum":0,"maximum":255},
     "decision":{
       "type":"object","additionalProperties":false,"required":["reason","fact","reference"],
+      "properties":{
+        "passed":{"type":"boolean","description":"Omitted when the decision is unknown."},
+        "reason":{"$ref":"#/$defs/label","description":"ok when passed; otherwise the operator's or the profile evaluator's reason."},
+        "fact":{"type":"integer","minimum":0,"maximum":64,"description":"The 1-based fact that decided, or 0."},
+        "reference":{"type":"integer","minimum":0,"maximum":64,"description":"An earlier fact the decision relates to, or 0."}
+      },
+      "if":{"required":["passed"],"properties":{"passed":{"const":true}}},"then":{"properties":{"reason":{"const":"ok"}}},"else":{"properties":{"reason":{"not":{"const":"ok"}}}}
+    },
+    "obligation":{
+      "description":"A decision of a count or permits check (ADR 0026).",
+      "type":"object","required":["reason","fact","reference"],
       "properties":{
         "passed":{"type":"boolean","description":"Omitted when the decision is unknown: the history is open."},
         "reason":{"enum":["ok","open","excess","short","revoked","exhausted","unauthorized"]},

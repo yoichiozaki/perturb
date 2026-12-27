@@ -119,6 +119,7 @@
     "Perturb.Experiment.Perturb.Experiment Create(System.String, System.String, System.String, System.Collections.Generic.IReadOnlyList`1[Perturb.Fault], System.Collections.Generic.IReadOnlyList`1[Perturb.Check], Int32, Int32, Int32, System.Collections.Generic.IReadOnlySet`1[System.String], Int32, System.String) name,target,hypothesis,faults,checks,trials=1,seed=0,maxCalls=64,customFaults=,deadlineMs=300000,apiVersion=perturb.dev/v1",
     "Perturb.Experiment.Perturb.Experiment Parse(System.ReadOnlyMemory`1[System.Byte], System.Collections.Generic.IReadOnlySet`1[System.String]) utf8,customFaults=",
     "Perturb.Experiment.Perturb.Experiment Parse(System.String, System.Collections.Generic.IReadOnlySet`1[System.String]) json,customFaults=",
+    "Perturb.Experiment.Perturb.ProfileCase Profile read:True write:",
     "Perturb.Experiment.System.Collections.Generic.IReadOnlyList`1[Perturb.Check] Checks read:True write:",
     "Perturb.Experiment.System.Collections.Generic.IReadOnlyList`1[Perturb.Declaration] Facts read:True write:",
     "Perturb.Experiment.System.Collections.Generic.IReadOnlyList`1[Perturb.Fault] Faults read:True write:",
@@ -285,6 +286,10 @@
     "Perturb.Port.Void Expose(Int32, Int32, Boolean) attempt,rule,applied",
     "Perturb.Port.Void Note(System.String, System.String) name,agent=agent",
     "Perturb.Port: System.Object ",
+    "Perturb.ProfileCase.System.String Case read:True write:True",
+    "Perturb.ProfileCase.System.String Name read:True write:True",
+    "Perturb.ProfileCase.Void .ctor(System.String, System.String) Name,Case",
+    "Perturb.ProfileCase: System.Object System.IEquatable`1[Perturb.ProfileCase]",
     "Perturb.Receipt`1[T].Boolean Committed read:True write:True",
     "Perturb.Receipt`1[T].Boolean IsUnknown read:True write:True",
     "Perturb.Receipt`1[T].Perturb.Receipt`1[T] Unknown(T) value",
@@ -539,7 +544,8 @@
       "facts: tuple[Declaration, ...] = ()",
       "sampling: Sampling | None = None",
       "tolerance: int | None = None",
-      "confidence: int | None = None"
+      "confidence: int | None = None",
+      "profile: ProfileCase | None = None"
     ],
     "Experiment.definition": "def definition(self, version: str | None=None) -> dict[str, object]",
     "Experiment.load": "@classmethod\ndef load(cls, path: str | Path, *, custom: frozenset[str]=frozenset()) -> Self",
@@ -619,6 +625,10 @@
     "Port.operations": "@property\ndef operations(self) -> Mapping[str, Capability]",
     "Port.read": "async def read(self, name: str, action: Callable[[], Awaitable[T]], *, agent: str='agent', replacement: Callable[[str], T] | None=None, offers: Iterable[str]=()) -> T | str",
     "Port.write": "async def write(self, name: str, action: Callable[[], Awaitable[Receipt[T]]], *, agent: str='agent', offers: Iterable[str]=()) -> T",
+    "ProfileCase": [
+      "name: str",
+      "case: str"
+    ],
     "Receipt": [
       "value: T",
       "committed: bool | None"
@@ -744,7 +754,7 @@
     "adapters.transport.PROPOSAL_INTERVENTIONS": "Mapping[str, Intervention]",
     "adapters.transport.ProposalSwap.__init__": "def __init__(self, tape: Tape, *, function: str, subject_field: str, amount_field: str, requested: str, substitute: str, amount: int) -> None",
     "adapters.transport.STATUS": "Mapping[str, int]",
-    "evaluate": "def evaluate(plan: Experiment, events: tuple[Event, ...], metrics: Mapping[str, int], *, treatment: bool, trial: int=1, evaluators: Mapping[str, Evaluator] | None=None, facts: tuple[Fact, ...]=()) -> tuple[Outcome, tuple[str, ...]]",
+    "evaluate": "def evaluate(plan: Experiment, events: tuple[Event, ...], metrics: Mapping[str, int], *, treatment: bool, trial: int=1, evaluators: Mapping[str, Evaluator] | None=None, facts: tuple[Fact, ...]=(), control: tuple[Fact, ...] | None=None) -> tuple[Outcome, tuple[str, ...]]",
     "explore": "async def explore(plan: Experiment, scenario: Scenario, *, target: str, operations: Mapping[str, Capability], variant: str='custom', depth: int=2, budget: int=256, stop: Callable[[], bool]=lambda: False, evaluators: Mapping[str, Evaluator] | None=None, interventions: Mapping[str, Intervention] | None=None) -> Exploration",
     "explore_semantic": "async def explore_semantic(data: bytes, *, variant: str='fixed', budget: int=2, stop: Callable[[], bool]=lambda: False) -> SemanticSearch",
     "exports": [
@@ -767,6 +777,7 @@
       "Observation",
       "Phase",
       "Port",
+      "ProfileCase",
       "Receipt",
       "Run",
       "Scenario",

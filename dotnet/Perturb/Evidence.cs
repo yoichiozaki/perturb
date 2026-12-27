@@ -21,7 +21,10 @@ public sealed class Tape
     private readonly Trial trial;
     private readonly Action<Fact> validate;
     private readonly List<Fact> items = [];
+    // A tape that reports each fact to the arm's row instead of keeping it (ADR 0028).
+    private readonly bool observing;
     internal Tape(Trial trial, Action<Fact> validate) => (this.trial, this.validate) = (trial, validate);
+    internal Tape(Trial trial) : this(trial, _ => { }) => observing = true;
     private bool sealedTape;
 
     internal IReadOnlyList<Fact> Snapshot()
@@ -30,11 +33,19 @@ public sealed class Tape
         return Array.AsReadOnly(items.ToArray());
     }
 
-    public void Add(Fact fact) => trial.Capture(anchor =>
+    public void Add(Fact fact)
     {
-        if (sealedTape || fact is not { Anchor: 0 } || items.Count >= 64)
-            throw new FormatException("Expected at most 64 unanchored facts per arm.");
-        fact.Check(validate);
-        items.Add(fact with { Anchor = anchor });
-    });
+        if (observing)
+        {
+            trial.Observe(fact);
+            return;
+        }
+        trial.Capture(anchor =>
+        {
+            if (sealedTape || fact is not { Anchor: 0 } || items.Count >= 64)
+                throw new FormatException("Expected at most 64 unanchored facts per arm.");
+            fact.Check(validate);
+            items.Add(fact with { Anchor = anchor });
+        });
+    }
 }

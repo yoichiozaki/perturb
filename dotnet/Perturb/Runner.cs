@@ -122,7 +122,10 @@ public sealed partial class Runner
                 cancellationToken.ThrowIfCancellationRequested();
                 using var cancellation = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
                 var trial = new Trial(experiment, target, i, arm, handlers, stop, cancellationToken, cancellation);
-                var result = await ExecuteAsync(trial, experiment, () => target.Create(variant), cancellationToken).ConfigureAwait(false);
+                // A treatment follows the passing control of its trial.
+                var control = arm == "treatment" ? results[^1].Facts : null;
+                var result = await ExecuteAsync(trial, experiment, () => target.Create(variant), control, cancellationToken)
+                    .ConfigureAwait(false);
                 cancellationToken.ThrowIfCancellationRequested();
                 results.Add(result);
                 facts?.Add(trial.Facts);
@@ -179,7 +182,8 @@ public sealed partial class Runner
     [GeneratedRegex(@"sk-[A-Za-z0-9_-]{16,}|gh[pousr]_[A-Za-z0-9]{20,}|github_pat_|eyJ[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.|AKIA[0-9A-Z]{16}|xox[abprs]-|-----BEGIN|(?i:accountkey=|sharedaccesssignature|sig=|password=|pwd=|bearer )")]
     private static partial Regex SecretValue();
 
-    private async Task<Result> ExecuteAsync(Trial trial, Experiment experiment, Func<IScenario> create, CancellationToken token)
+    private async Task<Result> ExecuteAsync(Trial trial, Experiment experiment, Func<IScenario> create,
+        IReadOnlyList<Fact>? control, CancellationToken token)
     {
         Result result;
         try
@@ -225,7 +229,7 @@ public sealed partial class Runner
                 {
                     Facts = trial.Observed
                 };
-                result = await EvaluateAsync(experiment, observation, token).ConfigureAwait(false);
+                result = await EvaluateAsync(experiment, observation, control, token).ConfigureAwait(false);
             }
         }
         // Only the caller's cancellation cancels the run; any other cancellation is an ordinary error of the arm.
@@ -241,7 +245,7 @@ public sealed partial class Runner
         // A latched defect wins even if the scenario swallowed it; an abort wins over both.
         if (trial.Failure is { } failure && result.Outcome != "Aborted")
             result = Error("Infrastructure Error", "infrastructure") with { Error = failure };
-        return result with { Declared = experiment.Facts.Count != 0 };
+        return result with { Declared = experiment.Facts.Count != 0 || experiment.Profile is not null };
 
         Result Error(string outcome, string issue) =>
             new(trial.Number, trial.Arm, outcome, [issue], FrozenDictionary<string, int>.Empty, trial.Events);
@@ -279,10 +283,12 @@ public sealed partial class Runner
         _ = task.ContinueWith(static t => _ = t.Exception, CancellationToken.None,
             TaskContinuationOptions.OnlyOnFaulted | TaskContinuationOptions.ExecuteSynchronously, TaskScheduler.Default);
 
-    private async Task<Result> EvaluateAsync(Experiment experiment, Observation observation, CancellationToken token)
+    private async Task<Result> EvaluateAsync(Experiment experiment, Observation observation, IReadOnlyList<Fact>? control,
+        CancellationToken token)
     {
         List<string> issues = [];
-        var decided = Obligations.Decide(experiment, observation.Facts);
+        var decided = Obligations.Decide(experiment, observation.Facts, observation.Arm == "treatment" ? control : null,
+            observation.Events);
         int order = 0;
         for (int i = 0; i < experiment.Checks.Count; i++)
         {
@@ -293,7 +299,7 @@ public sealed partial class Runner
                 token.ThrowIfCancellationRequested();
                 passed = await evaluators[check.Name!](observation, token).ConfigureAwait(false);
             }
-            else if (Obligations.Reads(check)) passed = decided[order++].Passed;
+            else if (Obligations.Decided(check)) passed = decided[order++].Passed;
             else passed = Evaluate(check, observation);
             if (!passed.HasValue) issues.Add($"missing-{i + 1}");
             else if (!passed.Value) issues.Add($"check-{i + 1}");

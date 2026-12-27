@@ -97,6 +97,10 @@ public sealed partial record Exploration(Experiment Design, string Variant, int 
     internal const string Sampled = "A search enumerates fault schedules; it cannot sample independent trials. " +
         "Explore a copy without sampling, or with scripted sampling.";
 
+    // A profile definition replays one scripted case with the one fault that delivers it (ADR 0028).
+    internal const string Profiled = "A profile fixes the one fault that delivers its case; a search cannot vary it. " +
+        "Explore the scenario with a definition that names no profile.";
+
     /// <summary>
     /// <c>violation</c> for a finding or a failing control, <c>incomplete</c> for an empty or incomplete search or
     /// an incomplete candidate, else <c>passed</c>. They match <see cref="ExitCode"/> 1, 3 and 0.
@@ -488,6 +492,7 @@ public sealed partial class Runner
             throw new ArgumentOutOfRangeException(nameof(budget), $"budget must be from 1 to {Exploration.MaxBudget}.");
         ArgumentNullException.ThrowIfNull(experiment);
         if (experiment.Sampling == "independent") throw new ArgumentException(Exploration.Sampled, nameof(experiment));
+        if (experiment.Profile is not null) throw new ArgumentException(Exploration.Profiled, nameof(experiment));
         var target = Resolve(experiment);
         var custom = handlers.Keys.ToHashSet(StringComparer.Ordinal);
         var (_, baseline) = await RunArmsAsync(experiment).ConfigureAwait(false);

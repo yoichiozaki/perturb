@@ -34,6 +34,7 @@ from .model import (
     Experiment,
     Fault,
     Phase,
+    ProfileCase,
     fingerprint,
 )
 from .semantic_search import SemanticSearch, explore_semantic
@@ -59,6 +60,7 @@ __all__ = [
     "Observation",
     "Phase",
     "Port",
+    "ProfileCase",
     "Receipt",
     "Run",
     "Scenario",

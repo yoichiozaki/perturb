@@ -5,7 +5,7 @@ roles and slots, and both readers recompute every decision."""
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, replace
 
-from .model import SLOTS, Check, Experiment, _fields, integer, label
+from .model import _PROFILES, SLOTS, Check, Experiment, _fields, integer, label
 
 # Facts an arm can report, and the checks that read them.
 LIMIT = 64
@@ -60,6 +60,12 @@ def admit(plan: Experiment, facts: Sequence[Fact], fact: Fact) -> None:
     declared role with its slots in range, complete unless it is a seal, at most
     one seal of a role, nothing that a reported seal closes, and at most
     ``LIMIT`` facts in an arm."""
+    if plan.profile is not None:
+        # A profile's SDK evaluator owns its roles and their slots (ADR 0028).
+        fact._validate(_PROFILES[plan.profile.name].validate)
+        if len(facts) >= LIMIT:
+            raise ValueError(f"An arm reports at most {LIMIT} facts")
+        return
     fact._validate(lambda _: None)
     declared = next((d for d in plan.facts if d.role == fact.role), None)
     if declared is None:
@@ -158,8 +164,26 @@ def _permits(c: Check, facts: Sequence[Fact]) -> Decision:
     return _OK if closed else Decision(None, "open", seal)
 
 
-def decide(plan: Experiment, facts: Sequence[Fact]) -> tuple[Decision, ...]:
-    """One decision for each fact check, in check order."""
+def decide(
+    plan: Experiment,
+    facts: Sequence[Fact],
+    control: Sequence[Fact] | None = None,
+    events: Sequence[object] = (),
+) -> tuple[Decision, ...]:
+    """One decision for each fact check, in check order. A profile's SDK
+    evaluator decides its attested checks from the arm's facts, the facts of
+    the same trial's control when the arm is a treatment, and the arm's events;
+    it refuses facts that its operations do not bind (ADR 0028)."""
+    if plan.profile is not None:
+        spec = _PROFILES[plan.profile.name]
+        return tuple(
+            spec.decide(
+                plan.profile.case,
+                tuple(facts),
+                None if control is None else tuple(control),
+                tuple(events),
+            )
+        )
     return tuple(
         _count(c, facts) if c.kind == "count" else _permits(c, facts)
         for c in plan.checks

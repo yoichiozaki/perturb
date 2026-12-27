@@ -242,8 +242,10 @@ public sealed record Run(string ApiVersion, string Name, string Target, string V
             var row = new Result(raw.Trial, raw.Arm, raw.Outcome, raw.Issues, raw.Metrics, raw.Events);
             if (trial > plan.Trials || row.Trial != trial || row.Arm != arm || arm == "ended")
                 throw new FormatException("Invalid trial ordering.");
-            row = Obligated(row, raw, plan);
-            ValidateRow(row, plan, legacy);
+            // A treatment follows the passing control of its trial.
+            var control = arm == "treatment" ? results[^1].Facts : null;
+            row = Obligated(row, raw, plan, control);
+            ValidateRow(row, plan, legacy, control);
             results.Add(row);
             if (row.Outcome is "Aborted" or "Infrastructure Error") arm = "ended";
             else if (arm == "control" && row.Outcome == "Passed") arm = "treatment";
@@ -270,10 +272,11 @@ public sealed record Run(string ApiVersion, string Name, string Target, string V
     }
 
     // The facts and decisions of a row (ADR 0026): a row that ended without a decision keeps no facts, as no metrics;
-    // every other row states the decisions its facts give.
-    private static Result Obligated(Result row, Row raw, Experiment plan)
+    // every other row states the decisions its facts give. A profile's rows keep facts too, and call only the
+    // profile's operations (ADR 0028).
+    private static Result Obligated(Result row, Row raw, Experiment plan, IReadOnlyList<Fact>? control)
     {
-        if (plan.Facts.Count == 0)
+        if (plan.Facts.Count == 0 && plan.Profile is null)
         {
             if (raw.Facts.ValueKind != JsonValueKind.Undefined || raw.Decisions.ValueKind != JsonValueKind.Undefined)
                 throw new FormatException("Only a design that declares facts records them.");
@@ -281,16 +284,23 @@ public sealed record Run(string ApiVersion, string Name, string Target, string V
         }
         if (row.Issues == null || row.Events == null) throw new FormatException("Invalid row.");
         bool terminal = row.Outcome is "Aborted" or "Infrastructure Error" || row.Issues is ["unhandled"];
+        if (plan.Profile is { } profile)
+        {
+            var operations = Semantic.Resolve(profile.Name).Operations;
+            if (row.Events.Any(e => e is { Kind: "call" } && !operations.ContainsKey(e.Name)
+                || e is { Kind: "commit" } && (!operations.TryGetValue(e.Name, out var kind) || kind != OperationKind.Write)))
+                throw new FormatException("The row calls an operation outside its profile.");
+        }
         var facts = Obligations.ReadFacts(plan, raw.Facts, row.Events.Count);
         if (terminal && facts.Count != 0) throw new FormatException("A row that ended without a decision keeps no facts.");
-        var expected = terminal ? [] : Obligations.Decide(plan, facts);
+        var expected = terminal ? [] : Obligations.Decide(plan, facts, control, row.Events);
         var decisions = Obligations.ReadDecisions(raw.Decisions, expected.Count);
         if (!decisions.SequenceEqual(expected))
             throw new FormatException("The decisions differ from what the row's facts show.");
         return row with { Facts = facts, Decisions = decisions, Declared = true };
     }
 
-    private static void ValidateRow(Result row, Experiment plan, bool legacy)
+    private static void ValidateRow(Result row, Experiment plan, bool legacy, IReadOnlyList<Fact>? control)
     {
         if (row.Metrics.Count > Runner.MaxMetrics) throw new FormatException("Too many metrics.");
         foreach (var (metric, value) in row.Metrics)
@@ -317,7 +327,7 @@ public sealed record Run(string ApiVersion, string Name, string Target, string V
             return;
         }
         if (unfinished) throw new FormatException("A completed arm cannot end before its selected injections.");
-        ValidateOutcome(row, plan, legacy, injected);
+        ValidateOutcome(row, plan, legacy, injected, control);
     }
 
     // Whether a built-in effect ends the call it is injected into. A custom effect ends it when its handler returns
@@ -564,18 +574,18 @@ public sealed record Run(string ApiVersion, string Name, string Target, string V
         return (injected, pending.Count != 0 || owed);
     }
 
-    private static void ValidateOutcome(Result row, Experiment plan, bool legacy, bool injected)
+    private static void ValidateOutcome(Result row, Experiment plan, bool legacy, bool injected, IReadOnlyList<Fact>? control)
     {
         bool failed = false, missing = false, missed = false;
         var observation = new Observation(row.Trial, row.Arm, row.Metrics, row.Events) { Facts = row.Facts };
-        var decided = Obligations.Decide(plan, row.Facts);
+        var decided = Obligations.Decide(plan, row.Facts, row.Arm == "treatment" ? control : null, row.Events);
         int order = 0;
         var expectedIssues = new List<string>();
         for (int i = 0; i < plan.Checks.Count; i++)
         {
             // Evaluator verdicts are attested by the host that ran them.
             if (plan.Checks[i].Kind == "evaluator") continue;
-            bool? ok = Obligations.Reads(plan.Checks[i]) ? decided[order++].Passed : Runner.Evaluate(plan.Checks[i], observation);
+            bool? ok = Obligations.Decided(plan.Checks[i]) ? decided[order++].Passed : Runner.Evaluate(plan.Checks[i], observation);
             if (ok != true) expectedIssues.Add(ok == false ? $"check-{i + 1}" : $"missing-{i + 1}");
         }
         if (row.Arm == "treatment") expectedIssues.AddRange(Runner.RuleIssues(plan, row.Events));

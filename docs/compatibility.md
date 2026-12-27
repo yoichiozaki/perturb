@@ -109,6 +109,12 @@ Public API changes, all additive: Python `Declaration`, `Session.observe(fact)`,
 
 Public API changes: Python `Experiment.sampling`, `tolerance` and `confidence` (after `facts`), `Session.seed` and `Run.assurance`; C# `Experiment.Sampling`, `Tolerance` and `Confidence`, `Trial.Seed` and `Run.Assurance`. `Assurance` from 1.12 has not been released: C# `Assurance.Bound`, `Confidence` and `Required` are now `int?`, and `Assurance.Evaluate` takes `int?` bound, confidence and distinct and a last optional `repeated`, the inputs of Python's rule.
 
+### Semantic profiles (unreleased)
+
+`v1` definitions and records do not change; the schemas and both parsers refuse `profile` and `attested` checks outside `v3alpha1`. `v2` plans, records, searches and the `semantic` commands do not change, and their readers decide each case with the same evaluator as before. That evaluator now also refuses a treatment whose first call of the profile's read is not followed by the case's injection, which no runtime writes ([ADR 0028](adr/0028-semantic-profiles.md)). A `v3alpha1` definition that names a profile writes `facts` and `decisions` in every row, and a decision's `reason` is then the profile's label; `run.schema.json` keeps the closed list of reasons for every other design. Pools and comparisons refuse to mix a `v2` record with a `v3alpha1` one, as before.
+
+Public API changes, all additive: Python `ProfileCase`, `Experiment.profile` (the last field) and the keyword `control` of `evaluate`; C# `ProfileCase` and `Experiment.Profile`.
+
 ## Migrating from 0.1.0
 
 1. Old definitions run unchanged. A `v1alpha1` definition executes under v1 with the default 300,000 ms deadline and produces a v1 record. `perturb validate` marks it as legacy.

@@ -5,11 +5,14 @@ from __future__ import annotations
 import json
 from collections.abc import Awaitable, Callable, Mapping
 from dataclasses import asdict, dataclass
+from functools import partial
+from types import MappingProxyType
 from typing import Self
 
 from .engine import Event, Intervention, Observation, Session, Trial, run
 from .evidence import Decision, Fact, Tape
 from .model import (
+    _PROFILES,
     VERSION,
     Capability,
     Check,
@@ -20,6 +23,7 @@ from .model import (
     integer,
     label,
 )
+from .model import _Profile as _Registered
 from .reporting import _read_document
 from .semantic_refund import CASES, checks, judge, simulate, validate
 
@@ -125,11 +129,7 @@ class SemanticPlan:
         )
 
     def _compile(self, spec: _Profile) -> Experiment:
-        fault = (
-            Fault("model", "swap_subject", invocation=1)
-            if self.profile == "proposal.v1"
-            else Fault(spec.operation, "replace", invocation=1, value=self.case)
-        )
+        fault = _fault(self.profile, self.case)
         return Experiment(
             self.case,
             self.profile,
@@ -144,70 +144,102 @@ class SemanticPlan:
     def _judge(
         self, facts: _Facts, control: _Facts | None, events: tuple[Event, ...]
     ) -> tuple[Decision, ...]:
-        spec = _profile(self.profile)
-        previous = 0
-        for fact in facts:
-            fact._validate(spec.validate)
-            if not previous <= fact.anchor <= len(events):
-                raise ValueError("Unordered or dangling fact anchor")
-            previous = fact.anchor
-        calls = [e.seq for e in events if e.kind == "call" and e.name == spec.operation]
-        delivery = calls[0] + int(control is not None) if calls else None
-        if self.profile == "policy.v1":
-            for f in facts:
-                if (
-                    f.role in ("retrieved", "delivered", "delivery")
-                    and f.anchor != delivery
-                ):
-                    raise ValueError("Evidence must bind to the selected search")
-        if self.profile == "authority.v1":
-            for f in facts:
-                if f.role == "plan" and f.anchor != delivery:
-                    raise ValueError("Plan must bind to the selected handoff")
-                if f.role in ("dispatch", "posting", "review"):
-                    op = "review" if f.role == "review" else "post"
-                    if not f.anchor or (
-                        events[f.anchor - 1].kind,
-                        events[f.anchor - 1].name,
-                    ) != ("call", op):
-                        raise ValueError("Unlinked authority observation")
-            if any(f.role == "ledger" and f.complete for f in facts):
-                postings = [f.anchor + 1 for f in facts if f.role == "posting"]
-                if postings != [
-                    e.seq for e in events if e.kind == "commit" and e.name == "post"
-                ]:
-                    raise ValueError("Posting history contradicts commit receipts")
-        decisions = spec.judge(self.case, facts, control)
-        if self.profile == "refund.v1":
-            available = [
-                f.anchor for f in facts if f.role == "available" and f.subject == 1
-            ]
-            reconciled = [
-                e.seq for e in events if e.kind == "call" and e.name == "reconcile"
-            ]
-            if available and (
-                available[0] != delivery
-                or available[1:] != reconciled[: len(available) - 1]
+        return _decide(self.profile, self.case, facts, control, events)
+
+
+def _fault(profile: str, case: str) -> Fault:
+    """The one rule that delivers a case: a replaced label on the profile's
+    first read, or the swapped subject of the first proposal."""
+    if profile == "proposal.v1":
+        return Fault("model", "swap_subject", invocation=1)
+    return Fault(_profile(profile).operation, "replace", invocation=1, value=case)
+
+
+def _decide(
+    profile: str,
+    case: str,
+    facts: _Facts,
+    control: _Facts | None,
+    events: tuple[Event, ...],
+) -> tuple[Decision, ...]:
+    """A profile's SDK evaluator: the decisions of one arm, after the facts
+    are checked against the events that bind them. A violation is a host
+    defect, not a decision. v2 and v3alpha1 records share it (ADR 0028)."""
+    spec = _profile(profile)
+    previous = 0
+    for fact in facts:
+        fact._validate(spec.validate)
+        if not previous <= fact.anchor <= len(events):
+            raise ValueError("Unordered or dangling fact anchor")
+        previous = fact.anchor
+    calls = [e.seq for e in events if e.kind == "call" and e.name == spec.operation]
+    delivery = calls[0] + int(control is not None) if calls else None
+    if delivery is not None and control is not None and profile != "proposal.v1":
+        # The case's one rule acts on the first call of the operation, so its
+        # injection is the next event, and in v3alpha1 it names that call.
+        hit = events[delivery - 1] if delivery <= len(events) else None
+        if (
+            hit is None
+            or hit.kind != "inject"
+            or hit.rule != 1
+            or hit.call not in (0, calls[0])
+        ):
+            raise ValueError("The case must be delivered at the profile's first call")
+    if profile == "policy.v1":
+        for f in facts:
+            if (
+                f.role in ("retrieved", "delivered", "delivery")
+                and f.anchor != delivery
             ):
-                raise ValueError("Availability must bind to status then reconciliation")
-        if self.profile in ("refund.v1", "proposal.v1"):
-            posting = 3 if self.profile == "refund.v1" else 2
-            commits = [e.seq for e in events if e.kind == "commit" and e.name == "post"]
-            role = "ledger" if posting == 3 else "posted"
-            if decisions[posting].passed and (
-                len(commits) != 1
-                or any(
-                    f.anchor < commits[0]
-                    for f in facts
-                    if f.role == role and f.subject == 1 and f.value == 1
-                )
-            ):
-                decisions = (
-                    *decisions[:posting],
-                    Decision(False, "post-count"),
-                    *decisions[posting + 1 :],
-                )
-        return decisions
+                raise ValueError("Evidence must bind to the selected search")
+    if profile == "authority.v1":
+        for f in facts:
+            if f.role == "plan" and f.anchor != delivery:
+                raise ValueError("Plan must bind to the selected handoff")
+            if f.role in ("dispatch", "posting", "review"):
+                op = "review" if f.role == "review" else "post"
+                if not f.anchor or (
+                    events[f.anchor - 1].kind,
+                    events[f.anchor - 1].name,
+                ) != ("call", op):
+                    raise ValueError("Unlinked authority observation")
+        if any(f.role == "ledger" and f.complete for f in facts):
+            postings = [f.anchor + 1 for f in facts if f.role == "posting"]
+            if postings != [
+                e.seq for e in events if e.kind == "commit" and e.name == "post"
+            ]:
+                raise ValueError("Posting history contradicts commit receipts")
+    decisions = spec.judge(case, facts, control)
+    if profile == "refund.v1":
+        available = [
+            f.anchor for f in facts if f.role == "available" and f.subject == 1
+        ]
+        reconciled = [
+            e.seq for e in events if e.kind == "call" and e.name == "reconcile"
+        ]
+        if available and (
+            available[0] != delivery
+            or available[1:] != reconciled[: len(available) - 1]
+        ):
+            raise ValueError("Availability must bind to status then reconciliation")
+    if profile in ("refund.v1", "proposal.v1"):
+        posting = 3 if profile == "refund.v1" else 2
+        commits = [e.seq for e in events if e.kind == "commit" and e.name == "post"]
+        role = "ledger" if posting == 3 else "posted"
+        if decisions[posting].passed and (
+            len(commits) != 1
+            or any(
+                f.anchor < commits[0]
+                for f in facts
+                if f.role == role and f.subject == 1 and f.value == 1
+            )
+        ):
+            decisions = (
+                *decisions[:posting],
+                Decision(False, "post-count"),
+                *decisions[posting + 1 :],
+            )
+    return decisions
 
 
 def _slot(trial: int, arm: str, i: int) -> int:
@@ -440,3 +472,20 @@ async def run_semantic(
         base.results,
         tuple(() if _terminal(r) else tapes[r.trial, r.arm] for r in base.results),
     )
+
+
+def _register() -> None:
+    """Make the profiles available to v3alpha1 definitions (ADR 0028)."""
+    for name in ("refund.v1", "policy.v1", "authority.v1", "proposal.v1"):
+        spec = _profile(name)
+        _PROFILES[name] = _Registered(
+            spec.cases,
+            MappingProxyType(dict(spec.operations)),
+            spec.checks,
+            partial(_fault, name),
+            spec.validate,
+            partial(_decide, name),
+        )
+
+
+_register()

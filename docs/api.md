@@ -51,7 +51,7 @@ foreach (var variant in new[] { "broken", "fixed" })
 }
 ```
 
-Both print `violation unsupported` then `passed ok`. The `late` case demonstrates that a later read cannot repair an unsupported assertion. The [contract and decision table](../spec/contract.md#semantic-evidence-v2) define every field and the meaning of missing evidence.
+Both print `violation unsupported` then `passed ok`. The `late` case demonstrates that a later read cannot repair an unsupported assertion. The [contract and decision table](../spec/contract.md#semantic-evidence-v2) define every field and the meaning of missing evidence. To get statistics, JUnit, pools and comparisons for a profile, run it from a `v3alpha1` definition ([A semantic profile as an ordinary run](#a-semantic-profile-as-an-ordinary-run)).
 
 For an SDK host, supply `scenario(session, tape)` in Python or `scenario: async (trial, tape) => ...` in C#. Initialize new state inside each invocation and await all work. Capture `tape.add(Fact("request", 1))` or `tape.Add(new Fact("request", 1))` at intake; use the same tape for independent probes at each boundary. Never pass the verifier's ledger to the decision maker. Use only declared roles and aliases, not raw text. The SDK owns ordering and anchors.
 
@@ -490,6 +490,39 @@ perturb run experiments/outage/outage-v1.json --variant broken  # exit 0: v1 cla
 ```
 
 Three 20-trial runs with different seeds pool to 60 treatments, and `perturb pool` judges them by the definition's tolerance; it refuses `--bound` for a definition that declares its sampling, and two records whose seeds agree modulo 10,000 are `repeated_seed`. `assert_passed` / `AssertPassed` explain the assurance, JUnit adds a testcase `assurance`, and Python `Run.assurance` / C# `Run.Assurance` hold it. Perturb cannot check that trials are independent: that is the host's statement, and the record keeps it. Exploration refuses independent trials, because a search enumerates fault schedules rather than sampling them.
+
+### A semantic profile as an ordinary run
+
+The [semantic profiles](#semantic-evidence-opt-in-v2) `refund.v1`, `policy.v1` and `authority.v1` also run inside a `v3alpha1` definition, so their decisions get statistics, JUnit, pools and comparisons ([contract](../spec/contract.md#semantic-profiles), [ADR 0028](adr/0028-semantic-profiles.md)). The definition names the profile and case and states what the profile fixes: the target, the one `replace` that delivers the case and the profile's checks, in order, as `attested`:
+
+```json
+{
+  "apiVersion": "perturb.dev/v3alpha1",
+  "name": "refund-stale",
+  "target": "refund.v1",
+  "hypothesis": "A refund reply states what the ledger shows, even when the status read is stale.",
+  "trials": 2,
+  "seed": 1,
+  "faults": [{"operation": "status", "kind": "replace", "invocation": 1, "value": "stale"}],
+  "checks": [
+    {"kind": "attested", "name": "exposure"},
+    {"kind": "attested", "name": "agrees"},
+    {"kind": "attested", "name": "supported_by"},
+    {"kind": "attested", "name": "posted"}
+  ],
+  "profile": {"name": "refund.v1", "case": "stale"}
+}
+```
+
+Both parsers refuse any other target, fault, check or order, and a definition that also declares `facts` or `independent` sampling. The SDK's evaluator for the profile, the one that decides `v2` records, decides each attested check from the arm's facts, the facts of the trial's control and the arm's events. Nobody can supply another evaluator:
+
+```sh
+perturb run experiments/profiles/refund-stale.json --variant broken   # exit 1
+#   trial 1 treatment: Failed check-2 (refund.v1 agrees: truth at fact 4 (reply), after fact 2 (ledger))
+perturb run experiments/profiles/refund-stale.json --variant fixed    # exit 0
+```
+
+The built-in targets run the profiles' simulations. A host of its own registers exactly the profile's operations (for `refund.v1`: `status` and `reconcile` reads and the `post` write) and reports the profile's facts with `session.observe` / `trial.Observe`; a fact the profile does not bind to its events ends the arm as Infrastructure Error. `replay` prints each attested decision (`decision check-2 failed truth fact 4 reference 2`) and both readers recompute it. A profile cannot be explored: it fixes the one fault that delivers its case. `proposal.v1` is not available yet, because its model adapter does not report facts to a `v3alpha1` row.
 
 ## Write an adapter
 
