@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <!-- CSP hashes cover the literal contents of the two executable scripts and style, with LF line endings. -->
-<meta http-equiv="Content-Security-Policy" content="default-src 'none'; base-uri 'none'; form-action 'none'; script-src 'sha256-sFb337aMZWuXnQCEek4c/nhZdYHvZafjKHGC+geaiig=' 'sha256-9fgfHm3ADFgXyiA79sQEc/iWXKkjpMe3KN9E363x3eU='; style-src 'sha256-JRTCeOyHY+VTM351EVfmQNdCvodYOHEmUJ9ZAwpsmoU='">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; base-uri 'none'; form-action 'none'; script-src 'sha256-sFb337aMZWuXnQCEek4c/nhZdYHvZafjKHGC+geaiig=' 'sha256-MOBuCHMd7tcIHRVoQcgXHasE3Z0842xTbKOjU12XtL0='; style-src 'sha256-JRTCeOyHY+VTM351EVfmQNdCvodYOHEmUJ9ZAwpsmoU='">
 <title>Exploration report · Perturb</title>
 <!--
 The visual design follows the Fluent 2 design system (https://fluent2.microsoft.design/).
@@ -567,17 +567,40 @@ function describe(check, metrics) {
     case "evaluator": return `evaluator ${check.name}`;
     case "require": return `require ${check.event}`;
     case "before": return `${check.prior} before ${check.event}`;
+    case "count":
+    case "permits": return obligation(check);
     default: return `${check.then} within ${check.steps} steps of ${check.event}`;
   }
 }
 
-function explain(code, c, metrics) {
+function obligation(check) {
+  const list = names => names.join(", ");
+  const rule = check.kind === "count"
+    ? `count ${check.role}${check.per ? ` per ${list(check.per)}` : ""}`
+      + (check.min !== undefined ? ` min ${check.min}` : "")
+      + (check.max !== undefined ? ` max ${check.max}` : "")
+    : `permits ${list(check.consume)} by ${list(check.grant)}`
+      + (check.revoke ? `, revoked by ${list(check.revoke)}` : "")
+      + (check.scope ? ` per ${list(check.scope)}` : "");
+  return rule + (check.closed ? `, closed by ${check.closed}` : "");
+}
+
+function decided(check, index, row) {
+  if (!row || !row.decisions) return "";
+  const order = design.checks.slice(0, index).filter(c => c.kind === "count" || c.kind === "permits").length;
+  const d = row.decisions[order];
+  if (!d) return "";
+  const fact = n => n > 0 && row.facts[n - 1] ? `fact ${n} (${row.facts[n - 1].role})` : "";
+  return `: ${d.reason}` + (fact(d.fact) ? ` at ${fact(d.fact)}` : "") + (fact(d.reference) ? `, after ${fact(d.reference)}` : "");
+}
+
+function explain(code, c, metrics, row) {
   const [kind, suffix] = code.split("-");
   const index = Number(suffix) - 1;
   const check = design.checks[index];
   const fault = c.faults[index];
-  if (kind === "check" && check) return `Violation: ${code} (${describe(check, metrics)})`;
-  if (kind === "missing" && check) return `Evidence missing: ${code} (${describe(check, metrics)})`;
+  if (kind === "check" && check) return `Violation: ${code} (${describe(check, metrics)}${decided(check, index, row)})`;
+  if (kind === "missing" && check) return `Evidence missing: ${code} (${describe(check, metrics)}${decided(check, index, row)})`;
   if (kind === "miss" && fault) return `Rule missed: ${code} (${effectLabel(fault)} on ${fault.operation} never fired)`;
   const words = {
     unhandled: "Unhandled: an injected signal escaped the agent",
@@ -792,7 +815,7 @@ function issues(row, c) {
   if (!row) return "—";
   if (!row.issues.length) return "None";
   const cell = el("div");
-  for (const code of row.issues) cell.append(el("div", explain(code, c, row.metrics), "fail"));
+  for (const code of row.issues) cell.append(el("div", explain(code, c, row.metrics, row), "fail"));
   return cell;
 }
 

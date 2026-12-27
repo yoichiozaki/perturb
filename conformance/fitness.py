@@ -102,8 +102,9 @@ def py_contract():
                     path,
                     names,
                 )
-        if path.stem in {"engine", "model"}:
-            assert deps <= {"model"}, path
+        # The core: the model, the obligations decided over its facts, and the engine.
+        if path.stem in {"engine", "model", "obligations"}:
+            assert deps <= {"model", "obligations"}, path
         assert not any(d.startswith("adapters") for d in deps), path
         graph.add(path.stem, *deps)
         api.update(_extract_members(tree, "", names=set(perturb.__all__)))
@@ -120,7 +121,7 @@ def py_contract():
 def _core_privates() -> set[str]:
     """The private members of the core's classes: methods and ``self._name`` attributes."""
     names: set[str] = set()
-    for stem in sorted(CORE | {"evidence"}):
+    for stem in sorted(CORE | {"evidence", "obligations"}):
         tree = ast.parse((PY / f"{stem}.py").read_text(encoding="utf-8"))
         for cls in (n for n in ast.walk(tree) if isinstance(n, ast.ClassDef)):
             for node in ast.walk(cls):

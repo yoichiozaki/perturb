@@ -14,6 +14,28 @@ public sealed record Result(int Trial, string Arm, string Outcome, IReadOnlyList
     /// </summary>
     [JsonIgnore]
     public Exception? Error { get; init; }
+
+    /// <summary>
+    /// The facts the host reported in the arm (<see cref="Experiment.V3"/> with declared facts, ADR 0026). An arm that
+    /// ended without a decision keeps none, as it keeps no metrics.
+    /// </summary>
+    [JsonIgnore]
+    public IReadOnlyList<Fact> Facts { get; init; } = [];
+
+    /// <summary>One decision for each fact check, in check order; none for an arm that ended without a decision.</summary>
+    [JsonIgnore]
+    public IReadOnlyList<Decision> Decisions { get; init; } = [];
+
+    // Whether the design declares facts: then the record states both lists for every row, even when empty.
+    [JsonIgnore]
+    internal bool Declared { get; init; }
+
+    [JsonInclude, JsonPropertyName("facts"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    internal IReadOnlyList<Fact>? FactsDocument => Declared ? Facts : null;
+
+    [JsonInclude, JsonPropertyName("decisions"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    internal IReadOnlyList<Obligations.Stated>? DecisionsDocument =>
+        Declared ? [.. Decisions.Select(Obligations.Stated.Of)] : null;
 }
 
 public sealed record Run(string ApiVersion, string Name, string Target, string Variant,
@@ -55,15 +77,17 @@ public sealed record Run(string ApiVersion, string Name, string Target, string V
             && x.Trial == y.Trial && x.Arm == y.Arm && x.Outcome == y.Outcome && x.Issues.SequenceEqual(y.Issues)
             && x.Metrics.Count == y.Metrics.Count
             && x.Metrics.All(m => y.Metrics.TryGetValue(m.Key, out int value) && value == m.Value)
-            && x.Events.SequenceEqual(y.Events);
+            && x.Events.SequenceEqual(y.Events) && x.Facts.SequenceEqual(y.Facts) && x.Decisions.SequenceEqual(y.Decisions);
 
         public int GetHashCode(Result obj) => HashCode.Combine(obj.Trial, obj.Arm, obj.Outcome);
     }
 
     // Deserialize only contract members; [JsonIgnore] alone accepts silently supplied fields like error or verdict.
-    // 1.0.0 wrote v1 records without the derived verdict, so it is optional for readers.
+    // 1.0.0 wrote v1 records without the derived verdict, so it is optional for readers. A row states facts and
+    // decisions exactly when its design declares facts, which only the reader of the design can tell.
     internal sealed record Row(int Trial, string Arm, string Outcome, IReadOnlyList<string> Issues,
-        IReadOnlyDictionary<string, int> Metrics, IReadOnlyList<TraceEvent> Events);
+        IReadOnlyDictionary<string, int> Metrics, IReadOnlyList<TraceEvent> Events, JsonElement Facts = default,
+        JsonElement Decisions = default);
 
     internal sealed record Record(string ApiVersion, string Name, string Target, string Variant,
         IReadOnlyList<Row> Results, JsonElement Design, JsonElement Manifest = default, JsonElement Verdict = default);
@@ -117,10 +141,14 @@ public sealed record Run(string ApiVersion, string Name, string Target, string V
     private static void WithinStructure(ReadOnlySpan<byte> utf8)
     {
         const int rows = 200, events = 2048, text = 40 * 128;
-        const int maxObjects = 64 + text + rows * (events + 2);
-        const int maxArrays = 64 + text + rows * 2;
-        // Per row: 8 per event (7 between the fields of a v3alpha1 injection, 1 after it), then fields, issues and metrics.
-        const int maxValues = 8192 + text + rows * (events * 8 + 320);
+        // Declared facts (ADR 0026): 32 declarations with six ranges each, four role lists in each of 32 checks, and per
+        // row 64 facts of 9 fields and 32 decisions of at most 4.
+        const int declared = 32 * 6 + 32 * 4, facts = 64, decisions = 32;
+        const int maxObjects = 64 + 32 + text + rows * (events + 2 + facts + decisions);
+        const int maxArrays = 64 + declared + text + rows * 4;
+        // Per row: 8 per event (7 between the fields of a v3alpha1 injection, 1 after it), then fields, issues and
+        // metrics, and 9 per fact and 4 per decision.
+        const int maxValues = 8192 + 32 * 64 + text + rows * (events * 8 + 322 + facts * 9 + decisions * 4);
         if (utf8.Count((byte)'{') > maxObjects || utf8.Count((byte)'[') > maxArrays || utf8.Count((byte)',') > maxValues)
             throw new FormatException("Record has more entries than a valid record can have.");
     }
@@ -177,6 +205,7 @@ public sealed record Run(string ApiVersion, string Name, string Target, string V
             var row = new Result(raw.Trial, raw.Arm, raw.Outcome, raw.Issues, raw.Metrics, raw.Events);
             if (trial > plan.Trials || row.Trial != trial || row.Arm != arm || arm == "ended")
                 throw new FormatException("Invalid trial ordering.");
+            row = Obligated(row, raw, plan);
             ValidateRow(row, plan, legacy);
             results.Add(row);
             if (row.Outcome is "Aborted" or "Infrastructure Error") arm = "ended";
@@ -197,6 +226,27 @@ public sealed record Run(string ApiVersion, string Name, string Target, string V
             || run.Verdict.GetString() != parsed.Verdict))
             throw new FormatException("The recorded verdict does not match the evidence.");
         return parsed;
+    }
+
+    // The facts and decisions of a row (ADR 0026): a row that ended without a decision keeps no facts, as no metrics;
+    // every other row states the decisions its facts give.
+    private static Result Obligated(Result row, Row raw, Experiment plan)
+    {
+        if (plan.Facts.Count == 0)
+        {
+            if (raw.Facts.ValueKind != JsonValueKind.Undefined || raw.Decisions.ValueKind != JsonValueKind.Undefined)
+                throw new FormatException("Only a design that declares facts records them.");
+            return row;
+        }
+        if (row.Issues == null || row.Events == null) throw new FormatException("Invalid row.");
+        bool terminal = row.Outcome is "Aborted" or "Infrastructure Error" || row.Issues is ["unhandled"];
+        var facts = Obligations.ReadFacts(plan, raw.Facts, row.Events.Count);
+        if (terminal && facts.Count != 0) throw new FormatException("A row that ended without a decision keeps no facts.");
+        var expected = terminal ? [] : Obligations.Decide(plan, facts);
+        var decisions = Obligations.ReadDecisions(raw.Decisions, expected.Count);
+        if (!decisions.SequenceEqual(expected))
+            throw new FormatException("The decisions differ from what the row's facts show.");
+        return row with { Facts = facts, Decisions = decisions, Declared = true };
     }
 
     private static void ValidateRow(Result row, Experiment plan, bool legacy)
@@ -476,13 +526,15 @@ public sealed record Run(string ApiVersion, string Name, string Target, string V
     private static void ValidateOutcome(Result row, Experiment plan, bool legacy, bool injected)
     {
         bool failed = false, missing = false, missed = false;
-        var observation = new Observation(row.Trial, row.Arm, row.Metrics, row.Events);
+        var observation = new Observation(row.Trial, row.Arm, row.Metrics, row.Events) { Facts = row.Facts };
+        var decided = Obligations.Decide(plan, row.Facts);
+        int order = 0;
         var expectedIssues = new List<string>();
         for (int i = 0; i < plan.Checks.Count; i++)
         {
             // Evaluator verdicts are attested by the host that ran them.
             if (plan.Checks[i].Kind == "evaluator") continue;
-            bool? ok = Runner.Evaluate(plan.Checks[i], observation);
+            bool? ok = Obligations.Reads(plan.Checks[i]) ? decided[order++].Passed : Runner.Evaluate(plan.Checks[i], observation);
             if (ok != true) expectedIssues.Add(ok == false ? $"check-{i + 1}" : $"missing-{i + 1}");
         }
         if (row.Arm == "treatment") expectedIssues.AddRange(Runner.RuleIssues(plan, row.Events));

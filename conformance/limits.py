@@ -5,7 +5,8 @@ Usage: python conformance/limits.py
 Each SDK writes that record and its report (benchmarks/large.py and dotnet/Bench
 large): 100 trials, every label at 64 characters, 256 metrics per arm and traces
 within one event of the 2,048-event cap. It then writes the densest
-perturb.dev/v3alpha1 record, whose treatment arms inject on almost every event.
+perturb.dev/v3alpha1 record, whose treatment arms inject on almost every event
+and whose arms report 64 facts each for 31 fact checks.
 Each SDK then reads the other's records, and the two SDKs' records must match apart
 from their provenance manifest. Needs the Release build of dotnet/Bench.
 """

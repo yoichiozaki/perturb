@@ -27,7 +27,15 @@ from .exploration import (
     VariedCall,
     explore,
 )
-from .model import Capability, Check, Experiment, Fault, Phase, fingerprint
+from .model import (
+    Capability,
+    Check,
+    Declaration,
+    Experiment,
+    Fault,
+    Phase,
+    fingerprint,
+)
 from .semantic_search import SemanticSearch, explore_semantic
 from .semantics import SemanticPlan, SemanticRun, run_semantic
 
@@ -37,6 +45,7 @@ __all__ = [
     "Capability",
     "Check",
     "Decision",
+    "Declaration",
     "Event",
     "Experiment",
     "ExperimentStopped",

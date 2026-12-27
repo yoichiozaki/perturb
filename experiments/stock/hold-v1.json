@@ -1,0 +1,12 @@
+{
+  "apiVersion": "perturb.dev/v1",
+  "name": "last-unit-hold-v1",
+  "target": "stock",
+  "hypothesis": "With two orders for the last unit at once, the stock never ends below zero.",
+  "trials": 3,
+  "seed": 35,
+  "faults": [{"kind":"defer","operation":"hold","invocation":1}],
+  "checks": [
+    {"kind":"max","metric":"short","limit":0}
+  ]
+}

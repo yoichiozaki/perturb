@@ -51,6 +51,7 @@ from .model import (
     V3,
     VERSION,
     Capability,
+    Check,
     Experiment,
     Fault,
     Outcome,
@@ -61,6 +62,7 @@ from .model import (
     label,
     text,
 )
+from .obligations import KINDS, decide, read_decisions, read_facts
 
 _STATUS: tuple[Outcome, ...] = (
     "Passed",
@@ -346,7 +348,11 @@ def _trace(row: Trial, plan: Experiment) -> tuple[bool, bool]:
 
 def _verdict(row: Trial, plan: Experiment, legacy: bool) -> None:
     _, expected = evaluate(
-        plan, row.events, row.metrics, treatment=row.arm == "treatment"
+        plan,
+        row.events,
+        row.metrics,
+        treatment=row.arm == "treatment",
+        facts=row.facts,
     )
     declared = []
     seen_miss = False
@@ -396,11 +402,19 @@ def _within_structure(data: bytes) -> None:
     # Manifest values are free text, so each of their characters may be a brace,
     # a bracket or a comma.
     text = 40 * 128
-    objects = 64 + text + rows * (events + 2)
-    arrays = 64 + text + rows * 2
+    # Declared facts (ADR 0026): 32 declarations with six ranges each, four
+    # role lists in each of 32 checks, and per row 64 facts of 9 fields and 32
+    # decisions of at most 4.
+    declared = 32 * 6 + 32 * 4
+    facts, decisions = 64, 32
+    objects = 64 + 32 + text + rows * (events + 2 + facts + decisions)
+    arrays = 64 + declared + text + rows * 4
     # Per row: 8 per event (7 between the fields of a v3alpha1 injection, 1 after
-    # it), 5 between fields, 47 between at most 48 issues, 255 between metrics.
-    values = 8192 + text + rows * (events * 8 + 320)
+    # it), 7 between fields, 47 between at most 48 issues, 255 between metrics,
+    # and 9 per fact and 4 per decision.
+    values = (
+        8192 + 32 * 64 + text + rows * (events * 8 + 322 + facts * 9 + decisions * 4)
+    )
     if (
         data.count(b"{") > objects
         or data.count(b"[") > arrays
@@ -447,6 +461,7 @@ def _read_document(document: dict[str, object]) -> Run:
         obj["design"],
         "apiVersion name target hypothesis seed trials faults checks max_calls"
         + ("" if legacy else " deadline_ms"),
+        "facts" if attempts else "",
     )
     kinds = frozenset(
         label(f.get("kind"))
@@ -474,7 +489,11 @@ def _read_document(document: dict[str, object]) -> Run:
     arm: Literal["control", "treatment"] = "control"
     number = 1
     for raw in _items(obj["results"], 200):
-        row = _fields(raw, "trial arm outcome issues metrics events")
+        row = _fields(
+            raw,
+            "trial arm outcome issues metrics events"
+            + (" facts decisions" if plan.facts else ""),
+        )
         if (
             integer(row["trial"], 1, 100) != number
             or row["arm"] != arm
@@ -559,6 +578,20 @@ def _read_document(document: dict[str, object]) -> Run:
             and not any(e.rule for e in events)
         ):
             raise ValueError("A passing treatment needs injection evidence")
+        # A row that ended without a decision keeps no facts, as no metrics;
+        # every other row states the decisions its facts give.
+        terminal = status in ("Aborted", "Infrastructure Error") or issues == [
+            "unhandled"
+        ]
+        facts = read_facts(plan, row["facts"], len(events)) if plan.facts else ()
+        if terminal and facts:
+            raise ValueError("A row that ended without a decision keeps no facts")
+        expected = () if terminal else decide(plan, facts)
+        decisions = (
+            read_decisions(row["decisions"], len(expected)) if plan.facts else ()
+        )
+        if decisions != expected:
+            raise ValueError("The decisions differ from what the row's facts show")
         rows.append(
             Trial(
                 number,
@@ -567,6 +600,8 @@ def _read_document(document: dict[str, object]) -> Run:
                 tuple(issues),
                 {label(k): integer(v, 0, 1000000) for k, v in metrics.items()},
                 tuple(events),
+                facts=facts,
+                decisions=decisions,
             )
         )
         _verify(rows[-1], plan, legacy)
@@ -863,6 +898,7 @@ def _read_exploration(document: dict[str, object]) -> Exploration:
         obj["design"],
         "apiVersion name target hypothesis seed trials faults checks max_calls "
         "deadline_ms",
+        "facts",
     )
     named = frozenset(
         label(f.get("kind"))
@@ -1518,6 +1554,34 @@ def comparison(
     return result
 
 
+def _obligation(c: Check, number: int, row: Trial, design: Experiment) -> str:
+    """A fact check, and what the row's facts decided for it (ADR 0026)."""
+    if c.kind == "count":
+        rule = f"count {c.role}" + (f" per {', '.join(c.per)}" if c.per else "")
+        rule += "".join(
+            f" {name} {limit}"
+            for name, limit in (("min", c.min), ("max", c.max))
+            if limit is not None
+        )
+    else:
+        rule = f"permits {', '.join(c.consume or ())} by {', '.join(c.grant or ())}"
+        rule += f", revoked by {', '.join(c.revoke)}" if c.revoke else ""
+        rule += f" per {', '.join(c.scope)}" if c.scope else ""
+    rule += f", closed by {c.closed}" if c.closed else ""
+    order = sum(1 for d in design.checks[: number - 1] if d.kind in KINDS)
+    if order >= len(row.decisions):
+        return rule
+    decision = row.decisions[order]
+
+    def fact(n: int) -> str:
+        return f"fact {n} ({row.facts[n - 1].role})" if 0 < n <= len(row.facts) else ""
+
+    detail = f"{rule}: {decision.reason}"
+    detail += f" at {fact(decision.fact)}" if fact(decision.fact) else ""
+    detail += f", after {fact(decision.reference)}" if fact(decision.reference) else ""
+    return detail
+
+
 def explain(row: Trial, design: Experiment) -> str:
     """One line per non-passing arm: the outcome and what each issue means."""
     parts = [f"trial {row.trial} {row.arm}: {row.outcome}"]
@@ -1565,6 +1629,8 @@ def explain(row: Trial, design: Experiment) -> str:
                 detail = f"require {c.event}"
             elif c.kind == "before":
                 detail = f"{c.prior} before {c.event}"
+            elif c.kind in KINDS:
+                detail = _obligation(c, int(suffix), row, design)
             else:
                 detail = f"{c.then} within {c.steps} steps of {c.event}"
             parts.append(f"{issue} ({detail})")

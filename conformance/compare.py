@@ -1059,6 +1059,80 @@ def verify_search_boundary():
     )
 
 
+def verify_facts():
+    """The stock exit test of #35, a domain written as a definition alone. Both
+    CLIs record the same facts and decisions, print the same replay, explore the
+    same candidates and accept each other's search. The permits check fails only
+    the broken agent, which holds the last unit twice; the v1 definition of the
+    same fault, judged by its end state, passes both. Both readers refuse every
+    forgery in facts.json and accept the cases marked accepted."""
+    vectors = json.loads(Path("conformance/facts.json").read_bytes())
+    exits = {v: k for k, v in VERDICT.items()}
+    records = {}
+    for case in vectors["runs"]:
+        path = Path(case["definition"])
+        Draft202012Validator(PLAN).validate(json.loads(path.read_bytes()))
+        expected = exits[case["verdict"]]
+        rows = compare(path, case["variant"], expected)
+        record = OUT / "python" / path.stem / case["variant"] / "run.json"
+        records[case["name"]] = json.loads(record.read_bytes())
+        lines = [invoke(cli, "replay", record, expected=expected) for cli in (PY, CS)]
+        assert lines[0] == lines[1], case["name"]
+        treatment = case.get("treatment")
+        if treatment is None:
+            assert not any("facts" in r or "decisions" in r for r in rows), case
+            assert not any(line.split()[:1] == ["fact"] for line in lines[0])
+            continue
+        for row in rows[1::2]:
+            assert row["issues"] == treatment["issues"], row
+            assert [f["role"] for f in row["facts"]] == treatment["roles"], row
+            assert [f["anchor"] for f in row["facts"]] == treatment["anchors"], row
+            assert row["decisions"] == treatment["decisions"], row
+        if case["name"] == "broken":
+            assert any(
+                line.strip() == "decision check-1 failed exhausted fact 3 reference 2"
+                for line in lines[0]
+            ), lines[0]
+    with TemporaryDirectory() as directory:
+        for case in vectors["forgeries"]:
+            document = _edited(records[case["run"]], case["edits"])
+            forged = Path(directory) / f"{case['name']}.json"
+            forged.write_text(json.dumps(document, indent=2), encoding="utf-8")
+            accepted = case.get("accepted")
+            expected = 2 if accepted is None else exits[accepted["verdict"]]
+            for cli in (PY, CS):
+                invoke(cli, "replay", forged, expected=expected)
+    path = Path("experiments/stock/hold.json")
+    broken, folders = explore_both(path, "broken")
+    violations = [c for c in broken["candidates"] if c["verdict"] == "violation"]
+    assert [
+        [f"{f['kind']} {f['operation']} {f['invocation']}" for f in c["faults"]]
+        for c in violations
+    ] == [["defer hold 1"]], violations
+    assert violations[0]["issues"] == ["check-1"]
+    assert all("facts" in r for r in violations[0]["evidence"])
+    for cli, folder in ((PY, folders[1]), (CS, folders[0])):
+        invoke(cli, "verify-search", folder / "explore.json", expected=1)
+    fixed, folders = explore_both(path, "fixed")
+    # The fixed agent never fails or leaves a fact check open. Its search is
+    # incomplete only because a defer that changed nothing is counted as missed.
+    unfinished = [c for c in fixed["candidates"] if c["verdict"] != "passed"]
+    assert fixed["verdict"] == "incomplete" and unfinished, fixed["verdict"]
+    assert all(
+        c["verdict"] == "incomplete"
+        and all(i.startswith("unexposed-") for i in c["issues"])
+        for c in unfinished
+    ), unfinished
+    for cli, folder in ((PY, folders[1]), (CS, folders[0])):
+        invoke(cli, "verify-search", folder / "explore.json", expected=3)
+    forgeries = sum("accepted" not in c for c in vectors["forgeries"])
+    print(
+        "Stock reservation: the permits check fails only the broken agent in both "
+        f"CLIs, v1 passes both, both readers refuse {forgeries} forged facts, and "
+        "both explorations match byte for byte and verify across the CLIs"
+    )
+
+
 def main():
     Draft202012Validator.check_schema(PLAN)
     Draft202012Validator.check_schema(SCHEMA)
@@ -1098,6 +1172,7 @@ def main():
     verify_explorations()
     verify_attempt_exploration()
     verify_search_boundary()
+    verify_facts()
     verify_cli_text()
     verify_semantic_refund()
     verify_semantic_profiles()

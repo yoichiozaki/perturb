@@ -13,7 +13,16 @@ from typing import Any, TypeVar
 
 from .engine import run
 from .exploration import Exploration, explore
-from .model import LEGACY, Experiment, Fault, check_manifest, decode, integer
+from .model import (
+    LEGACY,
+    SLOTS,
+    Experiment,
+    Fault,
+    check_manifest,
+    decode,
+    integer,
+)
+from .obligations import KINDS
 from .reporting import (
     MAX_POOL,
     _assurance,
@@ -363,6 +372,40 @@ def main() -> int:
                                 else ()
                             ),
                             *(("gather",) if e.gather else ()),
+                        )
+                    for n, f in enumerate(row.facts, 1):
+                        print(
+                            "fact",
+                            n,
+                            f.role,
+                            *(
+                                part
+                                for slot in SLOTS
+                                if getattr(f, slot)
+                                for part in (slot, getattr(f, slot))
+                            ),
+                            *(() if f.complete else ("incomplete",)),
+                            "anchor",
+                            f.anchor,
+                        )
+                    numbers = [
+                        n
+                        for n, c in enumerate(result.design.checks, 1)
+                        if c.kind in KINDS
+                    ]
+                    # A row without a decision, such as an aborted one, has none.
+                    for n, d in zip(numbers, row.decisions, strict=False):
+                        print(
+                            "decision",
+                            f"check-{n}",
+                            "unknown"
+                            if d.passed is None
+                            else "passed"
+                            if d.passed
+                            else "failed",
+                            d.reason,
+                            *(("fact", d.fact) if d.fact else ()),
+                            *(("reference", d.reference) if d.reference else ()),
                         )
                 return exit_code(result)
             if args.command == "compare":

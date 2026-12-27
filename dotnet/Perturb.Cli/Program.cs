@@ -98,6 +98,22 @@ namespace Perturb.Cli
                                 + (e.Call is int call ? $" call {call}" : "") + (e.Stop == true ? " stop" : "")
                                 + (e.Exposure is { } exposure && exposure != "applied" ? $" {exposure}" : "")
                                 + (e.Gather == true ? " gather" : ""));
+                        for (int n = 0; n < row.Facts.Count; n++)
+                        {
+                            var f = row.Facts[n];
+                            var slots = new[] { ("subject", f.Subject), ("value", f.Value), ("revision", f.Revision),
+                                ("actor", f.Actor), ("unit", f.Unit), ("source", f.Source) }
+                                .Where(s => s.Item2 != 0).Select(s => $" {s.Item1} {s.Item2}");
+                            Console.WriteLine($"fact {n + 1} {f.Role}{string.Concat(slots)}"
+                                + (f.Complete ? "" : " incomplete") + $" anchor {f.Anchor}");
+                        }
+                        // A row without a decision, such as an aborted one, has none.
+                        var numbers = run.Plan().Checks.Select((c, i) => (c, i))
+                            .Where(x => x.c.Kind is "count" or "permits").Select(x => x.i + 1).ToList();
+                        foreach (var (n, d) in numbers.Zip(row.Decisions))
+                            Console.WriteLine($"decision check-{n} "
+                                + (d.Passed is null ? "unknown" : d.Passed.Value ? "passed" : "failed") + $" {d.Reason}"
+                                + (d.Fact != 0 ? $" fact {d.Fact}" : "") + (d.Reference != 0 ? $" reference {d.Reference}" : ""));
                     }
                     return run.ExitCode;
                 }

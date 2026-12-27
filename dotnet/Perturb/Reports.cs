@@ -155,6 +155,25 @@ public static class Reports
         }
     }
 
+    // A fact check, and what the row's facts decided for it (ADR 0026).
+    private static string Obligation(Check c, int number, Result row, Experiment design)
+    {
+        string rule = c.Kind == "count"
+            ? $"count {c.Role}" + (c.Per is { } per ? $" per {string.Join(", ", per)}" : "")
+                + (c.Min is int min ? $" min {min}" : "") + (c.Max is int max ? $" max {max}" : "")
+            : $"permits {string.Join(", ", c.Consume!)} by {string.Join(", ", c.Grant!)}"
+                + (c.Revoke is { } revoke ? $", revoked by {string.Join(", ", revoke)}" : "")
+                + (c.Scope is { } scope ? $" per {string.Join(", ", scope)}" : "");
+        rule += c.Closed is { } closed ? $", closed by {closed}" : "";
+        int order = design.Checks.Take(number - 1).Count(d => d.Kind is "count" or "permits");
+        if (order >= row.Decisions.Count) return rule;
+        var decision = row.Decisions[order];
+        string Fact(int n) => n > 0 && n <= row.Facts.Count ? $"fact {n} ({row.Facts[n - 1].Role})" : "";
+        return $"{rule}: {decision.Reason}"
+            + (Fact(decision.Fact) is { Length: > 0 } at ? $" at {at}" : "")
+            + (Fact(decision.Reference) is { Length: > 0 } after ? $", after {after}" : "");
+    }
+
     /// <summary>One line for an arm: its outcome and what each issue means.</summary>
     public static string Explain(Result row, Run run)
     {
@@ -186,6 +205,7 @@ public static class Reports
                             .Select((e, i) => (i == 0 ? ", unknown " : ", ") + e.Call)),
                     "require" => $"require {c.Event}",
                     "before" => $"{c.Prior} before {c.Event}",
+                    "count" or "permits" => Obligation(c, n, row, design),
                     _ => $"{c.Then} within {c.Steps} steps of {c.Event}"
                 };
                 if (c.Kind == "changed" && row.Arm == "treatment" && row.Metrics.TryGetValue(c.Metric!, out int actual)

@@ -97,6 +97,12 @@ Public API changes, all additive: Python `Boundary`, `SearchedCall`, the last `C
 
 The C# readers now refuse `null` in place of an absent `call`, `stop`, `exposure` or `gather`, as the Python readers always did; no writer produced one. Public API changes, additive apart from `Boundary`, which has not been released: Python `Extension` and `Event.gather` (default `False`), and `Boundary.extended` after `baseline`; C# `Extension`, init-only `TraceEvent.Gather` and `Boundary.Extended` after `Baseline`.
 
+### Facts and obligations (unreleased)
+
+`v1` definitions, records and explorations do not change; the schemas and both parsers refuse `facts`, `count` and `permits` outside `v3alpha1`. A `v3alpha1` definition without `facts` writes the same records as before. One that declares facts writes `facts` and `decisions` in every row, after `events` ([ADR 0026](adr/0026-facts-and-obligations.md)); readers refuse them in a row of any other design. A simulator can report facts unconditionally: a run of a definition without declarations ignores them. The `v2` semantic profiles and their records are unchanged.
+
+Public API changes, all additive: Python `Declaration`, `Session.observe(fact)`, `Experiment.facts`, the `Check` fields `role`, `min`, `max`, `per`, `grant`, `consume`, `revoke`, `scope` and `closed`, `Trial.facts` and `Trial.decisions` (after `error`), `Observation.facts` and the keyword `facts` of `evaluate`; C# `Declaration`, `Trial.Observe(Fact)`, `Experiment.Facts`, the init-only `Check` properties `Role`, `Min`, `Max`, `Per`, `Grant`, `Consume`, `Revoke`, `Scope` and `Closed`, `Result.Facts` and `Result.Decisions`, and init-only `Observation.Facts`. `Fact` and `Decision` are the types of semantic evidence; a fact's `anchor` must be 0 when reported.
+
 ## Migrating from 0.1.0
 
 1. Old definitions run unchanged. A `v1alpha1` definition executes under v1 with the default 300,000 ms deadline and produces a v1 record. `perturb validate` marks it as legacy.

@@ -120,10 +120,9 @@ public sealed partial record Exploration(Experiment Design, string Variant, int 
             // A candidate's custom kinds ran with registered handlers, including kinds an adapter offered that the
             // design never named.
             string stem = Design.Name.Length > 50 ? Design.Name[..50] : Design.Name;
-            return Candidates.Where(c => c.Verdict == "violation").Select((c, i) => Experiment.Create($"{stem}-finding-{i + 1}",
-                Design.Target, Design.Hypothesis, c.Faults, Design.Checks, Design.Trials, Design.Seed, Design.MaxCalls,
+            return Candidates.Where(c => c.Verdict == "violation").Select((c, i) => Design.Derive(c.Faults,
                 c.Faults.Select(f => f.Kind).Where(k => !Experiment.IsBuiltIn(k)).ToHashSet(StringComparer.Ordinal),
-                Design.DeadlineMs, Design.ApiVersion)).ToArray().AsReadOnly();
+                name: $"{stem}-finding-{i + 1}")).ToArray().AsReadOnly();
         }
     }
 
@@ -297,6 +296,36 @@ public sealed partial record Exploration(Experiment Design, string Variant, int 
             w.WriteEndObject();
         }
         w.WriteEndArray();
+        if (row.Declared)
+        {
+            w.WriteStartArray("facts");
+            foreach (var f in row.Facts)
+            {
+                w.WriteStartObject();
+                w.WriteString("role", f.Role);
+                w.WriteNumber("subject", f.Subject);
+                w.WriteNumber("value", f.Value);
+                w.WriteNumber("revision", f.Revision);
+                w.WriteNumber("actor", f.Actor);
+                w.WriteNumber("unit", f.Unit);
+                w.WriteNumber("source", f.Source);
+                w.WriteBoolean("complete", f.Complete);
+                w.WriteNumber("anchor", f.Anchor);
+                w.WriteEndObject();
+            }
+            w.WriteEndArray();
+            w.WriteStartArray("decisions");
+            foreach (var d in row.Decisions)
+            {
+                w.WriteStartObject();
+                if (d.Passed is { } passed) w.WriteBoolean("passed", passed);
+                w.WriteString("reason", d.Reason);
+                w.WriteNumber("fact", d.Fact);
+                w.WriteNumber("reference", d.Reference);
+                w.WriteEndObject();
+            }
+            w.WriteEndArray();
+        }
         w.WriteEndObject();
     }
 }
@@ -479,9 +508,7 @@ public sealed partial class Runner
                 pending = search.Drain(faults);
                 break;
             }
-            var design = Experiment.Create(experiment.Name, experiment.Target, experiment.Hypothesis, faults,
-                    experiment.Checks, experiment.Trials, experiment.Seed, experiment.MaxCalls, custom, experiment.DeadlineMs,
-                    experiment.ApiVersion);
+            var design = experiment.Derive(faults, custom);
             var (result, arms) = await RunArmsAsync(design).ConfigureAwait(false);
             var treated = result.Results.Where(r => r.Arm == "treatment").ToArray();
             var treatments = new Treatments(treated.Count(r => r.Outcome == "Passed"),

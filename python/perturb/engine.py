@@ -37,6 +37,15 @@ from .model import (
     integer,
     label,
 )
+from .obligations import (
+    KINDS,
+    Decision,
+    Fact,
+    admit,
+    decide,
+    decision_document,
+    fact_document,
+)
 
 T = TypeVar("T")
 P = ParamSpec("P")
@@ -122,6 +131,11 @@ class Trial:
     # The exception behind an Infrastructure Error or an unhandled fault, for the
     # calling test only. Records never contain it: its text can hold customer data.
     error: BaseException | None = field(default=None, compare=False, repr=False)
+    # perturb.dev/v3alpha1 with declared facts (ADR 0026): what the host
+    # reported, and one decision for each fact check. A row that ended without
+    # a decision keeps neither, as it keeps no metrics.
+    facts: tuple[Fact, ...] = ()
+    decisions: tuple[Decision, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -136,22 +150,28 @@ class Run:
     api_version: str = VERSION
 
     def document(self) -> dict[str, object]:
+        facts = bool(self.design.facts)
+
+        def row(r: Trial) -> dict[str, object]:
+            doc: dict[str, object] = {
+                "trial": r.trial,
+                "arm": r.arm,
+                "outcome": r.outcome,
+                "issues": list(r.issues),
+                "metrics": dict(r.metrics),
+                "events": [e.document(self.api_version == V3) for e in r.events],
+            }
+            if facts:
+                doc["facts"] = [fact_document(f) for f in r.facts]
+                doc["decisions"] = [decision_document(d) for d in r.decisions]
+            return doc
+
         doc: dict[str, object] = {
             "apiVersion": self.api_version,
             "name": self.name,
             "target": self.target,
             "variant": self.variant,
-            "results": [
-                {
-                    "trial": row.trial,
-                    "arm": row.arm,
-                    "outcome": row.outcome,
-                    "issues": list(row.issues),
-                    "metrics": dict(row.metrics),
-                    "events": [e.document(self.api_version == V3) for e in row.events],
-                }
-                for row in self.results
-            ],
+            "results": [row(r) for r in self.results],
             "design": self.design.definition(self.api_version),
         }
         if self.api_version != LEGACY:
@@ -218,6 +238,8 @@ class Observation:
     treatment: bool
     events: tuple[Event, ...]
     metrics: Mapping[str, int]
+    # The facts the host reported in the arm (ADR 0026).
+    facts: tuple[Fact, ...] = ()
 
     @property
     def arm(self) -> Literal["control", "treatment"]:
@@ -447,6 +469,8 @@ class Session:
         self._members: list[asyncio.Task[object]] = []
         # Facts about each call, by the seq of its call event, for exploration.
         self._facts: dict[int, _Facts] = {}
+        # Facts the host reported about its system of record (ADR 0026).
+        self._observed: list[Fact] = []
         # Injections whose handler continued, by (attempt, rule): the index of
         # the inject event that waits for an adapter to report its exposure.
         self._open: dict[tuple[int, int], int] = {}
@@ -672,6 +696,28 @@ class Session:
         ``within`` windows do not count them, so observing never changes a verdict."""
         self._guard()
         self._emit("note", label(name), label(agent))
+
+    def observe(self, fact: Fact) -> None:
+        """Report a fact of the system of record, such as a posted hold or a
+        complete ledger, for the definition's fact checks (perturb.dev/v3alpha1,
+        ADR 0026). The record anchors it after the events recorded so far.
+
+        A definition without declared facts records none, so one simulator
+        serves v1 definitions too. A fact the definition does not allow (an
+        undeclared role, a slot outside its range, a second seal, a fact after
+        the seal that closes it, or more than 64 in an arm) is a host defect:
+        the arm ends as Infrastructure Error."""
+        self._guard()
+        try:
+            if type(fact) is not Fact or fact.anchor != 0:
+                raise ValueError("Report a Fact without an anchor")
+            fact._validate(lambda _: None)
+            if not self._plan.facts:
+                return
+            admit(self._plan, self._observed, fact)
+        except ValueError as error:
+            raise self._fail(error) from None
+        self._observed.append(replace(fact, anchor=len(self._events)))
 
     @overload
     async def _dispatch(
@@ -1098,14 +1144,21 @@ def evaluate(
     treatment: bool,
     trial: int = 1,
     evaluators: Mapping[str, Evaluator] | None = None,
+    facts: tuple[Fact, ...] = (),
 ) -> tuple[Outcome, tuple[str, ...]]:
     """Judge one arm. Without ``evaluators`` (a record reader), evaluator checks
-    are skipped: their recorded verdicts are attested by the host that ran them."""
+    are skipped: their recorded verdicts are attested by the host that ran them.
+    Fact checks decide over ``facts`` (ADR 0026)."""
     issues: list[str] = []
-    observation = Observation(trial, treatment, events, MappingProxyType(dict(metrics)))
+    observation = Observation(
+        trial, treatment, events, MappingProxyType(dict(metrics)), facts
+    )
+    decisions = iter(decide(plan, facts))
     verdicts: list[bool | None] = []
     for n, c in enumerate(plan.checks, 1):
-        if c.kind != "evaluator":
+        if c.kind in KINDS:
+            result = next(decisions).passed
+        elif c.kind != "evaluator":
             result = _check(c, events, metrics, treatment)
         elif evaluators is None:
             continue
@@ -1234,6 +1287,8 @@ async def _run(
             treatment = arm == "treatment"
             session = Session(plan, ops, number, treatment, stop, overrides)
             metrics: dict[str, int] = {}
+            reported: tuple[Fact, ...] = ()
+            decided: tuple[Decision, ...] = ()
             outcome: Outcome
             issues: tuple[str, ...]
             error: BaseException | None = None
@@ -1268,6 +1323,7 @@ async def _run(
                     metrics = {
                         label(k): integer(v, 0, 1000000) for k, v in observed.items()
                     }
+                    reported = tuple(session._observed)
                     outcome, issues = evaluate(
                         plan,
                         events,
@@ -1275,7 +1331,9 @@ async def _run(
                         treatment=treatment,
                         trial=number,
                         evaluators=judges,
+                        facts=reported,
                     )
+                    decided = decide(plan, reported)
             except ExperimentStopped:
                 outcome, issues, metrics = "Aborted", ("aborted",), {}
             except Injected as exc:
@@ -1299,6 +1357,11 @@ async def _run(
                     {},
                     session._failure,
                 )
+            # A row that ended without a decision keeps no facts, as no metrics.
+            decisive = outcome not in (
+                "Aborted",
+                "Infrastructure Error",
+            ) and issues != ("unhandled",)
             rows.append(
                 Trial(
                     number,
@@ -1308,6 +1371,8 @@ async def _run(
                     metrics,
                     events,
                     error,
+                    reported if decisive else (),
+                    decided if decisive else (),
                 )
             )
             if facts is not None:

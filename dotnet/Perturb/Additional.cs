@@ -40,6 +40,74 @@ public sealed partial class ScenarioRegistry
             ["refund"] = OperationKind.Write,
             ["refund_status"] = OperationKind.Read
         }, variant => new InflightScenario(variant == "fixed", Retry: true));
+        registry.Register("stock", new Dictionary<string, OperationKind>
+        {
+            ["stock"] = OperationKind.Read,
+            ["hold"] = OperationKind.Write,
+            ["release"] = OperationKind.Write
+        }, variant => new StockScenario(variant == "fixed"));
+    }
+}
+
+/// <summary>
+/// Two orders at once each reserve the last unit of one item. The ledger reports what it holds as facts (ADR 0026): the
+/// unit it stocks, each hold and release it posts, and a complete ledger at the end. Without a fault the orders run one
+/// after the other and the second backorders. When the first hold waits until the other order is done, the broken
+/// ledger posts it anyway and the agent then releases it, so the stock and the holds left at the end look right: only
+/// the history shows one unit held twice. The fixed ledger refuses a hold without stock, and that order backorders.
+/// </summary>
+internal sealed class StockScenario(bool reconcile) : IScenario
+{
+    public async Task<IReadOnlyDictionary<string, int>> ExecuteAsync(Trial trial, CancellationToken cancellationToken)
+    {
+        int stock = 1;
+        List<int> holds = [];
+        trial.Observe(new Fact("unit", Subject: 1));
+
+        async Task Order(int actor)
+        {
+            try
+            {
+                // A replaced read says nothing about the stock: reserve nothing.
+                int? available = await trial.ReadAsync<int?>("stock", _ => Task.FromResult<int?>(stock), _ => null);
+                if (available is > 0 && await trial.WriteAsync("hold", _ =>
+                    {
+                        if (reconcile && stock <= 0) return Task.FromResult(new Receipt<bool>(false, false));
+                        stock--;
+                        holds.Add(actor);
+                        trial.Observe(new Fact("hold", Subject: 1, Actor: actor));
+                        return Task.FromResult(new Receipt<bool>(true, true));
+                    }))
+                {
+                    trial.Mark("held");
+                    return;
+                }
+            }
+            catch (InjectedFault) { }
+            trial.Mark("backorder");
+        }
+
+        await trial.GatherAsync(_ => Order(1), _ => Order(2));
+        if (!reconcile && stock < 0)
+        {
+            int actor = holds[^1];
+            try
+            {
+                await trial.WriteAsync("release", _ =>
+                {
+                    stock++;
+                    holds.Remove(actor);
+                    trial.Observe(new Fact("release", Subject: 1, Actor: actor));
+                    return Task.FromResult(new Receipt<bool>(true, true));
+                });
+            }
+            catch (InjectedFault)
+            {
+                trial.Mark("uncertain");
+            }
+        }
+        trial.Observe(new Fact("ledger"));
+        return new Dictionary<string, int> { ["held"] = holds.Count, ["short"] = Math.Max(0, -stock) };
     }
 }
 

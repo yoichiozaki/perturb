@@ -106,7 +106,7 @@
     {"if":{"properties":{"apiVersion":{"const":"perturb.dev/v1"}}},
      "then":{"not":{"required":["boundary"]},"properties":{
        "design":{"properties":{"apiVersion":{"const":"perturb.dev/v1"}}},
-       "candidates":{"items":{"not":{"anyOf":[{"required":["exposures"]},{"required":["exposed"]}]},"properties":{"evidence":{"items":{"properties":{"events":{"items":{"not":{"anyOf":[{"required":["call"]},{"required":["stop"]},{"required":["exposure"]},{"required":["gather"]},{"required":["kind"],"properties":{"kind":{"const":"unknown"}}}]}}}}}}}}}
+       "candidates":{"items":{"not":{"anyOf":[{"required":["exposures"]},{"required":["exposed"]}]},"properties":{"evidence":{"items":{"not":{"anyOf":[{"required":["facts"]},{"required":["decisions"]}]},"properties":{"events":{"items":{"not":{"anyOf":[{"required":["call"]},{"required":["stop"]},{"required":["exposure"]},{"required":["gather"]},{"required":["kind"],"properties":{"kind":{"const":"unknown"}}}]}}}}}}}}}
      }},
      "else":{"required":["boundary"],"properties":{
        "design":{"properties":{"apiVersion":{"const":"perturb.dev/v3alpha1"}}},

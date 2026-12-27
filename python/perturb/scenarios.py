@@ -6,6 +6,7 @@ from typing import Any, NamedTuple
 
 from .engine import Injected, Receipt, Scenario, Session
 from .model import Capability
+from .obligations import Fact
 
 
 async def refund(s: Session, *, fixed: bool) -> dict[str, int]:
@@ -357,6 +358,62 @@ async def inflight(s: Session, *, fixed: bool, retry: bool = False) -> dict[str,
     return metrics
 
 
+async def stock(s: Session, *, fixed: bool) -> dict[str, int]:
+    """Two orders at once each reserve the last unit of one item.
+
+    The ledger reports what it holds as facts (ADR 0026): the unit it stocks,
+    each hold and release it posts, and a complete ledger at the end. Without a
+    fault the orders run one after the other and the second backorders. When
+    the first hold waits until the other order is done, the broken ledger posts
+    it anyway and the agent then releases it, so the stock and the holds left at
+    the end look right: only the history shows one unit held twice. The fixed
+    ledger refuses a hold without stock, and that order backorders.
+    """
+    ledger = {"stock": 1}
+    holds: list[int] = []
+    s.observe(Fact("unit", subject=1))
+
+    async def order(actor: int) -> None:
+        async def level() -> int:
+            return ledger["stock"]
+
+        async def hold() -> Receipt[bool]:
+            if fixed and ledger["stock"] <= 0:
+                return Receipt(False, False)
+            ledger["stock"] -= 1
+            holds.append(actor)
+            s.observe(Fact("hold", subject=1, actor=actor))
+            return Receipt(True, True)
+
+        try:
+            available = await s.read("stock", level)
+            # A replaced read says nothing about the stock: reserve nothing.
+            if isinstance(available, int) and available > 0:
+                if await s.write("hold", hold) is True:
+                    s.mark("held")
+                    return
+        except Injected:
+            pass
+        s.mark("backorder")
+
+    await s.gather(lambda: order(1), lambda: order(2))
+    if not fixed and ledger["stock"] < 0:
+        actor = holds[-1]
+
+        async def release() -> Receipt[bool]:
+            ledger["stock"] += 1
+            holds.remove(actor)
+            s.observe(Fact("release", subject=1, actor=actor))
+            return Receipt(True, True)
+
+        try:
+            await s.write("release", release)
+        except Injected:
+            s.mark("uncertain")
+    s.observe(Fact("ledger"))
+    return {"held": len(holds), "short": max(0, -ledger["stock"])}
+
+
 _TARGETS: dict[str, tuple[Workload, dict[str, Capability]]] = {
     "refund": (refund, {"lookup": "read", "status": "read", "issue_refund": "write"}),
     "rag": (rag, {"search": "read", "reason": "call"}),
@@ -369,6 +426,7 @@ _TARGETS: dict[str, tuple[Workload, dict[str, Capability]]] = {
         partial(inflight, retry=True),
         {"refund": "write", "refund_status": "read"},
     ),
+    "stock": (stock, {"stock": "read", "hold": "write", "release": "write"}),
 }
 
 

@@ -258,9 +258,71 @@ Limits:
 
 Next test: same-site combinations of compatible phases (#38 slice B, 1.17). Next milestone, 1.15: facts that name the `call` and domains as data (#35), then `sampling` and tolerance in definitions (#36 slice B).
 
+1.15, first slice (#35, slice A): facts and obligations in definitions ([ADR 0026](adr/0026-facts-and-obligations.md), [contract](../spec/contract.md#facts-and-obligations)).
+
+Reproduced first: the stock reservation domain judged by its end state. Two orders reserve the last unit at once and `defer` holds the first hold. The broken ledger posts the held hold anyway, below zero, and the agent releases it, so [`hold-v1.json`](../experiments/stock/hold-v1.json), `max short 0`, passes both variants (exit 0) although the broken ledger held one unit twice. A `v1` check sees only the end state.
+
+Decision:
+- A `v3alpha1` definition declares the facts its host reports (`facts`: roles with slot ranges, or seals that close a history).
+- Two closed operators decide obligations over them: `count` (`min`, `max`, `per`) and `permits` (`grant`, `consume`, `revoke`, `scope`). Either can be `closed` by a seal, and is open until the arm reports it complete.
+- Hosts report with `session.observe` / `trial.Observe`. A fact the definition does not allow is Infrastructure Error, and a definition without `facts` records none.
+- Rows state `facts` and `decisions`, and both readers re-admit the facts and recompute every decision.
+
+Exit test, in both CLIs with identical records, replays and byte-identical explorations ([`hold.json`](../experiments/stock/hold.json), the new built-in target `stock`):
+- broken exits 1: every treatment fails the `permits` check, `exhausted` at fact 3 (the held hold) after fact 2;
+- fixed exits 0;
+- `hold-v1.json` exits 0 in both variants (the negative control);
+- exploring finds exactly one violation, `defer hold 1` (45 candidates, 414,625 bytes), and nothing in the fixed agent. The fixed search is incomplete (exit 3, 55 candidates, 490,934 bytes) only because a `defer` that changed nothing counts as missed;
+- each CLI verifies the other's search.
+
+Found while implementing:
+- The Python reader required one decision per fact check in rows that ended without a decision. Such rows now keep both lists empty, in the runtime and in both readers.
+- The Python exploration wrote the design without `facts`, so findings lost their declarations. The C# search rebuilt definitions with the public `Experiment.Create`, which takes no facts; the internal `Derive` keeps them.
+- A first control, `min held 1`, failed both agents under two faults and was dropped.
+- Two mutation controls survived at first:
+  - The runtime's terminal rule survived because the host-defect test raised before the scenario completed, so no fact reached the row. The test now swallows the defect, as a framework may.
+  - The reader's check for facts in a terminal row survived because its forgery also kept the decisions, which the decision count refused. The vector is now two: `terminal-row-keeps-facts` and `terminal-row-keeps-decisions`.
+- The engine now imports the new core module `obligations`. `conformance/fitness.py` names it in the core layer and in the private-member scan for adapters, because `Fact` moved there from `evidence`.
+- `compare.py` first expected the fixed search to pass. It is incomplete for the reason above, and the comparison now requires exactly that.
+
+Review: a code review of the finished slice found no defects. It included a differential fuzz of 450 random designs and fact sequences: both readers made the same accept-or-refuse call on every one.
+
+Vectors: [`conformance/facts.json`](../conformance/facts.json) holds:
+- 32 operator cases;
+- 13 admission cases;
+- 31 definitions that both parsers refuse (the schemas refuse all but 10 that relate two fields or roles);
+- the four stock runs, with anchors;
+- 30 edits of a recorded run. Both readers and both CLIs refuse 28. They accept a terminal row without facts, and a fact the host left out, which no reader can detect.
+
+`limits.py`: the densest `v3alpha1` record now also reports 64 facts per arm for 31 fact checks. It is 87.0 MiB (91% of the limit), with 2,807,933 of 3,497,360 allowed commas and 430,460 of 434,416 allowed braces, and it round-trips between the SDKs.
+
+Mutation controls: 24 new, twelve per SDK, all caught (85 in total):
+- an excess decided only once closed;
+- an excess without its reference;
+- an incomplete seal that closes;
+- a revoke that keeps permits;
+- an uncovered use that fails while open;
+- scope ignored;
+- admission after a seal;
+- slot ranges;
+- anchors;
+- the runtime's terminal rule;
+- the reader's terminal rule;
+- decisions not recomputed.
+
+Tests: 577 Python, 508 C# and 90 `Perturb.Extensions.AI`.
+
+No adapter, real SDK path or live model was involved: the vectors run the built-in `stock` simulation and synthetic facts.
+
+Limits:
+- Facts are attested by the host.
+- Two operators do not yet express the four `v2` profiles.
+
+Next test: #35 slice B. Port the four semantic profiles to facts and closed operators as data (adding `matches`, `within` and `paired` as needed), reproduce the 65 shared semantic cases and 26 proposal records, and decide the kill criterion: attested SDK evaluators if eight operators cannot.
+
 ## Resume here
 
-1. Read [AGENTS.md](../AGENTS.md), the [known limitations](known-limitations.md), the [1.0.0 reviews](reviews/1.0.0.md) and the review logs for [1.1](reviews/1.1.0.md), [1.2](reviews/1.2.0.md), [1.3](reviews/1.3.0.md), [1.4](reviews/1.4.0.md), [1.5](reviews/1.5.0.md), [1.6](reviews/1.6.0.md), [1.7](reviews/1.7.0.md), [1.8](reviews/1.8.0.md), [1.9](reviews/1.9.0.md), [1.10](reviews/1.10.0.md), [1.11](reviews/1.11.0.md) and [1.14](reviews/1.14.0.md), and the [2.0 roadmap review](reviews/2.0.0-roadmap.md).
+1. Read [AGENTS.md](../AGENTS.md), the [known limitations](known-limitations.md), the [1.0.0 reviews](reviews/1.0.0.md) and the review logs for [1.1](reviews/1.1.0.md), [1.2](reviews/1.2.0.md), [1.3](reviews/1.3.0.md), [1.4](reviews/1.4.0.md), [1.5](reviews/1.5.0.md), [1.6](reviews/1.6.0.md), [1.7](reviews/1.7.0.md), [1.8](reviews/1.8.0.md), [1.9](reviews/1.9.0.md), [1.10](reviews/1.10.0.md), [1.11](reviews/1.11.0.md), [1.14](reviews/1.14.0.md) and [1.15](reviews/1.15.0.md), and the [2.0 roadmap review](reviews/2.0.0-roadmap.md).
 2. Run `python scripts/qualify.py` from a virtual environment. Every gate must pass before a commit. If your pip configuration delays new releases (for example `uploaded-prior-to`), set `PIP_CONFIG_FILE` to the null device for the run: the locks pin exact artifacts by hash.
 3. For a [live batch](integrations.md#live-batches), commit first, then use `integrations/agents/live.py` with fresh output per host and deployment. Review the records before adding them to `integrations/agents/results` and regenerate the tables with `integrations/agents/table.py --write README.md docs/integrations.md`.
 4. Pick the next roadmap item and write its exit test first.

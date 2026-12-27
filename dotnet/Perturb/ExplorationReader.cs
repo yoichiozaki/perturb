@@ -251,8 +251,7 @@ public sealed partial record Exploration
         var candidate = candidates[x.After - 1];
         if (x.Rows.Count > 2 * (plan.Trials - 1) || x.Rows.Any(r => r is null || r.Trial < 2 || r.Trial > plan.Trials))
             throw new FormatException("Invalid later trials.");
-        var design = Experiment.Create(plan.Name, plan.Target, plan.Hypothesis, candidate.Faults, plan.Checks,
-            plan.Trials - 1, plan.Seed, plan.MaxCalls, custom, plan.DeadlineMs, plan.ApiVersion);
+        var design = plan.Derive(candidate.Faults, custom, trials: plan.Trials - 1);
         var record = Run.FromRecord(new Run.Record(Experiment.V3, plan.Name, plan.Target, doc.Variant,
             [.. x.Rows.Select(r => r with { Trial = r.Trial - 1 })], design.Definition(redact: true),
             JsonElement.Parse("{}")));
@@ -296,8 +295,7 @@ public sealed partial record Exploration
         {
             int trial = c.Evidence[0].Trial;
             if (trial < 1 || trial > trials) throw new FormatException("Invalid evidence trial.");
-            var single = Experiment.Create(plan.Name, plan.Target, plan.Hypothesis, faults, plan.Checks, 1, plan.Seed,
-                plan.MaxCalls, custom, plan.DeadlineMs, plan.ApiVersion);
+            var single = plan.Derive(faults, custom, trials: 1);
             var record = Run.FromRecord(new Run.Record(Experiment.V3, plan.Name, plan.Target, doc.Variant,
                 [.. c.Evidence.Select(r => r with { Trial = 1 })], single.Definition(redact: true),
                 JsonElement.Parse("{}")));

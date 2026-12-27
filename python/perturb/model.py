@@ -223,6 +223,31 @@ class Check:
     reference: str | None = None
     # A committed check (v3alpha1): the write whose commits the metric names.
     operation: str | None = None
+    # Fact checks (v3alpha1, ADR 0026). count: how many facts of ``role`` an
+    # arm has, from ``min`` to ``max`` in total, or at most ``max`` for each
+    # value of the ``per`` slots.
+    role: str | None = None
+    min: int | None = None
+    max: int | None = None
+    per: tuple[str, ...] | None = None
+    # permits: facts of ``grant`` roles are permits, ``consume`` roles use
+    # one and ``revoke`` roles withdraw them, matched on the ``scope`` slots.
+    grant: tuple[str, ...] | None = None
+    consume: tuple[str, ...] | None = None
+    revoke: tuple[str, ...] | None = None
+    scope: tuple[str, ...] | None = None
+    # A seal role: until the arm reports it complete, a decision that more
+    # facts could change is unknown.
+    closed: str | None = None
+
+    @property
+    def roles(self) -> tuple[str, ...]:
+        """The fact roles a fact check reads, apart from its seal."""
+        if self.kind == "count":
+            return (str(self.role),)
+        if self.kind == "permits":
+            return (*(self.grant or ()), *(self.consume or ()), *(self.revoke or ()))
+        return ()
 
     @classmethod
     def parse(cls, item: object, legacy: bool = False) -> Self:
@@ -232,6 +257,45 @@ class Check:
         if kind == "committed":
             d = _fields(item, "kind operation metric")
             return cls(kind, label(d["metric"]), operation=label(d["operation"]))
+        if kind == "count":
+            d = _fields(item, "kind role", "min max per closed")
+            low = integer(d["min"], 1, 64) if "min" in d else None
+            high = integer(d["max"], 0, 64) if "max" in d else None
+            if low is None and high is None:
+                raise ValueError("A count check states min, max or both")
+            if low is not None and high is not None and low > high:
+                raise ValueError("A count check's min cannot exceed its max")
+            per = _slots(d["per"]) if "per" in d else None
+            if per is not None and (high is None or low is not None):
+                raise ValueError(
+                    "A count check bounds each group of per with max alone"
+                )
+            return cls(
+                kind,
+                role=label(d["role"]),
+                min=low,
+                max=high,
+                per=per,
+                closed=_opt(d, "closed"),
+            )
+        if kind == "permits":
+            d = _fields(item, "kind grant consume", "revoke scope closed")
+            grant, consume = _roles(d["grant"]), _roles(d["consume"])
+            revoke = _roles(d["revoke"]) if "revoke" in d else None
+            named = [*grant, *consume, *(revoke or ())]
+            if len(set(named)) != len(named):
+                raise ValueError(
+                    "A permits check names each role once, as a grant, a use or "
+                    "a withdrawal"
+                )
+            return cls(
+                kind,
+                grant=grant,
+                consume=consume,
+                revoke=revoke,
+                scope=_slots(d["scope"]) if "scope" in d else None,
+                closed=_opt(d, "closed"),
+            )
         if kind in ("agrees", "changed"):
             if legacy:
                 raise ValueError(f"Metric relations need apiVersion {VERSION}")
@@ -267,8 +331,101 @@ class Check:
             return cls(kind, name=label(_fields(item, "kind name")["name"]))
         raise ValueError(
             "Expected max, min, require, before, within"
-            + ("" if legacy else ", agrees, changed, evaluator or committed")
+            + (
+                ""
+                if legacy
+                else ", agrees, changed, evaluator, committed, count or permits"
+            )
         )
+
+
+# The integer slots of a fact, in record order.
+SLOTS = ("subject", "value", "revision", "actor", "unit", "source")
+
+
+def _slots(value: object) -> tuple[str, ...]:
+    names = tuple(label(v) for v in _items(value, len(SLOTS)))
+    if len(set(names)) != len(names) or any(n not in SLOTS for n in names):
+        raise ValueError(f"Name distinct fact slots from {', '.join(SLOTS)}")
+    return names
+
+
+def _roles(value: object) -> tuple[str, ...]:
+    return tuple(label(v) for v in _items(value, 8))
+
+
+@dataclass(frozen=True)
+class Declaration:
+    """A fact role a v3alpha1 definition allows (ADR 0026). A slot without a
+    range is 0. A seal has no slots: the system of record reports it, complete
+    or not, when the history of the roles it closes ends."""
+
+    role: str
+    seal: bool = False
+    subject: tuple[int, int] | None = None
+    value: tuple[int, int] | None = None
+    revision: tuple[int, int] | None = None
+    actor: tuple[int, int] | None = None
+    unit: tuple[int, int] | None = None
+    source: tuple[int, int] | None = None
+
+    @classmethod
+    def parse(cls, item: object) -> Self:
+        obj = _fields(item, "role", "seal " + " ".join(SLOTS))
+        if "seal" in obj:
+            if obj["seal"] is not True or any(s in obj for s in SLOTS):
+                raise ValueError('A seal is {"role": ..., "seal": true}, without slots')
+            return cls(label(obj["role"]), True)
+        ranges: dict[str, tuple[int, int]] = {}
+        for slot in SLOTS:
+            if slot in obj:
+                bounds = obj[slot]
+                if not isinstance(bounds, list) or len(bounds) != 2:
+                    raise ValueError(f"Declare {slot} as [low, high]")
+                top = 1_000_000 if slot == "value" else 255
+                low = integer(bounds[0], 0, top)
+                ranges[slot] = (low, integer(bounds[1], low, top))
+        return cls(
+            label(obj["role"]),
+            False,
+            ranges.get("subject"),
+            ranges.get("value"),
+            ranges.get("revision"),
+            ranges.get("actor"),
+            ranges.get("unit"),
+            ranges.get("source"),
+        )
+
+    def document(self) -> dict[str, object]:
+        doc: dict[str, object] = {"role": self.role}
+        if self.seal:
+            doc["seal"] = True
+        for slot in SLOTS:
+            bounds = getattr(self, slot)
+            if bounds is not None:
+                doc[slot] = list(bounds)
+        return doc
+
+
+def _bind_facts(facts: tuple[Declaration, ...], checks: tuple[Check, ...]) -> None:
+    """Each role is declared once, and a fact check reads declared roles and is
+    closed by a declared seal."""
+    roles = [d.role for d in facts]
+    if len(set(roles)) != len(roles):
+        raise ValueError("Declare each fact role once")
+    seals = {d.role for d in facts if d.seal}
+    for n, c in enumerate(checks, 1):
+        for role in c.roles:
+            if role not in roles or role in seals:
+                raise ValueError(
+                    f"Check {n} reads facts of {role!r}; declare it in facts, "
+                    "not as a seal"
+                )
+        if c.closed is not None and c.closed not in seals:
+            raise ValueError(
+                f"Check {n} is closed by {c.closed!r}; declare it in facts "
+                'with "seal": true'
+            )
 
 
 def _items(value: object, maximum: int) -> list[object]:
@@ -291,6 +448,8 @@ class Experiment:
     # The evidence contract that runs of this definition record: VERSION
     # (also for a legacy definition) or V3.
     api_version: str = VERSION
+    # v3alpha1 only: the fact roles its host reports (ADR 0026).
+    facts: tuple[Declaration, ...] = ()
 
     @classmethod
     def load(cls, path: str | Path, *, custom: frozenset[str] = frozenset()) -> Self:
@@ -306,7 +465,7 @@ class Experiment:
         obj = _fields(
             value,
             "apiVersion name target hypothesis trials seed faults checks",
-            "max_calls" if legacy else "max_calls deadline_ms",
+            "max_calls" if legacy else "max_calls deadline_ms facts",
         )
         if obj["apiVersion"] not in (VERSION, LEGACY, V3):
             raise ValueError(f"Use apiVersion {VERSION}")
@@ -328,6 +487,19 @@ class Experiment:
                 f"A committed check needs apiVersion {V3}: earlier records do not "
                 "name the call that committed"
             )
+        if obj["apiVersion"] != V3 and (
+            "facts" in obj or any(c.kind in ("count", "permits") for c in checks)
+        ):
+            raise ValueError(
+                f"Facts and fact checks need apiVersion {V3}: earlier records "
+                "keep no facts"
+            )
+        facts = (
+            tuple(Declaration.parse(d) for d in _items(obj["facts"], 32))
+            if "facts" in obj
+            else ()
+        )
+        _bind_facts(facts, checks)
         deadline_ms = integer(obj.get("deadline_ms", DEADLINE_MS), 100, 3600000)
         for n, f in enumerate(faults, 1):
             if f.ms is not None and f.ms >= deadline_ms:
@@ -354,6 +526,7 @@ class Experiment:
             integer(obj.get("max_calls", 64), 1, 256),
             deadline_ms,
             V3 if obj["apiVersion"] == V3 else VERSION,
+            facts,
         )
 
     def definition(self, version: str | None = None) -> dict[str, object]:
@@ -372,7 +545,9 @@ class Experiment:
             raise ValueError(
                 f"A {self.api_version} definition cannot be written as {version}"
             )
-        fields = {k: v for k, v in vars(self).items() if k != "api_version"}
+        fields = {
+            k: v for k, v in vars(self).items() if k not in ("api_version", "facts")
+        }
         if version == LEGACY:
             if (
                 self.deadline_ms != DEADLINE_MS
@@ -389,16 +564,30 @@ class Experiment:
                     "delays over 1000 ms, metric relations or evaluator checks"
                 )
             del fields["deadline_ms"]
-        return {
+        doc: dict[str, object] = {
             **fields,
             "apiVersion": version,
             "faults": [
                 {k: v for k, v in vars(f).items() if v is not None} for f in self.faults
             ],
             "checks": [
-                {k: v for k, v in vars(c).items() if v is not None} for c in self.checks
+                {
+                    k: list(v) if isinstance(v, tuple) else v
+                    for k, v in vars(c).items()
+                    if v is not None
+                }
+                for c in self.checks
             ],
         }
+        if not self.facts:
+            return doc
+        # The declarations follow the checks that read them.
+        ordered: dict[str, object] = {}
+        for key, item in doc.items():
+            ordered[key] = item
+            if key == "checks":
+                ordered["facts"] = [d.document() for d in self.facts]
+        return ordered
 
     def validate(
         self,

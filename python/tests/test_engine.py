@@ -807,7 +807,7 @@ def test_report_replaces_a_stale_comparison(tmp_path):
 
 def test_reader_rejects_amplifying_records_before_decoding(tmp_path):
     path = tmp_path / "run.json"
-    path.write_text('{"results": [' + ",".join(["{}"] * 420_000) + "]}")
+    path.write_text('{"results": [' + ",".join(["{}"] * 440_000) + "]}")
     with pytest.raises(ValueError, match="more entries"):
         read_record(path)
 

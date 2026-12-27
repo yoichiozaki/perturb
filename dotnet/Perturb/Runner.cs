@@ -7,7 +7,11 @@ using System.Text.RegularExpressions;
 namespace Perturb;
 
 public sealed record Observation(int Trial, string Arm, IReadOnlyDictionary<string, int> Metrics,
-    IReadOnlyList<TraceEvent> Events);
+    IReadOnlyList<TraceEvent> Events)
+{
+    /// <summary>The facts the host reported in the arm (ADR 0026).</summary>
+    public IReadOnlyList<Fact> Facts { get; init; } = [];
+}
 
 /// <summary>Return true to pass, false for a violation, null for insufficient evidence.</summary>
 public delegate ValueTask<bool?> Evaluator(Observation observation, CancellationToken cancellationToken);
@@ -217,7 +221,10 @@ public sealed partial class Runner
                         throw new InvalidOperationException($"Metric '{key}' must be an integer from 0 to 1000000.");
                     metrics.Add(Experiment.ValidateLabel(key), value);
                 }
-                var observation = new Observation(trial.Number, trial.Arm, new ReadOnlyDictionary<string, int>(metrics), trial.Events);
+                var observation = new Observation(trial.Number, trial.Arm, new ReadOnlyDictionary<string, int>(metrics), trial.Events)
+                {
+                    Facts = trial.Observed
+                };
                 result = await EvaluateAsync(experiment, observation, token).ConfigureAwait(false);
             }
         }
@@ -234,7 +241,7 @@ public sealed partial class Runner
         // A latched defect wins even if the scenario swallowed it; an abort wins over both.
         if (trial.Failure is { } failure && result.Outcome != "Aborted")
             result = Error("Infrastructure Error", "infrastructure") with { Error = failure };
-        return result;
+        return result with { Declared = experiment.Facts.Count != 0 };
 
         Result Error(string outcome, string issue) =>
             new(trial.Number, trial.Arm, outcome, [issue], FrozenDictionary<string, int>.Empty, trial.Events);
@@ -275,6 +282,8 @@ public sealed partial class Runner
     private async Task<Result> EvaluateAsync(Experiment experiment, Observation observation, CancellationToken token)
     {
         List<string> issues = [];
+        var decided = Obligations.Decide(experiment, observation.Facts);
+        int order = 0;
         for (int i = 0; i < experiment.Checks.Count; i++)
         {
             var check = experiment.Checks[i];
@@ -284,6 +293,7 @@ public sealed partial class Runner
                 token.ThrowIfCancellationRequested();
                 passed = await evaluators[check.Name!](observation, token).ConfigureAwait(false);
             }
+            else if (Obligations.Reads(check)) passed = decided[order++].Passed;
             else passed = Evaluate(check, observation);
             if (!passed.HasValue) issues.Add($"missing-{i + 1}");
             else if (!passed.Value) issues.Add($"check-{i + 1}");
@@ -292,7 +302,11 @@ public sealed partial class Runner
         string outcome = issues.Any(i => i.StartsWith("check-", StringComparison.Ordinal)) ? "Failed"
             : issues.Any(i => i.StartsWith("missing-", StringComparison.Ordinal)) ? "Inconclusive"
             : issues.Count > 0 ? "Not Exercised" : "Passed";
-        return new(observation.Trial, observation.Arm, outcome, issues.AsReadOnly(), observation.Metrics, observation.Events);
+        return new(observation.Trial, observation.Arm, outcome, issues.AsReadOnly(), observation.Metrics, observation.Events)
+        {
+            Facts = observation.Facts,
+            Decisions = decided
+        };
     }
 
     /// <summary>

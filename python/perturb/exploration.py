@@ -26,6 +26,7 @@ from .engine import (
     _run,
 )
 from .model import V3, Capability, Experiment, Fault, integer
+from .obligations import decision_document, fact_document
 
 MAX_DEPTH = 16
 MAX_BUDGET = 10000
@@ -236,7 +237,12 @@ class Exploration:
                     ),
                     "issues": list(c.issues),
                     "evidence": [
-                        _row(row, self.design.api_version == V3) for row in c.evidence
+                        _row(
+                            row,
+                            self.design.api_version == V3,
+                            bool(self.design.facts),
+                        )
+                        for row in c.evidence
                     ],
                 }
                 for c in self.candidates
@@ -246,7 +252,7 @@ class Exploration:
             ],
             "varied": [asdict(v) for v in self.varied],
             **(
-                {"boundary": _boundary(self.boundary)}
+                {"boundary": _boundary(self.boundary, bool(self.design.facts))}
                 if self.boundary is not None
                 else {}
             ),
@@ -256,12 +262,12 @@ class Exploration:
         }
 
 
-def _boundary(b: Boundary) -> dict[str, object]:
+def _boundary(b: Boundary, facts: bool = False) -> dict[str, object]:
     return {
         "kinds": list(b.kinds),
-        "baseline": [_row(row, True) for row in b.baseline],
+        "baseline": [_row(row, True, facts) for row in b.baseline],
         "extended": [
-            {"after": x.after, "rows": [_row(row, True) for row in x.rows]}
+            {"after": x.after, "rows": [_row(row, True, facts) for row in x.rows]}
             for x in b.extended
         ],
         "calls": [{**asdict(c), "offers": list(c.offers)} for c in b.calls],
@@ -285,7 +291,13 @@ def _ordered(definition: dict[str, object]) -> dict[str, object]:
     """A definition's fields in the order both SDKs write them."""
     order = "apiVersion name target hypothesis trials seed max_calls deadline_ms"
     head = {k: definition[k] for k in order.split() if k in definition}
-    return {**head, "faults": definition["faults"], "checks": definition["checks"]}
+    tail = {"facts": definition["facts"]} if "facts" in definition else {}
+    return {
+        **head,
+        "faults": definition["faults"],
+        "checks": definition["checks"],
+        **tail,
+    }
 
 
 def _exact(fault: Fault) -> dict[str, object]:
@@ -302,9 +314,9 @@ def _exact(fault: Fault) -> dict[str, object]:
     return exact
 
 
-def _row(row: Trial, attempts: bool = False) -> dict[str, object]:
+def _row(row: Trial, attempts: bool = False, facts: bool = False) -> dict[str, object]:
     """A run.json row, with metrics in ordinal order as both SDKs write them."""
-    return {
+    doc: dict[str, object] = {
         "trial": row.trial,
         "arm": row.arm,
         "outcome": row.outcome,
@@ -312,6 +324,10 @@ def _row(row: Trial, attempts: bool = False) -> dict[str, object]:
         "metrics": dict(sorted(row.metrics.items())),
         "events": [e.document(attempts) for e in row.events],
     }
+    if facts:
+        doc["facts"] = [fact_document(f) for f in row.facts]
+        doc["decisions"] = [decision_document(d) for d in row.decisions]
+    return doc
 
 
 def _missed(row: Trial, size: int) -> bool:

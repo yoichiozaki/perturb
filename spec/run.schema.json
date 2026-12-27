@@ -17,7 +17,7 @@
        "design":{"properties":{"apiVersion":{"const":"perturb.dev/v3alpha1"}}},
        "results":{"items":{"properties":{"events":{"items":{"$ref":"#/$defs/attempt"}}}}}
      }},
-     "else":{"properties":{"results":{"items":{"properties":{"events":{"items":{"not":{"anyOf":[{"required":["call"]},{"required":["stop"]},{"required":["exposure"]},{"required":["gather"]},{"required":["kind"],"properties":{"kind":{"const":"unknown"}}}]}}}}}}}}}
+     "else":{"properties":{"results":{"items":{"not":{"anyOf":[{"required":["facts"]},{"required":["decisions"]}]},"properties":{"events":{"items":{"not":{"anyOf":[{"required":["call"]},{"required":["stop"]},{"required":["exposure"]},{"required":["gather"]},{"required":["kind"],"properties":{"kind":{"const":"unknown"}}}]}}}}}}}}}
   ],
   "properties":{
     "apiVersion":{"enum":["perturb.dev/v1","perturb.dev/v1alpha1","perturb.dev/v3alpha1"]},
@@ -44,6 +44,7 @@
     "label":{"type":"string","pattern":"^[A-Za-z][A-Za-z0-9_.-]{0,63}(?!\\n)$"},
     "row":{
       "type":"object","additionalProperties":false,"required":["trial","arm","outcome","issues","metrics","events"],
+      "dependentRequired":{"facts":["decisions"],"decisions":["facts"]},
       "if":{"properties":{"arm":{"const":"control"}}},
       "then":{"properties":{"events":{"items":{"properties":{"kind":{"not":{"const":"inject"}}}}}}},
       "properties":{
@@ -67,8 +68,35 @@
             "exposure":{"enum":["applied","ineffective","unknown"],"description":"v3alpha1 only: what an inject did to its call. applied: it changed what the agent received or when; ineffective: it was reached and changed nothing; unknown: a custom effect its handler continued that no adapter reported. An inject that stopped its call is applied, or unknown when the arm ended before its custom handler returned."},
             "gather":{"const":true,"description":"v3alpha1 only, on a call: it was made inside a gather with another member, so another member could go first. Omitted otherwise."}
           }
-        }}
+        }},
+        "facts":{"type":"array","maxItems":64,"items":{"$ref":"#/$defs/fact"},"description":"v3alpha1 only, in every row when the design declares facts (ADR 0026): the facts the host reported, as the runtime admitted them. Empty in an Aborted or Infrastructure Error row and in a row whose agent raised."},
+        "decisions":{"type":"array","maxItems":32,"items":{"$ref":"#/$defs/decision"},"description":"One per count or permits check, in check order, recomputed by readers from the facts; empty when facts is."}
       }
+    },
+    "fact":{
+      "type":"object","additionalProperties":false,"required":["role","subject","value","revision","actor","unit","source","complete","anchor"],
+      "properties":{
+        "role":{"$ref":"#/$defs/label"},
+        "subject":{"$ref":"#/$defs/slot"},"value":{"type":"integer","minimum":0,"maximum":1000000},"revision":{"$ref":"#/$defs/slot"},
+        "actor":{"$ref":"#/$defs/slot"},"unit":{"$ref":"#/$defs/slot"},"source":{"$ref":"#/$defs/slot"},
+        "complete":{"type":"boolean","description":"False only on a seal whose system of record could not attest the history complete."},
+        "anchor":{"type":"integer","minimum":0,"maximum":2048,"description":"The number of events the row had when the fact was reported; never decreases and never exceeds the row's events."}
+      }
+    },
+    "slot":{"type":"integer","minimum":0,"maximum":255},
+    "decision":{
+      "type":"object","additionalProperties":false,"required":["reason","fact","reference"],
+      "properties":{
+        "passed":{"type":"boolean","description":"Omitted when the decision is unknown: the history is open."},
+        "reason":{"enum":["ok","open","excess","short","revoked","exhausted","unauthorized"]},
+        "fact":{"type":"integer","minimum":0,"maximum":64,"description":"The 1-based fact that decided, or 0."},
+        "reference":{"type":"integer","minimum":0,"maximum":64,"description":"An earlier fact the decision relates to, or 0."}
+      },
+      "oneOf":[
+        {"properties":{"reason":{"const":"ok"},"passed":{"const":true}},"required":["passed"]},
+        {"properties":{"reason":{"const":"open"}},"not":{"required":["passed"]}},
+        {"properties":{"reason":{"enum":["excess","short","revoked","exhausted","unauthorized"]},"passed":{"const":false}},"required":["passed"]}
+      ]
     }
   }
 }

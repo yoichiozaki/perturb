@@ -1,41 +1,12 @@
 """Bounded, arm-local projections. No model output is accepted as a payload."""
 
 from collections.abc import Callable
-from dataclasses import dataclass, replace
+from dataclasses import replace
 
 from .engine import Session
-from .model import integer, label
+from .obligations import Decision, Fact
 
-
-@dataclass(frozen=True, slots=True)
-class Fact:
-    role: str
-    subject: int = 0
-    value: int = 0
-    revision: int = 0
-    actor: int = 0
-    unit: int = 0
-    source: int = 0
-    complete: bool = True
-    anchor: int = 0
-
-    def _validate(self, validate: Callable[["Fact"], None]) -> None:
-        label(self.role)
-        for slot in (self.subject, self.revision, self.actor, self.unit, self.source):
-            integer(slot, 0, 255)
-        integer(self.value, 0, 1_000_000)
-        integer(self.anchor, 0, 2048)
-        if type(self.complete) is not bool:
-            raise ValueError("Expected a completeness flag")
-        validate(self)
-
-
-@dataclass(frozen=True, slots=True)
-class Decision:
-    passed: bool | None
-    reason: str
-    fact: int = 0
-    reference: int = 0
+__all__ = ["Decision", "Fact", "Tape"]
 
 
 class Tape:

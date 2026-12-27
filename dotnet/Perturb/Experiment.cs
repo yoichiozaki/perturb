@@ -23,6 +23,52 @@ public sealed record Check(string Kind, string? Metric = null, int? Limit = null
     /// committed this operation, or 0 when none did.
     /// </summary>
     public string? Operation { get; init; }
+
+    /// <summary>The fact role a <c>count</c> check counts (<see cref="Experiment.V3"/> with declared facts).</summary>
+    public string? Role { get; init; }
+
+    /// <summary>The fewest facts of <see cref="Role"/> a <c>count</c> check accepts once its history is closed.</summary>
+    public int? Min { get; init; }
+
+    /// <summary>The most facts of <see cref="Role"/> a <c>count</c> check accepts, in each group of <see cref="Per"/>.</summary>
+    public int? Max { get; init; }
+
+    /// <summary>The slots that group the facts a <c>count</c> check bounds with <see cref="Max"/>.</summary>
+    public IReadOnlyList<string>? Per { get; init; }
+
+    /// <summary>The roles that grant one permit in a <c>permits</c> check.</summary>
+    public IReadOnlyList<string>? Grant { get; init; }
+
+    /// <summary>The roles that each use one permit in a <c>permits</c> check.</summary>
+    public IReadOnlyList<string>? Consume { get; init; }
+
+    /// <summary>The roles that withdraw every permit in a <c>permits</c> check.</summary>
+    public IReadOnlyList<string>? Revoke { get; init; }
+
+    /// <summary>The slots that keep separate permits in a <c>permits</c> check.</summary>
+    public IReadOnlyList<string>? Scope { get; init; }
+
+    /// <summary>
+    /// The seal whose complete fact closes the history a fact check reads. Without it the history an arm reports is
+    /// complete.
+    /// </summary>
+    public string? Closed { get; init; }
+}
+
+/// <summary>
+/// A fact role a <see cref="Experiment.V3"/> definition allows (ADR 0026). A slot without a range is 0. A seal has no
+/// slots: the system of record reports it, complete or not, when the history of the roles it closes ends.
+/// </summary>
+public sealed record Declaration(string Role)
+{
+    /// <summary>True for a seal; null otherwise.</summary>
+    public bool? Seal { get; init; }
+    public IReadOnlyList<int>? Subject { get; init; }
+    public IReadOnlyList<int>? Value { get; init; }
+    public IReadOnlyList<int>? Revision { get; init; }
+    public IReadOnlyList<int>? Actor { get; init; }
+    public IReadOnlyList<int>? Unit { get; init; }
+    public IReadOnlyList<int>? Source { get; init; }
 }
 
 /// <summary>An immutable, validated experiment definition. Bind its target with Runner.Validate before execution.</summary>
@@ -50,6 +96,8 @@ public sealed partial class Experiment
     public int DeadlineMs { get; }
     public IReadOnlyList<Fault> Faults { get; }
     public IReadOnlyList<Check> Checks { get; }
+    /// <summary>The fact roles the definition allows (<see cref="V3"/> only, ADR 0026); empty when it declares none.</summary>
+    public IReadOnlyList<Declaration> Facts { get; }
     /// <summary>
     /// The evidence contract that runs of this definition record: <see cref="Version"/>, also for a legacy
     /// definition, or <see cref="V3"/>.
@@ -72,7 +120,8 @@ public sealed partial class Experiment
         [property: JsonPropertyName("max_calls")] int MaxCalls,
         [property: JsonPropertyName("deadline_ms")] int? DeadlineMs,
         [property: JsonPropertyName("faults")] IReadOnlyList<Fault> Faults,
-        [property: JsonPropertyName("checks")] IReadOnlyList<Check> Checks);
+        [property: JsonPropertyName("checks")] IReadOnlyList<Check> Checks,
+        [property: JsonPropertyName("facts")] IReadOnlyList<Declaration>? Facts = null);
 
     /// <summary>Keeps the 1.x binary signature; source callers bind to the overload with <c>apiVersion</c>.</summary>
     [System.ComponentModel.EditorBrowsable(System.ComponentModel.EditorBrowsableState.Never)]
@@ -86,6 +135,17 @@ public sealed partial class Experiment
         IReadOnlySet<string>? customFaults = null, int deadlineMs = DefaultDeadlineMs, string apiVersion = Version) =>
         Parse(JsonSerializer.Serialize(
             new Document(apiVersion, name, target, hypothesis, trials, seed, maxCalls, deadlineMs, faults, checks),
+            DefinitionJson.Contract<Document>()), customFaults);
+
+    /// <summary>
+    /// The same design with other faults, and optionally another trial count or name: what a search runs, and what a
+    /// finding reproduces. Everything else, its declared facts included, stays.
+    /// </summary>
+    internal Experiment Derive(IReadOnlyList<Fault> faults, IReadOnlySet<string>? customFaults, int? trials = null,
+        string? name = null) =>
+        Parse(JsonSerializer.Serialize(
+            new Document(ApiVersion, name ?? Name, Target, Hypothesis, trials ?? Trials, Seed, MaxCalls, DeadlineMs, faults,
+                Checks, Facts.Count == 0 ? null : Facts),
             DefinitionJson.Contract<Document>()), customFaults);
 
     /// <summary>
@@ -116,7 +176,8 @@ public sealed partial class Experiment
             MaxCalls,
             version == LegacyVersion ? null : DeadlineMs,
             Faults,
-            Checks),
+            Checks,
+            Facts.Count == 0 ? null : Facts),
         DefinitionJson.Contract<Document>());
 
     /// <summary>
@@ -149,7 +210,7 @@ public sealed partial class Experiment
         if (version is not (Version or LegacyVersion or V3)) throw new FormatException("Unsupported apiVersion.");
         ApiVersion = version == V3 ? V3 : Version;
         Fields(root, "apiVersion", "name", "target", "hypothesis", "trials", "seed", "max_calls", "faults", "checks",
-            version == LegacyVersion ? null : "deadline_ms");
+            version == LegacyVersion ? null : "deadline_ms", version == LegacyVersion ? null : "facts");
         Name = Label(root, "name");
         Target = Label(root, "target");
         Hypothesis = Text(root, "hypothesis");
@@ -173,6 +234,75 @@ public sealed partial class Experiment
         if (version != V3 && Checks.Any(c => c.Kind == "committed"))
             throw new FormatException(
                 $"A committed check needs apiVersion {V3}: earlier records do not name the call that committed.");
+        if (version != V3 && (root.TryGetProperty("facts", out _) || Checks.Any(Obligations.Reads)))
+            throw new FormatException($"Facts and fact checks need apiVersion {V3}: earlier records keep no facts.");
+        Facts = root.TryGetProperty("facts", out _)
+            ? Array.AsReadOnly(Items(root, "facts", 32).Select(ReadDeclaration).ToArray())
+            : [];
+        BindFacts(Facts, Checks);
+    }
+
+    // The integer slots of a fact, in record order.
+    internal static readonly string[] Slots = ["subject", "value", "revision", "actor", "unit", "source"];
+
+    private static IReadOnlyList<string> SlotNames(JsonElement item, string field)
+    {
+        var names = Strings(item, field, Slots.Length);
+        if (names.Distinct(StringComparer.Ordinal).Count() != names.Count || names.Any(n => !Slots.Contains(n)))
+            throw new FormatException($"Name distinct fact slots from {string.Join(", ", Slots)}.");
+        return names;
+    }
+
+    private static IReadOnlyList<string> Strings(JsonElement item, string field, int max) =>
+        Array.AsReadOnly(Items(item, field, max).Select(v => v.ValueKind == JsonValueKind.String
+            ? ValidateLabel(v.GetString()!) : throw new FormatException($"Expected {field} labels.")).ToArray());
+
+    private static Declaration ReadDeclaration(JsonElement item)
+    {
+        Fields(item, ["role", "seal", .. Slots]);
+        var role = Label(item, "role");
+        if (item.TryGetProperty("seal", out var seal))
+        {
+            if (seal.ValueKind != JsonValueKind.True || Slots.Any(s => item.TryGetProperty(s, out _)))
+                throw new FormatException("A seal is {\"role\": ..., \"seal\": true}, without slots.");
+            return new(role) { Seal = true };
+        }
+        IReadOnlyList<int>? Range(string slot)
+        {
+            if (!item.TryGetProperty(slot, out var bounds)) return null;
+            if (bounds.ValueKind != JsonValueKind.Array || bounds.GetArrayLength() != 2)
+                throw new FormatException($"Declare {slot} as [low, high].");
+            int top = slot == "value" ? 1_000_000 : 255;
+            int low = Integer(bounds[0], slot, 0, top);
+            return Array.AsReadOnly(new[] { low, Integer(bounds[1], slot, low, top) });
+        }
+        return new(role)
+        {
+            Subject = Range("subject"),
+            Value = Range("value"),
+            Revision = Range("revision"),
+            Actor = Range("actor"),
+            Unit = Range("unit"),
+            Source = Range("source"),
+        };
+    }
+
+    // Each role is declared once, and a fact check reads declared roles and is closed by a declared seal.
+    private static void BindFacts(IReadOnlyList<Declaration> facts, IReadOnlyList<Check> checks)
+    {
+        var roles = facts.Select(d => d.Role).ToList();
+        if (roles.Distinct(StringComparer.Ordinal).Count() != roles.Count)
+            throw new FormatException("Declare each fact role once.");
+        var seals = facts.Where(d => d.Seal == true).Select(d => d.Role).ToHashSet(StringComparer.Ordinal);
+        for (int n = 1; n <= checks.Count; n++)
+        {
+            var c = checks[n - 1];
+            foreach (var role in Obligations.Roles(c))
+                if (!roles.Contains(role) || seals.Contains(role))
+                    throw new FormatException($"Check {n} reads facts of '{role}'; declare it in facts, not as a seal.");
+            if (c.Closed is { } closed && !seals.Contains(closed))
+                throw new FormatException($"Check {n} is closed by '{closed}'; declare it in facts with \"seal\": true.");
+        }
     }
 
     private static Fault ReadFault(JsonElement item, IReadOnlySet<string>? customFaults, bool legacy)
@@ -230,9 +360,46 @@ public sealed partial class Experiment
             case "committed":
                 Fields(item, "kind", "operation", "metric");
                 return new(kind, Label(item, "metric")) { Operation = Label(item, "operation") };
+            case "count":
+                {
+                    Fields(item, "kind", "role", "min", "max", "per", "closed");
+                    int? low = item.TryGetProperty("min", out _) ? Number(item, "min", 1, 64) : null;
+                    int? high = item.TryGetProperty("max", out _) ? Number(item, "max", 0, 64) : null;
+                    if (low is null && high is null) throw new FormatException("A count check states min, max or both.");
+                    if (low > high) throw new FormatException("A count check's min cannot exceed its max.");
+                    var per = item.TryGetProperty("per", out _) ? SlotNames(item, "per") : null;
+                    if (per is not null && (high is null || low is not null))
+                        throw new FormatException("A count check bounds each group of per with max alone.");
+                    return new(kind)
+                    {
+                        Role = Label(item, "role"),
+                        Min = low,
+                        Max = high,
+                        Per = per,
+                        Closed = OptionalLabel(item, "closed")
+                    };
+                }
+            case "permits":
+                {
+                    Fields(item, "kind", "grant", "consume", "revoke", "scope", "closed");
+                    var grant = Strings(item, "grant", 8);
+                    var consume = Strings(item, "consume", 8);
+                    var revoke = item.TryGetProperty("revoke", out _) ? Strings(item, "revoke", 8) : null;
+                    var named = grant.Concat(consume).Concat(revoke ?? []).ToList();
+                    if (named.Distinct(StringComparer.Ordinal).Count() != named.Count)
+                        throw new FormatException("A permits check names each role once, as a grant, a use or a withdrawal.");
+                    return new(kind)
+                    {
+                        Grant = grant,
+                        Consume = consume,
+                        Revoke = revoke,
+                        Scope = item.TryGetProperty("scope", out _) ? SlotNames(item, "scope") : null,
+                        Closed = OptionalLabel(item, "closed")
+                    };
+                }
             default:
                 throw new FormatException(
-                    $"Unknown check kind '{kind}': use max, min, require, before, within, agrees, changed, evaluator or committed.");
+                    $"Unknown check kind '{kind}': use max, min, require, before, within, agrees, changed, evaluator, committed, count or permits.");
         }
     }
 
@@ -271,6 +438,11 @@ public sealed partial class Experiment
     private static int Number(JsonElement obj, string field, int min, int max, int? fallback = null)
     {
         if (!obj.TryGetProperty(field, out var value) && fallback.HasValue) return fallback.Value;
+        return Integer(value, field, min, max);
+    }
+
+    internal static int Integer(JsonElement value, string field, int min, int max)
+    {
         if (value.ValueKind != JsonValueKind.Number || !value.TryGetInt32(out var number) || number < min || number > max)
             throw new FormatException($"Invalid {field} integer.");
         return number;

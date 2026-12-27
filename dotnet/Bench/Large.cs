@@ -30,6 +30,8 @@ internal static class Large
 
     private static readonly string Post = new('p', Long);
     private static readonly string[] Kinds = [.. Enumerable.Range(0, 15).Select(i => $"kind{i:00}".PadRight(Long, 'k'))];
+    private static readonly string Role = new('f', Long);
+    private static readonly Fact Most = new(Role, 255, 1_000_000, 255, 255, 255, 255);
 
     private static async Task<Dictionary<string, object>> WriteAsync(string directory, bool dense)
     {
@@ -45,7 +47,8 @@ internal static class Large
         })));
         // Mirrors PLAN_V3 in benchmarks/large.py: v3alpha1 adds call, stop and exposure to injections, so its densest
         // record injects on almost every event, and the workload reports every custom effect as ineffective, the
-        // longest exposure.
+        // longest exposure. Each arm also reports the most facts an arm can hold, every slot at its maximum, and 31
+        // fact checks decide over them.
         var plan = runner.Parse(dense ? JsonSerializer.Serialize(new Dictionary<string, object>
         {
             ["apiVersion"] = Experiment.V3,
@@ -57,7 +60,21 @@ internal static class Large
             ["max_calls"] = 256,
             ["faults"] = Kinds.Append("response_loss")
                 .Select(k => new Dictionary<string, object> { ["operation"] = Post, ["kind"] = k, ["limit"] = 256 }),
-            ["checks"] = new[] { new Dictionary<string, object> { ["kind"] = "min", ["metric"] = "reads", ["limit"] = 1 } }
+            ["checks"] = Enumerable.Repeat(new Dictionary<string, object> { ["kind"] = "count", ["role"] = Role, ["max"] = 64 }, 31)
+                .Prepend(new Dictionary<string, object> { ["kind"] = "min", ["metric"] = "reads", ["limit"] = 1 }),
+            ["facts"] = new[]
+            {
+                new Dictionary<string, object>
+                {
+                    ["role"] = Role,
+                    ["subject"] = new[] { 255, 255 },
+                    ["revision"] = new[] { 255, 255 },
+                    ["actor"] = new[] { 255, 255 },
+                    ["unit"] = new[] { 255, 255 },
+                    ["source"] = new[] { 255, 255 },
+                    ["value"] = new[] { 1_000_000, 1_000_000 }
+                }
+            }
         })
         // Mirrors PLAN in benchmarks/large.py.
         : JsonSerializer.Serialize(new Dictionary<string, object>
@@ -129,6 +146,7 @@ internal static class Large
                 pending.Clear();
             }
             for (int i = 0; i < 2048 - 113 * (trial.Arm == "treatment" ? 18 : 2); i++) trial.Mark(new string('m', Long), Agent);
+            for (int i = 0; i < 64; i++) trial.Observe(Most);
             return new Dictionary<string, int>(Scenario.Metrics) { ["reads"] = 1 };
         }
     }

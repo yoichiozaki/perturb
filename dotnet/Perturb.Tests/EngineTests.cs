@@ -1051,7 +1051,7 @@ public sealed class EngineTests
     public async Task ReadersEnforceStructuralCapStrictDtoDelayDeadlineAndTraceInvariants()
     {
         // Pre-decode structural amplification cap (NEON-02).
-        byte[] bomb = Encoding.UTF8.GetBytes("[" + string.Join(",", Enumerable.Repeat("{}", 420_000)) + "]");
+        byte[] bomb = Encoding.UTF8.GetBytes("[" + string.Join(",", Enumerable.Repeat("{}", 440_000)) + "]");
         Assert.Throws<FormatException>(() => Run.Parse(bomb));
 
         // Delay >= deadline_ms and replace + response_loss conflict rejected at parse.

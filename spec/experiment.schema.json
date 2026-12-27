@@ -1,6 +1,6 @@
 {
   "$schema":"https://json-schema.org/draft/2020-12/schema",
-  "title":"Perturb experiment (perturb.dev/v1; perturb.dev/v1alpha1 accepted for migration; perturb.dev/v3alpha1 opts into attempt evidence and committed checks)",
+  "title":"Perturb experiment (perturb.dev/v1; perturb.dev/v1alpha1 accepted for migration; perturb.dev/v3alpha1 opts into attempt evidence, committed checks, and facts with the count and permits checks)",
   "type":"object","additionalProperties":false,
   "required":["apiVersion","name","target","trials","seed","hypothesis","faults","checks"],
   "properties":{
@@ -11,7 +11,8 @@
     "seed":{"$ref":"#/$defs/number"},"max_calls":{"$ref":"#/$defs/step"},
     "deadline_ms":{"type":"integer","minimum":100,"maximum":3600000,"description":"Per-arm wall-clock limit; an expired arm is Aborted with issue deadline. Default 300000."},
     "faults":{"type":"array","minItems":1,"maxItems":16,"items":{"$ref":"#/$defs/fault"}},
-    "checks":{"type":"array","minItems":1,"maxItems":32,"items":{"$ref":"#/$defs/check"}}
+    "checks":{"type":"array","minItems":1,"maxItems":32,"items":{"$ref":"#/$defs/check"}},
+    "facts":{"type":"array","minItems":1,"maxItems":32,"items":{"$ref":"#/$defs/declaration"},"description":"perturb.dev/v3alpha1 only (ADR 0026). The fact roles the host may report, each declared once. A count or permits check reads declared roles that are not seals, and its closed names a declared seal."}
   },
   "if":{"properties":{"apiVersion":{"const":"perturb.dev/v1alpha1"}}},
   "then":{
@@ -22,7 +23,7 @@
     }
   },
   "allOf":[
-    {"if":{"properties":{"apiVersion":{"const":"perturb.dev/v3alpha1"}}},"else":{"properties":{"checks":{"items":{"properties":{"kind":{"not":{"const":"committed"}}}}}}}}
+    {"if":{"properties":{"apiVersion":{"const":"perturb.dev/v3alpha1"}}},"else":{"not":{"required":["facts"]},"properties":{"checks":{"items":{"properties":{"kind":{"not":{"enum":["committed","count","permits"]}}}}}}}}
   ],
   "$defs":{
     "label":{"type":"string","pattern":"^[A-Za-z][A-Za-z0-9_.-]{0,63}(?!\\n)$"},
@@ -52,8 +53,27 @@
         {"properties":{"kind":{"const":"before"},"event":{"$ref":"#/$defs/label"},"prior":{"$ref":"#/$defs/label"},"reset":{"$ref":"#/$defs/label"}},"required":["event","prior"]},
         {"properties":{"kind":{"const":"within"},"event":{"$ref":"#/$defs/label"},"then":{"$ref":"#/$defs/label"},"steps":{"$ref":"#/$defs/step"}},"required":["event","then","steps"]},
         {"properties":{"kind":{"const":"evaluator"},"name":{"$ref":"#/$defs/label","description":"A host-registered evaluator; CLIs cannot run it"}},"required":["name"]},
-        {"properties":{"kind":{"const":"committed"},"operation":{"$ref":"#/$defs/label","description":"A registered write."},"metric":{"$ref":"#/$defs/label","description":"Names the call that committed the operation in the arm, or 0 when none did. perturb.dev/v3alpha1 only."}},"required":["operation","metric"]}
+        {"properties":{"kind":{"const":"committed"},"operation":{"$ref":"#/$defs/label","description":"A registered write."},"metric":{"$ref":"#/$defs/label","description":"Names the call that committed the operation in the arm, or 0 when none did. perturb.dev/v3alpha1 only."}},"required":["operation","metric"]},
+        {"properties":{"kind":{"const":"count"},"role":{"$ref":"#/$defs/label","description":"A declared role that is not a seal."},"min":{"type":"integer","minimum":1,"maximum":64,"description":"At least this many facts of the role in total; not above max."},"max":{"type":"integer","minimum":0,"maximum":64,"description":"At most this many in total, or in each group of per."},"per":{"$ref":"#/$defs/slots"},"closed":{"$ref":"#/$defs/label","description":"A declared seal: until the arm reports it complete, a decision more facts could change is unknown."}},"required":["role"],
+         "anyOf":[{"required":["min"]},{"required":["max"]}],
+         "if":{"required":["per"]},"then":{"required":["max"],"not":{"required":["min"]}},
+         "description":"perturb.dev/v3alpha1 only."},
+        {"properties":{"kind":{"const":"permits"},"grant":{"$ref":"#/$defs/roles","description":"Roles whose facts each grant one permit."},"consume":{"$ref":"#/$defs/roles","description":"Roles whose facts each use one available permit."},"revoke":{"$ref":"#/$defs/roles","description":"Roles whose facts withdraw every available permit."},"scope":{"$ref":"#/$defs/slots","description":"Slots that must match between a permit and its use."},"closed":{"$ref":"#/$defs/label"}},"required":["grant","consume"],
+         "description":"perturb.dev/v3alpha1 only. Each role is named once across grant, consume and revoke."}
       ]
+    },
+    "slots":{"type":"array","minItems":1,"maxItems":6,"uniqueItems":true,"items":{"enum":["subject","value","revision","actor","unit","source"]}},
+    "roles":{"type":"array","minItems":1,"maxItems":8,"uniqueItems":true,"items":{"$ref":"#/$defs/label"}},
+    "range":{"type":"array","prefixItems":[{"type":"integer","minimum":0,"maximum":255},{"type":"integer","minimum":0,"maximum":255}],"items":false,"minItems":2,"description":"[low, high], low not above high."},
+    "declaration":{
+      "type":"object","required":["role"],"additionalProperties":false,
+      "properties":{
+        "role":{"$ref":"#/$defs/label"},
+        "seal":{"const":true,"description":"The system of record reports this role, complete or not, when the history of the roles it closes ends. A seal has no slots."},
+        "subject":{"$ref":"#/$defs/range"},"revision":{"$ref":"#/$defs/range"},"actor":{"$ref":"#/$defs/range"},"unit":{"$ref":"#/$defs/range"},"source":{"$ref":"#/$defs/range"},
+        "value":{"type":"array","prefixItems":[{"type":"integer","minimum":0,"maximum":1000000},{"type":"integer","minimum":0,"maximum":1000000}],"items":false,"minItems":2}
+      },
+      "if":{"required":["seal"]},"then":{"maxProperties":2}
     }
   }
 }

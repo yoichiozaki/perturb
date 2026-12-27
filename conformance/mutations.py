@@ -106,6 +106,41 @@ def check():
             'raise ValueError("A candidate\'s exposures must be the ones its arms show")',
             "pass",
         ),
+        # Fact checks (ADR 0026): an excess fails while the history is open and
+        # names the first fact of its group; only a complete seal closes; a
+        # revoke withdraws every permit; a use no permit covers is open until
+        # the seal; scope matches permits to uses.
+        (
+            "obligations.py",
+            "if c.max is not None and seen + 1 > c.max:",
+            "if closed and c.max is not None and seen + 1 > c.max:",
+        ),
+        ("obligations.py", "first if first < index else 0", "first"),
+        ("obligations.py", "return f.complete, index", "return True, index"),
+        (
+            "obligations.py",
+            "available[key] = 0",
+            "available[key] = available.get(key, 0)",
+        ),
+        (
+            "obligations.py",
+            'return Decision(None, "open", index)',
+            'return Decision(False, "unauthorized", index)',
+        ),
+        ("obligations.py", "key = _key(f, c.scope)", "key = _key(f, None)"),
+        # The runtime and both readers admit facts alike, anchor each after the
+        # events before it, keep none in a row without a decision, and
+        # recompute every decision.
+        ("obligations.py", "seal in sealed and fact.role in roles", "False"),
+        (
+            "obligations.py",
+            "bounds[0] <= value <= bounds[1] if bounds else value == 0",
+            "True",
+        ),
+        ("engine.py", "replace(fact, anchor=len(self._events))", "fact"),
+        ("engine.py", "reported if decisive else ()", "reported"),
+        ("reporting.py", "if terminal and facts:", "if False:"),
+        ("reporting.py", "if decisions != expected:", "if False:"),
     ]
     with TemporaryDirectory() as scratch:
         package = Path(scratch) / "perturb"
@@ -130,6 +165,7 @@ def check():
                     str(ROOT / "python/tests/test_phases.py"),
                     str(ROOT / "python/tests/test_port.py"),
                     str(ROOT / "python/tests/test_boundary.py"),
+                    str(ROOT / "python/tests/test_facts.py"),
                 ],
                 cwd=scratch,
                 env={**os.environ, "PYTHONPATH": scratch},
@@ -291,6 +327,59 @@ def check_dotnet():
             'throw new FormatException("A candidate\'s exposures must be the ones its arms show.");',
             "{ }",
         ),
+        # Fact checks (ADR 0026), as in the Python cases.
+        (
+            "Obligations.cs",
+            "if (check.Max is int most && seen + 1 > most)",
+            "if (closed && check.Max is int most && seen + 1 > most)",
+        ),
+        ("Obligations.cs", "first < index ? first : 0", "first"),
+        (
+            "Obligations.cs",
+            "return (facts[index - 1].Complete, index);",
+            "return (true, index);",
+        ),
+        (
+            "Obligations.cs",
+            "available[key] = 0;",
+            "available[key] = available.GetValueOrDefault(key);",
+        ),
+        (
+            "Obligations.cs",
+            'if (!closed) return new(null, "open", index);',
+            'if (!closed) return new(false, "unauthorized", index);',
+        ),
+        ("Obligations.cs", "var key = Key(f, check.Scope);", "var key = Key(f, null);"),
+        (
+            "Obligations.cs",
+            "sealedRoles.Contains(c.Key) && c.Value.Contains(fact.Role)",
+            "c.Value.Count < 0",
+        ),
+        (
+            "Obligations.cs",
+            "bounds is null ? value != 0 : value < bounds[0] || value > bounds[1]",
+            "value < 0",
+        ),
+        (
+            "Trial.cs",
+            "observed.Add(fact with { Anchor = anchor });",
+            "observed.Add(fact);",
+        ),
+        (
+            "Runner.cs",
+            'result = Error("Infrastructure Error", "infrastructure") with { Error = failure };',
+            'result = result with { Outcome = "Infrastructure Error", Issues = ["infrastructure"], Error = failure };',
+        ),
+        (
+            "Run.cs",
+            "if (terminal && facts.Count != 0)",
+            "if (terminal && facts.Count < 0)",
+        ),
+        (
+            "Run.cs",
+            "if (!decisions.SequenceEqual(expected))",
+            "if (decisions.Count < 0)",
+        ),
     ]
     with TemporaryDirectory() as scratch:
         root = Path(scratch)
@@ -310,6 +399,9 @@ def check_dotnet():
             "conformance/fault-pairs.json",
             "conformance/phases.json",
             "conformance/boundary.json",
+            "conformance/facts.json",
+            "experiments/stock/hold.json",
+            "experiments/stock/hold-v1.json",
             "experiments/attempts/inflight.json",
             "experiments/attempts/inflight-v1.json",
             "experiments/attempts/inflight-late.json",
@@ -334,7 +426,7 @@ def check_dotnet():
                     "-c",
                     "Release",
                     "--filter",
-                    "FullyQualifiedName~RefundReconcilesAnActualLostAcknowledgement|FullyQualifiedName~WrongPredicateFailsOnlySupportAndQueueDriftFailsOnlyPair|FullyQualifiedName~GlobalApprovalAndOnePostingCannotDistinguishWrongSubject|FullyQualifiedName~AttemptTests|FullyQualifiedName~PhaseTests|FullyQualifiedName~PortTests|FullyQualifiedName~BoundaryTests",
+                    "FullyQualifiedName~RefundReconcilesAnActualLostAcknowledgement|FullyQualifiedName~WrongPredicateFailsOnlySupportAndQueueDriftFailsOnlyPair|FullyQualifiedName~GlobalApprovalAndOnePostingCannotDistinguishWrongSubject|FullyQualifiedName~AttemptTests|FullyQualifiedName~PhaseTests|FullyQualifiedName~PortTests|FullyQualifiedName~BoundaryTests|FullyQualifiedName~FactsTests",
                     "--logger",
                     "trx;LogFileName=oracle.trx",
                     "--results-directory",
@@ -345,10 +437,10 @@ def check_dotnet():
             )
             assert trx.exists(), (process.stdout, process.stderr)
             results = ET.parse(trx).findall(".//{*}UnitTestResult")
-            assert len(results) == 77
+            assert len(results) == 193
             return process.returncode, [r.get("outcome") for r in results]
 
-        assert verify() == (0, ["Passed"] * 77)
+        assert verify() == (0, ["Passed"] * 193)
         for file, old, new in cases:
             path = root / "dotnet/Perturb" / file
             content = path.read_text(encoding="utf-8")

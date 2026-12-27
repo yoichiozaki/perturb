@@ -425,6 +425,48 @@ var faults = new Dictionary<string, FaultHandler>(FaultHttpHandler.Faults)
 
 A kind that always fails its call acts before the call is sent and needs no phase. `acknowledge` belongs to `response_loss`, which applies when the write commits; a custom kind cannot declare it.
 
+### Obligations over facts
+
+Some obligations concern what the system of record went through, not where it ended. A ledger that holds its last unit twice and then releases one hold ends with the right stock, so a check on the final balance passes an agent that oversold. A `v3alpha1` definition can declare the facts its host reports and state the obligation over them with two closed operators, `count` and `permits` ([contract](../spec/contract.md#facts-and-obligations), [ADR 0026](adr/0026-facts-and-obligations.md)). No code is needed: [`experiments/stock/hold.json`](../experiments/stock/hold.json) is a whole domain.
+
+```json
+"checks": [
+  {"kind": "permits", "grant": ["unit", "release"], "consume": ["hold"], "scope": ["subject"], "closed": "ledger"},
+  {"kind": "count", "role": "hold", "per": ["actor"], "max": 1, "closed": "ledger"},
+  {"kind": "max", "metric": "short", "limit": 0}
+],
+"facts": [
+  {"role": "unit", "subject": [1, 1]},
+  {"role": "hold", "subject": [1, 1], "actor": [1, 2]},
+  {"role": "release", "subject": [1, 1], "actor": [1, 2]},
+  {"role": "ledger", "seal": true}
+]
+```
+
+Each unit and release is a permit for its `subject`, each hold uses one, and the `ledger` seal closes the history: until the arm reports it complete, a hold no reported permit covers is open (`missing-N`) rather than failed, because the host may not have reported every permit yet. The host reports facts from inside its operations:
+
+```python
+s.observe(perturb.Fact("hold", subject=1, actor=actor))
+...
+s.observe(perturb.Fact("ledger"))  # complete=False if the ledger could not be read
+```
+
+```csharp
+trial.Observe(new Fact("hold", Subject: 1, Actor: actor));
+trial.Observe(new Fact("ledger"));
+```
+
+A fact the definition does not allow (an undeclared role, a slot outside its range, a second seal, a fact after the seal that closes it, more than 64 in an arm) ends the arm as Infrastructure Error. A definition without `facts` records none, so the same simulator runs [`hold-v1.json`](../experiments/stock/hold-v1.json), which judges only the end state and passes both variants:
+
+```sh
+perturb run experiments/stock/hold.json --variant broken     # exit 1
+#   trial 1 treatment: Failed check-1 (permits hold by unit, release per subject, closed by ledger: exhausted at fact 3 (hold), after fact 2 (hold))
+perturb run experiments/stock/hold.json --variant fixed      # exit 0
+perturb run experiments/stock/hold-v1.json --variant broken  # exit 0
+```
+
+Every row of such a run has `facts` and `decisions`; `replay` prints them (`fact 3 hold subject 1 actor 1 anchor 7`, `decision check-1 failed exhausted fact 3 reference 2`) and both readers recompute every decision, so an edited decision, fact or outcome is refused. Evaluators receive the facts as `Observation.facts` / `Observation.Facts`, and Python `Trial.facts` and `decisions` / C# `Result.Facts` and `Decisions` hold them after a run. A host attests its facts: the readers cannot tell a fact the system of record never held, or one the host left out.
+
 ## Write an adapter
 
 An adapter turns a framework's traffic into operations. Build it on a `Port`, the surface the shipped adapters use ([ADR 0024](adr/0024-port.md)). A port adds what only an adapter knows to the scenario API:

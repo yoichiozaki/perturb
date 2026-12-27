@@ -266,6 +266,8 @@ public sealed class Trial
     private readonly List<TraceEvent> events = [];
     // Facts about each call, by the seq of its call event, for exploration.
     private readonly Dictionary<int, CallFacts> facts = [];
+    // Facts the host reported about its system of record (ADR 0026).
+    private readonly List<Fact> observed = [];
     // Injections whose handler continued, by attempt and rule: the index of the inject event that waits for an adapter
     // to report its exposure.
     private readonly Dictionary<(int Attempt, int Rule), int> open = [];
@@ -369,6 +371,28 @@ public sealed class Trial
             Experiment.ValidateLabel(agent);
             Record("note", name, agent);
         }
+    }
+
+    /// <summary>
+    /// Report a fact of the system of record, such as a posted hold or a complete ledger, for the definition's fact
+    /// checks (<see cref="Experiment.V3"/>, ADR 0026). The record anchors it after the events recorded so far. A
+    /// definition without declared facts records none, so one simulator serves v1 definitions too. A fact the
+    /// definition does not allow (an undeclared role, a slot outside its range, a second seal, a fact after the seal that
+    /// closes it, or more than 64 in an arm) is a host defect: the arm ends as Infrastructure Error.
+    /// </summary>
+    public void Observe(Fact fact) => Capture(anchor =>
+    {
+        if (fact is not { Anchor: 0 }) throw new FormatException("Report a Fact without an anchor.");
+        fact.Check(_ => { });
+        if (experiment.Facts.Count == 0) return;
+        Obligations.Admit(experiment, observed, fact);
+        observed.Add(fact with { Anchor = anchor });
+    });
+
+    /// <summary>The facts reported so far.</summary>
+    internal IReadOnlyList<Fact> Observed
+    {
+        get { lock (events) return Array.AsReadOnly(observed.ToArray()); }
     }
 
     public Task Fork(Func<CancellationToken, Task> work)

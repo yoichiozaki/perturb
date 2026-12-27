@@ -15,7 +15,7 @@ import time
 from contextvars import ContextVar
 from pathlib import Path
 
-from perturb import Check, Experiment, Fault, Injected, Receipt, Session, run
+from perturb import Check, Experiment, Fact, Fault, Injected, Receipt, Session, run
 from perturb.model import V3
 from perturb.reporting import RECORD_LIMIT, read_record, report
 from soak import peak_resident
@@ -53,9 +53,15 @@ async def scenario(session: Session) -> dict[str, int]:
 # injects on almost every event: sixteen rules on one write, fifteen custom kinds
 # whose handlers continue, then a response_loss after each commit. The workload
 # reports every custom effect as ineffective, the longest exposure, so each
-# treatment is Not Exercised with all fifteen rules unexposed.
+# treatment is Not Exercised with all fifteen rules unexposed. Each arm also
+# reports the most facts an arm can hold, 64, every slot at its maximum, and 31
+# fact checks decide over them (ADR 0026).
 KINDS = tuple(f"kind{i:02d}".ljust(LONG, "k") for i in range(15))
 POST = "p" * LONG
+ROLE = "f" * LONG
+FACT = Fact(
+    ROLE, subject=255, value=1_000_000, revision=255, actor=255, unit=255, source=255
+)
 PLAN_V3 = Experiment.parse(
     {
         "apiVersion": V3,
@@ -69,7 +75,19 @@ PLAN_V3 = Experiment.parse(
             {"operation": POST, "kind": kind, "limit": 256}
             for kind in (*KINDS, "response_loss")
         ],
-        "checks": [{"kind": "min", "metric": "reads", "limit": 1}],
+        "checks": [
+            {"kind": "min", "metric": "reads", "limit": 1},
+            *({"kind": "count", "role": ROLE, "max": 64} for _ in range(31)),
+        ],
+        "facts": [
+            {
+                "role": ROLE,
+                **dict.fromkeys(
+                    ("subject", "revision", "actor", "unit", "source"), [255, 255]
+                ),
+                "value": [1_000_000, 1_000_000],
+            }
+        ],
     },
     custom=frozenset(KINDS),
 )
@@ -102,6 +120,8 @@ async def scenario_v3(session: Session) -> dict[str, int]:
         pending.clear()
     for _ in range(2048 - 113 * (18 if session.treatment else 2)):
         session.mark("m" * LONG, agent="a" * LONG)
+    for _ in range(64):
+        session.observe(FACT)
     return {**METRICS, "reads": 1}
 
 
