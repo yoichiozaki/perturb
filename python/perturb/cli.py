@@ -362,6 +362,7 @@ def main() -> int:
                                 if e.exposure not in (None, "applied")
                                 else ()
                             ),
+                            *(("gather",) if e.gather else ()),
                         )
                 return exit_code(result)
             if args.command == "compare":

@@ -116,6 +116,16 @@ class SearchedCall:
 
 
 @dataclass(frozen=True)
+class Extension:
+    """The rows of trials 2 to ``trials`` of candidate ``after``, which passed
+    and was extended. Its treatments, with the first trial in its evidence,
+    made the calls listed after it."""
+
+    after: int
+    rows: tuple[Trial, ...]
+
+
+@dataclass(frozen=True)
 class Boundary:
     """The space a perturb.dev/v3alpha1 search covered and what it left out.
 
@@ -129,11 +139,15 @@ class Boundary:
     outside a gather, ``replace`` off a read, ``response_loss`` on a write
     that did not commit, a kind the adapter did not offer), and ``varied`` the
     calls only some arms made; neither is eligible. ``kinds``, ``baseline`` (the
-    rows of the definition's first trial, whose control made the first calls)
-    and ``calls`` are what a reader needs to replay the search."""
+    rows of the definition's run, whose controls made the first calls),
+    ``extended`` (an :class:`Extension` per extended candidate when the
+    definition has several trials) and ``calls`` are what a reader needs to
+    replay the search. ``kinds`` and the offers of ``calls`` are declarations of
+    the host; the rest of each call is shown by the arms that made it."""
 
     kinds: tuple[str, ...]
     baseline: tuple[Trial, ...]
+    extended: tuple[Extension, ...]
     calls: tuple[SearchedCall, ...]
     eligible: int
     attempted: int
@@ -246,6 +260,10 @@ def _boundary(b: Boundary) -> dict[str, object]:
     return {
         "kinds": list(b.kinds),
         "baseline": [_row(row, True) for row in b.baseline],
+        "extended": [
+            {"after": x.after, "rows": [_row(row, True) for row in x.rows]}
+            for x in b.extended
+        ],
         "calls": [{**asdict(c), "offers": list(c.offers)} for c in b.calls],
         "eligible": b.eligible,
         "attempted": b.attempted,
@@ -633,6 +651,7 @@ async def explore(
     search = _Search(_effects(plan, kinds))
     varied: list[VariedCall] = []
     calls: list[SearchedCall] = []
+    extended: list[Extension] = []
 
     def extend(after: int, prefix: tuple[Fault, ...], arms: Sequence[_Arm]) -> None:
         every, some = _sites(arms, operations)
@@ -695,11 +714,15 @@ async def explore(
         if verdict == "passed" and len(faults) < depth:
             treated = [arm for arm in arms if arm[0].arm == "treatment"]
             extend(len(candidates), faults, treated)
+            if plan.api_version == V3 and plan.trials > 1:
+                later = tuple(row for row in rows if row.trial > 1)
+                extended.append(Extension(len(candidates), later))
     boundary = None
     if plan.api_version == V3:
         boundary = _boundary_of(
             kinds,
-            tuple(row for row in baseline if row.trial == 1),
+            baseline,
+            tuple(extended),
             tuple(calls),
             tuple(candidates),
             search,
@@ -723,6 +746,7 @@ async def explore(
 def _boundary_of(
     kinds: tuple[str, ...],
     baseline: tuple[Trial, ...],
+    extended: tuple[Extension, ...],
     calls: tuple[SearchedCall, ...],
     candidates: Sequence[Candidate],
     search: _Search,
@@ -734,6 +758,7 @@ def _boundary_of(
     return Boundary(
         kinds,
         baseline,
+        extended,
         calls,
         len(candidates) + search.superset + budget + stopped,
         len(candidates),

@@ -5,7 +5,7 @@ from __future__ import annotations
 import json
 import os
 import re
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from dataclasses import replace
 from fractions import Fraction
 from importlib.resources import files
@@ -14,13 +14,23 @@ from pathlib import Path
 from typing import Literal, NotRequired, TypedDict
 from xml.etree import ElementTree as ET
 
-from .engine import MAX_METRICS, Event, Run, Trial, Verdict, _Schedule, evaluate
+from .engine import (
+    MAX_METRICS,
+    Event,
+    Run,
+    Trial,
+    Verdict,
+    _Facts,
+    _Schedule,
+    evaluate,
+)
 from .exploration import (
     MAX_BUDGET,
     MAX_DEPTH,
     Candidate,
     Exploration,
     Exposure,
+    Extension,
     SearchedCall,
     Treatments,
     VariedCall,
@@ -28,10 +38,12 @@ from .exploration import (
     _boundary_of,
     _effects,
     _exposed,
+    _exposures,
     _failed,
     _ordered,
     _Search,
     _Site,
+    _sites,
 )
 from .model import (
     BUILT_INS,
@@ -481,6 +493,7 @@ def _read_document(document: dict[str, object]) -> Run:
                 "seq kind name agent rule"
                 + (" call" if owner else "")
                 + (" stop exposure" if owner and named == "inject" else ""),
+                "gather" if attempts and named == "call" else "",
             )
             kind = label(event["kind"])
             if (
@@ -490,6 +503,9 @@ def _read_document(document: dict[str, object]) -> Run:
                 or integer(event["seq"], 1, 2048) != seq
             ):
                 raise ValueError("Invalid event sequence")
+            # Written only for a call inside a gather with another member.
+            if event.get("gather", True) is not True:
+                raise ValueError("A call states gather only when it was in one")
             rule = (
                 integer(event["rule"], 1, 16)
                 if kind == "inject"
@@ -516,6 +532,7 @@ def _read_document(document: dict[str, object]) -> Run:
                     call,
                     stop if isinstance(stop, bool) else None,
                     exposure if isinstance(exposure, str) else None,
+                    "gather" in event,
                 )
             )
         status, issues, metrics = row["outcome"], row["issues"], row["metrics"]
@@ -582,10 +599,11 @@ def _read_document(document: dict[str, object]) -> Run:
 def _within_exploration(data: bytes) -> None:
     """Reject input with more JSON containers or values than a valid
     exploration of its size has, before decoding. Every object of one takes at
-    least 32 bytes; arrays are a few per candidate and one per searched call."""
+    least 32 bytes; arrays are a few per candidate, one per searched call and
+    two per row, which takes more than 64 bytes."""
     if (
         data.count(b"{") > len(data) // 32 + 64
-        or data.count(b"[") > 8 * MAX_BUDGET + 128 + len(data) // 128
+        or data.count(b"[") > 8 * MAX_BUDGET + 128 + len(data) // 32
         or data.count(b",") > len(data) // 4 + 2 * MAX_BUDGET + 64
     ):
         raise ValueError("Exploration has more entries than a valid one can have")
@@ -599,8 +617,10 @@ def read_exploration(path: Path) -> Exploration:
     listed calls and the candidates' verdicts: the candidates must be the fault
     sets it proposes, in that order, and the boundary, completeness, verdict and
     findings must be the ones it derives. The calls each frontier lists must be
-    those its evidence shows: the baseline's control for the first, a passing
-    candidate's first treatment for the others."""
+    those its arms made, with the gathers and commits their events show: the
+    definition's controls for the first, an extended candidate's treatments
+    (its evidence and its later trials) for the others. Only the registered
+    kinds and the offers at each call are taken as the host declared them."""
     data = _bounded_read(path, "Exploration")
     _within_exploration(data)
     return _read_exploration(decode(data.decode()))
@@ -636,18 +656,72 @@ def _verdict_of(value: object) -> Verdict:
     return next(v for v in _VERDICTS if v == _choice(value, _VERDICTS))
 
 
-def _after_last(row: Trial) -> list[tuple[tuple[str, str, int], int]]:
-    """The calls a row made after its last injection, as (operation, agent,
-    invocation) with the call's sequence number."""
-    last = max((e.seq for e in row.events if e.kind == "inject"), default=0)
+def _shown(
+    row: Trial, offers: dict[tuple[str, str, int], frozenset[str]]
+) -> dict[int, _Facts]:
+    """What a perturb.dev/v3alpha1 row shows about each of its calls, by
+    sequence number: whether it was in a gather (``gather``) and whether it
+    committed (the ``call`` of a ``commit`` event). The offers at the k-th
+    invocation of an operation by an agent are the host's declaration."""
+    commits = {e.call for e in row.events if e.kind == "commit"}
     counts: dict[tuple[str, str], int] = {}
-    made = []
+    facts: dict[int, _Facts] = {}
     for e in row.events:
         if e.kind == "call":
             n = counts[e.name, e.agent] = counts.get((e.name, e.agent), 0) + 1
-            if e.seq > last:
-                made.append(((e.name, e.agent, n), e.seq))
-    return made
+            fact = _Facts(e.gather, offers.get((e.name, e.agent, n), frozenset()))
+            fact.committed = e.seq in commits
+            facts[e.seq] = fact
+    return facts
+
+
+def _read_extension(
+    raw: object,
+    plan: Experiment,
+    candidates: Sequence[Candidate],
+    variant: str,
+    extends: Callable[[int], bool],
+) -> Extension:
+    obj = _fields(raw, "after rows")
+    after = integer(obj["after"], 1, MAX_BUDGET)
+    if plan.trials == 1 or not extends(after):
+        raise ValueError("Only a candidate the search extended has later trials")
+    candidate = candidates[after - 1]
+    rows = _list(obj["rows"], 2 * (plan.trials - 1))
+    numbers = [
+        integer(row.get("trial") if isinstance(row, dict) else None, 2, plan.trials)
+        for row in rows
+    ]
+    record = _read_document(
+        {
+            "apiVersion": V3,
+            "name": plan.name,
+            "target": plan.target,
+            "variant": variant,
+            "manifest": {},
+            "results": [
+                {**row, "trial": n - 1}
+                for row, n in zip(rows, numbers, strict=True)
+                if isinstance(row, dict)
+            ],
+            "design": replace(
+                plan, faults=candidate.faults, trials=plan.trials - 1
+            ).definition(),
+        }
+    )
+    later = tuple(replace(row, trial=row.trial + 1) for row in record.results)
+    if any(row.outcome != "Passed" for row in later):
+        raise ValueError("A candidate that passed passed in every trial")
+    # The document now holds every arm of the candidate, so its exposures are
+    # what those arms show.
+    arms = (*candidate.evidence, *later)
+    size = len(candidate.faults)
+    if (
+        _exposures(arms, size) != candidate.exposures
+        or _exposed(arms, size) != candidate.exposed
+    ):
+        raise ValueError("A candidate's exposures must be the ones its arms show")
+    return Extension(after, later)
 
 
 def _read_candidate(
@@ -805,8 +879,8 @@ def _read_exploration(document: dict[str, object]) -> Exploration:
         raise ValueError("Exploration and design must match")
     boundary = _fields(
         obj["boundary"],
-        "kinds baseline calls eligible attempted passed violation incomplete "
-        "exposed omitted",
+        "kinds baseline extended calls eligible attempted passed violation "
+        "incomplete exposed omitted",
     )
     kinds = tuple(label(k) for k in _list(boundary["kinds"], 64))
     if list(kinds) != sorted(set(kinds)) or set(kinds) & BUILT_INS:
@@ -816,11 +890,8 @@ def _read_exploration(document: dict[str, object]) -> Exploration:
     variant = label(obj["variant"])
     depth = integer(obj["depth"], 1, MAX_DEPTH)
     budget = integer(obj["budget"], 1, MAX_BUDGET)
-    control = _verdict_of(obj["control"])
     _flag(obj["complete"])
-    first = _list(boundary["baseline"], 2)
-    if any(not isinstance(row, dict) or row.get("trial") != 1 for row in first):
-        raise ValueError("The baseline holds the arms of the definition's first trial")
+    first = _list(boundary["baseline"], 200)
     baseline: tuple[Trial, ...] = ()
     if first:
         baseline = _read_document(
@@ -831,19 +902,46 @@ def _read_exploration(document: dict[str, object]) -> Exploration:
                 "variant": variant,
                 "manifest": {},
                 "results": first,
-                "design": replace(plan, trials=1).definition(),
+                "design": plan.definition(),
             }
         ).results
-    shown = baseline[0].outcome if baseline else None
-    if (control == "passed" and shown != "Passed") or (
-        shown == "Failed" and control != "violation"
-    ):
-        raise ValueError("The baseline must agree with the control's verdict")
+    controls = [row for row in baseline if row.arm == "control"]
+    outcomes = {row.outcome for row in controls}
+    control: Verdict = (
+        "violation"
+        if "Failed" in outcomes
+        else "passed"
+        if len(controls) == plan.trials and outcomes == {"Passed"}
+        else "incomplete"
+    )
+    if _verdict_of(obj["control"]) != control:
+        raise ValueError("The baseline must show the control's verdict")
     custom = frozenset(kinds)
     candidates = tuple(
         _read_candidate(c, design, plan, custom, variant, depth)
         for c in _list(obj["candidates"], budget)
     )
+
+    def extends(n: int) -> bool:
+        if n == 0:
+            return control == "passed"
+        return (
+            n <= len(candidates)
+            and candidates[n - 1].verdict == "passed"
+            and len(candidates[n - 1].faults) < depth
+        )
+
+    extended = tuple(
+        _read_extension(x, plan, candidates, variant, extends)
+        for x in _list(boundary["extended"], budget)
+    )
+    later = {x.after: x.rows for x in extended}
+    if [x.after for x in extended] != [
+        n for n in range(1, len(candidates) + 1) if plan.trials > 1 and extends(n)
+    ]:
+        raise ValueError(
+            "The boundary holds the later trials of each candidate it extended, in order"
+        )
     calls = tuple(
         _read_call(c, kinds, plan)
         for c in _list(boundary["calls"], (budget + 1) * plan.max_calls)
@@ -860,14 +958,18 @@ def _read_exploration(document: dict[str, object]) -> Exploration:
                 integer(entry["trials"], 1, plan.trials - 1),
             )
         )
-    capabilities: dict[str, str] = {}
+    capabilities: dict[str, Capability] = {}
     for call in calls:
         if capabilities.setdefault(call.operation, call.capability) != call.capability:
             raise ValueError("An operation has one capability")
     # The runtime refuses replace off a read and response_loss off a write, and
     # only a write commits or leaves its effect unknown, so the faults and the
     # evidence decide the capability of the operations they name.
-    observed = [*baseline, *(row for c in candidates for row in c.evidence)]
+    observed = [
+        *baseline,
+        *(row for c in candidates for row in c.evidence),
+        *(row for x in extended for row in x.rows),
+    ]
     named_faults = [*plan.faults, *(f for c in candidates for f in c.faults)]
     writes = {
         e.name
@@ -888,15 +990,6 @@ def _read_exploration(document: dict[str, object]) -> Exploration:
         if known != call.capability:
             raise ValueError("A call's capability must be the one its evidence shows")
 
-    def extends(n: int) -> bool:
-        if n == 0:
-            return control == "passed"
-        return (
-            n <= len(candidates)
-            and candidates[n - 1].verdict == "passed"
-            and len(candidates[n - 1].faults) < depth
-        )
-
     afters = [c.after for c in calls]
     varied_afters = [v.after for v in varied]
     if (
@@ -913,34 +1006,46 @@ def _read_exploration(document: dict[str, object]) -> Exploration:
     others: dict[int, list[VariedCall]] = {}
     for v in varied:
         others.setdefault(v.after, []).append(v)
+    # Rebuild each frontier from the arms that made it: the definition's
+    # controls for the first, a candidate's treatments for the others. Their
+    # events show which calls committed and which were in a gather; only the
+    # offers, which no record shows, come from the listed calls.
     for n in range(0, len(candidates) + 1):
-        every = [(c.operation, c.agent, c.invocation) for c in sites.get(n, [])]
-        some = [(v.operation, v.agent, v.invocation) for v in others.get(n, [])]
-        if len(set(every) | set(some)) != len(every) + len(some):
-            raise ValueError("A call is listed once after each candidate")
         if not extends(n):
             continue
-        (row,) = (
-            list(baseline[:1])
-            if n == 0
-            else [r for r in candidates[n - 1].evidence if r.arm == "treatment"]
-        )
-        made = dict(_after_last(row))
-        commits = {e.call for e in row.events if e.kind == "commit"}
-        # With one trial the evidence holds every arm of the frontier, so it
-        # decides whether a site committed in every arm.
-        whole = plan.trials == 1
-        if (
-            [k for k in made if k in set(every)] != every
-            or not made.keys() <= set(every) | set(some)
-            or any(
-                (c.committed or whole)
-                and c.committed != (made[c.operation, c.agent, c.invocation] in commits)
-                for c in sites.get(n, [])
+        if n == 0:
+            rows = controls
+        else:
+            arms = (*candidates[n - 1].evidence, *later.get(n, ()))
+            rows = [r for r in arms if r.arm == "treatment"]
+        offers = {
+            (c.operation, c.agent, c.invocation): frozenset(c.offers)
+            for c in sites.get(n, [])
+        }
+        operations = {
+            e.name: capabilities.get(e.name, "call")
+            for row in rows
+            for e in row.events
+            if e.kind == "call"
+        }
+        every, some = _sites([(r, _shown(r, offers)) for r in rows], operations)
+        if [
+            SearchedCall(
+                n,
+                s.operation,
+                s.agent,
+                s.invocation,
+                s.capability,
+                s.committed,
+                s.concurrent,
+                tuple(sorted(s.offers)),
             )
-        ):
+            for s in every
+        ] != sites.get(n, []) or [
+            VariedCall(n, s.operation, s.agent, s.invocation, k) for s, k in some
+        ] != others.get(n, []):
             raise ValueError(
-                f"The calls listed after candidate {n} must be the ones its evidence made"
+                f"The calls listed after candidate {n} must be the ones its arms made"
                 if n
                 else "The calls listed after the control must be the ones it made"
             )
@@ -996,6 +1101,7 @@ def _read_exploration(document: dict[str, object]) -> Exploration:
         _boundary_of(
             kinds,
             baseline,
+            extended,
             calls,
             candidates,
             search,

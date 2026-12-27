@@ -89,7 +89,23 @@ def check():
         ("exploration.py", "pending = {frozenset(proposal)}", "pending = set()"),
         ("reporting.py", "if not extends(n):", "if n == 0 or not extends(n):"),
         ("reporting.py", "if known != call.capability:", "if False:"),
-        ("reporting.py", "(c.committed or whole)", "c.committed"),
+        # A record states which calls were in a gather, and a reader rebuilds
+        # every frontier from all of its arms: the definition's controls and an
+        # extended candidate's later trials, with their gathers and commits.
+        ("engine.py", "gather=facts.concurrent", "gather=False"),
+        ("reporting.py", 'if event.get("gather", True) is not True:', "if False:"),
+        ("reporting.py", "rows = controls", "rows = controls[:1]"),
+        (
+            "reporting.py",
+            "arms = (*candidates[n - 1].evidence, *later.get(n, ()))",
+            "arms = candidates[n - 1].evidence",
+        ),
+        ("reporting.py", "_Facts(e.gather, ", "_Facts(False, "),
+        (
+            "reporting.py",
+            'raise ValueError("A candidate\'s exposures must be the ones its arms show")',
+            "pass",
+        ),
     ]
     with TemporaryDirectory() as scratch:
         package = Path(scratch) / "perturb"
@@ -243,7 +259,38 @@ def check_dotnet():
             "if (known != call.Capability)",
             "if (known != call.Capability && plan.Trials < 0)",
         ),
-        ("ExplorationReader.cs", "(c.Committed || whole)", "c.Committed"),
+        (
+            "Trial.cs",
+            'Record("call", operation, agent, gather: concurrent);',
+            'Record("call", operation, agent);',
+        ),
+        (
+            "Run.cs",
+            'if (e.Gather != null && (e.Kind != "call" || e.Gather != true))',
+            "if (e.Gather != null && e.Seq < 0)",
+        ),
+        # A record never writes null, so a stated field cannot be null.
+        ("Trial.cs", "[JsonConverter(typeof(Stated.Integer))]", ""),
+        (
+            "ExplorationReader.cs",
+            "Result[] rows = n == 0 ? controls",
+            "Result[] rows = n == 0 ? controls[..1]",
+        ),
+        (
+            "ExplorationReader.cs",
+            "candidates[n - 1].Evidence.Concat(later.GetValueOrDefault(n, []))",
+            "candidates[n - 1].Evidence",
+        ),
+        (
+            "ExplorationReader.cs",
+            "new CallFacts(e.Gather == true,",
+            "new CallFacts(false,",
+        ),
+        (
+            "ExplorationReader.cs",
+            'throw new FormatException("A candidate\'s exposures must be the ones its arms show.");',
+            "{ }",
+        ),
     ]
     with TemporaryDirectory() as scratch:
         root = Path(scratch)
@@ -298,10 +345,10 @@ def check_dotnet():
             )
             assert trx.exists(), (process.stdout, process.stderr)
             results = ET.parse(trx).findall(".//{*}UnitTestResult")
-            assert len(results) == 66
+            assert len(results) == 77
             return process.returncode, [r.get("outcome") for r in results]
 
-        assert verify() == (0, ["Passed"] * 66)
+        assert verify() == (0, ["Passed"] * 77)
         for file, old, new in cases:
             path = root / "dotnet/Perturb" / file
             content = path.read_text(encoding="utf-8")

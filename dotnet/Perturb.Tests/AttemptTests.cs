@@ -112,7 +112,7 @@ public sealed class AttemptTests
     public void TheReaderRefusesForgedAttempts()
     {
         var forged = Cases().Where(c => !c!["valid"]!.GetValue<bool>()).ToArray();
-        Assert.Equal(19, forged.Length);
+        Assert.Equal(26, forged.Length);
         foreach (var c in forged)
             Assert.False(Accepted(c!["record"]!), c["name"]!.GetValue<string>());
     }

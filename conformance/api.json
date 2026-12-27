@@ -39,10 +39,11 @@
     "Perturb.Boundary.Int32 Superset read:True write:True",
     "Perturb.Boundary.Int32 Varied read:True write:True",
     "Perturb.Boundary.Int32 Violation read:True write:True",
+    "Perturb.Boundary.System.Collections.Generic.IReadOnlyList`1[Perturb.Extension] Extended read:True write:True",
     "Perturb.Boundary.System.Collections.Generic.IReadOnlyList`1[Perturb.Result] Baseline read:True write:True",
     "Perturb.Boundary.System.Collections.Generic.IReadOnlyList`1[Perturb.SearchedCall] Calls read:True write:True",
     "Perturb.Boundary.System.Collections.Generic.IReadOnlyList`1[System.String] Kinds read:True write:True",
-    "Perturb.Boundary.Void .ctor(System.Collections.Generic.IReadOnlyList`1[System.String], System.Collections.Generic.IReadOnlyList`1[Perturb.Result], System.Collections.Generic.IReadOnlyList`1[Perturb.SearchedCall], Int32, Int32, Int32, Int32, Int32, Int32, Int32, Int32, Int32, Int32, Int32) Kinds,Baseline,Calls,Eligible,Attempted,Passed,Violation,Incomplete,Exposed,Incompatible,Superset,Varied,Budget,Stopped",
+    "Perturb.Boundary.Void .ctor(System.Collections.Generic.IReadOnlyList`1[System.String], System.Collections.Generic.IReadOnlyList`1[Perturb.Result], System.Collections.Generic.IReadOnlyList`1[Perturb.Extension], System.Collections.Generic.IReadOnlyList`1[Perturb.SearchedCall], Int32, Int32, Int32, Int32, Int32, Int32, Int32, Int32, Int32, Int32, Int32) Kinds,Baseline,Extended,Calls,Eligible,Attempted,Passed,Violation,Incomplete,Exposed,Incompatible,Superset,Varied,Budget,Stopped",
     "Perturb.Boundary: System.Object System.IEquatable`1[Perturb.Boundary]",
     "Perturb.Candidate.Int32 Exposed read:True write:True",
     "Perturb.Candidate.Perturb.Treatments Treatments read:True write:True",
@@ -141,6 +142,10 @@
     "Perturb.Exposure.Int32 Unknown read:True write:True",
     "Perturb.Exposure.Void .ctor(Int32, Int32, Int32) Applied,Ineffective,Unknown",
     "Perturb.Exposure: System.Object System.IEquatable`1[Perturb.Exposure]",
+    "Perturb.Extension.Int32 After read:True write:True",
+    "Perturb.Extension.System.Collections.Generic.IReadOnlyList`1[Perturb.Result] Rows read:True write:True",
+    "Perturb.Extension.Void .ctor(Int32, System.Collections.Generic.IReadOnlyList`1[Perturb.Result]) After,Rows",
+    "Perturb.Extension: System.Object System.IEquatable`1[Perturb.Extension]",
     "Perturb.Extensions.AI.CommitProbe.System.IAsyncResult BeginInvoke(System.Threading.CancellationToken, System.AsyncCallback, System.Object) cancellationToken,callback,object",
     "Perturb.Extensions.AI.CommitProbe.System.Threading.Tasks.ValueTask`1[System.Object] EndInvoke(System.IAsyncResult) result",
     "Perturb.Extensions.AI.CommitProbe.System.Threading.Tasks.ValueTask`1[System.Object] Invoke(System.Threading.CancellationToken) cancellationToken",
@@ -368,6 +373,7 @@
     "Perturb.Tape: System.Object ",
     "Perturb.TraceEvent.Int32 Rule read:True write:True",
     "Perturb.TraceEvent.Int32 Seq read:True write:True",
+    "Perturb.TraceEvent.System.Nullable`1[System.Boolean] Gather read:True write:True",
     "Perturb.TraceEvent.System.Nullable`1[System.Boolean] Stop read:True write:True",
     "Perturb.TraceEvent.System.Nullable`1[System.Int32] Call read:True write:True",
     "Perturb.TraceEvent.System.String Agent read:True write:True",
@@ -411,6 +417,7 @@
     "Boundary": [
       "kinds: tuple[str, ...]",
       "baseline: tuple[Trial, ...]",
+      "extended: tuple[Extension, ...]",
       "calls: tuple[SearchedCall, ...]",
       "eligible: int",
       "attempted: int",
@@ -461,7 +468,8 @@
       "rule: int = 0",
       "call: int = 0",
       "stop: bool | None = None",
-      "exposure: str | None = None"
+      "exposure: str | None = None",
+      "gather: bool = False"
     ],
     "Event.document": "def document(self, attempts: bool=False) -> dict[str, object]",
     "Experiment": [
@@ -499,6 +507,10 @@
       "applied: int = 0",
       "ineffective: int = 0",
       "unknown: int = 0"
+    ],
+    "Extension": [
+      "after: int",
+      "rows: tuple[Trial, ...]"
     ],
     "Fact": [
       "role: str",
@@ -683,6 +695,7 @@
       "ExperimentStopped",
       "Exploration",
       "Exposure",
+      "Extension",
       "Fact",
       "Fault",
       "FaultContext",

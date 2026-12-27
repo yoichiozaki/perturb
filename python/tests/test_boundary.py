@@ -3,7 +3,6 @@
 import asyncio
 import copy
 import json
-from dataclasses import replace
 from functools import cache
 from pathlib import Path
 
@@ -19,8 +18,9 @@ VECTORS = json.loads((ROOT / "conformance/boundary.json").read_bytes())
 @cache
 def _search(name):
     settings = VECTORS["searches"][name]
-    plan = Experiment.load(ROOT / VECTORS["definition"])
-    plan = replace(plan, trials=settings.get("trials", plan.trials))
+    definition = json.loads((ROOT / VECTORS["definition"]).read_bytes())
+    definition.update({k: settings[k] for k in ("trials", "faults") if k in settings})
+    plan = Experiment.parse(definition)
     workload, ops = builtin(plan.target, settings["variant"])
     return asyncio.run(
         explore(
@@ -103,3 +103,14 @@ def test_a_v1_search_records_no_boundary():
     document = found.document()
     assert "boundary" not in document
     assert all("exposed" not in c for c in document["candidates"])
+    # The refunds are made inside a gather, which only a v3alpha1 record states.
+    events = [
+        e
+        for c in document["candidates"]
+        for row in c["evidence"]
+        for e in row["events"]
+    ]
+    assert events and not any("gather" in e for e in events)
+    baseline = _search("full").document()["boundary"]["baseline"]
+    stated = {e["name"] for row in baseline for e in row["events"] if e.get("gather")}
+    assert stated == {"refund"}

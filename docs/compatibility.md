@@ -91,6 +91,12 @@ Public API changes, all additive: Python `Port` with `operations`, `read`, `call
 
 Public API changes, all additive: Python `Boundary`, `SearchedCall`, the last `Candidate` field `exposed` (default 0), the last `Exploration` field `boundary` (default `None`) and `perturb.reporting.read_exploration(path)`; C# `Boundary`, `SearchedCall`, init-only `Candidate.Exposed` and `Exploration.Boundary`, `Exploration.Parse(ReadOnlySpan<byte>)` and `Exploration.ByteLimit`.
 
+### Call facts in search evidence (unreleased)
+
+`v1` definitions, records and explorations do not change, and the schemas forbid `gather` there. A `v3alpha1` record now states `"gather": true` on every `call` event made inside a gather with another member, after `rule` ([ADR 0025](adr/0025-search-boundary.md#amendment-call-facts-are-evidence-42)); readers refuse `gather` on any other event or with any other value. `v3alpha1` records written before this change still read, but a record of an agent that gathers calls is no longer what the runtime writes for it, so run the definition again before comparing records. A `v3alpha1` `explore.json` now holds every row of the definition's run in `boundary.baseline` and the later trials of each extended candidate in the new, required `boundary.extended`; a `v3alpha1` `explore.json` written before this change no longer validates or verifies: explore again. The search is unchanged: the same definitions propose the same candidates in the same order.
+
+The C# readers now refuse `null` in place of an absent `call`, `stop`, `exposure` or `gather`, as the Python readers always did; no writer produced one. Public API changes, additive apart from `Boundary`, which has not been released: Python `Extension` and `Event.gather` (default `False`), and `Boundary.extended` after `baseline`; C# `Extension`, init-only `TraceEvent.Gather` and `Boundary.Extended` after `Baseline`.
+
 ## Migrating from 0.1.0
 
 1. Old definitions run unchanged. A `v1alpha1` definition executes under v1 with the default 300,000 ms deadline and produces a v1 record. `perturb validate` marks it as legacy.

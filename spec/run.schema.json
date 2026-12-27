@@ -17,7 +17,7 @@
        "design":{"properties":{"apiVersion":{"const":"perturb.dev/v3alpha1"}}},
        "results":{"items":{"properties":{"events":{"items":{"$ref":"#/$defs/attempt"}}}}}
      }},
-     "else":{"properties":{"results":{"items":{"properties":{"events":{"items":{"not":{"anyOf":[{"required":["call"]},{"required":["stop"]},{"required":["exposure"]},{"required":["kind"],"properties":{"kind":{"const":"unknown"}}}]}}}}}}}}}
+     "else":{"properties":{"results":{"items":{"properties":{"events":{"items":{"not":{"anyOf":[{"required":["call"]},{"required":["stop"]},{"required":["exposure"]},{"required":["gather"]},{"required":["kind"],"properties":{"kind":{"const":"unknown"}}}]}}}}}}}}}
   ],
   "properties":{
     "apiVersion":{"enum":["perturb.dev/v1","perturb.dev/v1alpha1","perturb.dev/v3alpha1"]},
@@ -29,6 +29,9 @@
   },
   "$defs":{
     "attempt":{
+      "if":{"properties":{"kind":{"const":"call"}}},
+      "else":{"not":{"required":["gather"]}},
+      "allOf":[{
       "if":{"properties":{"kind":{"const":"inject"}}},
       "then":{"required":["call","stop","exposure"],"if":{"properties":{"stop":{"const":true}}},"then":{"properties":{"exposure":{"enum":["applied","unknown"]}}}},
       "else":{
@@ -36,6 +39,7 @@
         "then":{"required":["call"],"not":{"anyOf":[{"required":["stop"]},{"required":["exposure"]}]}},
         "else":{"not":{"anyOf":[{"required":["call"]},{"required":["stop"]},{"required":["exposure"]}]}}
       }
+      }]
     },
     "label":{"type":"string","pattern":"^[A-Za-z][A-Za-z0-9_.-]{0,63}(?!\\n)$"},
     "row":{
@@ -60,7 +64,8 @@
             "rule":{"type":"integer","minimum":0,"maximum":16},
             "call":{"type":"integer","minimum":1,"maximum":2047,"description":"v3alpha1 only: the seq of the call event an inject, commit or unknown belongs to"},
             "stop":{"type":"boolean","description":"v3alpha1 only: whether an inject ended its call"},
-            "exposure":{"enum":["applied","ineffective","unknown"],"description":"v3alpha1 only: what an inject did to its call. applied: it changed what the agent received or when; ineffective: it was reached and changed nothing; unknown: a custom effect its handler continued that no adapter reported. An inject that stopped its call is applied, or unknown when the arm ended before its custom handler returned."}
+            "exposure":{"enum":["applied","ineffective","unknown"],"description":"v3alpha1 only: what an inject did to its call. applied: it changed what the agent received or when; ineffective: it was reached and changed nothing; unknown: a custom effect its handler continued that no adapter reported. An inject that stopped its call is applied, or unknown when the arm ended before its custom handler returned."},
+            "gather":{"const":true,"description":"v3alpha1 only, on a call: it was made inside a gather with another member, so another member could go first. Omitted otherwise."}
           }
         }}
       }

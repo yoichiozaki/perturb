@@ -31,6 +31,7 @@ public sealed class BoundaryTests
                 var definition = JsonNode.Parse(File.ReadAllText(Path.Combine(Root.FullName,
                     Vectors["definition"]!.GetValue<string>())))!;
                 if (settings["trials"] is { } trials) definition["trials"] = trials.DeepClone();
+                if (settings["faults"] is { } faults) definition["faults"] = faults.DeepClone();
                 var plan = runner.Parse(definition.ToJsonString());
                 search = Searches[name] = runner.ExploreAsync(plan, settings["variant"]!.GetValue<string>(),
                     settings["depth"]!.GetValue<int>(), settings["budget"]!.GetValue<int>());
@@ -122,5 +123,14 @@ public sealed class BoundaryTests
         var document = JsonNode.Parse(found.ToJson())!;
         Assert.Null(document["boundary"]);
         Assert.All(document["candidates"]!.AsArray(), c => Assert.False(c!.AsObject().ContainsKey("exposed")));
+        // The refunds are made inside a gather, which only a v3alpha1 record states.
+        var events = document["candidates"]!.AsArray().SelectMany(c => c!["evidence"]!.AsArray())
+            .SelectMany(row => row!["events"]!.AsArray()).ToArray();
+        Assert.NotEmpty(events);
+        Assert.All(events, e => Assert.False(e!.AsObject().ContainsKey("gather")));
+        var v3 = await runner.ExploreAsync(runner.Parse(File.ReadAllText(Path.Combine(Root.FullName, "experiments",
+            "attempts", "inflight.json"))), depth: 1);
+        Assert.Equal(["refund"], v3.Boundary!.Baseline.SelectMany(row => row.Events).Where(e => e.Gather == true)
+            .Select(e => e.Name).Distinct());
     }
 }

@@ -199,6 +199,57 @@ Three independent architecture reviews produced the [2.0.0 roadmap](../ROADMAP.m
 
 1.14, fifth slice (#38, slice A): a v3alpha1 `explore.json` states its search boundary and both SDKs verify it by replay ([ADR 0025](adr/0025-search-boundary.md)). Reproduced first: a search of [`inflight.json`](../experiments/attempts/inflight.json) cut at budget 2 and the full search differed only in `complete`, and nothing in either file let a reader check how much was left. `boundary` now holds the registered `kinds`, the definition's first trial (`baseline`), the sites of each frontier (`calls`, with capability, commit, gather and offers) and the counts `eligible = attempted + superset + budget + stopped`, with `incompatible` and `varied` outside; each candidate has `exposed`. The cut search reports 2 of 9 eligible, 7 over budget, 3 incompatible placements (exit 3); the full search at depth 1, 9 of 9 (6 passed, 2 violation, 1 incomplete, 8 exposed, exit 1); at depth 2, 24 of 36 with 12 supersets of findings and 16 incompatible placements; the broken agent, 10 of 10. The producer and the readers share one search skeleton (`_Search`, `Runner.Search`). Python `read_exploration`, C# `Exploration.Parse` and `perturb verify-search` in both CLIs check every candidate's evidence as a trace of its faults, check that each frontier's listed calls are the ones its evidence made, replay the search, and require the re-serialized document to equal the input. A rubber-duck review of the first design found that counts alone are unverifiable (a forger can make them agree with each other), which is why the reader replays; implementing it found a second gap: the control frontier had no evidence in the file, so dropping a control call with the candidates on it gave a consistent, complete-looking search. `baseline` closes it, and with only the baseline check disabled both readers accept that forgery (`hidden-control-call`). A code review of the finished slice found two more defects, fixed before commit. (1) The Python reader compared values, so a count written `7.0` or `true` passed where C# refused it; it now compares the serialized documents. (2) Site facts that the evidence decides were not checked: a committed write could be relabelled as a plain call to hide its `response_loss` placements, or, with one trial, listed as uncommitted. The readers now derive an operation's capability from the faults that name it (`replace` a read, `response_loss` a write) and from any `commit` or `unknown` event, and with one trial require `committed` to equal the evidence. The review also showed a limit that this slice documents rather than closes. Gather membership, offered kinds, and with several trials whether every trial made or committed a call appear in no stored row, so a file edited to misstate them can drop a broken agent's findings and still replay as a complete pass; [#42](https://github.com/yoichiozaki/perturb/issues/42) records those facts as evidence. Vectors: [`conformance/boundary.json`](../conformance/boundary.json) holds five searches that both CLIs write byte for byte and each reads from the other, one with its trials overridden to 1. It also holds 27 forgeries that both readers and both CLIs refuse with exit 2: among them the balanced forgery eligible 2 / budget 0 / complete / passed, reordered or dropped candidates, a budget called a stop, unreported supersets or incompatible placements, an `exposed` above the applied count, a read that commits, a committed write called a call, an unclaimed commit with one trial, an unregistered offer, counts written as `9.0` or `false`, and a v1 document. Both readers refuse each for the same reason, except the three type forgeries, which C# refuses while deserializing and Python at the final comparison. Each new forgery is accepted when only its check is disabled. `compare.py` `verify_search_boundary()` repeats all of this through both CLIs. `explore.html` states the boundary (rendered headless in Edge) with a new script hash. Negative controls: a v1 exploration has no boundary and is byte for byte unchanged; a full search has nothing over budget and is complete. Ten mutation controls (five per SDK: eligible without the budget, a drain that finds nothing pending, a reader that skips the control frontier's evidence, one that ignores the capability the evidence decides, and one that ignores an unclaimed commit with one trial) are caught, 50 in total. Tests: 442 Python, 381 C# and 90 `Perturb.Extensions.AI`. No adapter, real SDK path or live model was involved; the searches run the built-in `inflight` simulation. Limits: replay proves consistency with the stated sites and the evidence, not authenticity (#41). Next test: #42, then same-site combinations of compatible phases (#38 slice B, 1.17); next milestone, 1.15: facts that name the `call` and domains as data (#35), then `sampling` and tolerance in definitions (#36 slice B).
 
+1.14, sixth slice (#42): the calls a search explores are evidence ([ADR 0025 amendment](adr/0025-search-boundary.md#amendment-call-facts-are-evidence-42)).
+
+Reproduced first, by patching the producer's `_sites` so that it wrote the slice A review's forgery itself, consistently: the broken agent's depth-1 search with refund invocation 1 moved into `varied`, `concurrent` cleared on refund invocation 2, and only the candidates that replay proposes. The reader at `3bb622b` accepted the file as `passed` and complete, while the honest search finds `fail`, `timeout` and `defer` on refund invocation 1.
+
+Decision: what the runtime observes is evidence, and what the host declares stays a declaration.
+- A `v3alpha1` `call` event made inside a gather with another member states `"gather": true`; no other event has it, and `v1` never does.
+- `boundary.baseline` holds every row of the definition's run.
+- The new `boundary.extended` holds trials 2 to `trials` of each extended candidate.
+- Both readers rebuild every frontier from all its arms with the producer's own site rules (`_sites`, `Runner.Sites`), recompute `control` from the baseline, require an extended candidate's later trials to pass and to agree with its exposures, and compare the rebuilt sites, flags and `varied` calls with the listing.
+- `kinds` and `offers` stay declarations. Recording offers per call would cost up to 64 labels × 64 characters × 256 calls × 200 rows, over 200 MiB per record against a 96 MiB limit, and would still only repeat the adapter's claim.
+
+The same forgery written by the new producer is refused by the Python reader, `perturb verify-search` and the C# CLI, with exit 2 and "The calls listed after the control must be the ones it made".
+
+Implementing the change found a pre-existing divergence: C# accepted `null` in place of an absent `call`, `stop` or `exposure`, which Python refused. Converters now refuse it in C#, and four forgeries pin it.
+
+Writing the mutation controls found a second gap. The rebuild made every earlier capability forgery fail another check: `committed-write-called-a-call` now fails at the frontier, and a committed call that is not a write at "Only a write commits". So disabling the capability check was no longer caught. A sixth search, whose faults add a `replace` of `refund_status` (10 of 10: the replace candidate is incomplete with `missing-4`), and the forgery `read-called-a-call`, which relabels that read as a plain call and drops the candidate, close it. The forgery is accepted with only the capability check disabled and refused with it in place.
+
+Vectors:
+- [`conformance/attempts.json`](../conformance/attempts.json): 35 cases, 26 forged. They add `gather` stated `false`, on a commit and in `v1`, and `null` for `call`, `stop`, `exposure` and `gather`. The nine valid records gained `"gather": true` on 36 cart calls, and `compare.py` requires `gather` on exactly the calls in a gather.
+- [`conformance/boundary.json`](../conformance/boundary.json): six searches and 37 forgeries:
+  - a hidden gather;
+  - a commit hidden across trials;
+  - a site called varied;
+  - a hidden extension gather;
+  - an understated extension exposure;
+  - dropped later trials;
+  - a truncated baseline;
+  - a gather erased from one baseline arm and from one later arm;
+  - the read relabelled as a call.
+
+  The reader at `3bb622b` accepts the first five, which keep the old shape.
+
+`compare.py` ran both CLIs on every vector and they agreed:
+- the six searches are byte-identical;
+- both refuse the 37 forgeries and a `v1` exploration;
+- the v3alpha1 records of every built-in definition are identical;
+- the 35 attempt vectors replay alike.
+
+The file grows: 32,303 → 38,393 bytes for the depth-1 search, 91,048 → 135,764 for the depth-2 search (24 later rows), and 34,459 → 56,377 for the broken agent (12 later rows).
+
+Mutation controls: two were retired, because the readers no longer take `committed` from the listing. Thirteen are new, six Python and seven C#: a runtime that never states `gather`, a record reader that accepts `gather` other than `true` on a call, a frontier rebuilt from one control or from the first trial only, a rebuild that drops `gather`, an extension whose exposures are not compared, and the C# `null` converter removed. All 61 are caught. Tests: 460 Python, 392 C# and 90 `Perturb.Extensions.AI`.
+
+No adapter, real SDK path or live model was involved: the vectors run the built-in `inflight` simulation.
+
+Limits:
+- A reader checks that a file agrees with itself, so records and listing edited consistently still verify.
+- Offers and kinds remain host declarations.
+- A wide search with many trials can write an `explore.json` over the 96 MiB a reader accepts.
+
+Next test: same-site combinations of compatible phases (#38 slice B, 1.17). Next milestone, 1.15: facts that name the `call` and domains as data (#35), then `sampling` and tolerance in definitions (#36 slice B).
+
 ## Resume here
 
 1. Read [AGENTS.md](../AGENTS.md), the [known limitations](known-limitations.md), the [1.0.0 reviews](reviews/1.0.0.md) and the review logs for [1.1](reviews/1.1.0.md), [1.2](reviews/1.2.0.md), [1.3](reviews/1.3.0.md), [1.4](reviews/1.4.0.md), [1.5](reviews/1.5.0.md), [1.6](reviews/1.6.0.md), [1.7](reviews/1.7.0.md), [1.8](reviews/1.8.0.md), [1.9](reviews/1.9.0.md), [1.10](reviews/1.10.0.md), [1.11](reviews/1.11.0.md) and [1.14](reviews/1.14.0.md), and the [2.0 roadmap review](reviews/2.0.0-roadmap.md).

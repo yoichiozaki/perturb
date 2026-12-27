@@ -754,9 +754,10 @@ def verify_semantic_profiles():
 def verify_attempts():
     """Run every built-in definition as perturb.dev/v3alpha1 in both CLIs.
 
-    The records must match across runtimes and, without their call and stop
-    fields, match the v1 records of the same definition: the built-in scenarios
-    never let deferred writes exceed a response_loss limit.
+    The records must match across runtimes and, without their call, stop,
+    exposure and gather fields, match the v1 records of the same definition: the
+    built-in scenarios never let deferred writes exceed a response_loss limit.
+    Only the calls of a gather with another member state gather.
     """
     for path in sorted(Path("experiments").glob("*.json")):
         plan = json.loads(path.read_bytes())
@@ -775,7 +776,7 @@ def verify_attempts():
                         {
                             k: v
                             for k, v in e.items()
-                            if k not in ("call", "stop", "exposure")
+                            if k not in ("call", "stop", "exposure", "gather")
                         }
                         for e in row["events"]
                     ],
@@ -783,6 +784,18 @@ def verify_attempts():
                 for row in rows
             ]
             assert stripped == before, (path, variant)
+            # Every call of the cart is made inside its two-member gather; no other
+            # built-in scenario gathers.
+            gathered = [
+                e.get("gather", False)
+                for r in rows
+                for e in r["events"]
+                if e["kind"] == "call"
+            ]
+            assert gathered and set(gathered) == {plan["target"] == "cart"}, (
+                path,
+                variant,
+            )
             owned = [
                 e
                 for r in rows
@@ -1002,10 +1015,10 @@ def verify_search_boundary():
     for name, s in vectors["searches"].items():
         options = ("--depth", str(s["depth"]), "--budget", str(s["budget"]))
         source = path
-        if "trials" in s:
+        if "trials" in s or "faults" in s:
             definition = json.loads(path.read_bytes())
-            definition["trials"] = s["trials"]
-            source = OUT / "boundary" / f"{path.stem}-{s['trials']}-trials.json"
+            definition.update({k: s[k] for k in ("trials", "faults") if k in s})
+            source = OUT / "boundary" / f"{path.stem}-{name}.json"
             source.parent.mkdir(parents=True, exist_ok=True)
             source.write_text(json.dumps(definition, indent=2), encoding="utf-8")
         written[name] = explore_both(source, s["variant"], *options)

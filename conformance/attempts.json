@@ -57,7 +57,8 @@
                 "kind": "call",
                 "name": "post",
                 "agent": "worker",
-                "rule": 0
+                "rule": 0,
+                "gather": true
               },
               {
                 "seq": 2,
@@ -72,7 +73,8 @@
                 "kind": "call",
                 "name": "post",
                 "agent": "worker",
-                "rule": 0
+                "rule": 0,
+                "gather": true
               },
               {
                 "seq": 4,
@@ -99,7 +101,8 @@
                 "kind": "call",
                 "name": "post",
                 "agent": "worker",
-                "rule": 0
+                "rule": 0,
+                "gather": true
               },
               {
                 "seq": 2,
@@ -116,7 +119,8 @@
                 "kind": "call",
                 "name": "post",
                 "agent": "worker",
-                "rule": 0
+                "rule": 0,
+                "gather": true
               },
               {
                 "seq": 4,
@@ -246,7 +250,8 @@
                 "kind": "call",
                 "name": "post",
                 "agent": "worker",
-                "rule": 0
+                "rule": 0,
+                "gather": true
               },
               {
                 "seq": 2,
@@ -261,7 +266,8 @@
                 "kind": "call",
                 "name": "post",
                 "agent": "worker",
-                "rule": 0
+                "rule": 0,
+                "gather": true
               },
               {
                 "seq": 4,
@@ -288,7 +294,8 @@
                 "kind": "call",
                 "name": "post",
                 "agent": "worker",
-                "rule": 0
+                "rule": 0,
+                "gather": true
               },
               {
                 "seq": 2,
@@ -305,7 +312,8 @@
                 "kind": "call",
                 "name": "post",
                 "agent": "worker",
-                "rule": 0
+                "rule": 0,
+                "gather": true
               },
               {
                 "seq": 4,
@@ -418,7 +426,8 @@
                 "kind": "call",
                 "name": "post",
                 "agent": "worker",
-                "rule": 0
+                "rule": 0,
+                "gather": true
               },
               {
                 "seq": 2,
@@ -433,7 +442,8 @@
                 "kind": "call",
                 "name": "post",
                 "agent": "worker",
-                "rule": 0
+                "rule": 0,
+                "gather": true
               },
               {
                 "seq": 4,
@@ -462,7 +472,8 @@
                 "kind": "call",
                 "name": "post",
                 "agent": "worker",
-                "rule": 0
+                "rule": 0,
+                "gather": true
               },
               {
                 "seq": 2,
@@ -489,7 +500,8 @@
                 "kind": "call",
                 "name": "post",
                 "agent": "worker",
-                "rule": 0
+                "rule": 0,
+                "gather": true
               },
               {
                 "seq": 5,
@@ -600,7 +612,8 @@
                 "kind": "call",
                 "name": "post",
                 "agent": "worker",
-                "rule": 0
+                "rule": 0,
+                "gather": true
               },
               {
                 "seq": 2,
@@ -615,7 +628,8 @@
                 "kind": "call",
                 "name": "post",
                 "agent": "worker",
-                "rule": 0
+                "rule": 0,
+                "gather": true
               },
               {
                 "seq": 4,
@@ -641,7 +655,8 @@
                 "kind": "call",
                 "name": "post",
                 "agent": "worker",
-                "rule": 0
+                "rule": 0,
+                "gather": true
               },
               {
                 "seq": 2,
@@ -658,7 +673,8 @@
                 "kind": "call",
                 "name": "post",
                 "agent": "worker",
-                "rule": 0
+                "rule": 0,
+                "gather": true
               },
               {
                 "seq": 4,
@@ -777,14 +793,16 @@
                 "kind": "call",
                 "name": "post",
                 "agent": "worker",
-                "rule": 0
+                "rule": 0,
+                "gather": true
               },
               {
                 "seq": 2,
                 "kind": "call",
                 "name": "post",
                 "agent": "worker",
-                "rule": 0
+                "rule": 0,
+                "gather": true
               },
               {
                 "seq": 3,
@@ -811,7 +829,8 @@
                 "kind": "call",
                 "name": "post",
                 "agent": "worker",
-                "rule": 0
+                "rule": 0,
+                "gather": true
               },
               {
                 "seq": 2,
@@ -828,7 +847,8 @@
                 "kind": "call",
                 "name": "post",
                 "agent": "worker",
-                "rule": 0
+                "rule": 0,
+                "gather": true
               },
               {
                 "seq": 4,
@@ -948,7 +968,8 @@
                 "kind": "call",
                 "name": "post",
                 "agent": "worker",
-                "rule": 0
+                "rule": 0,
+                "gather": true
               },
               {
                 "seq": 2,
@@ -963,7 +984,8 @@
                 "kind": "call",
                 "name": "post",
                 "agent": "worker",
-                "rule": 0
+                "rule": 0,
+                "gather": true
               },
               {
                 "seq": 4,
@@ -990,7 +1012,8 @@
                 "kind": "call",
                 "name": "post",
                 "agent": "worker",
-                "rule": 0
+                "rule": 0,
+                "gather": true
               },
               {
                 "seq": 2,
@@ -1007,7 +1030,8 @@
                 "kind": "call",
                 "name": "post",
                 "agent": "worker",
-                "rule": 0
+                "rule": 0,
+                "gather": true
               },
               {
                 "seq": 4,
@@ -1117,7 +1141,8 @@
                 "kind": "call",
                 "name": "post",
                 "agent": "worker",
-                "rule": 0
+                "rule": 0,
+                "gather": true
               },
               {
                 "seq": 2,
@@ -1132,7 +1157,8 @@
                 "kind": "call",
                 "name": "post",
                 "agent": "worker",
-                "rule": 0
+                "rule": 0,
+                "gather": true
               },
               {
                 "seq": 4,
@@ -1161,7 +1187,8 @@
                 "kind": "call",
                 "name": "post",
                 "agent": "worker",
-                "rule": 0
+                "rule": 0,
+                "gather": true
               },
               {
                 "seq": 2,
@@ -1176,7 +1203,8 @@
                 "kind": "call",
                 "name": "post",
                 "agent": "worker",
-                "rule": 0
+                "rule": 0,
+                "gather": true
               },
               {
                 "seq": 4,
@@ -1300,7 +1328,8 @@
                 "kind": "call",
                 "name": "post",
                 "agent": "worker",
-                "rule": 0
+                "rule": 0,
+                "gather": true
               },
               {
                 "seq": 2,
@@ -1315,7 +1344,8 @@
                 "kind": "call",
                 "name": "post",
                 "agent": "worker",
-                "rule": 0
+                "rule": 0,
+                "gather": true
               },
               {
                 "seq": 4,
@@ -1342,7 +1372,8 @@
                 "kind": "call",
                 "name": "post",
                 "agent": "worker",
-                "rule": 0
+                "rule": 0,
+                "gather": true
               },
               {
                 "seq": 2,
@@ -1367,7 +1398,8 @@
                 "kind": "call",
                 "name": "post",
                 "agent": "worker",
-                "rule": 0
+                "rule": 0,
+                "gather": true
               },
               {
                 "seq": 5,
@@ -1485,7 +1517,8 @@
                 "kind": "call",
                 "name": "post",
                 "agent": "worker",
-                "rule": 0
+                "rule": 0,
+                "gather": true
               },
               {
                 "seq": 2,
@@ -1500,7 +1533,8 @@
                 "kind": "call",
                 "name": "post",
                 "agent": "worker",
-                "rule": 0
+                "rule": 0,
+                "gather": true
               },
               {
                 "seq": 4,
@@ -1529,7 +1563,8 @@
                 "kind": "call",
                 "name": "post",
                 "agent": "worker",
-                "rule": 0
+                "rule": 0,
+                "gather": true
               },
               {
                 "seq": 2,
@@ -1546,7 +1581,8 @@
                 "kind": "call",
                 "name": "post",
                 "agent": "worker",
-                "rule": 0
+                "rule": 0,
+                "gather": true
               },
               {
                 "seq": 4,
@@ -4334,6 +4370,987 @@
             {
               "operation": "post",
               "kind": "response_loss",
+              "chance": 10000,
+              "start": 1,
+              "end": 256,
+              "limit": 1
+            }
+          ],
+          "checks": [
+            {
+              "kind": "max",
+              "metric": "postings",
+              "limit": 2
+            }
+          ],
+          "trials": 1,
+          "seed": 0,
+          "max_calls": 64,
+          "deadline_ms": 300000,
+          "apiVersion": "perturb.dev/v3alpha1"
+        },
+        "verdict": "passed",
+        "manifest": {}
+      }
+    },
+    {
+      "name": "gather-stated-false",
+      "valid": false,
+      "reason": "A call states gather only when it was in a gather, and then as true.",
+      "record": {
+        "apiVersion": "perturb.dev/v3alpha1",
+        "name": "attempts",
+        "target": "ledger",
+        "variant": "custom",
+        "results": [
+          {
+            "trial": 1,
+            "arm": "control",
+            "outcome": "Passed",
+            "issues": [],
+            "metrics": {
+              "postings": 2,
+              "first": 1
+            },
+            "events": [
+              {
+                "seq": 1,
+                "kind": "call",
+                "name": "post",
+                "agent": "worker",
+                "rule": 0,
+                "gather": false
+              },
+              {
+                "seq": 2,
+                "kind": "commit",
+                "name": "post",
+                "agent": "worker",
+                "rule": 0,
+                "call": 1
+              },
+              {
+                "seq": 3,
+                "kind": "call",
+                "name": "post",
+                "agent": "worker",
+                "rule": 0,
+                "gather": true
+              },
+              {
+                "seq": 4,
+                "kind": "commit",
+                "name": "post",
+                "agent": "worker",
+                "rule": 0,
+                "call": 3
+              }
+            ]
+          },
+          {
+            "trial": 1,
+            "arm": "treatment",
+            "outcome": "Passed",
+            "issues": [],
+            "metrics": {
+              "postings": 2,
+              "first": 3
+            },
+            "events": [
+              {
+                "seq": 1,
+                "kind": "call",
+                "name": "post",
+                "agent": "worker",
+                "rule": 0,
+                "gather": true
+              },
+              {
+                "seq": 2,
+                "kind": "inject",
+                "name": "defer",
+                "agent": "worker",
+                "rule": 1,
+                "call": 1,
+                "stop": false,
+                "exposure": "applied"
+              },
+              {
+                "seq": 3,
+                "kind": "call",
+                "name": "post",
+                "agent": "worker",
+                "rule": 0,
+                "gather": true
+              },
+              {
+                "seq": 4,
+                "kind": "commit",
+                "name": "post",
+                "agent": "worker",
+                "rule": 0,
+                "call": 3
+              },
+              {
+                "seq": 5,
+                "kind": "commit",
+                "name": "post",
+                "agent": "worker",
+                "rule": 0,
+                "call": 1
+              }
+            ]
+          }
+        ],
+        "design": {
+          "name": "attempts",
+          "target": "ledger",
+          "hypothesis": "redacted",
+          "faults": [
+            {
+              "operation": "post",
+              "kind": "defer",
+              "agent": "worker",
+              "chance": 10000,
+              "start": 1,
+              "end": 256,
+              "limit": 1
+            }
+          ],
+          "checks": [
+            {
+              "kind": "max",
+              "metric": "postings",
+              "limit": 2
+            }
+          ],
+          "trials": 1,
+          "seed": 0,
+          "max_calls": 64,
+          "deadline_ms": 300000,
+          "apiVersion": "perturb.dev/v3alpha1"
+        },
+        "verdict": "passed",
+        "manifest": {}
+      }
+    },
+    {
+      "name": "gather-on-a-commit",
+      "valid": false,
+      "reason": "Only a call states whether it was in a gather.",
+      "record": {
+        "apiVersion": "perturb.dev/v3alpha1",
+        "name": "attempts",
+        "target": "ledger",
+        "variant": "custom",
+        "results": [
+          {
+            "trial": 1,
+            "arm": "control",
+            "outcome": "Passed",
+            "issues": [],
+            "metrics": {
+              "postings": 2,
+              "first": 1
+            },
+            "events": [
+              {
+                "seq": 1,
+                "kind": "call",
+                "name": "post",
+                "agent": "worker",
+                "rule": 0,
+                "gather": true
+              },
+              {
+                "seq": 2,
+                "kind": "commit",
+                "name": "post",
+                "agent": "worker",
+                "rule": 0,
+                "call": 1
+              },
+              {
+                "seq": 3,
+                "kind": "call",
+                "name": "post",
+                "agent": "worker",
+                "rule": 0,
+                "gather": true
+              },
+              {
+                "seq": 4,
+                "kind": "commit",
+                "name": "post",
+                "agent": "worker",
+                "rule": 0,
+                "call": 3
+              }
+            ]
+          },
+          {
+            "trial": 1,
+            "arm": "treatment",
+            "outcome": "Passed",
+            "issues": [],
+            "metrics": {
+              "postings": 2,
+              "first": 3
+            },
+            "events": [
+              {
+                "seq": 1,
+                "kind": "call",
+                "name": "post",
+                "agent": "worker",
+                "rule": 0,
+                "gather": true
+              },
+              {
+                "seq": 2,
+                "kind": "inject",
+                "name": "defer",
+                "agent": "worker",
+                "rule": 1,
+                "call": 1,
+                "stop": false,
+                "exposure": "applied"
+              },
+              {
+                "seq": 3,
+                "kind": "call",
+                "name": "post",
+                "agent": "worker",
+                "rule": 0,
+                "gather": true
+              },
+              {
+                "seq": 4,
+                "kind": "commit",
+                "name": "post",
+                "agent": "worker",
+                "rule": 0,
+                "call": 3,
+                "gather": true
+              },
+              {
+                "seq": 5,
+                "kind": "commit",
+                "name": "post",
+                "agent": "worker",
+                "rule": 0,
+                "call": 1
+              }
+            ]
+          }
+        ],
+        "design": {
+          "name": "attempts",
+          "target": "ledger",
+          "hypothesis": "redacted",
+          "faults": [
+            {
+              "operation": "post",
+              "kind": "defer",
+              "agent": "worker",
+              "chance": 10000,
+              "start": 1,
+              "end": 256,
+              "limit": 1
+            }
+          ],
+          "checks": [
+            {
+              "kind": "max",
+              "metric": "postings",
+              "limit": 2
+            }
+          ],
+          "trials": 1,
+          "seed": 0,
+          "max_calls": 64,
+          "deadline_ms": 300000,
+          "apiVersion": "perturb.dev/v3alpha1"
+        },
+        "verdict": "passed",
+        "manifest": {}
+      }
+    },
+    {
+      "name": "gather-in-v1",
+      "valid": false,
+      "reason": "A v1 record does not state gathers.",
+      "record": {
+        "apiVersion": "perturb.dev/v1",
+        "name": "attempts",
+        "target": "ledger",
+        "variant": "custom",
+        "results": [
+          {
+            "trial": 1,
+            "arm": "control",
+            "outcome": "Passed",
+            "issues": [],
+            "metrics": {
+              "postings": 2,
+              "first": 1
+            },
+            "events": [
+              {
+                "seq": 1,
+                "kind": "call",
+                "name": "post",
+                "agent": "worker",
+                "rule": 0,
+                "gather": true
+              },
+              {
+                "seq": 2,
+                "kind": "commit",
+                "name": "post",
+                "agent": "worker",
+                "rule": 0
+              },
+              {
+                "seq": 3,
+                "kind": "call",
+                "name": "post",
+                "agent": "worker",
+                "rule": 0
+              },
+              {
+                "seq": 4,
+                "kind": "commit",
+                "name": "post",
+                "agent": "worker",
+                "rule": 0
+              }
+            ]
+          },
+          {
+            "trial": 1,
+            "arm": "treatment",
+            "outcome": "Passed",
+            "issues": [],
+            "metrics": {
+              "postings": 2,
+              "first": 3
+            },
+            "events": [
+              {
+                "seq": 1,
+                "kind": "call",
+                "name": "post",
+                "agent": "worker",
+                "rule": 0
+              },
+              {
+                "seq": 2,
+                "kind": "inject",
+                "name": "defer",
+                "agent": "worker",
+                "rule": 1
+              },
+              {
+                "seq": 3,
+                "kind": "call",
+                "name": "post",
+                "agent": "worker",
+                "rule": 0
+              },
+              {
+                "seq": 4,
+                "kind": "commit",
+                "name": "post",
+                "agent": "worker",
+                "rule": 0
+              },
+              {
+                "seq": 5,
+                "kind": "commit",
+                "name": "post",
+                "agent": "worker",
+                "rule": 0
+              }
+            ]
+          }
+        ],
+        "design": {
+          "name": "attempts",
+          "target": "ledger",
+          "hypothesis": "redacted",
+          "faults": [
+            {
+              "operation": "post",
+              "kind": "defer",
+              "agent": "worker",
+              "chance": 10000,
+              "start": 1,
+              "end": 256,
+              "limit": 1
+            }
+          ],
+          "checks": [
+            {
+              "kind": "max",
+              "metric": "postings",
+              "limit": 2
+            }
+          ],
+          "trials": 1,
+          "seed": 0,
+          "max_calls": 64,
+          "deadline_ms": 300000,
+          "apiVersion": "perturb.dev/v1"
+        },
+        "verdict": "passed",
+        "manifest": {}
+      }
+    },
+    {
+      "name": "call-with-null-call",
+      "valid": false,
+      "reason": "A record omits a field it does not state; it never writes null, so a call with call null is not a call without it.",
+      "record": {
+        "apiVersion": "perturb.dev/v3alpha1",
+        "name": "attempts",
+        "target": "ledger",
+        "variant": "custom",
+        "results": [
+          {
+            "trial": 1,
+            "arm": "control",
+            "outcome": "Passed",
+            "issues": [],
+            "metrics": {
+              "postings": 2,
+              "first": 1
+            },
+            "events": [
+              {
+                "seq": 1,
+                "kind": "call",
+                "name": "post",
+                "agent": "worker",
+                "rule": 0,
+                "gather": true
+              },
+              {
+                "seq": 2,
+                "kind": "commit",
+                "name": "post",
+                "agent": "worker",
+                "rule": 0,
+                "call": 1
+              },
+              {
+                "seq": 3,
+                "kind": "call",
+                "name": "post",
+                "agent": "worker",
+                "rule": 0,
+                "gather": true,
+                "call": null
+              },
+              {
+                "seq": 4,
+                "kind": "commit",
+                "name": "post",
+                "agent": "worker",
+                "rule": 0,
+                "call": 3
+              }
+            ]
+          },
+          {
+            "trial": 1,
+            "arm": "treatment",
+            "outcome": "Passed",
+            "issues": [],
+            "metrics": {
+              "postings": 2,
+              "first": 3
+            },
+            "events": [
+              {
+                "seq": 1,
+                "kind": "call",
+                "name": "post",
+                "agent": "worker",
+                "rule": 0,
+                "gather": true
+              },
+              {
+                "seq": 2,
+                "kind": "inject",
+                "name": "defer",
+                "agent": "worker",
+                "rule": 1,
+                "call": 1,
+                "stop": false,
+                "exposure": "applied"
+              },
+              {
+                "seq": 3,
+                "kind": "call",
+                "name": "post",
+                "agent": "worker",
+                "rule": 0,
+                "gather": true
+              },
+              {
+                "seq": 4,
+                "kind": "commit",
+                "name": "post",
+                "agent": "worker",
+                "rule": 0,
+                "call": 3
+              },
+              {
+                "seq": 5,
+                "kind": "commit",
+                "name": "post",
+                "agent": "worker",
+                "rule": 0,
+                "call": 1
+              }
+            ]
+          }
+        ],
+        "design": {
+          "name": "attempts",
+          "target": "ledger",
+          "hypothesis": "redacted",
+          "faults": [
+            {
+              "operation": "post",
+              "kind": "defer",
+              "agent": "worker",
+              "chance": 10000,
+              "start": 1,
+              "end": 256,
+              "limit": 1
+            }
+          ],
+          "checks": [
+            {
+              "kind": "max",
+              "metric": "postings",
+              "limit": 2
+            }
+          ],
+          "trials": 1,
+          "seed": 0,
+          "max_calls": 64,
+          "deadline_ms": 300000,
+          "apiVersion": "perturb.dev/v3alpha1"
+        },
+        "verdict": "passed",
+        "manifest": {}
+      }
+    },
+    {
+      "name": "call-with-null-stop",
+      "valid": false,
+      "reason": "A record omits a field it does not state; it never writes null, so a call with stop null is not a call without it.",
+      "record": {
+        "apiVersion": "perturb.dev/v3alpha1",
+        "name": "attempts",
+        "target": "ledger",
+        "variant": "custom",
+        "results": [
+          {
+            "trial": 1,
+            "arm": "control",
+            "outcome": "Passed",
+            "issues": [],
+            "metrics": {
+              "postings": 2,
+              "first": 1
+            },
+            "events": [
+              {
+                "seq": 1,
+                "kind": "call",
+                "name": "post",
+                "agent": "worker",
+                "rule": 0,
+                "gather": true
+              },
+              {
+                "seq": 2,
+                "kind": "commit",
+                "name": "post",
+                "agent": "worker",
+                "rule": 0,
+                "call": 1
+              },
+              {
+                "seq": 3,
+                "kind": "call",
+                "name": "post",
+                "agent": "worker",
+                "rule": 0,
+                "gather": true,
+                "stop": null
+              },
+              {
+                "seq": 4,
+                "kind": "commit",
+                "name": "post",
+                "agent": "worker",
+                "rule": 0,
+                "call": 3
+              }
+            ]
+          },
+          {
+            "trial": 1,
+            "arm": "treatment",
+            "outcome": "Passed",
+            "issues": [],
+            "metrics": {
+              "postings": 2,
+              "first": 3
+            },
+            "events": [
+              {
+                "seq": 1,
+                "kind": "call",
+                "name": "post",
+                "agent": "worker",
+                "rule": 0,
+                "gather": true
+              },
+              {
+                "seq": 2,
+                "kind": "inject",
+                "name": "defer",
+                "agent": "worker",
+                "rule": 1,
+                "call": 1,
+                "stop": false,
+                "exposure": "applied"
+              },
+              {
+                "seq": 3,
+                "kind": "call",
+                "name": "post",
+                "agent": "worker",
+                "rule": 0,
+                "gather": true
+              },
+              {
+                "seq": 4,
+                "kind": "commit",
+                "name": "post",
+                "agent": "worker",
+                "rule": 0,
+                "call": 3
+              },
+              {
+                "seq": 5,
+                "kind": "commit",
+                "name": "post",
+                "agent": "worker",
+                "rule": 0,
+                "call": 1
+              }
+            ]
+          }
+        ],
+        "design": {
+          "name": "attempts",
+          "target": "ledger",
+          "hypothesis": "redacted",
+          "faults": [
+            {
+              "operation": "post",
+              "kind": "defer",
+              "agent": "worker",
+              "chance": 10000,
+              "start": 1,
+              "end": 256,
+              "limit": 1
+            }
+          ],
+          "checks": [
+            {
+              "kind": "max",
+              "metric": "postings",
+              "limit": 2
+            }
+          ],
+          "trials": 1,
+          "seed": 0,
+          "max_calls": 64,
+          "deadline_ms": 300000,
+          "apiVersion": "perturb.dev/v3alpha1"
+        },
+        "verdict": "passed",
+        "manifest": {}
+      }
+    },
+    {
+      "name": "call-with-null-exposure",
+      "valid": false,
+      "reason": "A record omits a field it does not state; it never writes null, so a call with exposure null is not a call without it.",
+      "record": {
+        "apiVersion": "perturb.dev/v3alpha1",
+        "name": "attempts",
+        "target": "ledger",
+        "variant": "custom",
+        "results": [
+          {
+            "trial": 1,
+            "arm": "control",
+            "outcome": "Passed",
+            "issues": [],
+            "metrics": {
+              "postings": 2,
+              "first": 1
+            },
+            "events": [
+              {
+                "seq": 1,
+                "kind": "call",
+                "name": "post",
+                "agent": "worker",
+                "rule": 0,
+                "gather": true
+              },
+              {
+                "seq": 2,
+                "kind": "commit",
+                "name": "post",
+                "agent": "worker",
+                "rule": 0,
+                "call": 1
+              },
+              {
+                "seq": 3,
+                "kind": "call",
+                "name": "post",
+                "agent": "worker",
+                "rule": 0,
+                "gather": true,
+                "exposure": null
+              },
+              {
+                "seq": 4,
+                "kind": "commit",
+                "name": "post",
+                "agent": "worker",
+                "rule": 0,
+                "call": 3
+              }
+            ]
+          },
+          {
+            "trial": 1,
+            "arm": "treatment",
+            "outcome": "Passed",
+            "issues": [],
+            "metrics": {
+              "postings": 2,
+              "first": 3
+            },
+            "events": [
+              {
+                "seq": 1,
+                "kind": "call",
+                "name": "post",
+                "agent": "worker",
+                "rule": 0,
+                "gather": true
+              },
+              {
+                "seq": 2,
+                "kind": "inject",
+                "name": "defer",
+                "agent": "worker",
+                "rule": 1,
+                "call": 1,
+                "stop": false,
+                "exposure": "applied"
+              },
+              {
+                "seq": 3,
+                "kind": "call",
+                "name": "post",
+                "agent": "worker",
+                "rule": 0,
+                "gather": true
+              },
+              {
+                "seq": 4,
+                "kind": "commit",
+                "name": "post",
+                "agent": "worker",
+                "rule": 0,
+                "call": 3
+              },
+              {
+                "seq": 5,
+                "kind": "commit",
+                "name": "post",
+                "agent": "worker",
+                "rule": 0,
+                "call": 1
+              }
+            ]
+          }
+        ],
+        "design": {
+          "name": "attempts",
+          "target": "ledger",
+          "hypothesis": "redacted",
+          "faults": [
+            {
+              "operation": "post",
+              "kind": "defer",
+              "agent": "worker",
+              "chance": 10000,
+              "start": 1,
+              "end": 256,
+              "limit": 1
+            }
+          ],
+          "checks": [
+            {
+              "kind": "max",
+              "metric": "postings",
+              "limit": 2
+            }
+          ],
+          "trials": 1,
+          "seed": 0,
+          "max_calls": 64,
+          "deadline_ms": 300000,
+          "apiVersion": "perturb.dev/v3alpha1"
+        },
+        "verdict": "passed",
+        "manifest": {}
+      }
+    },
+    {
+      "name": "call-with-null-gather",
+      "valid": false,
+      "reason": "A record omits a field it does not state; it never writes null, so a call with gather null is not a call without it.",
+      "record": {
+        "apiVersion": "perturb.dev/v3alpha1",
+        "name": "attempts",
+        "target": "ledger",
+        "variant": "custom",
+        "results": [
+          {
+            "trial": 1,
+            "arm": "control",
+            "outcome": "Passed",
+            "issues": [],
+            "metrics": {
+              "postings": 2,
+              "first": 1
+            },
+            "events": [
+              {
+                "seq": 1,
+                "kind": "call",
+                "name": "post",
+                "agent": "worker",
+                "rule": 0,
+                "gather": true
+              },
+              {
+                "seq": 2,
+                "kind": "commit",
+                "name": "post",
+                "agent": "worker",
+                "rule": 0,
+                "call": 1
+              },
+              {
+                "seq": 3,
+                "kind": "call",
+                "name": "post",
+                "agent": "worker",
+                "rule": 0,
+                "gather": null
+              },
+              {
+                "seq": 4,
+                "kind": "commit",
+                "name": "post",
+                "agent": "worker",
+                "rule": 0,
+                "call": 3
+              }
+            ]
+          },
+          {
+            "trial": 1,
+            "arm": "treatment",
+            "outcome": "Passed",
+            "issues": [],
+            "metrics": {
+              "postings": 2,
+              "first": 3
+            },
+            "events": [
+              {
+                "seq": 1,
+                "kind": "call",
+                "name": "post",
+                "agent": "worker",
+                "rule": 0,
+                "gather": true
+              },
+              {
+                "seq": 2,
+                "kind": "inject",
+                "name": "defer",
+                "agent": "worker",
+                "rule": 1,
+                "call": 1,
+                "stop": false,
+                "exposure": "applied"
+              },
+              {
+                "seq": 3,
+                "kind": "call",
+                "name": "post",
+                "agent": "worker",
+                "rule": 0,
+                "gather": true
+              },
+              {
+                "seq": 4,
+                "kind": "commit",
+                "name": "post",
+                "agent": "worker",
+                "rule": 0,
+                "call": 3
+              },
+              {
+                "seq": 5,
+                "kind": "commit",
+                "name": "post",
+                "agent": "worker",
+                "rule": 0,
+                "call": 1
+              }
+            ]
+          }
+        ],
+        "design": {
+          "name": "attempts",
+          "target": "ledger",
+          "hypothesis": "redacted",
+          "faults": [
+            {
+              "operation": "post",
+              "kind": "defer",
+              "agent": "worker",
               "chance": 10000,
               "start": 1,
               "end": 256,

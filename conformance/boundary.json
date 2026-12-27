@@ -1,12 +1,16 @@
 {
-  "description": "perturb.dev/v3alpha1 search boundaries. Each search explores the definition against the built-in simulation of its target with the variant, depth and budget given, and with trials in place of the definition's when a search names them. A case applies its edits, in order, to that search's explore.json: path names object keys and array indices; value replaces what is there, remove deletes it and move takes the array element at the first index and inserts it at the second. Without edits the document must be accepted with the verdict and counts given; every forgery must be refused, even when its counts are consistent with each other.",
+  "description": "perturb.dev/v3alpha1 search boundaries. Each search explores the definition against the built-in simulation of its target with the variant, depth and budget given, and with trials or faults in place of the definition's when a search names them. A case applies its edits, in order, to that search's explore.json: path names object keys and array indices; value replaces what is there, remove deletes it and move takes the array element at the first index and inserts it at the second. Without edits the document must be accepted with the verdict and counts given; every forgery must be refused, even when its counts are consistent with each other.",
   "definition": "experiments/attempts/inflight.json",
   "searches": {
     "cut": {"variant": "fixed", "depth": 1, "budget": 2},
     "full": {"variant": "fixed", "depth": 1, "budget": 256},
     "deep": {"variant": "fixed", "depth": 2, "budget": 256},
     "broken": {"variant": "broken", "depth": 2, "budget": 256},
-    "single": {"variant": "fixed", "depth": 1, "budget": 256, "trials": 1}
+    "single": {"variant": "fixed", "depth": 1, "budget": 256, "trials": 1},
+    "stale": {"variant": "fixed", "depth": 1, "budget": 256, "faults": [
+      {"kind": "defer", "operation": "refund", "invocation": 1},
+      {"kind": "replace", "operation": "refund_status", "value": "stale"}
+    ]}
   },
   "cases": [
     {
@@ -86,6 +90,22 @@
         "violation": 2,
         "incomplete": 1,
         "exposed": 8,
+        "omitted": {"incompatible": 3, "superset": 0, "varied": 0, "budget": 0, "stopped": 0}
+      }
+    },
+    {
+      "name": "stale-read",
+      "search": "stale",
+      "edits": [],
+      "accepted": {
+        "verdict": "violation",
+        "complete": true,
+        "eligible": 10,
+        "attempted": 10,
+        "passed": 6,
+        "violation": 2,
+        "incomplete": 2,
+        "exposed": 9,
         "omitted": {"incompatible": 3, "superset": 0, "varied": 0, "budget": 0, "stopped": 0}
       }
     },
@@ -268,6 +288,108 @@
       "name": "count-as-boolean",
       "search": "full",
       "edits": [{"path": ["boundary", "omitted", "varied"], "value": false}]
+    },
+    {
+      "name": "gather-hidden",
+      "search": "full",
+      "edits": [
+        {"path": ["boundary", "calls", 1, "concurrent"], "value": false},
+        {"path": ["candidates", 6], "remove": true},
+        {"path": ["findings"], "value": [7, 8]},
+        {"path": ["boundary", "eligible"], "value": 8},
+        {"path": ["boundary", "attempted"], "value": 8},
+        {"path": ["boundary", "incomplete"], "value": 0},
+        {"path": ["boundary", "omitted", "incompatible"], "value": 4}
+      ]
+    },
+    {
+      "name": "commit-hidden-across-trials",
+      "search": "full",
+      "edits": [
+        {"path": ["boundary", "calls", 0, "committed"], "value": false},
+        {"path": ["candidates", 2], "remove": true},
+        {"path": ["findings"], "value": [7, 8]},
+        {"path": ["boundary", "eligible"], "value": 8},
+        {"path": ["boundary", "attempted"], "value": 8},
+        {"path": ["boundary", "passed"], "value": 5},
+        {"path": ["boundary", "exposed"], "value": 7},
+        {"path": ["boundary", "omitted", "incompatible"], "value": 4}
+      ]
+    },
+    {
+      "name": "site-called-varied",
+      "search": "full",
+      "edits": [
+        {"path": ["boundary", "calls", 2], "remove": true},
+        {"path": ["varied"], "value": [{"after": 0, "operation": "refund_status", "agent": "agent", "invocation": 1, "trials": 2}]},
+        {"path": ["candidates", 8], "remove": true},
+        {"path": ["candidates", 7], "remove": true},
+        {"path": ["findings"], "value": []},
+        {"path": ["verdict"], "value": "incomplete"},
+        {"path": ["boundary", "eligible"], "value": 7},
+        {"path": ["boundary", "attempted"], "value": 7},
+        {"path": ["boundary", "violation"], "value": 0},
+        {"path": ["boundary", "exposed"], "value": 6},
+        {"path": ["boundary", "omitted", "incompatible"], "value": 1},
+        {"path": ["boundary", "omitted", "varied"], "value": 1}
+      ]
+    },
+    {
+      "name": "extension-gather-hidden",
+      "search": "deep",
+      "edits": [
+        {"path": ["boundary", "calls", 3, "concurrent"], "value": false},
+        {"path": ["candidates", 12], "remove": true},
+        {"path": ["findings"], "value": [8, 9, 10, 11, 13, 14]},
+        {"path": ["boundary", "eligible"], "value": 35},
+        {"path": ["boundary", "attempted"], "value": 23},
+        {"path": ["boundary", "incomplete"], "value": 3},
+        {"path": ["boundary", "omitted", "incompatible"], "value": 17}
+      ]
+    },
+    {
+      "name": "extension-exposure-understated",
+      "search": "deep",
+      "edits": [
+        {"path": ["candidates", 0, "exposures", 0, "applied"], "value": 2},
+        {"path": ["candidates", 0, "exposed"], "value": 2}
+      ]
+    },
+    {
+      "name": "extended-trials-dropped",
+      "search": "deep",
+      "edits": [{"path": ["boundary", "extended", 0], "remove": true}]
+    },
+    {
+      "name": "baseline-truncated",
+      "search": "full",
+      "edits": [
+        {"path": ["boundary", "baseline", 5], "remove": true},
+        {"path": ["boundary", "baseline", 4], "remove": true}
+      ]
+    },
+    {
+      "name": "baseline-gather-erased",
+      "search": "full",
+      "edits": [{"path": ["boundary", "baseline", 4, "events", 2, "gather"], "remove": true}]
+    },
+    {
+      "name": "extended-gather-erased",
+      "search": "deep",
+      "edits": [{"path": ["boundary", "extended", 0, "rows", 3, "events", 3, "gather"], "remove": true}]
+    },
+    {
+      "name": "read-called-a-call",
+      "search": "stale",
+      "edits": [
+        {"path": ["boundary", "calls", 2, "capability"], "value": "call"},
+        {"path": ["candidates", 9], "remove": true},
+        {"path": ["boundary", "eligible"], "value": 9},
+        {"path": ["boundary", "attempted"], "value": 9},
+        {"path": ["boundary", "incomplete"], "value": 1},
+        {"path": ["boundary", "exposed"], "value": 8},
+        {"path": ["boundary", "omitted", "incompatible"], "value": 4}
+      ]
     }
   ]
 }

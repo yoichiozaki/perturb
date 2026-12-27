@@ -29,8 +29,11 @@ evidence if the reader can derive them.
   after `varied`, holding the inputs of the search and its counts:
   - `kinds`, the registered custom kinds in ordinal order, which decide the
     effects offered;
-  - `baseline`, the control and treatment rows of the definition's first
-    trial, in `run.json` row shape;
+  - `baseline`, every row of the definition's run, in `run.json` row shape;
+  - `extended`, when the definition has more than one trial, the rows of
+    trials 2 to `trials` of each candidate the search extended, so that with
+    the first trial in its evidence the file holds every arm a frontier comes
+    from ([#42](https://github.com/yoichiozaki/perturb/issues/42));
   - `calls`, the sites of each frontier: `after` (0 for the control,
     otherwise the 1-based candidate that was extended), `operation`, `agent`,
     `invocation`, `capability`, `committed`, `concurrent` and `offers`;
@@ -53,12 +56,14 @@ evidence if the reader can derive them.
   `Exploration.Parse(utf8)` and `perturb verify-search <explore.json>` in both
   CLIs verify a `v3alpha1` exploration in four steps. Each candidate's
   evidence is read as a trace of its faults and must agree with its verdict,
-  treatments and exposures. The calls listed for each frontier must be those
-  its evidence made after its last injection, in order, apart from the varied
-  ones, and a committed site needs a commit: the baseline's control for the
-  first frontier, a passed candidate's treatment for the others. With one
-  trial that row is every arm of the frontier, so a site that committed there
-  must also be listed as committed. An operation that a `replace` fault names
+  treatments and exposures; an extended candidate's later trials must pass and,
+  with its evidence, show exactly its exposures. Each frontier is rebuilt from
+  every arm that made it, with the producer's own site rules: the baseline's
+  controls for the first frontier, an extended candidate's treatments for the
+  others. A call is concurrent in an arm when its event states `gather`, and
+  committed when a `commit` names it; the listed sites, their flags and the
+  frontier's `varied` calls must be the rebuilt ones. An operation that a
+  `replace` fault names
   is a read, and one that a `response_loss` fault names, or that commits or
   leaves an unknown effect anywhere in the evidence, is a write, because the
   runtime refuses anything else; its calls must state that capability. The
@@ -68,8 +73,8 @@ evidence if the reader can derive them.
   was derived must equal the input, compared as JSON text, so a count written
   as `7.0` or `true` is refused as C#'s typed reader refuses it. Counts,
   `complete`, the verdict and the findings are therefore recomputed, never
-  trusted. The site facts the replay starts from are another matter (see
-  Limits).
+  trusted. The site facts the replay starts from are evidence too, apart
+  from two declarations (see Limits).
 - **One skeleton.** The producer and the reader share the frontier queue,
   the deduplication of fault sets and the superset and incompatibility
   accounting (`_Search` in Python, `Runner.Search` in C#), so they cannot
@@ -80,17 +85,21 @@ evidence if the reader can derive them.
 
 ## Consequences
 
-- [`conformance/boundary.json`](../../conformance/boundary.json) holds five
+- [`conformance/boundary.json`](../../conformance/boundary.json) holds six
   searches of [`inflight.json`](../../experiments/attempts/inflight.json):
   cut at a budget of 2 (eligible 9, attempted 2, budget 7), complete at depth
   1 (9 of 9), the same with one trial, at depth 2 (24 of 36, 12 supersets of
-  findings, 16 incompatible placements), and the broken agent (10 of 10).
+  findings, 16 incompatible placements), the broken agent (10 of 10), and
+  with a `replace` of the status read added to its faults (10 of 10).
   Both SDKs write them byte for byte and each reads the other's.
-  Twenty-seven forgeries edit them; both readers and both CLIs refuse every
+  Thirty-seven forgeries edit them; both readers and both CLIs refuse every
   one with exit 2. Among them are the balanced forgery above, a hidden
   control call, a dropped baseline, reordered candidates, an `exposed` above
-  the applied count, a committed write relabelled as a plain call, a commit
-  left unclaimed in a one-trial search, and counts written as `9.0` or
+  the applied count, a committed write relabelled as a plain call, a read
+  relabelled as a plain call to hide its `replace`, a commit
+  left unclaimed, a gather hidden from the control or an extension frontier,
+  a call moved into `varied`, a gather erased from one later arm, dropped
+  later trials and an understated exposure, and counts written as `9.0` or
   `false`.
 - The control frontier is checked against evidence: without `baseline` a
   forger could drop a control call from `calls`, together with the
@@ -104,25 +113,20 @@ evidence if the reader can derive them.
 
 ## Limits
 
-- **Some site facts are trusted.** No event records whether a call ran in a
-  gather (`concurrent`) or which kinds its adapter offered (`offers`). With
-  several trials the reader holds one row per frontier, so it cannot tell
-  whether a call that committed there committed in every arm (`committed`),
-  or whether a call it made was missed by another trial (`varied`). The
-  capability of an operation that no fault names and that never commits is
-  also unchecked. Misstating such a fact removes placements from the replay,
-  and with them any findings there, while the search still replays as
-  complete. A code review of this slice reproduced it: exploring
-  `inflight.json` with the broken agent at depth 1 finds `fail`, `timeout`
-  and `defer` on the first refund. Moving that call into `varied`, clearing
-  `concurrent` on the second, and keeping only the candidates the reduced
-  replay proposes gives a file that both readers accept as a complete pass.
-  So `verify-search` shows that the boundary, the candidates and the verdict
-  follow from the stated sites and the evidence. It does not yet show that
-  the stated sites are the calls the agent made in every arm.
-  [#42](https://github.com/yoichiozaki/perturb/issues/42) records these
-  facts on each `call` event and keeps every arm a frontier is derived from,
-  so they become evidence.
+- **Two site facts are declarations.** The registered `kinds` and the kinds
+  each call's adapter offered (`offers`) come from the host's registrations
+  and adapters; no record shows them, and a reader checks only that the
+  offers are registered kinds. The capability of an operation that no fault
+  names and that never commits is also unchecked. Misstating such a fact
+  removes placements from the replay, and with them any findings there,
+  while the search still replays as complete. The other site facts are
+  evidence since [#42](https://github.com/yoichiozaki/perturb/issues/42) (see
+  the amendment below): the forgery a code review of slice A reproduced
+  (the broken agent at depth 1 with the first refund moved into `varied`
+  and `concurrent` cleared on the second) is now refused by both readers.
+- A reader checks that a file agrees with itself. A forger who edits the
+  records and the listing consistently (erasing `gather` from a call in one
+  arm and clearing `concurrent` with it) still produces a file that verifies.
 - `incompatible` is a diagnostic, not a guarantee that every definable
   experiment was considered: the search places only the effects the
   definition and the registered kinds offer, as before.
@@ -131,3 +135,32 @@ evidence if the reader can derive them.
 - Replay proves the record is consistent with its evidence. It does not
   authenticate the evidence, which a forger could fabricate as a whole run;
   that needs signed artifacts (#41).
+- A search does not bound the `explore.json` it writes. With several trials
+  the baseline and the later trials of every extended candidate add about
+  2 × `trials` rows per extended candidate, so a wide search with many trials
+  can exceed the 96 MiB a reader accepts.
+
+## Amendment: call facts are evidence (#42)
+
+Slice A let a reader check a frontier only against one stored row, so gather
+membership, and with several trials whether every arm made or committed a
+call, were claims. Two changes make them evidence:
+
+- **Records state the gather.** A `v3alpha1` `call` event made inside a
+  gather with another member has `"gather": true`, after `rule`; other events
+  never have it, and `v1` records never do. Commits were already evidence: a
+  `commit` names its `call`.
+- **The file keeps every arm.** `baseline` holds every row of the
+  definition's run, and `extended` the later trials of each extended
+  candidate. The reader rebuilds each frontier with the producer's own site
+  rules (`_sites`, `Runner.Sites`) from the arms' events, instead of comparing
+  the listing with one row, and recomputes `control` from the baseline.
+
+Offers stay declarations. Recording them would cost each `call` event of a
+search the registered kinds offered there: up to 64 labels of 64 characters,
+at up to 256 calls per arm and 200 rows per record, more than 200 MiB of
+evidence against a 96 MiB record limit. And the record would still only repeat
+the host's claim, since an adapter that offers a kind is not observed doing
+anything until a rule fires. A reader therefore keeps checking that offers are
+registered kinds and takes them from the listing. Readers also refuse `null`
+in place of an absent event field, as Python always did and C# did not.

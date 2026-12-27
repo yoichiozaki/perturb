@@ -89,6 +89,9 @@ class Event:
     call: int = 0
     stop: bool | None = None
     exposure: str | None = None
+    # perturb.dev/v3alpha1 only: a call made inside a gather with another
+    # member, where exploration can hold it with defer.
+    gather: bool = False
 
     def document(self, attempts: bool = False) -> dict[str, object]:
         doc: dict[str, object] = {
@@ -103,6 +106,8 @@ class Event:
             if self.kind == "inject":
                 doc["stop"] = self.stop
                 doc["exposure"] = self.exposure
+        if attempts and self.gather:
+            doc["gather"] = True
         return doc
 
 
@@ -342,9 +347,11 @@ class _Schedule:
 
 
 class _Facts:
-    """What exploration may place at one call, which its record does not show:
-    whether another member of its gather could go first, the custom kinds its
-    adapter offers, and whether it committed."""
+    """What exploration may place at one call: whether another member of its
+    gather could go first, the custom kinds its adapter offers, and whether it
+    committed. A perturb.dev/v3alpha1 record shows the gather (``gather``) and
+    the commit (the ``call`` of a ``commit`` event); a v1 record shows neither,
+    and no record shows the offers."""
 
     __slots__ = ("committed", "concurrent", "offers")
 
@@ -608,13 +615,24 @@ class Session:
         call: int = 0,
         stop: bool | None = None,
         exposure: str | None = None,
+        gather: bool = False,
     ) -> None:
         if len(self._events) >= 2048:
             self.stop()
         if not self._schedule.at_commit:
-            call, stop, exposure = 0, None, None
+            call, stop, exposure, gather = 0, None, None, False
         self._events.append(
-            Event(len(self._events) + 1, kind, name, agent, rule, call, stop, exposure)
+            Event(
+                len(self._events) + 1,
+                kind,
+                name,
+                agent,
+                rule,
+                call,
+                stop,
+                exposure,
+                gather,
+            )
         )
 
     def _exposed(self, index: int, exposure: str) -> None:
@@ -770,11 +788,11 @@ class Session:
         call = len(self._events) + 1
         token = self._executing.set(call)
         try:
-            self._emit("call", name, label(agent))
             facts = _Facts(
                 member is not None and len(member[0].state) > 1,
                 frozenset(k for k in offers if k in self._interventions),
             )
+            self._emit("call", name, label(agent), gather=facts.concurrent)
             self._facts[len(self._events)] = facts
             rules = self._schedule.enter(name, agent)
             # A deferral waits after every injection of the call, right before

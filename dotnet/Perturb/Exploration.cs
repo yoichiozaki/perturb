@@ -53,6 +53,12 @@ public sealed record SearchedCall(int After, string Operation, string Agent, int
     bool Committed, bool Concurrent, IReadOnlyList<string> Offers);
 
 /// <summary>
+/// The rows of trials 2 to <c>Trials</c> of candidate <c>After</c>, which passed and was extended. Its treatments, with
+/// the first trial in its evidence, made the calls listed after it.
+/// </summary>
+public sealed record Extension(int After, IReadOnlyList<Result> Rows);
+
+/// <summary>
 /// The space an <see cref="Experiment.V3"/> search covered and what it left out. <c>Eligible</c> fault sets could act
 /// at their calls: <c>Attempted</c> ran (<c>Passed</c>, <c>Violation</c> and <c>Incomplete</c> by verdict;
 /// <c>Exposed</c> had a treatment in which every rule applied), <c>Superset</c> contained a finding, and
@@ -60,11 +66,13 @@ public sealed record SearchedCall(int After, string Operation, string Agent, int
 /// those the search had discovered; the candidates it did not run could have extended it. <c>Incompatible</c> counts
 /// placements on a matching call where the effect cannot act (<c>defer</c> outside a gather, <c>replace</c> off a
 /// read, <c>response_loss</c> on a write that did not commit, a kind the adapter did not offer), and <c>Varied</c> the
-/// calls only some arms made; neither is eligible. <c>Kinds</c>, <c>Baseline</c> (the rows of the definition's first
-/// trial, whose control made the first calls) and <c>Calls</c> are what a reader needs to replay the search.
+/// calls only some arms made; neither is eligible. <c>Kinds</c>, <c>Baseline</c> (the rows of the definition's run,
+/// whose controls made the first calls), <c>Extended</c> (an <see cref="Extension"/> per extended candidate when the
+/// definition has several trials) and <c>Calls</c> are what a reader needs to replay the search. <c>Kinds</c> and the
+/// offers of <c>Calls</c> are declarations of the host; the rest of each call is shown by the arms that made it.
 /// </summary>
 public sealed record Boundary(IReadOnlyList<string> Kinds, IReadOnlyList<Result> Baseline,
-    IReadOnlyList<SearchedCall> Calls, int Eligible,
+    IReadOnlyList<Extension> Extended, IReadOnlyList<SearchedCall> Calls, int Eligible,
     int Attempted, int Passed, int Violation, int Incomplete, int Exposed, int Incompatible, int Superset, int Varied,
     int Budget, int Stopped);
 
@@ -216,6 +224,17 @@ public sealed partial record Exploration(Experiment Design, string Variant, int 
         w.WriteStartArray("baseline");
         foreach (var row in b.Baseline) WriteRow(w, row);
         w.WriteEndArray();
+        w.WriteStartArray("extended");
+        foreach (var x in b.Extended)
+        {
+            w.WriteStartObject();
+            w.WriteNumber("after", x.After);
+            w.WriteStartArray("rows");
+            foreach (var row in x.Rows) WriteRow(w, row);
+            w.WriteEndArray();
+            w.WriteEndObject();
+        }
+        w.WriteEndArray();
         w.WriteStartArray("calls");
         foreach (var c in b.Calls)
         {
@@ -274,6 +293,7 @@ public sealed partial record Exploration(Experiment Design, string Variant, int 
             if (e.Call is { } call) w.WriteNumber("call", call);
             if (e.Stop is { } stop) w.WriteBoolean("stop", stop);
             if (e.Exposure is { } exposure) w.WriteString("exposure", exposure);
+            if (e.Gather is { } gather) w.WriteBoolean("gather", gather);
             w.WriteEndObject();
         }
         w.WriteEndArray();
@@ -290,7 +310,7 @@ public sealed partial class Runner
         bool Concurrent, IReadOnlySet<string> Offers);
 
     // An arm's row and the facts the engine kept about its calls.
-    private sealed record Arm(Result Row, IReadOnlyDictionary<int, CallFacts> Facts);
+    internal sealed record Arm(Result Row, IReadOnlyDictionary<int, CallFacts> Facts);
 
     // A fault without its place. A definition's effect keeps its operation and agent: a replace value, for one, is a
     // value of that read's type.
@@ -446,6 +466,7 @@ public sealed partial class Runner
         List<Candidate> candidates = [];
         List<VariedCall> varied = [];
         List<SearchedCall> calls = [];
+        List<Extension> extended = [];
         bool complete = control == "passed";
         if (complete) Extend(0, [], controls);
         int pending = 0;
@@ -478,14 +499,19 @@ public sealed partial class Runner
             });
             search.Ran(faults, verdict);
             if (verdict == "passed" && faults.Length < depth)
+            {
                 Extend(candidates.Count, faults, [.. arms.Where(a => a.Row.Arm == "treatment")]);
+                if (v3 && experiment.Trials > 1)
+                    extended.Add(new Extension(candidates.Count,
+                        result.Results.Where(r => r.Trial > 1).ToArray().AsReadOnly()));
+            }
         }
         bool over = candidates.Count >= budget;
         return new Exploration(experiment, variant, depth, budget, control, candidates.AsReadOnly(), complete,
             varied.AsReadOnly())
         {
             Boundary = experiment.ApiVersion == Experiment.V3
-                ? BoundaryOf(kinds, [.. baseline.Where(a => a.Row.Trial == 1).Select(a => a.Row)], calls, candidates,
+                ? BoundaryOf(kinds, [.. baseline.Select(a => a.Row)], extended, calls, candidates,
                     search, varied.Count, over ? pending : 0, over ? 0 : pending)
                 : null,
         };
@@ -509,9 +535,10 @@ public sealed partial class Runner
     }
 
     internal static Boundary BoundaryOf(IReadOnlyList<string> kinds, IReadOnlyList<Result> baseline,
-        IReadOnlyList<SearchedCall> calls, IReadOnlyList<Candidate> candidates, Search search, int varied, int budget,
-        int stopped) =>
-        new(kinds.ToArray().AsReadOnly(), baseline.ToArray().AsReadOnly(), calls.ToArray().AsReadOnly(),
+        IReadOnlyList<Extension> extended, IReadOnlyList<SearchedCall> calls, IReadOnlyList<Candidate> candidates,
+        Search search, int varied, int budget, int stopped) =>
+        new(kinds.ToArray().AsReadOnly(), baseline.ToArray().AsReadOnly(), extended.ToArray().AsReadOnly(),
+            calls.ToArray().AsReadOnly(),
             candidates.Count + search.Superset + budget + stopped, candidates.Count,
             candidates.Count(c => c.Verdict == "passed"), candidates.Count(c => c.Verdict == "violation"),
             candidates.Count(c => c.Verdict == "incomplete"), candidates.Count(c => c.Exposed > 0),
@@ -527,7 +554,7 @@ public sealed partial class Runner
 
     // A rule that did not fire, or in v3alpha1 never applied, cannot be credited with a failure. An unhandled signal
     // ends the arm before evaluation can add miss-N or unexposed-N issues.
-    private static Exposure[] Exposures(IEnumerable<Result> treated, int size)
+    internal static Exposure[] Exposures(IEnumerable<Result> treated, int size)
     {
         var counts = new int[size, 3];
         foreach (var e in treated.SelectMany(r => r.Events))
@@ -562,7 +589,7 @@ public sealed partial class Runner
     // only some made, with how many. A call is the k-th invocation of its operation by its agent, counted from the
     // start. A write is committed, a call concurrent (made inside a gather with another member) and a kind offered
     // there when that holds in every arm.
-    private static (List<Site> Every, List<(Site Site, int Trials)> Some) Sites(IReadOnlyList<Arm> arms,
+    internal static (List<Site> Every, List<(Site Site, int Trials)> Some) Sites(IReadOnlyList<Arm> arms,
         IReadOnlyDictionary<string, OperationKind> operations)
     {
         List<(string Operation, string Agent, int Invocation)> order = [];

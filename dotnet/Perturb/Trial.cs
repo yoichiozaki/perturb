@@ -1,5 +1,6 @@
 using System.Collections.Frozen;
 using System.Diagnostics.CodeAnalysis;
+using System.Text.Json;
 using System.Text.Json.Serialization;
 
 namespace Perturb;
@@ -10,10 +11,12 @@ public sealed record TraceEvent(int Seq, string Kind, string Name, string Agent,
     /// In <see cref="Experiment.V3"/> records only: the seq of the call event an injection or commit belongs to.
     /// </summary>
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    [JsonConverter(typeof(Stated.Integer))]
     public int? Call { get; init; }
 
     /// <summary>In <see cref="Experiment.V3"/> records only: whether an injection ended its call.</summary>
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    [JsonConverter(typeof(Stated.Flag))]
     public bool? Stop { get; init; }
 
     /// <summary>
@@ -21,7 +24,57 @@ public sealed record TraceEvent(int Seq, string Kind, string Name, string Agent,
     /// <c>ineffective</c> or <c>unknown</c>.
     /// </summary>
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    [JsonConverter(typeof(Stated.Text))]
     public string? Exposure { get; init; }
+
+    /// <summary>
+    /// In <see cref="Experiment.V3"/> records only: <c>true</c> on a call made inside a gather with another member,
+    /// where a deferral can let another call go first; absent otherwise.
+    /// </summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    [JsonConverter(typeof(Stated.Flag))]
+    public bool? Gather { get; init; }
+}
+
+// A record omits an event field it does not state and never writes null, so readers refuse null there, as the Python
+// reader does, instead of reading it as absent. The serializer passes a FormatException through unchanged.
+internal static class Stated
+{
+    internal sealed class Integer : JsonConverter<int?>
+    {
+        public override bool HandleNull => true;
+
+        public override int? Read(ref Utf8JsonReader reader, Type typeToConvert, JsonSerializerOptions options) =>
+            reader.TokenType == JsonTokenType.Number && reader.TryGetInt32(out int value) ? value
+                : throw new FormatException("An event field a record states is an integer, never null.");
+
+        public override void Write(Utf8JsonWriter writer, int? value, JsonSerializerOptions options) =>
+            writer.WriteNumberValue(value ?? throw new InvalidOperationException("A stated field is never null."));
+    }
+
+    internal sealed class Flag : JsonConverter<bool?>
+    {
+        public override bool HandleNull => true;
+
+        public override bool? Read(ref Utf8JsonReader reader, Type typeToConvert, JsonSerializerOptions options) =>
+            reader.TokenType is JsonTokenType.True or JsonTokenType.False ? reader.GetBoolean()
+                : throw new FormatException("An event field a record states is true or false, never null.");
+
+        public override void Write(Utf8JsonWriter writer, bool? value, JsonSerializerOptions options) =>
+            writer.WriteBooleanValue(value ?? throw new InvalidOperationException("A stated field is never null."));
+    }
+
+    internal sealed class Text : JsonConverter<string?>
+    {
+        public override bool HandleNull => true;
+
+        public override string? Read(ref Utf8JsonReader reader, Type typeToConvert, JsonSerializerOptions options) =>
+            reader.TokenType == JsonTokenType.String ? reader.GetString()
+                : throw new FormatException("An event field a record states is a string, never null.");
+
+        public override void Write(Utf8JsonWriter writer, string? value, JsonSerializerOptions options) =>
+            writer.WriteStringValue(value ?? throw new InvalidOperationException("A stated field is never null."));
+    }
 }
 /// <summary>
 /// What a custom fault handler knows: the fault, the trial number, the 1-based rule index in the definition, the
@@ -97,8 +150,10 @@ internal sealed class Schedule(Experiment experiment, int trial, bool enabled)
 internal sealed record Membership(Group Group, int Index);
 
 /// <summary>
-/// What exploration may place at one call, which its record does not show: whether another member of its gather could
-/// go first, the custom kinds its adapter offers, and whether it committed.
+/// What exploration may place at one call: whether another member of its gather could go first, the custom kinds its
+/// adapter offers, and whether it committed. A v3alpha1 record shows the gather (<see cref="TraceEvent.Gather"/>) and
+/// the commit (the <see cref="TraceEvent.Call"/> of a commit event); a v1 record shows neither, and no record shows the
+/// offers.
 /// </summary>
 internal sealed class CallFacts(bool concurrent, IReadOnlySet<string> offers)
 {
@@ -619,7 +674,7 @@ public sealed class Trial
         {
             EnsureActive();
             if (schedule.Calls == experiment.MaxCalls || events.Count > 2028) Stop();
-            Record("call", operation, agent);
+            Record("call", operation, agent, gather: concurrent);
             var call = new CallFacts(concurrent, (offers ?? FrozenSet<string>.Empty).Where(handlers.ContainsKey)
                 .ToFrozenSet(StringComparer.Ordinal));
             facts[events.Count] = call;
@@ -654,7 +709,7 @@ public sealed class Trial
     }
 
     private void Record(string kind, string name, string agent, int rule = 0, int call = 0, bool? stop = null,
-        string? exposure = null)
+        string? exposure = null, bool gather = false)
     {
         lock (events)
         {
@@ -666,6 +721,8 @@ public sealed class Trial
                     Stop = kind == "inject" ? stop : null,
                     Exposure = kind == "inject" ? exposure : null
                 }
+                : schedule.AtCommit && gather
+                ? new(events.Count + 1, kind, name, agent, rule) { Gather = true }
                 : new(events.Count + 1, kind, name, agent, rule));
         }
     }

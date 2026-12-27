@@ -295,6 +295,9 @@ public sealed record Run(string ApiVersion, string Name, string Target, string V
                 || (e.Kind == "inject") != (e.Exposure != null) || (e.Exposure != null && !Custom.Contains(e.Exposure))
                 || (e.Call is int named && (named < 1 || named >= e.Seq || row.Events[named - 1].Kind != "call")))
                 throw new FormatException("An injection or commit must name a call event.");
+            // Written only for a call inside a gather with another member.
+            if (e.Gather != null && (e.Kind != "call" || e.Gather != true))
+                throw new FormatException("A call states gather only when it was in one.");
             if (e.Kind == "inject" ? row.Arm == "control" || e.Rule < 1 || e.Rule > plan.Faults.Count : e.Rule != 0)
                 throw new FormatException("Invalid injection.");
             if (owed is { } due && (e.Kind != "inject" || e.Call != due.Call))
@@ -384,7 +387,8 @@ public sealed record Run(string ApiVersion, string Name, string Target, string V
         foreach (var e in row.Events)
         {
             if (e == null || e.Seq != ++sequence || e.Kind is not ("call" or "commit" or "inject" or "mark" or "note")
-                || (legacy && e.Kind == "note") || e.Call != null || e.Stop != null || e.Exposure != null)
+                || (legacy && e.Kind == "note") || e.Call != null || e.Stop != null || e.Exposure != null
+                || e.Gather != null)
                 throw new FormatException("Invalid event.");
             Experiment.ValidateLabel(e.Agent);
             Experiment.ValidateLabel(e.Name);

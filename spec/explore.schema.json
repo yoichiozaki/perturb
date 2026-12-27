@@ -51,13 +51,20 @@
       }
     }},
     "boundary":{"type":"object","additionalProperties":false,
-      "required":["kinds","baseline","calls","eligible","attempted","passed","violation","incomplete","exposed","omitted"],
-      "description":"v3alpha1 only: the space the search covered and what it left out. eligible = attempted + omitted.superset + omitted.budget + omitted.stopped; omitted.incompatible and omitted.varied are not eligible. A reader replays the search from kinds, baseline, calls and the candidates' verdicts and refuses a document whose counts, completeness, verdict or findings differ from the replay.",
+      "required":["kinds","baseline","extended","calls","eligible","attempted","passed","violation","incomplete","exposed","omitted"],
+      "description":"v3alpha1 only: the space the search covered and what it left out. eligible = attempted + omitted.superset + omitted.budget + omitted.stopped; omitted.incompatible and omitted.varied are not eligible. A reader replays the search from kinds, baseline, extended, calls and the candidates' verdicts and refuses a document whose sites, counts, completeness, verdict or findings differ from the replay.",
       "properties":{
         "kinds":{"type":"array","maxItems":64,"uniqueItems":true,"items":{"$ref":"#/$defs/label"},
           "description":"The registered custom kinds, in ordinal order: the effects an adapter may offer at a call."},
-        "baseline":{"type":"array","maxItems":2,"items":{"$ref":"run.schema.json#/$defs/row"},
-          "description":"The rows of the definition's first trial. Its control arm made the calls the search starts from."},
+        "baseline":{"type":"array","maxItems":200,"items":{"$ref":"run.schema.json#/$defs/row"},
+          "description":"Every row of the definition's run. Its control arms made the calls the search starts from."},
+        "extended":{"type":"array","maxItems":10000,"items":{
+          "type":"object","additionalProperties":false,"required":["after","rows"],
+          "description":"For each candidate the search extended when the definition has several trials, its rows of trials 2 to trials, in ascending after. Its treatment arms, with the first trial in its evidence, made the calls of that frontier.",
+          "properties":{
+            "after":{"type":"integer","minimum":1,"maximum":10000},
+            "rows":{"type":"array","minItems":2,"maxItems":198,"items":{"$ref":"run.schema.json#/$defs/row"}}
+          }}},
         "calls":{"type":"array","items":{
           "type":"object","additionalProperties":false,
           "required":["after","operation","agent","invocation","capability","committed","concurrent","offers"],
@@ -67,9 +74,9 @@
             "operation":{"$ref":"#/$defs/label"},"agent":{"$ref":"#/$defs/label"},
             "invocation":{"type":"integer","minimum":1,"maximum":256},
             "capability":{"enum":["read","write","call"]},
-            "committed":{"type":"boolean","description":"A write that committed in every arm; only there can response_loss act."},
-            "concurrent":{"type":"boolean","description":"Made inside a gather with another member in every arm; only there can defer act."},
-            "offers":{"type":"array","uniqueItems":true,"items":{"$ref":"#/$defs/label"},"description":"The registered kinds the adapter offered there in every arm, in ordinal order."}
+            "committed":{"type":"boolean","description":"A write that committed in every arm; only there can response_loss act. Readers derive it from the arms' commit events."},
+            "concurrent":{"type":"boolean","description":"Made inside a gather with another member in every arm; only there can defer act. Readers derive it from the arms' gather fields."},
+            "offers":{"type":"array","uniqueItems":true,"items":{"$ref":"#/$defs/label"},"description":"The registered kinds the adapter offered there in every arm, in ordinal order. A host declaration, like kinds: no record shows it."}
           }}},
         "eligible":{"type":"integer","minimum":0,"description":"Fault sets the search found that could act at their calls."},
         "attempted":{"type":"integer","minimum":0,"maximum":10000,"description":"The candidates that ran."},
@@ -99,11 +106,14 @@
     {"if":{"properties":{"apiVersion":{"const":"perturb.dev/v1"}}},
      "then":{"not":{"required":["boundary"]},"properties":{
        "design":{"properties":{"apiVersion":{"const":"perturb.dev/v1"}}},
-       "candidates":{"items":{"not":{"anyOf":[{"required":["exposures"]},{"required":["exposed"]}]},"properties":{"evidence":{"items":{"properties":{"events":{"items":{"not":{"anyOf":[{"required":["call"]},{"required":["stop"]},{"required":["exposure"]},{"required":["kind"],"properties":{"kind":{"const":"unknown"}}}]}}}}}}}}}
+       "candidates":{"items":{"not":{"anyOf":[{"required":["exposures"]},{"required":["exposed"]}]},"properties":{"evidence":{"items":{"properties":{"events":{"items":{"not":{"anyOf":[{"required":["call"]},{"required":["stop"]},{"required":["exposure"]},{"required":["gather"]},{"required":["kind"],"properties":{"kind":{"const":"unknown"}}}]}}}}}}}}}
      }},
      "else":{"required":["boundary"],"properties":{
        "design":{"properties":{"apiVersion":{"const":"perturb.dev/v3alpha1"}}},
-       "boundary":{"properties":{"baseline":{"items":{"properties":{"events":{"items":{"$ref":"run.schema.json#/$defs/attempt"}}}}}}},
+       "boundary":{"properties":{
+         "baseline":{"items":{"properties":{"events":{"items":{"$ref":"run.schema.json#/$defs/attempt"}}}}},
+         "extended":{"items":{"properties":{"rows":{"items":{"properties":{"events":{"items":{"$ref":"run.schema.json#/$defs/attempt"}}}}}}}}
+       }},
        "candidates":{"items":{"required":["exposures","exposed"],"properties":{"evidence":{"items":{"properties":{"events":{"items":{"$ref":"run.schema.json#/$defs/attempt"}}}}}}}}
      }}}
   ],

@@ -1,3 +1,4 @@
+using System.Collections.Frozen;
 using System.Text.Json;
 using System.Text.Json.Nodes;
 using System.Text.RegularExpressions;
@@ -16,9 +17,11 @@ public sealed partial record Exploration
     internal sealed record CandidateDocument(JsonElement[] Faults, string Verdict, Treatments Treatments,
         Exposure[] Exposures, int Exposed, string[] Issues, IReadOnlyList<Run.Row> Evidence);
 
-    internal sealed record BoundaryDocument(string[] Kinds, IReadOnlyList<Run.Row> Baseline, CallDocument[] Calls,
-        int Eligible, int Attempted,
+    internal sealed record BoundaryDocument(string[] Kinds, IReadOnlyList<Run.Row> Baseline,
+        ExtensionDocument[] Extended, CallDocument[] Calls, int Eligible, int Attempted,
         int Passed, int Violation, int Incomplete, int Exposed, OmittedDocument Omitted);
+
+    internal sealed record ExtensionDocument(int After, IReadOnlyList<Run.Row> Rows);
 
     internal sealed record CallDocument(int After, string Operation, string Agent, int Invocation, string Capability,
         bool Committed, bool Concurrent, string[] Offers);
@@ -35,17 +38,18 @@ public sealed partial record Exploration
     /// evidence must be a valid trace of its faults and agree with its verdict, treatments and exposures. The search is
     /// then replayed from the listed calls and the candidates' verdicts: the candidates must be the fault sets it
     /// proposes, in that order, and the boundary, completeness, verdict and findings must be the ones it derives. The
-    /// calls each frontier lists must be those its evidence shows: the baseline's control for the first, a passing
-    /// candidate's first treatment for the others.
+    /// calls each frontier lists must be those its arms made, with the gathers and commits their events show: the
+    /// definition's controls for the first, an extended candidate's treatments (its evidence and its later trials) for
+    /// the others. Only the registered kinds and the offers at each call are taken as the host declared them.
     /// </summary>
     /// <exception cref="FormatException">The document is not one the search could have written.</exception>
     public static Exploration Parse(ReadOnlySpan<byte> utf8)
     {
         if (utf8.Length > ByteLimit) throw new FormatException("Exploration exceeds 96 MiB.");
-        // Every object of a valid exploration takes at least 32 bytes; arrays are a few per candidate and one per
-        // searched call. Reject anything denser before decoding.
+        // Every object of a valid exploration takes at least 32 bytes; arrays are a few per candidate, one per searched
+        // call and two per row, which takes more than 64 bytes. Reject anything denser before decoding.
         if (utf8.Count((byte)'{') > utf8.Length / 32 + 64
-            || utf8.Count((byte)'[') > 8 * MaxBudget + 128 + utf8.Length / 128
+            || utf8.Count((byte)'[') > 8 * MaxBudget + 128 + utf8.Length / 32
             || utf8.Count((byte)',') > utf8.Length / 4 + 2 * MaxBudget + 64)
             throw new FormatException("Exploration has more entries than a valid one can have.");
         var root = JsonElement.Parse(utf8, new JsonDocumentOptions { MaxDepth = 16, AllowDuplicateProperties = false });
@@ -89,19 +93,29 @@ public sealed partial record Exploration
         Experiment.ValidateLabel(doc.Variant);
         if (doc.Depth is < 1 or > MaxDepth || doc.Budget is < 1 or > MaxBudget || !Verdicts.Contains(doc.Control))
             throw new FormatException("Invalid search settings.");
-        if (doc.Boundary.Baseline.Count > 2 || doc.Boundary.Baseline.Any(r => r is null || r.Trial != 1))
-            throw new FormatException("The baseline holds the arms of the definition's first trial.");
+        if (doc.Boundary.Baseline.Count > 200 || doc.Boundary.Baseline.Any(r => r is null))
+            throw new FormatException("Invalid baseline.");
         IReadOnlyList<Result> baseline = doc.Boundary.Baseline.Count == 0 ? [] : Run.FromRecord(new Run.Record(
-            Experiment.V3, plan.Name, plan.Target, doc.Variant, doc.Boundary.Baseline,
-            Experiment.Create(plan.Name, plan.Target, plan.Hypothesis, plan.Faults, plan.Checks, 1, plan.Seed,
-                plan.MaxCalls, named, plan.DeadlineMs, plan.ApiVersion).Definition(redact: true),
+            Experiment.V3, plan.Name, plan.Target, doc.Variant, doc.Boundary.Baseline, plan.Definition(redact: true),
             JsonElement.Parse("{}"))).Results;
-        string? shown = baseline.Count > 0 ? baseline[0].Outcome : null;
-        if ((doc.Control == "passed" && shown != "Passed") || (shown == "Failed" && doc.Control != "violation"))
-            throw new FormatException("The baseline must agree with the control's verdict.");
+        var controls = baseline.Where(r => r.Arm == "control").ToArray();
+        string control = controls.Any(r => r.Outcome == "Failed") ? "violation"
+            : controls.Length == plan.Trials && controls.All(r => r.Outcome == "Passed") ? "passed" : "incomplete";
+        if (doc.Control != control) throw new FormatException("The baseline must show the control's verdict.");
         if (doc.Candidates.Length > doc.Budget) throw new FormatException("More candidates than the budget.");
         var custom = kinds.ToHashSet(StringComparer.Ordinal);
         var candidates = doc.Candidates.Select(c => ReadCandidate(c, doc, plan, custom)).ToArray();
+
+        bool Extends(int n) => n == 0 ? control == "passed"
+            : n <= candidates.Length && candidates[n - 1].Verdict == "passed" && candidates[n - 1].Faults.Count < doc.Depth;
+
+        if (doc.Boundary.Extended.Length > doc.Budget) throw new FormatException("More extensions than the budget.");
+        var extended = doc.Boundary.Extended.Select(x => ReadExtension(x, doc, plan, candidates, custom, Extends))
+            .ToArray();
+        if (!extended.Select(x => x.After).SequenceEqual(Enumerable.Range(1, candidates.Length)
+                .Where(n => plan.Trials > 1 && Extends(n))))
+            throw new FormatException("The boundary holds the later trials of each candidate it extended, in order.");
+        var later = extended.ToDictionary(x => x.After, x => x.Rows);
         int listed = (doc.Budget + 1) * plan.MaxCalls;
         if (doc.Boundary.Calls.Length > listed || doc.Varied.Length > listed)
             throw new FormatException("More calls than the search can list.");
@@ -120,7 +134,7 @@ public sealed partial record Exploration
                 throw new FormatException("An operation has one capability.");
         // The runtime refuses replace off a read and response_loss off a write, and only a write commits or leaves its
         // effect unknown, so the faults and the evidence decide the capability of the operations they name.
-        var observed = baseline.Concat(candidates.SelectMany(c => c.Evidence));
+        var observed = baseline.Concat(candidates.SelectMany(c => c.Evidence)).Concat(extended.SelectMany(x => x.Rows));
         var namedFaults = plan.Faults.Concat(candidates.SelectMany(c => c.Faults)).ToArray();
         var writes = observed.SelectMany(r => r.Events).Where(e => e.Kind is "commit" or "unknown")
             .Select(e => e.Name).ToHashSet(StringComparer.Ordinal);
@@ -134,9 +148,6 @@ public sealed partial record Exploration
                 throw new FormatException("A call's capability must be the one its evidence shows.");
         }
 
-        bool Extends(int n) => n == 0 ? doc.Control == "passed"
-            : n <= candidates.Length && candidates[n - 1].Verdict == "passed" && candidates[n - 1].Faults.Count < doc.Depth;
-
         int[] afters = [.. calls.Select(c => c.After)];
         int[] variedAfters = [.. doc.Varied.Select(v => v.After)];
         if (!afters.SequenceEqual(afters.Order()) || !variedAfters.SequenceEqual(variedAfters.Order())
@@ -144,26 +155,29 @@ public sealed partial record Exploration
             throw new FormatException("Calls are listed after the control or a candidate that could extend, in order.");
         var sites = calls.GroupBy(c => c.After).ToDictionary(g => g.Key, g => g.ToArray());
         var others = doc.Varied.GroupBy(v => v.After).ToDictionary(g => g.Key, g => g.ToArray());
+        // Rebuild each frontier from the arms that made it: the definition's controls for the first, a candidate's
+        // treatments for the others. Their events show which calls committed and which were in a gather; only the
+        // offers, which no record shows, come from the listed calls.
         for (int n = 0; n <= candidates.Length; n++)
         {
-            var every = sites.GetValueOrDefault(n, []).Select(c => (c.Operation, c.Agent, c.Invocation)).ToArray();
-            var some = others.GetValueOrDefault(n, []).Select(v => (v.Operation, v.Agent, v.Invocation)).ToArray();
-            if (every.Concat(some).Distinct().Count() != every.Length + some.Length)
-                throw new FormatException("A call is listed once after each candidate.");
             if (!Extends(n)) continue;
-            var row = n == 0 ? baseline[0] : candidates[n - 1].Evidence.Single(r => r.Arm == "treatment");
-            var made = AfterLast(row);
-            var commits = row.Events.Where(e => e.Kind == "commit").Select(e => e.Call).ToHashSet();
-            var expected = every.ToHashSet();
-            var allowed = every.Concat(some).ToHashSet();
-            // With one trial the evidence holds every arm of the frontier, so it decides whether a site committed in
-            // every arm.
-            bool whole = plan.Trials == 1;
-            if (!made.Keys.Where(expected.Contains).SequenceEqual(every) || !made.Keys.All(allowed.Contains)
-                || sites.GetValueOrDefault(n, []).Any(c => (c.Committed || whole)
-                    && c.Committed != commits.Contains(made[(c.Operation, c.Agent, c.Invocation)])))
+            Result[] rows = n == 0 ? controls
+                : [.. candidates[n - 1].Evidence.Concat(later.GetValueOrDefault(n, [])).Where(r => r.Arm == "treatment")];
+            var listedSites = sites.GetValueOrDefault(n, []);
+            var offers = new Dictionary<(string, string, int), IReadOnlyList<string>>();
+            foreach (var c in listedSites) offers.TryAdd((c.Operation, c.Agent, c.Invocation), c.Offers);
+            var operations = new Dictionary<string, OperationKind>(StringComparer.Ordinal);
+            foreach (var e in rows.SelectMany(r => r.Events))
+                if (e.Kind == "call") operations[e.Name] = capabilities.GetValueOrDefault(e.Name, OperationKind.Call);
+            var (every, some) = Runner.Sites([.. rows.Select(r => new Runner.Arm(r, Shown(r, offers)))], operations);
+            if (!every.Select(s => SiteKey(n, s.Operation, s.Agent, s.Invocation, s.Capability, s.Committed,
+                    s.Concurrent, s.Offers.Order(StringComparer.Ordinal)))
+                .SequenceEqual(listedSites.Select(c => SiteKey(c.After, c.Operation, c.Agent, c.Invocation, c.Capability,
+                    c.Committed, c.Concurrent, c.Offers)))
+                || !some.Select(s => new VariedCall(n, s.Site.Operation, s.Site.Agent, s.Site.Invocation, s.Trials))
+                    .SequenceEqual(others.GetValueOrDefault(n, [])))
                 throw new FormatException(n == 0 ? "The calls listed after the control must be the ones it made."
-                    : $"The calls listed after candidate {n} must be the ones its evidence made.");
+                    : $"The calls listed after candidate {n} must be the ones its arms made.");
         }
 
         var search = new Runner.Search(Runner.Effects(plan, kinds));
@@ -194,7 +208,7 @@ public sealed partial record Exploration
         var exploration = new Exploration(plan, doc.Variant, doc.Depth, doc.Budget, doc.Control,
             Array.AsReadOnly(candidates), doc.Control == "passed" && pending == 0, Array.AsReadOnly(doc.Varied))
         {
-            Boundary = Runner.BoundaryOf(kinds, baseline, calls, candidates, search, doc.Varied.Length,
+            Boundary = Runner.BoundaryOf(kinds, baseline, extended, calls, candidates, search, doc.Varied.Length,
                 over ? pending : 0, over ? 0 : pending),
         };
         if (!JsonElement.DeepEquals(root, JsonElement.Parse(exploration.ToJson())))
@@ -203,19 +217,54 @@ public sealed partial record Exploration
         return exploration;
     }
 
-    // The calls a row made after its last injection, as (operation, agent, invocation), with the call's seq.
-    private static Dictionary<(string, string, int), int> AfterLast(Result row)
+    // What a v3alpha1 row shows about each of its calls, by seq: whether it was in a gather (TraceEvent.Gather) and
+    // whether it committed (the Call of a commit event). The offers at the k-th invocation of an operation by an agent
+    // are the host's declaration.
+    private static Dictionary<int, CallFacts> Shown(Result row,
+        Dictionary<(string, string, int), IReadOnlyList<string>> offers)
     {
-        int last = row.Events.Where(e => e.Kind == "inject").Select(e => e.Seq).DefaultIfEmpty(0).Max();
+        var commits = row.Events.Where(e => e.Kind == "commit").Select(e => e.Call).ToHashSet();
         var counts = new Dictionary<(string, string), int>();
-        var made = new Dictionary<(string, string, int), int>();
+        var facts = new Dictionary<int, CallFacts>();
         foreach (var e in row.Events)
         {
             if (e.Kind != "call") continue;
             int n = counts[(e.Name, e.Agent)] = counts.GetValueOrDefault((e.Name, e.Agent)) + 1;
-            if (e.Seq > last) made[(e.Name, e.Agent, n)] = e.Seq;
+            var offered = offers.TryGetValue((e.Name, e.Agent, n), out var kinds) ? kinds : [];
+            facts[e.Seq] = new CallFacts(e.Gather == true, offered.ToFrozenSet(StringComparer.Ordinal))
+            {
+                Committed = commits.Contains(e.Seq),
+            };
         }
-        return made;
+        return facts;
+    }
+
+    private static string SiteKey(int after, string operation, string agent, int invocation, OperationKind capability,
+        bool committed, bool concurrent, IEnumerable<string> offers) =>
+        $"{after} {operation} {agent} {invocation} {capability} {committed} {concurrent} {string.Join(' ', offers)}";
+
+    private static Extension ReadExtension(ExtensionDocument? x, Document doc, Experiment plan, Candidate[] candidates,
+        HashSet<string> custom, Func<int, bool> extends)
+    {
+        if (x is null || x.After is < 1 or > MaxBudget || plan.Trials == 1 || !extends(x.After))
+            throw new FormatException("Only a candidate the search extended has later trials.");
+        var candidate = candidates[x.After - 1];
+        if (x.Rows.Count > 2 * (plan.Trials - 1) || x.Rows.Any(r => r is null || r.Trial < 2 || r.Trial > plan.Trials))
+            throw new FormatException("Invalid later trials.");
+        var design = Experiment.Create(plan.Name, plan.Target, plan.Hypothesis, candidate.Faults, plan.Checks,
+            plan.Trials - 1, plan.Seed, plan.MaxCalls, custom, plan.DeadlineMs, plan.ApiVersion);
+        var record = Run.FromRecord(new Run.Record(Experiment.V3, plan.Name, plan.Target, doc.Variant,
+            [.. x.Rows.Select(r => r with { Trial = r.Trial - 1 })], design.Definition(redact: true),
+            JsonElement.Parse("{}")));
+        var rows = record.Results.Select(r => r with { Trial = r.Trial + 1 }).ToArray().AsReadOnly();
+        if (rows.Any(r => r.Outcome != "Passed"))
+            throw new FormatException("A candidate that passed passed in every trial.");
+        // The document now holds every arm of the candidate, so its exposures are what those arms show.
+        var arms = candidate.Evidence.Concat(rows).ToArray();
+        int size = candidate.Faults.Count;
+        if (!Runner.Exposures(arms, size).SequenceEqual(candidate.Exposures) || Runner.Exposed(arms, size) != candidate.Exposed)
+            throw new FormatException("A candidate's exposures must be the ones its arms show.");
+        return new Extension(x.After, rows);
     }
 
     private static Candidate ReadCandidate(CandidateDocument? c, Document doc, Experiment plan, HashSet<string> custom)
