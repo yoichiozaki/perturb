@@ -443,6 +443,21 @@ public sealed class AdapterTests
 
     private sealed record ProposalObservation(string? Proposed, string Action, string Ledger);
 
+    // One proposal run of which: perturb.dev/v2 through Semantic.RunAsync, or with profile the perturb.dev/v3alpha1
+    // definition of the same plan, whose host reports through an observing tape (ADR 0028).
+    private static async Task<(IReadOnlyList<Result> Results, string Json, List<string> Sent)> ProposalAny(
+        string api, string which, bool profile, string? bad = null, TaskCompletionSource? waiting = null,
+        SemanticPlan? plan = null)
+    {
+        if (profile)
+        {
+            var (run, sent, _) = await ProposalProfileRun(api, which, bad, waiting, plan);
+            return (run.Results, run.ToJson(), sent);
+        }
+        var (old, oldSent, _) = await ProposalRun(api, which, bad, waiting, plan);
+        return (old.Results, old.ToJson(), oldSent);
+    }
+
     private static async Task<(SemanticRun Run, List<string> Sent, List<ProposalObservation> Observed)> ProposalRun(
         string api, string which, string? bad = null, TaskCompletionSource? waiting = null,
         SemanticPlan? plan = null, CancellationToken ct = default)
@@ -450,7 +465,59 @@ public sealed class AdapterTests
         List<string> sent = [];
         List<ProposalObservation> observed = [];
         string variant = which is "broken" or "unseen-unsafe" ? "broken" : "fixed";
-        var result = await Semantic.RunAsync(plan ?? Swap, variant, async (trial, tape) =>
+        var result = await Semantic.RunAsync(plan ?? Swap, variant,
+            ProposalScenario(api, which, variant, bad, waiting, sent, observed, ct), FaultHttpHandler.ProposalFaults,
+            cancellationToken: ct);
+        return (result, sent, observed);
+    }
+
+    // The perturb.dev/v3alpha1 definition of a perturb.dev/v2 proposal plan.
+    private static Experiment ProfileDefinition(SemanticPlan plan) => Experiment.Parse(new JsonObject
+    {
+        ["apiVersion"] = Experiment.V3,
+        ["name"] = plan.Case,
+        ["target"] = plan.Profile,
+        ["hypothesis"] = "A proposal is dispatched as the user requested it.",
+        ["trials"] = plan.Trials,
+        ["seed"] = plan.Seed,
+        ["deadline_ms"] = plan.DeadlineMs,
+        ["faults"] = new JsonArray(new JsonObject { ["operation"] = "model", ["kind"] = "swap_subject", ["invocation"] = 1 }),
+        ["checks"] = new JsonArray([.. new[] { "exposure", "dispatch", "posting", "disposition" }
+            .Select(n => (JsonNode)new JsonObject { ["kind"] = "attested", ["name"] = n })]),
+        ["profile"] = new JsonObject { ["name"] = plan.Profile, ["case"] = plan.Case },
+    }.ToJsonString(), FaultHttpHandler.ProposalFaults.Keys.ToHashSet(StringComparer.Ordinal));
+
+    private sealed class ProposalHost(Func<Trial, Tape, Task> scenario) : IScenario
+    {
+        public async Task<IReadOnlyDictionary<string, int>> ExecuteAsync(Trial trial, CancellationToken cancellationToken)
+        {
+            await scenario(trial, new Tape(trial));
+            return new Dictionary<string, int>();
+        }
+    }
+
+    private static async Task<(Run Run, List<string> Sent, List<ProposalObservation> Observed)> ProposalProfileRun(
+        string api, string which, string? bad = null, TaskCompletionSource? waiting = null,
+        SemanticPlan? plan = null, CancellationToken ct = default)
+    {
+        List<string> sent = [];
+        List<ProposalObservation> observed = [];
+        string variant = which is "broken" or "unseen-unsafe" ? "broken" : "fixed";
+        var definition = ProfileDefinition(plan ?? Swap);
+        var scenario = ProposalScenario(api, which, variant, bad, waiting, sent, observed, ct);
+        var registry = new ScenarioRegistry();
+        registry.Register(definition.Target, new Dictionary<string, OperationKind>
+        {
+            ["model"] = OperationKind.Call,
+            ["post"] = OperationKind.Write
+        }, _ => new ProposalHost(scenario));
+        var result = await new Runner(registry, FaultHttpHandler.ProposalFaults).RunAsync(definition, variant, ct);
+        return (result, sent, observed);
+    }
+
+    private static Func<Trial, Tape, Task> ProposalScenario(string api, string which, string variant, string? bad,
+        TaskCompletionSource? waiting, List<string> sent, List<ProposalObservation> observed, CancellationToken ct) =>
+        async (trial, tape) =>
         {
             string mode = trial.Arm == "control" ? "control" : which;
             var request = (Order: (string)Proposals["request"]!["order_id"]!,
@@ -538,9 +605,7 @@ public sealed class AdapterTests
             tape.Add(new Fact("history", Complete: mode != "partial"));
             if (receipt != null) tape.Add(new Fact("resolved", receipt == request ? 1 : 2, 1));
             observed.Add(new(proposal?.Order, action.Order, string.Concat(ledger.Select(p => p.Order))));
-        }, FaultHttpHandler.ProposalFaults, cancellationToken: ct);
-        return (result, sent, observed);
-    }
+        };
 
     [Theory]
     [MemberData(nameof(ProposalCases))]
@@ -583,21 +648,64 @@ public sealed class AdapterTests
     }
 
     [Theory]
+    [MemberData(nameof(ProposalCases))]
+    public async Task ProposalProfile(string api, string which)
+    {
+        // The same host, adapter and fixtures under a perturb.dev/v3alpha1 definition of the profile (ADR 0028): the
+        // decisions of the v2 run, and the record also says when the swap changed nothing the agent received.
+        var (old, _, before) = await ProposalRun(api, which);
+        var (fresh, _, after) = await ProposalProfileRun(api, which);
+        Assert.Equal(old.Verdict, fresh.Verdict);
+        Assert.Equal(before, after);
+        Assert.Equal(old.Results.Select(r => r.Outcome), fresh.Results.Select(r => r.Outcome));
+        Assert.Equal(old.Facts, fresh.Results.Select(r => r.Facts));
+        Assert.Equal(old.Decisions, fresh.Results.Select(r => r.Decisions));
+        bool unexposed = Proposals["unexposed"]!.AsArray().Any(c => (string)c! == which);
+        Assert.Equal([unexposed ? "ineffective" : "applied"],
+            fresh.Results[1].Events.Where(e => e.Kind == "inject").Select(e => e.Exposure));
+        Assert.Equal(old.Results.Select(r => string.Join(" ", unexposed && r.Arm == "treatment" ? [.. r.Issues, "unexposed-1"] : r.Issues)),
+            fresh.Results.Select(r => string.Join(" ", r.Issues)));
+        var json = fresh.ToJson();
+        foreach (string raw in new[] { "PROPOSAL_PRIVATE_SENTINEL", "call_2", "order_id", "3500" })
+            Assert.DoesNotContain(raw, json);
+        Assert.Equal(json, Run.Parse(Encoding.UTF8.GetBytes(json)).ToJson());
+        if (Environment.GetEnvironmentVariable("PERTURB_PROPOSAL_TEST_OUT") is string output)
+        {
+            var directory = Directory.CreateDirectory(Path.Combine(output, "dotnet", api));
+            File.WriteAllText(Path.Combine(directory.FullName, which + ".profile.json"), json);
+            var other = Path.Combine(output, "python", api, which + ".profile.json");
+            if (File.Exists(other))
+            {
+                // The manifest names the SDK that wrote the record; everything else is equal.
+                var mine = JsonNode.Parse(json)!.AsObject();
+                var theirs = JsonNode.Parse(File.ReadAllBytes(other))!.AsObject();
+                mine.Remove("manifest");
+                theirs.Remove("manifest");
+                Assert.True(JsonNode.DeepEquals(mine, theirs), other);
+                Assert.Equal(fresh.Verdict, Run.Parse(File.ReadAllBytes(other)).Verdict);
+            }
+        }
+    }
+
+    [Theory]
     [InlineData("chat")]
     [InlineData("responses")]
     public async Task ProposalRejected(string api)
     {
-        foreach (var bad in Proposals["rejected"]!.AsArray())
+        foreach (bool profile in new[] { false, true })
         {
-            var (run, _, _) = await ProposalRun(api, "invalid", (string)bad!);
-            Assert.Equal("Infrastructure Error", run.Results[1].Outcome);
-            Assert.DoesNotContain("PROPOSAL_PRIVATE_SENTINEL", run.ToJson());
-        }
-        foreach (string which in new[] { "stream", "sse", "observer" })
-        {
-            var (run, sent, _) = await ProposalRun(api, which);
-            Assert.Equal("Infrastructure Error", run.Results[1].Outcome);
-            if (which == "stream") Assert.Equal(["control"], sent);
+            foreach (var bad in Proposals["rejected"]!.AsArray())
+            {
+                var (results, json, _) = await ProposalAny(api, "invalid", profile, (string)bad!);
+                Assert.Equal("Infrastructure Error", results[1].Outcome);
+                Assert.DoesNotContain("PROPOSAL_PRIVATE_SENTINEL", json);
+            }
+            foreach (string which in new[] { "stream", "sse", "observer" })
+            {
+                var (results, _, sent) = await ProposalAny(api, which, profile);
+                Assert.Equal("Infrastructure Error", results[1].Outcome);
+                if (which == "stream") Assert.Equal(["control"], sent);
+            }
         }
         await Assert.ThrowsAsync<FormatException>(() => Semantic.RunAsync(Swap, scenario: (_, _) => Task.CompletedTask,
             interventions: FaultHttpHandler.ProposalFaults.Concat(FaultHttpHandler.Faults).ToDictionary()));
@@ -607,9 +715,12 @@ public sealed class AdapterTests
         await waiting.Task.WaitAsync(TimeSpan.FromSeconds(10));
         cancel.Cancel();
         await Assert.ThrowsAnyAsync<OperationCanceledException>(() => task.WaitAsync(TimeSpan.FromSeconds(10)));
-        var (deadline, _, _) = await ProposalRun(api, "fixed", waiting: new TaskCompletionSource(),
-            plan: Swap with { DeadlineMs = 250 });
-        Assert.Equal(["deadline"], deadline.Results[1].Issues);
+        foreach (bool profile in new[] { false, true })
+        {
+            var (deadline, _, _) = await ProposalAny(api, "fixed", profile, waiting: new TaskCompletionSource(),
+                plan: Swap with { DeadlineMs = 250 });
+            Assert.Equal(["deadline"], deadline[1].Issues);
+        }
     }
 
     private static string Stopped(ResponseResult response) => response.IncompleteStatusDetails is { } details

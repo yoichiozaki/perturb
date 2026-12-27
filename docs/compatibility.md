@@ -111,9 +111,9 @@ Public API changes: Python `Experiment.sampling`, `tolerance` and `confidence` (
 
 ### Semantic profiles (unreleased)
 
-`v1` definitions and records do not change; the schemas and both parsers refuse `profile` and `attested` checks outside `v3alpha1`. `v2` plans, records, searches and the `semantic` commands do not change, and their readers decide each case with the same evaluator as before. That evaluator now also refuses a treatment whose first call of the profile's read is not followed by the case's injection, which no runtime writes ([ADR 0028](adr/0028-semantic-profiles.md)). A `v3alpha1` definition that names a profile writes `facts` and `decisions` in every row, and a decision's `reason` is then the profile's label; `run.schema.json` keeps the closed list of reasons for every other design. Pools and comparisons refuse to mix a `v2` record with a `v3alpha1` one, as before.
+`v1` definitions and records do not change; the schemas and both parsers refuse `profile` and `attested` checks outside `v3alpha1`. `v2` plans, records, searches and the `semantic` commands do not change, and their readers decide each case with the same evaluator as before. That evaluator now also refuses a treatment whose first call of the profile's operation is not followed by the case's injection, which no runtime writes, for `proposal.v1` too ([ADR 0028](adr/0028-semantic-profiles.md)). A `v3alpha1` definition that names a profile writes `facts` and `decisions` in every row, and a decision's `reason` is then the profile's label; `run.schema.json` keeps the closed list of reasons for every other design. Pools and comparisons refuse to mix a `v2` record with a `v3alpha1` one, as before.
 
-Public API changes, all additive: Python `ProfileCase`, `Experiment.profile` (the last field) and the keyword `control` of `evaluate`; C# `ProfileCase` and `Experiment.Profile`.
+Public API changes, all additive: Python `ProfileCase`, `Experiment.profile` (the last field), the keyword `control` of `evaluate`, and `Tape(session)` without `validate`, a tape that reports to the arm's row; C# `ProfileCase`, `Experiment.Profile` and the public constructor `Tape(Trial)`. A `v3alpha1` definition of `proposal.v1` parses only with `swap_subject` registered, like any custom kind.
 
 ## Migrating from 0.1.0
 

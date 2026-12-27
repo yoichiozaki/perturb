@@ -41,8 +41,8 @@ public sealed partial class ScenarioRegistry
             ["status"] = OperationKind.Read
         }, variant => new RefundScenario(variant));
         RegisterAdditional(registry);
-        // A profile's built-in simulation runs a definition that names the profile (ADR 0028).
-        foreach (string profile in Semantic.Profiles)
+        // A profile's built-in simulation runs a definition that names the profile (ADR 0028). A proposal has none.
+        foreach (string profile in Semantic.Profiles.Where(p => Semantic.Resolve(p).Simulate != null))
             registry.Register(profile, Semantic.Resolve(profile).Operations, variant => new Semantic.Profiled(profile, variant));
         foreach (string name in registry.targets.Keys.ToArray())
             registry.targets[name] = registry.targets[name] with { BuiltIn = true };

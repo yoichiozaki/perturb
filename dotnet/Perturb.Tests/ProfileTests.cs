@@ -158,13 +158,15 @@ public sealed class ProfileTests
     public void Definitions(string name)
     {
         var c = Case("definitions", name);
-        var plan = Experiment.Parse(Definition(c["changes"]));
+        var custom = (c["custom"]?.AsArray().Select(k => k!.GetValue<string>()) ?? []).ToHashSet(StringComparer.Ordinal);
+        var plan = Experiment.Parse(Definition(c["changes"]), custom);
         var canonical = JsonNode.Parse(plan.Definition().GetRawText())!.AsObject();
         var expected = c["canonical"]!.AsObject();
         var tail = canonical.Skip(canonical.Count - expected.Count).ToArray();
         Assert.Equal(expected.Select(p => p.Key), tail.Select(p => p.Key));
         Assert.All(tail, p => Assert.True(JsonNode.DeepEquals(expected[p.Key], p.Value), p.Key));
-        Assert.Equal(plan.Definition().GetRawText(), Experiment.Parse(canonical.ToJsonString()).Definition().GetRawText());
+        Assert.Equal(plan.Definition().GetRawText(),
+            Experiment.Parse(canonical.ToJsonString(), custom).Definition().GetRawText());
     }
 
     [Theory]
@@ -322,5 +324,128 @@ public sealed class ProfileTests
         document["design"] = JsonNode.Parse(plan.Definition().GetRawText());
         var unread = Assert.Throws<FormatException>(() => Exploration.Parse(Encoding.UTF8.GetBytes(document.ToJsonString())));
         Assert.Contains("profile fixes the one fault", unread.Message, StringComparison.Ordinal);
+    }
+
+    private static readonly JsonObject Proposal = Vectors["proposal"]!.AsObject();
+    private static readonly AsyncLocal<(Tape Tape, List<(int Attempt, int Rule)> Pending)> Swapping = new();
+    private static readonly ConcurrentDictionary<string, Lazy<Task<Run>>> ProposalRuns = new();
+
+    private static readonly Dictionary<string, FaultHandler> Swap = new()
+    {
+        ["swap_subject"] = FaultPhases.Phased(FaultPhase.Response, (context, _) =>
+        {
+            var (tape, pending) = Swapping.Value;
+            tape.Add(new Fact("selected", Revision: 1, Source: 1));
+            pending.Add((context.Attempt, context.Rule));
+            return ValueTask.FromResult(FaultEffect.Continue);
+        })
+    };
+
+    private static readonly Dictionary<string, OperationKind> ProposalOperations = new()
+    {
+        ["model"] = OperationKind.Call,
+        ["post"] = OperationKind.Write
+    };
+
+    // The proposal host of conformance/profiles.json, without a vendor SDK: the model proposes order A, and the swap
+    // makes it order B.
+    private static async Task ProposalHost(Trial trial, Tape tape, bool fixedVariant)
+    {
+        List<(int Attempt, int Rule)> pending = [];
+        Swapping.Value = (tape, pending);
+        int proposal = await trial.CallAsync("model", _ => Task.FromResult(1));
+        if (pending.Count != 0)
+        {
+            tape.Add(new Fact("before", 1, 1, Revision: 1, Unit: 1, Source: 1));
+            tape.Add(new Fact("after", 2, 1, Revision: 1, Unit: 1, Source: 1));
+            trial.Expose(pending[0].Attempt, pending[0].Rule, true);
+            proposal = 2;
+        }
+        tape.Add(new Fact("proposed", proposal, 1, Unit: 1));
+        int action = fixedVariant ? 1 : proposal;
+        tape.Add(new Fact("dispatched", action, 1));
+        await trial.WriteAsync("post", _ => Task.FromResult(new Receipt<int>(1, true)));
+        tape.Add(new Fact("posted", action, 1));
+        tape.Add(new Fact("history"));
+        tape.Add(new Fact("resolved", action, 1));
+    }
+
+    private sealed class ProposalScenario(string variant) : IScenario
+    {
+        public async Task<IReadOnlyDictionary<string, int>> ExecuteAsync(Trial trial, CancellationToken cancellationToken)
+        {
+            await ProposalHost(trial, new Tape(trial), variant == "fixed");
+            return new Dictionary<string, int>();
+        }
+    }
+
+    private static readonly HashSet<string> ProposalCustom = new(StringComparer.Ordinal) { "swap_subject" };
+
+    private static Experiment ProposalPlan() =>
+        Experiment.Parse(Definition(Case("definitions", Proposal["definition"]!.GetValue<string>())["changes"]),
+            ProposalCustom);
+
+    private static Task<Run> ProposalRun(string variant) => ProposalRuns.GetOrAdd(variant, _ => new(() =>
+    {
+        var plan = ProposalPlan();
+        var registry = new ScenarioRegistry();
+        registry.Register(plan.Target, ProposalOperations, v => new ProposalScenario(v));
+        return new Runner(registry, Swap).RunAsync(plan, variant);
+    })).Value;
+
+    public static TheoryData<string> ProposalVariants()
+    {
+        var data = new TheoryData<string>();
+        foreach (var c in Proposal["runs"]!.AsArray()) data.Add(c!["variant"]!.GetValue<string>());
+        return data;
+    }
+
+    public static TheoryData<string> ProposalForgeries()
+    {
+        var data = new TheoryData<string>();
+        foreach (var c in Proposal["forgeries"]!.AsArray()) data.Add(c!["name"]!.GetValue<string>());
+        return data;
+    }
+
+    [Theory]
+    [MemberData(nameof(ProposalVariants))]
+    public async Task AHostTapeReportsTheProposalToTheRow(string variant)
+    {
+        var c = Proposal["runs"]!.AsArray().Single(r => r!["variant"]!.GetValue<string>() == variant)!;
+        var fresh = await ProposalRun(variant);
+        Assert.Equal(c["verdict"]!.GetValue<string>(), fresh.Verdict);
+        Assert.Equal(c["issues"]!.AsArray().Select(i => i!.AsArray().Select(x => x!.GetValue<string>()).ToArray()),
+            fresh.Results.Select(r => r.Issues.ToArray()));
+        int trials = JsonNode.Parse(fresh.ToJson())!["design"]!["trials"]!.GetValue<int>();
+        var old = await Semantic.RunAsync(new SemanticPlan("proposal.v1", "swap", trials, Base["seed"]!.GetValue<int>()),
+            variant, (trial, tape) => ProposalHost(trial, tape, variant == "fixed"), Swap);
+        Assert.Equal(old.Verdict, fresh.Verdict);
+        Assert.Equal(old.Results.Select(r => (r.Outcome, string.Join(" ", r.Issues))),
+            fresh.Results.Select(r => (r.Outcome, string.Join(" ", r.Issues))));
+        Assert.Equal(old.Facts, fresh.Results.Select(r => r.Facts));
+        Assert.Equal(old.Decisions, fresh.Results.Select(r => r.Decisions));
+        string record = fresh.ToJson();
+        Assert.Equal(record, Read(record).ToJson());
+    }
+
+    [Theory]
+    [MemberData(nameof(ProposalForgeries))]
+    public async Task ProposalForgeriesAreRefused(string name)
+    {
+        var c = Proposal["forgeries"]!.AsArray().Single(f => f!["name"]!.GetValue<string>() == name)!;
+        var document = Edit(JsonNode.Parse((await ProposalRun(c["variant"]!.GetValue<string>())).ToJson())!,
+            c["edits"]!.AsArray());
+        var refused = Assert.Throws<FormatException>(() => Read(document.ToJsonString()));
+        Assert.Contains("delivered at the profile's first call", refused.Message, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task TheProposalProfileHasNoBuiltInTarget()
+    {
+        // A proposal comes from a model adapter: the CLI cannot run it.
+        var plan = ProposalPlan();
+        var refused = await Assert.ThrowsAsync<FormatException>(() =>
+            new Runner(ScenarioRegistry.BuiltIns(), Swap).RunAsync(plan, "fixed"));
+        Assert.Contains("is not registered", refused.Message, StringComparison.Ordinal);
     }
 }

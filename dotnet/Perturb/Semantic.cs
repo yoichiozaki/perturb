@@ -43,9 +43,9 @@ public static class Semantic
 {
     internal const string Version = "perturb.dev/v2";
 
-    // The profiles a perturb.dev/v3alpha1 definition can name (ADR 0028). A proposal arrives through a model adapter,
-    // which does not report to a v3alpha1 row yet.
-    internal static readonly string[] Profiles = ["refund.v1", "policy.v1", "authority.v1"];
+    // The profiles a perturb.dev/v3alpha1 definition can name (ADR 0028). A proposal has no built-in simulation: a model
+    // host reports it through an observing tape.
+    internal static readonly string[] Profiles = ["refund.v1", "policy.v1", "authority.v1", "proposal.v1"];
 
     /// <summary>
     /// The one rule that delivers a case: a replaced label on the profile's first read, or the swapped subject of the
@@ -73,10 +73,11 @@ public static class Semantic
         }
         var read = events.FirstOrDefault(e => e.Kind == "call" && e.Name == spec.Operation);
         var delivery = read?.Seq + (control == null ? 0 : 1);
-        if (delivery is int at && control != null && profile != "proposal.v1")
+        if (delivery is int at && control != null)
         {
             // The case's one rule acts on the first call of the operation, so its injection is the next event, and in
-            // v3alpha1 it names that call.
+            // v3alpha1 it names that call. A custom kind's injection is recorded before the call's action runs, so this
+            // holds for the proposal's swap even if the call then fails.
             var hit = at <= events.Count ? events[at - 1] : null;
             if (hit is not { Kind: "inject", Rule: 1 } || (hit.Call ?? 0) != 0 && hit.Call != read!.Seq)
                 throw new FormatException("The case must be delivered at the profile's first call.");

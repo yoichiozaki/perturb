@@ -503,9 +503,6 @@ class _Profile:
 # Registered by the semantic modules when the package is imported. Their
 # simulations need the engine, which the model cannot import.
 _PROFILES: dict[str, _Profile] = {}
-# A proposal arrives through a model adapter, which does not report to a
-# v3alpha1 row yet.
-_HOSTED = frozenset({"proposal.v1"})
 
 
 def _profile_case(
@@ -533,8 +530,8 @@ def _profile_case(
     d = _fields(obj["profile"], "name case")
     name, case = label(d["name"]), label(d["case"])
     spec = _PROFILES.get(name)
-    if spec is None or name in _HOSTED:
-        known = ", ".join(sorted(set(_PROFILES) - _HOSTED))
+    if spec is None:
+        known = ", ".join(sorted(_PROFILES))
         raise ValueError(f"Use one of the profiles {known}, not {name!r}")
     if case not in spec.cases:
         raise ValueError(f"Profile {name} has no case {case!r}")

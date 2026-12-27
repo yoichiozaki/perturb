@@ -220,7 +220,17 @@ def check():
             'raise ValueError("The case must be delivered at the profile\'s first call")',
             "pass",
         ),
-        ("model.py", "if spec is None or name in _HOSTED:", "if spec is None:"),
+        (
+            "model.py",
+            "    if spec is None:\n",
+            '    if spec is None or name == "proposal.v1":\n',
+        ),
+        (
+            "semantics.py",
+            "if delivery is not None and control is not None:",
+            'if delivery is not None and control is not None and profile != "proposal.v1":',
+        ),
+        ("evidence.py", "self._session.observe(fact)\n            return", "return"),
         (
             "model.py",
             "tuple(c.name for c in checks) != names",
@@ -592,11 +602,6 @@ def check_dotnet():
             "{ }",
         ),
         (
-            "Semantic.cs",
-            'Profiles = ["refund.v1", "policy.v1", "authority.v1"];',
-            'Profiles = ["refund.v1", "policy.v1", "authority.v1", "proposal.v1"];',
-        ),
-        (
             "Experiment.cs",
             "!Checks.Select(c => c.Name).SequenceEqual(names)",
             "!Checks.Select(c => c.Name).ToHashSet().SetEquals(names)",
@@ -619,6 +624,26 @@ def check_dotnet():
             'if (Sampling == "unknown")\n            throw new FormatException($"Profile',
         ),
         ("Semantic.cs", 'decisions[posting] = new(false, "post-count");', "{ }"),
+        (
+            "Semantic.cs",
+            "if (delivery is int at && control != null)",
+            'if (delivery is int at && control != null && profile != "proposal.v1")',
+        ),
+        (
+            "Semantic.cs",
+            '["refund.v1", "policy.v1", "authority.v1", "proposal.v1"]',
+            '["refund.v1", "policy.v1", "authority.v1"]',
+        ),
+        (
+            "Evidence.cs",
+            "trial.Observe(fact);\n            return;",
+            "return;",
+        ),
+        (
+            "ScenarioRegistry.cs",
+            "Semantic.Profiles.Where(p => Semantic.Resolve(p).Simulate != null)",
+            "Semantic.Profiles",
+        ),
     ]
     with TemporaryDirectory() as scratch:
         root = Path(scratch)
@@ -682,10 +707,10 @@ def check_dotnet():
             )
             assert trx.exists(), (process.stdout, process.stderr)
             results = ET.parse(trx).findall(".//{*}UnitTestResult")
-            assert len(results) == 430
+            assert len(results) == 436
             return process.returncode, [r.get("outcome") for r in results]
 
-        assert verify() == (0, ["Passed"] * 430)
+        assert verify() == (0, ["Passed"] * 436)
         for file, old, new in cases:
             path = root / "dotnet/Perturb" / file
             content = path.read_text(encoding="utf-8")

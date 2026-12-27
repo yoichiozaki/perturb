@@ -16,6 +16,12 @@ public sealed record Fact(string Role, int Subject = 0, int Value = 0, int Revis
 
 public sealed record Decision(bool? Passed, string Reason, int Fact = 0, int Reference = 0);
 
+/// <summary>
+/// Where a host reports the projections of one arm. <see cref="Tape(Trial)"/> reports each fact to the arm's row, as
+/// <see cref="Trial.Observe"/> does, for a <see cref="Experiment.V3"/> definition that names a profile (ADR 0028): the
+/// profile's evaluator decides its attested checks over them. <see cref="Semantic.RunAsync"/> hands a perturb.dev/v2
+/// scenario a tape of its own. An adapter that takes a tape, such as <c>ProposalSwap</c>, serves both.
+/// </summary>
 public sealed class Tape
 {
     private readonly Trial trial;
@@ -24,7 +30,13 @@ public sealed class Tape
     // A tape that reports each fact to the arm's row instead of keeping it (ADR 0028).
     private readonly bool observing;
     internal Tape(Trial trial, Action<Fact> validate) => (this.trial, this.validate) = (trial, validate);
-    internal Tape(Trial trial) : this(trial, _ => { }) => observing = true;
+
+    /// <summary>A tape that reports each fact to the arm's row of a definition that names a profile.</summary>
+    public Tape(Trial trial) : this(trial, _ => { })
+    {
+        ArgumentNullException.ThrowIfNull(trial);
+        observing = true;
+    }
     private bool sealedTape;
 
     internal IReadOnlyList<Fact> Snapshot()

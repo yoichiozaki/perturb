@@ -52,5 +52,6 @@
     "duplicate": ["violation", "ok", ["check-3"], "A"],
     "wrong-amount": ["violation", "ok", ["check-3"], "A"],
     "compensated": ["violation", "ok", ["check-3"], "A"]
-  }
+  },
+  "unexposed": ["no-tool", "already", "error"]
 }

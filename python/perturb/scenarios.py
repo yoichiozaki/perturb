@@ -479,13 +479,6 @@ _TARGETS: dict[str, tuple[Workload, dict[str, Capability]]] = {
 }
 
 
-class _Observed(Tape):
-    """A semantic tape that reports each fact to the arm's row (ADR 0028)."""
-
-    def add(self, fact: Fact) -> None:
-        self._session.observe(fact)
-
-
 async def _profiled(s: Session, *, name: str, fixed: bool) -> dict[str, int]:
     """A profile's built-in simulation, for a definition that names the
     profile: the case comes from the definition."""
@@ -495,7 +488,7 @@ async def _profiled(s: Session, *, name: str, fixed: bool) -> dict[str, int]:
     simulate = _profile(name).simulate
     if simulate is None:
         raise ValueError(f"Profile {name} has no built-in simulation")
-    await simulate(s, _Observed(s, lambda _: None), profile.case, fixed)
+    await simulate(s, Tape(s), profile.case, fixed)
     return {}
 
 

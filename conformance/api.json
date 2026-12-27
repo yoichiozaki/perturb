@@ -402,6 +402,7 @@
     "Perturb.Statistics.System.String ToJson()",
     "Perturb.Statistics.Void .ctor(Int32, Int32, Int32, Int32, Int32, Int32, Int32, System.Nullable`1[System.Double], System.Collections.Generic.IReadOnlyList`1[System.Double]) Planned,Treated,Suppressed,Evaluated,Failed,Excluded,Distinct,FailureRate,Wilson95",
     "Perturb.Statistics: System.Object System.IEquatable`1[Perturb.Statistics]",
+    "Perturb.Tape.Void .ctor(Perturb.Trial) trial",
     "Perturb.Tape.Void Add(Perturb.Fact) fact",
     "Perturb.Tape: System.Object ",
     "Perturb.TraceEvent.Int32 Rule read:True write:True",

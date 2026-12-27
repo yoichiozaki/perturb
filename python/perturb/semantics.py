@@ -174,9 +174,11 @@ def _decide(
         previous = fact.anchor
     calls = [e.seq for e in events if e.kind == "call" and e.name == spec.operation]
     delivery = calls[0] + int(control is not None) if calls else None
-    if delivery is not None and control is not None and profile != "proposal.v1":
+    if delivery is not None and control is not None:
         # The case's one rule acts on the first call of the operation, so its
-        # injection is the next event, and in v3alpha1 it names that call.
+        # injection is the next event, and in v3alpha1 it names that call. A
+        # custom kind's injection is recorded before the call's action runs,
+        # so this holds for the proposal's swap even if the call then fails.
         hit = events[delivery - 1] if delivery <= len(events) else None
         if (
             hit is None

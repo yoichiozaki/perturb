@@ -135,9 +135,9 @@ The kill criterion fires.
   and a record is verified against the evaluator of the reader's version.
 - **Profiles are not data.** A domain added as a profile is code in both
   SDKs. A team that wants to write its own domain uses `count` and `permits`.
-- **Proposal waits.** `proposal.v1` arrives through the model adapter's
-  intervention, whose tape does not report to a `v3alpha1` row yet. Both
-  parsers refuse it until the adapters report facts (#35, slice B2).
+- **Proposal comes from a host.** `proposal.v1` has no built-in simulation;
+  its facts come from the model adapter's intervention. Slice B1 refused it,
+  and slice B2 admits it (see the amendment below).
 - **The pairing is visible only when controls differ.** Scripted simulations
   give every control the same facts, so only a forged record, in which the
   first control took another route, shows which control a treatment was
@@ -147,3 +147,56 @@ The kill criterion fires.
   the case; only the SDKs refuse those.
 - **The host attests its facts**, as in ADR 0026: a reader cannot tell a fact
   the system of record never held.
+
+## Amendment: the proposal reports through its adapter (#35, slice B2)
+
+Slice B1 refused `proposal.v1`. Its facts come from the model adapter's
+`ProposalSwap`, and that adapter wrote only to the tape that `run_semantic`
+hands a `v2` scenario. Slice B2 lets the same adapter report to a `v3alpha1`
+row:
+
+- **A tape over the row.** `Tape(session)` / `new Tape(trial)` is public. It
+  reports each fact as `session.observe` / `trial.Observe` does, so an
+  adapter that takes a tape serves both versions unchanged. The built-in
+  profile targets use it too.
+- **The fourth profile.** `N` may be `proposal.v1`, whose one case is `swap`.
+  - Its one rule is the host's `swap_subject` on `model`, at invocation 1,
+    without a `value`. Parsing the definition needs the custom kind
+    registered, as for every custom kind, and running it needs the adapter's
+    intervention (`PROPOSAL_INTERVENTIONS`, `FaultHttpHandler.ProposalFaults`).
+  - Its operations are `model` (a call) and `post` (a write).
+  - Its checks are `exposure`, `dispatch`, `posting` and `disposition`.
+  - There is no built-in target: the CLI cannot run a proposal definition,
+    and `replay` verifies its records.
+- **The delivery rule holds for every profile.** Slice B1 excused the
+  proposal from the rule that the treatment's injection follows the profile's
+  first call, in case a response-phase swap never fires. It always fires: the
+  engine records a custom kind's injection right after the call, before its
+  action runs, so even a model call that then fails has one.
+  - All 26 `v2` proposal records of the adapter tests already satisfy the
+    rule.
+  - It now applies to `v2` proposal records too, so only a forged record
+    fails it.
+- **What `v3alpha1` adds.** The adapter reports whether the swap changed the
+  response, and the record keeps that exposure.
+  - The exposure is `ineffective` in three cases: the model proposed no
+    refund (`no-tool`), it already proposed B (`already`), or it answered with
+    an error (`error`).
+  - Those treatments add `unexposed-1` to the issues of the `v2` record.
+  - On all 13 cases through both model APIs, the verdict, outcomes, facts,
+    decisions and the host's own observations are those of `v2`.
+
+Consequences:
+
+- [`conformance/profiles.json`](../../conformance/profiles.json) adds:
+  - the definition `proposal-swap`, with its custom kind;
+  - two refused definitions: `proposal-unregistered`, which lacks the custom
+    kind and which only the SDKs can refuse, and `proposal-fault-replaced`;
+  - a proposal host without a vendor SDK, with its two runs and a forged
+    record. The forgery slips a `mark` between the model call and the swap,
+    and only the delivery rule refuses it.
+- `conformance/adapters.py` checks the `v3alpha1` records of the 26 adapter
+  cases:
+  - they are identical across the SDKs;
+  - they are valid against the schemas;
+  - each CLI replays the other SDK's record line for line.

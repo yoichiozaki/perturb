@@ -13,6 +13,7 @@ from tempfile import TemporaryDirectory
 from jsonschema import Draft202012Validator
 from perturb import SemanticRun
 from perturb.reporting import exit_code, read_record, report
+from referencing import Registry, Resource
 
 ROOT = Path(__file__).resolve().parents[1]
 OUT = ROOT / "artifacts/integrations"
@@ -142,7 +143,12 @@ def delivered_replies(python, native, output, *, focused=False):
 
 
 def adapter_tests(tests, output):
-    """The .NET proposal tests replay Python's records. Replay theirs here."""
+    """The .NET proposal tests replay Python's records. Replay theirs here.
+
+    The tests also run each case under a perturb.dev/v3alpha1 definition of the
+    profile (ADR 0028). Those records must be identical across the SDKs and
+    valid, and each CLI must replay the other SDK's record line for line.
+    """
     subprocess.run(
         ["dotnet", "test", tests, "-c", "Release", "--no-restore"],
         env={**os.environ, "PERTURB_PROPOSAL_TEST_OUT": str(output)},
@@ -152,6 +158,20 @@ def adapter_tests(tests, output):
     schema = Draft202012Validator(
         json.loads((ROOT / "spec/semantic.schema.json").read_bytes())
     )
+    plan = json.loads((ROOT / "spec/experiment.schema.json").read_bytes())
+    envelope = Draft202012Validator(
+        json.loads((ROOT / "spec/run.schema.json").read_bytes()),
+        registry=Registry().with_resource(
+            "experiment.schema.json", Resource.from_contents(plan)
+        ),
+    )
+    cli = {
+        "python": [sys.executable, "-m", "perturb.cli"],
+        "dotnet": [
+            "dotnet",
+            ROOT / "dotnet/Perturb.Cli/bin/Release/net10.0/Perturb.Cli.dll",
+        ],
+    }
     for api in ("chat", "responses"):
         for case, (verdict, *_) in fixture["sdk"].items():
             records = [
@@ -162,7 +182,30 @@ def adapter_tests(tests, output):
             ]
             assert records[0] == records[1] and records[0].verdict == verdict
             schema.validate(records[0].document())
-        print(fixture["profile"], api, len(fixture["sdk"]), "identical SDK records")
+            paths = {
+                language: output / language / api / f"{case}.profile.json"
+                for language in cli
+            }
+            runs = [read_record(path) for path in paths.values()]
+            assert runs[0] == runs[1] and runs[0].verdict == verdict, (api, case)
+            for path in paths.values():
+                envelope.validate(json.loads(path.read_bytes()))
+            lines = []
+            for language, other in (("python", "dotnet"), ("dotnet", "python")):
+                process = subprocess.run(
+                    [*cli[language], "replay", paths[other]],
+                    stdout=subprocess.PIPE,
+                    timeout=120,
+                )
+                assert process.returncode == exit_code(runs[0]), (language, case)
+                lines.append(process.stdout.decode("utf-8").splitlines())
+            assert lines[0] == lines[1], (api, case)
+        print(
+            fixture["profile"],
+            api,
+            len(fixture["sdk"]),
+            "identical SDK records in perturb.dev/v2 and perturb.dev/v3alpha1",
+        )
 
 
 def agents():

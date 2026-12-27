@@ -493,7 +493,7 @@ Three 20-trial runs with different seeds pool to 60 treatments, and `perturb poo
 
 ### A semantic profile as an ordinary run
 
-The [semantic profiles](#semantic-evidence-opt-in-v2) `refund.v1`, `policy.v1` and `authority.v1` also run inside a `v3alpha1` definition, so their decisions get statistics, JUnit, pools and comparisons ([contract](../spec/contract.md#semantic-profiles), [ADR 0028](adr/0028-semantic-profiles.md)). The definition names the profile and case and states what the profile fixes: the target, the one `replace` that delivers the case and the profile's checks, in order, as `attested`:
+The [semantic profiles](#semantic-evidence-opt-in-v2) also run inside a `v3alpha1` definition, so their decisions get statistics, JUnit, pools and comparisons ([contract](../spec/contract.md#semantic-profiles), [ADR 0028](adr/0028-semantic-profiles.md)). The definition names the profile and case and states what the profile fixes: the target, the one fault that delivers the case and the profile's checks, in order, as `attested`:
 
 ```json
 {
@@ -522,7 +522,26 @@ perturb run experiments/profiles/refund-stale.json --variant broken   # exit 1
 perturb run experiments/profiles/refund-stale.json --variant fixed    # exit 0
 ```
 
-The built-in targets run the profiles' simulations. A host of its own registers exactly the profile's operations (for `refund.v1`: `status` and `reconcile` reads and the `post` write) and reports the profile's facts with `session.observe` / `trial.Observe`; a fact the profile does not bind to its events ends the arm as Infrastructure Error. `replay` prints each attested decision (`decision check-2 failed truth fact 4 reference 2`) and both readers recompute it. A profile cannot be explored: it fixes the one fault that delivers its case. `proposal.v1` is not available yet, because its model adapter does not report facts to a `v3alpha1` row.
+The built-in targets run the profiles' simulations. A host of its own registers exactly the profile's operations (for `refund.v1`: `status` and `reconcile` reads and the `post` write) and reports the profile's facts with `session.observe` / `trial.Observe`; a fact the profile does not bind to its events ends the arm as Infrastructure Error. `replay` prints each attested decision (`decision check-2 failed truth fact 4 reference 2`) and both readers recompute it. A profile cannot be explored: it fixes the one fault that delivers its case.
+
+`proposal.v1` has no simulation: a host runs it through the model adapter ([a valid proposal for the wrong order](semantic-proposal.md)). Its one fault is the adapter's custom kind, so the definition parses with that kind registered, and the host gives `ProposalSwap` a tape over the arm, `Tape(session)` / `new Tape(trial)`, which reports each fact to the row. The same scenario body serves `run_semantic` / `Semantic.RunAsync`, which hand it a `v2` tape instead:
+
+```python
+from perturb import Experiment, Tape, run
+from perturb.adapters.transport import PROPOSAL_INTERVENTIONS
+
+plan = Experiment.load("proposal-swap.json", custom=frozenset(PROPOSAL_INTERVENTIONS))
+
+async def host(session):
+    await scenario(session, Tape(session))  # builds FaultTransport(..., proposal=ProposalSwap(tape, ...))
+    return {}
+
+result = await run(plan, host, target=plan.target,
+                   operations={"model": "call", "post": "write"},
+                   variant="fixed", interventions=PROPOSAL_INTERVENTIONS)
+```
+
+The definition targets `proposal.v1`, states `{"operation": "model", "kind": "swap_subject", "invocation": 1}` and the attested checks `exposure`, `dispatch`, `posting` and `disposition`, with `profile` `{"name": "proposal.v1", "case": "swap"}`. The CLI cannot run it, as it registers no proposal host, but `replay` verifies its records. Unlike `v2`, the record keeps whether the swap changed the response: when it changed nothing the client parsed (no refund proposed, B already proposed, an error response), the injection is `ineffective` and the treatment adds `unexposed-1`.
 
 ## Write an adapter
 

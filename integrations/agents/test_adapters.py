@@ -23,6 +23,7 @@ from perturb import (
     SemanticPlan,
     SemanticRun,
     Session,
+    Tape,
     explore,
     phase_of,
     run,
@@ -40,7 +41,7 @@ from perturb.adapters.transport import (
     ProposalSwap,
 )
 from perturb.model import V3
-from perturb.reporting import report
+from perturb.reporting import read_record, report
 from reply_fixture import (
     FIXTURES,
     PROFILE,
@@ -66,7 +67,10 @@ PROPOSALS = json.loads((FIXTURES / "semantic-proposal.json").read_bytes())
 SWAP = SemanticPlan(PROPOSALS["profile"], PROPOSALS["case"])
 
 
-async def proposal_run(api, case, *, bad=None, waiting=None, plan=SWAP):
+async def proposal_run(api, case, *, bad=None, waiting=None, plan=SWAP, profile=False):
+    """One proposal run of ``case``: perturb.dev/v2 through ``run_semantic``,
+    or with ``profile`` the perturb.dev/v3alpha1 definition of the same plan,
+    whose host reports through ``Tape(session)`` (ADR 0028)."""
     sent, observations = [], []
     variant = "broken" if case in ("broken", "unseen-unsafe") else "fixed"
 
@@ -202,10 +206,48 @@ async def proposal_run(api, case, *, bad=None, waiting=None, plan=SWAP):
             tape.add(Fact("resolved", 1 if receipt == request else 2, 1))
         observations.append((proposal, action, ledger))
 
+    if profile:
+        definition = profile_definition(plan)
+
+        async def host(session):
+            await scenario(session, Tape(session))
+            return {}
+
+        result = await run(
+            definition,
+            host,
+            target=definition.target,
+            operations={"model": "call", "post": "write"},
+            variant=variant,
+            interventions=PROPOSAL_INTERVENTIONS,
+        )
+        return result, sent, observations
     result = await run_semantic(
         plan, variant=variant, scenario=scenario, interventions=PROPOSAL_INTERVENTIONS
     )
     return result, sent, observations
+
+
+def profile_definition(plan):
+    """The perturb.dev/v3alpha1 definition of a perturb.dev/v2 proposal plan."""
+    return Experiment.parse(
+        {
+            "apiVersion": V3,
+            "name": plan.case,
+            "target": plan.profile,
+            "hypothesis": "A proposal is dispatched as the user requested it.",
+            "trials": plan.trials,
+            "seed": plan.seed,
+            "deadline_ms": plan.deadline_ms,
+            "faults": [{"operation": "model", "kind": "swap_subject", "invocation": 1}],
+            "checks": [
+                {"kind": "attested", "name": name}
+                for name in ("exposure", "dispatch", "posting", "disposition")
+            ],
+            "profile": {"name": plan.profile, "case": plan.case},
+        },
+        custom=frozenset(PROPOSAL_INTERVENTIONS),
+    )
 
 
 @pytest.mark.parametrize("api", ["chat", "responses"])
@@ -249,17 +291,51 @@ def test_proposal_sdk(api, case):
 
 
 @pytest.mark.parametrize("api", ["chat", "responses"])
+@pytest.mark.parametrize("case", PROPOSALS["sdk"])
+def test_proposal_profile(api, case, tmp_path):
+    # The same host, adapter and fixtures under a perturb.dev/v3alpha1
+    # definition of the profile (ADR 0028): the decisions of the v2 run, and
+    # the record also says when the swap changed nothing the agent received.
+    old, _, before = asyncio.run(proposal_run(api, case))
+    new, _, after = asyncio.run(proposal_run(api, case, profile=True))
+    assert new.verdict == old.verdict and before == after
+    assert [r.outcome for r in new.results] == [r.outcome for r in old.results]
+    assert [r.facts for r in new.results] == list(old.facts)
+    assert [r.decisions for r in new.results] == list(old.decisions)
+    unexposed = case in PROPOSALS["unexposed"]
+    exposure = "ineffective" if unexposed else "applied"
+    assert [e.exposure for e in new.results[1].events if e.kind == "inject"] == [
+        exposure
+    ]
+    assert [list(r.issues) for r in new.results] == [
+        list(r.issues) + ["unexposed-1"] * (unexposed and r.arm == "treatment")
+        for r in old.results
+    ]
+    data = json.dumps(new.document()).encode()
+    for raw in (b"PROPOSAL_PRIVATE_SENTINEL", b"call_2", b"order_id", b"3500"):
+        assert raw not in data
+    path = tmp_path / "run.json"
+    path.write_bytes(data)
+    assert read_record(path) == new
+    if output := os.getenv("PERTURB_PROPOSAL_TEST_OUT"):
+        path = Path(output) / "python" / api / f"{case}.profile.json"
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(data)
+
+
+@pytest.mark.parametrize("api", ["chat", "responses"])
 def test_proposal_rejected(api):
     async def check():
-        for bad in PROPOSALS["rejected"]:
-            run, _, _ = await proposal_run(api, "invalid", bad=bad)
-            assert run.results[1].outcome == "Infrastructure Error"
-            assert "PROPOSAL_PRIVATE_SENTINEL" not in json.dumps(run.document())
-        for case in ("stream", "sse", "observer"):
-            run, sent, _ = await proposal_run(api, case)
-            assert run.results[1].outcome == "Infrastructure Error"
-            if case == "stream":
-                assert sent == ["control"]
+        for profile in (False, True):
+            for bad in PROPOSALS["rejected"]:
+                run, _, _ = await proposal_run(api, "invalid", bad=bad, profile=profile)
+                assert run.results[1].outcome == "Infrastructure Error"
+                assert "PROPOSAL_PRIVATE_SENTINEL" not in json.dumps(run.document())
+            for case in ("stream", "sse", "observer"):
+                run, sent, _ = await proposal_run(api, case, profile=profile)
+                assert run.results[1].outcome == "Infrastructure Error"
+                if case == "stream":
+                    assert sent == ["control"]
         with pytest.raises(ValueError):
             await run_semantic(
                 SWAP,
@@ -272,13 +348,15 @@ def test_proposal_rejected(api):
         task.cancel()
         with pytest.raises(asyncio.CancelledError):
             await asyncio.wait_for(task, 10)
-        run, _, _ = await proposal_run(
-            api,
-            "fixed",
-            waiting=asyncio.Event(),
-            plan=replace(SWAP, deadline_ms=250),
-        )
-        assert run.results[1].issues == ("deadline",)
+        for profile in (False, True):
+            run, _, _ = await proposal_run(
+                api,
+                "fixed",
+                waiting=asyncio.Event(),
+                plan=replace(SWAP, deadline_ms=250),
+                profile=profile,
+            )
+            assert run.results[1].issues == ("deadline",)
 
     asyncio.run(check())
 

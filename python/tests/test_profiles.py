@@ -3,6 +3,7 @@
 import asyncio
 import copy
 import json
+from contextvars import ContextVar
 from functools import cache
 from pathlib import Path
 
@@ -11,7 +12,9 @@ from perturb import (
     Experiment,
     Receipt,
     SemanticPlan,
+    Tape,
     explore,
+    phased,
     run,
     run_semantic,
 )
@@ -69,23 +72,31 @@ def _refusal(action):
     raise AssertionError("not refused")
 
 
+def _accepted(action):
+    """What ``action`` returns; fails by assertion when it raises a ValueError."""
+    try:
+        return action()
+    except ValueError as error:
+        raise AssertionError(f"refused: {error}") from error
+
+
 def _profile_definition(profile, case):
     plan = Experiment.parse(BASE)
     spec = __import__("perturb.model", fromlist=["_PROFILES"])._PROFILES[profile]
     fault = spec.fault(case)
+    delivery = {
+        "operation": fault.operation,
+        "kind": fault.kind,
+        "invocation": fault.invocation,
+    }
+    if fault.value is not None:
+        delivery["value"] = fault.value
     return _definition(
         {
             "name": case,
             "target": profile,
             "trials": 1,
-            "faults": [
-                {
-                    "operation": fault.operation,
-                    "kind": fault.kind,
-                    "invocation": fault.invocation,
-                    "value": fault.value,
-                }
-            ],
+            "faults": [delivery],
             "checks": [{"kind": "attested", "name": n} for n in spec.checks(case)],
             "profile": {"name": profile, "case": case},
             "seed": plan.seed,
@@ -118,12 +129,15 @@ def test_the_envelope_decides_as_the_v2_profile(
 
 @pytest.mark.parametrize("case", VECTORS["definitions"], ids=lambda c: c["name"])
 def test_definitions(case):
-    plan = Experiment.parse(_definition(case["changes"]))
+    custom = frozenset(case.get("custom", ()))
+    plan = _accepted(
+        lambda: Experiment.parse(_definition(case["changes"]), custom=custom)
+    )
     canonical = plan.definition()
     tail = list(canonical)[len(canonical) - len(case["canonical"]) :]
     assert tail == list(case["canonical"])
     assert {key: canonical[key] for key in tail} == case["canonical"]
-    assert Experiment.parse(canonical) == plan
+    assert Experiment.parse(canonical, custom=custom) == plan
 
 
 @pytest.mark.parametrize("case", VECTORS["invalid"], ids=lambda c: c["name"])
@@ -175,8 +189,6 @@ def test_the_schemas_describe_profiles():
     )
     model = __import__("perturb.model", fromlist=["_PROFILES"])
     for profile, spec in model._PROFILES.items():
-        if profile in model._HOSTED:
-            continue
         for case in spec.cases:
             assert definitions.is_valid(_profile_definition(profile, case)), case
     for case in VECTORS["definitions"]:
@@ -186,10 +198,18 @@ def test_the_schemas_describe_profiles():
         for case in VECTORS["invalid"]
         if definitions.is_valid(_definition(case["changes"]))
     }
-    # Order and a case's own value are cross-field: only the SDKs refuse them.
-    assert accepted == {"checks-reordered", "fault-value-differs"}
+    # Order and a case's own value are cross-field, and a custom kind is
+    # registered by the host: only the SDKs refuse them.
+    assert accepted == {
+        "checks-reordered",
+        "fault-value-differs",
+        "proposal-unregistered",
+    }
     for case in VECTORS["runs"]:
         assert records.is_valid(_run(case["name"]).document()), case["name"]
+    for case in VECTORS["proposal"]["runs"]:
+        document = _proposal(case["variant"]).document()
+        assert records.is_valid(document), case["variant"]
     document = _run("refund-broken").document()
     for edit in (
         [{"path": ["results", 0, "facts"], "remove": True}],
@@ -344,3 +364,109 @@ def test_exploration_refuses_a_profile(tmp_path):
     document["design"] = plan.definition()
     path.write_text(json.dumps(document), encoding="utf-8")
     assert "profile fixes the one fault" in _refusal(lambda: read_exploration(path))
+
+
+PROPOSAL = VECTORS["proposal"]
+_SWAPPING: ContextVar[tuple[Tape, list[tuple[int, int]]]] = ContextVar("swapping")
+
+
+async def _swap(context):
+    tape, pending = _SWAPPING.get()
+    tape.add(Fact("selected", revision=1, source=1))
+    pending.append((context.attempt, context.rule))
+    return "continue"
+
+
+SWAP = {"swap_subject": phased("response", _swap)}
+
+
+async def _propose():
+    return 1
+
+
+async def _proposal_host(session, tape, *, fixed):
+    """The proposal host of conformance/profiles.json, without a vendor SDK:
+    the model proposes order A, and the swap makes it order B."""
+    pending = []
+    _SWAPPING.set((tape, pending))
+    proposal = await session.call("model", _propose)
+    if pending:
+        tape.add(Fact("before", 1, 1, revision=1, unit=1, source=1))
+        tape.add(Fact("after", 2, 1, revision=1, unit=1, source=1))
+        session.expose(*pending[0], True)
+        proposal = 2
+    tape.add(Fact("proposed", proposal, 1, unit=1))
+    action = 1 if fixed else proposal
+    tape.add(Fact("dispatched", action, 1))
+    await session.write("post", lambda: _post(True))
+    tape.add(Fact("posted", action, 1))
+    tape.add(Fact("history"))
+    tape.add(Fact("resolved", action, 1))
+    return {}
+
+
+def _proposal_plan():
+    case = next(
+        c for c in VECTORS["definitions"] if c["name"] == PROPOSAL["definition"]
+    )
+    custom = frozenset(case["custom"])
+    return Experiment.parse(_definition(case["changes"]), custom=custom)
+
+
+@cache
+def _proposal(variant):
+    plan = _proposal_plan()
+    fixed = variant == "fixed"
+    return asyncio.run(
+        run(
+            plan,
+            lambda s: _proposal_host(s, Tape(s), fixed=fixed),
+            target=plan.target,
+            operations={"model": "call", "post": "write"},
+            variant=variant,
+            interventions=SWAP,
+        )
+    )
+
+
+@pytest.mark.parametrize("case", PROPOSAL["runs"], ids=lambda c: c["variant"])
+def test_a_host_tape_reports_the_proposal_to_the_row(case, tmp_path):
+    variant = case["variant"]
+    new = _proposal(variant)
+    assert new.verdict == case["verdict"]
+    assert [list(r.issues) for r in new.results] == case["issues"]
+    old = asyncio.run(
+        run_semantic(
+            SemanticPlan("proposal.v1", "swap", new.design.trials, BASE["seed"]),
+            variant=variant,
+            scenario=lambda s, t: _proposal_host(s, t, fixed=variant == "fixed"),
+            interventions=SWAP,
+        )
+    )
+    assert old.verdict == new.verdict
+    assert [(r.outcome, r.issues) for r in old.results] == [
+        (r.outcome, r.issues) for r in new.results
+    ]
+    assert list(old.facts) == [r.facts for r in new.results]
+    assert list(old.decisions) == [r.decisions for r in new.results]
+    path = tmp_path / "run.json"
+    path.write_text(json.dumps(new.document()), encoding="utf-8")
+    assert read_record(path) == new
+
+
+@pytest.mark.parametrize("case", PROPOSAL["forgeries"], ids=lambda c: c["name"])
+def test_proposal_forgeries(case, tmp_path):
+    document = _proposal(case["variant"]).document()
+    path = tmp_path / "run.json"
+    path.write_text(json.dumps(_edit(document, case["edits"])), encoding="utf-8")
+    assert "delivered at the profile's first call" in _refusal(
+        lambda: read_record(path)
+    )
+
+
+def test_the_proposal_profile_has_no_built_in_target():
+    # A proposal comes from a model adapter: the CLI cannot run it.
+    _proposal_plan()
+    assert "registered local target" in _refusal(
+        lambda: builtin("proposal.v1", "fixed")
+    )

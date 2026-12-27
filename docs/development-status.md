@@ -444,6 +444,45 @@ Limits:
 
 Next test: #35 slice B2. Report the proposal adapter's facts to a `v3alpha1` row, run the 26 proposal records as profile definitions in both SDKs, and decide whether the `v2` `semantic` commands can retire at the release candidate. After it, #32.
 
+1.15, fourth slice (#35, slice B2): the proposal profile reports through its model adapter ([ADR 0028, amendment](adr/0028-semantic-profiles.md#amendment-the-proposal-reports-through-its-adapter-35-slice-b2), [contract](../spec/contract.md#semantic-profiles)).
+
+Measured first:
+- The 26 `v2` proposal records of the adapter tests (13 cases on Chat Completions and on Responses) all have the swap's injection right after the first model call. The engine records a custom kind's injection before the call's action runs, so a model call that fails still has one. B1's exclusion of the proposal from the delivery rule protected nothing.
+- The same host body under a `v3alpha1` definition of the same plan gives, for all 26 cases, the `v2` verdict, outcomes, facts, decisions and the host's own observations. Issues differ only where the swap changed nothing the client parsed: `no-tool`, `already` and `error` add `unexposed-1`, because the transport reports that exposure and `v3alpha1` records it.
+
+Decision:
+- `Tape(session)` / `new Tape(trial)` is public: a tape that reports each fact to the arm's row, as `session.observe` / `trial.Observe` does. `ProposalSwap` writes to the tape it is given, so one host serves both versions. The built-in profile targets use it too, replacing a private subclass.
+- A `v3alpha1` definition may name `proposal.v1` / `swap`. Its fault is the host's `swap_subject` on `model` at invocation 1, parsed only with the custom kind registered; its checks are `exposure`, `dispatch`, `posting` and `disposition`. There is no built-in target: both CLIs exit 2 on `run`, and `replay` verifies the records.
+- The delivery rule applies to every profile, in `v2` records too.
+- The `v2` producers can go at the release candidate, as the roadmap plans: every `v2` case, the 65 shared ones and the 26 proposal ones, now runs as a profile definition with the same decisions. They are not removed now, because `v3alpha1` is not frozen. Removing them needs the generic readers to verify `v2` records (readers for `v2` stay in 2.x) and `perturb migrate` to write the definition of a `v2` plan, as the adapter tests' `profile_definition` does; that work belongs to theme 10 (#41).
+
+Exit test, real SDK paths: `integrations/agents/test_adapters.py` and `Perturb.Extensions.AI.Tests` run each of the 13 cases through the real OpenAI SDKs (Python `openai` over `httpx2`, .NET `OpenAI` over `HttpClient`) on Chat Completions and Responses, against scripted HTTP fixtures, both as `v2` and as `v3alpha1`. `conformance/adapters.py` `adapter_tests()` then requires the 26 `v3alpha1` records to be identical across the SDKs and valid against `run.schema.json`, and each CLI to replay the other SDK's record with the same lines and exit code. Rejected arguments, streaming, server-sent events, a broken observer and a 250 ms deadline end the same way under both versions.
+
+Vectors ([`conformance/profiles.json`](../conformance/profiles.json)):
+- the definition `proposal-swap`, parsed with `custom`;
+- two refused definitions: `proposal-unregistered`, which only the SDKs can refuse because the schema cannot see a registration, and `proposal-fault-replaced`;
+- a proposal host without a vendor SDK. Its fixed run passes and its broken run fails `dispatch`, `posting` and `disposition` in both treatments, and `run_semantic` with the same host gives the same facts and decisions. A forged record slips a `mark` between the model call and the swap: only the delivery rule refuses it, and with the B1 exclusion restored both readers accept it.
+
+The experiment schema now has a `proposal.v1` branch (target, case, `swap_subject` on `model`, the four checks). `replace` moved from the shared profile rule into each read profile's branch.
+
+Mutation controls: 7 new, all caught, replacing the two B1 controls (one per SDK) that removed the proposal refusal; 148 in total (73 Python, 75 C#):
+- the proposal refused again;
+- the delivery rule waived for the proposal;
+- an observing tape that drops its facts;
+- C# only: a built-in target for a profile without a simulation.
+
+Tests: 778 Python, 707 C#, 186 adapter tests on the real Python packages and 116 `Perturb.Extensions.AI`. The site builds 64 pages. `verify_profiles()` is unchanged and passes.
+
+No live model ran: the model's replies are scripted HTTP fixtures, and no money or message moved.
+
+`python scripts/qualify.py` passed in 2475 seconds in a fresh Windows copy (CPython 3.13.17, .NET SDK 10.0.405), after a first run failed on a stale B1 mutation control.
+
+Limits:
+- The host attests the proposal's facts, as for every profile; the adapter records the wire facts and the host the decoded proposal and the ledger.
+- The CLIs cannot run a proposal definition, because they register no model host.
+
+Next test: #32, a reference interpreter that both SDKs' records must agree with.
+
 ## Resume here
 
 1. Read [AGENTS.md](../AGENTS.md), the [known limitations](known-limitations.md), the [1.0.0 reviews](reviews/1.0.0.md) and the review logs for [1.1](reviews/1.1.0.md), [1.2](reviews/1.2.0.md), [1.3](reviews/1.3.0.md), [1.4](reviews/1.4.0.md), [1.5](reviews/1.5.0.md), [1.6](reviews/1.6.0.md), [1.7](reviews/1.7.0.md), [1.8](reviews/1.8.0.md), [1.9](reviews/1.9.0.md), [1.10](reviews/1.10.0.md), [1.11](reviews/1.11.0.md), [1.14](reviews/1.14.0.md) and [1.15](reviews/1.15.0.md), and the [2.0 roadmap review](reviews/2.0.0-roadmap.md).
