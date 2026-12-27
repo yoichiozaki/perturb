@@ -243,6 +243,14 @@ Mutation controls: two were retired, because the readers no longer take `committ
 
 No adapter, real SDK path or live model was involved: the vectors run the built-in `inflight` simulation.
 
+Qualification: `python scripts/qualify.py` passed on `878b418` in 2586 seconds, in a fresh Windows copy with CPython 3.13.17 and .NET SDK 10.0.405. It ran:
+- 460 Python and 392 .NET core tests;
+- 160 Python adapter tests (one upstream warning) and 90 .NET adapter tests;
+- 61 mutation controls, all rejected;
+- `compare.py`: six boundaries across the CLIs, with 37 forgeries refused;
+- the largest records round-tripped: 75.7 MiB `v1` and 84.4 MiB `v3alpha1`;
+- the soak budgets.
+
 Limits:
 - A reader checks that a file agrees with itself, so records and listing edited consistently still verify.
 - Offers and kinds remain host declarations.
