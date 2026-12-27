@@ -286,6 +286,12 @@ public sealed class Trial
     public int Number { get; }
     public string Arm { get; }
 
+    /// <summary>
+    /// The run's seed. With <see cref="Number"/> it lets a host seed a stand-in for a model or service, so that a
+    /// record reproduces its draws.
+    /// </summary>
+    public int Seed => experiment.Seed;
+
     /// <summary>Registered boundaries, for adapters that route framework calls.</summary>
     public IReadOnlyDictionary<string, OperationKind> Operations => target.Operations;
 

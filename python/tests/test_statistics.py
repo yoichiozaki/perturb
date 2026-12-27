@@ -6,8 +6,8 @@ from pathlib import Path
 
 import pytest
 from perturb import Check, Event, Experiment, Fault
-from perturb.engine import Run, Trial
-from perturb.reporting import _assurance, comparison, pool, report, report_pool
+from perturb.engine import Run, Trial, _assurance
+from perturb.reporting import comparison, pool, report, report_pool
 
 PLAN = Experiment(
     "demo",
@@ -223,7 +223,12 @@ ASSURANCE = json.loads(
 @pytest.mark.parametrize("case", ASSURANCE, ids=[c["name"] for c in ASSURANCE])
 def test_assurance_matches_the_conformance_vectors(case):
     keys = ("planned", "evaluated", "failed", "distinct", "pool_verdict")
-    got = _assurance(case["bound"], case["confidence"], *(case[k] for k in keys))
+    got = _assurance(
+        case["bound"],
+        case["confidence"],
+        *(case[k] for k in keys),
+        repeated=case.get("repeated", False),
+    )
     assert got == {
         "bound": case["bound"],
         "confidence": case["confidence"],

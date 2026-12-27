@@ -79,6 +79,7 @@ public sealed partial record Exploration
             }
         named.RemoveWhere(Experiment.IsBuiltIn);
         var plan = Experiment.ParseElement(doc.Design, named);
+        if (plan.Sampling == "independent") throw new FormatException(Exploration.Sampled);
         if (plan.ApiVersion != Experiment.V3 || plan.Name != doc.Name || plan.Target != doc.Target
             || plan.Hypothesis != "redacted" || !JsonElement.DeepEquals(plan.Definition(), doc.Design))
             throw new FormatException("Exploration and design must match.");

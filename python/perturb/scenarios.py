@@ -1,5 +1,6 @@
 """Deterministic local business workloads. No external effects."""
 
+import hashlib
 from collections.abc import Awaitable, Callable
 from functools import partial
 from typing import Any, NamedTuple
@@ -414,6 +415,51 @@ async def stock(s: Session, *, fixed: bool) -> dict[str, int]:
     return {"held": len(holds), "short": max(0, -ledger["stock"])}
 
 
+def _misreads(seed: int, number: int) -> bool:
+    """The stand-in model's draw for one trial: whether it takes a failed reply
+    for a failed refund. The first four bytes of SHA-256 over
+    ``outage:{seed}:{number}``, big-endian, are 0 modulo 10 about one trial in
+    ten."""
+    digest = hashlib.sha256(f"outage:{seed}:{number}".encode()).digest()
+    return int.from_bytes(digest[:4], "big") % 10 == 0
+
+
+async def outage(s: Session, *, fixed: bool) -> dict[str, int]:
+    """A refund agent whose model fails after the refund commits (ADR 0027).
+    A seeded stand-in for the model then retries the refund about one trial in
+    ten, as a live model does now and then. The fixed host sends the order as
+    an idempotency key, so the ledger posts it once."""
+    ledger: list[str] = []
+    attempts = 0
+
+    async def issue() -> None:
+        nonlocal attempts
+        attempts += 1
+        key = "order-1" if fixed else f"order-1-{attempts}"
+
+        async def post() -> Receipt[bool]:
+            fresh = key not in ledger
+            if fresh:
+                ledger.append(key)
+            return Receipt(True, fresh)
+
+        await s.write("issue_refund", post)
+
+    async def reply() -> str:
+        return "refunded"
+
+    await issue()
+    s.mark("refunded")
+    try:
+        await s.call("model", reply)
+    except Injected:
+        s.mark("degraded")
+        if _misreads(s.seed, s.number):
+            await issue()
+    s.mark("replied")
+    return {"refunds": len(ledger), "retries": attempts - 1}
+
+
 _TARGETS: dict[str, tuple[Workload, dict[str, Capability]]] = {
     "refund": (refund, {"lookup": "read", "status": "read", "issue_refund": "write"}),
     "rag": (rag, {"search": "read", "reason": "call"}),
@@ -427,6 +473,7 @@ _TARGETS: dict[str, tuple[Workload, dict[str, Capability]]] = {
         {"refund": "write", "refund_status": "read"},
     ),
     "stock": (stock, {"stock": "read", "hold": "write", "release": "write"}),
+    "outage": (outage, {"issue_refund": "write", "model": "call"}),
 }
 
 

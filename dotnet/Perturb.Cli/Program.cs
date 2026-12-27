@@ -115,6 +115,7 @@ namespace Perturb.Cli
                                 + (d.Passed is null ? "unknown" : d.Passed.Value ? "passed" : "failed") + $" {d.Reason}"
                                 + (d.Fact != 0 ? $" fact {d.Fact}" : "") + (d.Reference != 0 ? $" reference {d.Reference}" : ""));
                     }
+                    if (run.Assurance is { } assurance) Console.WriteLine(assurance.Text());
                     return run.ExitCode;
                 }
                 if (args is ["verify-search", var searched])
@@ -290,9 +291,7 @@ namespace Perturb.Cli
                     stop: () => stopRequested?.Invoke() == true || (stopFile is not null && File.Exists(stopFile)));
                 var experiment = LoadExperiment(args[1], runner);
                 if (seed is { } chosen)
-                    experiment = Experiment.Create(experiment.Name, experiment.Target, experiment.Hypothesis,
-                        experiment.Faults, experiment.Checks, experiment.Trials, chosen, experiment.MaxCalls,
-                        deadlineMs: experiment.DeadlineMs);
+                    experiment = experiment.Derive(experiment.Faults, null, seed: chosen);
                 _ = Runner.Provenance(manifest);
                 if (options.Contains("--dry-run"))
                 {
@@ -316,6 +315,7 @@ namespace Perturb.Cli
             Console.WriteLine($"{after.Name} {after.Variant} {(after.Passed ? "Passed" : "Not passed")} {Statistics.Compute(after).ToJson()}");
             foreach (var row in after.Results.Where(r => r.Outcome != "Passed"))
                 Console.WriteLine($"  {Reports.Explain(row, after)}");
+            if (after.Assurance is { } assurance) Console.WriteLine(assurance.Text());
             Console.WriteLine(Path.Combine(directory, "report.html"));
             return after.ExitCode;
         }
@@ -466,6 +466,29 @@ namespace Perturb.Cli
                     .Select(p => $"\"{p.Key}\": {(p.Value is string s ? $"\"{s}\"" : p.Value)}");
                 yield return $"  check {++n}: {c.Kind} {{{string.Join(", ", detail)}}}";
             }
+            foreach (var line in Sampling(plan)) yield return line;
+        }
+
+        // What the declared sampling lets a pass claim, before anything runs (ADR 0027).
+        private static IEnumerable<string> Sampling(Experiment plan)
+        {
+            static string Percent(int points) => $"{points / 100}.{points % 100:D2}%";
+            if (plan.Sampling == "scripted") yield return "  sampling: scripted; a pass rules out no failure rate";
+            if (plan.Sampling != "independent") yield break;
+            if (plan.Tolerance is not int tolerance || plan.Confidence is not int confidence)
+            {
+                yield return "  sampling: independent with no tolerance; every run is incomplete until the definition states one";
+                yield break;
+            }
+            int need = Assurance.Trials(tolerance, confidence);
+            yield return $"  sampling: independent; at most {Percent(tolerance)} failures at {Percent(confidence)} " +
+                $"confidence needs {need} evaluable treatments, and this run plans {plan.Trials}";
+            if (need <= plan.Trials) yield break;
+            int runs = (need + plan.Trials - 1) / plan.Trials;
+            string advice = runs <= Pool.MaxRuns
+                ? $"pool at least {runs} complete runs with seeds distinct modulo 10,000, or plan more trials"
+                : $"plan at least {(need + Pool.MaxRuns - 1) / Pool.MaxRuns} trials per run: a pool holds at most {Pool.MaxRuns} runs";
+            yield return $"  a run alone is incomplete (too_few): {advice}";
         }
 
         internal static Stream Resource(string name) => typeof(Commands).Assembly.GetManifestResourceStream(name)

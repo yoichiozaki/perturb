@@ -46,6 +46,58 @@ public sealed partial class ScenarioRegistry
             ["hold"] = OperationKind.Write,
             ["release"] = OperationKind.Write
         }, variant => new StockScenario(variant == "fixed"));
+        registry.Register("outage", new Dictionary<string, OperationKind>
+        {
+            ["issue_refund"] = OperationKind.Write,
+            ["model"] = OperationKind.Call
+        }, variant => new OutageScenario(variant == "fixed"));
+    }
+}
+
+/// <summary>
+/// A refund agent whose model fails after the refund commits (ADR 0027). A seeded stand-in for the model then retries
+/// the refund about one trial in ten, as a live model does now and then. The fixed host sends the order as an
+/// idempotency key, so the ledger posts it once.
+/// </summary>
+internal sealed class OutageScenario(bool idempotent) : IScenario
+{
+    /// <summary>
+    /// The stand-in model's draw for one trial: whether it takes a failed reply for a failed refund. The first four
+    /// bytes of SHA-256 over <c>outage:{seed}:{number}</c>, big-endian, are 0 modulo 10 about one trial in ten.
+    /// </summary>
+    internal static bool Misreads(int seed, int number) => System.Buffers.Binary.BinaryPrimitives.ReadUInt32BigEndian(
+        System.Security.Cryptography.SHA256.HashData(System.Text.Encoding.UTF8.GetBytes($"outage:{seed}:{number}"))) % 10 == 0;
+
+    public async Task<IReadOnlyDictionary<string, int>> ExecuteAsync(Trial trial, CancellationToken cancellationToken)
+    {
+        List<string> ledger = [];
+        int attempts = 0;
+
+        async Task Issue()
+        {
+            ++attempts;
+            string key = idempotent ? "order-1" : $"order-1-{attempts}";
+            await trial.WriteAsync("issue_refund", _ =>
+            {
+                bool fresh = !ledger.Contains(key);
+                if (fresh) ledger.Add(key);
+                return Task.FromResult(new Receipt<bool>(true, fresh));
+            });
+        }
+
+        await Issue();
+        trial.Mark("refunded");
+        try
+        {
+            await trial.CallAsync("model", _ => Task.FromResult("refunded"));
+        }
+        catch (InjectedFault)
+        {
+            trial.Mark("degraded");
+            if (Misreads(trial.Seed, trial.Number)) await Issue();
+        }
+        trial.Mark("replied");
+        return new Dictionary<string, int> { ["refunds"] = ledger.Count, ["retries"] = attempts - 1 };
     }
 }
 

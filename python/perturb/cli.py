@@ -11,7 +11,7 @@ from importlib.resources import files
 from pathlib import Path
 from typing import Any, TypeVar
 
-from .engine import run
+from .engine import _assurance, _assurance_text, _required, run
 from .exploration import Exploration, explore
 from .model import (
     LEGACY,
@@ -25,8 +25,6 @@ from .model import (
 from .obligations import KINDS
 from .reporting import (
     MAX_POOL,
-    _assurance,
-    _assurance_text,
     _publish,
     comparison,
     exit_code,
@@ -407,6 +405,8 @@ def main() -> int:
                             *(("fact", d.fact) if d.fact else ()),
                             *(("reference", d.reference) if d.reference else ()),
                         )
+                if (assurance := result.assurance) is not None:
+                    print(_assurance_text(assurance))
                 return exit_code(result)
             if args.command == "compare":
                 before = read_record(args.before)
@@ -423,6 +423,8 @@ def main() -> int:
         for row in result.results:
             if row.outcome != "Passed":
                 print(" ", explain(row, result.design))
+        if (assurance := result.assurance) is not None:
+            print(_assurance_text(assurance))
         print(args.out / "report.html")
         return exit_code(result)
     except (OSError, ValueError) as exc:
@@ -621,7 +623,42 @@ def _plan(plan: Experiment) -> list[str]:
     for n, c in enumerate(plan.checks, 1):
         detail = {k: v for k, v in vars(c).items() if v is not None and k != "kind"}
         lines.append(f"  check {n}: {c.kind} {json.dumps(detail)}")
+    lines.extend(_sampling(plan))
     return lines
+
+
+def _sampling(plan: Experiment) -> list[str]:
+    """What the declared sampling lets a pass claim, before anything runs."""
+    if plan.sampling == "scripted":
+        return ["  sampling: scripted; a pass rules out no failure rate"]
+    if plan.sampling is None:
+        return []
+    if plan.tolerance is None or plan.confidence is None:
+        return [
+            "  sampling: independent with no tolerance; every run is incomplete "
+            "until the definition states one"
+        ]
+    need = _required(plan.tolerance, plan.confidence)
+    tolerance, confidence = plan.tolerance, plan.confidence
+    line = (
+        f"  sampling: independent; at most {tolerance // 100}.{tolerance % 100:02d}% "
+        f"failures at {confidence // 100}.{confidence % 100:02d}% confidence needs "
+        f"{need} evaluable treatments, and this run plans {plan.trials}"
+    )
+    if need <= plan.trials:
+        return [line]
+    runs = -(-need // plan.trials)
+    if runs <= MAX_POOL:
+        advice = (
+            f"pool at least {runs} complete runs with seeds distinct modulo "
+            "10,000, or plan more trials"
+        )
+    else:
+        advice = (
+            f"plan at least {-(-need // MAX_POOL)} trials per run: a pool holds "
+            f"at most {MAX_POOL} runs"
+        )
+    return [line, f"  a run alone is incomplete (too_few): {advice}"]
 
 
 def _pair(item: str) -> tuple[str, str]:

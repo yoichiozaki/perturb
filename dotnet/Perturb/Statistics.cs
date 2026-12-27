@@ -7,8 +7,9 @@ namespace Perturb;
 /// <summary>
 /// Treatment counts and the failure rate over evaluable rows: Passed or Failed, injected, and with only check
 /// issues. <c>Suppressed</c> counts planned treatments that never ran, because their control did not pass or the run
-/// stopped; <c>Excluded</c> counts treatments that ran but cannot be evaluated. Wilson95 is reported only when the
-/// evaluable rows are not all identical, and assumes independent trials.
+/// stopped; <c>Excluded</c> counts treatments that ran but cannot be evaluated. Wilson95 assumes independent trials: it
+/// is reported when the definition declares independent sampling, never when it declares scripted trials, and
+/// otherwise only when the evaluable rows are not all identical.
 /// </summary>
 public sealed record Statistics(
     [property: JsonPropertyName("planned")] int Planned,
@@ -40,8 +41,13 @@ public sealed record Statistics(
             new Signature(r.Events, [.. r.Metrics.OrderBy(m => m.Key, StringComparer.Ordinal)], r.Issues),
             Json.Contract<Signature>())).Distinct().Count();
         return new(planned, treated.Length, planned - treated.Length, n, failed, treated.Length - n, distinct,
-            n == 0 ? null : (double)failed / n, distinct > 1 ? Array.AsReadOnly(Wilson(failed, n)) : null);
+            n == 0 ? null : (double)failed / n, Interval(runs, distinct, n) ? Array.AsReadOnly(Wilson(failed, n)) : null);
     }
+
+    // Whether the evaluable treatments are samples a Wilson interval can describe: as the definition declares
+    // (ADR 0027), else when their traces vary.
+    private static bool Interval(IReadOnlyList<Run> runs, int distinct, int n) =>
+        runs.Count > 0 && runs[0].Sampling is { } sampling ? sampling == "independent" && n > 0 : distinct > 1;
 
     internal static bool Evaluable(Result r) => r.Arm == "treatment" && r.Outcome is "Passed" or "Failed"
         && r.Events.Any(e => e.Rule != 0) && r.Issues.All(i => i.StartsWith("check-", StringComparison.Ordinal));
@@ -81,7 +87,8 @@ public sealed record Pool(
     /// <summary>The most records one pool accepts.</summary>
     public const int MaxRuns = 100;
 
-    /// <summary>Whether the pool rules out a failure rate; null unless a bound was given.</summary>
+    /// <summary>Whether the pool rules out a failure rate: for a definition that declares independent sampling, by its
+    /// tolerance; otherwise null unless a bound was given.</summary>
     [JsonPropertyName("assurance")]
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public Assurance? Assurance { get; init; }
@@ -94,28 +101,47 @@ public sealed record Pool(
         var pooled = Check(runs);
         var statistics = Perturb.Statistics.Compute(pooled);
         string[] verdicts = [.. pooled.Select(run => run.Verdict)];
-        string worst = verdicts.Contains("violation") ? "violation" : verdicts.Contains("incomplete") ? "incomplete" : "passed";
-        return new(pooled.Count, Array.AsReadOnly(pooled.Select(Seed).ToArray()), Array.AsReadOnly(verdicts), worst,
-            statistics, Cautions([pooled], [statistics]));
+        var pool = new Pool(pooled.Count, Array.AsReadOnly(pooled.Select(Seed).ToArray()), Array.AsReadOnly(verdicts),
+            Worst(verdicts), statistics, Cautions([pooled], [statistics]));
+        if (pooled[0].Sampling != "independent") return pool;
+        // A declared tolerance is the pool's gate: its arms, not the runs' own assurances, decide (ADR 0027).
+        var assurance = Perturb.Assurance.Evaluate(pooled[0].Tolerance, pooled[0].Confidence, statistics.Planned,
+            statistics.Evaluated, statistics.Failed, null, Worst(pooled.Select(run => run.Arms)), Repeated(pooled));
+        return pool with { Verdict = assurance.Verdict, Assurance = assurance };
     }
 
     /// <summary>
     /// The pool with its <see cref="Assurance"/>: whether it rules out a failure rate of <paramref name="bound"/> basis
-    /// points at <paramref name="confidence"/> basis points, assuming independent trials.
+    /// points at <paramref name="confidence"/> basis points, assuming independent trials. Runs whose seeds agree modulo
+    /// 10,000 repeat their draws, so they never make it pass.
     /// </summary>
     /// <exception cref="ArgumentException">
-    /// As <see cref="Compute(IReadOnlyList{Run})"/>, or the bound or confidence is out of range.
+    /// As <see cref="Compute(IReadOnlyList{Run})"/>, the bound or confidence is out of range, or the definition declares
+    /// its sampling and so owns the gate.
     /// </exception>
     public static Pool Compute(IReadOnlyList<Run> runs, int bound, int confidence = 9500)
     {
         Perturb.Assurance.Trials(bound, confidence);
-        var pool = Compute(runs);
+        var pooled = Check(runs);
+        if (pooled[0].Sampling is { } sampling)
+            throw new ArgumentException(
+                $"The definition declares {sampling} sampling and so its own tolerance; pool it without a bound.", nameof(bound));
+        var pool = Compute(pooled);
         var s = pool.Statistics;
         return pool with
         {
-            Assurance = Perturb.Assurance.Evaluate(bound, confidence, s.Planned, s.Evaluated, s.Failed, s.Distinct, pool.Verdict)
+            Assurance = Perturb.Assurance.Evaluate(bound, confidence, s.Planned, s.Evaluated, s.Failed, s.Distinct,
+                pool.Verdict, Repeated(pooled))
         };
     }
+
+    private static string Worst(IEnumerable<string> verdicts)
+    {
+        var all = verdicts.ToHashSet(StringComparer.Ordinal);
+        return all.Contains("violation") ? "violation" : all.Contains("incomplete") ? "incomplete" : "passed";
+    }
+
+    private static bool Repeated(IReadOnlyList<Run> runs) => runs.Select(run => Seed(run) % 10000).Distinct().Count() < runs.Count;
 
     /// <summary>The CLI exit code for the pool: 0 every run passed, 1 a run has a Failed arm, otherwise 3.</summary>
     [JsonIgnore]
@@ -177,20 +203,22 @@ public sealed record Pool(
 }
 
 /// <summary>
-/// Whether a pool rules out a failure rate of <c>Bound</c> basis points at <c>Confidence</c> basis points.
-/// <c>Required</c> is the fewest failure-free evaluable treatments that do so: the smallest n with
-/// (1 - bound)^n &lt;= 1 - confidence, computed exactly. <c>Verdict</c> is <c>violation</c> (reason <c>failure</c>) when
-/// the pool is a violation or a treatment failed, else <c>incomplete</c> with reason <c>attrition</c> when the pool is
-/// incomplete or evaluated fewer than planned, <c>too_few</c> when it evaluated fewer than required, or
-/// <c>uniform</c> when every treatment repeats one pattern; otherwise <c>passed</c> with a null reason. It assumes
-/// independent trials.
+/// Whether evaluable treatments rule out a failure rate of <c>Bound</c> basis points at <c>Confidence</c> basis points
+/// (ADR 0027). <c>Required</c> is the fewest failure-free evaluable treatments that do so: the smallest n with
+/// (1 - bound)^n &lt;= 1 - confidence, computed exactly; all three are null when independent trials declare no
+/// tolerance. <c>Failed</c> counts failed evaluable treatments. <c>Verdict</c> is <c>violation</c> (reason
+/// <c>failure</c>) when the arms are a violation or a treatment failed, else <c>incomplete</c> with reason
+/// <c>attrition</c> when the arms are incomplete or evaluated fewer than planned, <c>no_tolerance</c> when no tolerance
+/// is declared, <c>repeated_seed</c> when pooled runs repeat their draws, <c>too_few</c> when fewer than required were
+/// evaluated, or <c>uniform</c> when every treatment of an undeclared pool repeats one pattern; otherwise
+/// <c>passed</c> with a null reason. It assumes independent trials.
 /// </summary>
 public sealed record Assurance(
-    [property: JsonPropertyName("bound")] int Bound,
-    [property: JsonPropertyName("confidence")] int Confidence,
+    [property: JsonPropertyName("bound")] int? Bound,
+    [property: JsonPropertyName("confidence")] int? Confidence,
     [property: JsonPropertyName("evaluated")] int Evaluated,
     [property: JsonPropertyName("failed")] int Failed,
-    [property: JsonPropertyName("required")] int Required,
+    [property: JsonPropertyName("required")] int? Required,
     [property: JsonPropertyName("verdict")] string Verdict,
     [property: JsonPropertyName("reason")] string? Reason)
 {
@@ -198,15 +226,27 @@ public sealed record Assurance(
     [JsonIgnore]
     public int ExitCode => Verdict switch { "passed" => 0, "violation" => 1, _ => 3 };
 
-    /// <summary>The assurance of a pool with these statistics and verdict.</summary>
-    /// <exception cref="ArgumentException">The bound is not 10 to 9999, or the confidence not 5000 to 9999.</exception>
-    public static Assurance Evaluate(int bound, int confidence, int planned, int evaluated, int failed, int distinct,
-        string verdict)
+    /// <summary>
+    /// The assurance of treatments with these counts, the rule runs and pools both apply. <paramref name="verdict"/> is
+    /// what the arms decided; <paramref name="bound"/> and <paramref name="confidence"/> are null together when
+    /// independent trials declare no tolerance; <paramref name="distinct"/> is the number of trace patterns, or null
+    /// when the definition declares its sampling; <paramref name="repeated"/> says whether pooled runs share a seed
+    /// modulo 10,000 and so repeat their draws.
+    /// </summary>
+    /// <exception cref="ArgumentException">
+    /// Only one of the bound and confidence is given, the bound is not 10 to 9999, or the confidence not 5000 to 9999.
+    /// </exception>
+    public static Assurance Evaluate(int? bound, int? confidence, int planned, int evaluated, int failed,
+        int? distinct, string verdict, bool repeated = false)
     {
-        int required = Trials(bound, confidence);
+        if (bound.HasValue != confidence.HasValue)
+            throw new ArgumentException("State a confidence exactly with a bound.", nameof(confidence));
+        int? required = bound is int b && confidence is int c ? Trials(b, c) : null;
         var (outcome, reason) =
             verdict == "violation" || failed > 0 ? ("violation", "failure")
             : verdict == "incomplete" || evaluated < planned ? ("incomplete", "attrition")
+            : required is null ? ("incomplete", "no_tolerance")
+            : repeated ? ("incomplete", "repeated_seed")
             : evaluated < required ? ("incomplete", "too_few")
             : distinct <= 1 ? ("incomplete", "uniform")
             : ("passed", (string?)null);
@@ -230,11 +270,36 @@ public sealed record Assurance(
         return n;
     }
 
+    // A recorded assurance, read strictly: each field once, integers as integers and text as text, so that a record
+    // cannot state true or 4.0 for a count (ADR 0027).
+    internal static Assurance Read(JsonElement value)
+    {
+        string[] names = ["bound", "confidence", "evaluated", "failed", "required", "verdict", "reason"];
+        if (value.ValueKind != JsonValueKind.Object
+            || value.EnumerateObject().Select(p => p.Name).Distinct(StringComparer.Ordinal).Count() != names.Length
+            || value.EnumerateObject().Count() != names.Length
+            || value.EnumerateObject().Any(p => !names.Contains(p.Name, StringComparer.Ordinal)))
+            throw new FormatException("Invalid assurance.");
+        int Count(string field) => Experiment.Integer(value.GetProperty(field), field, 0, int.MaxValue);
+        int? Optional(string field) => value.GetProperty(field).ValueKind == JsonValueKind.Null ? null : Count(field);
+        string? Text(string field) => value.GetProperty(field) switch
+        {
+            { ValueKind: JsonValueKind.Null } => null,
+            { ValueKind: JsonValueKind.String } text => text.GetString(),
+            _ => throw new FormatException("Invalid assurance."),
+        };
+        return new(Optional("bound"), Optional("confidence"), Count("evaluated"), Count("failed"), Optional("required"),
+            Text("verdict") ?? throw new FormatException("Invalid assurance."), Text("reason"));
+    }
+
     internal string Text()
     {
         static string Percent(int points) => $"{points / 100}.{points % 100:D2}%";
-        return $"Assurance: at most {Percent(Bound)} failures at {Percent(Confidence)} confidence needs {Required} " +
-            $"evaluable treatments; {Evaluated} evaluated, {Failed} failed: {Verdict}{(Reason is null ? "" : $" ({Reason})")}";
+        string counts = $"{Evaluated} evaluated, {Failed} failed: {Verdict}{(Reason is null ? "" : $" ({Reason})")}";
+        return Bound is int bound && Confidence is int confidence
+            ? $"Assurance: at most {Percent(bound)} failures at {Percent(confidence)} confidence needs {Required} " +
+                $"evaluable treatments; {counts}"
+            : $"Assurance: independent trials with no tolerance declared; {counts}";
     }
 }
 
@@ -256,7 +321,9 @@ public sealed record Paired(
     [property: JsonPropertyName("mcnemar_p")] double? McNemarP,
     [property: JsonPropertyName("verdict")] string Verdict)
 {
-    internal static Paired Compute(IReadOnlyList<Run> before, IReadOnlyList<Run> after, string? method)
+    // With attrition an improvement is insufficient, as in the unpaired comparison (ADR 0027).
+    internal static Paired Compute(IReadOnlyList<Run> before, IReadOnlyList<Run> after, string? method,
+        bool attrition = false)
     {
         var b = Keyed(before);
         var a = Keyed(after);
@@ -274,7 +341,7 @@ public sealed record Paired(
         double diff = (double)(afterOnly - beforeOnly) / n;
         if (method == "exact")
             return new(n, both, beforeOnly, afterOnly, neither, diff, null, null,
-                diff > 0 ? "regressed" : diff < 0 ? "improved" : "unchanged");
+                diff > 0 ? "regressed" : diff < 0 && attrition ? "insufficient" : diff < 0 ? "improved" : "unchanged");
         // Newcombe (1998), paired data, method 10: the two Wilson intervals combined with a continuity-corrected phi.
         int e = both, f = afterOnly, g = beforeOnly, h = neither;
         double p1 = (double)(e + f) / n, p2 = (double)(e + g) / n;
@@ -287,7 +354,8 @@ public sealed record Paired(
         double low = diff - Math.Sqrt(Math.Max(0.0, dl1 * dl1 - 2 * phi * dl1 * du2 + du2 * du2));
         double high = diff + Math.Sqrt(Math.Max(0.0, du1 * du1 - 2 * phi * du1 * dl2 + dl2 * dl2));
         return new(n, both, beforeOnly, afterOnly, neither, diff, Array.AsReadOnly(new[] { low, high }),
-            McNemar(afterOnly, beforeOnly), low > 0 ? "regressed" : high < 0 ? "improved" : "no_detectable_change");
+            McNemar(afterOnly, beforeOnly),
+            low > 0 ? "regressed" : high < 0 && attrition ? "insufficient" : high < 0 ? "improved" : "no_detectable_change");
     }
 
     private static Dictionary<(int Seed, int Occurrence, int Trial), bool> Keyed(IReadOnlyList<Run> runs)
@@ -374,6 +442,10 @@ public sealed record Comparison(
     {
         Statistics b = Statistics.Compute(left), a = Statistics.Compute(right);
         var cautions = Pool.Cautions([left, right], [b, a]);
+        string? sampling = left[0].Sampling;
+        // A lower rate among fewer treatments than planned is no improvement when the definition declares how its
+        // trials sample (ADR 0027).
+        bool attrition = sampling is not null && (b.Evaluated < b.Planned || a.Evaluated < a.Planned);
         int n0 = b.Evaluated, k0 = b.Failed, n1 = a.Evaluated, k1 = a.Failed;
         Comparison result;
         if (n0 == 0 || n1 == 0) result = new(b, a, null, null, "insufficient", null, cautions);
@@ -381,7 +453,7 @@ public sealed record Comparison(
         {
             double p0 = (double)k0 / n0, p1 = (double)k1 / n1;
             double diff = p1 - p0;
-            if (b.Distinct <= 1 && a.Distinct <= 1)
+            if (sampling is null ? b.Distinct <= 1 && a.Distinct <= 1 : sampling == "scripted")
                 result = new(b, a, diff, null, diff > 0 ? "regressed" : diff < 0 ? "improved" : "unchanged", "exact", cautions);
             else
             {
@@ -393,7 +465,8 @@ public sealed record Comparison(
                     low > 0 ? "regressed" : high < 0 ? "improved" : "no_detectable_change", "newcombe", cautions);
             }
         }
-        return result with { Paired = Perturb.Paired.Compute(left, right, result.Method) };
+        if (attrition && result.Verdict == "improved") result = result with { Verdict = "insufficient" };
+        return result with { Paired = Perturb.Paired.Compute(left, right, result.Method, attrition) };
     }
 
     public string ToJson() => JsonSerializer.Serialize(this, Statistics.Json.Contract<Comparison>());

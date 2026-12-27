@@ -138,7 +138,7 @@ async def scenario(session: Session) -> dict[str, int]:
 - `session.spawn(factory)` starts managed child work. Await it before returning. Raw tasks and threads are invisible to Perturb and are not cancelled at the deadline.
 - `await session.gather(*factories)` runs work at once, such as parallel tool calls, with Perturb choosing the order of its operations, and returns the results in order ([concurrent calls](#concurrent-calls)).
 - `session.stop()` ends the arm as Aborted. It raises `ExperimentStopped`, a `BaseException`, so a framework that turns `Exception` into a tool error cannot swallow it. If something swallows it anyway, the arm still ends Aborted.
-- `session.treatment`, `session.number` and `session.operations` identify the arm and its registered operations. Do not branch the agent's behavior on them; adapters use `operations` to route calls.
+- `session.treatment`, `session.number` and `session.operations` identify the arm and its registered operations. Do not branch the agent's behavior on them; adapters use `operations` to route calls. `session.seed` is the run's seed, for a seeded stand-in that should vary between runs ([failure rates](#a-pass-states-the-failure-rate-it-rules-out)).
 
 These mistakes end the arm as **Infrastructure Error**, even if your code or the framework catches the exception: calling an operation that is not registered, calling it through the wrong method (for example `session.read` for a `write`), calling an operation inside another, a write action that does not return a `Receipt`, an unknown receipt in a `v1` run, a custom fault handler that raises, and a handler that returns something other than `"continue"` or `"fail"`. The error message names the operation and the fix.
 
@@ -254,7 +254,7 @@ sealed class RefundScenario(string variant) : IScenario
 }
 ```
 
-`Trial` offers `ReadAsync`, `WriteAsync`, `CallAsync`, `Mark`, `Note`, `Fork` for managed child work, `GatherAsync` for work at once ([concurrent calls](#concurrent-calls)), `Stop`, `Number`, `Arm` and `Operations`. Each operation delegate receives a `CancellationToken` that fires at the deadline, on stop or when your token is cancelled; pass it on. The same mistakes as in Python end the arm as Infrastructure Error even when caught, and the exception message names the operation.
+`Trial` offers `ReadAsync`, `WriteAsync`, `CallAsync`, `Mark`, `Note`, `Fork` for managed child work, `GatherAsync` for work at once ([concurrent calls](#concurrent-calls)), `Stop`, `Number`, `Seed`, `Arm` and `Operations`. Each operation delegate receives a `CancellationToken` that fires at the deadline, on stop or when your token is cancelled; pass it on. The same mistakes as in Python end the arm as Infrastructure Error even when caught, and the exception message names the operation.
 
 ### Adapters for real stacks
 
@@ -467,6 +467,30 @@ perturb run experiments/stock/hold-v1.json --variant broken  # exit 0
 
 Every row of such a run has `facts` and `decisions`; `replay` prints them (`fact 3 hold subject 1 actor 1 anchor 7`, `decision check-1 failed exhausted fact 3 reference 2`) and both readers recompute every decision, so an edited decision, fact or outcome is refused. Evaluators receive the facts as `Observation.facts` / `Observation.Facts`, and Python `Trial.facts` and `decisions` / C# `Result.Facts` and `Decisions` hold them after a run. A host attests its facts: the readers cannot tell a fact the system of record never held, or one the host left out.
 
+### A pass states the failure rate it rules out
+
+Twenty clean treatments pass an agent that fails one trial in twenty 36% of the time. A `v3alpha1` definition can state how its trials sample and which failure rate a pass must rule out, so that a run too small to rule it out does not pass ([contract](../spec/contract.md#sampling-and-tolerance), [ADR 0027](adr/0027-sampling-and-tolerance.md)):
+
+```json
+"sampling": "independent",
+"tolerance": 500,
+"confidence": 9500
+```
+
+`independent` says that trials are independent samples of one system, such as a live model; `scripted` says they follow one scripted path, so a pass rules out no failure rate and no interval is given. `tolerance` (basis points, 500 is 5%) needs `independent`, and `confidence` (default 9500) needs a tolerance. A failure is any failed check. The record then has `assurance`, and the run's verdict, exit code and `passed` follow it: 5% at 95% needs 59 failure-free evaluable treatments, so 20 clean ones exit 3 (`too_few`). The dry run says so before anything runs:
+
+```sh
+perturb run experiments/outage/outage-20.json --dry-run
+#   sampling: independent; at most 5.00% failures at 95.00% confidence needs 59 evaluable treatments, and this run plans 20
+#   a run alone is incomplete (too_few): pool at least 3 complete runs with seeds distinct modulo 10,000, or plan more trials
+perturb run experiments/outage/outage.json --variant broken     # exit 1: refunds twice in 4 of 59
+perturb run experiments/outage/outage.json --variant fixed      # exit 0
+#   Assurance: at most 5.00% failures at 95.00% confidence needs 59 evaluable treatments; 59 evaluated, 0 failed: passed
+perturb run experiments/outage/outage-v1.json --variant broken  # exit 0: v1 claims no rate
+```
+
+Three 20-trial runs with different seeds pool to 60 treatments, and `perturb pool` judges them by the definition's tolerance; it refuses `--bound` for a definition that declares its sampling, and two records whose seeds agree modulo 10,000 are `repeated_seed`. `assert_passed` / `AssertPassed` explain the assurance, JUnit adds a testcase `assurance`, and Python `Run.assurance` / C# `Run.Assurance` hold it. Perturb cannot check that trials are independent: that is the host's statement, and the record keeps it. Exploration refuses independent trials, because a search enumerates fault schedules rather than sampling them.
+
 ## Write an adapter
 
 An adapter turns a framework's traffic into operations. Build it on a `Port`, the surface the shipped adapters use ([ADR 0024](adr/0024-port.md)). A port adds what only an adapter knows to the scenario API:
@@ -562,13 +586,13 @@ Both CLIs return the same codes, and `exit_code(run)` / `run.ExitCode` compute t
 | 2 | Invalid input, such as a malformed definition or record |
 | 3 | The run did not pass for another reason: Aborted, Infrastructure Error, Not Exercised, Inconclusive or cancelled |
 
-In `junit.xml`, a Failed arm is a `<failure>` and every other non-passing arm is an `<error>`, so a CI system can tell a violated check from missing evidence. Writing a report replaces each file whole and removes an old `comparison.json` or `pool.json` that the new set lacks, so a reused output folder never mixes two runs.
+In `junit.xml`, a Failed arm is a `<failure>` and every other non-passing arm is an `<error>`, so a CI system can tell a violated check from missing evidence. A run whose definition declares independent sampling adds a testcase `assurance`: an `<error>` when it has too few treatments or no tolerance, `<skipped>` when the arms already show the failure or the missing treatments. Writing a report replaces each file whole and removes an old `comparison.json` or `pool.json` that the new set lacks, so a reused output folder never mixes two runs.
 
-`run.json` states the same result as a word in its top-level `verdict` field: `passed` (0), `violation` (1) or `incomplete` (3). A CI step or dashboard can read it instead of re-deriving the result from the rows, for example `jq -r .verdict out/run.json` or `(Get-Content out\run.json | ConvertFrom-Json).verdict`. `run.verdict` / `run.Verdict` give it for SDK runs. Both readers recompute it and reject a record whose verdict does not match its rows. Records written by 1.0.0 have no `verdict`; the readers derive it, and re-emitting such a record adds it without changing the evidence.
+`run.json` states the same result as a word in its top-level `verdict` field: `passed` (0), `violation` (1) or `incomplete` (3). With independent sampling it is the verdict of the record's `assurance`. A CI step or dashboard can read it instead of re-deriving the result from the rows, for example `jq -r .verdict out/run.json` or `(Get-Content out\run.json | ConvertFrom-Json).verdict`. `run.verdict` / `run.Verdict` give it for SDK runs. Both readers recompute it and reject a record whose verdict does not match its rows. Records written by 1.0.0 have no `verdict`; the readers derive it, and re-emitting such a record adds it without changing the evidence.
 
 ## Compare two runs
 
-`perturb compare before.json after.json --out DIR` in either CLI, `report(after, directory, before)` in Python and `Reports.Write(after, directory, before)` in C# write `comparison.json` and a side-by-side report. Both records must come from the same executable definition. The comparison gives each run's treatment failure rate with a 95% Wilson interval, the difference, and a 95% Newcombe interval for the difference. When both runs have at most one distinct outcome pattern, as deterministic runs do, the verdict is the sign of the difference and no interval is given (`method` is `exact`). Both intervals assume independent trials. `warnings` flags a run that stopped early and treatments that were planned but not evaluated. The exit code is 0 only when the "after" run fully passed; a narrow interval never excuses a safety violation.
+`perturb compare before.json after.json --out DIR` in either CLI, `report(after, directory, before)` in Python and `Reports.Write(after, directory, before)` in C# write `comparison.json` and a side-by-side report. Both records must come from the same executable definition. The comparison gives each run's treatment failure rate with a 95% Wilson interval, the difference, and a 95% Newcombe interval for the difference. When both runs have at most one distinct outcome pattern, as deterministic runs do, the verdict is the sign of the difference and no interval is given (`method` is `exact`). A definition that declares its sampling chooses instead: `scripted` compares exactly and `independent` by the intervals, and when either side evaluated fewer treatments than planned an improvement is `insufficient`. Both intervals assume independent trials. `warnings` flags a run that stopped early and treatments that were planned but not evaluated. The exit code is 0 only when the "after" run fully passed; a narrow interval never excuses a safety violation.
 
 `paired` in `comparison.json` (`Comparison.Paired` in C#) pairs each evaluable treatment with the one of the same trial on the other side, which ran the same fault schedule: it counts pairs that failed on both sides, only before, only after and on neither, and gives Newcombe's paired interval for the difference, an exact McNemar p-value and its own verdict. When the host runs the same task in trial `i` of both variants, pairing removes the variation between tasks and can detect a change that the unpaired interval cannot ([paired comparison](measurement.md#paired-comparison)).
 
@@ -582,7 +606,7 @@ perturb pool after\1\run.json after\2\run.json --before before\1\run.json before
 perturb pool runs\1\run.json runs\2\run.json runs\3\run.json --bound 100 --out pooled
 ```
 
-`pool.json` gives the number of runs, their seeds and verdicts, the worst verdict, the summed treatment statistics with one Wilson interval, and warnings; with `--before`, `comparison.json` compares the two pools, pairing treatments by seed and trial. The records of a pool must share the executable definition apart from the seed, the variant, and the manifest entries that the host wrote, so record the model, prompt and commit there. The exit code is the worst record's. With `--bound BP` (basis points, 10 to 9999, so `100` is 1%) and optionally `--confidence BP` (5000 to 9999, default 9500), `pool.json` adds `assurance`: the evaluable treatments needed to rule out that failure rate, how many were evaluated and failed, and a verdict with a reason (`failure`, `attrition`, `too_few` or `uniform`). The exit code then follows that verdict, so a pool too small for the bound exits 3 even when every run passed. In code: Python `pool(runs, bound=None, confidence=9500)`, `comparison(before_runs, after_runs)` and `report_pool(after_runs, directory, before_runs, bound=None, confidence=9500)` in `perturb.reporting`; C# `Pool.Compute(runs)`, `Pool.Compute(runs, bound, confidence)`, `Assurance.Evaluate(...)`, `Comparison.Compute(beforeRuns, afterRuns)` and `Reports.WritePool(afterRuns, directory, beforeRuns)` or `Reports.WritePool(afterRuns, directory, beforeRuns, bound, confidence)`. A pool's interval and assurance hold only if the runs are independent samples of one system; [pooling runs](measurement.md#pooling-runs) lists what that requires and how the assurance is decided.
+`pool.json` gives the number of runs, their seeds and verdicts, the worst verdict, the summed treatment statistics with one Wilson interval, and warnings; with `--before`, `comparison.json` compares the two pools, pairing treatments by seed and trial. The records of a pool must share the executable definition apart from the seed, the variant, and the manifest entries that the host wrote, so record the model, prompt and commit there. The exit code is the worst record's. With `--bound BP` (basis points, 10 to 9999, so `100` is 1%) and optionally `--confidence BP` (5000 to 9999, default 9500), `pool.json` adds `assurance`: the evaluable treatments needed to rule out that failure rate, how many were evaluated and failed, and a verdict with a reason (`failure`, `attrition`, `repeated_seed`, `too_few` or `uniform`). The exit code then follows that verdict, so a pool too small for the bound exits 3 even when every run passed. A definition that declares its sampling owns this gate: `--bound` is refused, a pool of independent runs gets the assurance of the declared tolerance and its verdict, and a pool of scripted runs gets none. In code: Python `pool(runs, bound=None, confidence=9500)`, `comparison(before_runs, after_runs)` and `report_pool(after_runs, directory, before_runs, bound=None, confidence=9500)` in `perturb.reporting`; C# `Pool.Compute(runs)`, `Pool.Compute(runs, bound, confidence)`, `Assurance.Evaluate(...)`, `Comparison.Compute(beforeRuns, afterRuns)` and `Reports.WritePool(afterRuns, directory, beforeRuns)` or `Reports.WritePool(afterRuns, directory, beforeRuns, bound, confidence)`. A pool's interval and assurance hold only if the runs are independent samples of one system; [pooling runs](measurement.md#pooling-runs) lists what that requires and how the assurance is decided.
 
 ## Compare two observations
 

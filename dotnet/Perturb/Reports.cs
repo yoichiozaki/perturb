@@ -233,12 +233,23 @@ public static class Reports
 
     private static string JUnit(Run after)
     {
+        var assurance = after.Assurance;
+        // The arms already report violations and missing evidence; the assurance adds an error only for a gate they
+        // cannot show (ADR 0027).
+        bool gate = assurance?.Reason is "no_tolerance" or "too_few";
         var suite = new XElement("testsuite", new XAttribute("name", after.Name),
-            new XAttribute("tests", after.Results.Count),
+            new XAttribute("tests", after.Results.Count + (assurance is null ? 0 : 1)),
             new XAttribute("failures", after.Results.Count(r => r.Outcome == "Failed")),
-            new XAttribute("errors", after.Results.Count(r => r.Outcome is not ("Passed" or "Failed"))),
+            new XAttribute("errors", after.Results.Count(r => r.Outcome is not ("Passed" or "Failed")) + (gate ? 1 : 0)),
+            assurance is null ? null
+                : new XAttribute("skipped", assurance.Verdict != "passed" && !gate ? 1 : 0),
             after.Results.Select(r => new XElement("testcase", new XAttribute("classname", after.Target),
-                new XAttribute("name", $"{r.Trial}-{r.Arm}"), Verdict(r))));
+                new XAttribute("name", $"{r.Trial}-{r.Arm}"), Verdict(r))),
+            assurance is null ? null
+                : new XElement("testcase", new XAttribute("classname", after.Target), new XAttribute("name", "assurance"),
+                    assurance.Verdict == "passed" ? null
+                        : new XElement(gate ? "error" : "skipped", new XAttribute("message", assurance.Reason!),
+                            assurance.Text())));
         return "<?xml version=\"1.0\" encoding=\"utf-8\"?>\n" + suite.ToString(SaveOptions.DisableFormatting);
     }
 

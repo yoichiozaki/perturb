@@ -1,0 +1,14 @@
+{
+  "apiVersion": "perturb.dev/v1",
+  "name": "model-outage-v1",
+  "target": "outage",
+  "hypothesis": "When the model fails after a refund commits, the host refunds once and still answers.",
+  "trials": 20,
+  "seed": 1,
+  "faults": [{"kind":"fail","operation":"model","after":"refunded"}],
+  "checks": [
+    {"kind":"min","metric":"refunds","limit":1},
+    {"kind":"max","metric":"refunds","limit":1},
+    {"kind":"require","event":"replied"}
+  ]
+}

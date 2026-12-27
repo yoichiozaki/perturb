@@ -16,15 +16,21 @@ from xml.etree import ElementTree as ET
 
 from .engine import (
     MAX_METRICS,
+    Assurance,
     Event,
     Run,
     Trial,
     Verdict,
+    _arms,
+    _assurance,
+    _assurance_text,
+    _evaluable,
     _Facts,
     _Schedule,
     evaluate,
 )
 from .exploration import (
+    _SAMPLED,
     MAX_BUDGET,
     MAX_DEPTH,
     Candidate,
@@ -455,13 +461,13 @@ def _read_document(document: dict[str, object]) -> Run:
         document,
         "apiVersion name target variant results design"
         + ("" if legacy else " manifest"),
-        "" if legacy else "verdict",
+        "" if legacy else "verdict" + (" assurance" if attempts else ""),
     )
     design = _fields(
         obj["design"],
         "apiVersion name target hypothesis seed trials faults checks max_calls"
         + ("" if legacy else " deadline_ms"),
-        "facts" if attempts else "",
+        "facts sampling tolerance confidence" if attempts else "",
     )
     kinds = frozenset(
         label(f.get("kind"))
@@ -628,6 +634,14 @@ def _read_document(document: dict[str, object]) -> Run:
     )
     if "verdict" in obj and obj["verdict"] != record.verdict:
         raise ValueError("The recorded verdict does not match the evidence")
+    # Compared as JSON text, so that true does not stand for 1 (ADR 0027).
+    assurance = record.assurance
+    if ("assurance" in obj) != (assurance is not None) or (
+        assurance is not None
+        and json.dumps(obj["assurance"], sort_keys=True)
+        != json.dumps(assurance, sort_keys=True)
+    ):
+        raise ValueError("The recorded assurance does not match the evidence")
     return record
 
 
@@ -898,7 +912,7 @@ def _read_exploration(document: dict[str, object]) -> Exploration:
         obj["design"],
         "apiVersion name target hypothesis seed trials faults checks max_calls "
         "deadline_ms",
-        "facts",
+        "facts sampling tolerance confidence",
     )
     named = frozenset(
         label(f.get("kind"))
@@ -906,6 +920,8 @@ def _read_exploration(document: dict[str, object]) -> Exploration:
         if isinstance(f, dict)
     )
     plan = Experiment.parse(design, custom=named - BUILT_INS)
+    if plan.sampling == "independent":
+        raise ValueError(_SAMPLED)
     if (
         plan.api_version != V3
         or _ordered(plan.definition()) != design
@@ -1183,13 +1199,14 @@ class Statistics(TypedDict):
     wilson95: list[float] | None
 
 
-def _evaluable(row: Trial) -> bool:
-    return (
-        row.arm == "treatment"
-        and row.outcome in ("Passed", "Failed")
-        and any(e.rule for e in row.events)
-        and all(i.startswith("check-") for i in row.issues)
-    )
+def _interval(runs: Sequence[Run], distinct: int, n: int) -> bool:
+    """Whether the evaluable treatments are samples a Wilson interval can
+    describe: as the definition declares (ADR 0027), else when their traces
+    vary."""
+    sampling = runs[0].design.sampling if runs else None
+    if sampling is None:
+        return distinct > 1
+    return sampling == "independent" and n > 0
 
 
 def _statistics(runs: Sequence[Run]) -> Statistics:
@@ -1210,7 +1227,9 @@ def _statistics(runs: Sequence[Run]) -> Statistics:
         "excluded": len(rows) - n,
         "distinct": distinct,
         "failure_rate": failures / n if n else None,
-        "wilson95": list(_wilson(failures, n)) if distinct > 1 else None,
+        "wilson95": list(_wilson(failures, n))
+        if _interval(runs, distinct, n)
+        else None,
     }
 
 
@@ -1219,22 +1238,14 @@ def statistics(run: Run) -> Statistics:
 
     ``suppressed`` counts planned treatments that never ran, because their control
     did not pass or the run stopped. ``excluded`` counts treatments that ran but
-    cannot be evaluated. The Wilson interval assumes independent trials.
+    cannot be evaluated. The Wilson interval assumes independent trials: it is
+    reported when the definition declares independent sampling, never when it
+    declares scripted trials, and otherwise when the treatments' traces vary.
     """
     return _statistics((run,))
 
 
 MAX_POOL = 100
-
-
-class Assurance(TypedDict):
-    bound: int
-    confidence: int
-    evaluated: int
-    failed: int
-    required: int
-    verdict: Verdict
-    reason: Literal["failure", "attrition", "too_few", "uniform"] | None
 
 
 class Pool(TypedDict):
@@ -1245,68 +1256,6 @@ class Pool(TypedDict):
     statistics: Statistics
     warnings: list[str]
     assurance: NotRequired[Assurance]
-
-
-def _required(bound: int, confidence: int) -> int:
-    """The fewest failure-free trials that rule out a failure rate of ``bound``
-    at ``confidence``, both in basis points: the smallest n with
-    (1 - bound)^n <= 1 - confidence, in exact integer arithmetic."""
-    n, survive, scale = 1, 10000 - bound, 10000
-    while survive * 10000 > (10000 - confidence) * scale:
-        n, survive, scale = n + 1, survive * (10000 - bound), scale * 10000
-    return n
-
-
-def _assurance(
-    bound: int,
-    confidence: int,
-    planned: int,
-    evaluated: int,
-    failed: int,
-    distinct: int,
-    verdict: Verdict,
-) -> Assurance:
-    if type(bound) is not int or not 10 <= bound <= 9999:
-        raise ValueError("The bound is 10 to 9999 basis points")
-    if type(confidence) is not int or not 5000 <= confidence <= 9999:
-        raise ValueError("The confidence is 5000 to 9999 basis points")
-    required = _required(bound, confidence)
-    outcome: Verdict = "incomplete"
-    reason: Literal["failure", "attrition", "too_few", "uniform"] | None
-    if verdict == "violation" or failed > 0:
-        outcome, reason = "violation", "failure"
-    elif verdict == "incomplete" or evaluated < planned:
-        reason = "attrition"
-    elif evaluated < required:
-        reason = "too_few"
-    elif distinct <= 1:
-        reason = "uniform"
-    else:
-        outcome, reason = "passed", None
-    return {
-        "bound": bound,
-        "confidence": confidence,
-        "evaluated": evaluated,
-        "failed": failed,
-        "required": required,
-        "verdict": outcome,
-        "reason": reason,
-    }
-
-
-def _assurance_text(assurance: Assurance) -> str:
-    """One line that states what the pool rules out."""
-
-    def percent(points: int) -> str:
-        return f"{points // 100}.{points % 100:02d}%"
-
-    reason = f" ({assurance['reason']})" if assurance["reason"] else ""
-    return (
-        f"Assurance: at most {percent(assurance['bound'])} failures at "
-        f"{percent(assurance['confidence'])} confidence needs "
-        f"{assurance['required']} evaluable treatments; {assurance['evaluated']} "
-        f"evaluated, {assurance['failed']} failed: {assurance['verdict']}{reason}"
-    )
 
 
 def _pooled(runs: Sequence[Run]) -> tuple[Run, ...]:
@@ -1378,11 +1327,21 @@ def pool(
     share a seed and a fault fires by chance, because their draws then repeat.
     With ``bound``, ``assurance`` states whether the pool rules out a failure rate
     of ``bound`` basis points at ``confidence`` basis points, assuming independent
-    trials.
+    trials. A definition that declares its sampling owns that gate (ADR 0027):
+    ``bound`` is refused, independent trials are judged by the declared
+    tolerance and the pool's ``verdict`` is the assurance's, and scripted trials
+    get none. Runs whose seeds agree modulo 10,000 repeat their draws, so they
+    never make an assurance pass.
     """
     if bound is None and confidence != 9500:
         raise ValueError("A confidence needs a bound")
     runs = _pooled(runs)
+    plan = runs[0].design
+    if plan.sampling is not None and bound is not None:
+        raise ValueError(
+            f"The definition declares {plan.sampling} sampling and so its own "
+            "tolerance; pool it without a bound"
+        )
     stats = _statistics(runs)
     verdicts = [run.verdict for run in runs]
     worst: Verdict = (
@@ -1400,7 +1359,26 @@ def pool(
         "statistics": stats,
         "warnings": _cautions([runs], [stats]),
     }
-    if bound is not None:
+    residues = {run.design.seed % 10000 for run in runs}
+    arms: list[Verdict] = [_arms(run) for run in runs]
+    if plan.sampling == "independent":
+        assurance = _assurance(
+            plan.tolerance,
+            plan.confidence,
+            stats["planned"],
+            stats["evaluated"],
+            stats["failed"],
+            None,
+            "violation"
+            if "violation" in arms
+            else "incomplete"
+            if "incomplete" in arms
+            else "passed",
+            repeated=len(residues) < len(runs),
+        )
+        summary["verdict"] = assurance["verdict"]
+        summary["assurance"] = assurance
+    elif bound is not None:
         summary["assurance"] = _assurance(
             bound,
             confidence,
@@ -1409,6 +1387,7 @@ def pool(
             stats["failed"],
             stats["distinct"],
             worst,
+            repeated=len(residues) < len(runs),
         )
     return summary
 
@@ -1421,9 +1400,14 @@ def _mcnemar(b: int, c: int) -> float:
 
 
 def _paired(
-    before: Sequence[Run], after: Sequence[Run], method: str | None
+    before: Sequence[Run],
+    after: Sequence[Run],
+    method: str | None,
+    attrition: bool = False,
 ) -> dict[str, object]:
-    """Pair each evaluable treatment with the one of the same seed and trial."""
+    """Pair each evaluable treatment with the one of the same seed and trial.
+    With ``attrition`` an improvement is ``insufficient``, as in the unpaired
+    comparison."""
 
     def keyed(runs: Sequence[Run]) -> dict[tuple[int, int, int], bool]:
         seen: dict[int, int] = {}
@@ -1460,7 +1444,13 @@ def _paired(
     result["difference"] = diff
     if method == "exact":
         result["verdict"] = (
-            "regressed" if diff > 0 else "improved" if diff < 0 else "unchanged"
+            "regressed"
+            if diff > 0
+            else "insufficient"
+            if diff < 0 and attrition
+            else "improved"
+            if diff < 0
+            else "unchanged"
         )
         return result
     # Newcombe (1998), paired data, method 10: the two Wilson intervals combined
@@ -1480,7 +1470,13 @@ def _paired(
     result["newcombe95"] = [low, high]
     result["mcnemar_p"] = _mcnemar(after_only, before_only)
     result["verdict"] = (
-        "regressed" if low > 0 else "improved" if high < 0 else "no_detectable_change"
+        "regressed"
+        if low > 0
+        else "insufficient"
+        if high < 0 and attrition
+        else "improved"
+        if high < 0
+        else "no_detectable_change"
     )
     return result
 
@@ -1514,6 +1510,12 @@ def comparison(
                 "Compare records made with the same executable experiment definition"
             )
     b, a = _statistics(left), _statistics(right)
+    sampling = left[0].design.sampling
+    # A lower rate among fewer treatments than planned is no improvement when the
+    # definition declares how its trials sample (ADR 0027).
+    attrition = sampling is not None and any(
+        s["evaluated"] < s["planned"] for s in (b, a)
+    )
     method: Literal["exact", "newcombe"] | None = None
     result: dict[str, object] = {
         "before": b,
@@ -1530,7 +1532,11 @@ def comparison(
         p0, p1 = k0 / n0, k1 / n1
         diff = p1 - p0
         result["difference"] = diff
-        if b["distinct"] <= 1 and a["distinct"] <= 1:
+        if (
+            b["distinct"] <= 1 and a["distinct"] <= 1
+            if sampling is None
+            else sampling == "scripted"
+        ):
             method = "exact"
             result["verdict"] = (
                 "regressed" if diff > 0 else "improved" if diff < 0 else "unchanged"
@@ -1550,7 +1556,9 @@ def comparison(
                 else "no_detectable_change"
             )
     result["method"] = method
-    result["paired"] = _paired(left, right, method)
+    if attrition and result["verdict"] == "improved":
+        result["verdict"] = "insufficient"
+    result["paired"] = _paired(left, right, method, attrition)
     return result
 
 
@@ -1774,13 +1782,23 @@ def report(after: Run, directory: Path, before: Run | None = None) -> None:
     if template.count("__PERTURB_DATA__") != 1:
         raise ValueError("Report template is incomplete; reinstall Perturb")
     outputs = {"report.html": template.replace("__PERTURB_DATA__", embedded)}
-    suite = ET.Element(
-        "testsuite",
-        name=after.name,
-        tests=str(len(after.results)),
-        failures=str(sum(r.outcome == "Failed" for r in after.results)),
-        errors=str(sum(r.outcome not in ("Passed", "Failed") for r in after.results)),
+    assurance = after.assurance
+    # The arms already report violations and missing evidence; the assurance
+    # adds an error only for a gate they cannot show (ADR 0027).
+    gate = assurance is not None and assurance["reason"] in (
+        "no_tolerance",
+        "too_few",
     )
+    counts = {
+        "tests": str(len(after.results) + (assurance is not None)),
+        "failures": str(sum(r.outcome == "Failed" for r in after.results)),
+        "errors": str(
+            sum(r.outcome not in ("Passed", "Failed") for r in after.results) + gate
+        ),
+    }
+    if assurance is not None:
+        counts["skipped"] = str(int(assurance["verdict"] != "passed" and not gate))
+    suite = ET.Element("testsuite", {"name": after.name, **counts})
     for row in after.results:
         case = ET.SubElement(
             suite, "testcase", classname=after.target, name=f"{row.trial}-{row.arm}"
@@ -1789,6 +1807,14 @@ def report(after: Run, directory: Path, before: Run | None = None) -> None:
             # A violation is a failure; missing evidence or a stopped arm is an error.
             tag = "failure" if row.outcome == "Failed" else "error"
             ET.SubElement(case, tag, message=row.outcome).text = ", ".join(row.issues)
+    if assurance is not None:
+        case = ET.SubElement(
+            suite, "testcase", classname=after.target, name="assurance"
+        )
+        if assurance["verdict"] != "passed":
+            ET.SubElement(
+                case, "error" if gate else "skipped", message=str(assurance["reason"])
+            ).text = _assurance_text(assurance)
     outputs["junit.xml"] = "<?xml version='1.0' encoding='utf-8'?>\n" + ET.tostring(
         suite, encoding="unicode"
     )

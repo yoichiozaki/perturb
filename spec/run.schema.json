@@ -16,18 +16,42 @@
      "then":{"properties":{
        "design":{"properties":{"apiVersion":{"const":"perturb.dev/v3alpha1"}}},
        "results":{"items":{"properties":{"events":{"items":{"$ref":"#/$defs/attempt"}}}}}
-     }},
-     "else":{"properties":{"results":{"items":{"not":{"anyOf":[{"required":["facts"]},{"required":["decisions"]}]},"properties":{"events":{"items":{"not":{"anyOf":[{"required":["call"]},{"required":["stop"]},{"required":["exposure"]},{"required":["gather"]},{"required":["kind"],"properties":{"kind":{"const":"unknown"}}}]}}}}}}}}}
+     },
+     "if":{"properties":{"design":{"required":["sampling"],"properties":{"sampling":{"const":"independent"}}}}},
+     "then":{"required":["assurance"]},
+     "else":{"not":{"required":["assurance"]}}},
+     "else":{"not":{"required":["assurance"]},"properties":{"results":{"items":{"not":{"anyOf":[{"required":["facts"]},{"required":["decisions"]}]},"properties":{"events":{"items":{"not":{"anyOf":[{"required":["call"]},{"required":["stop"]},{"required":["exposure"]},{"required":["gather"]},{"required":["kind"],"properties":{"kind":{"const":"unknown"}}}]}}}}}}}}}
   ],
   "properties":{
     "apiVersion":{"enum":["perturb.dev/v1","perturb.dev/v1alpha1","perturb.dev/v3alpha1"]},
-    "verdict":{"enum":["passed","violation","incomplete"],"description":"v1 and v3alpha1. Derived from the rows and verified by readers: passed (exit 0), violation (an arm is Failed, exit 1) or incomplete (exit 3). Records written by 1.0.0 omit it."},
+    "verdict":{"enum":["passed","violation","incomplete"],"description":"v1 and v3alpha1. Derived from the rows and verified by readers: passed (exit 0), violation (an arm is Failed, exit 1) or incomplete (exit 3). Records written by 1.0.0 omit it. With an assurance it is the assurance's verdict."},
+    "assurance":{"$ref":"#/$defs/assurance"},
     "manifest":{"type":"object","maxProperties":40,"propertyNames":{"$ref":"#/$defs/label"},"additionalProperties":{"type":"string","pattern":"^[ -~]{1,128}(?!\\n)$"},"description":"Provenance labels. Keys starting with perturb. are written by the SDK."},
     "name":{"$ref":"#/$defs/label"},"target":{"$ref":"#/$defs/label"},"variant":{"$ref":"#/$defs/label"},
     "design":{"$ref":"experiment.schema.json","required":["max_calls"],"properties":{"hypothesis":{"const":"redacted"},"faults":{"items":{"required":["chance","start","end","limit"]}}}},
     "results":{"type":"array","minItems":1,"maxItems":200,"items":{"$ref":"#/$defs/row"}}
   },
   "$defs":{
+    "assurance":{
+      "description":"perturb.dev/v3alpha1 with independent sampling only (ADR 0027). Whether the evaluable treatments rule out the declared tolerance at its confidence. bound and confidence copy the design's tolerance and confidence; required is the fewest failure-free evaluable treatments that rule it out. All three are null when no tolerance is declared. Readers recompute it from the rows and refuse a record whose assurance differs.",
+      "type":"object","additionalProperties":false,"required":["bound","confidence","evaluated","failed","required","verdict","reason"],
+      "properties":{
+        "bound":{"type":["integer","null"],"minimum":10,"maximum":9999},
+        "confidence":{"type":["integer","null"],"minimum":5000,"maximum":9999},
+        "evaluated":{"type":"integer","minimum":0,"maximum":100},
+        "failed":{"type":"integer","minimum":0,"maximum":100},
+        "required":{"type":["integer","null"],"minimum":1},
+        "verdict":{"enum":["passed","violation","incomplete"]},
+        "reason":{"enum":[null,"failure","attrition","no_tolerance","too_few"],"description":"Why it did not pass, in precedence order: a failure, then attrition, then no tolerance, then too few evaluable treatments."}
+      },
+      "allOf":[
+        {"if":{"properties":{"verdict":{"const":"passed"}}},"then":{"properties":{"reason":{"const":null}}},"else":{"properties":{"reason":{"not":{"const":null}}}}},
+        {"if":{"properties":{"verdict":{"const":"violation"}}},"then":{"properties":{"reason":{"const":"failure"}}},"else":{"properties":{"reason":{"not":{"const":"failure"}}}}},
+        {"if":{"properties":{"bound":{"const":null}}},
+         "then":{"properties":{"confidence":{"const":null},"required":{"const":null},"verdict":{"not":{"const":"passed"}}}},
+         "else":{"properties":{"confidence":{"type":"integer"},"required":{"type":"integer"},"reason":{"not":{"const":"no_tolerance"}}}}}
+      ]
+    },
     "attempt":{
       "if":{"properties":{"kind":{"const":"call"}}},
       "else":{"not":{"required":["gather"]}},

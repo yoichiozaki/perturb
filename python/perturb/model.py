@@ -24,6 +24,9 @@ Capability = Literal["read", "write", "call"]
 # the call is sent; at most one effect acts in each later phase. replace is the
 # built-in dispatch effect and response_loss the only acknowledge effect.
 Phase = Literal["admit", "dispatch", "response", "acknowledge"]
+# How the trials of a v3alpha1 definition relate (ADR 0027): replays of one
+# script, or independent samples of the system under test.
+Sampling = Literal["scripted", "independent"]
 Outcome = Literal[
     "Passed",
     "Failed",
@@ -428,6 +431,38 @@ def _bind_facts(facts: tuple[Declaration, ...], checks: tuple[Check, ...]) -> No
             )
 
 
+def _sampling(
+    obj: dict[str, object],
+) -> tuple[Sampling | None, int | None, int | None]:
+    """The declared sampling, tolerance and confidence (ADR 0027). A tolerance
+    needs independent trials and a confidence needs a tolerance; with one, the
+    confidence defaults to 9500 basis points."""
+    if obj["apiVersion"] != V3:
+        if obj.keys() & {"sampling", "tolerance", "confidence"}:
+            raise ValueError(
+                f"Sampling and tolerance need apiVersion {V3}: earlier records "
+                "state no assurance"
+            )
+        return None, None, None
+    sampling = obj.get("sampling")
+    if sampling not in (None, "scripted", "independent"):
+        raise ValueError("Use sampling scripted or independent")
+    if "tolerance" in obj and sampling != "independent":
+        raise ValueError(
+            "A tolerance needs independent sampling: scripted trials repeat "
+            "one path and rule out no failure rate"
+        )
+    if "confidence" in obj and "tolerance" not in obj:
+        raise ValueError("A confidence needs a tolerance")
+    if "tolerance" not in obj:
+        return sampling, None, None
+    return (
+        "independent",
+        integer(obj["tolerance"], 10, 9999),
+        integer(obj.get("confidence", 9500), 5000, 9999),
+    )
+
+
 def _items(value: object, maximum: int) -> list[object]:
     if not isinstance(value, list) or not 1 <= len(value) <= maximum:
         raise ValueError(f"Expected an array with 1..{maximum} elements")
@@ -450,6 +485,12 @@ class Experiment:
     api_version: str = VERSION
     # v3alpha1 only: the fact roles its host reports (ADR 0026).
     facts: tuple[Declaration, ...] = ()
+    # v3alpha1 only (ADR 0027): whether trials replay one script or sample the
+    # system independently, and for independent trials the failure rate a pass
+    # must rule out and the confidence, both in basis points.
+    sampling: Sampling | None = None
+    tolerance: int | None = None
+    confidence: int | None = None
 
     @classmethod
     def load(cls, path: str | Path, *, custom: frozenset[str] = frozenset()) -> Self:
@@ -465,7 +506,9 @@ class Experiment:
         obj = _fields(
             value,
             "apiVersion name target hypothesis trials seed faults checks",
-            "max_calls" if legacy else "max_calls deadline_ms facts",
+            "max_calls"
+            if legacy
+            else "max_calls deadline_ms facts sampling tolerance confidence",
         )
         if obj["apiVersion"] not in (VERSION, LEGACY, V3):
             raise ValueError(f"Use apiVersion {VERSION}")
@@ -500,6 +543,7 @@ class Experiment:
             else ()
         )
         _bind_facts(facts, checks)
+        sampling, tolerance, confidence = _sampling(obj)
         deadline_ms = integer(obj.get("deadline_ms", DEADLINE_MS), 100, 3600000)
         for n, f in enumerate(faults, 1):
             if f.ms is not None and f.ms >= deadline_ms:
@@ -527,6 +571,9 @@ class Experiment:
             deadline_ms,
             V3 if obj["apiVersion"] == V3 else VERSION,
             facts,
+            sampling,
+            tolerance,
+            confidence,
         )
 
     def definition(self, version: str | None = None) -> dict[str, object]:
@@ -546,7 +593,9 @@ class Experiment:
                 f"A {self.api_version} definition cannot be written as {version}"
             )
         fields = {
-            k: v for k, v in vars(self).items() if k not in ("api_version", "facts")
+            k: v
+            for k, v in vars(self).items()
+            if k not in ("api_version", "facts", "sampling", "tolerance", "confidence")
         }
         if version == LEGACY:
             if (
@@ -579,14 +628,16 @@ class Experiment:
                 for c in self.checks
             ],
         }
-        if not self.facts:
-            return doc
-        # The declarations follow the checks that read them.
+        # The declarations follow the checks that read them, and the sampling
+        # comes last.
         ordered: dict[str, object] = {}
         for key, item in doc.items():
             ordered[key] = item
-            if key == "checks":
+            if key == "checks" and self.facts:
                 ordered["facts"] = [d.document() for d in self.facts]
+        for key in ("sampling", "tolerance", "confidence"):
+            if getattr(self, key) is not None:
+                ordered[key] = getattr(self, key)
         return ordered
 
     def validate(

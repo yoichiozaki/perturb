@@ -141,6 +141,45 @@ def check():
         ("engine.py", "reported if decisive else ()", "reported"),
         ("reporting.py", "if terminal and facts:", "if False:"),
         ("reporting.py", "if decisions != expected:", "if False:"),
+        # Sampling and tolerance (ADR 0027): each rule of the assurance, the
+        # interval and comparison it selects, and every refusal it adds.
+        ("engine.py", 'reason = "no_tolerance"', 'reason = "too_few"'),
+        ("engine.py", "elif repeated:", "elif repeated and evaluated >= required:"),
+        (
+            "engine.py",
+            "elif distinct is not None and distinct <= 1:",
+            "elif distinct is None or distinct <= 1:",
+        ),
+        (
+            "reporting.py",
+            'return sampling == "independent" and n > 0',
+            'return sampling == "independent" and distinct > 1',
+        ),
+        (
+            "reporting.py",
+            'if attrition and result["verdict"] == "improved":',
+            "if False:",
+        ),
+        (
+            "reporting.py",
+            "!= json.dumps(assurance, sort_keys=True)",
+            '!= json.dumps(obj["assurance"], sort_keys=True)',
+        ),
+        ("reporting.py", "raise ValueError(_SAMPLED)", "pass"),
+        ("exploration.py", "raise ValueError(_SAMPLED)", "pass"),
+        (
+            "reporting.py",
+            "if plan.sampling is not None and bound is not None:",
+            "if False:",
+        ),
+        (
+            "reporting.py",
+            "residues = {run.design.seed % 10000 for run in runs}",
+            "residues = {run.design.seed for run in runs}",
+        ),
+        ("model.py", 'obj.get("confidence", 9500)', 'obj.get("confidence", 9000)'),
+        ("scenarios.py", '"big") % 10 == 0', '"big") % 10 == 1'),
+        ("reporting.py", '"error" if gate else "skipped"', '"skipped"'),
     ]
     with TemporaryDirectory() as scratch:
         package = Path(scratch) / "perturb"
@@ -166,6 +205,8 @@ def check():
                     str(ROOT / "python/tests/test_port.py"),
                     str(ROOT / "python/tests/test_boundary.py"),
                     str(ROOT / "python/tests/test_facts.py"),
+                    str(ROOT / "python/tests/test_sampling.py"),
+                    str(ROOT / "python/tests/test_statistics.py"),
                 ],
                 cwd=scratch,
                 env={**os.environ, "PYTHONPATH": scratch},
@@ -380,6 +421,69 @@ def check_dotnet():
             "if (!decisions.SequenceEqual(expected))",
             "if (decisions.Count < 0)",
         ),
+        # Sampling and tolerance (ADR 0027): each rule of the assurance, the
+        # interval and comparison it selects, and every refusal it adds.
+        (
+            "Statistics.cs",
+            ': required is null ? ("incomplete", "no_tolerance")',
+            ': required is null ? ("incomplete", "too_few")',
+        ),
+        (
+            "Statistics.cs",
+            ': repeated ? ("incomplete", "repeated_seed")',
+            ': repeated && evaluated >= required ? ("incomplete", "repeated_seed")',
+        ),
+        (
+            "Statistics.cs",
+            ': distinct <= 1 ? ("incomplete", "uniform")',
+            ': (distinct ?? 1) <= 1 ? ("incomplete", "uniform")',
+        ),
+        (
+            "Statistics.cs",
+            'sampling == "independent" && n > 0 : distinct > 1',
+            'sampling == "independent" && distinct > 1 : distinct > 1',
+        ),
+        (
+            "Statistics.cs",
+            'if (attrition && result.Verdict == "improved")',
+            'if (attrition && result.Verdict == "unknown")',
+        ),
+        (
+            "Run.cs",
+            "Perturb.Assurance.Read(run.Assurance) != assurance",
+            "Perturb.Assurance.Read(run.Assurance) is null",
+        ),
+        (
+            "Exploration.cs",
+            'if (experiment.Sampling == "independent")',
+            'if (experiment.Sampling == "unknown")',
+        ),
+        (
+            "ExplorationReader.cs",
+            'if (plan.Sampling == "independent")',
+            'if (plan.Sampling == "unknown")',
+        ),
+        (
+            "Statistics.cs",
+            "if (pooled[0].Sampling is { } sampling)",
+            "if (pooled[0].Sampling is { } sampling && pooled.Count < 0)",
+        ),
+        (
+            "Statistics.cs",
+            "runs.Select(run => Seed(run) % 10000).Distinct().Count() < runs.Count;",
+            "runs.Select(run => Seed(run)).Distinct().Count() < runs.Count;",
+        ),
+        (
+            "Experiment.cs",
+            'Number(root, "confidence", 5000, 9999, 9500)',
+            'Number(root, "confidence", 5000, 9999, 9000)',
+        ),
+        ("Additional.cs", "% 10 == 0;", "% 10 == 1;"),
+        (
+            "Reports.cs",
+            'bool gate = assurance?.Reason is "no_tolerance" or "too_few";',
+            'bool gate = assurance?.Reason is "unknown";',
+        ),
     ]
     with TemporaryDirectory() as scratch:
         root = Path(scratch)
@@ -400,6 +504,9 @@ def check_dotnet():
             "conformance/phases.json",
             "conformance/boundary.json",
             "conformance/facts.json",
+            "conformance/sampling.json",
+            "conformance/assurance.json",
+            "experiments/outage/outage.json",
             "experiments/stock/hold.json",
             "experiments/stock/hold-v1.json",
             "experiments/attempts/inflight.json",
@@ -426,7 +533,7 @@ def check_dotnet():
                     "-c",
                     "Release",
                     "--filter",
-                    "FullyQualifiedName~RefundReconcilesAnActualLostAcknowledgement|FullyQualifiedName~WrongPredicateFailsOnlySupportAndQueueDriftFailsOnlyPair|FullyQualifiedName~GlobalApprovalAndOnePostingCannotDistinguishWrongSubject|FullyQualifiedName~AttemptTests|FullyQualifiedName~PhaseTests|FullyQualifiedName~PortTests|FullyQualifiedName~BoundaryTests|FullyQualifiedName~FactsTests",
+                    "FullyQualifiedName~RefundReconcilesAnActualLostAcknowledgement|FullyQualifiedName~WrongPredicateFailsOnlySupportAndQueueDriftFailsOnlyPair|FullyQualifiedName~GlobalApprovalAndOnePostingCannotDistinguishWrongSubject|FullyQualifiedName~AttemptTests|FullyQualifiedName~PhaseTests|FullyQualifiedName~PortTests|FullyQualifiedName~BoundaryTests|FullyQualifiedName~FactsTests|FullyQualifiedName~SamplingTests|FullyQualifiedName~StatisticsTests",
                     "--logger",
                     "trx;LogFileName=oracle.trx",
                     "--results-directory",
@@ -437,10 +544,10 @@ def check_dotnet():
             )
             assert trx.exists(), (process.stdout, process.stderr)
             results = ET.parse(trx).findall(".//{*}UnitTestResult")
-            assert len(results) == 193
+            assert len(results) == 314
             return process.returncode, [r.get("outcome") for r in results]
 
-        assert verify() == (0, ["Passed"] * 193)
+        assert verify() == (0, ["Passed"] * 314)
         for file, old, new in cases:
             path = root / "dotnet/Perturb" / file
             content = path.read_text(encoding="utf-8")

@@ -99,6 +99,15 @@ public sealed partial class Experiment
     /// <summary>The fact roles the definition allows (<see cref="V3"/> only, ADR 0026); empty when it declares none.</summary>
     public IReadOnlyList<Declaration> Facts { get; }
     /// <summary>
+    /// How the trials relate (<see cref="V3"/> only, ADR 0027): <c>scripted</c> replays of one path,
+    /// <c>independent</c> samples of the system under test, or null when the definition does not say.
+    /// </summary>
+    public string? Sampling { get; }
+    /// <summary>For independent trials, the failure rate in basis points a pass must rule out; null when none is declared.</summary>
+    public int? Tolerance { get; }
+    /// <summary>The confidence in basis points for <see cref="Tolerance"/>: 9500 unless stated, null without a tolerance.</summary>
+    public int? Confidence { get; }
+    /// <summary>
     /// The evidence contract that runs of this definition record: <see cref="Version"/>, also for a legacy
     /// definition, or <see cref="V3"/>.
     /// </summary>
@@ -121,7 +130,10 @@ public sealed partial class Experiment
         [property: JsonPropertyName("deadline_ms")] int? DeadlineMs,
         [property: JsonPropertyName("faults")] IReadOnlyList<Fault> Faults,
         [property: JsonPropertyName("checks")] IReadOnlyList<Check> Checks,
-        [property: JsonPropertyName("facts")] IReadOnlyList<Declaration>? Facts = null);
+        [property: JsonPropertyName("facts")] IReadOnlyList<Declaration>? Facts = null,
+        [property: JsonPropertyName("sampling")] string? Sampling = null,
+        [property: JsonPropertyName("tolerance")] int? Tolerance = null,
+        [property: JsonPropertyName("confidence")] int? Confidence = null);
 
     /// <summary>Keeps the 1.x binary signature; source callers bind to the overload with <c>apiVersion</c>.</summary>
     [System.ComponentModel.EditorBrowsable(System.ComponentModel.EditorBrowsableState.Never)]
@@ -138,14 +150,15 @@ public sealed partial class Experiment
             DefinitionJson.Contract<Document>()), customFaults);
 
     /// <summary>
-    /// The same design with other faults, and optionally another trial count or name: what a search runs, and what a
-    /// finding reproduces. Everything else, its declared facts included, stays.
+    /// The same design with other faults, and optionally another trial count, name or seed: what a search runs, what a
+    /// finding reproduces and what <c>run --seed</c> runs. Everything else, its declared facts and sampling included,
+    /// stays.
     /// </summary>
     internal Experiment Derive(IReadOnlyList<Fault> faults, IReadOnlySet<string>? customFaults, int? trials = null,
-        string? name = null) =>
+        string? name = null, int? seed = null) =>
         Parse(JsonSerializer.Serialize(
-            new Document(ApiVersion, name ?? Name, Target, Hypothesis, trials ?? Trials, Seed, MaxCalls, DeadlineMs, faults,
-                Checks, Facts.Count == 0 ? null : Facts),
+            new Document(ApiVersion, name ?? Name, Target, Hypothesis, trials ?? Trials, seed ?? Seed, MaxCalls, DeadlineMs,
+                faults, Checks, Facts.Count == 0 ? null : Facts, Sampling, Tolerance, Confidence),
             DefinitionJson.Contract<Document>()), customFaults);
 
     /// <summary>
@@ -177,7 +190,10 @@ public sealed partial class Experiment
             version == LegacyVersion ? null : DeadlineMs,
             Faults,
             Checks,
-            Facts.Count == 0 ? null : Facts),
+            Facts.Count == 0 ? null : Facts,
+            Sampling,
+            Tolerance,
+            Confidence),
         DefinitionJson.Contract<Document>());
 
     /// <summary>
@@ -210,7 +226,9 @@ public sealed partial class Experiment
         if (version is not (Version or LegacyVersion or V3)) throw new FormatException("Unsupported apiVersion.");
         ApiVersion = version == V3 ? V3 : Version;
         Fields(root, "apiVersion", "name", "target", "hypothesis", "trials", "seed", "max_calls", "faults", "checks",
-            version == LegacyVersion ? null : "deadline_ms", version == LegacyVersion ? null : "facts");
+            version == LegacyVersion ? null : "deadline_ms", version == LegacyVersion ? null : "facts",
+            version == LegacyVersion ? null : "sampling", version == LegacyVersion ? null : "tolerance",
+            version == LegacyVersion ? null : "confidence");
         Name = Label(root, "name");
         Target = Label(root, "target");
         Hypothesis = Text(root, "hypothesis");
@@ -240,6 +258,31 @@ public sealed partial class Experiment
             ? Array.AsReadOnly(Items(root, "facts", 32).Select(ReadDeclaration).ToArray())
             : [];
         BindFacts(Facts, Checks);
+        (Sampling, Tolerance, Confidence) = ReadSampling(root, version);
+    }
+
+    // The declared sampling, tolerance and confidence (ADR 0027). A tolerance needs independent trials and a confidence
+    // needs a tolerance; with one, the confidence defaults to 9500 basis points.
+    private static (string?, int?, int?) ReadSampling(JsonElement root, string version)
+    {
+        bool sampled = root.TryGetProperty("sampling", out var value), tolerance = root.TryGetProperty("tolerance", out _);
+        bool confidence = root.TryGetProperty("confidence", out _);
+        if (version != V3)
+        {
+            if (sampled || tolerance || confidence)
+                throw new FormatException($"Sampling and tolerance need apiVersion {V3}: earlier records state no assurance.");
+            return (null, null, null);
+        }
+        string? sampling = null;
+        if (sampled && (value.ValueKind != JsonValueKind.String || (sampling = value.GetString()) is not ("scripted" or "independent")))
+            throw new FormatException("Use sampling scripted or independent.");
+        if (tolerance && sampling != "independent")
+            throw new FormatException(
+                "A tolerance needs independent sampling: scripted trials repeat one path and rule out no failure rate.");
+        if (confidence && !tolerance) throw new FormatException("A confidence needs a tolerance.");
+        return tolerance
+            ? (sampling, Number(root, "tolerance", 10, 9999), Number(root, "confidence", 5000, 9999, 9500))
+            : (sampling, null, null);
     }
 
     // The integer slots of a fact, in record order.

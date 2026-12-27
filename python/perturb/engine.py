@@ -17,6 +17,7 @@ from typing import (
     Literal,
     ParamSpec,
     Protocol,
+    TypedDict,
     TypeVar,
     cast,
     overload,
@@ -50,6 +51,10 @@ from .obligations import (
 T = TypeVar("T")
 P = ParamSpec("P")
 Verdict = Literal["passed", "violation", "incomplete"]
+# Why an assurance did not pass (ADR 0027).
+Reason = Literal[
+    "failure", "attrition", "no_tolerance", "repeated_seed", "too_few", "uniform"
+]
 # Bounds what one arm adds to a record, so the largest record stays readable.
 MAX_METRICS = 256
 
@@ -138,6 +143,139 @@ class Trial:
     decisions: tuple[Decision, ...] = ()
 
 
+class Assurance(TypedDict):
+    """Whether evaluable treatments rule out a failure rate (ADR 0027).
+
+    ``bound`` and ``confidence`` are basis points; with no tolerance declared
+    they are null, as is ``required``, the fewest failure-free evaluable
+    treatments that rule the bound out. ``failed`` counts failed evaluable
+    treatments; a violation outside them, such as a failed control, still
+    makes the verdict ``violation``.
+    """
+
+    bound: int | None
+    confidence: int | None
+    evaluated: int
+    failed: int
+    required: int | None
+    verdict: Verdict
+    reason: Reason | None
+
+
+def _evaluable(row: Trial) -> bool:
+    return (
+        row.arm == "treatment"
+        and row.outcome in ("Passed", "Failed")
+        and any(e.rule for e in row.events)
+        and all(i.startswith("check-") for i in row.issues)
+    )
+
+
+def _required(bound: int, confidence: int) -> int:
+    """The fewest failure-free trials that rule out a failure rate of ``bound``
+    at ``confidence``, both in basis points: the smallest n with
+    (1 - bound)^n <= 1 - confidence, in exact integer arithmetic."""
+    n, survive, scale = 1, 10000 - bound, 10000
+    while survive * 10000 > (10000 - confidence) * scale:
+        n, survive, scale = n + 1, survive * (10000 - bound), scale * 10000
+    return n
+
+
+def _assurance(
+    bound: int | None,
+    confidence: int | None,
+    planned: int,
+    evaluated: int,
+    failed: int,
+    distinct: int | None,
+    verdict: Verdict,
+    *,
+    repeated: bool = False,
+) -> Assurance:
+    """The assurance of treatments with these counts. ``verdict`` is what the
+    arms decided, ``distinct`` the number of trace patterns, or None when the
+    definition declares its sampling, and ``repeated`` whether pooled runs
+    share a seed modulo 10,000 and so repeat their draws."""
+    if (bound is None) != (confidence is None):
+        raise ValueError("State a confidence exactly with a bound")
+    if bound is not None and (type(bound) is not int or not 10 <= bound <= 9999):
+        raise ValueError("The bound is 10 to 9999 basis points")
+    if confidence is not None and (
+        type(confidence) is not int or not 5000 <= confidence <= 9999
+    ):
+        raise ValueError("The confidence is 5000 to 9999 basis points")
+    required = None
+    if bound is not None and confidence is not None:
+        required = _required(bound, confidence)
+    outcome: Verdict = "incomplete"
+    reason: Reason | None
+    if verdict == "violation" or failed > 0:
+        outcome, reason = "violation", "failure"
+    elif verdict == "incomplete" or evaluated < planned:
+        reason = "attrition"
+    elif required is None:
+        reason = "no_tolerance"
+    elif repeated:
+        reason = "repeated_seed"
+    elif evaluated < required:
+        reason = "too_few"
+    elif distinct is not None and distinct <= 1:
+        reason = "uniform"
+    else:
+        outcome, reason = "passed", None
+    return {
+        "bound": bound,
+        "confidence": confidence,
+        "evaluated": evaluated,
+        "failed": failed,
+        "required": required,
+        "verdict": outcome,
+        "reason": reason,
+    }
+
+
+def _assurance_text(assurance: Assurance) -> str:
+    """One line that states what the treatments rule out."""
+
+    def percent(points: int) -> str:
+        return f"{points // 100}.{points % 100:02d}%"
+
+    reason = f" ({assurance['reason']})" if assurance["reason"] else ""
+    counts = (
+        f"{assurance['evaluated']} evaluated, {assurance['failed']} failed: "
+        f"{assurance['verdict']}{reason}"
+    )
+    if assurance["bound"] is None or assurance["confidence"] is None:
+        return f"Assurance: independent trials with no tolerance declared; {counts}"
+    return (
+        f"Assurance: at most {percent(assurance['bound'])} failures at "
+        f"{percent(assurance['confidence'])} confidence needs "
+        f"{assurance['required']} evaluable treatments; {counts}"
+    )
+
+
+def _arms(run: Run) -> Verdict:
+    """What the arms decided, before any declared tolerance: ``passed`` when
+    every planned arm passed, ``violation`` when an arm is Failed, otherwise
+    ``incomplete``."""
+    complete = (
+        bool(run.results)
+        and len(run.results) == 2 * run.design.trials
+        and all(
+            row.outcome == "Passed"
+            and row.trial == index // 2 + 1
+            and row.arm == ("control" if index % 2 == 0 else "treatment")
+            and (row.arm == "control" or any(e.rule for e in row.events))
+            for index, row in enumerate(run.results)
+        )
+    )
+    if complete:
+        return "passed"
+    if any(row.outcome == "Failed" for row in run.results):
+        return "violation"
+    return "incomplete"
+
+
 @dataclass(frozen=True)
 class Run:
     name: str
@@ -176,8 +314,31 @@ class Run:
         }
         if self.api_version != LEGACY:
             doc["verdict"] = self.verdict
+            if (assurance := self.assurance) is not None:
+                doc["assurance"] = dict(assurance)
             doc["manifest"] = dict(self.manifest)
         return doc
+
+    @property
+    def assurance(self) -> Assurance | None:
+        """For a definition that declares independent sampling (ADR 0027), the
+        failure rate its evaluable treatments rule out; None otherwise. It is
+        ``passed`` only when every planned arm passed and at least
+        ``required`` treatments were evaluated, ``incomplete`` with reason
+        ``no_tolerance`` when the definition states no tolerance."""
+        plan = self.design
+        if plan.sampling != "independent":
+            return None
+        rows = [row for row in self.results if _evaluable(row)]
+        return _assurance(
+            plan.tolerance,
+            plan.confidence,
+            plan.trials,
+            len(rows),
+            sum(row.outcome == "Failed" for row in rows),
+            None,
+            _arms(self),
+        )
 
     @property
     def verdict(self) -> Verdict:
@@ -186,27 +347,16 @@ class Run:
         ``passed`` when every planned arm passed; ``violation`` when an arm is
         Failed (a check was violated or an injected signal went unhandled);
         ``incomplete`` when the run did not pass for any other reason. They match
-        the CLI exit codes 0, 1 and 3.
+        the CLI exit codes 0, 1 and 3. For a definition that declares
+        independent sampling it is the verdict of :attr:`assurance`, so too few
+        evaluable treatments for the tolerance are ``incomplete``.
         """
-        if self.passed:
-            return "passed"
-        if any(row.outcome == "Failed" for row in self.results):
-            return "violation"
-        return "incomplete"
+        assurance = self.assurance
+        return _arms(self) if assurance is None else assurance["verdict"]
 
     @property
     def passed(self) -> bool:
-        return (
-            bool(self.results)
-            and len(self.results) == 2 * self.design.trials
-            and all(
-                row.outcome == "Passed"
-                and row.trial == index // 2 + 1
-                and row.arm == ("control" if index % 2 == 0 else "treatment")
-                and (row.arm == "control" or any(e.rule for e in row.events))
-                for index, row in enumerate(self.results)
-            )
-        )
+        return self.verdict == "passed"
 
     def assert_passed(self) -> None:
         if self.passed:
@@ -223,6 +373,8 @@ class Run:
                 f"  {len(self.results)} of {2 * self.design.trials} arms ran; "
                 "a failed control skips its treatment and a terminal outcome ends the run"
             )
+        if (assurance := self.assurance) is not None:
+            lines.append(f"  {_assurance_text(assurance)}")
         raise AssertionError("\n".join(lines))
 
 
@@ -544,6 +696,12 @@ class Session:
     @property
     def number(self) -> int:
         return self._trial
+
+    @property
+    def seed(self) -> int:
+        """The run's seed. With :attr:`number` it lets a host seed a stand-in
+        for a model or service, so that a record reproduces its draws."""
+        return self._plan.seed
 
     @property
     def operations(self) -> Mapping[str, Capability]:

@@ -54,13 +54,45 @@ public sealed record Run(string ApiVersion, string Name, string Target, string V
     /// The run's result in one word, as run.json states it: <c>passed</c> when every planned arm passed,
     /// <c>violation</c> when an arm is Failed (a check was violated or an injected signal went unhandled), and
     /// <c>incomplete</c> when the run did not pass for any other reason. They match <see cref="ExitCode"/> 0, 1 and 3.
+    /// For a definition that declares independent sampling it is the verdict of <see cref="Assurance"/>, so too few
+    /// evaluable treatments for the tolerance are <c>incomplete</c>.
     /// </summary>
     [JsonIgnore]
-    public string Verdict => Passed ? "passed" : Results.Any(r => r.Outcome == "Failed") ? "violation" : "incomplete";
+    public string Verdict => Assurance?.Verdict ?? Arms;
 
     // Legacy records keep their original shape, which had no verdict.
     [JsonInclude, JsonPropertyName("verdict"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     internal string? VerdictDocument => ApiVersion == Experiment.LegacyVersion ? null : Verdict;
+
+    /// <summary>
+    /// For a definition that declares independent sampling (ADR 0027), the failure rate its evaluable treatments rule
+    /// out; null otherwise. It is <c>passed</c> only when every planned arm passed and at least <c>Required</c>
+    /// treatments were evaluated, and <c>incomplete</c> with reason <c>no_tolerance</c> when the definition states no
+    /// tolerance.
+    /// </summary>
+    [JsonIgnore]
+    public Assurance? Assurance
+    {
+        get
+        {
+            if (Sampling != "independent") return null;
+            var evaluated = Results.Where(Statistics.Evaluable).ToArray();
+            return Perturb.Assurance.Evaluate(Tolerance, Confidence, Design.GetProperty("trials").GetInt32(),
+                evaluated.Length, evaluated.Count(r => r.Outcome == "Failed"), null, Arms);
+        }
+    }
+
+    [JsonInclude, JsonPropertyName("assurance"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    internal Assurance? AssuranceDocument => Assurance;
+
+    // What the arms decided, before any declared tolerance.
+    internal string Arms => Complete ? "passed" : Results.Any(r => r.Outcome == "Failed") ? "violation" : "incomplete";
+
+    internal string? Sampling => Design.TryGetProperty("sampling", out var value) ? value.GetString() : null;
+
+    internal int? Tolerance => Design.TryGetProperty("tolerance", out var value) ? value.GetInt32() : null;
+
+    internal int? Confidence => Design.TryGetProperty("confidence", out var value) ? value.GetInt32() : null;
 
     /// <summary>Runs with the same evidence are equal. Provenance differs by SDK and host, so the manifest is ignored.</summary>
     public bool Equals(Run? other) => ReferenceEquals(this, other) || other is not null
@@ -90,10 +122,14 @@ public sealed record Run(string ApiVersion, string Name, string Target, string V
         JsonElement Decisions = default);
 
     internal sealed record Record(string ApiVersion, string Name, string Target, string Variant,
-        IReadOnlyList<Row> Results, JsonElement Design, JsonElement Manifest = default, JsonElement Verdict = default);
+        IReadOnlyList<Row> Results, JsonElement Design, JsonElement Manifest = default, JsonElement Verdict = default,
+        JsonElement Assurance = default);
 
     [JsonIgnore]
-    public bool Passed => Results.Count > 0 && Results.Count == 2 * Design.GetProperty("trials").GetInt32() &&
+    public bool Passed => Verdict == "passed";
+
+    // Every planned arm passed, in order, and every treatment injected.
+    private bool Complete => Results.Count > 0 && Results.Count == 2 * Design.GetProperty("trials").GetInt32() &&
         Results.Select((r, i) => r.Outcome == "Passed" && r.Trial == i / 2 + 1 &&
             (i % 2 == 0 || r.Events.Any(e => e.Kind == "inject")) &&
             r.Arm == (i % 2 == 0 ? "control" : "treatment")).All(valid => valid);
@@ -125,6 +161,7 @@ public sealed record Run(string ApiVersion, string Name, string Target, string V
         int planned = 2 * Design.GetProperty("trials").GetInt32();
         if (Results.Count < planned)
             lines.Add($"  {Results.Count} of {planned} arms ran; a failed control skips its treatment and a terminal outcome ends the run");
+        if (Assurance is { } assurance) lines.Add($"  {assurance.Text()}");
         throw new InvalidOperationException(string.Join(Environment.NewLine, lines));
     }
 
@@ -225,6 +262,10 @@ public sealed record Run(string ApiVersion, string Name, string Target, string V
         if (run.Verdict.ValueKind != JsonValueKind.Undefined && (legacy || run.Verdict.ValueKind != JsonValueKind.String
             || run.Verdict.GetString() != parsed.Verdict))
             throw new FormatException("The recorded verdict does not match the evidence.");
+        var assurance = parsed.Assurance;
+        if ((run.Assurance.ValueKind != JsonValueKind.Undefined) != (assurance is not null)
+            || assurance is not null && Perturb.Assurance.Read(run.Assurance) != assurance)
+            throw new FormatException("The recorded assurance does not match the evidence.");
         return parsed;
     }
 

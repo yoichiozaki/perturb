@@ -1,0 +1,17 @@
+{
+  "apiVersion": "perturb.dev/v3alpha1",
+  "name": "model-outage-tolerance",
+  "target": "outage",
+  "hypothesis": "When the model fails after a refund commits, the host refunds once in all but at most 5% of trials.",
+  "trials": 59,
+  "seed": 1,
+  "faults": [{"kind":"fail","operation":"model","after":"refunded"}],
+  "checks": [
+    {"kind":"min","metric":"refunds","limit":1},
+    {"kind":"max","metric":"refunds","limit":1},
+    {"kind":"require","event":"replied"}
+  ],
+  "sampling": "independent",
+  "tolerance": 500,
+  "confidence": 9500
+}

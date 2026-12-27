@@ -32,6 +32,12 @@ MAX_DEPTH = 16
 MAX_BUDGET = 10000
 # Signals every boundary can raise; the definition's own effects follow them.
 _SIGNALS = ("fail", "timeout", "response_loss")
+# A search enumerates fault schedules and judges each by its arms; it does not
+# sample a failure rate (ADR 0027).
+_SAMPLED = (
+    "A search enumerates fault schedules; it cannot sample independent trials. "
+    "Explore a copy without sampling, or with scripted sampling"
+)
 
 
 @dataclass(frozen=True)
@@ -291,7 +297,11 @@ def _ordered(definition: dict[str, object]) -> dict[str, object]:
     """A definition's fields in the order both SDKs write them."""
     order = "apiVersion name target hypothesis trials seed max_calls deadline_ms"
     head = {k: definition[k] for k in order.split() if k in definition}
-    tail = {"facts": definition["facts"]} if "facts" in definition else {}
+    tail: dict[str, object] = {
+        k: definition[k]
+        for k in ("facts", "sampling", "tolerance", "confidence")
+        if k in definition
+    }
     return {
         **head,
         "faults": definition["faults"],
@@ -634,6 +644,8 @@ async def explore(
     """
     depth = _bounded("depth", depth, MAX_DEPTH)
     budget = _bounded("budget", budget, MAX_BUDGET)
+    if plan.sampling == "independent":
+        raise ValueError(_SAMPLED)
 
     async def execute(
         design: Experiment,

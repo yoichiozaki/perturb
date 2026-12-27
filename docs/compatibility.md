@@ -103,6 +103,12 @@ The C# readers now refuse `null` in place of an absent `call`, `stop`, `exposure
 
 Public API changes, all additive: Python `Declaration`, `Session.observe(fact)`, `Experiment.facts`, the `Check` fields `role`, `min`, `max`, `per`, `grant`, `consume`, `revoke`, `scope` and `closed`, `Trial.facts` and `Trial.decisions` (after `error`), `Observation.facts` and the keyword `facts` of `evaluate`; C# `Declaration`, `Trial.Observe(Fact)`, `Experiment.Facts`, the init-only `Check` properties `Role`, `Min`, `Max`, `Per`, `Grant`, `Consume`, `Revoke`, `Scope` and `Closed`, `Result.Facts` and `Result.Decisions`, and init-only `Observation.Facts`. `Fact` and `Decision` are the types of semantic evidence; a fact's `anchor` must be 0 when reported.
 
+### Sampling and tolerance (unreleased)
+
+`v1` definitions and records do not change; the schemas and both parsers refuse `sampling`, `tolerance` and `confidence` outside `v3alpha1`. A `v3alpha1` definition without `sampling` writes the same records as before. One that declares independent sampling writes `assurance` after `verdict`, and its verdict, exit code and `passed` are the assurance's ([ADR 0027](adr/0027-sampling-and-tolerance.md)): a run that passed every arm is `incomplete` (exit 3) when it has too few treatments for its tolerance or declares none. Readers refuse `assurance` in a record of any other design. Exploration refuses a definition that declares independent sampling. `pool --bound` is refused for a definition that declares sampling, and a `--bound` pool whose records' seeds agree modulo 10,000 is now `incomplete` (`repeated_seed`) where it could pass before. `compare` and `pool --before` change only for declared definitions.
+
+Public API changes: Python `Experiment.sampling`, `tolerance` and `confidence` (after `facts`), `Session.seed` and `Run.assurance`; C# `Experiment.Sampling`, `Tolerance` and `Confidence`, `Trial.Seed` and `Run.Assurance`. `Assurance` from 1.12 has not been released: C# `Assurance.Bound`, `Confidence` and `Required` are now `int?`, and `Assurance.Evaluate` takes `int?` bound, confidence and distinct and a last optional `repeated`, the inputs of Python's rule.
+
 ## Migrating from 0.1.0
 
 1. Old definitions run unchanged. A `v1alpha1` definition executes under v1 with the default 300,000 ms deadline and produces a v1 record. `perturb validate` marks it as legacy.

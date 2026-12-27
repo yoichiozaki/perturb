@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <!-- CSP hashes cover the literal contents of the two executable scripts and style, with LF line endings. -->
-<meta http-equiv="Content-Security-Policy" content="default-src 'none'; base-uri 'none'; form-action 'none'; script-src 'sha256-sFb337aMZWuXnQCEek4c/nhZdYHvZafjKHGC+geaiig=' 'sha256-W2a4N6kbQ67B2X3tKoFWU27ypu4KzIAkFizVXHXw1PU='; style-src 'sha256-Z6vdRJAkZ7p0sguhIZ+a1X8ybkCl8fFM0ABGTMKsj9k='">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; base-uri 'none'; form-action 'none'; script-src 'sha256-sFb337aMZWuXnQCEek4c/nhZdYHvZafjKHGC+geaiig=' 'sha256-3w0e9Gc2cqNMyKVM1u6KAJ2k+UMhTFODNFOrev310uE='; style-src 'sha256-Z6vdRJAkZ7p0sguhIZ+a1X8ybkCl8fFM0ABGTMKsj9k='">
 <title>Experiment report · Perturb</title>
 <!--
 The visual design follows the Fluent 2 design system (https://fluent2.microsoft.design/).
@@ -573,6 +573,16 @@ function overview(run) {
     }
     card.append(message([`Outside the rate: ${excluded} of ${trialIds.length} treatments`, ...reasons].join(" · "), "warning"));
   }
+  const assurance = run.assurance;
+  if (assurance) {
+    const pct = basis => `${Math.floor(basis / 100)}.${String(basis % 100).padStart(2, "0")}%`;
+    const counts = `${assurance.evaluated} evaluated, ${assurance.failed} failed: ${assurance.verdict}` +
+      (assurance.reason ? ` (${assurance.reason.replaceAll("_", " ")})` : "");
+    const text = assurance.bound == null
+      ? `Assurance: independent trials with no tolerance declared; ${counts}`
+      : `Assurance: at most ${pct(assurance.bound)} failures at ${pct(assurance.confidence)} confidence needs ${assurance.required} evaluable treatments; ${counts}`;
+    card.append(message(text, assurance.verdict === "passed" ? "success" : assurance.verdict === "violation" ? "error" : "warning"));
+  }
   return card;
 }
 
@@ -678,7 +688,9 @@ function renderChange() {
   if (change) {
     const verdict = change.verdict.replaceAll("_", " ");
     const text = change.verdict === "insufficient"
-      ? "Change: no evaluable treatments on at least one side; failure rates cannot be compared."
+      ? change.difference == null
+        ? "Change: no evaluable treatments on at least one side; failure rates cannot be compared."
+        : `Change in treatment failure rate: ${points(change.difference)} · insufficient: planned treatments were not evaluated, so a lower rate is no improvement`
       : change.newcombe95
         ? `Change in treatment failure rate: ${points(change.difference)} · 95% Newcombe interval ${points(change.newcombe95[0])} to ${points(change.newcombe95[1])} · ${verdict}`
         : `Change in treatment failure rate: ${points(change.difference)} · ${verdict} (one observed pattern per side; no interval inferred)`;

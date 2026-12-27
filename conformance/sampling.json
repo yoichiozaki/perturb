@@ -1,0 +1,88 @@
+{
+  "description": "Sampling and tolerance in definitions (perturb.dev/v3alpha1, ADR 0027). Every case starts from base, applies changes (a null value removes the field) and, for runs, executes the built-in outage target. definitions: canonical is the tail of the canonical definition, in order; invalid: both parsers refuse the definition. misreads: the trials in 1..100 whose treatment the stand-in model misreads, per seed, which a run shows as retries. runs: the verdict, the recorded assurance (null when absent), the treatments that failed and whether wilson95 is reported. forgeries: edits to a run's record; both readers refuse it unless accepted is stated. pools: the runs of one definition with these seeds; refused means both SDKs refuse the pool. comparisons: before and after runs of one definition.",
+  "base": "experiments/outage/outage.json",
+  "definitions": [
+    {"name": "independent-with-tolerance", "changes": {}, "canonical": {"sampling": "independent", "tolerance": 500, "confidence": 9500}},
+    {"name": "confidence-defaults", "changes": {"confidence": null}, "canonical": {"sampling": "independent", "tolerance": 500, "confidence": 9500}},
+    {"name": "independent-without-tolerance", "changes": {"tolerance": null, "confidence": null}, "canonical": {"sampling": "independent"}},
+    {"name": "scripted", "changes": {"sampling": "scripted", "tolerance": null, "confidence": null}, "canonical": {"sampling": "scripted"}},
+    {"name": "undeclared", "changes": {"sampling": null, "tolerance": null, "confidence": null}, "canonical": {}},
+    {"name": "smallest", "changes": {"tolerance": 10, "confidence": 5000}, "canonical": {"sampling": "independent", "tolerance": 10, "confidence": 5000}},
+    {"name": "largest", "changes": {"tolerance": 9999, "confidence": 9999}, "canonical": {"sampling": "independent", "tolerance": 9999, "confidence": 9999}}
+  ],
+  "invalid": [
+    {"name": "unknown-sampling", "changes": {"sampling": "random"}},
+    {"name": "sampling-not-text", "changes": {"sampling": 1}},
+    {"name": "tolerance-below", "changes": {"tolerance": 9}},
+    {"name": "tolerance-above", "changes": {"tolerance": 10000}},
+    {"name": "tolerance-fraction", "changes": {"tolerance": 500.5}},
+    {"name": "tolerance-true", "changes": {"tolerance": true}},
+    {"name": "tolerance-text", "changes": {"tolerance": "500"}},
+    {"name": "tolerance-without-sampling", "changes": {"sampling": null}},
+    {"name": "tolerance-with-scripted", "changes": {"sampling": "scripted"}},
+    {"name": "confidence-without-tolerance", "changes": {"tolerance": null}},
+    {"name": "confidence-below", "changes": {"confidence": 4999}},
+    {"name": "confidence-above", "changes": {"confidence": 10000}},
+    {"name": "v1-sampling", "changes": {"apiVersion": "perturb.dev/v1", "tolerance": null, "confidence": null}},
+    {"name": "v1-scripted", "changes": {"apiVersion": "perturb.dev/v1", "sampling": "scripted", "tolerance": null, "confidence": null}}
+  ],
+  "misreads": {
+    "1": [28, 40, 55, 56, 69, 78, 79],
+    "2": [4, 15, 37, 39, 46, 48, 56, 64],
+    "3": [18, 30, 33, 35, 46, 84]
+  },
+  "runs": [
+    {"name": "broken", "changes": {}, "variant": "broken", "verdict": "violation",
+     "assurance": {"bound": 500, "confidence": 9500, "evaluated": 59, "failed": 4, "required": 59, "verdict": "violation", "reason": "failure"},
+     "failed": [28, 40, 55, 56], "wilson": true},
+    {"name": "fixed", "changes": {}, "variant": "fixed", "verdict": "passed",
+     "assurance": {"bound": 500, "confidence": 9500, "evaluated": 59, "failed": 0, "required": 59, "verdict": "passed", "reason": null},
+     "failed": [], "wilson": true},
+    {"name": "20-broken", "changes": {"trials": 20, "confidence": null}, "variant": "broken", "verdict": "incomplete",
+     "assurance": {"bound": 500, "confidence": 9500, "evaluated": 20, "failed": 0, "required": 59, "verdict": "incomplete", "reason": "too_few"},
+     "failed": [], "wilson": true},
+    {"name": "v1-broken", "changes": {"apiVersion": "perturb.dev/v1", "trials": 20, "sampling": null, "tolerance": null, "confidence": null}, "variant": "broken", "verdict": "passed",
+     "assurance": null, "failed": [], "wilson": false},
+    {"name": "no-tolerance", "changes": {"tolerance": null, "confidence": null}, "variant": "fixed", "verdict": "incomplete",
+     "assurance": {"bound": null, "confidence": null, "evaluated": 59, "failed": 0, "required": null, "verdict": "incomplete", "reason": "no_tolerance"},
+     "failed": [], "wilson": true},
+    {"name": "scripted-broken", "changes": {"sampling": "scripted", "tolerance": null, "confidence": null}, "variant": "broken", "verdict": "violation",
+     "assurance": null, "failed": [28, 40, 55, 56], "wilson": false},
+    {"name": "undeclared-broken", "changes": {"sampling": null, "tolerance": null, "confidence": null}, "variant": "broken", "verdict": "violation",
+     "assurance": null, "failed": [28, 40, 55, 56], "wilson": true}
+  ],
+  "forgeries": [
+    {"name": "assurance-claims-pass", "run": "broken", "edits": [{"path": ["assurance"], "value": {"bound": 500, "confidence": 9500, "evaluated": 59, "failed": 0, "required": 59, "verdict": "passed", "reason": null}}]},
+    {"name": "assurance-dropped", "run": "broken", "edits": [{"path": ["assurance"], "remove": true}]},
+    {"name": "assurance-null", "run": "broken", "edits": [{"path": ["assurance"], "value": null}]},
+    {"name": "assurance-count-false", "run": "20-broken", "edits": [{"path": ["assurance", "failed"], "value": false}]},
+    {"name": "assurance-count-fraction", "run": "20-broken", "edits": [{"path": ["assurance", "evaluated"], "value": 20.0}]},
+    {"name": "assurance-reason-number", "run": "20-broken", "edits": [{"path": ["assurance", "reason"], "value": 1}]},
+    {"name": "assurance-extra-field", "run": "20-broken", "edits": [{"path": ["assurance", "note"], "value": "x"}]},
+    {"name": "assurance-missing-field", "run": "20-broken", "edits": [{"path": ["assurance", "reason"], "remove": true}]},
+    {"name": "assurance-in-v1", "run": "v1-broken", "edits": [{"path": ["assurance"], "value": {"bound": null, "confidence": null, "evaluated": 20, "failed": 0, "required": null, "verdict": "passed", "reason": null}}]},
+    {"name": "assurance-without-sampling", "run": "scripted-broken", "edits": [{"path": ["assurance"], "value": {"bound": null, "confidence": null, "evaluated": 59, "failed": 4, "required": null, "verdict": "violation", "reason": "failure"}}]},
+    {"name": "tolerance-loosened", "run": "20-broken", "edits": [{"path": ["design", "tolerance"], "value": 1000}]},
+    {"name": "sampling-dropped", "run": "20-broken", "edits": [{"path": ["design", "sampling"], "remove": true}, {"path": ["design", "tolerance"], "remove": true}, {"path": ["design", "confidence"], "remove": true}]},
+    {"name": "verdict-claims-pass", "run": "20-broken", "edits": [{"path": ["verdict"], "value": "passed"}]},
+    {"name": "assurance-keys-reordered", "run": "broken", "edits": [{"path": ["assurance"], "value": {"reason": "failure", "verdict": "violation", "required": 59, "failed": 4, "evaluated": 59, "confidence": 9500, "bound": 500}}], "accepted": {"verdict": "violation"}}
+  ],
+  "pools": [
+    {"name": "three-seeds-fixed", "changes": {"trials": 20}, "variant": "fixed", "seeds": [1, 2, 3], "verdict": "passed",
+     "assurance": {"bound": 500, "confidence": 9500, "evaluated": 60, "failed": 0, "required": 59, "verdict": "passed", "reason": null}},
+    {"name": "three-seeds-broken", "changes": {"trials": 20}, "variant": "broken", "seeds": [1, 2, 3], "verdict": "violation",
+     "assurance": {"bound": 500, "confidence": 9500, "evaluated": 60, "failed": 3, "required": 59, "verdict": "violation", "reason": "failure"}},
+    {"name": "two-seeds", "changes": {"trials": 20}, "variant": "fixed", "seeds": [1, 2], "verdict": "incomplete",
+     "assurance": {"bound": 500, "confidence": 9500, "evaluated": 40, "failed": 0, "required": 59, "verdict": "incomplete", "reason": "too_few"}},
+    {"name": "repeated-seed", "changes": {"trials": 20}, "variant": "fixed", "seeds": [1, 10001, 2], "verdict": "incomplete",
+     "assurance": {"bound": 500, "confidence": 9500, "evaluated": 60, "failed": 0, "required": 59, "verdict": "incomplete", "reason": "repeated_seed"}},
+    {"name": "scripted", "changes": {"trials": 20, "sampling": "scripted", "tolerance": null, "confidence": null}, "variant": "fixed", "seeds": [1, 2, 3], "verdict": "passed",
+     "assurance": null},
+    {"name": "independent-bound-refused", "changes": {"trials": 20}, "variant": "fixed", "seeds": [1], "bound": 500, "refused": true},
+    {"name": "scripted-bound-refused", "changes": {"trials": 20, "sampling": "scripted", "tolerance": null, "confidence": null}, "variant": "fixed", "seeds": [1], "bound": 500, "refused": true}
+  ],
+  "comparisons": [
+    {"name": "independent", "changes": {}, "method": "newcombe", "verdict": "no_detectable_change", "paired": "no_detectable_change"},
+    {"name": "scripted", "changes": {"sampling": "scripted", "tolerance": null, "confidence": null}, "method": "exact", "verdict": "improved", "paired": "improved"}
+  ]
+}

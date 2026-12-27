@@ -195,11 +195,12 @@ public sealed class StatisticsTests : IDisposable
     public void AssuranceMatchesTheConformanceVectors(string name)
     {
         var c = Vectors().EnumerateArray().Single(v => v.GetProperty("name").GetString() == name);
-        int Get(string key) => c.GetProperty(key).GetInt32();
-        var got = Assurance.Evaluate(Get("bound"), Get("confidence"), Get("planned"), Get("evaluated"), Get("failed"),
-            Get("distinct"), c.GetProperty("pool_verdict").GetString()!);
-        Assert.Equal(new Assurance(Get("bound"), Get("confidence"), Get("evaluated"), Get("failed"), Get("required"),
-            c.GetProperty("verdict").GetString()!, c.GetProperty("reason").GetString()), got);
+        int? Get(string key) => c.GetProperty(key).ValueKind == JsonValueKind.Null ? null : c.GetProperty(key).GetInt32();
+        bool repeated = c.TryGetProperty("repeated", out var r) && r.GetBoolean();
+        var got = Assurance.Evaluate(Get("bound"), Get("confidence"), Get("planned")!.Value, Get("evaluated")!.Value,
+            Get("failed")!.Value, Get("distinct"), c.GetProperty("pool_verdict").GetString()!, repeated);
+        Assert.Equal(new Assurance(Get("bound"), Get("confidence"), Get("evaluated")!.Value, Get("failed")!.Value,
+            Get("required"), c.GetProperty("verdict").GetString()!, c.GetProperty("reason").GetString()), got);
     }
 
     [Fact]

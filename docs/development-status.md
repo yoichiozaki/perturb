@@ -320,6 +320,70 @@ Limits:
 
 Next test: #35 slice B. Port the four semantic profiles to facts and closed operators as data (adding `matches`, `within` and `paired` as needed), reproduce the 65 shared semantic cases and 26 proposal records, and decide the kill criterion: attested SDK evaluators if eight operators cannot.
 
+1.15, second slice (#36, slice B): sampling and tolerance in definitions ([ADR 0027](adr/0027-sampling-and-tolerance.md), [contract](../spec/contract.md#sampling-and-tolerance)).
+
+Reproduced first: a pass that rules out nothing. The new built-in target `outage` fails the model after a refund commits. A seeded stand-in misreads the failure in about one trial in ten (983 of seeds 1–100 × trials 1–100), and the broken host refunds again under a new key. [`outage-v1.json`](../experiments/outage/outage-v1.json), 20 trials with `max refunds 1`, passes the broken host (exit 0): seed 1 first misreads at trial 28. Twenty clean trials bound the failure rate only to 16.1%, and nothing in a `v1` record says so.
+
+Decision:
+- A `v3alpha1` definition may end with `sampling` (`scripted` or `independent`), `tolerance` (10–9999 basis points, independent only) and `confidence` (5000–9999, default 9500, always written).
+- Independent sampling makes every record carry `assurance` after `verdict`, the shape pools use. The run's verdict is the assurance's: failure, then attrition, then `no_tolerance`, then `repeated_seed`, then `too_few`. A run that passes every arm but has too few treatments is `incomplete`, exit 3.
+- One tolerance per run replaces the issue's per-check tolerance: with no failure allowed, the smallest tolerance decides, so a per-check field adds nothing.
+- `wilson95` follows the declaration. It is reported for independent runs with treatments, never for scripted ones, and by the old varied-trace rule only without a declaration.
+- A declared definition owns its gate. `pool --bound` is refused. A pool of independent runs evaluates the declared tolerance over the summed counts and takes the assurance's verdict. A pool whose seeds agree modulo 10,000 is `repeated_seed`, declared or bounded.
+- `compare` picks exact or Newcombe by the declaration. With a declaration, an improvement that evaluated fewer treatments than planned is `insufficient` (paired too), and a regression stays a regression.
+- Exploration enumerates schedules and cannot sample, so both entry points and both `explore.json` readers refuse independent sampling.
+
+Exit test, in both CLIs with identical records, replays both ways and identical dry-run text ([`outage.json`](../experiments/outage/outage.json), 59 trials at 5%):
+- broken exits 1, with four failures (trials 28, 40, 55 and 56);
+- fixed exits 0, with 59 of 59 treatments evaluated;
+- [`outage-20.json`](../experiments/outage/outage-20.json) exits 3 (`too_few`, 59 needed) for both hosts;
+- `outage-v1.json` with the broken host exits 0 (the negative control). Its rows are identical to the 20-trial `v3alpha1` run's, so only the declaration changes the outcome;
+- pools of seeds 1, 2 and 3 at 20 trials pass the fixed host and fail the broken one (three failures), and seeds 1, 10001 and 2 are `repeated_seed`;
+- a pool with `--bound` over declared records is refused (exit 2);
+- the dry run states what the tolerance needs (tolerance 10 at 99.99%: 9,206 treatments, "plan at least 93 trials per run").
+
+Found while implementing:
+- C# `run --seed` rebuilt the definition with `Experiment.Create`, which takes neither facts nor sampling, so a seeded run of a declared definition lost both. It now uses `Derive` with a seed, as Python does.
+- A schema edit dropped the `attempt` object's opener and broke `run.schema.json`. The schema test caught it.
+- Under `pytest.raises`, a mutation that refuses nothing reports "DID NOT RAISE", which the mutation harness does not count. The refusal tests use a helper that raises `AssertionError`.
+- C# `JsonElement.DeepEquals` treats `4.0` as `4`. The C# reader checks the assurance with a strict reader, and Python compares canonical JSON.
+- JSON Schema counts `20.0` as an integer, so the schema accepts the `assurance-count-fraction` forgery. Both readers refuse it.
+
+Vectors:
+- [`conformance/sampling.json`](../conformance/sampling.json): 7 valid definitions with their canonical tail, 14 refused, the stand-in's draws for seeds 1–3, 7 runs, 14 edits of a recorded run (both readers and both CLIs refuse 13 and accept reordered keys), 7 pools and 2 comparisons.
+- [`conformance/assurance.json`](../conformance/assurance.json) grows from 23 to 34 cases: no tolerance, failure and attrition outranking it, declared trials never `uniform`, and repeated seeds and their precedence.
+- `conformance/compare.py` `verify_tolerance()` runs all of them through both CLIs, each on the other's records.
+
+Pre-decode allowance: the assurance adds one object and ten values at the top level of a record. Both readers' fixed slack (64 objects, 8,192 values) covers it, so the limits are unchanged.
+
+Mutation controls: 26 new, thirteen per SDK, all caught:
+- no tolerance;
+- repeated seeds before too few;
+- the uniform rule;
+- Wilson by declaration;
+- attrition in a comparison;
+- the reader's recomputation;
+- exploration's refusal in each entry point and reader;
+- the pool bound refusal;
+- seed residues;
+- the default confidence;
+- the stand-in's rate;
+- the JUnit gate.
+
+Mutation controls in total: 111 (55 Python, 56 C#).
+
+Tests: 656 Python, 585 C# and 90 `Perturb.Extensions.AI`. The site builds 63 pages.
+
+No adapter, real SDK path or live model was involved: the vectors run the built-in `outage` simulation and its seeded stand-in, through both SDKs' public runtimes and CLIs.
+
+Limits:
+- Independence is the host's declaration. Shared state, provider drift or a cache between trials make the tolerance wrong, and the record still verifies.
+- Chance draws are a deterministic sequence. Seeds that differ by a multiple of 1009 modulo 10,000 reuse draws shifted by trials; within 100 trials the smallest such difference is 90, so seeds from 90 consecutive values never overlap.
+- A pool cannot show runs that were left out.
+- The tolerance covers only the injected faults.
+
+Next test: #35 slice B, the four `v2` profiles as data and the kill criterion. After it, #32: one reference interpreter that both SDKs' records must agree with.
+
 ## Resume here
 
 1. Read [AGENTS.md](../AGENTS.md), the [known limitations](known-limitations.md), the [1.0.0 reviews](reviews/1.0.0.md) and the review logs for [1.1](reviews/1.1.0.md), [1.2](reviews/1.2.0.md), [1.3](reviews/1.3.0.md), [1.4](reviews/1.4.0.md), [1.5](reviews/1.5.0.md), [1.6](reviews/1.6.0.md), [1.7](reviews/1.7.0.md), [1.8](reviews/1.8.0.md), [1.9](reviews/1.9.0.md), [1.10](reviews/1.10.0.md), [1.11](reviews/1.11.0.md), [1.14](reviews/1.14.0.md) and [1.15](reviews/1.15.0.md), and the [2.0 roadmap review](reviews/2.0.0-roadmap.md).

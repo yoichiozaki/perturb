@@ -70,7 +70,9 @@ def compare(path, variant, expected):
         assert len(suite.findall("testcase/failure")) == sum(
             r.outcome == "Failed" for r in parsed.results
         )
-        assert len(suite.findall("testcase/error")) == sum(
+        # A declared tolerance the run cannot show adds one error (ADR 0027).
+        gate = (raw.get("assurance") or {}).get("reason") in ("too_few", "no_tolerance")
+        assert len(suite.findall("testcase/error")) == gate + sum(
             r.outcome not in ("Passed", "Failed") for r in parsed.results
         )
         assert "__PERTURB_DATA__" not in (output / "report.html").read_text(
@@ -1133,6 +1135,182 @@ def verify_facts():
     )
 
 
+def produce(cmd, *args):
+    """Run a command that states a verdict, whichever it is; refuse a usage or input error."""
+    result = subprocess.run([*cmd, *args], capture_output=True, timeout=60)
+    if result.returncode not in VERDICT:
+        raise RuntimeError((cmd, args, result.returncode, result.stdout, result.stderr))
+    return result.stdout.decode("utf-8").splitlines()
+
+
+def verify_tolerance():
+    """The exit test of #36. A model outage after a refund commits makes a
+    seeded stand-in retry the refund about one trial in ten. Declared with
+    independent sampling and a 5% tolerance at 95% confidence, 59 trials catch
+    the broken host and pass the idempotent one, and 20 trials are incomplete
+    for both; the same 20 trials under v1 pass the broken host. Both CLIs write
+    the same records, statistics and replay text, print the same dry run, pool
+    and compare the same way, refuse every forgery in sampling.json and refuse
+    to explore independent trials."""
+    vectors = json.loads(Path("conformance/sampling.json").read_bytes())
+    base = json.loads(Path(vectors["base"]).read_bytes())
+    exits = {v: k for k, v in VERDICT.items()}
+    folder = Path("experiments/outage")
+    for path, variant, expected in (
+        (folder / "outage.json", "broken", 1),
+        (folder / "outage.json", "fixed", 0),
+        (folder / "outage-20.json", "broken", 3),
+        (folder / "outage-20.json", "fixed", 3),
+        (folder / "outage-v1.json", "broken", 0),
+    ):
+        Draft202012Validator(PLAN).validate(json.loads(path.read_bytes()))
+        compare(path, variant, expected)
+        dry = [invoke(cli, "run", path, "--dry-run") for cli in (PY, CS)]
+        assert dry[0] == dry[1], dry
+        assert any(line.startswith("  sampling: ") for line in dry[0]) == (
+            path.stem != "outage-v1"
+        )
+
+    def definition(changes, **extra):
+        document = {**base, **extra}
+        for key, value in changes.items():
+            if value is None:
+                document.pop(key, None)
+            else:
+                document[key] = value
+        return document
+
+    with TemporaryDirectory() as directory:
+        directory = Path(directory)
+        records = {}
+        for case in vectors["runs"]:
+            path = OUT / f"sampling-{case['name']}.json"
+            path.write_text(json.dumps(definition(case["changes"])), encoding="utf-8")
+            expected = exits[case["verdict"]]
+            compare(path, case["variant"], expected)
+            record = OUT / "python" / path.stem / case["variant"] / "run.json"
+            raw = json.loads(record.read_bytes())
+            assert raw.get("assurance") == case["assurance"], (case["name"], raw)
+            records[case["name"]] = raw
+            lines = [
+                invoke(cli, "replay", record, expected=expected) for cli in (PY, CS)
+            ]
+            assert lines[0] == lines[1], case["name"]
+            stated = [line for line in lines[0] if line.startswith("Assurance: ")]
+            assert len(stated) == (case["assurance"] is not None), lines[0][-3:]
+        for case in vectors["forgeries"]:
+            forged = directory / f"{case['name']}.json"
+            document = _edited(records[case["run"]], case["edits"])
+            forged.write_text(json.dumps(document, indent=2), encoding="utf-8")
+            accepted = case.get("accepted")
+            expected = 2 if accepted is None else exits[accepted["verdict"]]
+            for cli in (PY, CS):
+                invoke(cli, "replay", forged, expected=expected)
+        for case in vectors["pools"]:
+            path = directory / f"pool-{case['name']}.json"
+            path.write_text(json.dumps(definition(case["changes"])), encoding="utf-8")
+            made = {}
+            for name, cli in (("python", PY), ("dotnet", CS)):
+                for seed in case["seeds"]:
+                    output = directory / case["name"] / f"{name}-{seed}"
+                    produce(
+                        cli,
+                        "run",
+                        path,
+                        "--variant",
+                        case["variant"],
+                        "--seed",
+                        str(seed),
+                        "--out",
+                        output,
+                    )
+                    made.setdefault(name, []).append(output / "run.json")
+            # Each CLI pools the other's records, so each reads both SDKs' output.
+            pools = []
+            for name, cli, own in (("python", PY, "dotnet"), ("dotnet", CS, "python")):
+                output = directory / case["name"] / f"pool-{name}"
+                options = ("--bound", str(case["bound"])) if "bound" in case else ()
+                expected = 2 if case.get("refused") else exits[case["verdict"]]
+                lines = invoke(
+                    cli,
+                    "pool",
+                    *made[own],
+                    *options,
+                    "--out",
+                    output,
+                    expected=expected,
+                )
+                if case.get("refused"):
+                    continue
+                document = json.loads((output / "pool.json").read_bytes())
+                assert document["verdict"] == case["verdict"], (case["name"], document)
+                assert document.get("assurance") == case["assurance"], document
+                assert any(line.startswith("Assurance: ") for line in lines) == (
+                    case["assurance"] is not None
+                )
+                pools.append(document)
+            assert not pools or close(pools[0], pools[1]), pools
+        for case in vectors["comparisons"]:
+            path = directory / f"compare-{case['name']}.json"
+            path.write_text(json.dumps(definition(case["changes"])), encoding="utf-8")
+            place = directory / f"compare-{case['name']}"
+            changes = []
+            for name, cli in (("python", PY), ("dotnet", CS)):
+                runs = []
+                for variant in ("broken", "fixed"):
+                    output = place / f"{name}-{variant}"
+                    produce(cli, "run", path, "--variant", variant, "--out", output)
+                    runs.append(output / "run.json")
+                output = place / f"{name}-change"
+                produce(cli, "compare", *runs, "--out", output)
+                change = json.loads((output / "comparison.json").read_bytes())
+                assert (
+                    change["method"],
+                    change["verdict"],
+                    change["paired"]["verdict"],
+                ) == (case["method"], case["verdict"], case["paired"]), change
+                changes.append(change)
+            assert close(changes[0], changes[1]), changes
+        # A search enumerates schedules: both CLIs refuse to explore independent
+        # trials and refuse a search record that claims them.
+        for cli in (PY, CS):
+            invoke(
+                cli,
+                "explore",
+                folder / "outage.json",
+                "--out",
+                directory / "x",
+                expected=2,
+            )
+        scripted = directory / "scripted.json"
+        scripted.write_text(
+            json.dumps(
+                definition(
+                    {"sampling": "scripted", "tolerance": None, "confidence": None},
+                    trials=2,
+                )
+            ),
+            encoding="utf-8",
+        )
+        produce(PY, "explore", scripted, "--depth", "1", "--out", directory / "s")
+        for cli in (PY, CS):
+            produce(cli, "verify-search", directory / "s" / "explore.json")
+        document = json.loads((directory / "s" / "explore.json").read_bytes())
+        document["design"]["sampling"] = "independent"
+        forged = directory / "independent-explore.json"
+        forged.write_text(json.dumps(document), encoding="utf-8")
+        for cli in (PY, CS):
+            invoke(cli, "verify-search", forged, expected=2)
+    refused = sum("accepted" not in c for c in vectors["forgeries"])
+    print(
+        "Model outage tolerance: 59 trials catch the broken host and pass the "
+        "fixed one, 20 are too few, v1 passes the broken host; both CLIs agree "
+        f"on {len(vectors['runs'])} runs, {len(vectors['pools'])} pools and "
+        f"{len(vectors['comparisons'])} comparisons and refuse {refused} forged "
+        "assurances"
+    )
+
+
 def main():
     Draft202012Validator.check_schema(PLAN)
     Draft202012Validator.check_schema(SCHEMA)
@@ -1173,6 +1351,7 @@ def main():
     verify_attempt_exploration()
     verify_search_boundary()
     verify_facts()
+    verify_tolerance()
     verify_cli_text()
     verify_semantic_refund()
     verify_semantic_profiles()

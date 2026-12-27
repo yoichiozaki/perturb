@@ -1,6 +1,6 @@
 {
   "$schema":"https://json-schema.org/draft/2020-12/schema",
-  "title":"Perturb experiment (perturb.dev/v1; perturb.dev/v1alpha1 accepted for migration; perturb.dev/v3alpha1 opts into attempt evidence, committed checks, and facts with the count and permits checks)",
+  "title":"Perturb experiment (perturb.dev/v1; perturb.dev/v1alpha1 accepted for migration; perturb.dev/v3alpha1 opts into attempt evidence, committed checks, facts with the count and permits checks, and declared sampling with a tolerance)",
   "type":"object","additionalProperties":false,
   "required":["apiVersion","name","target","trials","seed","hypothesis","faults","checks"],
   "properties":{
@@ -12,7 +12,10 @@
     "deadline_ms":{"type":"integer","minimum":100,"maximum":3600000,"description":"Per-arm wall-clock limit; an expired arm is Aborted with issue deadline. Default 300000."},
     "faults":{"type":"array","minItems":1,"maxItems":16,"items":{"$ref":"#/$defs/fault"}},
     "checks":{"type":"array","minItems":1,"maxItems":32,"items":{"$ref":"#/$defs/check"}},
-    "facts":{"type":"array","minItems":1,"maxItems":32,"items":{"$ref":"#/$defs/declaration"},"description":"perturb.dev/v3alpha1 only (ADR 0026). The fact roles the host may report, each declared once. A count or permits check reads declared roles that are not seals, and its closed names a declared seal."}
+    "facts":{"type":"array","minItems":1,"maxItems":32,"items":{"$ref":"#/$defs/declaration"},"description":"perturb.dev/v3alpha1 only (ADR 0026). The fact roles the host may report, each declared once. A count or permits check reads declared roles that are not seals, and its closed names a declared seal."},
+    "sampling":{"enum":["scripted","independent"],"description":"perturb.dev/v3alpha1 only (ADR 0027). scripted: every trial follows one scripted path, so a pass rules out no failure rate and no Wilson interval is reported. independent: the host states that trials are independent samples of one system, so the run is judged against its tolerance."},
+    "tolerance":{"type":"integer","minimum":10,"maximum":9999,"description":"perturb.dev/v3alpha1 with independent sampling only. The failure rate, in basis points, that the evaluable treatments must rule out: any failed check counts. The run passes only with at least the fewest failure-free evaluable treatments that rule it out at the confidence."},
+    "confidence":{"type":"integer","minimum":5000,"maximum":9999,"description":"Needs a tolerance. The confidence of the tolerance, in basis points. Default 9500; the canonical definition always states it."}
   },
   "if":{"properties":{"apiVersion":{"const":"perturb.dev/v1alpha1"}}},
   "then":{
@@ -23,7 +26,9 @@
     }
   },
   "allOf":[
-    {"if":{"properties":{"apiVersion":{"const":"perturb.dev/v3alpha1"}}},"else":{"not":{"required":["facts"]},"properties":{"checks":{"items":{"properties":{"kind":{"not":{"enum":["committed","count","permits"]}}}}}}}}
+    {"if":{"properties":{"apiVersion":{"const":"perturb.dev/v3alpha1"}}},"else":{"not":{"anyOf":[{"required":["facts"]},{"required":["sampling"]},{"required":["tolerance"]},{"required":["confidence"]}]},"properties":{"checks":{"items":{"properties":{"kind":{"not":{"enum":["committed","count","permits"]}}}}}}}},
+    {"if":{"required":["tolerance"]},"then":{"required":["sampling"],"properties":{"sampling":{"const":"independent"}}}},
+    {"if":{"required":["confidence"]},"then":{"required":["tolerance"]}}
   ],
   "$defs":{
     "label":{"type":"string","pattern":"^[A-Za-z][A-Za-z0-9_.-]{0,63}(?!\\n)$"},

@@ -93,6 +93,10 @@ public sealed partial record Exploration(Experiment Design, string Variant, int 
     /// <summary>The most candidates one exploration runs.</summary>
     public const int MaxBudget = 10000;
 
+    // A search enumerates fault schedules and judges each by its arms; it does not sample a failure rate (ADR 0027).
+    internal const string Sampled = "A search enumerates fault schedules; it cannot sample independent trials. " +
+        "Explore a copy without sampling, or with scripted sampling.";
+
     /// <summary>
     /// <c>violation</c> for a finding or a failing control, <c>incomplete</c> for an empty or incomplete search or
     /// an incomplete candidate, else <c>passed</c>. They match <see cref="ExitCode"/> 1, 3 and 0.
@@ -482,6 +486,8 @@ public sealed partial class Runner
             throw new ArgumentOutOfRangeException(nameof(depth), $"depth must be from 1 to {Exploration.MaxDepth}.");
         if (budget is < 1 or > Exploration.MaxBudget)
             throw new ArgumentOutOfRangeException(nameof(budget), $"budget must be from 1 to {Exploration.MaxBudget}.");
+        ArgumentNullException.ThrowIfNull(experiment);
+        if (experiment.Sampling == "independent") throw new ArgumentException(Exploration.Sampled, nameof(experiment));
         var target = Resolve(experiment);
         var custom = handlers.Keys.ToHashSet(StringComparer.Ordinal);
         var (_, baseline) = await RunArmsAsync(experiment).ConfigureAwait(false);
