@@ -67,7 +67,8 @@ jobs:
     timeout-minutes: 45
     env:
       # Scratch trees the mutation gates run side by side: a pytest run uses one core, a dotnet test several.
-      PERTURB_JOBS: ${{ matrix.job == 'mutations-python' && '4' || '2' }}
+      # In adapter-mutations the C# half ended three minutes before the Python half with two each.
+      PERTURB_JOBS: ${{ matrix.job == 'mutations-python' && '4' || matrix.job == 'adapter-mutations' && '3' || '2' }}
       # Lines reach the log when they are printed, so its timestamps show where a job spends its time.
       PYTHONUNBUFFERED: '1'
     steps:
