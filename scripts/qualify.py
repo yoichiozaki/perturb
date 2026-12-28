@@ -48,9 +48,9 @@ WHEEL = [PY, "-m", "build", "--wheel", "--no-isolation", "--outdir", "dist", "py
 JOBS = {
     "checks": ("checks", None),
     "mutations-python": ("mutations-python", None),
-    "mutations-dotnet-1": ("mutations-dotnet", "1/2"),
-    "mutations-dotnet-2": ("mutations-dotnet", "2/2"),
-    "adapters": ("adapters", None),
+    **{f"mutations-dotnet-{k}": ("mutations-dotnet", f"{k}/4") for k in range(1, 5)},
+    "adapter-hosts": ("adapter-hosts", None),
+    "adapter-tests": ("adapter-tests", None),
     "adapter-mutations": ("adapter-mutations", None),
 }
 
@@ -193,8 +193,8 @@ def split(group, shard):
         # The adapters install the wheel into their own environments.
         yield "clean-dist"
         yield [*WHEEL]
-        part = "hosts" if group == "adapters" else "mutations"
-        if part == "hosts":
+        part = group.removeprefix("adapter-")
+        if part == "tests":
             # The proposal tests replay records with the Release CLI, which in a
             # full run the C# test gate builds.
             yield ["dotnet", "restore", "dotnet/Perturb.Cli", "--locked-mode"]

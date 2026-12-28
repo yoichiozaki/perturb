@@ -25,12 +25,23 @@ jobs:
         # The jobs of scripts/qualify.py, which together run every gate; scripts/workflows.py requires this
         # list to be exactly qualify.py's JOBS. Run as one job, the Windows gates took 68 minutes, two thirds
         # of them in mutation testing.
-        job: [checks, mutations-python, mutations-dotnet-1, mutations-dotnet-2, adapters, adapter-mutations]
+        job:
+          - checks
+          - mutations-python
+          - mutations-dotnet-1
+          - mutations-dotnet-2
+          - mutations-dotnet-3
+          - mutations-dotnet-4
+          - adapter-hosts
+          - adapter-tests
+          - adapter-mutations
     runs-on: ${{ matrix.os }}
     timeout-minutes: 45
     env:
       # Scratch trees the mutation gates run side by side: a pytest run uses one core, a dotnet test several.
       PERTURB_JOBS: ${{ matrix.job == 'mutations-python' && '4' || '2' }}
+      # Lines reach the log when they are printed, so its timestamps show where a job spends its time.
+      PYTHONUNBUFFERED: '1'
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -46,7 +57,8 @@ jobs:
       - uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6.1.0
         with:
           dotnet-version: '10.0.x'
-          cache: true
+          # The Python mutations restore nothing, and saving a cache folder that does not exist fails the job.
+          cache: ${{ matrix.job != 'mutations-python' }}
           cache-dependency-path: '**/packages.lock.json'
       # Every gate lives in one script so local, WSL and hosted runs execute the same steps.
       - run: python scripts/qualify.py --job ${{ matrix.job }}
@@ -54,7 +66,7 @@ jobs:
         if: matrix.job == 'checks'
         run: python -c "import hashlib, pathlib; [print(hashlib.sha256(p.read_bytes()).hexdigest(), p.name) for p in sorted(pathlib.Path('dist').iterdir())]"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        if: always() && (matrix.job == 'checks' || matrix.job == 'adapters')
+        if: always() && (matrix.job == 'checks' || startsWith(matrix.job, 'adapter-'))
         with:
           name: perturb-${{ matrix.os }}-${{ matrix.job }}
           retention-days: 7

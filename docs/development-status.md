@@ -971,20 +971,33 @@ Next test: reference application B (purchase approval) in both languages. The na
 Problem: one CI job per system ran every gate in sequence. On the last run before this change (commit `9f3b14d`), the Windows job took 68 minutes, Linux 49 and macOS 54. On Windows the mutation gate took 1,975 s, the adapters gate 1,369 s (136 runs of it the adapters' mutation controls, one after another), `compare.py` 361 s and the oracle sweep 124 s. Within the mutation gate the Python and C# halves already ran side by side, but each ran its mutations one at a time, and the C# half (182 mutations at about 11 s each) was the long pole.
 
 Decision:
-- `scripts/qualify.py --job NAME` runs one of six jobs: `checks`, `mutations-python`, `mutations-dotnet-1`, `mutations-dotnet-2`, `adapters` and `adapter-mutations`. Each runs the setup gates and then its own. Without `--job` the script runs every gate in the old order. `scripts/workflows.py` requires `ci.yml`'s matrix to list exactly these jobs and the jobs to run every gate of a full run, the split gates in all their parts and shards.
+- `scripts/qualify.py --job NAME` runs one of nine jobs: `checks`, `mutations-python`, `mutations-dotnet-1` to `-4`, `adapter-hosts`, `adapter-tests` and `adapter-mutations`. Each runs the setup gates, builds what its own gates need and runs them. Without `--job` the script runs every gate in the old order. `scripts/workflows.py` requires `ci.yml`'s matrix to list exactly these jobs and the jobs to run every gate of a full run, the split gates in all their parts and shards.
 - The mutation gates run each case on one of `PERTURB_JOBS` workers (default 1), each with its own scratch tree that must pass unchanged before it takes a case. `--shard K/N` runs every Nth case from the Kth. A Python mutation first runs its tests with `-x` and runs them again in full unless that run already shows the required failure, so the verdict is the full run's.
-- `conformance/adapters.py --part hosts|mutations` splits the adapters gate; the adapters' Python and C# mutation controls run side by side, and so do the oracle sweep's two suites.
+- `conformance/adapters.py --part hosts|tests|mutations` splits the adapters gate: the framework hosts, the adapters' own tests with the reference application, and the mutation controls, whose Python and C# halves run side by side. The oracle sweep's two suites run side by side too.
 - CI caches pip and NuGet downloads. Pip still checks every hash, NuGet every lock file.
 
 Measured locally: one Python mutation run takes 11 s in full; `--part python --shard 1/40 --jobs 2` (3 mutations, 2 workers, `-x`) took 20 s with both baselines, and `--part dotnet --shard 1/60 --jobs 2` (4 mutations, 2 workers) 22 s. The sweep spends 17 s generating its 10,000 cases.
 
-Negative controls: a worker whose case survives stops the others and fails the gate; a run that stops at a failure other than the required one is repeated in full; `scripts/workflows.py` reports the missing gate when any one job, or both C# shards, is removed from `JOBS`.
+Measured in CI, first design (six jobs, two C# shards, [run 52226445800](https://github.com/yoichiozaki/perturb/actions/runs/52226445800) on #45), Windows and Linux:
 
-Review: a code review found that the `adapters` job lacked a prerequisite. In a full run, the C# test gate builds the Release CLI that the proposal tests replay records with, so on a fresh runner the job would have failed every time. The job now restores and builds `Perturb.Cli` itself. The review also found that the coverage check passed with no C# shard at all; it now requires at least one. `scripts/workflows.py` checks only which job runs a gate, not that the job has the gate's prerequisites: only a run of `--job NAME` in a fresh clone, as on a CI runner, shows that.
+| Job | Windows | Linux |
+| --- | --- | --- |
+| checks | 12.6 min | 9.0 min |
+| mutations-python | 3.9 min | 4.9 min |
+| mutations-dotnet-1 | 11.8 min | 10.8 min |
+| mutations-dotnet-2 | 15.5 min | 10.6 min |
+| adapters | 17.6 min | 15.6 min |
+| adapter-mutations | 7.8 min | 7.0 min |
+
+The Python mutations took 269 s on Linux with four workers. Two C# workers on a four-core runner barely helped: 91 mutations took 880 s on Windows, 9.7 s each against about 11 s one at a time before. More shards scale; more workers do not. In the adapters job, the framework hosts' runs took about 10.5 minutes on both systems: hundreds of short host processes, bound by the CPU. Their comparisons need every host's record in one place, so the second design moves the rest of that job (about 3.5 minutes of SDK tests and the reference application) to `adapter-tests` and splits the C# mutations four ways. Both Python mutation jobs failed only after their gates passed: the NuGet cache's post step could not save a folder that a job without .NET never created, so that job no longer caches NuGet.
+
+Negative controls: a worker whose case survives stops the others and fails the gate; a run that stops at a failure other than the required one is repeated in full; `scripts/workflows.py` reports the missing gate when any one job, or every C# shard, is removed from `JOBS`.
+
+Review: a code review found that the adapters job lacked a prerequisite. In a full run, the C# test gate builds the Release CLI that the proposal tests replay records with, so on a fresh runner the job would have failed every time. The job that runs those tests now restores and builds `Perturb.Cli` itself. The review also found that the coverage check passed with no C# shard at all; it now requires at least one. `scripts/workflows.py` checks only which job runs a gate, not that the job has the gate's prerequisites: only a run of `--job NAME` in a fresh clone, as on a CI runner, shows that.
 
 CI after the change: CI_SPEED_PENDING
 
-Next test: the slowest job after the split sets the wall time; if it stays above 15 minutes, split it further rather than raise `PERTURB_JOBS` past the runner's cores.
+Next test: the framework hosts' job sets the wall time. To go below it, run the hosts' records in shards and compare them in one job, or start each host process once for several runs.
 
 ## Resume here
 

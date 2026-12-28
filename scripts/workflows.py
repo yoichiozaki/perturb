@@ -33,7 +33,7 @@ Strict.add_constructor(yaml.resolver.BaseResolver.DEFAULT_MAPPING_TAG, _mapping)
 
 def uncovered():
     """The gates of a full run that the jobs do not run, whole or in all parts:
-    every part of adapters.py, and mutations.py's Python part and C# shards
+    all three parts of adapters.py, and mutations.py's Python part and C# shards
     1/N to N/N."""
 
     def key(gate):
@@ -46,7 +46,7 @@ def uncovered():
             continue
         parts = {g[2:] for g in ran if g[:2] == gate}
         if gate[1:] == ("conformance/adapters.py",):
-            whole = {("--part", "hosts"), ("--part", "mutations")} <= parts
+            whole = {("--part", p) for p in ("hosts", "tests", "mutations")} <= parts
         elif gate[1:] == ("conformance/mutations.py",):
             shards = sorted(p[3] for p in parts if p[:2] == ("--part", "dotnet"))
             count = len(shards)

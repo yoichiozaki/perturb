@@ -1,6 +1,6 @@
 """Install each optional Python stack separately and compare real SDK traces.
 
-Usage: python conformance/adapters.py [--part hosts|mutations]
+Usage: python conformance/adapters.py [--part hosts|tests|mutations]
 """
 
 import argparse
@@ -288,7 +288,34 @@ def controls(python):
             half.result()
 
 
-def agents(with_controls=True):
+def sdk_tests(python):
+    """The adapters' tests in both SDKs, the A2A .NET SDK's task test and the
+    reference application, with ``python``, an interpreter with the agents'
+    locked stack, once RefundAgent is built and the extension's tests restored."""
+    agent = ROOT / "integrations/agents/bin/Release/net10.0/RefundAgent.dll"
+    delivered_replies(python, agent, OUT / "replies")
+    # The A2A .NET SDK's client and server read a task that a fault failed; the
+    # Python SDK's run in test_adapters.py above.
+    subprocess.run(["dotnet", agent, "--test-tasks"], check=True, timeout=120)
+    adapter_tests(ROOT / "dotnet/Perturb.Extensions.AI.Tests", OUT / "proposals")
+    reference(python)
+
+
+def tests_only():
+    """sdk_tests in an agents' environment of its own, without the hosts."""
+    with TemporaryDirectory() as scratch:
+        python = environment(ROOT / "integrations/agents", scratch)
+        tests = ROOT / "dotnet/Perturb.Extensions.AI.Tests"
+        subprocess.run(["dotnet", "restore", tests, "--locked-mode"], check=True)
+        base = ROOT / "integrations/agents"
+        subprocess.run(["dotnet", "restore", base, "--locked-mode"], check=True)
+        subprocess.run(
+            ["dotnet", "build", base, "--no-restore", "-c", "Release"], check=True
+        )
+        sdk_tests(python)
+
+
+def agents(with_tests=True):
     """LLM agent hosts over the real SDK stacks, with the scripted offline model.
 
     Every host in HOSTS runs the shared experiment files with the same tools, prompts
@@ -352,23 +379,10 @@ def agents(with_controls=True):
                     check=True,
                 )
             venvs = {f: future.result() for f, future in pending.items()}
-        delivered_replies(
-            venvs["agents"],
-            agents / "bin/Release/net10.0/RefundAgent.dll",
-            OUT / "replies",
-        )
-        # The A2A .NET SDK's client and server read a task that a fault failed; the
-        # Python SDK's run in test_adapters.py above.
-        subprocess.run(
-            ["dotnet", agents / "bin/Release/net10.0/RefundAgent.dll", "--test-tasks"],
-            check=True,
-            timeout=120,
-        )
-        # The adapters' mutation controls need the agents' stack.
-        if with_controls:
+        if with_tests:
+            sdk_tests(venvs["agents"])
+            # The adapters' mutation controls need the agents' stack.
             controls(venvs["agents"])
-        adapter_tests(tests, OUT / "proposals")
-        reference(venvs["agents"])
         commands = {
             host: [
                 *(
@@ -1375,13 +1389,18 @@ def unsettled(record):
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
-    # CI runs the two parts as separate jobs; without --part both run, in order.
-    parser.add_argument("--part", choices=["hosts", "mutations"])
+    # CI runs the three parts as separate jobs; without --part all of them run.
+    parser.add_argument("--part", choices=["hosts", "tests", "mutations"])
     part = parser.parse_args().part
     if part == "mutations":
         with TemporaryDirectory() as scratch:
             controls(environment(ROOT / "integrations/agents", scratch))
+    elif part == "hosts":
+        agents(with_tests=False)
     else:
         exercise("maf", "workflow.py", "workflow.json", "Workflow")
         exercise("protocols", "probe.py", "experiment.json", "Protocols")
-        agents(with_controls=part is None)
+        if part == "tests":
+            tests_only()
+        else:
+            agents()
