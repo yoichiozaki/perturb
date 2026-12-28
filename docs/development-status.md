@@ -1054,6 +1054,10 @@ Decision: macOS runs the same jobs as four groups (`qualify.py`'s `GROUPS`), eac
 
 Next test: the push run of the groups on `main`, with all four macOS groups passing and `qualified` green, then a documentation commit, which must run `checks` alone on three systems and skip `hosts`.
 
+Push run of the groups: [run 52337353169](https://github.com/yoichiozaki/perturb/actions/runs/52337353169) on `42e0184` ran 29 jobs instead of 36 and passed every one, `qualified` included. The macOS groups took 12.9 (`mutations-dotnet-1-2`), 13.5 (`adapter-mutations-compare`), 17.3 (`adapter-hosts-tests-checks`) and 16.8 minutes (`mutations-dotnet-3-4-python`). The first three got runners after 0, 5.4 and 8.2 minutes. The fourth waited 22.6 minutes while the other repository's macOS run held runners, and was cancelled; `cloud.py` ran it again, and it got a runner at once. `adapter-hosts-tests-checks` printed `agents: the 538 host runs of 2 shards checked together` 0.8 s after its second shard, and the checksums of the three NuGet packages and the wheel. The Windows and Linux jobs took 3.5 to 9.4 minutes. The first attempt ended 26.4 minutes after the push, and with the rerun the run took 44.7 minutes. Before the groups, the previous run's macOS jobs needed three attempts and four of them never ran.
+
+Next test: this documentation commit, which must run `checks` alone on three systems, skip `hosts` and the other Python versions, and pass `qualified`.
+
 ## Resume here
 
 1. Read [AGENTS.md](../AGENTS.md), the [known limitations](known-limitations.md), the [1.0.0 reviews](reviews/1.0.0.md) and the review logs for [1.1](reviews/1.1.0.md), [1.2](reviews/1.2.0.md), [1.3](reviews/1.3.0.md), [1.4](reviews/1.4.0.md), [1.5](reviews/1.5.0.md), [1.6](reviews/1.6.0.md), [1.7](reviews/1.7.0.md), [1.8](reviews/1.8.0.md), [1.9](reviews/1.9.0.md), [1.10](reviews/1.10.0.md), [1.11](reviews/1.11.0.md), [1.12](reviews/1.12.0.md), [1.14](reviews/1.14.0.md), [1.15](reviews/1.15.0.md) and [1.16](reviews/1.16.0.md), the [adoption review log](reviews/adoption.md), and the [2.0 roadmap review](reviews/2.0.0-roadmap.md).
