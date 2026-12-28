@@ -29,6 +29,8 @@ LISTED = 300
 SEARCHED = 30
 # The gates that read documentation; scripts/workflows.py keeps them in checks.
 READERS = ("integrations/agents/table.py", "conformance/install.py")
+# The job of ci.yml that checks the agent host shards' records together.
+GATHER = "hosts"
 
 
 def documentation(path):
@@ -72,7 +74,7 @@ def api(path):
 
 def qualified(repository, head):
     """The newest commit other than ``head`` whose push run on main passed every
-    job of qualify.py, or None."""
+    job of qualify.py and the job that gathers the host shards, or None."""
     listing = api(
         f"repos/{repository}/actions/workflows/ci.yml/runs"
         f"?branch=main&event=push&status=success&per_page={SEARCHED}"
@@ -91,7 +93,7 @@ def qualified(repository, head):
         if all(
             any(n.startswith("qualify (") and n.endswith(f", {j})") for n in passed)
             for j in JOBS
-        ):
+        ) and any(n.startswith(f"{GATHER} (") for n in passed):
             return run["head_sha"]
     return None
 

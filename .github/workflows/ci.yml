@@ -56,8 +56,9 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        # The jobs of scripts/qualify.py, which together run every gate: adapter-hosts, mutations-dotnet-1
-        # to -4, adapter-mutations, compare, checks, adapter-tests and mutations-python. scripts/workflows.py
+        # The jobs of scripts/qualify.py, which together run every gate: adapter-hosts-1 and -2,
+        # mutations-dotnet-1 to -4, adapter-mutations, compare, checks, adapter-tests and mutations-python;
+        # the hosts job below then checks the host shards' records together. scripts/workflows.py
         # requires scope.py's full list to be exactly qualify.py's JOBS. Run as one job, the Windows gates
         # took 68 minutes, two thirds of them in mutation testing. The job comes first, so the jobs are
         # created longest first on every system.
@@ -100,22 +101,58 @@ jobs:
           name: perturb-${{ matrix.os }}-${{ matrix.job }}
           retention-days: 7
           if-no-files-found: ignore
+          # A job run again replaces what its earlier attempt left, which the hosts job reads.
+          overwrite: true
           path: |
             dist/*.whl
             dist/*.nupkg
             artifacts/parity/*/report.html
             artifacts/integrations/
-  # One status to require: the scope was read and every job on every system passed.
+  # What the agent host runs of both adapter-hosts shards show together, checked on the system that ran them
+  # from the records the shards uploaded: every run once, on this commit. Each shard already checked its own
+  # runs, so this job needs Python and the core only. It runs when every qualify job passed.
+  hosts:
+    if: vars.PERTURB_HOSTED_CI == 'true' && needs.changes.outputs.full == 'true'
+    needs: [changes, qualify]
+    name: hosts (${{ matrix.os }})
+    strategy:
+      fail-fast: false
+      matrix:
+        os: ${{ fromJSON(needs.changes.outputs.os) }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 15
+    env:
+      PYTHONUNBUFFERED: '1'
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: '3.12'
+          cache: pip
+          cache-dependency-path: python/*.lock
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: perturb-${{ matrix.os }}-adapter-hosts-*
+          merge-multiple: true
+      - run: python scripts/qualify.py --gather
+  # One status to require: the scope was read, every job on every system passed, and the host shards' records
+  # were checked together whenever the shards ran.
   qualified:
     if: always() && vars.PERTURB_HOSTED_CI == 'true'
-    needs: [changes, qualify]
+    needs: [changes, qualify, hosts]
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
-      - run: test "$SCOPE" = success && test "$RESULT" = success
+      - run: |
+          test "$SCOPE" = success && test "$RESULT" = success
+          if [ "$FULL" = true ]; then test "$HOSTS" = success; else test "$HOSTS" = skipped; fi
         env:
           SCOPE: ${{ needs.changes.result }}
           RESULT: ${{ needs.qualify.result }}
+          FULL: ${{ needs.changes.outputs.full }}
+          HOSTS: ${{ needs.hosts.result }}
   # Documentation cannot change what these runs check.
   python-versions:
     if: vars.PERTURB_HOSTED_CI == 'true' && needs.changes.outputs.full == 'true'

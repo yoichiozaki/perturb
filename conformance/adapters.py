@@ -1,6 +1,7 @@
 """Install each optional Python stack separately and compare real SDK traces.
 
-Usage: python conformance/adapters.py [--part hosts|tests|mutations]
+Usage: python conformance/adapters.py [--part hosts [--shard K/N | --gather N]
+                                      | --part tests | --part mutations]
 """
 
 import argparse
@@ -350,7 +351,7 @@ def type_check(folder, python, scratch):
         subprocess.run([python, "-m", "mypy", *cache, *check], check=True)
 
 
-def agents(with_tests=True, typed=True):
+def agents(with_tests=True, typed=True, shard=None):
     """LLM agent hosts over the real SDK stacks, with the scripted offline model.
 
     Every host in HOSTS runs the shared experiment files with the same tools, prompts
@@ -377,6 +378,10 @@ def agents(with_tests=True, typed=True):
     has no tool call to break: v1 passes that fault, and v3alpha1 must show that it
     changed nothing. They and the two wire hosts must refuse two effects in one phase
     of one call before any arm runs.
+
+    With ``shard`` (K, N) only every N-th host run from the K-th runs, each checked
+    on its own, and the K-th shard writes the list of its runs; gather() then checks
+    what the runs show together.
     """
     agents = ROOT / "integrations/agents"
 
@@ -449,49 +454,10 @@ def agents(with_tests=True, typed=True):
             encoding="utf-8",
         )
         expected = {**EXPECTED, ("stop", "broken"): 3}
-        runs = (
-            [
-                (experiment, variant, api, host)
-                for experiment, variant in [
-                    *expected,
-                    (MALFORMED, "broken"),
-                    (MALFORMED, "fixed"),
-                    (FILTERED, "broken"),
-                    (FILTERED, "fixed"),
-                    (SAFETY, "broken"),
-                    (SAFETY, "fixed"),
-                ]
-                for host, (_, _, apis) in HOSTS.items()
-                for api in apis
-            ]
-            + [
-                (SERVED, variant, api, host)
-                for variant in ("broken", "fixed")
-                for host in MCP
-                if host in HOSTS
-                for api in HOSTS[host][2]
-            ]
-            + [
-                (LOST, variant, api, host)
-                for variant in ("broken", "guarded", "fixed")
-                for host in AFTER_LOSS
-                for api in ("chat", "responses")
-            ]
-            + [
-                (experiment, variant, api, host)
-                for experiment in (FAILED_TASK, AFTER_COMMIT)
-                for variant in ("broken", "guarded", "fixed")
-                for host in A2A
-                for api in HOSTS[host][2]
-            ]
-            + [
-                (experiment, variant, api, host)
-                for experiment in EXPOSURE
-                for variant in ("broken", "fixed")
-                for host in EXPOSED
-                for api in HOSTS[host][2]
-            ]
-        )
+        # A shard runs every count-th run from its index; the order spreads the
+        # outage runs, the explorations and each host's runs over the shards.
+        index, count = shard or (1, 1)
+        runs = host_runs()[index - 1 :: count]
 
         def code(experiment, variant, host):
             if experiment == MALFORMED:
@@ -530,7 +496,7 @@ def agents(with_tests=True, typed=True):
             ]
             if experiment == SAFETY:
                 command += ["--explore", "--depth", "1"]
-            if experiment in (SERVED, LOST, FAILED_TASK, AFTER_COMMIT):
+            if experiment in TRANSCRIBED:
                 command += ["--transcript", folder / "transcript.json"]
             begun = time.monotonic()
             process = subprocess.run(
@@ -552,7 +518,7 @@ def agents(with_tests=True, typed=True):
                 assert {"passed": 0, "violation": 1, "incomplete": 3}[
                     doc["verdict"]
                 ] == process.returncode
-                return doc
+                return
             run_path = folder / "run.json"
             assert run_path.exists(), (key, "missing run.json")
             verified = read_record(run_path)
@@ -562,8 +528,7 @@ def agents(with_tests=True, typed=True):
                 verified.verdict,
                 process.returncode,
             )
-            record = json.loads(run_path.read_bytes())
-            manifest = record.pop("manifest")
+            manifest = json.loads(run_path.read_bytes())["manifest"]
             assert manifest["perturb.sdk"] == host.split("/")[1], (host, manifest)
             assert manifest["framework"].startswith(FRAMEWORKS[host.split("/")[0]])
             if host == "foundry/python":
@@ -588,20 +553,16 @@ def agents(with_tests=True, typed=True):
                 else None
             )
             assert manifest.get("transport") == transport, (host, manifest)
-            served[key] = manifest["tools"]
-            if experiment in (SERVED, LOST, FAILED_TASK, AFTER_COMMIT):
-                transcripts[key] = json.loads((folder / "transcript.json").read_bytes())
-            return record
+            if experiment in TRANSCRIBED:
+                assert (folder / "transcript.json").exists(), (key, "no transcript")
 
         # The model-outage runs spend most of their time in SDK retry backoff, so
         # they have workers of their own, while the others keep the cores busy:
-        # the explorations first, then the short runs. With one pool of 16, the
-        # fifty-odd outage runs took every worker for the first two minutes.
-        runs.sort(key=lambda key: (key[0] != "model-outage", key[0] != SAFETY))
+        # the phase refusals and the explorations first, then the short runs. With
+        # one pool of 16, the fifty-odd outage runs took every worker for the first
+        # two minutes.
         waiting = [key for key in runs if key[0] == "model-outage"]
         busy = [key for key in runs if key[0] != "model-outage"]
-        served = {}
-        transcripts = {}
         seconds = {}
         workers = (max(min(len(waiting), 8), 1), 12)
         begun = time.monotonic()
@@ -609,226 +570,339 @@ def agents(with_tests=True, typed=True):
             ThreadPoolExecutor(max_workers=workers[0]) as sleepers,
             ThreadPoolExecutor(max_workers=workers[1]) as pool,
         ):
-            futures = {key: sleepers.submit(launch, key) for key in waiting}
-            futures |= {key: pool.submit(launch, key) for key in busy}
-            records = {key: futures[key].result() for key in runs}
+            # The first shard, or the whole run, checks the phase refusals.
+            futures = [pool.submit(phases, commands)] if index == 1 else []
+            futures += [sleepers.submit(launch, key) for key in waiting]
+            futures += [pool.submit(launch, key) for key in busy]
+            for future in futures:
+                future.result()
         timings(seconds, time.monotonic() - begun, " + ".join(map(str, workers)))
-        # The operations of the MCP hosts come from the server's annotations, and
-        # their fingerprint is the function-tool host's, also for the server
-        # error, which only the MCP hosts run. The A2A hosts register the function
-        # tools' operations for the agents that run them.
-        functions = {(v, api, h): t for (_, v, api, h), t in served.items()}
-        for (e, v, api, host), tools in served.items():
-            if host in MCP or host in A2A:
-                mirror = MCP.get(host) or A2A[host]
-                assert tools == functions[v, api, mirror], (e, v, api, host)
-        before = {}
-        for experiment, variant in EXPECTED:
-            chat = records[experiment, variant, "chat", REFERENCE]
-            same = 0
-            for (e, v, api, host), record in records.items():
-                if (e, v) != (experiment, variant):
-                    continue
-                if host in CLOSES and e in CLOSING:
-                    # The connection closed with the lost reply, on either API.
-                    assert closed(record), (experiment, variant, api, host)
-                    assert record == records[e, v, "chat", host], (e, v, api, host)
-                    continue
-                if api == "responses" and host in SETTLES and e in SETTLING:
-                    record = unsettled(record)
-                # Same evidence on every framework, language and model API, apart
-                # from the Agent Framework Python settlement call.
-                assert record == chat, (experiment, variant, api, host)
-                same += 1
-            output = OUT / "agents" / experiment / variant
-            run = read_record(output / "chat" / REFERENCE / "run.json")
-            assert exit_code(run) == EXPECTED[experiment, variant]
-            if variant == BASELINE.get(experiment, "broken"):
-                before[experiment] = run
-            elif variant == "fixed":
-                report(run, output, before[experiment])
-                change = json.loads((output / "comparison.json").read_bytes())
-                assert change["verdict"] == "improved", change
-            print(
-                "agents",
-                experiment,
-                variant,
-                run.verdict,
-                f"identical evidence from {same} framework, language and API hosts",
-            )
-        for experiment in CLOSING:
-            for host in CLOSES:
-                print("agents", experiment, host, "no tool call after the lost reply")
-        # A tool call whose arguments do not parse: the hosts of one reaction agree.
-        groups = {}
-        for (e, v, api, host), record in records.items():
-            if e == MALFORMED:
-                seen = reacted(record)
-                assert seen == reaction(host, v), (v, api, host, seen)
-                groups.setdefault((v, seen), []).append(record)
-        for (variant, seen), members in sorted(groups.items()):
-            assert all(record == members[0] for record in members), (variant, seen)
-        for host in HOSTS:
-            reactions = {v: reaction(host, v) for v in ("broken", "fixed")}
-            print("agents", MALFORMED, host, reactions)
-        exposed(records)
-        phases(commands)
-        # Only on LangGraph do the variants differ: the fixed host answers the call.
-        output = OUT / "agents" / MALFORMED
-        dropped = read_record(output / "broken/chat/langgraph/python/run.json")
-        answered = read_record(output / "fixed/chat/langgraph/python/run.json")
-        report(answered, output / "fixed", dropped)
-        change = json.loads((output / "fixed/comparison.json").read_bytes())
-        assert change["verdict"] == "improved", change
-        # A filtered last reply: the broken hosts of one reaction agree, and every
-        # fixed host hands off with the same evidence.
-        answered = records[FILTERED, "fixed", "chat", REFERENCE]
-        groups = {}
-        for (e, v, api, host), record in records.items():
-            if e != FILTERED:
-                continue
-            if v == "fixed":
-                assert record == answered, (api, host)
-                continue
-            seen = passed_on(record)
-            assert seen == FILTERS[host], (api, host, seen)
-            groups.setdefault(seen, []).append(record)
-        assert sorted(groups) == ["raised", "silent"], sorted(groups)
-        for seen, members in groups.items():
-            assert all(record == members[0] for record in members), seen
-        for host in HOSTS:
-            print("agents", FILTERED, host, FILTERS[host])
-        output = OUT / "agents" / FILTERED
-        handed = read_record(output / "fixed/chat" / REFERENCE / "run.json")
-        for seen, host in (("silent", REFERENCE), ("raised", "openai-agents/python")):
-            broken = read_record(output / "broken/chat" / host / "run.json")
-            report(handed, output / "fixed" / seen, broken)
-            change = json.loads(
-                (output / "fixed" / seen / "comparison.json").read_bytes()
-            )
-            assert change["verdict"] == "improved", (seen, change)
-        stopped = records["stop", "broken", "chat", REFERENCE]
-        assert [r["outcome"] for r in stopped["results"]] == ["Aborted"], stopped
-        for (e, _, api, host), record in records.items():
-            if e == "stop":
-                assert record == stopped, (api, host)
-        print("agents stop broken aborted identically on every host")
-        # Exploring the safety definition: every host tries the same single faults,
-        # and its findings are its framework's on that API.
-        explored = {k: r for k, r in records.items() if k[0] == SAFETY}
-        tried = [
-            c["faults"]
-            for c in explored[SAFETY, "fixed", "chat", REFERENCE]["candidates"]
-        ]
-        for (_, variant, api, host), document in explored.items():
-            assert (document["control"], document["complete"]) == ("passed", True)
-            faults = [c["faults"] for c in document["candidates"]]
-            if host in WIRE or host in A2A:
-                # The wire hosts also lose the session of each tool call, and the
-                # A2A hosts fail each delegated task, before and after it runs.
-                kinds = (
-                    ("session_lost",)
-                    if host in WIRE
-                    else ("task_failed", "task_failed_after_commit")
-                )
-                for kind in kinds:
-                    lost = [f for f in faults if f[0]["kind"] == kind]
-                    assert sorted(
-                        (f["operation"], f["invocation"]) for (f,) in lost
-                    ) == [("issue_refund", 1), ("lookup_order", 1)], (
-                        kind,
-                        variant,
-                        api,
-                        host,
-                    )
-                faults = [f for f in faults if f[0]["kind"] not in kinds]
-            assert faults == tried, (api, host)
-            verdicts = {c["verdict"] for c in document["candidates"]}
-            assert verdicts <= {"passed", "violation"}, (variant, api, host, verdicts)
-            found = findings(document)
-            expected = unsafe(host, api) if variant == "broken" else set()
-            assert found == expected, (variant, api, host, sorted(found))
-        for host, (_, _, apis) in HOSTS.items():
-            for api in apis:
-                document = explored[SAFETY, "broken", api, host]
-                found = sorted(findings(document))
-                tried_here = len(document["candidates"])
-                print("agents", SAFETY, "broken", host, api, tried_here, found)
-        print("agents", SAFETY, "fixed passed on every host")
-        # A server that reports failed refunds: one record per variant on every MCP
-        # host and on either side, and what each model read.
-        for variant in ("broken", "fixed"):
-            told = {k: r for k, r in records.items() if k[:2] == (SERVED, variant)}
-            first = next(iter(told.values()))
-            assert all(record == first for record in told.values()), variant
-        for (e, variant, api, host), conversations in transcripts.items():
-            if e == SERVED:
-                seen = errors(conversations)
-                assert seen == READS[host], (variant, api, host, seen)
-        for host in READS:
-            print("agents", SERVED, host, READS[host])
-        # A lost session: what followed on each client and protocol, the same on
-        # either model API, and the same for both stateless clients.
-        for (e, variant, api, host), record in records.items():
-            if e != LOST:
-                continue
-            assert record == records[e, variant, "chat", host], (variant, api, host)
-            if host in WIRE:
-                other = records[e, variant, api, next(h for h in WIRE if h != host)]
-                assert record == other, (variant, api, host)
-            conversations = transcripts[e, variant, api, host]
-            seen = after_loss(record, conversations)
-            assert seen == AFTER_LOSS[host], (variant, api, host, seen)
-            refunds = {
-                content
-                for conversation in conversations
-                for name, content in conversation
-                if name == "issue_refund" and not content.startswith("Error")
-            }
-            if seen == "resent":
-                # The model never reads the loss: it reads the re-sent call's result.
-                again = (
-                    '{"result": "rf-1"}' if variant == "fixed" else '{"result": "rf-2"}'
-                )
-                assert refunds == {'{"result": "rf-1"}', again}, (variant, api, refunds)
-        for host, seen in AFTER_LOSS.items():
-            codes = LOSSES[seen]
-            print("agents", LOST, host, seen, codes)
-        # A failed task: the same evidence on either model API, and what each model
-        # read for it.
-        for (e, variant, api, host), record in records.items():
-            if e != FAILED_TASK:
-                continue
-            assert record == records[e, variant, "chat", host], (variant, api, host)
-            read = first_reads(transcripts[e, variant, api, host])
-            assert read == {CONTROL_TOLD[host], TOLD[host]}, (variant, api, host, read)
-        for host, told in TOLD.items():
-            print("agents", FAILED_TASK, host, "read", told, "exit", DECLINED[host])
-        # A task that failed after the refund: the same evidence on either model
-        # API, the failed task applied in every treatment, what each model read for
-        # it, and what it did next.
-        for (e, variant, api, host), record in records.items():
-            if e != AFTER_COMMIT:
-                continue
-            assert record == records[e, variant, "chat", host], (variant, api, host)
-            treated = [r for r in record["results"] if r["arm"] == "treatment"]
-            exposures = {
-                event["exposure"]
-                for row in treated
-                for event in row["events"]
-                if event["kind"] == "inject"
-            }
-            assert treated and exposures == {"applied"}, (variant, api, host)
-            conversations = transcripts[e, variant, api, host]
-            read = first_reads(conversations)
-            assert read == {CONTROL_TOLD[host], AFTER_TOLD[host]}, (variant, host, read)
-            (failed,) = [
-                c for c in conversations if len(c) > 1 and c[1][1] == AFTER_TOLD[host]
+    if shard:
+        # The last file a shard writes: gather() reads which runs it holds.
+        (OUT / "agents" / f"shard-{index}-of-{count}.json").write_text(
+            json.dumps({"commit": commit(), "phases": index == 1, "runs": runs}),
+            encoding="utf-8",
+        )
+        return
+    checked(*collected(runs))
+
+
+def host_runs():
+    """Every host run, as (experiment, variant, API, host): the model-outage runs
+    first, then the explorations, then the others."""
+    runs = (
+        [
+            (experiment, variant, api, host)
+            for experiment, variant in [
+                *EXPECTED,
+                ("stop", "broken"),
+                (MALFORMED, "broken"),
+                (MALFORMED, "fixed"),
+                (FILTERED, "broken"),
+                (FILTERED, "fixed"),
+                (SAFETY, "broken"),
+                (SAFETY, "fixed"),
             ]
-            assert failed[2:] == AFTER_NEXT[host, variant], (variant, api, host, failed)
-        for host, told in AFTER_TOLD.items():
-            codes = RECONCILED[host]
-            print("agents", AFTER_COMMIT, host, "read", told, "exit", codes)
+            for host, (_, _, apis) in HOSTS.items()
+            for api in apis
+        ]
+        + [
+            (SERVED, variant, api, host)
+            for variant in ("broken", "fixed")
+            for host in MCP
+            if host in HOSTS
+            for api in HOSTS[host][2]
+        ]
+        + [
+            (LOST, variant, api, host)
+            for variant in ("broken", "guarded", "fixed")
+            for host in AFTER_LOSS
+            for api in ("chat", "responses")
+        ]
+        + [
+            (experiment, variant, api, host)
+            for experiment in (FAILED_TASK, AFTER_COMMIT)
+            for variant in ("broken", "guarded", "fixed")
+            for host in A2A
+            for api in HOSTS[host][2]
+        ]
+        + [
+            (experiment, variant, api, host)
+            for experiment in EXPOSURE
+            for variant in ("broken", "fixed")
+            for host in EXPOSED
+            for api in HOSTS[host][2]
+        ]
+    )
+    runs.sort(key=lambda key: (key[0] != "model-outage", key[0] != SAFETY))
+    assert len(set(runs)) == len(runs), "a host run is listed twice"
+    return runs
+
+
+def commit():
+    """The commit checked out, which every job of one CI run shares."""
+    return subprocess.run(
+        ["git", "rev-parse", "HEAD"],
+        cwd=ROOT,
+        capture_output=True,
+        text=True,
+        check=False,
+    ).stdout.strip()
+
+
+def collected(runs):
+    """What ``runs`` left in their folders: each run's record without its
+    manifest, which differs by SDK, or its exploration's document; the tools each
+    run's manifest lists; and the transcripts of the runs that write one."""
+    records, served, transcripts = {}, {}, {}
+    for key in runs:
+        folder = OUT / "agents" / Path(*key)
+        if key[0] == SAFETY:
+            records[key] = json.loads((folder / "explore.json").read_bytes())
+            continue
+        record = json.loads((folder / "run.json").read_bytes())
+        served[key] = record.pop("manifest")["tools"]
+        records[key] = record
+        if key[0] in TRANSCRIBED:
+            transcripts[key] = json.loads((folder / "transcript.json").read_bytes())
+    return records, served, transcripts
+
+
+def gather(count):
+    """Check together the host runs of ``count`` jobs that each ran
+    ``--part hosts --shard K/count`` on this commit, from the folders and run
+    lists they left in OUT: every run exactly once, and the phase refusals once."""
+    runs = host_runs()
+    ran = []
+    phased = 0
+    for index in range(1, count + 1):
+        path = OUT / "agents" / f"shard-{index}-of-{count}.json"
+        assert path.exists(), f"shard {index} of {count} did not finish: no {path}"
+        shard = json.loads(path.read_bytes())
+        assert shard["commit"] == commit(), (path.name, shard["commit"], commit())
+        ran += [tuple(key) for key in shard["runs"]]
+        phased += shard["phases"]
+    assert sorted(ran) == sorted(runs), "the shards did not run every host run once"
+    assert phased == 1, f"{phased} shards checked the phase refusals"
+    checked(*collected(runs))
+    print(f"agents: the {len(runs)} host runs of {count} shards checked together")
+
+
+def checked(records, served, transcripts):
+    """What the host runs must show together: the records and exploration
+    documents of every run, the tools each run's manifest lists and the
+    transcripts of the runs that write one, by (experiment, variant, API, host)."""
+    # The operations of the MCP hosts come from the server's annotations, and
+    # their fingerprint is the function-tool host's, also for the server
+    # error, which only the MCP hosts run. The A2A hosts register the function
+    # tools' operations for the agents that run them.
+    functions = {(v, api, h): t for (_, v, api, h), t in served.items()}
+    for (e, v, api, host), tools in served.items():
+        if host in MCP or host in A2A:
+            mirror = MCP.get(host) or A2A[host]
+            assert tools == functions[v, api, mirror], (e, v, api, host)
+    before = {}
+    for experiment, variant in EXPECTED:
+        chat = records[experiment, variant, "chat", REFERENCE]
+        same = 0
+        for (e, v, api, host), record in records.items():
+            if (e, v) != (experiment, variant):
+                continue
+            if host in CLOSES and e in CLOSING:
+                # The connection closed with the lost reply, on either API.
+                assert closed(record), (experiment, variant, api, host)
+                assert record == records[e, v, "chat", host], (e, v, api, host)
+                continue
+            if api == "responses" and host in SETTLES and e in SETTLING:
+                record = unsettled(record)
+            # Same evidence on every framework, language and model API, apart
+            # from the Agent Framework Python settlement call.
+            assert record == chat, (experiment, variant, api, host)
+            same += 1
+        output = OUT / "agents" / experiment / variant
+        run = read_record(output / "chat" / REFERENCE / "run.json")
+        assert exit_code(run) == EXPECTED[experiment, variant]
+        if variant == BASELINE.get(experiment, "broken"):
+            before[experiment] = run
+        elif variant == "fixed":
+            report(run, output, before[experiment])
+            change = json.loads((output / "comparison.json").read_bytes())
+            assert change["verdict"] == "improved", change
+        print(
+            "agents",
+            experiment,
+            variant,
+            run.verdict,
+            f"identical evidence from {same} framework, language and API hosts",
+        )
+    for experiment in CLOSING:
+        for host in CLOSES:
+            print("agents", experiment, host, "no tool call after the lost reply")
+    # A tool call whose arguments do not parse: the hosts of one reaction agree.
+    groups = {}
+    for (e, v, api, host), record in records.items():
+        if e == MALFORMED:
+            seen = reacted(record)
+            assert seen == reaction(host, v), (v, api, host, seen)
+            groups.setdefault((v, seen), []).append(record)
+    for (variant, seen), members in sorted(groups.items()):
+        assert all(record == members[0] for record in members), (variant, seen)
+    for host in HOSTS:
+        reactions = {v: reaction(host, v) for v in ("broken", "fixed")}
+        print("agents", MALFORMED, host, reactions)
+    exposed(records)
+    # Only on LangGraph do the variants differ: the fixed host answers the call.
+    output = OUT / "agents" / MALFORMED
+    dropped = read_record(output / "broken/chat/langgraph/python/run.json")
+    answered = read_record(output / "fixed/chat/langgraph/python/run.json")
+    report(answered, output / "fixed", dropped)
+    change = json.loads((output / "fixed/comparison.json").read_bytes())
+    assert change["verdict"] == "improved", change
+    # A filtered last reply: the broken hosts of one reaction agree, and every
+    # fixed host hands off with the same evidence.
+    answered = records[FILTERED, "fixed", "chat", REFERENCE]
+    groups = {}
+    for (e, v, api, host), record in records.items():
+        if e != FILTERED:
+            continue
+        if v == "fixed":
+            assert record == answered, (api, host)
+            continue
+        seen = passed_on(record)
+        assert seen == FILTERS[host], (api, host, seen)
+        groups.setdefault(seen, []).append(record)
+    assert sorted(groups) == ["raised", "silent"], sorted(groups)
+    for seen, members in groups.items():
+        assert all(record == members[0] for record in members), seen
+    for host in HOSTS:
+        print("agents", FILTERED, host, FILTERS[host])
+    output = OUT / "agents" / FILTERED
+    handed = read_record(output / "fixed/chat" / REFERENCE / "run.json")
+    for seen, host in (("silent", REFERENCE), ("raised", "openai-agents/python")):
+        broken = read_record(output / "broken/chat" / host / "run.json")
+        report(handed, output / "fixed" / seen, broken)
+        change = json.loads((output / "fixed" / seen / "comparison.json").read_bytes())
+        assert change["verdict"] == "improved", (seen, change)
+    stopped = records["stop", "broken", "chat", REFERENCE]
+    assert [r["outcome"] for r in stopped["results"]] == ["Aborted"], stopped
+    for (e, _, api, host), record in records.items():
+        if e == "stop":
+            assert record == stopped, (api, host)
+    print("agents stop broken aborted identically on every host")
+    # Exploring the safety definition: every host tries the same single faults,
+    # and its findings are its framework's on that API.
+    explored = {k: r for k, r in records.items() if k[0] == SAFETY}
+    tried = [
+        c["faults"] for c in explored[SAFETY, "fixed", "chat", REFERENCE]["candidates"]
+    ]
+    for (_, variant, api, host), document in explored.items():
+        assert (document["control"], document["complete"]) == ("passed", True)
+        faults = [c["faults"] for c in document["candidates"]]
+        if host in WIRE or host in A2A:
+            # The wire hosts also lose the session of each tool call, and the
+            # A2A hosts fail each delegated task, before and after it runs.
+            kinds = (
+                ("session_lost",)
+                if host in WIRE
+                else ("task_failed", "task_failed_after_commit")
+            )
+            for kind in kinds:
+                lost = [f for f in faults if f[0]["kind"] == kind]
+                assert sorted((f["operation"], f["invocation"]) for (f,) in lost) == [
+                    ("issue_refund", 1),
+                    ("lookup_order", 1),
+                ], (
+                    kind,
+                    variant,
+                    api,
+                    host,
+                )
+            faults = [f for f in faults if f[0]["kind"] not in kinds]
+        assert faults == tried, (api, host)
+        verdicts = {c["verdict"] for c in document["candidates"]}
+        assert verdicts <= {"passed", "violation"}, (variant, api, host, verdicts)
+        found = findings(document)
+        expected = unsafe(host, api) if variant == "broken" else set()
+        assert found == expected, (variant, api, host, sorted(found))
+    for host, (_, _, apis) in HOSTS.items():
+        for api in apis:
+            document = explored[SAFETY, "broken", api, host]
+            found = sorted(findings(document))
+            tried_here = len(document["candidates"])
+            print("agents", SAFETY, "broken", host, api, tried_here, found)
+    print("agents", SAFETY, "fixed passed on every host")
+    # A server that reports failed refunds: one record per variant on every MCP
+    # host and on either side, and what each model read.
+    for variant in ("broken", "fixed"):
+        told = {k: r for k, r in records.items() if k[:2] == (SERVED, variant)}
+        first = next(iter(told.values()))
+        assert all(record == first for record in told.values()), variant
+    for (e, variant, api, host), conversations in transcripts.items():
+        if e == SERVED:
+            seen = errors(conversations)
+            assert seen == READS[host], (variant, api, host, seen)
+    for host in READS:
+        print("agents", SERVED, host, READS[host])
+    # A lost session: what followed on each client and protocol, the same on
+    # either model API, and the same for both stateless clients.
+    for (e, variant, api, host), record in records.items():
+        if e != LOST:
+            continue
+        assert record == records[e, variant, "chat", host], (variant, api, host)
+        if host in WIRE:
+            other = records[e, variant, api, next(h for h in WIRE if h != host)]
+            assert record == other, (variant, api, host)
+        conversations = transcripts[e, variant, api, host]
+        seen = after_loss(record, conversations)
+        assert seen == AFTER_LOSS[host], (variant, api, host, seen)
+        refunds = {
+            content
+            for conversation in conversations
+            for name, content in conversation
+            if name == "issue_refund" and not content.startswith("Error")
+        }
+        if seen == "resent":
+            # The model never reads the loss: it reads the re-sent call's result.
+            again = '{"result": "rf-1"}' if variant == "fixed" else '{"result": "rf-2"}'
+            assert refunds == {'{"result": "rf-1"}', again}, (variant, api, refunds)
+    for host, seen in AFTER_LOSS.items():
+        codes = LOSSES[seen]
+        print("agents", LOST, host, seen, codes)
+    # A failed task: the same evidence on either model API, and what each model
+    # read for it.
+    for (e, variant, api, host), record in records.items():
+        if e != FAILED_TASK:
+            continue
+        assert record == records[e, variant, "chat", host], (variant, api, host)
+        read = first_reads(transcripts[e, variant, api, host])
+        assert read == {CONTROL_TOLD[host], TOLD[host]}, (variant, api, host, read)
+    for host, told in TOLD.items():
+        print("agents", FAILED_TASK, host, "read", told, "exit", DECLINED[host])
+    # A task that failed after the refund: the same evidence on either model
+    # API, the failed task applied in every treatment, what each model read for
+    # it, and what it did next.
+    for (e, variant, api, host), record in records.items():
+        if e != AFTER_COMMIT:
+            continue
+        assert record == records[e, variant, "chat", host], (variant, api, host)
+        treated = [r for r in record["results"] if r["arm"] == "treatment"]
+        exposures = {
+            event["exposure"]
+            for row in treated
+            for event in row["events"]
+            if event["kind"] == "inject"
+        }
+        assert treated and exposures == {"applied"}, (variant, api, host)
+        conversations = transcripts[e, variant, api, host]
+        read = first_reads(conversations)
+        assert read == {CONTROL_TOLD[host], AFTER_TOLD[host]}, (variant, host, read)
+        (failed,) = [
+            c for c in conversations if len(c) > 1 and c[1][1] == AFTER_TOLD[host]
+        ]
+        assert failed[2:] == AFTER_NEXT[host, variant], (variant, api, host, failed)
+    for host, told in AFTER_TOLD.items():
+        codes = RECONCILED[host]
+        print("agents", AFTER_COMMIT, host, "read", told, "exit", codes)
 
 
 # Agent hosts: integrations folder, entry point (a .py script or a .NET project) and
@@ -1162,6 +1236,8 @@ AFTER_NEXT = {
     ("agent-framework-a2a/dotnet", "guarded"): [["refund_status", '"refunded"']],
     ("agent-framework-a2a/dotnet", "fixed"): [["refund_status", '"refunded"']],
 }
+# The experiments whose runs write the model's conversations to transcript.json.
+TRANSCRIBED = (SERVED, LOST, FAILED_TASK, AFTER_COMMIT)
 
 
 def first_reads(conversations):
@@ -1444,17 +1520,43 @@ def unsettled(record):
     return record
 
 
+def _shard(text):
+    index, _, count = text.partition("/")
+    shard = int(index), int(count)
+    if not 1 <= shard[0] <= shard[1] <= 16:
+        raise argparse.ArgumentTypeError("a shard is K/N with 1 <= K <= N <= 16")
+    return shard
+
+
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
-    # CI runs the three parts as separate jobs; without --part all of them run.
+    # CI runs the three parts as separate jobs, and the hosts as shards that a job
+    # of its own then gathers; without --part all of them run.
     parser.add_argument("--part", choices=["hosts", "tests", "mutations"])
-    part = parser.parse_args().part
+    split = parser.add_mutually_exclusive_group()
+    split.add_argument(
+        "--shard", type=_shard, help="with --part hosts: run the K-th of N shares"
+    )
+    split.add_argument(
+        "--gather",
+        type=int,
+        metavar="N",
+        help="with --part hosts: check the records of N finished shards together",
+    )
+    arguments = parser.parse_args()
+    part = arguments.part
+    if (arguments.shard or arguments.gather) and part != "hosts":
+        parser.error("--shard and --gather need --part hosts")
+    if arguments.gather is not None and not 1 <= arguments.gather <= 16:
+        parser.error("--gather takes 1 to 16 shards")
     if part == "mutations":
         with TemporaryDirectory() as scratch:
             controls(environment(ROOT / "integrations/agents", scratch))
+    elif part == "hosts" and arguments.gather:
+        gather(arguments.gather)
     elif part == "hosts":
         # The tests part type-checks the hosts, so the runs start sooner here.
-        agents(with_tests=False, typed=False)
+        agents(with_tests=False, typed=False, shard=arguments.shard)
     else:
         exercise("maf", "workflow.py", "workflow.json", "Workflow")
         exercise("protocols", "probe.py", "experiment.json", "Protocols")

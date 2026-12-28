@@ -215,7 +215,8 @@ public sealed class OutageTests
         // Without domains the clock still advances, but the delay waits in real time and no event records the clock.
         watch.Restart();
         var untimed = await Go(runner, Plan("""{"kind":"delay","operation":"read","ms":200}""", domains: false));
-        Assert.True(watch.Elapsed >= TimeSpan.FromMilliseconds(190));
+        // A timer may fire one clock interrupt early by the Stopwatch: up to 15.6 ms on Windows.
+        Assert.True(watch.Elapsed >= TimeSpan.FromMilliseconds(200 - 16), $"{watch.Elapsed.TotalMilliseconds} ms");
         Assert.Equal(200, untimed.Results[1].Metrics["now"]);
         Assert.All(untimed.Results[1].Events, e => Assert.Null(e.Time));
     }

@@ -1,6 +1,6 @@
 """Run every qualification gate, in the same order on every OS (local, WSL and CI).
 
-Usage: python scripts/qualify.py [--job NAME | --quick]
+Usage: python scripts/qualify.py [--job NAME | --quick | --gather]
 Needs Python 3.11+ with pip and the .NET 10 SDK on PATH. The optional-stack checks
 (conformance/adapters.py and the adapter package check in conformance/install.py)
 download hash-locked packages from the configured feeds.
@@ -8,9 +8,11 @@ download hash-locked packages from the configured feeds.
 Without --job every gate runs, one after another: most of an hour on a workstation,
 with every core busy. CI runs the gates as the jobs in JOBS, side by side on
 separate runners: each job runs the setup gates and then its own, and together they
-run every gate. On a workstation run --quick, a minute or two of lint, types and
-unit tests, and let scripts/cloud.py run every job on the hosted CI. PERTURB_JOBS
-sets how many scratch trees the mutation gates run at once (default 1).
+run every gate. The agent hosts are split over jobs, and --gather then checks what
+their records show together. On a workstation run --quick, a minute or two of
+lint, types and unit tests, and let scripts/cloud.py run every job on the hosted
+CI. PERTURB_JOBS sets how many scratch trees the mutation gates run at once
+(default 1).
 """
 
 import argparse
@@ -50,8 +52,14 @@ WHEEL = [PY, "-m", "build", "--wheel", "--no-isolation", "--outdir", "dist", "py
 # scripts/workflows.py requires to be exactly these jobs. They are
 # in the order of their Windows durations, longest first: when the account's
 # concurrent jobs run out, the runners take the waiting jobs in this order.
+# The agent hosts run in HOST_SHARDS jobs; after every job, ci.yml's hosts job
+# checks their records together on each system (--gather).
+HOST_SHARDS = 2
 JOBS = {
-    "adapter-hosts": ("adapter-hosts", None),
+    **{
+        f"adapter-hosts-{k}": ("adapter-hosts", f"{k}/{HOST_SHARDS}")
+        for k in range(1, HOST_SHARDS + 1)
+    },
     **{f"mutations-dotnet-{k}": ("mutations-dotnet", f"{k}/4") for k in range(1, 5)},
     "adapter-mutations": ("adapter-mutations", None),
     "compare": ("compare", None),
@@ -61,12 +69,21 @@ JOBS = {
 }
 
 
-def gates(job=None, quick=False):
+def gates(job=None, quick=False, gather=False):
     """The gates of ``job``, or every gate in order. A gate split across jobs
     runs whole without a job. ``quick`` keeps the gates of checks that need
     neither a sampled sweep, a soak nor a package: lint, types, both SDKs' unit
-    tests, formatting, dependency direction and the documents' live tables."""
-    group, shard = ("checks", None) if quick else JOBS[job] if job else (None, None)
+    tests, formatting, dependency direction and the documents' live tables.
+    ``gather`` checks the records that the adapter-hosts jobs left together."""
+    group, shard = (
+        ("checks", None)
+        if quick
+        else ("gather", None)
+        if gather
+        else JOBS[job]
+        if job
+        else (None, None)
+    )
 
     def runs(*groups):
         return group is None or group in groups
@@ -205,6 +222,10 @@ def split(group, shard):
         yield [PY, "conformance/mutations.py", "--part", "python"]
     elif group == "mutations-dotnet":
         yield [PY, "conformance/mutations.py", "--part", "dotnet", "--shard", shard]
+    elif group == "gather":
+        # The records only: the shards ran the hosts and checked each run.
+        gathered = ["--gather", str(HOST_SHARDS)]
+        yield [PY, "conformance/adapters.py", "--part", "hosts", *gathered]
     else:
         # The adapters install the wheel into their own environments.
         yield "clean-dist"
@@ -222,7 +243,13 @@ def split(group, shard):
                 "Release",
                 "--no-restore",
             ]
-        yield [PY, "conformance/adapters.py", "--part", part]
+        yield [
+            PY,
+            "conformance/adapters.py",
+            "--part",
+            part,
+            *(["--shard", shard] if shard else []),
+        ]
 
 
 def main():
@@ -233,6 +260,11 @@ def main():
         "--quick",
         action="store_true",
         help="the light gates for a workstation; scripts/cloud.py runs the rest",
+    )
+    choice.add_argument(
+        "--gather",
+        action="store_true",
+        help="after the adapter-hosts jobs: check their records together",
     )
     arguments = parser.parse_args()
     job = arguments.job
@@ -251,7 +283,7 @@ def main():
             flush=True,
         )
     times = []
-    for gate in gates(job, arguments.quick):
+    for gate in gates(job, arguments.quick, arguments.gather):
         if gate == "clean-dist":
             shutil.rmtree(ROOT / "dist", ignore_errors=True)
             continue
@@ -271,7 +303,13 @@ def main():
         print(f"Quick gates passed in {time.monotonic() - started:.0f} s")
         print("Run every gate on the hosted CI: python scripts/cloud.py")
         return 0
-    passed = f"job {job}" if job else "All qualification gates"
+    passed = (
+        f"job {job}"
+        if job
+        else "The gathered host records"
+        if arguments.gather
+        else "All qualification gates"
+    )
     print(f"{passed} passed in {time.monotonic() - started:.0f} s")
     return 0
 

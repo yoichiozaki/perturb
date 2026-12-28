@@ -186,6 +186,19 @@ def _oracle_tests():
 ORACLE_TESTS = _oracle_tests()
 
 
+def _failures(trx):
+    """Name each test of a TRX file that did not pass, with its message's first line."""
+    failed = []
+    for result in ET.parse(trx).findall(".//{*}UnitTestResult"):
+        if result.get("outcome") != "Passed":
+            message = result.find(".//{*}ErrorInfo/{*}Message")
+            text = message.text if message is not None and message.text else ""
+            failed.append(
+                (result.get("testName"), result.get("outcome"), text.strip()[:300])
+            )
+    return failed
+
+
 def _jobs(text):
     jobs = int(text)
     if not 1 <= jobs <= 16:
@@ -1340,7 +1353,7 @@ def _check_extensions(name, selected, controls):
             code, outcomes = verify()
             assert code == 0 and outcomes and set(outcomes) == {"Passed"}, (
                 code,
-                outcomes,
+                _failures(root / "controls.trx"),
             )
 
             def trial(case):
@@ -2286,7 +2299,11 @@ def check_dotnet():
                 assert len(results) == ORACLE_TESTS
                 return process.returncode, [r.get("outcome") for r in results]
 
-            assert verify(timeout=600) == (0, ["Passed"] * ORACLE_TESTS)
+            code, outcomes = verify(timeout=600)
+            assert (code, outcomes) == (0, ["Passed"] * ORACLE_TESTS), (
+                code,
+                _failures(root / "oracle.trx"),
+            )
 
             def trial(case):
                 file, old, new = case
