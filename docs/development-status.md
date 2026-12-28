@@ -958,7 +958,7 @@ Negative controls: 23 new mutation controls, all caught. They are 7 Python contr
 
 Tests: 23 Python harness tests, 5 agents tests (376 in all), 27 C# harness results, 4 C# Extensions.AI harness tests, and 7 reference tests in each language. ruff, mypy 1.20.2 and 2.5.0, `mypy --strict` on the Python reference, `conformance/fitness.py` and the site build (76 pages, with ADR 0037 and the adoption review log) pass. The API snapshot only adds members.
 
-Qualification: QUALIFY_DX_PENDING
+Qualification: In a fresh clone of `251d611`, this slice with the first design of the parallel CI jobs, `python scripts/qualify.py` passed every gate in 2,429 s on Windows (.NET SDK 10.0.405, Python 3.13.17), about 48 minutes before; the mutation gate rejected 117 of 117 Python mutations and 182 of 182 C# ones, and the adapters' controls 108 of 108 Python, 24 of 24 C# HTTP and 4 of 4 C# chat wiring mutations. At `de736d3` the ten CI jobs ran every gate on Windows and Linux ([run 52236424569](https://github.com/yoichiozaki/perturb/actions/runs/52236424569)).
 
 No live model ran, and no money or message moved.
 
@@ -1001,7 +1001,7 @@ Negative controls: a worker whose case survives stops the others and fails the g
 
 Review: a code review found that the adapters job lacked a prerequisite. In a full run, the C# test gate builds the Release CLI that the proposal tests replay records with, so on a fresh runner the job would have failed every time. The job that runs those tests now restores and builds `Perturb.Cli` itself. The review also found that the coverage check passed with no C# shard at all; it now requires at least one. `scripts/workflows.py` checks only which job runs a gate, not that the job has the gate's prerequisites: only a run of `--job NAME` in a fresh clone, as on a CI runner, shows that.
 
-CI after the change: CI_SPEED_PENDING
+CI after the change: [run 52236424569](https://github.com/yoichiozaki/perturb/actions/runs/52236424569) at `de736d3`, twenty jobs on Windows and Linux, all passed: 14.2 minutes from the push to the last job (06:04:17 to 06:18:31), against 68 minutes for the Windows job alone before. Windows `adapter-hosts` was the long pole at 14.0 minutes: 2.5 minutes of environments and type checks, then 10 minutes of host runs, against 7 in the run before, so a runner's speed moves it by minutes. The other jobs, Windows then Linux: `checks` 6.5 and 4.2 minutes, `compare` 6.7 and 4.9, `mutations-python` 5.0 and 5.2, the C# shards 7.1 to 9.4 and 4.7 to 8.6, `adapter-tests` 5.9 and 3.4, `adapter-mutations` 7.2 and 8.7, Linux `adapter-hosts` 10.2. A few jobs waited up to five minutes for a runner, and `qualified` twelve, behind other jobs of the account.
 
 Next test: the framework hosts' and adapter mutations' jobs, at about ten minutes, set the wall time. To go below it, run the hosts' records in shards and compare them in one job, or start each host process once for several runs.
 

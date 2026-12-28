@@ -51,6 +51,6 @@ python conformance/fitness.py
 python scripts/qualify.py            # in a fresh clone
 ```
 
-**Qualification.** QUALIFY_DX_PENDING
+**Qualification.** In a fresh clone of `251d611`, this slice with the first design of the parallel CI jobs, `python scripts/qualify.py` passed every gate in 2,429 s on Windows (.NET SDK 10.0.405, Python 3.13.17), about 48 minutes before; the mutation gate rejected 117 of 117 Python mutations and 182 of 182 C# ones, and the adapters' controls 108 of 108 Python, 24 of 24 C# HTTP and 4 of 4 C# chat wiring mutations. At `de736d3` the ten CI jobs ran every gate on Windows and Linux ([run 52236424569](https://github.com/yoichiozaki/perturb/actions/runs/52236424569)).
 
 **Next acceptance test.** Reference application B (purchase approval) in both languages: the naive approver overspends after a lost approval reply, the guarded one after a stale budget read, and the enforced one passes, with identical summaries.
