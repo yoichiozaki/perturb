@@ -662,6 +662,40 @@ A2A = [
         "children: Iterable[object] = item.values()",
     ),
     ("pending.extend(_stated(item))", "pending.extend(item.values())"),
+    # An agent's endpoint, computed as in C# and as the MCP adapter computes a
+    # session's (#44).
+    (
+        'return _remove_dot_segments("".join(out)).rstrip("/")',
+        'return _remove_dot_segments("".join(out))',
+    ),
+    (
+        'return _remove_dot_segments("".join(out)).rstrip("/")',
+        'return "".join(out).rstrip("/")',
+    ),
+    ("if chr(byte) in _UNRESERVED:", "if False:"),
+    (
+        "out.append(path[i : i + 3].upper())",
+        "out.append(path[i : i + 3])",
+    ),
+    (
+        'out.append("".join(f"%{b:02X}" for b in c.encode("utf-8", "surrogatepass")))',
+        "out.append(c)",
+    ),
+    ("host = _ipv4(host) or host", "host = host"),
+    (" or (base == 10 and len(digits) > 10)", ""),
+    ('host = f"[{ipaddress.IPv6Address(host)}]"', 'host = f"[{host}]"'),
+    ('        if "%" in host:\n            return None\n', ""),
+    ("or not host or not host.isascii():", "or not host:"),
+    (
+        "            if endpoint is None:\n                raise ValueError(",
+        "            if False:\n                raise ValueError(",
+    ),
+    (
+        "    try:\n        parts = urlsplit(url)\n        port = parts.port\n"
+        "    except ValueError:\n        return None\n",
+        "    parts = urlsplit(url)\n    port = parts.port\n",
+    ),
+    ('plain = not any(c <= " " or c == "\\x7f" for c in url)', "plain = True"),
 ]
 
 
@@ -1651,8 +1685,8 @@ def check_dotnet():
         ),
         (
             "Adapters/A2AWireHandler.cs",
-            "var endpoint = Endpoint(uri);",
-            'var endpoint = "";',
+            "return failed.TryGetValue((endpoint, asked.Task), out var task)",
+            "return failed.FirstOrDefault(p => p.Key.Task == asked.Task).Value is { } task",
         ),
         (
             "Adapters/A2AWireHandler.cs",
@@ -1847,6 +1881,43 @@ def check_dotnet():
             "Adapters/McpWireHandler.cs",
             "else if (PathCharacters.Contains(c, StringComparison.Ordinal)) builder.Append(c);",
             "else if (c > 0) builder.Append(c);",
+        ),
+        # An agent's endpoint, computed as in Python and as the MCP handler
+        # computes a session's (#44); the same steps as above have no control.
+        (
+            "Adapters/A2AWireHandler.cs",
+            "return RemoveDotSegments(builder.ToString()).TrimEnd('/');",
+            "return RemoveDotSegments(builder.ToString());",
+        ),
+        (
+            "Adapters/A2AWireHandler.cs",
+            "if (uri.IdnHost.Contains('%', StringComparison.Ordinal)) return null;",
+            "if (uri.IdnHost.Length < 0) return null;",
+        ),
+        (
+            "Adapters/A2AWireHandler.cs",
+            "else host = uri.IdnHost.ToLowerInvariant();",
+            "else host = uri.Host.ToLowerInvariant();",
+        ),
+        (
+            "Adapters/A2AWireHandler.cs",
+            ".Append(char.ToUpperInvariant(path[i + 1])).Append(char.ToUpperInvariant(path[i + 2]));",
+            ".Append(path[i + 1]).Append(path[i + 2]);",
+        ),
+        (
+            "Adapters/A2AWireHandler.cs",
+            "else if (PathCharacters.Contains(c, StringComparison.Ordinal)) builder.Append(c);",
+            "else if (c > 0) builder.Append(c);",
+        ),
+        (
+            "Adapters/A2AWireHandler.cs",
+            "!Ascii.IsValid(uri.Host) || ",
+            "",
+        ),
+        (
+            "Adapters/A2AWireHandler.cs",
+            "if (url.Any(c => c <= ' ' || c == '\\x7f') || ",
+            "if (",
         ),
         *(dotnet for _, _, dotnet in SHARED),
     ]

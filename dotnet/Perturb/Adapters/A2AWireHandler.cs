@@ -16,8 +16,13 @@ namespace Perturb.Adapters;
 /// </summary>
 /// <remarks>
 /// The agents map the URL of each remote agent's JSON-RPC endpoint, as its agent card states it, to the operation that a
-/// message to it invokes; the scheme, host, port and path must match, apart from a trailing slash. Each operation must
-/// be registered, a <see cref="OperationKind.Write"/> needs a commit probe, and fixtures answer only reads. A message is
+/// message to it invokes. A request reaches an agent when its scheme, port, host and path name the same endpoint,
+/// computed by the same steps in both SDKs: a numeric host is the IPv4 address that <see cref="Uri"/> reads, an IPv6
+/// address is canonical, a name is compared in its ASCII form in lower case, and the path is normalized as RFC 3986
+/// section 6.2.2 says, without a trailing slash. An agent's host must be written in ASCII, an internationalized name
+/// in Punycode, and an IPv6 address without a zone, and its URL may hold no space or control character; a request
+/// whose host has a zone reaches no agent. Each operation
+/// must be registered, a <see cref="OperationKind.Write"/> needs a commit probe, and fixtures answer only reads. A message is
 /// a <c>SendMessage</c> or <c>SendStreamingMessage</c> request of protocol 1.0. A message of protocol 0.3, a JSON-RPC
 /// batch with a message, or a message request that both SDKs could not write back in an answer (a lone surrogate, an
 /// integer of more than 4300 digits or a number beyond a double) to one of the agents ends the arm as Infrastructure
@@ -113,9 +118,9 @@ public sealed class A2AWireHandler : DelegatingHandler
     /// commits only when that version changes during the message. A fixture answers a replaced read for the fault's
     /// label and the A2A message that was sent.
     /// </summary>
-    /// <exception cref="ArgumentException">No agent is named, an agent's URL is not an absolute http or https URL or is
-    /// named twice, an agent's operation is not registered, an observed write has no commit probe, or a fixture names an
-    /// operation that is not a read.</exception>
+    /// <exception cref="ArgumentException">No agent is named, an agent's URL is not an absolute http or https URL whose
+    /// host is written in ASCII without an IPv6 zone, or holds a space or control character, or is named twice, an agent's operation is not registered, an
+    /// observed write has no commit probe, or a fixture names an operation that is not a read.</exception>
     public A2AWireHandler(Trial trial, HttpMessageHandler inner, IReadOnlyDictionary<string, string> agents,
         IReadOnlyDictionary<string, Func<CancellationToken, ValueTask<object?>>>? commits = null,
         IReadOnlyDictionary<string, Func<string, JsonElement, JsonNode?>>? fixtures = null, string agent = "agent")
@@ -128,9 +133,15 @@ public sealed class A2AWireHandler : DelegatingHandler
         if (agents.Count == 0) throw new ArgumentException("Name at least one A2A agent and its operation.", nameof(agents));
         foreach (var (url, operation) in agents)
         {
-            if (!Uri.TryCreate(url, UriKind.Absolute, out var uri) || (uri.Scheme != Uri.UriSchemeHttp && uri.Scheme != Uri.UriSchemeHttps))
-                throw new ArgumentException($"An A2A agent needs an absolute http or https URL, not '{url}'.", nameof(agents));
-            if (!endpoints.TryAdd(Endpoint(uri), operation))
+            // Uri trims or escapes a space or control character that Python's urlsplit keeps or strips, so an
+            // agent's URL may hold none.
+            if (url.Any(c => c <= ' ' || c == '\x7f') || !Uri.TryCreate(url, UriKind.Absolute, out var uri) ||
+                (uri.Scheme != Uri.UriSchemeHttp && uri.Scheme != Uri.UriSchemeHttps) ||
+                !Ascii.IsValid(uri.Host) || Endpoint(uri) is not { } key)
+                throw new ArgumentException("An A2A agent needs an absolute http or https URL without spaces or " +
+                    $"control characters, whose host is written in ASCII without an IPv6 zone, not '{url}'.",
+                    nameof(agents));
+            if (!endpoints.TryAdd(key, operation))
                 throw new ArgumentException($"A2A agent '{url}' is named twice.", nameof(agents));
             if (!trial.Operations.ContainsKey(operation))
                 throw new ArgumentException($"A2A agent '{url}' invokes '{operation}', which is not registered.", nameof(agents));
@@ -153,21 +164,84 @@ public sealed class A2AWireHandler : DelegatingHandler
         this.agent = Experiment.ValidateLabel(agent);
     }
 
-    // An endpoint as the scheme, host, port and canonical path, without a trailing slash.
-    private static string Endpoint(Uri uri) =>
-        $"{uri.Scheme}://{uri.Host.ToLowerInvariant()}:{uri.Port}{NormalizePercent(uri.AbsolutePath.TrimEnd('/'))}";
+    private const string Unreserved = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-._~";
 
-    private static string NormalizePercent(string path)
+    private const string PathCharacters = Unreserved + "!$&'()*+,;=:@/";
+
+    // An agent's endpoint: the scheme, host, port and normalized path, computed by the same steps as in Python and as
+    // the MCP handler computes a session's (ADR 0035), so that both SDKs agree on which URLs name one agent. The host
+    // is the ASCII name in lower case, the dotted IPv4 address that Uri reads or the canonical IPv6 address; an IPv6
+    // address with a zone names no endpoint.
+    private static string? Endpoint(Uri uri)
     {
-        if (!path.Contains('%', StringComparison.Ordinal)) return path;
-        var chars = path.ToCharArray();
-        for (int i = 0; i + 2 < chars.Length; i++)
-            if (chars[i] == '%' && char.IsAsciiHexDigit(chars[i + 1]) && char.IsAsciiHexDigit(chars[i + 2]))
+        string host;
+        if (uri.HostNameType == UriHostNameType.IPv6)
+        {
+            if (uri.IdnHost.Contains('%', StringComparison.Ordinal)) return null;
+            host = uri.Host;
+        }
+        else host = uri.IdnHost.ToLowerInvariant();
+        return $"{uri.Scheme}://{host}:{uri.Port}{NormalizedPath(uri.AbsolutePath)}";
+    }
+
+    // A path normalized as RFC 3986 section 6.2.2 says: an escape of an unreserved character decoded and every other
+    // escape in upper case, every other character outside the path's set escaped as UTF-8, and the dot segments
+    // removed; then without a trailing slash.
+    private static string NormalizedPath(string path)
+    {
+        var builder = new StringBuilder(path.Length);
+        Span<byte> bytes = stackalloc byte[4];
+        for (int i = 0; i < path.Length; i++)
+        {
+            var c = path[i];
+            if (c == '%' && i + 2 < path.Length && char.IsAsciiHexDigit(path[i + 1]) &&
+                char.IsAsciiHexDigit(path[i + 2]))
             {
-                chars[i + 1] = char.ToUpperInvariant(chars[i + 1]);
-                chars[i + 2] = char.ToUpperInvariant(chars[i + 2]);
+                var decoded = (char)Convert.ToByte(path.Substring(i + 1, 2), 16);
+                if (Unreserved.Contains(decoded, StringComparison.Ordinal)) builder.Append(decoded);
+                else builder.Append('%').Append(char.ToUpperInvariant(path[i + 1])).Append(char.ToUpperInvariant(path[i + 2]));
+                i += 2;
             }
-        return new string(chars);
+            else if (PathCharacters.Contains(c, StringComparison.Ordinal)) builder.Append(c);
+            else
+            {
+                // A code point as UTF-8, and a lone surrogate as the three bytes that Python's surrogatepass writes.
+                int point = c;
+                if (char.IsSurrogatePair(path, i)) point = char.ConvertToUtf32(path[i], path[++i]);
+                var count = point < 0x80 ? 1 : point < 0x800 ? 2 : point < 0x10000 ? 3 : 4;
+                for (int k = count - 1; k > 0; k--, point >>= 6) bytes[k] = (byte)(0x80 | (point & 0x3F));
+                bytes[0] = (byte)((count == 1 ? 0 : (0xF00 >> count) & 0xFF) | point);
+                foreach (var b in bytes[..count]) builder.Append('%').Append(b.ToString("X2", CultureInfo.InvariantCulture));
+            }
+        }
+        return RemoveDotSegments(builder.ToString()).TrimEnd('/');
+    }
+
+    // RFC 3986 section 5.2.4.
+    private static string RemoveDotSegments(string path)
+    {
+        var input = path;
+        var output = new List<string>();
+        while (input.Length > 0)
+        {
+            if (input.StartsWith("../", StringComparison.Ordinal)) input = input[3..];
+            else if (input.StartsWith("./", StringComparison.Ordinal)) input = input[2..];
+            else if (input.StartsWith("/./", StringComparison.Ordinal)) input = "/" + input[3..];
+            else if (input == "/.") input = "/";
+            else if (input.StartsWith("/../", StringComparison.Ordinal) || input == "/..")
+            {
+                input = "/" + input[(input == "/.." ? 3 : 4)..];
+                if (output.Count > 0) output.RemoveAt(output.Count - 1);
+            }
+            else if (input is "." or "..") input = "";
+            else
+            {
+                var end = input.IndexOf('/', input.StartsWith('/') ? 1 : 0);
+                output.Add(end == -1 ? input : input[..end]);
+                input = end == -1 ? "" : input[end..];
+            }
+        }
+        return string.Concat(output);
     }
 
     protected override HttpResponseMessage Send(HttpRequestMessage request, CancellationToken cancellationToken) =>
@@ -177,9 +251,9 @@ public sealed class A2AWireHandler : DelegatingHandler
     protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request,
         CancellationToken cancellationToken)
     {
-        if (request.RequestUri is not { IsAbsoluteUri: true } uri || !endpoints.TryGetValue(Endpoint(uri), out var name))
+        if (request.RequestUri is not { IsAbsoluteUri: true } uri || Endpoint(uri) is not { } endpoint ||
+            !endpoints.TryGetValue(endpoint, out var name))
             return await base.SendAsync(request, cancellationToken).ConfigureAwait(false);
-        var endpoint = Endpoint(uri);
         if (await TaskRequestAsync(request, cancellationToken).ConfigureAwait(false) is { } asked)
             return failed.TryGetValue((endpoint, asked.Task), out var task)
                 ? About(request, asked.Id, asked.Method, task, asked.History)

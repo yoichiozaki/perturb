@@ -2075,7 +2075,7 @@ async def a2a_then(
         record: dict[str, object] = {}
         try:
             response = await http.post(
-                f"http://agents.test/{step['agent']}",
+                step["url"] if "url" in step else f"http://agents.test/{step['agent']}",
                 content=body,
                 headers={"content-type": "application/json"},
             )
@@ -2131,7 +2131,7 @@ def test_a2a_wire_faults_meet_agent_messages_as_the_conformance_file_says(case):
                     a2a_text(case["answer"]) if "answer" in case else None,
                 )
             ),
-            agents=A2A_CASES["agents"],
+            agents=case.get("agents", A2A_CASES["agents"]),
             commits={"issue_refund": lambda: len(ledger)},
             fixtures=fixtures,
         )
@@ -2144,7 +2144,9 @@ def test_a2a_wire_faults_meet_agent_messages_as_the_conformance_file_says(case):
         async with httpx.AsyncClient(transport=wire) as http:
             try:
                 response = await http.post(
-                    f"http://agents.test/{case['agent']}",
+                    case["url"]
+                    if "url" in case
+                    else f"http://agents.test/{case['agent']}",
                     content=body,
                     headers={"content-type": "application/json"},
                 )
@@ -2253,6 +2255,55 @@ def test_a2a_wire_transport_checks_its_agents_probes_and_fixtures():
             ),
             "is named twice",
         ),
+        # The endpoint's steps apply to an agent's URL too, and its host must be
+        # written in ASCII without a zone.
+        (
+            build(
+                agents={"http://127.0.0.1/pay": "pay", "http://0x7f.1/%70ay": "pay"},
+                commits={"pay": lambda: 0},
+            ),
+            "is named twice",
+        ),
+        (
+            build(
+                agents={"http://\u4f8b\u3048.jp/pay": "pay"}, commits={"pay": lambda: 0}
+            ),
+            "absolute http or https URL",
+        ),
+        (
+            build(
+                agents={"http://\uff21\uff22\uff23.test/pay": "pay"},
+                commits={"pay": lambda: 0},
+            ),
+            "absolute http or https URL",
+        ),
+        (
+            build(
+                agents={"http://[fe80::1%251]/pay": "pay"}, commits={"pay": lambda: 0}
+            ),
+            "absolute http or https URL",
+        ),
+        (
+            build(
+                agents={"http://agents.test:99999/pay": "pay"},
+                commits={"pay": lambda: 0},
+            ),
+            "absolute http or https URL",
+        ),
+        # .NET's Uri trims a trailing space and escapes a tab, which urlsplit
+        # keeps or strips.
+        (
+            build(
+                agents={"http://agents.test/pay ": "pay"}, commits={"pay": lambda: 0}
+            ),
+            "absolute http or https URL",
+        ),
+        (
+            build(
+                agents={"http://agents.test/p\tay": "pay"}, commits={"pay": lambda: 0}
+            ),
+            "absolute http or https URL",
+        ),
         (
             build(agents={"http://agents.test/x": "drop"}),
             "'drop', which is not registered",
@@ -2276,6 +2327,13 @@ def test_a2a_wire_transport_checks_its_agents_probes_and_fixtures():
     fine = build(agents={"http://agents.test/quote": "quote"})
     row = asyncio.run(
         run(plan, fine, target="adapters", operations=operations)
+    ).results[0]
+    assert row.outcome == "Passed", row.error
+    # A host of 4,400 digits is a name: reading it as an address would exceed
+    # CPython's limit on integer conversion. .NET's Uri does not parse it.
+    digits = build(agents={f"http://{'1' * 4400}/quote": "quote"})
+    row = asyncio.run(
+        run(plan, digits, target="adapters", operations=operations)
     ).results[0]
     assert row.outcome == "Passed", row.error
 

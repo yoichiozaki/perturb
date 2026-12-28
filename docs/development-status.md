@@ -897,6 +897,38 @@ Limits:
 
 Next test: #39, the remaining kinds `task_canceled` and `task_input_required` on A2A, then #38 slice B.
 
+1.16, [#44](https://github.com/yoichiozaki/perturb/issues/44): A2A agents named alike ([ADR 0036](adr/0036-a2a-agents-named-alike.md), [review](reviews/1.16.0.md#a2a-agents-named-alike-44)).
+
+Measured with httpx and .NET's `Uri`: the A2A adapters computed an agent's endpoint from what each SDK's URL library gave them, the rule that slice D's review replaced for MCP.
+- .NET decoded escaped unreserved characters and escaped dot segments, read `127.1`, `0x7f.0.0.1` and `2130706433` as `127.0.0.1`, wrote IPv6 canonically and dropped an IPv6 zone. Python compared each as written.
+- .NET kept `[` in a path and Unicode in a name; Python escaped `[` in the agent's URL, and httpx sends Punycode.
+
+So a message, or a task request about a failed task, reached an agent in one SDK and passed unobserved in the other.
+
+Decision:
+- Both adapters compute the endpoint of an agent's URL and of a request's URL by the ADR 0035 steps, as the MCP adapters do: the scheme and port; a name in its ASCII form in lower case, the IPv4 address that `Uri` reads, or a canonical IPv6 address; and the RFC 3986 section 6.2.2 path without a trailing slash.
+- The constructor refuses an agent's URL whose host is not written in ASCII or is an IPv6 address with a zone, or that holds a space or a control character. Python's IDNA codec and .NET's `IdnHost` convert some names differently, .NET drops a zone, and .NET trims or escapes the characters that `urlsplit` keeps or strips. A request whose host has a zone reaches no agent.
+
+Vectors: [`a2a-wire.json`](../conformance/a2a-wire.json) gains `url` and a case's own `agents`, and five cases (59). With the previous adapters, cases 54–57 fail in Python and 57 and 58 in .NET, so each fails in at least one SDK. Both suites' agent checks add an internationalized host, fullwidth letters, a zone, port 99999, a trailing space and a tab, which are refused, and `127.0.0.1` with `0x7f.1/%70ay`, which are named twice. Python also accepts a host of 4,400 digits as a name. With the previous adapters, both checks fail.
+
+Review: a code-review agent found that a trailing space in an agent's URL named another agent in each SDK: .NET's `Uri` trims it, and `urlsplit` keeps it, so `_path` made it `%20`; a tab inside diverged the other way. Both constructors now refuse an agent's URL that holds a space or a control character. The review found the vectors, the controls and the other constructor inputs that it tried sound: an uppercase scheme, userinfo, an empty port, a trailing dot, `0X`, IPv4-mapped IPv6 and out-of-range ports give the same endpoint in both SDKs.
+
+Negative controls: 20 new mutation controls, all caught.
+- 13 Python controls in `A2A`. They cover the path's trailing slash, dot segments, escapes and character set, the IPv4 reading and its digit guard, the IPv6 form, the zone, the ASCII host, the plain URL, the constructor's refusal and the guard around reading the URL.
+- 7 C# controls in `check_dotnet`. They cover the trailing slash, the zone, `IdnHost`, the escapes in upper case, the character set, the ASCII host and the plain URL. The C# control on the task memory's key now makes the lookup ignore the endpoint, because the line it mutated is gone.
+
+That makes 412 in total (214 Python, 198 C#). `check_adapters` runs 104. Every control's target was rescanned and occurs exactly once.
+
+Tests: 1,067 Python core, 371 agents tests (366 before), 1,081 C# core (1,076 before), 211 C# Extensions.AI. ruff, mypy, `dotnet format`, `conformance/fitness.py` and the site build (74 pages, one more for ADR 0036) pass; the API snapshot is unchanged.
+
+Qualification: `python scripts/qualify.py` passed in 2,893 seconds in a fresh Windows copy (CPython 3.13.17, .NET SDK 10.0.405); all 412 mutation controls were caught, including the 104 Python adapter controls run by `check_adapters`.
+
+No live model ran, and no money or message moved.
+
+Limits: the ADR 0035 limits apply to A2A too. A backslash in the path, and an escaped dot segment followed by a raw one, are compared as each client sends them. A URL that one SDK's parser refuses, such as a host of thousands of digits in .NET, cannot name an agent there.
+
+Next test: #39, the remaining kinds `task_canceled` and `task_input_required` on A2A, then #38 slice B.
+
 ## Resume here
 
 1. Read [AGENTS.md](../AGENTS.md), the [known limitations](known-limitations.md), the [1.0.0 reviews](reviews/1.0.0.md) and the review logs for [1.1](reviews/1.1.0.md), [1.2](reviews/1.2.0.md), [1.3](reviews/1.3.0.md), [1.4](reviews/1.4.0.md), [1.5](reviews/1.5.0.md), [1.6](reviews/1.6.0.md), [1.7](reviews/1.7.0.md), [1.8](reviews/1.8.0.md), [1.9](reviews/1.9.0.md), [1.10](reviews/1.10.0.md), [1.11](reviews/1.11.0.md), [1.12](reviews/1.12.0.md), [1.14](reviews/1.14.0.md), [1.15](reviews/1.15.0.md) and [1.16](reviews/1.16.0.md), and the [2.0 roadmap review](reviews/2.0.0-roadmap.md).

@@ -153,6 +153,16 @@ No definition, record, `explore.json` shape or public API changes. The MCP wire 
   The A2A handler now gives its fixture the message the same way.
 - **`session_lost`.** It builds its 404 before it records the injection as applied.
 
+### A2A agents named alike (unreleased)
+
+No definition, record, `explore.json` shape or public API changes. The A2A wire adapters compute an agent's endpoint by the steps that the MCP adapters use for a session ([ADR 0036](adr/0036-a2a-agents-named-alike.md)). Before, each SDK compared the URLs that its library gave it, so they disagreed on some.
+
+- In Python, a message or task request to an agent's URL written another way now reaches the agent, as it did in .NET: an escaped unreserved character such as `%72`, escaped dot segments, `127.1` or `0x7f.0.0.1` for `127.0.0.1`, and IPv6 written in another form.
+- In .NET, a request to a URL with an escaped `[` now reaches an agent whose URL has `[`, and a request to an internationalized name reaches an agent written in Punycode, as in Python.
+- An agent's URL whose host is not written in ASCII, such as an internationalized name in Unicode, or is an IPv6 address with a zone, is now refused, as a URL that is not absolute http or https is. Write the name in Punycode. A request whose host has a zone passes unobserved in both SDKs; before, .NET dropped the zone.
+- In Python, a port out of range in an agent's URL is refused with the same message as in .NET.
+- An agent's URL that holds a space or a control character, such as a trailing space from a configuration value, is now refused in both SDKs. Before, .NET trimmed a trailing space and Python kept it as `%20`, so the agent was observed only in .NET.
+
 ### An MCP session lost stays lost (unreleased)
 
 No definition, record, `explore.json` shape or public API changes. After `session_lost` is recorded applied on a request that names one session (exactly one `Mcp-Session-Id` field whose value, without the spaces and tabs around it, is visible ASCII), the MCP wire adapters answer every later request with that id to the same endpoint 404, whatever its method, without reading or sending it ([ADR 0035](adr/0035-mcp-session-lost-stays-lost.md)). Before, they passed those requests to the server, which still had the session.

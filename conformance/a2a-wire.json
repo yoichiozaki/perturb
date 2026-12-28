@@ -1,5 +1,5 @@
 {
-  "about": "How perturb.adapters.a2a.WireTransport and A2AWireHandler meet one HTTP request of an A2A client. Each case POSTs 'request' (a JSON-RPC body) to the remote agent 'agent' at http://agents.test/<agent>, through the adapter, to a server that answers every SendMessage with the 'served' result, every SendStreamingMessage with a stream of the 'streamed' results, and every other request with an empty result, and that counts each message to the refunds agent in the ledger that the write's commit probe reads. A case with 'remote': 'error' has the server answer every message with the JSON-RPC error 'failure' instead, after counting it. A case with an 'answer' has the server answer every message with that text instead, as an event stream for a streaming message; the file states the text in pieces, each a string as it is or a [string, count] pair repeated count times. A case with a 'body', stated in pieces too, POSTs it instead of 'request', one byte per character, and keeps 'request' for the JSON-RPC id. The adapter observes the agents in 'agents'; the scenario registers 'operations', injects 'fault' under the case's 'apiVersion' (perturb.dev/v1 when it has none), and passes 'fixture', when given, as lookup_order's fixture: it answers that value for any label. A case with 'echo' true passes, instead, a fixture that answers the message it is given. Both test suites check whether the server received the request ('sent'), what the client got ('status' and the JSON-RPC 'result' or 'rpcError', the results of an event stream as 'stream', the answer unchanged when 'verbatim' is true, or 'error': timeout or response_ended), and the outcome and events of the last arm that ran: the treatment, or the control when it failed closed, with the exposure of each injection ('exposures') and the arm's 'issues' when the case states them. A string in angle brackets in a result stands for an id that the adapter makes up: each must be a non-empty string, the same wherever the same name appears. A case with 'then' sends each of those requests after the first, in order, through the same adapter in the same arm, to http://agents.test/<agent>; a string in angle brackets in such a request stands for the id that the first answer bound to that name. A request may give a 'body' in pieces instead, and keeps 'request' for the JSON-RPC id. Each states whether the server received it ('sent'); one that the server did not receive states what the adapter answered: 'status' and the JSON-RPC 'result' or 'rpcError'. The server's own answer to one that it received is not stated.",
+  "about": "How perturb.adapters.a2a.WireTransport and A2AWireHandler meet one HTTP request of an A2A client. Each case POSTs 'request' (a JSON-RPC body) to the remote agent 'agent' at http://agents.test/<agent>, or to the case's absolute 'url' when it has one, through the adapter, to a server that answers every SendMessage with the 'served' result, every SendStreamingMessage with a stream of the 'streamed' results, and every other request with an empty result, and that counts each message to the refunds agent in the ledger that the write's commit probe reads. A case with 'remote': 'error' has the server answer every message with the JSON-RPC error 'failure' instead, after counting it. A case with an 'answer' has the server answer every message with that text instead, as an event stream for a streaming message; the file states the text in pieces, each a string as it is or a [string, count] pair repeated count times. A case with a 'body', stated in pieces too, POSTs it instead of 'request', one byte per character, and keeps 'request' for the JSON-RPC id. The adapter observes the agents in 'agents', or the case's own 'agents' when it has them; the scenario registers 'operations', injects 'fault' under the case's 'apiVersion' (perturb.dev/v1 when it has none), and passes 'fixture', when given, as lookup_order's fixture: it answers that value for any label. A case with 'echo' true passes, instead, a fixture that answers the message it is given. Both test suites check whether the server received the request ('sent'), what the client got ('status' and the JSON-RPC 'result' or 'rpcError', the results of an event stream as 'stream', the answer unchanged when 'verbatim' is true, or 'error': timeout or response_ended), and the outcome and events of the last arm that ran: the treatment, or the control when it failed closed, with the exposure of each injection ('exposures') and the arm's 'issues' when the case states them. A string in angle brackets in a result stands for an id that the adapter makes up: each must be a non-empty string, the same wherever the same name appears. A case with 'then' sends each of those requests after the first, in order, through the same adapter in the same arm, to http://agents.test/<agent> or to its own absolute 'url'; a string in angle brackets in such a request stands for the id that the first answer bound to that name. A request may give a 'body' in pieces instead, and keeps 'request' for the JSON-RPC id. Each states whether the server received it ('sent'); one that the server did not receive states what the adapter answered: 'status' and the JSON-RPC 'result' or 'rpcError'. The server's own answer to one that it received is not stated.",
   "operations": {
     "lookup_order": "read",
     "issue_refund": "write",
@@ -3428,6 +3428,760 @@
       ],
       "exposures": ["applied"],
       "issues": []
+    },
+    {
+      "about": "An agent's endpoint is its path normalized as RFC 3986 section 6.2.2 says, computed alike in both SDKs: a message to /a/%2e%2e/re%66unds?x=1 reaches the refunds agent, whose URL ends in /refunds/, and the task it failed is the one asked about at the host in capitals with the default port and an escaped r, after a raw dot segment and after a ./ segment. An escaped slash, another scheme and another port are other endpoints, so those requests pass.",
+      "url": "http://agents.test/a/%2e%2e/re%66unds?x=1",
+      "request": {
+        "jsonrpc": "2.0",
+        "id": "rpc-7",
+        "method": "SendMessage",
+        "params": {
+          "message": {
+            "messageId": "m-1",
+            "role": "ROLE_USER",
+            "parts": [
+              {
+                "text": "refund order-1"
+              }
+            ]
+          }
+        }
+      },
+      "fault": {
+        "operation": "issue_refund",
+        "kind": "task_failed"
+      },
+      "sent": false,
+      "status": 200,
+      "result": {
+        "task": {
+          "id": "<task>",
+          "contextId": "<context>",
+          "status": {
+            "state": "TASK_STATE_FAILED",
+            "message": {
+              "messageId": "<status>",
+              "contextId": "<context>",
+              "taskId": "<task>",
+              "role": "ROLE_AGENT",
+              "parts": [
+                {
+                  "text": "Perturb injected task_failed"
+                }
+              ]
+            }
+          },
+          "history": [
+            {
+              "messageId": "m-1",
+              "role": "ROLE_USER",
+              "parts": [
+                {
+                  "text": "refund order-1"
+                }
+              ],
+              "contextId": "<context>",
+              "taskId": "<task>"
+            }
+          ]
+        }
+      },
+      "outcome": "Passed",
+      "events": [
+        ["call", "issue_refund"],
+        ["inject", "task_failed"]
+      ],
+      "then": [
+        {
+          "url": "http://AGENTS.TEST:80/%72efunds/",
+          "request": {
+            "jsonrpc": "2.0",
+            "id": 20,
+            "method": "GetTask",
+            "params": {
+              "id": "<task>",
+              "historyLength": 0
+            }
+          },
+          "sent": false,
+          "status": 200,
+          "result": {
+            "id": "<task>",
+            "contextId": "<context>",
+            "status": {
+              "state": "TASK_STATE_FAILED",
+              "message": {
+                "messageId": "<status>",
+                "contextId": "<context>",
+                "taskId": "<task>",
+                "role": "ROLE_AGENT",
+                "parts": [
+                  {
+                    "text": "Perturb injected task_failed"
+                  }
+                ]
+              }
+            }
+          }
+        },
+        {
+          "url": "http://agents.test/refunds/x/..",
+          "request": {
+            "jsonrpc": "2.0",
+            "id": 21,
+            "method": "GetTask",
+            "params": {
+              "id": "<task>",
+              "historyLength": 0
+            }
+          },
+          "sent": false,
+          "status": 200,
+          "result": {
+            "id": "<task>",
+            "contextId": "<context>",
+            "status": {
+              "state": "TASK_STATE_FAILED",
+              "message": {
+                "messageId": "<status>",
+                "contextId": "<context>",
+                "taskId": "<task>",
+                "role": "ROLE_AGENT",
+                "parts": [
+                  {
+                    "text": "Perturb injected task_failed"
+                  }
+                ]
+              }
+            }
+          }
+        },
+        {
+          "url": "http://agents.test/./refunds/",
+          "request": {
+            "jsonrpc": "2.0",
+            "id": 22,
+            "method": "GetTask",
+            "params": {
+              "id": "<task>",
+              "historyLength": 0
+            }
+          },
+          "sent": false,
+          "status": 200,
+          "result": {
+            "id": "<task>",
+            "contextId": "<context>",
+            "status": {
+              "state": "TASK_STATE_FAILED",
+              "message": {
+                "messageId": "<status>",
+                "contextId": "<context>",
+                "taskId": "<task>",
+                "role": "ROLE_AGENT",
+                "parts": [
+                  {
+                    "text": "Perturb injected task_failed"
+                  }
+                ]
+              }
+            }
+          }
+        },
+        {
+          "url": "http://agents.test/refunds%2F",
+          "request": {
+            "jsonrpc": "2.0",
+            "id": 23,
+            "method": "GetTask",
+            "params": {
+              "id": "<task>",
+              "historyLength": 0
+            }
+          },
+          "sent": true
+        },
+        {
+          "url": "https://agents.test/refunds",
+          "request": {
+            "jsonrpc": "2.0",
+            "id": 24,
+            "method": "GetTask",
+            "params": {
+              "id": "<task>",
+              "historyLength": 0
+            }
+          },
+          "sent": true
+        },
+        {
+          "url": "http://agents.test:8080/refunds",
+          "request": {
+            "jsonrpc": "2.0",
+            "id": 25,
+            "method": "GetTask",
+            "params": {
+              "id": "<task>",
+              "historyLength": 0
+            }
+          },
+          "sent": true
+        }
+      ]
+    },
+    {
+      "about": "A numeric host is the IPv4 address that .NET's Uri reads, in both SDKs, for an agent's URL and for a request: the agent at http://0x7f.1/refunds is the one at 127.0.0.1, 127.1, 2130706433 and 0x7F.0.0.1. Another address or port is another agent.",
+      "agents": {
+        "http://0x7f.1/refunds": "issue_refund"
+      },
+      "url": "http://127.0.0.1/refunds",
+      "request": {
+        "jsonrpc": "2.0",
+        "id": "rpc-7",
+        "method": "SendMessage",
+        "params": {
+          "message": {
+            "messageId": "m-1",
+            "role": "ROLE_USER",
+            "parts": [
+              {
+                "text": "refund order-1"
+              }
+            ]
+          }
+        }
+      },
+      "fault": {
+        "operation": "issue_refund",
+        "kind": "task_failed"
+      },
+      "sent": false,
+      "status": 200,
+      "result": {
+        "task": {
+          "id": "<task>",
+          "contextId": "<context>",
+          "status": {
+            "state": "TASK_STATE_FAILED",
+            "message": {
+              "messageId": "<status>",
+              "contextId": "<context>",
+              "taskId": "<task>",
+              "role": "ROLE_AGENT",
+              "parts": [
+                {
+                  "text": "Perturb injected task_failed"
+                }
+              ]
+            }
+          },
+          "history": [
+            {
+              "messageId": "m-1",
+              "role": "ROLE_USER",
+              "parts": [
+                {
+                  "text": "refund order-1"
+                }
+              ],
+              "contextId": "<context>",
+              "taskId": "<task>"
+            }
+          ]
+        }
+      },
+      "outcome": "Passed",
+      "events": [
+        ["call", "issue_refund"],
+        ["inject", "task_failed"]
+      ],
+      "then": [
+        {
+          "url": "http://127.1/refunds",
+          "request": {
+            "jsonrpc": "2.0",
+            "id": 20,
+            "method": "GetTask",
+            "params": {
+              "id": "<task>",
+              "historyLength": 0
+            }
+          },
+          "sent": false,
+          "status": 200,
+          "result": {
+            "id": "<task>",
+            "contextId": "<context>",
+            "status": {
+              "state": "TASK_STATE_FAILED",
+              "message": {
+                "messageId": "<status>",
+                "contextId": "<context>",
+                "taskId": "<task>",
+                "role": "ROLE_AGENT",
+                "parts": [
+                  {
+                    "text": "Perturb injected task_failed"
+                  }
+                ]
+              }
+            }
+          }
+        },
+        {
+          "url": "http://2130706433/refunds/",
+          "request": {
+            "jsonrpc": "2.0",
+            "id": 21,
+            "method": "GetTask",
+            "params": {
+              "id": "<task>",
+              "historyLength": 0
+            }
+          },
+          "sent": false,
+          "status": 200,
+          "result": {
+            "id": "<task>",
+            "contextId": "<context>",
+            "status": {
+              "state": "TASK_STATE_FAILED",
+              "message": {
+                "messageId": "<status>",
+                "contextId": "<context>",
+                "taskId": "<task>",
+                "role": "ROLE_AGENT",
+                "parts": [
+                  {
+                    "text": "Perturb injected task_failed"
+                  }
+                ]
+              }
+            }
+          }
+        },
+        {
+          "url": "http://0x7F.0.0.1/refunds",
+          "request": {
+            "jsonrpc": "2.0",
+            "id": 22,
+            "method": "GetTask",
+            "params": {
+              "id": "<task>",
+              "historyLength": 0
+            }
+          },
+          "sent": false,
+          "status": 200,
+          "result": {
+            "id": "<task>",
+            "contextId": "<context>",
+            "status": {
+              "state": "TASK_STATE_FAILED",
+              "message": {
+                "messageId": "<status>",
+                "contextId": "<context>",
+                "taskId": "<task>",
+                "role": "ROLE_AGENT",
+                "parts": [
+                  {
+                    "text": "Perturb injected task_failed"
+                  }
+                ]
+              }
+            }
+          }
+        },
+        {
+          "url": "http://127.0.0.2/refunds",
+          "request": {
+            "jsonrpc": "2.0",
+            "id": 23,
+            "method": "GetTask",
+            "params": {
+              "id": "<task>",
+              "historyLength": 0
+            }
+          },
+          "sent": true
+        },
+        {
+          "url": "http://127.0.0.1:81/refunds",
+          "request": {
+            "jsonrpc": "2.0",
+            "id": 24,
+            "method": "GetTask",
+            "params": {
+              "id": "<task>",
+              "historyLength": 0
+            }
+          },
+          "sent": true
+        }
+      ]
+    },
+    {
+      "about": "An IPv6 host is compared in canonical form: the agent at [0:0:0:0:0:0:0:1] receives a message to [::1] with the default port and an escaped f, and its failed task is asked about at [0::0:1]. [::2] is another agent.",
+      "agents": {
+        "http://[0:0:0:0:0:0:0:1]/refunds": "issue_refund"
+      },
+      "url": "http://[::1]:80/re%66unds",
+      "request": {
+        "jsonrpc": "2.0",
+        "id": "rpc-7",
+        "method": "SendMessage",
+        "params": {
+          "message": {
+            "messageId": "m-1",
+            "role": "ROLE_USER",
+            "parts": [
+              {
+                "text": "refund order-1"
+              }
+            ]
+          }
+        }
+      },
+      "fault": {
+        "operation": "issue_refund",
+        "kind": "task_failed"
+      },
+      "sent": false,
+      "status": 200,
+      "result": {
+        "task": {
+          "id": "<task>",
+          "contextId": "<context>",
+          "status": {
+            "state": "TASK_STATE_FAILED",
+            "message": {
+              "messageId": "<status>",
+              "contextId": "<context>",
+              "taskId": "<task>",
+              "role": "ROLE_AGENT",
+              "parts": [
+                {
+                  "text": "Perturb injected task_failed"
+                }
+              ]
+            }
+          },
+          "history": [
+            {
+              "messageId": "m-1",
+              "role": "ROLE_USER",
+              "parts": [
+                {
+                  "text": "refund order-1"
+                }
+              ],
+              "contextId": "<context>",
+              "taskId": "<task>"
+            }
+          ]
+        }
+      },
+      "outcome": "Passed",
+      "events": [
+        ["call", "issue_refund"],
+        ["inject", "task_failed"]
+      ],
+      "then": [
+        {
+          "url": "http://[0::0:1]/refunds",
+          "request": {
+            "jsonrpc": "2.0",
+            "id": 20,
+            "method": "GetTask",
+            "params": {
+              "id": "<task>",
+              "historyLength": 0
+            }
+          },
+          "sent": false,
+          "status": 200,
+          "result": {
+            "id": "<task>",
+            "contextId": "<context>",
+            "status": {
+              "state": "TASK_STATE_FAILED",
+              "message": {
+                "messageId": "<status>",
+                "contextId": "<context>",
+                "taskId": "<task>",
+                "role": "ROLE_AGENT",
+                "parts": [
+                  {
+                    "text": "Perturb injected task_failed"
+                  }
+                ]
+              }
+            }
+          }
+        },
+        {
+          "url": "http://[::2]/refunds",
+          "request": {
+            "jsonrpc": "2.0",
+            "id": 21,
+            "method": "GetTask",
+            "params": {
+              "id": "<task>",
+              "historyLength": 0
+            }
+          },
+          "sent": true
+        }
+      ]
+    },
+    {
+      "about": "A request to an IPv6 address with a zone reaches no agent, because .NET's Uri drops the zone from its host: a message to the agent at [fe80::1] in capitals is observed, and the failed task is asked about at [fe80:0::1], but a request for it, or a new message, to [fe80::1%251] passes unobserved.",
+      "agents": {
+        "http://[fe80::1]/refunds": "issue_refund"
+      },
+      "url": "http://[FE80::1]/refunds",
+      "request": {
+        "jsonrpc": "2.0",
+        "id": "rpc-7",
+        "method": "SendMessage",
+        "params": {
+          "message": {
+            "messageId": "m-1",
+            "role": "ROLE_USER",
+            "parts": [
+              {
+                "text": "refund order-1"
+              }
+            ]
+          }
+        }
+      },
+      "fault": {
+        "operation": "issue_refund",
+        "kind": "task_failed"
+      },
+      "sent": false,
+      "status": 200,
+      "result": {
+        "task": {
+          "id": "<task>",
+          "contextId": "<context>",
+          "status": {
+            "state": "TASK_STATE_FAILED",
+            "message": {
+              "messageId": "<status>",
+              "contextId": "<context>",
+              "taskId": "<task>",
+              "role": "ROLE_AGENT",
+              "parts": [
+                {
+                  "text": "Perturb injected task_failed"
+                }
+              ]
+            }
+          },
+          "history": [
+            {
+              "messageId": "m-1",
+              "role": "ROLE_USER",
+              "parts": [
+                {
+                  "text": "refund order-1"
+                }
+              ],
+              "contextId": "<context>",
+              "taskId": "<task>"
+            }
+          ]
+        }
+      },
+      "outcome": "Passed",
+      "events": [
+        ["call", "issue_refund"],
+        ["inject", "task_failed"]
+      ],
+      "then": [
+        {
+          "url": "http://[fe80:0::1]/refunds",
+          "request": {
+            "jsonrpc": "2.0",
+            "id": 20,
+            "method": "GetTask",
+            "params": {
+              "id": "<task>",
+              "historyLength": 0
+            }
+          },
+          "sent": false,
+          "status": 200,
+          "result": {
+            "id": "<task>",
+            "contextId": "<context>",
+            "status": {
+              "state": "TASK_STATE_FAILED",
+              "message": {
+                "messageId": "<status>",
+                "contextId": "<context>",
+                "taskId": "<task>",
+                "role": "ROLE_AGENT",
+                "parts": [
+                  {
+                    "text": "Perturb injected task_failed"
+                  }
+                ]
+              }
+            }
+          }
+        },
+        {
+          "url": "http://[fe80::1%251]/refunds",
+          "request": {
+            "jsonrpc": "2.0",
+            "id": 21,
+            "method": "GetTask",
+            "params": {
+              "id": "<task>",
+              "historyLength": 0
+            }
+          },
+          "sent": true
+        },
+        {
+          "url": "http://[fe80::1%252]/refunds",
+          "request": {
+            "jsonrpc": "2.0",
+            "id": "rpc-7",
+            "method": "SendMessage",
+            "params": {
+              "message": {
+                "messageId": "m-1",
+                "role": "ROLE_USER",
+                "parts": [
+                  {
+                    "text": "refund order-1"
+                  }
+                ]
+              }
+            }
+          },
+          "sent": true
+        }
+      ]
+    },
+    {
+      "about": "A host name is compared in its ASCII form: the agent written in Punycode receives a message to the internationalized name, and its failed task is asked about in Punycode in capitals. A [ in the agent's path is the escape %5b in a request; an escaped percent sign is another path.",
+      "agents": {
+        "http://xn--r8jz45g.jp/m[x]": "notify"
+      },
+      "url": "http://\u4f8b\u3048.jp/m%5bx%5d",
+      "request": {
+        "jsonrpc": "2.0",
+        "id": "rpc-7",
+        "method": "SendMessage",
+        "params": {
+          "message": {
+            "messageId": "m-1",
+            "role": "ROLE_USER",
+            "parts": [
+              {
+                "text": "refund order-1"
+              }
+            ]
+          }
+        }
+      },
+      "fault": {
+        "operation": "notify",
+        "kind": "task_failed"
+      },
+      "sent": false,
+      "status": 200,
+      "result": {
+        "task": {
+          "id": "<task>",
+          "contextId": "<context>",
+          "status": {
+            "state": "TASK_STATE_FAILED",
+            "message": {
+              "messageId": "<status>",
+              "contextId": "<context>",
+              "taskId": "<task>",
+              "role": "ROLE_AGENT",
+              "parts": [
+                {
+                  "text": "Perturb injected task_failed"
+                }
+              ]
+            }
+          },
+          "history": [
+            {
+              "messageId": "m-1",
+              "role": "ROLE_USER",
+              "parts": [
+                {
+                  "text": "refund order-1"
+                }
+              ],
+              "contextId": "<context>",
+              "taskId": "<task>"
+            }
+          ]
+        }
+      },
+      "outcome": "Passed",
+      "events": [
+        ["call", "notify"],
+        ["inject", "task_failed"]
+      ],
+      "then": [
+        {
+          "url": "http://XN--R8JZ45G.JP/m%5Bx%5D",
+          "request": {
+            "jsonrpc": "2.0",
+            "id": 20,
+            "method": "GetTask",
+            "params": {
+              "id": "<task>",
+              "historyLength": 0
+            }
+          },
+          "sent": false,
+          "status": 200,
+          "result": {
+            "id": "<task>",
+            "contextId": "<context>",
+            "status": {
+              "state": "TASK_STATE_FAILED",
+              "message": {
+                "messageId": "<status>",
+                "contextId": "<context>",
+                "taskId": "<task>",
+                "role": "ROLE_AGENT",
+                "parts": [
+                  {
+                    "text": "Perturb injected task_failed"
+                  }
+                ]
+              }
+            }
+          }
+        },
+        {
+          "url": "http://xn--r8jz45g.jp/m%255Bx%255D",
+          "request": {
+            "jsonrpc": "2.0",
+            "id": 21,
+            "method": "GetTask",
+            "params": {
+              "id": "<task>",
+              "historyLength": 0
+            }
+          },
+          "sent": true
+        }
+      ]
     }
   ]
 }

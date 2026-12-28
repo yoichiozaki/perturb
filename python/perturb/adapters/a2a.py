@@ -16,6 +16,7 @@ from __future__ import annotations
 import asyncio
 import importlib
 import inspect
+import ipaddress
 import json
 import math
 import re
@@ -24,7 +25,7 @@ from collections.abc import Callable, Iterable, Mapping
 from contextvars import ContextVar
 from types import TracebackType
 from typing import Any, Generic, Literal, Protocol, TypeVar, cast
-from urllib.parse import quote, urlsplit
+from urllib.parse import urlsplit
 
 from ..engine import (
     ExperimentStopped,
@@ -137,11 +138,20 @@ and ``task_failed_after_commit``."""
 _OFFERS = frozenset(INTERVENTIONS)
 
 
-_PCT = re.compile(r"%[0-9a-fA-F]{2}")
+_UNRESERVED = frozenset(
+    "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-._~"
+)
+_PATH_CHARACTERS = _UNRESERVED | frozenset("!$&'()*+,;=:@/")
+_HEX = frozenset("0123456789abcdefABCDEF")
+_IPV4_PART = {
+    16: re.compile(r"[0-9a-f]+"),
+    8: re.compile(r"[0-7]+"),
+    10: re.compile(r"[0-9]+"),
+}
 
 
 def _remove_dot_segments(path: str) -> str:
-    """RFC 3986 section 5.2.4 dot-segment removal, matching httpx and .NET Uri."""
+    """RFC 3986 section 5.2.4 dot-segment removal."""
     inp = path
     out: list[str] = []
     while inp:
@@ -177,26 +187,85 @@ def _remove_dot_segments(path: str) -> str:
     return "".join(out)
 
 
-def _endpoint(url: str) -> tuple[str, str, int, str]:
-    """An endpoint as the scheme, host, port and canonical path, without a trailing slash."""
-    parts = urlsplit(url)
-    scheme = parts.scheme.lower()
-    if scheme not in ("http", "https") or not parts.hostname:
-        raise ValueError(
-            f"An A2A agent needs an absolute http or https URL, not {url!r}"
-        )
-    port = (443 if scheme == "https" else 80) if parts.port is None else parts.port
-    normalized = _remove_dot_segments(parts.path)
-    encoded = quote(normalized, safe="/:@!$&'()*+,;=-._~%")
-    canonical = _PCT.sub(lambda m: m.group(0).upper(), encoded).rstrip("/")
-    return scheme, parts.hostname.lower(), port, canonical
+def _path(path: str) -> str:
+    """A path normalized as RFC 3986 section 6.2.2 says: an escape of an
+    unreserved character decoded and every other escape in upper case, every
+    other character outside the path's set escaped as UTF-8, and the dot
+    segments removed; then without a trailing slash."""
+    out: list[str] = []
+    i = 0
+    while i < len(path):
+        c = path[i]
+        if c == "%" and i + 2 < len(path) and set(path[i + 1 : i + 3]) <= _HEX:
+            byte = int(path[i + 1 : i + 3], 16)
+            if chr(byte) in _UNRESERVED:
+                out.append(chr(byte))
+            else:
+                out.append(path[i : i + 3].upper())
+            i += 3
+            continue
+        if c in _PATH_CHARACTERS:
+            out.append(c)
+        else:
+            out.append("".join(f"%{b:02X}" for b in c.encode("utf-8", "surrogatepass")))
+        i += 1
+    return _remove_dot_segments("".join(out)).rstrip("/")
 
 
-def _try_endpoint(url: str) -> tuple[str, str, int, str] | None:
+def _ipv4(host: str) -> str | None:
+    """The dotted address that a host of one to four parts denotes, read as
+    .NET's ``Uri`` reads it: each part decimal, octal after a leading zero or
+    hexadecimal after ``0x``, every part but the last at most 255 and the last
+    filling the bytes that remain; otherwise None, for a name."""
+    pieces = host.split(".")
+    if not 1 <= len(pieces) <= 4:
+        return None
+    numbers: list[int] = []
+    for piece in pieces:
+        if piece.startswith("0x"):
+            digits, base = piece[2:], 16
+        elif len(piece) > 1 and piece.startswith("0"):
+            digits, base = piece[1:], 8
+        else:
+            digits, base = piece, 10
+        # More than 10 decimal digits exceed any address, and CPython refuses
+        # to convert more than 4,300.
+        if not _IPV4_PART[base].fullmatch(digits) or (base == 10 and len(digits) > 10):
+            return None
+        numbers.append(int(digits, base))
+    *head, last = numbers
+    if any(n > 255 for n in head) or last >= 256 ** (5 - len(numbers)):
+        return None
+    value = sum(n << (8 * (3 - i)) for i, n in enumerate(head)) + last
+    return str(ipaddress.IPv4Address(value))
+
+
+def _endpoint(url: str) -> tuple[str, str, int, str] | None:
+    """An agent's endpoint as the scheme, host, port and normalized path, or
+    None for a URL that is not absolute http or https or whose host is not
+    ASCII or is an IPv6 address with a zone. The host is the name in lower
+    case, the dotted IPv4 address or the canonical IPv6 address in brackets.
+    The ADR 0035 steps, as the MCP adapter computes a session's endpoint."""
     try:
-        return _endpoint(url)
+        parts = urlsplit(url)
+        port = parts.port
     except ValueError:
         return None
+    scheme = parts.scheme.lower()
+    host = parts.hostname
+    if scheme not in ("http", "https") or not host or not host.isascii():
+        return None
+    if ":" in host:
+        if "%" in host:
+            return None
+        try:
+            host = f"[{ipaddress.IPv6Address(host)}]"
+        except ValueError:
+            return None
+    else:
+        host = _ipv4(host) or host
+    port = (443 if scheme == "https" else 80) if port is None else port
+    return scheme, host, port, _path(parts.path)
 
 
 class WireTransport(Generic[Req, Resp]):
@@ -204,8 +273,14 @@ class WireTransport(Generic[Req, Resp]):
     sends to one of ``agents`` becomes an invocation of that agent's operation.
 
     ``agents`` maps the URL of each remote agent's JSON-RPC endpoint, as its agent
-    card states it, to the operation that a message to it invokes; the scheme, host,
-    port and path must match, apart from a trailing slash. Each operation must be
+    card states it, to the operation that a message to it invokes. A request reaches
+    an agent when its scheme, port, host and path name the same endpoint, computed
+    by the same steps in both SDKs: a numeric host is the IPv4 address that .NET's
+    ``Uri`` reads, an IPv6 address is canonical, a name is compared in lower case,
+    and the path is normalized as RFC 3986 section 6.2.2 says, without a trailing
+    slash. An agent's host must be written in ASCII, an internationalized name in
+    Punycode, and an IPv6 address without a zone, and its URL may hold no space or
+    control character; a request whose host has a zone reaches no agent. Each operation must be
     registered, a ``write`` needs a commit probe, and fixtures answer only reads. A
     message is a ``SendMessage`` or ``SendStreamingMessage`` request of protocol 1.0.
     A message of protocol 0.3, a JSON-RPC batch with a message, or a message request
@@ -274,7 +349,16 @@ class WireTransport(Generic[Req, Resp]):
             raise ValueError("Name at least one A2A agent and its operation")
         endpoints: dict[tuple[str, str, int, str], str] = {}
         for url, operation in agents.items():
-            endpoint = _endpoint(url)
+            # .NET's Uri trims or escapes a space or control character that
+            # urlsplit keeps or strips, so an agent's URL may hold none.
+            plain = not any(c <= " " or c == "\x7f" for c in url)
+            endpoint = _endpoint(url) if plain else None
+            if endpoint is None:
+                raise ValueError(
+                    "An A2A agent needs an absolute http or https URL without spaces "
+                    "or control characters, whose host is written in ASCII without "
+                    f"an IPv6 zone, not {url!r}"
+                )
             if endpoint in endpoints:
                 raise ValueError(f"A2A agent {url!r} is named twice")
             if operation not in session.operations:
@@ -308,7 +392,7 @@ class WireTransport(Generic[Req, Resp]):
 
     async def handle_async_request(self, request: Req) -> Resp:
         real: Any = request
-        endpoint = _try_endpoint(str(real.url))
+        endpoint = _endpoint(str(real.url))
         name = None if endpoint is None else self._endpoints.get(endpoint)
         if endpoint is None or name is None:
             return await self._inner.handle_async_request(request)

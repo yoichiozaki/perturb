@@ -194,6 +194,11 @@ public sealed class A2AWireTests
         _ => value?.DeepClone(),
     };
 
+    // A request's absolute URL, or the URL of its agent at agents.test.
+    private static string Url(JsonElement request) => request.TryGetProperty("url", out var url)
+        ? url.GetString()!
+        : $"http://agents.test/{request.GetProperty("agent").GetString()}";
+
     // What happened to each of the case's later requests: whether the server received it and, when it did not, what
     // the adapter answered.
     private static async Task<List<(bool Sent, int? Status, JsonNode? Result, JsonNode? Error)>> Then(HttpClient http,
@@ -204,8 +209,7 @@ public sealed class A2AWireTests
         foreach (var step in steps.EnumerateArray())
         {
             var before = sent.Count;
-            using var request = new HttpRequestMessage(HttpMethod.Post,
-                $"http://agents.test/{step.GetProperty("agent").GetString()}")
+            using var request = new HttpRequestMessage(HttpMethod.Post, Url(step))
             {
                 Content = step.TryGetProperty("body", out var raw)
                     ? new ByteArrayContent(Encoding.Latin1.GetBytes(Pieces(raw)))
@@ -289,13 +293,15 @@ public sealed class A2AWireTests
                         : null;
                 var remote = @case.TryGetProperty("remote", out var mode) ? mode.GetString() : null;
                 var text = @case.TryGetProperty("answer", out var pieces) ? Pieces(pieces) : null;
-                using var http = new HttpClient(new A2AWireHandler(trial, new Server(ledger, sent, remote, text), Agents,
+                var agents = @case.TryGetProperty("agents", out var own)
+                    ? own.EnumerateObject().ToDictionary(p => p.Name, p => p.Value.GetString()!)
+                    : Agents;
+                using var http = new HttpClient(new A2AWireHandler(trial, new Server(ledger, sent, remote, text), agents,
                     new Dictionary<string, Func<CancellationToken, ValueTask<object?>>>
                     {
                         ["issue_refund"] = _ => ValueTask.FromResult<object?>(ledger.Count),
                     }, fixtures));
-                using var request = new HttpRequestMessage(HttpMethod.Post,
-                    $"http://agents.test/{@case.GetProperty("agent").GetString()}")
+                using var request = new HttpRequestMessage(HttpMethod.Post, Url(@case))
                 {
                     Content = @case.TryGetProperty("body", out var raw)
                         ? new ByteArrayContent(Encoding.Latin1.GetBytes(Pieces(raw)))
@@ -405,6 +411,15 @@ public sealed class A2AWireTests
             ([], null, null, "Name at least one A2A agent"),
             (new() { ["/pay"] = "pay" }, null, null, "absolute http or https URL"),
             (new() { ["http://agents.test/pay"] = "pay", ["HTTP://Agents.test:80/pay/"] = "pay" }, probe, null, "is named twice"),
+            // The endpoint's steps apply to an agent's URL too, and its host must be written in ASCII without a zone.
+            (new() { ["http://127.0.0.1/pay"] = "pay", ["http://0x7f.1/%70ay"] = "pay" }, probe, null, "is named twice"),
+            (new() { ["http://\u4f8b\u3048.jp/pay"] = "pay" }, probe, null, "absolute http or https URL"),
+            (new() { ["http://\uff21\uff22\uff23.test/pay"] = "pay" }, probe, null, "absolute http or https URL"),
+            (new() { ["http://[fe80::1%251]/pay"] = "pay" }, probe, null, "absolute http or https URL"),
+            (new() { ["http://agents.test:99999/pay"] = "pay" }, probe, null, "absolute http or https URL"),
+            // Uri trims a trailing space and escapes a tab, which Python's urlsplit keeps or strips.
+            (new() { ["http://agents.test/pay "] = "pay" }, probe, null, "absolute http or https URL"),
+            (new() { ["http://agents.test/p\tay"] = "pay" }, probe, null, "absolute http or https URL"),
             (new() { ["http://agents.test/x"] = "drop" }, null, null, "'drop', which is not registered"),
             // Only the writes of observed agents need a probe.
             (payments, null, null, "Provide a commit probe for pay"),

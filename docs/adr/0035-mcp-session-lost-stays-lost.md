@@ -91,9 +91,10 @@ does meet it.
   commit.
 - **No shared module.** The helpers live in each adapter, because adapters
   do not depend on each other (`conformance/fitness.py`). The A2A adapters
-  still key an agent by the coarser rule that these helpers first copied,
-  which [#44](https://github.com/yoichiozaki/perturb/issues/44) brings to
-  this one.
+  keyed an agent by the coarser rule that these helpers first copied; they
+  now compute it by these steps too
+  ([ADR 0036](0036-a2a-agents-named-alike.md),
+  [#44](https://github.com/yoichiozaki/perturb/issues/44)).
 
 ## Consequences
 
