@@ -249,6 +249,47 @@ that names the TypeScript track of the roadmap.
   three command lines; its exploration, pools and comparisons stay between
   Python and C# until slices 4 and 6.
 
+## Slice 4a: exploration and the port
+
+- **Port.** `new Port(session)` is what an adapter outside the core imports
+  ([ADR 0024](0024-port.md)): `read`, `call` and `write` with the
+  kinds the adapter `offers` at that call, `defect`, `expose`, `note` and the
+  registered `operations`. Offers are a collection of kind names; a string is
+  a defect that ends the arm, and a kind no intervention is registered for is
+  dropped at the call, because the adapter cannot apply it in this
+  experiment. `session.instrument(name, fn)` wraps a function as a call.
+- **Facts.** The engine keeps, for each call event of an arm, whether it was a
+  member of a gather with another member, whether it committed and which
+  registered kinds were offered there. Python and C# keep the same facts;
+  only the record's `gather` field and `commit` events show the first two, so
+  a reader rebuilds them from events and takes offers from the listed calls.
+- **Search.** `src/exploration.ts` ports `exploration.py` ([ADR
+  0009](0009-fault-exploration.md) to [ADR 0012](0012-exploring-cuts-and-orders.md)
+  and [ADR 0025](0025-search-boundary.md)): the effects
+  in the same order (the signals, `defer`, the offered custom kinds, then each
+  other effect of the definition, never an outage), the sites that every arm
+  made after its last injection, the frontiers in first-in-first-out order,
+  the skipped supersets of a finding, the budget, `stop`, the caller's
+  `AbortSignal`, and the boundary with its omitted counts. A fault set is keyed
+  by every field of its faults. It refuses `independent` sampling and
+  profiles with the messages of the other SDKs.
+- **Reader and writer.** `readExploration` replays a `v3alpha1` search from
+  its document and refuses it unless the candidates, boundary, completeness,
+  verdict and findings are the ones the search proposes; it compares the
+  rebuilt document with the canonical text, so `9.0` or `true` is not a count.
+  `reportExploration` writes `finding-N.json`, `explore.html` (Python's
+  template, copied by the build) and `explore.json` byte for byte as Python
+  does, refuses a folder that holds a run or a pool, and removes stale
+  findings.
+- **Command line.** `perturb explore PATH [--variant] [--depth N] [--budget N]
+  [--out DIR]` and `perturb verify-search PATH` print Python's lines and exit
+  by the verdict.
+- **Three command lines.** Every exploration in `conformance/compare.py`
+  runs in the three command lines and must write the same bytes; each reader
+  verifies another writer's search; all three refuse every forgery in
+  `boundary.json`, an exploration of independent trials or of a profile, and
+  a search record that claims either.
+
 ## Consequences
 
 - Slice 1 passes 526 tests in about 2.3 s: the 117 oracle cases and their 70
@@ -332,12 +373,48 @@ that names the TypeScript track of the roadmap.
   `dispatch-at-injection` and `commit-dropped`); all three readers refuse
   them, and a control in each runtime that removes one of the four rules or
   the refund availability rule is caught.
+- Slice 4a adds 87 tests (1,013 in about 3.7 s): every test of
+  `test_explore.py`, `test_port.py` and `test_boundary.py`, including the
+  shared `explore-varied.json` document written byte for byte, the 45 cases
+  of `boundary.json` (39 forgeries and 6 accepted searches), and the command
+  line's `explore` and `verify-search`. Before `compare.py` ran them, a serial
+  comparison wrote 24 byte-identical explorations in Python and TypeScript
+  (every definition of `experiments/explore`, `experiments/*.json` and
+  `experiments/attempts`, both variants, a budget of 4 and a quoted
+  hypothesis), each command line verified the other's 22 documents with the
+  same output and exit code, and both readers refused every forgery with the
+  same message. In `compare.py` the exploration checks took 31 s
+  (boundaries), 23 s (explorations), 4 s (attempts), 28 s (facts) and 54 s
+  (outages) on the development machine. Twenty-four exploration mutation
+  controls join the 84 (108).
+- Porting the reader found a Python defect: a forged `explore.json` whose
+  evidence `trial` was a list made `verify-search` exit 1, the violation code,
+  with `TypeError: unhashable type: 'list'`, where C# refused it with 2. Both
+  readers now require each evidence row's trial to be an integer before they
+  compare them, so a list, a boolean or a decimal is refused as what it is,
+  with the same message, and the forgery `evidence-trial-as-list` holds all
+  three readers to exit 2.
+- Eight controls survived at first. Five were gaps that every runtime shared
+  or that the TypeScript suite had not pinned: no test registered a handler
+  for fewer kinds than an adapter offers, so dropping the filter went
+  unnoticed in Python and C# as well; no forgery understated only the
+  `exposed` count of an extended candidate; and no test made a site's
+  offers or commit differ between arms or named two values of one effect.
+  Each runtime now has a test that a kind without a handler is not offered,
+  with a control; `boundary.json` gains `extension-exposed-understated`,
+  which all three readers refuse; and four TypeScript tests pin the rest. The
+  other three are equivalent for every document a reader can see: without
+  the check that each candidate is the next proposal, any reordering marks a
+  later proposal as run too early and the search comes up a candidate short;
+  and for agents whose calls come in one order a two-fault set is proposed
+  from one frontier only, so counting placements that fit elsewhere changes
+  nothing. They are not in the gate.
 
 ## Limits
 
 - `conformance/compare.py` covers TypeScript only for the commands its
-  engine supports; pools, comparisons and explorations are compared between
-  Python and C# alone until their slice.
+  engine supports; pools and comparisons are compared between Python and C#
+  alone until their slice.
 - Host work that ignores `session.signal` keeps running after an arm is
   abandoned; the record is still correct, but the process holds the work until
   it settles.

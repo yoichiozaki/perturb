@@ -448,7 +448,8 @@ export function phaseOf(handler: Intervention): Phase {
   return PHASES.get(handler) ?? "admit";
 }
 
-function killed(): boolean {
+/** @internal Whether PERTURB_STOP=1 asks every arm to stop. */
+export function killed(): boolean {
   return process.env["PERTURB_STOP"] === "1";
 }
 
@@ -634,6 +635,22 @@ function waiter(): [Promise<void>, Waiter] {
 }
 
 type MemberState = "running" | "waiting" | "deferred" | "done";
+
+/**
+ * What exploration may place at one call: whether another member of its
+ * gather could go first, the custom kinds its adapter offers, and whether it
+ * committed. A perturb.dev/v3alpha1 record shows the gather (gather) and the
+ * commit (the call of a commit event); a v1 record shows neither, and no
+ * record shows the offers.
+ */
+export class Facts {
+  committed = false;
+
+  constructor(
+    readonly concurrent: boolean,
+    readonly offers: ReadonlySet<string>,
+  ) {}
+}
 
 /**
  * Turns for the members of one session.gather. An operation of a member
@@ -855,6 +872,8 @@ export class Session {
   private readonly groups: Group[] = [];
   /** Injections whose handler continued, by attempt and rule: the index of the inject event. */
   private readonly open = new Map<string, number>();
+  /** The facts of each call, by the seq of its call event. */
+  private readonly calls = new Map<number, Facts>();
   private readonly controller = new AbortController();
 
   constructor(
@@ -996,10 +1015,10 @@ export class Session {
   }
 
   /**
-   * Latch a host or adapter defect: the arm ends as Infrastructure Error even
-   * if a framework swallows the exception.
+   * @internal Latch a host or adapter defect: the arm ends as Infrastructure
+   * Error even if a framework swallows the exception.
    */
-  private fail<E>(error: E): E {
+  fail<E>(error: E): E {
     if (this.failure === null) this.failure = { error };
     return error;
   }
@@ -1007,6 +1026,11 @@ export class Session {
   /** @internal The defect latched in this arm, if any. */
   latched(): { error: unknown } | null {
     return this.failure;
+  }
+
+  /** @internal The facts of each call the arm made, by the seq of its call event. */
+  facts(): ReadonlyMap<number, Facts> {
+    return this.calls;
   }
 
   /** @internal */
@@ -1252,12 +1276,23 @@ export class Session {
     return receipt.value;
   }
 
-  private async dispatch<T>(
+  /** Wrap an async function so that each call of it is the call operation name. */
+  instrument<A extends unknown[], T>(
+    name: string,
+    fn: (...args: A) => Promise<T>,
+    options: OperationOptions = {},
+  ): (...args: A) => Promise<T> {
+    return (...args: A) => this.call(name, () => fn(...args), options);
+  }
+
+  /** @internal Dispatch an operation; a port adds the kinds its adapter offers at the call. */
+  async dispatch<T>(
     name: string,
     agent: string,
     action: () => Promise<T>,
     capability: Capability,
     replacement: ((value: string) => T) | null,
+    offers: ReadonlySet<string> = new Set(),
   ): Promise<T | string> {
     const registered = this.registered.get(name);
     if (registered !== capability) {
@@ -1287,7 +1322,7 @@ export class Session {
       await this.lock.acquire();
       const held = { value: true };
       try {
-        return await this.admitted(name, agent, action, capability, replacement, member, held);
+        return await this.admitted(name, agent, action, capability, replacement, member, held, offers);
       } finally {
         if (held.value) this.lock.release();
       }
@@ -1333,13 +1368,19 @@ export class Session {
     replacement: ((value: string) => T) | null,
     member: readonly [Group, number] | null,
     held: { value: boolean },
+    offers: ReadonlySet<string>,
   ): Promise<T | string> {
     this.guard();
     if (this.schedule.calls >= this.plan.maxCalls || this.events.length > 2028) this.stop();
     this.transitions(this.schedule.entering());
     const call = this.events.length + 1;
     return this.within({ ...this.context, executing: call }, async () => {
-      this.emit("call", name, label(agent), 0, 0, null, null, member !== null && member[0].size > 1);
+      const facts = new Facts(
+        member !== null && member[0].size > 1,
+        new Set([...offers].filter((k) => this.interventions.has(k))),
+      );
+      this.emit("call", name, label(agent), 0, 0, null, null, facts.concurrent);
+      this.calls.set(this.events.length, facts);
       const rules = this.schedule.enter(name, agent);
       // A call into a domain that is down fails before any rule acts.
       const down = this.schedule.covering(name);
@@ -1436,6 +1477,7 @@ export class Session {
           this.emit("unknown", name, agent, 0, call);
         } else if (result.committed) {
           this.emit("commit", name, agent, 0, call);
+          facts.committed = true;
           const lost = this.schedule.lost(rules);
           if (lost !== null) {
             this.schedule.hits[lost] = (this.schedule.hits[lost] ?? 0) + 1;
@@ -1446,6 +1488,91 @@ export class Session {
       }
       return result;
     });
+  }
+}
+
+/** A port's call or write: the custom kinds its adapter can apply there. */
+export interface PortOptions extends OperationOptions {
+  readonly offers?: Iterable<string>;
+}
+
+/** A port's read: the custom kinds its adapter can apply there. */
+export interface PortReadOptions<T> extends ReadOptions<T> {
+  readonly offers?: Iterable<string>;
+}
+
+/**
+ * The session as an adapter drives it. A scenario calls session.read, call
+ * and write; an adapter that turns a framework's traffic into operations uses
+ * a port instead, which adds what only an adapter knows: offers, the custom
+ * kinds it can apply at that call, for exploration to try there; defect,
+ * which ends the arm as Infrastructure Error even if a framework swallows the
+ * error; and expose, its report of what a continued effect did. A kind no
+ * handler is registered for is dropped at the call, as the adapter cannot
+ * apply it in this experiment.
+ */
+export class Port {
+  private readonly session: Session;
+
+  constructor(session: Session) {
+    if (!(session instanceof Session)) throw new TypeError("A port drives a Session");
+    this.session = session;
+  }
+
+  /** The registered operations and their capabilities. */
+  get operations(): ReadonlyMap<string, Capability> {
+    return this.session.operations;
+  }
+
+  private offers(offers: Iterable<string> | undefined): ReadonlySet<string> {
+    if (typeof offers === "string") {
+      throw this.defect(new TypeError("offers is a collection of fault kinds"));
+    }
+    return new Set(offers ?? []);
+  }
+
+  /** session.read, offering options.offers at this call. */
+  read<T>(name: string, action: () => Promise<T>, options: PortReadOptions<T> = {}): Promise<T | string> {
+    const offers = this.offers(options.offers);
+    return this.session.dispatch(name, options.agent ?? "agent", action, "read", options.replacement ?? null, offers);
+  }
+
+  /** session.call, offering options.offers at this call. */
+  call<T>(name: string, action: () => Promise<T>, options: PortOptions = {}): Promise<T> {
+    const offers = this.offers(options.offers);
+    return this.session.dispatch(name, options.agent ?? "agent", action, "call", null, offers) as Promise<T>;
+  }
+
+  /** session.write, offering options.offers at this call. */
+  async write<T>(name: string, action: () => Promise<Receipt<T>>, options: PortOptions = {}): Promise<T> {
+    const offers = this.offers(options.offers);
+    const receipt = (await this.session.dispatch(
+      name,
+      options.agent ?? "agent",
+      action,
+      "write",
+      null,
+      offers,
+    )) as Receipt<T>;
+    return receipt.value;
+  }
+
+  /**
+   * Latch an adapter or host defect and return error to throw: the arm ends
+   * as Infrastructure Error even if a framework swallows it.
+   */
+  defect<E>(error: E): E {
+    return this.session.fail(error);
+  }
+
+  /** session.expose: what a continued effect did. */
+  expose(attempt: number, rule: number, applied: boolean): void {
+    this.session.expose(attempt, rule, applied);
+  }
+
+  /** session.note: a diagnostic observation that no rule or check reads. */
+  note(name: string, options: OperationOptions = {}): void {
+    this.session.note(name, options);
   }
 }
 
@@ -1636,6 +1763,16 @@ type Settled = { ok: true; value: [unknown, readonly Event[]] } | { ok: false; e
 
 /** Run paired control and treatment arms of plan against scenario. */
 export async function run(plan: Experiment, scenario: Scenario, options: RunOptions): Promise<Run> {
+  return runArms(plan, scenario, options, null);
+}
+
+/** @internal run; with facts, also appends the facts of each row's calls. */
+export async function runArms(
+  plan: Experiment,
+  scenario: Scenario,
+  options: RunOptions,
+  facts: ReadonlyMap<number, Facts>[] | null,
+): Promise<Run> {
   const ops = toMap(options.operations, "operations");
   const overrides = toMap(options.interventions, "interventions");
   const judges = toMap(options.evaluators, "evaluators");
@@ -1765,6 +1902,7 @@ export async function run(plan: Experiment, scenario: Scenario, options: RunOpti
           decisive ? decided : [],
         ),
       );
+      facts?.push(session.facts());
       if (outcome === "Aborted" || outcome === "Infrastructure Error") return finished();
       if (!treatment && outcome !== "Passed") break;
     }

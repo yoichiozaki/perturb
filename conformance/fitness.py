@@ -288,7 +288,8 @@ RULE = re.compile(r"\bR-[A-Z]+-\d+\b")
 
 TS = ROOT / "typescript"
 # What each module of the TypeScript core may import from the others (ADR 0038):
-# the model nothing, the engine the model, the reader both; each semantic
+# the model nothing, the engine the model, exploration the engine, the reader
+# and the report writer exploration too; each semantic
 # profile the core, and semantics the profiles, which it registers in the
 # model's registry; index re-exports.
 TS_PROFILE = {"model", "engine", "obligations"}
@@ -296,7 +297,8 @@ TS_LAYERS = {
     "model": set(),
     "obligations": {"model"},
     "engine": {"model", "obligations"},
-    "reader": {"model", "engine", "obligations"},
+    "exploration": {"model", "engine", "obligations"},
+    "reader": {"model", "engine", "obligations", "exploration"},
     "semantic_refund": TS_PROFILE,
     "semantic_policy": TS_PROFILE,
     "semantic_authority": TS_PROFILE,
@@ -304,12 +306,21 @@ TS_LAYERS = {
     "semantics": TS_PROFILE
     | {"semantic_refund", "semantic_policy", "semantic_authority", "semantic_proposal"},
     "targets": {"model", "engine", "obligations", "semantics"},
-    "report": {"model", "engine", "obligations"},
-    "cli": {"model", "engine", "obligations", "reader", "report", "targets"},
+    "report": {"model", "engine", "obligations", "exploration"},
+    "cli": {
+        "model",
+        "engine",
+        "obligations",
+        "exploration",
+        "reader",
+        "report",
+        "targets",
+    },
     "index": {
         "model",
         "engine",
         "obligations",
+        "exploration",
         "reader",
         "report",
         "targets",
@@ -451,7 +462,15 @@ def ts_surface(names: list[str]) -> dict[str, list[str]]:
     declarations, without the members marked @internal."""
     built = TS / "dist" / "src"
     declared: dict[str, list[str]] = {}
-    for stem in ("model", "obligations", "engine", "reader", "report", "targets"):
+    for stem in (
+        "model",
+        "obligations",
+        "engine",
+        "exploration",
+        "reader",
+        "report",
+        "targets",
+    ):
         path = built / f"{stem}.d.ts"
         assert path.is_file(), f"Build the TypeScript engine first: {path} is missing"
         for name, texts in ts_declarations(path.read_text(encoding="utf-8")).items():

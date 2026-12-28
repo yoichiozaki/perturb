@@ -6,6 +6,7 @@ export {
   Injected,
   MAX_METRICS,
   Observation,
+  Port,
   Receipt,
   Run,
   Session,
@@ -24,12 +25,28 @@ export {
   type Metrics,
   type MetricsLike,
   type OperationOptions,
+  type PortOptions,
+  type PortReadOptions,
   type ReadOptions,
   type Reason,
   type RunOptions,
   type Scenario,
   type Verdict,
 } from "./engine.js";
+export {
+  Boundary,
+  Candidate,
+  Exploration,
+  Exposure,
+  Extension,
+  MAX_BUDGET,
+  MAX_DEPTH,
+  SearchedCall,
+  Treatments,
+  VariedCall,
+  explore,
+  type ExploreOptions,
+} from "./exploration.js";
 export {
   BUILT_INS,
   CLOCK_LIMIT,
@@ -56,8 +73,16 @@ export {
   type Slot,
 } from "./model.js";
 export { Decision, Fact, type FactSlots } from "./obligations.js";
-export { RECORD_LIMIT, readDocument, readRecord } from "./reader.js";
-export { MAX_POOL, explain, exitCode, report, statistics, type Statistics } from "./report.js";
+export { RECORD_LIMIT, readDocument, readExploration, readRecord } from "./reader.js";
+export {
+  MAX_POOL,
+  explain,
+  exitCode,
+  report,
+  reportExploration,
+  statistics,
+  type Statistics,
+} from "./report.js";
 export { builtin } from "./targets.js";
 // Registers the semantic profiles (ADR 0028) when the package loads.
 import "./semantics.js";

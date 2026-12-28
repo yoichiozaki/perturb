@@ -2,6 +2,7 @@
 
 import {
   Event,
+  Facts,
   MAX_METRICS,
   Run,
   Schedule,
@@ -9,8 +10,35 @@ import {
   evaluate,
   type Arm,
   type Transition,
+  type Verdict,
 } from "./engine.js";
 import {
+  Candidate,
+  Exploration,
+  Exposure,
+  Extension,
+  MAX_BUDGET,
+  MAX_DEPTH,
+  PROFILED,
+  SAMPLED,
+  Search,
+  SearchedCall,
+  Site,
+  Treatments,
+  VariedCall,
+  blockers,
+  boundaryOf,
+  effects,
+  exposedCount,
+  exposures,
+  failed,
+  orderedDefinition,
+  sameFaults,
+  searched,
+  sites,
+} from "./exploration.js";
+import {
+  BUILT_INS,
   CLOCK_LIMIT,
   Experiment,
   JsonFloat,
@@ -31,6 +59,7 @@ import {
   profileOf,
   text,
   utf8,
+  type Capability,
   type Check,
   type Fault,
   type JsonObject,
@@ -783,6 +812,490 @@ export function readDocument(document: unknown): Run {
     refuse("The recorded assurance does not match the evidence");
   }
   return record;
+}
+
+/**
+ * Reject input with more JSON containers or values than a valid exploration
+ * of its size has, before decoding. Every object of one takes at least 32
+ * bytes; arrays are a few per candidate, one per searched call and two per
+ * row, which takes more than 64 bytes.
+ */
+function withinExploration(data: Uint8Array): void {
+  const size = Math.floor(data.length / 32);
+  if (
+    count(data, 0x7b) > size + 64 ||
+    count(data, 0x5b) > 8 * MAX_BUDGET + 128 + size ||
+    count(data, 0x2c) > Math.floor(data.length / 4) + 2 * MAX_BUDGET + 64
+  ) {
+    refuse("Exploration has more entries than a valid one can have");
+  }
+}
+
+/**
+ * Verify a perturb.dev/v3alpha1 explore.json and return its exploration.
+ *
+ * Each candidate's evidence must be a valid trace of its faults and agree with
+ * its verdict, treatments and exposures. The search is then replayed from the
+ * listed calls and the candidates' verdicts: the candidates must be the fault
+ * sets it proposes, in that order, and the boundary, completeness, verdict and
+ * findings must be the ones it derives. The calls each frontier lists must be
+ * those its arms made, with the gathers and commits their events show. Only
+ * the registered kinds and the offers at each call are taken as the host
+ * declared them.
+ */
+export function readExploration(path: string): Exploration {
+  const data = boundedRead(path, RECORD_LIMIT, "Exploration");
+  withinExploration(data);
+  return readExplorationDocument(decode(utf8(data)));
+}
+
+function list(value: unknown, maximum: number): unknown[] {
+  if (!Array.isArray(value) || value.length > maximum) {
+    refuse(`Expected an array with at most ${maximum} elements`);
+  }
+  return value;
+}
+
+function flag(value: unknown): boolean {
+  if (typeof value !== "boolean") refuse("Expected true or false");
+  return value;
+}
+
+function choice<T extends string>(value: unknown, choices: readonly T[]): T {
+  if (typeof value !== "string" || !(choices as readonly string[]).includes(value)) {
+    refuse(`Expected one of ${choices.join(", ")}`);
+  }
+  return value as T;
+}
+
+const VERDICTS: readonly Verdict[] = ["passed", "violation", "incomplete"];
+const CAPABILITIES: readonly Capability[] = ["read", "write", "call"];
+const ISSUE = /^(?:(?:check|missing|miss|unexposed)-[1-9][0-9]*|unhandled|aborted|deadline|infrastructure)$/;
+
+/** A row with another trial number. */
+function numbered(row: Trial, trial: number): Trial {
+  return new Trial(trial, row.arm, row.outcome, row.issues, row.metrics, row.events, row.error, row.facts, row.decisions);
+}
+
+function siteKey(operation: string, agent: string, invocation: number): string {
+  return `${operation}\u0000${agent}\u0000${invocation}`;
+}
+
+/**
+ * What a perturb.dev/v3alpha1 row shows about each of its calls, by sequence
+ * number: whether it was in a gather and whether it committed. The offers at
+ * the k-th invocation of an operation by an agent are the host's declaration.
+ */
+function shown(row: Trial, offers: ReadonlyMap<string, ReadonlySet<string>>): Map<number, Facts> {
+  const commits = new Set(row.events.filter((e) => e.kind === "commit").map((e) => e.call));
+  const counts = new Map<string, number>();
+  const facts = new Map<number, Facts>();
+  for (const e of row.events) {
+    if (e.kind !== "call") continue;
+    const called = `${e.name}\u0000${e.agent}`;
+    const n = (counts.get(called) ?? 0) + 1;
+    counts.set(called, n);
+    const fact = new Facts(e.gather, offers.get(siteKey(e.name, e.agent, n)) ?? new Set());
+    fact.committed = commits.has(e.seq);
+    facts.set(e.seq, fact);
+  }
+  return facts;
+}
+
+/** The record of some rows of a candidate's design, read as run.json is. */
+function rowsOf(plan: Experiment, variant: string, results: unknown[], design: Experiment): readonly Trial[] {
+  return readDocument({
+    apiVersion: V3,
+    name: plan.name,
+    target: plan.target,
+    variant,
+    manifest: {},
+    results,
+    design: design.definition(),
+  }).results;
+}
+
+function readExtension(
+  raw: unknown,
+  plan: Experiment,
+  candidates: readonly Candidate[],
+  variant: string,
+  extends_: (n: number) => boolean,
+): Extension {
+  const obj = fields(raw, "after rows");
+  const after = integer(obj["after"], 1, MAX_BUDGET);
+  if (plan.trials === 1 || !extends_(after)) {
+    refuse("Only a candidate the search extended has later trials");
+  }
+  const candidate = candidates[after - 1] as Candidate;
+  const rows = list(obj["rows"], 2 * (plan.trials - 1));
+  const numbers = rows.map((row) => integer(isObject(row) ? get(row, "trial") : undefined, 2, plan.trials));
+  const read = rowsOf(
+    plan,
+    variant,
+    rows.flatMap((row, n) => (isObject(row) ? [{ ...row, trial: (numbers[n] as number) - 1 }] : [])),
+    plan.derive({ faults: candidate.faults, trials: plan.trials - 1 }),
+  );
+  const later = read.map((row) => numbered(row, row.trial + 1));
+  if (later.some((row) => row.outcome !== "Passed")) {
+    refuse("A candidate that passed passed in every trial");
+  }
+  // The document now holds every arm of the candidate, so its exposures are
+  // what those arms show.
+  const arms = [...candidate.evidence, ...later];
+  const size = candidate.faults.length;
+  if (
+    !same(
+      exposures(arms, size).map((x) => x.document()),
+      candidate.exposures.map((x) => x.document()),
+    ) ||
+    exposedCount(arms, size) !== candidate.exposed
+  ) {
+    refuse("A candidate's exposures must be the ones its arms show");
+  }
+  return new Extension(after, later);
+}
+
+function readCandidate(
+  raw: unknown,
+  design: JsonObject,
+  plan: Experiment,
+  custom: ReadonlySet<string>,
+  variant: string,
+  depth: number,
+): Candidate {
+  const obj = fields(raw, "faults verdict treatments exposures exposed issues evidence");
+  const faults = Experiment.parse({ ...design, faults: items(obj["faults"], depth) }, { custom }).faults;
+  const verdict = choice(obj["verdict"], VERDICTS);
+  const trials = plan.trials;
+  const counts = fields(obj["treatments"], "passed failed missed");
+  const treatments = new Treatments(
+    integer(counts["passed"], 0, trials),
+    integer(counts["failed"], 0, trials),
+    integer(counts["missed"], 0, trials),
+  );
+  if (
+    treatments.passed + treatments.failed + treatments.missed > trials ||
+    (verdict === "violation") !== treatments.failed > 0 ||
+    (verdict === "passed") !== (treatments.passed === trials)
+  ) {
+    refuse("A candidate's treatments must agree with its verdict");
+  }
+  const stated: Exposure[] = [];
+  for (const item of items(obj["exposures"], faults.length)) {
+    const x = fields(item, "applied ineffective unknown");
+    stated.push(
+      new Exposure(
+        integer(x["applied"], 0, trials),
+        integer(x["ineffective"], 0, trials),
+        integer(x["unknown"], 0, trials),
+      ),
+    );
+  }
+  if (stated.length !== faults.length || stated.some((x) => x.applied + x.ineffective + x.unknown > trials)) {
+    refuse("A candidate states one exposure per fault");
+  }
+  const exposed = integer(obj["exposed"], 0, Math.min(...stated.map((x) => x.applied)));
+  const listed = list(obj["issues"], 128);
+  const issues = listed.filter((i): i is string => typeof i === "string" && ISSUE.test(i));
+  if (new Set(issues).size !== listed.length || (issues.length > 0) === (verdict === "passed")) {
+    refuse("A candidate lists the issues of its arms that did not pass");
+  }
+  const rows = list(obj["evidence"], 2);
+  // Each row's trial must be an integer before they are compared, so a list,
+  // a boolean or a decimal is refused as what it is, as in Python.
+  const numbers = rows.map((row) => integer(isObject(row) ? get(row, "trial") : undefined, 1, trials));
+  if (numbers.some((n) => n !== numbers[0])) {
+    refuse("Evidence is the arms of one trial");
+  }
+  let evidence: readonly Trial[] = [];
+  if (rows.length > 0) {
+    const trial = numbers[0] as number;
+    const read = rowsOf(
+      plan,
+      variant,
+      rows.flatMap((row) => (isObject(row) ? [{ ...row, trial: 1 }] : [])),
+      plan.derive({ faults, trials: 1 }),
+    );
+    evidence = read.map((row) => numbered(row, trial));
+  }
+  const size = faults.length;
+  const blocked = blockers(plan);
+  const treated = evidence.filter((row) => row.arm === "treatment");
+  const shownIssues = evidence.filter((row) => row.outcome !== "Passed").flatMap((row) => row.issues);
+  const passing = evidence.length > 0 && (evidence[0] as Trial).trial === 1 && treated.length === 1;
+  if (
+    (verdict === "passed") !== (passing && shownIssues.length === 0) ||
+    (verdict === "violation") !== evidence.some((row) => failed(row, size, blocked)) ||
+    (verdict === "incomplete" && evidence.length > 0 && shownIssues.length === 0) ||
+    !shownIssues.every((i) => issues.includes(i))
+  ) {
+    refuse("A candidate's evidence must show its verdict");
+  }
+  const kinds = ["applied", "ineffective", "unknown"] as const;
+  const declared = stated.flatMap((x) => kinds.map((kind) => x[kind]));
+  for (const row of treated) {
+    const injected = row.events.filter((e) => e.kind === "inject");
+    const counted: number[] = [];
+    for (let n = 1; n <= size; n += 1) {
+      for (const kind of kinds) {
+        counted.push(injected.filter((e) => e.rule === n && e.exposure === kind).length);
+      }
+    }
+    if (counted.some((a, n) => a > (declared[n] as number))) {
+      refuse("A candidate's exposures must cover its evidence");
+    }
+  }
+  if (exposedCount(treated, size) > exposed) {
+    refuse("A candidate's exposures must cover its evidence");
+  }
+  return new Candidate(faults, verdict, issues, evidence, treatments, stated, exposed);
+}
+
+function readCall(raw: unknown, kinds: readonly string[], plan: Experiment): SearchedCall {
+  const obj = fields(raw, "after operation agent invocation capability committed concurrent offers");
+  const offers = list(obj["offers"], kinds.length).map(label);
+  const capability = choice(obj["capability"], CAPABILITIES);
+  const committed = flag(obj["committed"]);
+  const sorted = [...new Set(offers)].sort((a, b) => (a < b ? -1 : a > b ? 1 : 0));
+  if (!same(offers, sorted) || !offers.every((k) => kinds.includes(k))) {
+    refuse("A call offers registered kinds, in ordinal order");
+  }
+  if (committed && capability !== "write") refuse("Only a write commits");
+  return new SearchedCall(
+    integer(obj["after"], 0, MAX_BUDGET),
+    label(obj["operation"]),
+    label(obj["agent"]),
+    integer(obj["invocation"], 1, plan.maxCalls),
+    capability,
+    committed,
+    flag(obj["concurrent"]),
+    offers,
+  );
+}
+
+/** Verify a decoded perturb.dev/v3alpha1 exploration and return it. */
+export function readExplorationDocument(document: JsonObject): Exploration {
+  if (get(document, "apiVersion") !== V3) {
+    refuse(`Only ${V3} explorations record a boundary a reader can verify`);
+  }
+  const obj = fields(
+    document,
+    "apiVersion name target variant depth budget control complete verdict " +
+      "candidates findings varied boundary design",
+  );
+  const design = fields(
+    obj["design"],
+    "apiVersion name target hypothesis seed trials faults checks max_calls deadline_ms",
+    "facts profile sampling tolerance confidence domains",
+  );
+  const named = new Set(
+    items(design["faults"], 16)
+      .filter(isObject)
+      .map((f) => label(get(f, "kind")))
+      .filter((k) => !BUILT_INS.has(k)),
+  );
+  const plan = Experiment.parse(design, { custom: named });
+  if (plan.sampling === "independent") refuse(SAMPLED);
+  if (plan.profile !== null) refuse(PROFILED);
+  if (
+    plan.apiVersion !== V3 ||
+    !same(orderedDefinition(plan.definition()), design) ||
+    plan.name !== obj["name"] ||
+    plan.target !== obj["target"] ||
+    plan.hypothesis !== "redacted"
+  ) {
+    refuse("Exploration and design must match");
+  }
+  const boundary = fields(
+    obj["boundary"],
+    "kinds baseline extended calls eligible attempted passed violation incomplete exposed omitted",
+  );
+  const kinds = list(boundary["kinds"], 64).map(label);
+  if (
+    !same(kinds, [...new Set(kinds)].sort((a, b) => (a < b ? -1 : a > b ? 1 : 0))) ||
+    kinds.some((k) => BUILT_INS.has(k))
+  ) {
+    refuse("Registered kinds are distinct custom kinds in ordinal order");
+  }
+  if (![...named].every((k) => kinds.includes(k))) {
+    refuse("The design names a kind that was not registered");
+  }
+  const variant = label(obj["variant"]);
+  const depth = integer(obj["depth"], 1, MAX_DEPTH);
+  const budget = integer(obj["budget"], 1, MAX_BUDGET);
+  flag(obj["complete"]);
+  const first = list(boundary["baseline"], 200);
+  const baseline = first.length > 0 ? rowsOf(plan, variant, first, plan) : [];
+  const controls = baseline.filter((row) => row.arm === "control");
+  const outcomes = new Set(controls.map((row) => row.outcome));
+  const control: Verdict = outcomes.has("Failed")
+    ? "violation"
+    : controls.length === plan.trials && outcomes.size === 1 && outcomes.has("Passed")
+      ? "passed"
+      : "incomplete";
+  if (choice(obj["control"], VERDICTS) !== control) {
+    refuse("The baseline must show the control's verdict");
+  }
+  const custom = new Set(kinds);
+  const candidates = list(obj["candidates"], budget).map((c) =>
+    readCandidate(c, design, plan, custom, variant, depth),
+  );
+
+  const extends_ = (n: number): boolean => {
+    if (n === 0) return control === "passed";
+    const candidate = candidates[n - 1];
+    return n <= candidates.length && candidate !== undefined && candidate.verdict === "passed" && candidate.faults.length < depth;
+  };
+
+  const extended = list(boundary["extended"], budget).map((x) =>
+    readExtension(x, plan, candidates, variant, extends_),
+  );
+  const later = new Map(extended.map((x) => [x.after, x.rows]));
+  const expected: number[] = [];
+  for (let n = 1; n <= candidates.length; n += 1) if (plan.trials > 1 && extends_(n)) expected.push(n);
+  if (!same(extended.map((x) => x.after), expected)) {
+    refuse("The boundary holds the later trials of each candidate it extended, in order");
+  }
+  const calls = list(boundary["calls"], (budget + 1) * plan.maxCalls).map((c) => readCall(c, kinds, plan));
+  const varied: VariedCall[] = [];
+  for (const raw of list(obj["varied"], (budget + 1) * plan.maxCalls)) {
+    const entry = fields(raw, "after operation agent invocation trials");
+    varied.push(
+      new VariedCall(
+        integer(entry["after"], 0, MAX_BUDGET),
+        label(entry["operation"]),
+        label(entry["agent"]),
+        integer(entry["invocation"], 1, plan.maxCalls),
+        integer(entry["trials"], 1, plan.trials - 1),
+      ),
+    );
+  }
+  const capabilities = new Map<string, Capability>();
+  for (const call of calls) {
+    if (!capabilities.has(call.operation)) capabilities.set(call.operation, call.capability);
+    if (capabilities.get(call.operation) !== call.capability) refuse("An operation has one capability");
+  }
+  // The runtime refuses replace off a read and response_loss off a write, and
+  // only a write commits or leaves its effect unknown, so the faults and the
+  // evidence decide the capability of the operations they name.
+  const observed = [
+    ...baseline,
+    ...candidates.flatMap((c) => c.evidence),
+    ...extended.flatMap((x) => x.rows),
+  ];
+  const namedFaults = [...plan.faults, ...candidates.flatMap((c) => c.faults)];
+  const writes = new Set(
+    observed.flatMap((row) => row.events.filter((e) => e.kind === "commit" || e.kind === "unknown").map((e) => e.name)),
+  );
+  for (const f of namedFaults) if (f.kind === "response_loss") writes.add(f.operation);
+  const reads = new Set(namedFaults.filter((f) => f.kind === "replace").map((f) => f.operation));
+  for (const call of calls) {
+    const known = writes.has(call.operation) ? "write" : reads.has(call.operation) ? "read" : call.capability;
+    if (known !== call.capability) refuse("A call's capability must be the one its evidence shows");
+  }
+  const afters = calls.map((c) => c.after);
+  const variedAfters = varied.map((v) => v.after);
+  const ascending = (values: readonly number[]): boolean => values.every((v, n) => n === 0 || (values[n - 1] as number) <= v);
+  if (
+    !ascending(afters) ||
+    !ascending(variedAfters) ||
+    ![...new Set([...afters, ...variedAfters])].every(extends_)
+  ) {
+    refuse("Calls are listed after the control or a candidate that could extend, in order");
+  }
+  const listedSites = new Map<number, SearchedCall[]>();
+  for (const call of calls) listedSites.set(call.after, [...(listedSites.get(call.after) ?? []), call]);
+  const others = new Map<number, VariedCall[]>();
+  for (const v of varied) others.set(v.after, [...(others.get(v.after) ?? []), v]);
+  // Rebuild each frontier from the arms that made it: the definition's
+  // controls for the first, a candidate's treatments for the others. Their
+  // events show which calls committed and which were in a gather; only the
+  // offers, which no record shows, come from the listed calls.
+  for (let n = 0; n <= candidates.length; n += 1) {
+    if (!extends_(n)) continue;
+    const rows =
+      n === 0
+        ? controls
+        : [...(candidates[n - 1] as Candidate).evidence, ...(later.get(n) ?? [])].filter((r) => r.arm === "treatment");
+    const offers = new Map(
+      (listedSites.get(n) ?? []).map((c) => [siteKey(c.operation, c.agent, c.invocation), new Set(c.offers)] as const),
+    );
+    const operations = new Map<string, Capability>();
+    for (const row of rows) {
+      for (const e of row.events) if (e.kind === "call") operations.set(e.name, capabilities.get(e.name) ?? "call");
+    }
+    const [every, some] = sites(
+      rows.map((r) => [r, shown(r, offers)] as const),
+      operations,
+    );
+    if (
+      !same(
+        every.map((s) => searched(n, s).document()),
+        (listedSites.get(n) ?? []).map((c) => c.document()),
+      ) ||
+      !same(
+        some.map(([s, k]) => new VariedCall(n, s.operation, s.agent, s.invocation, k).document()),
+        (others.get(n) ?? []).map((v) => v.document()),
+      )
+    ) {
+      refuse(
+        n
+          ? `The calls listed after candidate ${n} must be the ones its arms made`
+          : "The calls listed after the control must be the ones it made",
+      );
+    }
+  }
+
+  const search = new Search(effects(plan, kinds));
+  const frontier = (n: number, prefix: readonly Fault[]): void => {
+    const listed = listedSites.get(n);
+    if (listed === undefined) return;
+    search.add(
+      prefix,
+      listed.map(
+        (c) => new Site(c.operation, c.agent, c.invocation, c.capability, c.committed, c.concurrent, new Set(c.offers)),
+      ),
+    );
+  };
+  if (control === "passed") frontier(0, []);
+  let ran = 0;
+  let pending = 0;
+  for (let proposal = search.next(); proposal !== null; proposal = search.next()) {
+    if (ran === candidates.length) {
+      pending = search.drain(proposal);
+      break;
+    }
+    const candidate = candidates[ran] as Candidate;
+    if (!sameFaults(candidate.faults, proposal)) {
+      refuse(`Candidate ${ran + 1} is not the fault set the search proposes next`);
+    }
+    search.ran(candidate.faults, candidate.verdict);
+    ran += 1;
+    if (extends_(ran)) frontier(ran, candidate.faults);
+  }
+  if (ran !== candidates.length) refuse(`The search proposes no candidate ${ran + 1}`);
+  const over = candidates.length >= budget;
+  const exploration = new Exploration(
+    plan,
+    variant,
+    depth,
+    budget,
+    control,
+    candidates,
+    control === "passed" && !pending,
+    varied,
+    boundaryOf(kinds, baseline, extended, calls, candidates, search, varied.length, over ? pending : 0, over ? 0 : pending),
+  );
+  // Compare the documents as canonical text, not as values: 7.0, true and 7
+  // are not the integers the contract requires.
+  if (!same(exploration.document(), document)) {
+    refuse(
+      "The exploration's boundary, completeness, verdict or findings " +
+        "differ from what its candidates show",
+    );
+  }
+  return exploration;
 }
 
 export type { JsonObject };

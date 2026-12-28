@@ -108,6 +108,17 @@ public sealed class PortTests
         Assert.DoesNotContain("garble", (await KindsAsync(null)).Keys);
     }
 
+    [Fact]
+    public async Task AKindWithoutAHandlerIsNotOffered()
+    {
+        // The adapter cannot apply a kind the experiment registers no handler for, so the call does not offer it and
+        // the search lists only what it can try.
+        var offers = new HashSet<string>(StringComparer.Ordinal) { "smudge", "garble" };
+        var (runner, plan) = Build("fail", 2, Scenario("refund 42", offers));
+        var found = await runner.ExploreAsync(plan, "custom", depth: 1);
+        Assert.Equal(["garble"], Assert.Single(found.Boundary!.Calls).Offers);
+    }
+
     private static async Task<Exploration> ExploreAsync(string answer, string version)
     {
         var (runner, _) = Build("fail", 2, async (t, ct) =>

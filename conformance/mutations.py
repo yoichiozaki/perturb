@@ -167,7 +167,7 @@ SHARED = [
 
 
 def _oracle_tests():
-    """The C# tests check_dotnet selects: 578 written by hand (5 of them
+    """The C# tests check_dotnet selects: 581 written by hand (5 of them
     A2AWireTests, 5 McpWireTests and 27 HarnessTests) or read from the other
     vector files, plus A2AWireTests' case per A2A request, McpWireTests' case per
     MCP request, and ScriptTests' record per case, refusal per forgery and refund
@@ -177,7 +177,7 @@ def _oracle_tests():
     a2a = json.loads((ROOT / "conformance/a2a-wire.json").read_bytes())["cases"]
     mcp = json.loads((ROOT / "conformance/mcp-wire.json").read_bytes())["cases"]
     return (
-        578
+        581
         + len(a2a)
         + len(mcp)
         + len(cases)
@@ -349,6 +349,12 @@ def check():
             "engine.py",
             'name, agent, action, "call", offers=self._offers(offers)',
             'name, agent, action, "call", offers=frozenset()',
+        ),
+        # A kind no handler is registered for is not offered at the call.
+        (
+            "engine.py",
+            "frozenset(k for k in offers if k in self._interventions),",
+            "frozenset(offers),",
         ),
         # explore.json credits each exposure to the rule that had it.
         (
@@ -1480,6 +1486,11 @@ def check_dotnet():
             "Port.cs",
             "trial.CallAsync(operation, call, agent, offers, cancellationToken);",
             "trial.CallAsync(operation, call, agent, null, cancellationToken);",
+        ),
+        (
+            "Trial.cs",
+            "(offers ?? FrozenSet<string>.Empty).Where(handlers.ContainsKey)",
+            "(offers ?? FrozenSet<string>.Empty)",
         ),
         (
             "Exploration.cs",
@@ -2687,6 +2698,133 @@ TYPESCRIPT = [
         'rule = `${design.profile?.name ?? "profile"} ${c.name}`;',
         "rule = `${c.name}`;",
     ),
+    # Exploration (slice 4a). An adapter reaches it only through its port, which
+    # offers only the kinds a handler is registered for, and a record states
+    # which calls were in a gather.
+    (
+        "engine.ts",
+        "        new Set([...offers].filter((k) => this.interventions.has(k))),\n",
+        '        new Set([...offers].filter((k) => this.interventions.has(k) && k === "")),\n',
+    ),
+    (
+        "engine.ts",
+        "        new Set([...offers].filter((k) => this.interventions.has(k))),\n",
+        "        new Set(offers),\n",
+    ),
+    (
+        "engine.ts",
+        '    if (typeof offers === "string") {',
+        '    if (typeof offers === "number") {',
+    ),
+    (
+        "engine.ts",
+        'this.emit("call", name, label(agent), 0, 0, null, null, facts.concurrent);',
+        'this.emit("call", name, label(agent), 0, 0, null, null, false);',
+    ),
+    # explore.json credits each exposure to the rule that had it, and a search
+    # reports the eligible sets it left unrun.
+    (
+        "exploration.ts",
+        "const count = counts[e.rule - 1] as Record<string, number>;",
+        "const count = counts[0] as Record<string, number>;",
+    ),
+    (
+        "exploration.ts",
+        "candidates.length + search.superset + budget + stopped,",
+        "candidates.length + search.superset + stopped,",
+    ),
+    (
+        "exploration.ts",
+        "const pending = new Set([setKey(proposal)]);",
+        "const pending = new Set([setKey(proposal)].slice(1));",
+    ),
+    # Where each effect can act, each value its own fault set, what holds at a
+    # site in every arm, the supersets a finding skips, and what a search
+    # cannot vary.
+    (
+        "exploration.ts",
+        '    if (this.kind === "defer") return site.concurrent;',
+        '    if (this.kind === "defer") return true;',
+    ),
+    (
+        "exploration.ts",
+        'if (this.kind === "response_loss") return site.capability === "write" && site.committed;',
+        'if (this.kind === "response_loss") return site.capability === "write";',
+    ),
+    ("exploration.ts", "    f.ms,\n    f.value,\n", "    f.ms,\n"),
+    (
+        "exploration.ts",
+        "        entry.offers = new Set([...entry.offers].filter((k) => offers.has(k)));",
+        "        entry.offers = new Set([...entry.offers, ...offers]);",
+    ),
+    (
+        "exploration.ts",
+        "      entry.commits === arms.length,",
+        "      entry.commits > 0,",
+    ),
+    (
+        "exploration.ts",
+        "      entry.concurrent === arms.length,",
+        "      entry.concurrent > 0,",
+    ),
+    (
+        "exploration.ts",
+        '    if (verdict === "violation") this.found.push([...new Set(faults.map(faultKey))]);',
+        '    if (verdict === "violation") void faults;',
+    ),
+    (
+        "exploration.ts",
+        '  if (plan.sampling === "independent") throw new ValidationError(SAMPLED);\n',
+        "",
+    ),
+    (
+        "exploration.ts",
+        "  if (plan.profile !== null) throw new ValidationError(PROFILED);\n",
+        "",
+    ),
+    # The reader checks every frontier's calls against evidence, the control's
+    # included, rebuilds each from all of its arms with their gathers and
+    # commits, and checks an extended candidate's exposures against them.
+    (
+        "reader.ts",
+        "    if (!extends_(n)) continue;",
+        "    if (n === 0 || !extends_(n)) continue;",
+    ),
+    (
+        "reader.ts",
+        "    if (known !== call.capability) refuse(",
+        "    if (known !== call.capability && calls.length < 0) refuse(",
+    ),
+    (
+        "reader.ts",
+        '        refuse("A call states gather only when it was in one");\n',
+        "",
+    ),
+    (
+        "reader.ts",
+        "      n === 0\n        ? controls\n",
+        "      n === 0\n        ? controls.slice(0, 1)\n",
+    ),
+    (
+        "reader.ts",
+        ": [...(candidates[n - 1] as Candidate).evidence, ...(later.get(n) ?? [])].filter(",
+        ": [...(candidates[n - 1] as Candidate).evidence, ...(later.get(n) ?? []).slice(0, 0)].filter(",
+    ),
+    (
+        "reader.ts",
+        "const fact = new Facts(e.gather, offers.get(",
+        "const fact = new Facts(false, offers.get(",
+    ),
+    (
+        "reader.ts",
+        "    fact.committed = commits.has(e.seq);",
+        "    fact.committed = commits.has(e.seq) || true;",
+    ),
+    (
+        "reader.ts",
+        "    exposedCount(arms, size) !== candidate.exposed\n",
+        "    exposedCount(arms, size) < 0\n",
+    ),
 ]
 
 
@@ -2716,7 +2854,8 @@ def check_typescript():
             for folder in ("conformance", "experiments"):
                 shutil.copytree(ROOT / folder, root / folder)
             (root / "python/perturb").mkdir(parents=True)
-            shutil.copy(ROOT / "python/perturb/report.html", root / "python/perturb")
+            for template in ("report.html", "explore.html"):
+                shutil.copy(ROOT / "python/perturb" / template, root / "python/perturb")
 
             def verify(*options):
                 build = subprocess.run(

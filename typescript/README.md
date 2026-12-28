@@ -5,9 +5,10 @@ ones: the same experiment definitions, the same records and the same verdicts,
 with no Python, .NET, server or account behind it ([ADR 0038](../docs/adr/0038-typescript-engine.md)).
 It is an ES module for Node.js 22 or later and has no runtime dependency.
 
-This is slices 1 and 2 of the [TypeScript track](../ROADMAP.md#typescript--a-third-native-engine):
-the experiment model, the engine, the record reader, and a `perturb` command
-line with the built-in simulations and reports. It is not published to npm. A
+This is slices 1 to 4 of the [TypeScript track](../ROADMAP.md#typescript--a-third-native-engine):
+the experiment model, the engine, the record reader, a `perturb` command line
+with the built-in simulations and reports, facts, failure domains, semantic
+profiles, the adapter port and exploration. It is not published to npm. A
 feature of a later slice is refused with an error that says so, never ignored.
 
 ## Install from a clone
@@ -108,6 +109,10 @@ it.
 | `session.read`, `session.call`, `session.mark`, `session.note` | the same names | `ReadAsync`, `CallAsync`, `Mark`, `Note` |
 | `session.spawn(work)`, `session.gather(...works)` | `spawn`, `gather` | `Fork`, `GatherAsync` |
 | `session.observe(new Fact(role, { subject, actor }))` | `session.observe(Fact(role, subject=..., actor=...))` | `trial.Observe(new Fact(role, Subject: ...))` |
+| `await explore(plan, scenario, { target, operations, depth, budget })` | `await explore(plan, scenario, target=..., operations=...)` | `await runner.ExploreAsync(plan, variant, depth)` |
+| `new Port(session)`, `port.call(name, action, { offers })` | `Port(session)`, `port.call(name, action, offers=...)` | `new Port(trial)`, `port.CallAsync(name, action, offers: ...)` |
+| `session.instrument(name, fn)` | `@session.instrument(name)` | `trial.CallAsync` around the call |
+| `readExploration(path)`, `reportExploration(found, dir)` | `read_exploration`, `report_exploration` | `Exploration.Parse`, `Reports.WriteExploration` |
 | `await session.clock.sleep(ms)`, `session.clock.now` | `await session.clock.sleep(ms)`, `session.clock.now` | `await trial.Clock.SleepAsync(ms)`, `trial.Clock.Now` |
 | `session.stop()` | `session.stop()` | `trial.Stop()` |
 | `session.signal` | task cancellation | the `CancellationToken` each action gets |
@@ -231,9 +236,63 @@ node typescript/dist/src/cli.js run experiments/profiles/refund-stale.json --var
   trial 1 treatment: Failed check-2 (refund.v1 agrees: truth at fact 4 (reply), after fact 2 (ledger))
 ```
 
+## Exploration
+
+`explore` searches the faults a definition could have named
+([ADR 0009](../docs/adr/0009-fault-exploration.md)): first each effect at
+each call the control made, then each of those with one more effect at a
+call that came after it, up to `depth` faults and `budget` candidates. It
+reports each violation once, as a minimal definition that reproduces it, and
+skips its supersets. A `perturb.dev/v3alpha1` search records its boundary
+([ADR 0025](../docs/adr/0025-search-boundary.md)), so any of the three
+readers can replay it and refuse a document whose counts, order or findings
+it does not show:
+
+```powershell
+node typescript/dist/src/cli.js explore experiments/explore/refund.json --variant broken --out out/explore
+node typescript/dist/src/cli.js verify-search out/explore/explore.json
+```
+
+```text
+refund-duplicates broken explored 11 candidates of up to 2 faults: violation, 1 finding
+  finding-1.json: response_loss on issue_refund #1 by agent: check-1
+```
+
+`explore` takes `--variant`, `--depth` (1 to 16, default 2), `--budget` (1 to
+10,000, default 256) and `--out`, and writes `explore.json`, `explore.html`
+and a `finding-N.json` per finding, the same bytes as the Python command line.
+A search enumerates schedules, so it refuses a definition with `independent`
+sampling or a profile.
+
+## Writing an adapter: the port
+
+An adapter outside this package takes a `Port` and offers the custom fault
+kinds it can apply at each call ([ADR 0024](../docs/adr/0024-port.md)).
+Exploration tries an offered kind there only if the experiment registers a
+handler for it, and only at calls where every arm offered it:
+
+```ts
+import { Port, type Session } from "perturb-agents";
+
+class Garbler {
+  private readonly port: Port;
+  constructor(session: Session) {
+    this.port = new Port(session);
+  }
+  lookup(source: () => Promise<string>): Promise<string> {
+    return this.port.call("lookup", source, { offers: ["garble"] });
+  }
+}
+```
+
+The handler reports what its effect did with `port.expose(attempt, rule,
+applied)`, and `throw port.defect(error)` ends the arm as Infrastructure Error
+when the adapter finds a defect, even if the agent's framework catches it.
+`session.instrument(name, fn)` wraps an async function as a `call`.
+
 ## The command line
 
-The package installs a `perturb` command with four of the Python and C#
+The package installs a `perturb` command with six of the Python and C#
 commands. It runs the definitions in [`experiments/`](../experiments) against
 the same built-in simulations and writes the same files, byte for byte apart
 from the manifest that names the runtime:
@@ -270,12 +329,12 @@ definitions and records; every built-in fault; custom fault
 kinds with handlers and phases; declared facts; failure domains and the
 virtual clock; semantic profiles; the `committed`, `agrees`, `changed`, `max`, `min`,
 `require`, `before`, `within`, `evaluator`, `count`, `permits` and `attested` checks; `sampling`, `tolerance` and
-`confidence` with the assurance they record; the `validate`, `run`, `replay`
-and `report` commands.
+`confidence` with the assurance they record; the adapter port and
+`session.instrument`; exploration and its boundary; the `validate`, `run`,
+`replay`, `report`, `explore` and `verify-search` commands.
 
-Not yet: the adapter port,
-exploration, the `init`, `compare`, `pool`, `explore`, `verify-search` and
-`semantic` commands, and the framework adapters. The `perturb.dev/v2`
+Not yet: the `init`, `compare`, `pool` and `semantic` commands and the
+framework adapters. The `perturb.dev/v2`
 semantic envelope is not ported: each of its cases runs as a profile
 definition. The
 [roadmap](../ROADMAP.md#typescript--a-third-native-engine) lists them by
@@ -297,14 +356,15 @@ cases and forgeries (`conformance/oracle.json`, or the file that
 the runs and forgeries of `sampling.json` with the `outage` target, and
 `facts.json`: its operators, admissions, invalid definitions, and the runs
 and forgeries of the `stock` target, and every vector of `outage.json` with
-the `reconcile` target.
+the `reconcile` target, `profiles.json` with its 65 shared cases, and
+`boundary.json` and `explore-varied.json` for exploration.
 `python scripts/qualify.py --quick` runs them with the other SDKs' tests, and
 `python conformance/generate.py --sweep N` runs all three engines on N sampled
 cases. `conformance/fitness.py` checks this package's dependencies and import
 layers, and compares its compiled declarations with `conformance/api.json`.
-`conformance/compare.py` runs every built-in definition that this engine
-supports in the three command lines, replays each runtime's records on the
-other two and requires the Python and TypeScript files to be the same bytes
-apart from the manifest, and
+`conformance/compare.py` runs every built-in definition and exploration that
+this engine supports in the three command lines, replays each runtime's
+records and searches on another and requires the Python and TypeScript files
+to be the same bytes apart from a run's manifest, and
 `python conformance/mutations.py --part typescript` checks that the suite
-catches 18 wrong rules; both run in the CI's `compare` job.
+catches 108 wrong rules; both run in the CI's `compare` job.

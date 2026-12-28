@@ -11,6 +11,7 @@ import { EOL } from "node:os";
 import { parse as parsePath, sep } from "node:path";
 
 import { assuranceText, required, run, type Run } from "./engine.js";
+import { explore, type Candidate, type Exploration } from "./exploration.js";
 import {
   Experiment,
   LEGACY,
@@ -24,13 +25,23 @@ import {
   utf8,
   SLOTS,
   type Domain,
+  type Fault,
 } from "./model.js";
 import { DECIDED } from "./obligations.js";
-import { readRecord } from "./reader.js";
-import { MAX_POOL, explain, exitCode, pythonJson, report, statistics, statisticsJson } from "./report.js";
+import { readExploration, readRecord } from "./reader.js";
+import {
+  MAX_POOL,
+  explain,
+  exitCode,
+  pythonJson,
+  report,
+  reportExploration,
+  statistics,
+  statisticsJson,
+} from "./report.js";
 import { builtin } from "./targets.js";
 
-const USAGE = `usage: perturb {validate,run,replay,report} ...
+const USAGE = `usage: perturb {validate,run,replay,report,explore,verify-search} ...
 
 Run Perturb experiments on the built-in simulations and read records.
 
@@ -41,10 +52,16 @@ Run Perturb experiments on the built-in simulations and read records.
   replay PATH            verify a record and print its trace without re-running
   report PATH [--out DIR]
                          write HTML, JUnit and statistics for a record
+  explore PATH           search the faults a definition allows for minimal sets
+      [--variant {fixed,broken}] [--depth N] [--budget N] [--out DIR]
+                         that violate it
+  verify-search PATH     verify a perturb.dev/v3alpha1 explore.json and print
+                         the space it searched
 
 Exit codes: 0 passed, 1 a check was violated, 2 invalid input, 3 evidence incomplete.`;
 
-const LATER = new Set(["init", "compare", "pool", "explore", "verify-search", "semantic"]);
+const LATER = new Set(["init", "compare", "pool", "semantic"]);
+const COMMANDS = ["validate", "run", "replay", "report", "explore", "verify-search"];
 
 interface Options {
   readonly path: string;
@@ -53,7 +70,9 @@ interface Options {
   readonly stopFile: string | null;
   readonly manifest: readonly string[];
   readonly seed: string | null;
-  readonly out: string;
+  readonly depth: string | null;
+  readonly budget: string | null;
+  readonly out: string | null;
 }
 
 class UsageError extends Error {}
@@ -63,8 +82,10 @@ function parse(command: string, args: readonly string[]): Options {
   const allowed: Record<string, readonly string[]> = {
     validate: [],
     replay: [],
+    "verify-search": [],
     report: ["--out"],
     run: ["--variant", "--dry-run", "--stop-file", "--manifest", "--seed", "--out"],
+    explore: ["--variant", "--depth", "--budget", "--out"],
   };
   const known = allowed[command] ?? [];
   const values = new Map<string, string>();
@@ -122,8 +143,11 @@ function parse(command: string, args: readonly string[]): Options {
     throw new UsageError(`argument --variant: invalid choice: '${variant}' (choose from fixed, broken)`);
   }
   const seed = values.get("--seed") ?? null;
-  if (seed !== null && !/^-?[0-9]+$/.test(seed)) {
-    throw new UsageError(`argument --seed: invalid integer: '${seed}'`);
+  for (const name of ["--seed", "--depth", "--budget"]) {
+    const value = values.get(name);
+    if (value !== undefined && !/^-?[0-9]+$/.test(value)) {
+      throw new UsageError(`argument ${name}: invalid integer: '${value}'`);
+    }
   }
   return {
     path: positional[0] as string,
@@ -132,7 +156,9 @@ function parse(command: string, args: readonly string[]): Options {
     stopFile: values.get("--stop-file") ?? null,
     manifest,
     seed,
-    out: values.get("--out") ?? "perturb-out",
+    depth: values.get("--depth") ?? null,
+    budget: values.get("--budget") ?? null,
+    out: values.get("--out") ?? null,
   };
 }
 
@@ -222,7 +248,7 @@ function planLines(plan: Experiment): string[] {
 }
 
 /** The first Ctrl+C stops at the next operation and keeps the evidence; the second exits. */
-async function cooperatively(work: (stop: () => boolean) => Promise<Run>, stopFile: string | null): Promise<Run> {
+async function cooperatively<T>(work: (stop: () => boolean) => Promise<T>, stopFile: string | null): Promise<T> {
   let stopping = false;
   const cancel = (): void => {
     say(process.stderr, "perturb: cancelled; no record written");
@@ -321,6 +347,46 @@ function definitions(path: string): string[] {
     .map((name) => child(path, name));
 }
 
+function faultText(f: Fault): string {
+  const effect = f.ms ? ` ${f.ms} ms` : f.value ? ` ${f.value}` : "";
+  return `${f.kind}${effect} on ${f.operation} #${f.invocation} by ${f.agent}`;
+}
+
+/** The exploration in a few lines: its verdict, then each finding's faults. */
+function findings(found: Exploration): string[] {
+  const head = `${found.design.name} ${found.variant}`;
+  if (found.control !== "passed") {
+    return [`${head} control ${found.control}: the control must pass to explore`];
+  }
+  const count = found.candidates.length;
+  const numbers = found.candidates.flatMap((c, n) => (c.verdict === "violation" ? [n + 1] : []));
+  const plural = (n: number): string => (n !== 1 ? "s" : "");
+  const lines = [
+    `${head} explored ${count} candidate${plural(count)} of up to ` +
+      `${found.depth} fault${plural(found.depth)}: ${found.verdict}, ` +
+      `${numbers.length} finding${plural(numbers.length)}` +
+      (found.complete ? "" : "; the budget or a stop ended the search"),
+  ];
+  numbers.forEach((number, n) => {
+    const c = found.candidates[number - 1] as Candidate;
+    lines.push(`  finding-${n + 1}.json: ${c.faults.map(faultText).join(" then ")}: ${c.issues.join(" ")}`);
+  });
+  const b = found.boundary;
+  if (b !== null) {
+    lines.push(
+      `  searched ${b.attempted} of ${b.eligible} eligible fault sets: ` +
+        `${b.passed} passed, ${b.violation} violation, ${b.incomplete} incomplete; ` +
+        `every fault applied in ${b.exposed}`,
+    );
+    lines.push(
+      `  omitted ${b.superset} superset, ${b.budget} over budget, ` +
+        `${b.stopped} stopped; not eligible: ${b.incompatible} incompatible ` +
+        `placements, ${b.varied} varied calls`,
+    );
+  }
+  return lines;
+}
+
 async function main(argv: readonly string[]): Promise<number> {
   const [command, ...rest] = argv;
   if (command === undefined || command === "-h" || command === "--help") {
@@ -329,7 +395,7 @@ async function main(argv: readonly string[]): Promise<number> {
   }
   try {
     if (LATER.has(command)) unsupported(`The ${command} command`);
-    if (!["validate", "run", "replay", "report"].includes(command)) {
+    if (!COMMANDS.includes(command)) {
       throw new UsageError(`invalid choice: '${command}'`);
     }
     if (rest.includes("-h") || rest.includes("--help")) {
@@ -337,6 +403,32 @@ async function main(argv: readonly string[]): Promise<number> {
       return 0;
     }
     const args = parse(command, rest);
+    if (command === "explore") {
+      const plan = Experiment.load(args.path);
+      const [scenario, ops] = builtin(plan.target, args.variant);
+      const out = args.out ?? "perturb-explore";
+      const found = await cooperatively(
+        (stop) =>
+          explore(plan, scenario, {
+            target: plan.target,
+            operations: ops,
+            variant: args.variant,
+            depth: args.depth === null ? 2 : Number(args.depth),
+            budget: args.budget === null ? 256 : Number(args.budget),
+            stop,
+          }),
+        null,
+      );
+      reportExploration(found, out);
+      for (const line of findings(found)) print(line);
+      print(child(out, "explore.html"));
+      return exitCode(found);
+    }
+    if (command === "verify-search") {
+      const found = readExploration(args.path);
+      for (const line of findings(found)) print(line);
+      return exitCode(found);
+    }
     if (command === "validate") {
       const paths = definitions(args.path);
       if (paths.length === 0) throw new ValidationError("Provide at least one experiment JSON file");
@@ -386,7 +478,7 @@ async function main(argv: readonly string[]): Promise<number> {
         return exitCode(result);
       }
     }
-    report(result, args.out);
+    report(result, args.out ?? "perturb-out");
     print(
       result.name,
       result.variant,
@@ -398,7 +490,7 @@ async function main(argv: readonly string[]): Promise<number> {
     }
     const value = result.assurance;
     if (value !== null) print(assuranceText(value));
-    print(child(args.out, "report.html"));
+    print(child(args.out ?? "perturb-out", "report.html"));
     return exitCode(result);
   } catch (error) {
     if (error instanceof UsageError) {

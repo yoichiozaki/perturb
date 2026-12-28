@@ -284,10 +284,47 @@ describe("the perturb command line", () => {
   });
 
   test("a command of a later slice is refused, not ignored", () => {
-    for (const command of ["compare", "pool", "explore", "verify-search", "semantic", "init"]) {
+    for (const command of ["compare", "pool", "semantic", "init"]) {
       const { code, error } = perturb(command, "x");
       assert.equal(code, 2);
       assert.match(error, new RegExp(`The ${command} command is not supported by the TypeScript SDK yet`));
+    }
+  });
+
+  test("explore writes its findings and verify-search replays the search", () => {
+    const out = join(SCRATCH, "explore");
+    const explored = perturb("explore", join("experiments", "explore", "refund.json"), "--variant", "broken", "--out", out);
+    assert.equal(explored.code, 1);
+    assert.deepEqual(explored.lines.slice(0, 2), [
+      "refund-duplicates broken explored 11 candidates of up to 2 faults: violation, 1 finding",
+      "  finding-1.json: response_loss on issue_refund #1 by agent: check-1",
+    ]);
+    assert.equal(explored.lines[explored.lines.length - 1], join(out, "explore.html"));
+    assert.ok(existsSync(join(out, "finding-1.json")) && !existsSync(join(out, "finding-2.json")));
+    // A v1 search records no boundary, so no reader can replay it.
+    const v1 = perturb("verify-search", join(out, "explore.json"));
+    assert.equal(v1.code, 2);
+    assert.match(v1.error, /Only perturb\.dev\/v3alpha1 explorations record a boundary a reader can verify/);
+    const searched = join(SCRATCH, "searched");
+    const v3 = perturb("explore", join("experiments", "attempts", "inflight.json"), "--depth", "1", "--out", searched);
+    assert.equal(v3.code, 1);
+    const replayed = perturb("verify-search", join(searched, "explore.json"));
+    assert.equal(replayed.code, 1);
+    assert.deepEqual(replayed.lines, v3.lines.slice(0, -1));
+    assert.ok(replayed.lines.some((line) => line.startsWith("  searched 9 of 9 eligible fault sets")));
+    // A budget that ends the search leaves it incomplete.
+    const cut = perturb("explore", join("experiments", "explore", "refund.json"), "--budget", "4", "--out", join(SCRATCH, "cut"));
+    assert.equal(cut.code, 3);
+    assert.match(cut.lines[0] as string, /; the budget or a stop ended the search$/);
+    for (const [args, message] of [
+      [["--depth", "0"], /depth must be from 1 to 16/],
+      [["--budget", "10001"], /budget must be from 1 to 10000/],
+      [["--depth", "x"], /argument --depth: invalid integer: 'x'/],
+      [["--depth", "1", "--depth", "2"], /option --depth specified more than once/],
+    ] as const) {
+      const refused = perturb("explore", join("experiments", "explore", "refund.json"), ...args, "--out", join(SCRATCH, "refused"));
+      assert.equal(refused.code, 2);
+      assert.match(refused.error, message);
     }
   });
 

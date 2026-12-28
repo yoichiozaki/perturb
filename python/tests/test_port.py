@@ -122,6 +122,23 @@ def test_exploration_tries_what_a_port_adapter_offers():
     assert "garble" not in kinds(()), kinds(())
 
 
+def test_a_kind_without_a_handler_is_not_offered():
+    # The adapter cannot apply a kind the experiment registers no handler for,
+    # so the call does not offer it and the search lists only what it can try.
+    found = asyncio.run(
+        explore(
+            _plan([{"operation": "lookup", "kind": "fail"}], trials=2),
+            _scenario("refund 42", offers=("smudge", "garble")),
+            target="port",
+            operations={"lookup": "call"},
+            interventions=GARBLE,
+            depth=1,
+        )
+    )
+    assert found.boundary is not None
+    assert [c.offers for c in found.boundary.calls] == [("garble",)]
+
+
 def _explore(answer, version=V3):
     async def scenario(session):
         async def source():

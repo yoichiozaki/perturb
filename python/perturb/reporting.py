@@ -967,12 +967,17 @@ def _read_candidate(
     if len(set(issues)) != len(listed) or bool(issues) == (verdict == "passed"):
         raise ValueError("A candidate lists the issues of its arms that did not pass")
     rows = _list(obj["evidence"], 2)
-    numbers = {row.get("trial") if isinstance(row, dict) else None for row in rows}
-    if len(numbers) > 1:
+    # Each row's trial must be an integer before they are compared, so a list,
+    # a boolean or a decimal is refused as what it is, in every reader.
+    numbers = [
+        integer(row.get("trial") if isinstance(row, dict) else None, 1, trials)
+        for row in rows
+    ]
+    if any(n != numbers[0] for n in numbers[1:]):
         raise ValueError("Evidence is the arms of one trial")
     evidence: tuple[Trial, ...] = ()
     if rows:
-        trial = integer(numbers.pop(), 1, trials)
+        trial = numbers[0]
         record = _read_document(
             {
                 "apiVersion": V3,

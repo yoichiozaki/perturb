@@ -6,11 +6,12 @@
  */
 
 import { randomBytes } from "node:crypto";
-import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, readdirSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { EOL } from "node:os";
 import { join } from "node:path";
 
-import { assuranceText, evaluable, type Run, type Trial } from "./engine.js";
+import { assuranceText, evaluable, type Run, type Trial, type Verdict } from "./engine.js";
+import { orderedDefinition, type Exploration } from "./exploration.js";
 import { ValidationError, type Check, type Experiment, type Fault } from "./model.js";
 import { DECIDED } from "./obligations.js";
 
@@ -284,9 +285,9 @@ export function explain(row: Trial, design: Experiment): string {
   return parts.join(" ");
 }
 
-/** 0 passed, 1 a check was violated, 3 evidence is incomplete (2 is bad input). */
-export function exitCode(run: Run): number {
-  return { passed: 0, violation: 1, incomplete: 3 }[run.verdict];
+/** 0 passed, 1 a check was violated, 3 evidence is incomplete (2 is bad input), for a run or an exploration. */
+export function exitCode(result: { readonly verdict: Verdict }): number {
+  return { passed: 0, violation: 1, incomplete: 3 }[result.verdict];
 }
 
 const PLACEHOLDER = "__PERTURB_DATA__";
@@ -364,7 +365,7 @@ function junit(after: Run): string {
  * Replace each output file whole, and remove stale derived files this set
  * lacks, so a reused folder never mixes evidence from two invocations.
  */
-function publish(directory: string, outputs: ReadonlyMap<string, string>): void {
+function publish(directory: string, outputs: ReadonlyMap<string, string>, remove: readonly string[] = []): void {
   const token = `${process.pid}.${randomBytes(4).toString("hex")}`;
   const staged: [string, string][] = [];
   try {
@@ -378,10 +379,20 @@ function publish(directory: string, outputs: ReadonlyMap<string, string>): void 
       if (!outputs.has(derived)) rmSync(join(directory, derived), { force: true });
     }
     for (const [temporary, final] of staged) renameSync(temporary, final);
+    for (const stale of remove) rmSync(stale, { force: true });
   } catch (error) {
     for (const [temporary] of staged) rmSync(temporary, { force: true });
     throw error;
   }
+}
+
+/** A template beside this module, read as Python reads text, with universal newlines. */
+function template(name: string): string {
+  const text = readFileSync(new URL(`./${name}`, import.meta.url), "utf8").replace(/\r\n?/g, "\n");
+  if (text.split(PLACEHOLDER).length !== 2) {
+    throw new ValidationError("Report template is incomplete; reinstall Perturb");
+  }
+  return text;
 }
 
 /**
@@ -396,22 +407,48 @@ export function report(after: Run, directory: string): void {
     );
   }
   mkdirSync(directory, { recursive: true });
-  // Read as Python reads text, with universal newlines.
-  const template = readFileSync(new URL("./report.html", import.meta.url), "utf8").replace(/\r\n?/g, "\n");
-  if (template.split(PLACEHOLDER).length !== 2) {
-    throw new ValidationError("Report template is incomplete; reinstall Perturb");
-  }
+  const page = template("report.html");
   const document = after.document();
   const embedded = pythonJson(
     { before: null, after: document, comparison: null },
     "compact",
   ).replaceAll("<", "\\u003c");
   const outputs = new Map([
-    ["report.html", template.replace(PLACEHOLDER, () => embedded)],
+    ["report.html", page.replace(PLACEHOLDER, () => embedded)],
     ["junit.xml", junit(after)],
     ["stats.json", statisticsJson(statistics(after), "indented")],
     // The record goes last: it is the evidence the other files are derived from.
     ["run.json", pythonJson(document, "compact")],
   ]);
   publish(directory, outputs);
+}
+
+/**
+ * Write explore.json, a standalone explore.html and finding-N.json, one
+ * minimal definition that reproduces each finding. Each file is replaced whole
+ * and finding files of an earlier exploration are removed. A folder that holds
+ * a run record or a pool is refused rather than mixed.
+ */
+export function reportExploration(exploration: Exploration, directory: string): void {
+  for (const evidence of ["run.json", "pool.json"]) {
+    if (existsSync(join(directory, evidence))) {
+      throw new ValidationError(`${directory} holds ${evidence}; write the exploration to another folder`);
+    }
+  }
+  const page = template("explore.html");
+  mkdirSync(directory, { recursive: true });
+  const document = exploration.document();
+  const outputs = new Map(
+    exploration.findings.map((plan, n) => [
+      `finding-${n + 1}.json`,
+      pythonJson(orderedDefinition(plan.definition()), "indented"),
+    ]),
+  );
+  const embedded = pythonJson(document, "compact").replaceAll("<", "\\u003c");
+  outputs.set("explore.html", page.replace(PLACEHOLDER, () => embedded));
+  outputs.set("explore.json", pythonJson(document, "indented"));
+  const stale = readdirSync(directory)
+    .filter((name) => /^finding-[0-9]+\.json$/.test(name) && !outputs.has(name))
+    .map((name) => join(directory, name));
+  publish(directory, outputs, stale);
 }

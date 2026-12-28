@@ -1083,8 +1083,14 @@
     "BUILT_INS": [
       "export declare const BUILT_INS: ReadonlySet<string>;"
     ],
+    "Boundary": [
+      "export declare class Boundary { readonly kinds: readonly string[]; readonly baseline: readonly Trial[]; readonly extended: readonly Extension[]; readonly calls: readonly SearchedCall[]; readonly eligible: number; readonly attempted: number; readonly passed: number; readonly violation: number; readonly incomplete: number; readonly exposed: number; readonly incompatible: number; readonly superset: number; readonly varied: number; readonly budget: number; readonly stopped: number; constructor(kinds: readonly string[], baseline: readonly Trial[], extended: readonly Extension[], calls: readonly SearchedCall[], eligible: number, attempted: number, passed: number, violation: number, incomplete: number, exposed: number, incompatible: number, superset: number, varied: number, budget: number, stopped: number); }"
+    ],
     "CLOCK_LIMIT": [
       "export declare const CLOCK_LIMIT = 86400000;"
+    ],
+    "Candidate": [
+      "export declare class Candidate { readonly faults: readonly Fault[]; readonly verdict: Verdict; readonly issues: readonly string[]; readonly evidence: readonly Trial[]; readonly treatments: Treatments; readonly exposures: readonly Exposure[]; readonly exposed: number; constructor(faults: readonly Fault[], verdict: Verdict, issues: readonly string[], evidence?: readonly Trial[], treatments?: Treatments, exposures?: readonly Exposure[], exposed?: number); }"
     ],
     "Capability": [
       "export type Capability = \"read\" | \"write\" | \"call\";"
@@ -1122,6 +1128,18 @@
     "ExperimentStopped": [
       "export declare class ExperimentStopped extends Error { name: string; constructor(); }"
     ],
+    "Exploration": [
+      "export declare class Exploration { readonly design: Experiment; readonly variant: string; readonly depth: number; readonly budget: number; readonly control: Verdict; readonly candidates: readonly Candidate[]; readonly complete: boolean; readonly varied: readonly VariedCall[]; readonly boundary: Boundary | null; constructor(design: Experiment, variant: string, depth: number, budget: number, control: Verdict, candidates: readonly Candidate[], complete: boolean, varied?: readonly VariedCall[], boundary?: Boundary | null); get verdict(): Verdict; get findings(): Experiment[]; document(): JsonObject; }"
+    ],
+    "ExploreOptions": [
+      "export interface ExploreOptions { readonly target: string; readonly operations: ReadonlyMap<string, Capability> | Readonly<Record<string, Capability>>; readonly variant?: string; readonly depth?: number; readonly budget?: number; readonly stop?: () => boolean; readonly evaluators?: ReadonlyMap<string, Evaluator> | Readonly<Record<string, Evaluator>>; readonly interventions?: ReadonlyMap<string, Intervention> | Readonly<Record<string, Intervention>>; readonly signal?: AbortSignal; }"
+    ],
+    "Exposure": [
+      "export declare class Exposure { readonly applied: number; readonly ineffective: number; readonly unknown: number; constructor(applied?: number, ineffective?: number, unknown?: number); document(): JsonObject; }"
+    ],
+    "Extension": [
+      "export declare class Extension { readonly after: number; readonly rows: readonly Trial[]; constructor(after: number, rows: readonly Trial[]); }"
+    ],
     "Fact": [
       "export declare class Fact { readonly role: string; readonly subject: number; readonly value: number; readonly revision: number; readonly actor: number; readonly unit: number; readonly source: number; readonly complete: boolean; readonly anchor: number; constructor(role: string, slots?: FactSlots); document(): JsonObject; }"
     ],
@@ -1146,6 +1164,12 @@
     "LEGACY": [
       "export declare const LEGACY = \"perturb.dev/v1alpha1\";"
     ],
+    "MAX_BUDGET": [
+      "export declare const MAX_BUDGET = 10000;"
+    ],
+    "MAX_DEPTH": [
+      "export declare const MAX_DEPTH = 16;"
+    ],
     "MAX_METRICS": [
       "export declare const MAX_METRICS = 256;"
     ],
@@ -1169,6 +1193,15 @@
     ],
     "Phase": [
       "export type Phase = \"admit\" | \"dispatch\" | \"response\" | \"acknowledge\";"
+    ],
+    "Port": [
+      "export declare class Port { constructor(session: Session); get operations(): ReadonlyMap<string, Capability>; read<T>(name: string, action: () => Promise<T>, options?: PortReadOptions<T>): Promise<T | string>; call<T>(name: string, action: () => Promise<T>, options?: PortOptions): Promise<T>; write<T>(name: string, action: () => Promise<Receipt<T>>, options?: PortOptions): Promise<T>; defect<E>(error: E): E; expose(attempt: number, rule: number, applied: boolean): void; note(name: string, options?: OperationOptions): void; }"
+    ],
+    "PortOptions": [
+      "export interface PortOptions extends OperationOptions { readonly offers?: Iterable<string>; }"
+    ],
+    "PortReadOptions": [
+      "export interface PortReadOptions<T> extends ReadOptions<T> { readonly offers?: Iterable<string>; }"
     ],
     "ProfileCase": [
       "export declare class ProfileCase { readonly name: string; readonly case: string; constructor(name: string, value: string); }"
@@ -1200,8 +1233,11 @@
     "Scenario": [
       "export type Scenario = (session: Session) => Promise<MetricsLike> | MetricsLike;"
     ],
+    "SearchedCall": [
+      "export declare class SearchedCall { readonly after: number; readonly operation: string; readonly agent: string; readonly invocation: number; readonly capability: Capability; readonly committed: boolean; readonly concurrent: boolean; readonly offers: readonly string[]; constructor(after: number, operation: string, agent: string, invocation: number, capability: Capability, committed: boolean, concurrent: boolean, offers: readonly string[]); document(): JsonObject; }"
+    ],
     "Session": [
-      "export declare class Session { constructor(plan: Experiment, registered: ReadonlyMap<string, Capability>, trial: number, enabled: boolean, stopRequested: () => boolean, interventions: ReadonlyMap<string, Intervention>); get signal(): AbortSignal; get treatment(): boolean; get attempt(): number | null; get number(): number; get seed(): number; get clock(): Clock; get operations(): ReadonlyMap<string, Capability>; spawn<T>(work: () => Promise<T>): Promise<T>; gather<T>(...works: Array<() => Promise<T>>): Promise<T[]>; stop(): never; expose(attempt: number, rule: number, applied: boolean): void; mark(name: string, options?: OperationOptions): void; note(name: string, options?: OperationOptions): void; observe(fact: Fact): void; read<T>(name: string, action: () => Promise<T>, options?: ReadOptions<T>): Promise<T | string>; call<T>(name: string, action: () => Promise<T>, options?: OperationOptions): Promise<T>; write<T>(name: string, action: () => Promise<Receipt<T>>, options?: OperationOptions): Promise<T>; }"
+      "export declare class Session { constructor(plan: Experiment, registered: ReadonlyMap<string, Capability>, trial: number, enabled: boolean, stopRequested: () => boolean, interventions: ReadonlyMap<string, Intervention>); get signal(): AbortSignal; get treatment(): boolean; get attempt(): number | null; get number(): number; get seed(): number; get clock(): Clock; get operations(): ReadonlyMap<string, Capability>; spawn<T>(work: () => Promise<T>): Promise<T>; gather<T>(...works: Array<() => Promise<T>>): Promise<T[]>; stop(): never; expose(attempt: number, rule: number, applied: boolean): void; mark(name: string, options?: OperationOptions): void; note(name: string, options?: OperationOptions): void; observe(fact: Fact): void; read<T>(name: string, action: () => Promise<T>, options?: ReadOptions<T>): Promise<T | string>; call<T>(name: string, action: () => Promise<T>, options?: OperationOptions): Promise<T>; write<T>(name: string, action: () => Promise<Receipt<T>>, options?: OperationOptions): Promise<T>; instrument<A extends unknown[], T>(name: string, fn: (...args: A) => Promise<T>, options?: OperationOptions): (...args: A) => Promise<T>; }"
     ],
     "Slot": [
       "export type Slot = (typeof SLOTS)[number];"
@@ -1211,6 +1247,9 @@
     ],
     "Tape": [
       "export declare class Tape { constructor(session: Session); add(fact: Fact): void; }"
+    ],
+    "Treatments": [
+      "export declare class Treatments { readonly passed: number; readonly failed: number; readonly missed: number; constructor(passed?: number, failed?: number, missed?: number); document(): JsonObject; }"
     ],
     "Trial": [
       "export declare class Trial { readonly trial: number; readonly arm: Arm; readonly outcome: Outcome; readonly issues: readonly string[]; readonly metrics: Metrics; readonly events: readonly Event[]; readonly error: unknown; readonly facts: readonly Fact[]; readonly decisions: readonly Decision[]; constructor(trial: number, arm: Arm, outcome: Outcome, issues: readonly string[], metrics: Metrics, events: readonly Event[], error?: unknown, facts?: readonly Fact[], decisions?: readonly Decision[]); }"
@@ -1223,6 +1262,9 @@
     ],
     "ValidationError": [
       "export declare class ValidationError extends Error { name: string; }"
+    ],
+    "VariedCall": [
+      "export declare class VariedCall { readonly after: number; readonly operation: string; readonly agent: string; readonly invocation: number; readonly trials: number; constructor(after: number, operation: string, agent: string, invocation: number, trials: number); document(): JsonObject; }"
     ],
     "Verdict": [
       "export type Verdict = \"passed\" | \"violation\" | \"incomplete\";"
@@ -1243,10 +1285,13 @@
       "export declare function evaluate(plan: Experiment, events: readonly Event[], metrics: Metrics, options: EvaluateOptions): [Outcome, string[]];"
     ],
     "exitCode": [
-      "export declare function exitCode(run: Run): number;"
+      "export declare function exitCode(result: { readonly verdict: Verdict; }): number;"
     ],
     "explain": [
       "export declare function explain(row: Trial, design: Experiment): string;"
+    ],
+    "explore": [
+      "export declare function explore(plan: Experiment, scenario: Scenario, options: ExploreOptions): Promise<Exploration>;"
     ],
     "fingerprint": [
       "export declare function fingerprint(content: string): string;"
@@ -1260,11 +1305,17 @@
     "readDocument": [
       "export declare function readDocument(document: unknown): Run;"
     ],
+    "readExploration": [
+      "export declare function readExploration(path: string): Exploration;"
+    ],
     "readRecord": [
       "export declare function readRecord(path: string): Run;"
     ],
     "report": [
       "export declare function report(after: Run, directory: string): void;"
+    ],
+    "reportExploration": [
+      "export declare function reportExploration(exploration: Exploration, directory: string): void;"
     ],
     "run": [
       "export declare function run(plan: Experiment, scenario: Scenario, options: RunOptions): Promise<Run>;"

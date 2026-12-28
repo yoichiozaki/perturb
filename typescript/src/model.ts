@@ -1195,14 +1195,25 @@ export class Experiment {
     return this.copy({ seed });
   }
 
-  private copy(changes: { readonly hypothesis?: string; readonly seed?: number }): Experiment {
+  /** @internal The same definition with another name, faults or trials, as a search derives them. */
+  derive(changes: { readonly name?: string; readonly faults?: readonly Fault[]; readonly trials?: number }): Experiment {
+    return this.copy(changes);
+  }
+
+  private copy(changes: {
+    readonly name?: string;
+    readonly hypothesis?: string;
+    readonly faults?: readonly Fault[];
+    readonly trials?: number;
+    readonly seed?: number;
+  }): Experiment {
     return new Experiment(
-      this.name,
+      changes.name ?? this.name,
       this.target,
       changes.hypothesis ?? this.hypothesis,
-      this.faults,
+      changes.faults ?? this.faults,
       this.checks,
-      this.trials,
+      changes.trials ?? this.trials,
       changes.seed ?? this.seed,
       this.maxCalls,
       this.deadlineMs,

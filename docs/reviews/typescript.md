@@ -252,3 +252,51 @@ node typescript/dist/src/cli.js replay out/profile/run.json
 ```
 
 **Next acceptance test.** The TypeScript engine explores the definitions that `boundary.json` covers with the frontiers the other two record, `verify-search` refuses its forgeries in three command lines, and a mutated search rule fails the TypeScript suite.
+
+## Slice 4a: exploration and the port
+
+**Decisions.**
+- `exploration.ts` ports `exploration.py` whole, in the model, engine and obligations layer it needs; the reader and the writer import it. `conformance/fitness.py` declares the layer, and `api.json` adds the exploration classes, `Port`, `explore`, `readExploration`, `reportExploration` and `session.instrument`.
+- The engine keeps the facts of each call event (gather membership, commit, offers filtered to the registered interventions) by the event's sequence number, as Python's `_Facts` and C#'s `CallFacts` do; `runArms` returns them for each row, and `run` keeps its signature.
+- `Search` steps its proposal generator with `next()` by hand: a `for...of` loop would close the generator when `next()` returns a proposal, and the search would end after one candidate.
+- A fault set is keyed by the JSON of all thirteen fields of its faults, sorted and deduplicated, which is what Python's `frozenset` of dataclasses compares.
+- The reader compares the rebuilt document with the canonical text, so a count written as `9.0` or `true` is refused, as in Python and C#.
+- `explore.html` is Python's template, copied into `dist` by the build, as `report.html` is; the mutation gate's scratch tree now copies both.
+- `compare.py`'s `explore_all` runs THREE and requires the same lines and files; `across` pairs each command line with the next one's folder, so Python reads .NET's search, .NET TypeScript's and TypeScript Python's.
+
+**Measured.** On the i7-12700K workstation, Node.js 22.23.2:
+- `node --test`: 1,013 tests in 3.7 s, 87 more than slice 3c: the tests of `test_explore.py`, `test_port.py` and `test_boundary.py` with the shared `explore-varied.json` document, the 45 cases of `boundary.json`, four tests that pin offers and commits differing between arms and two values of one effect, a test that a kind without a handler is not offered, and the command line's `explore` and `verify-search`.
+- Python against TypeScript, serially, before `compare.py` ran them: 24 byte-identical explorations (both definitions of `experiments/explore`, the six of `experiments/*.json`, `inflight.json`, `inflight-v1.json` and `stock/hold.json`, both variants, a budget of 4 and a quoted hypothesis), 22 documents verified by the other command line with the same output, exit code and standard error, the 6 boundary searches byte for byte and the 44 boundary cases of the time with the same exit code and message (37 s).
+- `compare.py`, run function by function and serially: `verify_search_boundary` 31.1 s, `verify_attempt_exploration` 4.0 s, `verify_explorations` 23.1 s, `verify_facts` 27.6 s, `verify_outage` 53.6 s, all in three command lines; the exploration refusals of `verify_tolerance` and `verify_profiles` were run directly in the three command lines.
+- TypeScript exploration controls, serially, about 4.5 s each: 27 candidates in the first round, 15 caught, 4 did not compile, 8 survived; 9 in the second round, all caught.
+- `qualify.py --quick`: passed in 79 s.
+
+**Found while porting.**
+- Python's `_read_candidate` collected the evidence trial numbers in a set, so a forged `explore.json` with `"trial": [1]` made `verify-search` crash with `TypeError: unhashable type: 'list'` and exit 1, which means a violation. .NET refused it with 2. The forgery `evidence-trial-as-list` holds all three readers to exit 2. The Python test fails without the fix.
+- No runtime tested that a kind an adapter offers through the port without a registered handler is dropped at the call. Removing the filter passed Python's `test_port.py`, `test_explore.py` and `test_boundary.py` and C#'s `PortTests` (measured), and the search would list an offer that its own reader refuses. Each runtime gains a test (`a kind without a handler is not offered`) and a control; the Python control fails with an `AssertionError`, the C# one fails exactly the new test.
+- No forgery understated only the `exposed` count of an extended candidate, whose exposures the reader checks against all of its arms. `extension-exposed-understated` does; the three readers refuse it with "A candidate's exposures must be the ones its arms show". The C# oracle count is 581 (one boundary row and one port test more).
+- Three controls are equivalent for every document a reader can see and are not in the gate. Without the check that each candidate is the next proposal, the reader still refuses any reordering: the swapped candidate marks a later proposal as run, so the search comes up a candidate short ("The search proposes no candidate 9"); the same holds for comparing fault lists by length alone. Counting every unfit placement as incompatible, rather than those that fit from no frontier, changes nothing when an agent's calls come in one order, because a two-fault set is then proposed from one frontier only.
+- Four first drafts of controls did not compile because they left a symbol unused (`offers`, `proposal`, `later`, `commits`); each now keeps it referenced.
+
+**Negative controls.** The 24 exploration controls, each caught by the suite:
+- Engine and port: offers dropped, offers not filtered by handler, a string accepted as offers, the gather flag never recorded.
+- Search: each exposure credited to the first rule, the budget left out of the eligible count, a drained search counting nothing pending, `defer` placed outside a gather, `response_loss` placed at an uncommitted write, a fault's value left out of its key, a site's offers or commit taken from any arm and its gather from any arm, supersets of a finding not skipped, independent sampling and profiles accepted.
+- Reader: the control's calls not checked, a call's capability not checked, a stated gather outside one accepted, the control rebuilt from one trial, an extension's later trials or a row's gathers and commits ignored, an extended candidate's `exposed` count not checked.
+
+**Review.** A code review compared `exploration.ts`, the exploration reader, `Facts`, `Port`, `instrument`, `reportExploration` and the command line with Python line by line, including which check refuses first, the key order of the written JSON and integer and float handling, ran the four refused `--depth` values in both command lines (the same refusal and exit 2), and checked that each of the 108 TypeScript controls and the new Python and C# ones targets text that occurs once and that each replacement compiles under the strict configuration; `across` pairs Python with .NET, .NET with TypeScript and TypeScript with Python. It found one divergence. The two readers compared a candidate's evidence trial numbers differently: Python by equality, which counts `1`, `1.0` and `true` as one trial and refused such a document only at its last check, and TypeScript by canonical text, which refused it at once with "Evidence is the arms of one trial". The exit code was 2 in both, so `compare.py` could not see it. Both readers now require each row's trial to be an integer before they compare them, which also replaces the first fix of the crash above; a list, a boolean, a decimal, a null beside a missing trial, a missing trial in both rows and a row that is not an object now get "Expected an integer from 1 to 3" from both, and two different trials "Evidence is the arms of one trial" (seven hand-made documents, the same exit code and message in both).
+
+**Open risks.**
+- Pools and comparisons are compared between Python and C# alone until slice 6.
+- `incompatible` and the proposal-order check have no distinguishing vector; a definition whose calls change order between frontiers would need one.
+
+**Commands.**
+
+```powershell
+npm run --prefix typescript build
+npm test --prefix typescript
+node typescript/dist/src/cli.js explore experiments/explore/refund.json --variant broken --out out/explore
+node typescript/dist/src/cli.js verify-search out/explore/explore.json
+.\.venv\Scripts\python scripts\qualify.py --quick
+```
+
+**Next acceptance test.** The TypeScript client for the OpenAI-compatible HTTP API, over `fetch`, writes `explore-model.json` byte for byte and rewrites every case of `truncate.json`, `content-filter.json`, `malformed-arguments.json` and `prompt-filter.json` as the other two do, and a mutated rewrite fails the TypeScript suite.

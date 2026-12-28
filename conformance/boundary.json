@@ -356,6 +356,11 @@
       ]
     },
     {
+      "name": "extension-exposed-understated",
+      "search": "deep",
+      "edits": [{"path": ["candidates", 0, "exposed"], "value": 2}]
+    },
+    {
       "name": "extended-trials-dropped",
       "search": "deep",
       "edits": [{"path": ["boundary", "extended", 0], "remove": true}]
@@ -390,6 +395,11 @@
         {"path": ["boundary", "exposed"], "value": 8},
         {"path": ["boundary", "omitted", "incompatible"], "value": 4}
       ]
+    },
+    {
+      "name": "evidence-trial-as-list",
+      "search": "full",
+      "edits": [{"path": ["candidates", 0, "evidence", 0, "trial"], "value": [1]}]
     }
   ]
 }

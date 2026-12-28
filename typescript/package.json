@@ -21,7 +21,7 @@
     "dist/src"
   ],
   "scripts": {
-    "build": "node -e \"require('node:fs').rmSync('dist',{recursive:true,force:true})\" && tsc -p tsconfig.json && node -e \"require('node:fs').copyFileSync('../python/perturb/report.html','dist/src/report.html')\"",
+    "build": "node -e \"require('node:fs').rmSync('dist',{recursive:true,force:true})\" && tsc -p tsconfig.json && node -e \"for (const f of ['report.html','explore.html']) require('node:fs').copyFileSync('../python/perturb/'+f,'dist/src/'+f)\"",
     "test": "node --test --test-timeout=60000 --test-reporter=dot \"dist/test/*.test.js\""
   },
   "devDependencies": {

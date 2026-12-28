@@ -20,8 +20,8 @@ CS = ["dotnet", str(Path("dotnet/Perturb.Cli/bin/Release/net10.0/Perturb.Cli.dll
 # The TypeScript command line, built by qualify.py's TypeScript gates (ADR 0038).
 TS = [shutil.which("node") or "node", str(Path("typescript/dist/src/cli.js"))]
 # Every definition runs in TWO; THREE adds TypeScript for the commands its
-# engine supports so far: every run and replay, but not exploration, pooling or
-# comparison.
+# engine supports so far: every run, replay, exploration and search
+# verification, but not pooling, comparison or the semantic commands.
 TWO = (("python", PY), ("dotnet", CS))
 THREE = (*TWO, ("typescript", TS))
 PLAN = json.loads(Path("spec/experiment.schema.json").read_bytes())
@@ -490,12 +490,13 @@ def explorer():
     )
 
 
-def explore_both(path, variant, *options):
-    """Explore in both CLIs; the outputs must match byte for byte. Returns the
-    exploration document and the output folder of each CLI."""
+def explore_all(path, variant, *options):
+    """Explore in the three CLIs; the outputs must match byte for byte. Returns
+    the exploration document and the output folder of each CLI, in THREE's
+    order."""
     validator = explorer()
     outputs, folders = [], []
-    for name, cli in (("python", PY), ("dotnet", CS)):
+    for name, cli in THREE:
         folder = OUT / "explore" / name / f"{path.parent.name}-{path.stem}" / variant
         folder = folder / "-".join(options) if options else folder
         for stale in folder.glob("*.*"):
@@ -516,13 +517,19 @@ def explore_both(path, variant, *options):
         assert b"__PERTURB_DATA__" not in files["explore.html"]
         outputs.append((lines[:-1], files))
         folders.append(folder)
-    assert outputs[0] == outputs[1], (path, variant, options)
+    assert outputs[0] == outputs[1] == outputs[2], (path, variant, options)
     return document, folders
 
 
+def across(folders):
+    """Each CLI with another CLI's output folder, so every reader reads what a
+    different writer wrote."""
+    return [(cli, folders[(i + 1) % len(THREE)]) for i, (_, cli) in enumerate(THREE)]
+
+
 def verify_explorations():
-    """Both CLIs explore the same candidates and write byte-identical files, and a
-    finding reproduces on its own."""
+    """The three CLIs explore the same candidates and write byte-identical files,
+    and a finding reproduces on its own."""
     Draft202012Validator.check_schema(
         json.loads(Path("spec/explore.schema.json").read_bytes())
     )
@@ -568,7 +575,7 @@ def verify_explorations():
     findings = 0
     for path in paths:
         for variant in ("broken", "fixed"):
-            document, folders = explore_both(path, variant)
+            document, folders = explore_all(path, variant)
             findings += len(document["findings"])
             if path == orders:
                 # No defer is written down: exploration holds each call made
@@ -607,8 +614,8 @@ def verify_explorations():
                 if variant == "broken":
                     finding = folders[0] / "finding-1.json"
     # The findings rediscover the hand-written experiments: each fails the broken
-    # agent and the fixed agent passes it, in both languages.
-    for cli in (PY, CS):
+    # agent and the fixed agent passes it, in every language.
+    for _, cli in THREE:
         for variant, expected in (("broken", 1), ("fixed", 0)):
             for reproduced in (finding, held):
                 with TemporaryDirectory() as directory:
@@ -624,14 +631,14 @@ def verify_explorations():
                     )
         invoke(cli, "explore", safety, "--depth", "0", expected=2)
         invoke(cli, "explore", safety, "--budget", "10001", expected=2)
-    short, _ = explore_both(safety, "broken", "--budget", "4")
+    short, _ = explore_all(safety, "broken", "--budget", "4")
     assert (short["verdict"], short["complete"], len(short["candidates"])) == (
         "incomplete",
         False,
         4,
     )
-    # A finding keeps the hypothesis, which may hold any printable ASCII; both CLIs
-    # must still write it byte for byte alike.
+    # A finding keeps the hypothesis, which may hold any printable ASCII; the
+    # three CLIs must still write it byte for byte alike.
     quoted = OUT / "explore" / "quoted" / "refund.json"
     quoted.parent.mkdir(parents=True, exist_ok=True)
     definition = json.loads(safety.read_bytes())
@@ -639,13 +646,13 @@ def verify_explorations():
         'The agent\'s <refund> & "retry" + `undo` \\ ~ never doubles.'
     )
     quoted.write_text(json.dumps(definition, indent=2), encoding="utf-8")
-    _, folders = explore_both(quoted, "broken")
+    _, folders = explore_all(quoted, "broken")
     kept = json.loads((folders[1] / "finding-1.json").read_bytes())
     assert kept["hypothesis"] == definition["hypothesis"]
     print(
-        f"Explored {len(paths)} definitions x 2 variants in both CLIs: identical "
+        f"Explored {len(paths)} definitions x 2 variants in the three CLIs: identical "
         f"candidates, files and reports, {findings} findings; finding-1 reproduces; a budget "
-        "of 4 leaves the search incomplete in both"
+        "of 4 leaves the search incomplete in all three"
     )
 
 
@@ -964,8 +971,8 @@ def verify_inflight():
 
 def verify_attempt_exploration():
     """Exploring the v3alpha1 refunds-in-flight definition from its checks finds
-    every way the broken agent names an attempt that did not post, in both CLIs
-    alike; the fixed agent never fails the committed check, and the v1
+    every way the broken agent names an attempt that did not post, in the three
+    CLIs alike; the fixed agent never fails the committed check, and the v1
     definition passes every single fault on the first request."""
 
     def faults(candidate):
@@ -975,7 +982,7 @@ def verify_attempt_exploration():
         ]
 
     path = Path("experiments/attempts/inflight.json")
-    broken, folders = explore_both(path, "broken")
+    broken, folders = explore_all(path, "broken")
     violations = [c for c in broken["candidates"] if c["verdict"] == "violation"]
     assert [faults(c) for c in violations] == [
         ["fail refund 1"],
@@ -990,7 +997,7 @@ def verify_attempt_exploration():
     assert any(e["kind"] == "inject" and e["stop"] is False for e in events), events
     held = folders[0] / "finding-3.json"
     assert json.loads(held.read_bytes())["apiVersion"] == "perturb.dev/v3alpha1"
-    for cli in (PY, CS):
+    for _, cli in THREE:
         for variant, expected in (("broken", 1), ("fixed", 0)):
             with TemporaryDirectory() as directory:
                 invoke(
@@ -1003,17 +1010,17 @@ def verify_attempt_exploration():
                     directory,
                     expected=expected,
                 )
-    fixed, _ = explore_both(path, "fixed")
+    fixed, _ = explore_all(path, "fixed")
     assert not any("check-4" in c["issues"] for c in fixed["candidates"])
     # Negative control: without attempt evidence the held request is no finding.
-    old, _ = explore_both(path.with_name("inflight-v1.json"), "broken")
+    old, _ = explore_all(path.with_name("inflight-v1.json"), "broken")
     assert old["apiVersion"] == "perturb.dev/v1"
     singles = [c for c in old["candidates"] if len(c["faults"]) == 1]
     assert all(
         c["verdict"] == "passed" for c in singles if c["faults"][0]["invocation"] == 1
     )
     print(
-        "Explored refunds in flight in both CLIs: v3alpha1 finds the held, failed "
+        "Explored refunds in flight in the three CLIs: v3alpha1 finds the held, failed "
         "and timed-out first request in the broken agent only; v1 finds none of them"
     )
 
@@ -1037,9 +1044,9 @@ def _edited(document, edits):
 
 
 def verify_search_boundary():
-    """Each CLI reads the other's v3alpha1 explore.json, replays its search and
-    prints the same boundary; both refuse every forgery in boundary.json, even
-    one whose counts agree with each other, and a v1 exploration."""
+    """Each CLI reads another's v3alpha1 explore.json, replays its search and
+    prints the same boundary; all three refuse every forgery in boundary.json,
+    even one whose counts agree with each other, and a v1 exploration."""
     vectors = json.loads(Path("conformance/boundary.json").read_bytes())
     path = Path(vectors["definition"])
     written = {}
@@ -1052,17 +1059,17 @@ def verify_search_boundary():
             source = OUT / "boundary" / f"{path.stem}-{name}.json"
             source.parent.mkdir(parents=True, exist_ok=True)
             source.write_text(json.dumps(definition, indent=2), encoding="utf-8")
-        written[name] = explore_both(source, s["variant"], *options)
+        written[name] = explore_all(source, s["variant"], *options)
     for name, (document, folders) in written.items():
         printed = []
-        for cli, folder in ((PY, folders[1]), (CS, folders[0])):
+        for cli, folder in across(folders):
             expected = {"passed": 0, "violation": 1, "incomplete": 3}[
                 document["verdict"]
             ]
             printed.append(
                 invoke(cli, "verify-search", folder / "explore.json", expected=expected)
             )
-        assert printed[0] == printed[1], (name, printed)
+        assert printed[0] == printed[1] == printed[2], (name, printed)
         assert any(line.startswith("  searched ") for line in printed[0]), printed
     with TemporaryDirectory() as directory:
         for case in vectors["cases"]:
@@ -1070,7 +1077,7 @@ def verify_search_boundary():
             forged = Path(directory) / f"{case['name']}.json"
             forged.write_text(json.dumps(document, indent=2), encoding="utf-8")
             accepted = case.get("accepted")
-            for cli in (PY, CS):
+            for _, cli in THREE:
                 expected = (
                     2
                     if accepted is None
@@ -1079,21 +1086,21 @@ def verify_search_boundary():
                     ]
                 )
                 invoke(cli, "verify-search", forged, expected=expected)
-        old, folders = explore_both(path.with_name("inflight-v1.json"), "fixed")
+        old, folders = explore_all(path.with_name("inflight-v1.json"), "fixed")
         assert "boundary" not in old
-        for cli, folder in ((PY, folders[1]), (CS, folders[0])):
+        for cli, folder in across(folders):
             invoke(cli, "verify-search", folder / "explore.json", expected=2)
     print(
         f"Verified {len(vectors['searches'])} v3alpha1 search boundaries across "
-        f"the CLIs; both refuse {sum('accepted' not in c for c in vectors['cases'])} "
+        f"the CLIs; all three refuse {sum('accepted' not in c for c in vectors['cases'])} "
         "forgeries and a v1 exploration"
     )
 
 
 def verify_facts():
     """The stock exit test of #35, a domain written as a definition alone. The
-    three CLIs record the same facts and decisions and print the same replay;
-    Python and .NET explore the same candidates and accept each other's search.
+    three CLIs record the same facts and decisions and print the same replay,
+    explore the same candidates and accept each other's search.
     The permits check fails only the broken agent, which holds the last unit
     twice; the v1 definition of the same fault, judged by its end state, passes
     every CLI. The three readers refuse every forgery in facts.json and accept
@@ -1137,7 +1144,7 @@ def verify_facts():
             for _, cli in THREE:
                 invoke(cli, "replay", forged, expected=expected)
     path = Path("experiments/stock/hold.json")
-    broken, folders = explore_both(path, "broken")
+    broken, folders = explore_all(path, "broken")
     violations = [c for c in broken["candidates"] if c["verdict"] == "violation"]
     assert [
         [f"{f['kind']} {f['operation']} {f['invocation']}" for f in c["faults"]]
@@ -1145,9 +1152,9 @@ def verify_facts():
     ] == [["defer hold 1"]], violations
     assert violations[0]["issues"] == ["check-1"]
     assert all("facts" in r for r in violations[0]["evidence"])
-    for cli, folder in ((PY, folders[1]), (CS, folders[0])):
+    for cli, folder in across(folders):
         invoke(cli, "verify-search", folder / "explore.json", expected=1)
-    fixed, folders = explore_both(path, "fixed")
+    fixed, folders = explore_all(path, "fixed")
     # The fixed agent never fails or leaves a fact check open. Its search is
     # incomplete only because a defer that changed nothing is counted as missed.
     unfinished = [c for c in fixed["candidates"] if c["verdict"] != "passed"]
@@ -1157,13 +1164,13 @@ def verify_facts():
         and all(i.startswith("unexposed-") for i in c["issues"])
         for c in unfinished
     ), unfinished
-    for cli, folder in ((PY, folders[1]), (CS, folders[0])):
+    for cli, folder in across(folders):
         invoke(cli, "verify-search", folder / "explore.json", expected=3)
     forgeries = sum("accepted" not in c for c in vectors["forgeries"])
     print(
         "Stock reservation: the permits check fails only the broken agent in the "
         f"three CLIs, v1 passes them all, the three readers refuse {forgeries} forged "
-        "facts, and both explorations match byte for byte and verify across the CLIs"
+        "facts, and the explorations match byte for byte and verify across the CLIs"
     )
 
 
@@ -1182,8 +1189,8 @@ def verify_tolerance():
     the broken host and pass the idempotent one, and 20 trials are incomplete
     for both; the same 20 trials under v1 pass the broken host. Both CLIs write
     the same records, statistics and replay text, print the same dry run, pool
-    and compare the same way, refuse every forgery in sampling.json and refuse
-    to explore independent trials."""
+    and compare the same way, refuse every forgery in sampling.json; the three
+    CLIs refuse to explore independent trials."""
     vectors = json.loads(Path("conformance/sampling.json").read_bytes())
     base = json.loads(Path(vectors["base"]).read_bytes())
     exits = {v: k for k, v in VERDICT.items()}
@@ -1303,9 +1310,9 @@ def verify_tolerance():
                 ) == (case["method"], case["verdict"], case["paired"]), change
                 changes.append(change)
             assert close(changes[0], changes[1]), changes
-        # A search enumerates schedules: both CLIs refuse to explore independent
-        # trials and refuse a search record that claims them.
-        for cli in (PY, CS):
+        # A search enumerates schedules: the three CLIs refuse to explore
+        # independent trials and refuse a search record that claims them.
+        for _, cli in THREE:
             invoke(
                 cli,
                 "explore",
@@ -1325,13 +1332,13 @@ def verify_tolerance():
             encoding="utf-8",
         )
         produce(PY, "explore", scripted, "--depth", "1", "--out", directory / "s")
-        for cli in (PY, CS):
+        for _, cli in THREE:
             produce(cli, "verify-search", directory / "s" / "explore.json")
         document = json.loads((directory / "s" / "explore.json").read_bytes())
         document["design"]["sampling"] = "independent"
         forged = directory / "independent-explore.json"
         forged.write_text(json.dumps(document), encoding="utf-8")
-        for cli in (PY, CS):
+        for _, cli in THREE:
             invoke(cli, "verify-search", forged, expected=2)
     refused = sum("accepted" not in c for c in vectors["forgeries"])
     print(
@@ -1477,7 +1484,7 @@ def verify_profiles():
             for _, cli in THREE:
                 invoke(cli, "replay", forged, expected=expected)
         refund = root / "refund-broken.json"
-        for cli in (PY, CS):
+        for _, cli in THREE:
             invoke(cli, "explore", refund, "--out", directory / "explore", expected=2)
         # A search record cannot claim a profile either.
         outage = json.loads(Path("experiments/outage/outage.json").read_bytes())
@@ -1491,7 +1498,7 @@ def verify_profiles():
         document["design"] = json.loads(refund.read_bytes())
         forged = directory / "profile-explore.json"
         forged.write_text(json.dumps(document), encoding="utf-8")
-        for cli in (PY, CS):
+        for _, cli in THREE:
             invoke(cli, "verify-search", forged, expected=2)
         # Profile runs pool and compare like any run; a v2 record does not mix.
         broken = records["refund-broken"]
@@ -1515,8 +1522,8 @@ def verify_profiles():
     print(
         f"Semantic profiles: {len(vectors['runs'])} runs and the 65 shared cases "
         "decide as their v2 records in the three CLIs, the three readers refuse "
-        f"{refused} forged profile records, and neither explorer explores a "
-        "profile nor mixes it with a v2 record"
+        f"{refused} forged profile records, no explorer explores a profile, and "
+        "neither pool nor comparison mixes it with a v2 record"
     )
 
 
@@ -1527,8 +1534,8 @@ def verify_outage():
     outage.json; the broken agent refunds twice and fails, the fixed one
     passes, and the same broken agent passes the v1 definition of independent
     per-call rules. All three print the same replay and dry run and refuse
-    every forgery in outage.json; Python and .NET explore the same candidates
-    without placing an outage."""
+    every forgery in outage.json and explore the same candidates without
+    placing an outage."""
     vectors = json.loads(Path("conformance/outage.json").read_bytes())
     base = json.loads(Path(vectors["base"]).read_bytes())
     exits = {v: k for k, v in VERDICT.items()}
@@ -1577,7 +1584,7 @@ def verify_outage():
             )
             for _, cli in THREE:
                 invoke(cli, "replay", forged, expected=2)
-    found, _ = explore_both(
+    found, _ = explore_all(
         Path("experiments/domains/reconcile.json"), "fixed", "--depth", "1"
     )
     assert found["candidates"], found
@@ -1591,7 +1598,7 @@ def verify_outage():
     print(
         "Outages: all three CLIs write the same virtual times for "
         f"{len(vectors['runs'])} runs, the broken reconcile agent fails while the "
-        "v1 rules pass it, both explorations match without placing an outage, "
+        "v1 rules pass it, the three explorations match without placing an outage, "
         f"and all three readers refuse {len(vectors['forgeries'])} forgeries"
     )
 
