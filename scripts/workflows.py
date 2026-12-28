@@ -2,9 +2,10 @@
 
 A duplicate key silently replaces the earlier value, as when two jobs merge into one.
 The hosted CI matrix must run the jobs that scripts/scope.py chooses, every job of
-scripts/qualify.py unless a change is documentation only, and those jobs, with the
-job that checks the agent host shards' records together, must run every gate of a
-full qualification.
+scripts/qualify.py on every system unless a change is documentation only, and those
+jobs, with the job that checks the agent host shards' records together, must run
+every gate of a full qualification. So must qualify.py's groups, which run every
+job on macOS and gather the host shards themselves.
 """
 
 import sys
@@ -12,14 +13,13 @@ from pathlib import Path
 
 import scope
 import yaml
-from qualify import JOBS, gates
+from qualify import GROUPS, JOBS, gates
 
 ROOT = Path(__file__).resolve().parents[1]
-# The job first, so that the matrix creates the longest jobs first on every system.
-MATRIX = {
-    "job": "${{ fromJSON(needs.changes.outputs.jobs) }}",
-    "os": "${{ fromJSON(needs.changes.outputs.os) }}",
-}
+MATRIX = "${{ fromJSON(needs.changes.outputs.matrix) }}"
+HOSTS = {"os": "${{ fromJSON(needs.changes.outputs.hosts) }}"}
+# The jobs that end with checks: checks, and the group that runs it last.
+CHECKSUMS = "endsWith(matrix.job, 'checks')"
 GATHER = scope.GATHER
 
 
@@ -40,11 +40,12 @@ def _mapping(loader: Strict, node: yaml.MappingNode) -> dict[object, object]:
 Strict.add_constructor(yaml.resolver.BaseResolver.DEFAULT_MAPPING_TAG, _mapping)
 
 
-def uncovered():
+def uncovered(grouped=False):
     """The gates of a full run that the jobs do not run, whole or in all parts:
     all three parts of adapters.py, the hosts in shards 1/N to N/N that the
     gathering job then checks together, and mutations.py's Python part and C#
-    shards 1/N to N/N."""
+    shards 1/N to N/N. ``grouped`` checks the groups, which must gather the
+    shards themselves, instead of the jobs and the gathering job."""
 
     def key(gate):
         return (gate,) if isinstance(gate, str) else tuple(map(str, gate))
@@ -55,8 +56,9 @@ def uncovered():
             f"{k}/{count}" for k in range(1, count + 1)
         )
 
-    ran = {key(g) for job in JOBS for g in gates(job)}
-    ran |= {key(g) for g in gates(gather=True)}
+    ran = {key(g) for job in (GROUPS if grouped else JOBS) for g in gates(job)}
+    if not grouped:
+        ran |= {key(g) for g in gates(gather=True)}
     missing = []
     for gate in map(key, gates()):
         if gate in ran:
@@ -80,8 +82,9 @@ def uncovered():
 
 
 def scoped():
-    """What is wrong with the scope of a documentation-only change: a gate that
-    reads documentation outside checks, or a path classified the wrong way."""
+    """What is wrong with the scope of a run: a gate that reads documentation
+    outside checks, a path classified the wrong way, groups that do not hold each
+    job once, or a matrix that does not run each selected job once per system."""
     problems = []
     checks = {" ".join(map(str, g)) for g in gates("checks") if not isinstance(g, str)}
     for reader in scope.READERS:
@@ -104,6 +107,21 @@ def scoped():
     full = list(JOBS)
     if scope.jobs(["README.md", "python/README.md"]) != full or scope.jobs([]) != full:
         problems.append("a code or unread change does not run every job")
+    # Each job once in the groups, which a full run's matrix uses on grouped systems.
+    held = sorted(m for members in GROUPS.values() for m in members)
+    if held != sorted(JOBS) or set(GROUPS) & set(JOBS):
+        problems.append(f"the groups {GROUPS} do not hold each job once")
+    for name, members in GROUPS.items():
+        if "checks" in members and (members[-1], name[-6:]) != ("checks", "checks"):
+            problems.append(f"{name} does not end with checks, whose packages it keeps")
+    systems = [*scope.SYSTEMS, scope.MACOS]
+    for selected in (full, ["checks"]):
+        include = scope.matrix(selected, systems)["include"]
+        for system in systems:
+            names = [e["job"] for e in include if e["os"] == system]
+            ran = sorted(m for n in names for m in GROUPS.get(n, (n,)))
+            if ran != sorted(selected):
+                problems.append(f"{system} runs {ran}, not {selected}")
     return problems
 
 
@@ -125,8 +143,8 @@ def gathered(jobs):
         "scripts/qualify.py --gather" in r for r in runs
     ):
         return f"no {GATHER} job runs qualify.py --gather after the qualify jobs"
-    if (hosts.get("strategy") or {}).get("matrix") != {"os": MATRIX["os"]}:
-        return f"the {GATHER} job does not run on every system of the run"
+    if (hosts.get("strategy") or {}).get("matrix") != HOSTS:
+        return f"the {GATHER} job does not run on the systems that need it"
     if downloads != ["perturb-${{ matrix.os }}-adapter-hosts-*"]:
         return f"the {GATHER} job does not read its system's shards: {downloads}"
     if GATHER not in (jobs.get("qualified") or {}).get("needs", []) or not any(
@@ -150,24 +168,35 @@ def main() -> int:
         if path.name == "ci.yml":
             matrix = jobs["qualify"]["strategy"]["matrix"]
             steps = [step.get("run", "") for step in jobs["changes"]["steps"]]
-            if list(matrix.items()) != list(MATRIX.items()) or not any(
-                "scripts/scope.py" in s for s in steps
-            ):
+            if matrix != MATRIX or not any("scripts/scope.py" in s for s in steps):
                 print(f"ci.yml runs {matrix}, not scope.py's {MATRIX}", file=sys.stderr)
+                return 1
+            sums = [
+                step.get("if")
+                for step in jobs["qualify"].get("steps") or []
+                if step.get("name") == "Package checksums"
+            ]
+            if sums != [CHECKSUMS]:
+                print(f"ci.yml prints the checksums if {sums}", file=sys.stderr)
                 return 1
             problem = gathered(jobs)
             if problem:
                 print(f"ci.yml: {problem}", file=sys.stderr)
                 return 1
     missing = uncovered()
-    if missing:
+    grouped = uncovered(grouped=True)
+    if missing or grouped:
         print(f"No qualification job runs {missing}", file=sys.stderr)
+        print(f"No group of jobs runs {grouped}", file=sys.stderr)
         return 1
     problems = scoped()
     if problems:
-        print(f"Wrong documentation scope: {problems}", file=sys.stderr)
+        print(f"Wrong scope: {problems}", file=sys.stderr)
         return 1
-    print(f"The {len(JOBS)} qualification jobs run every gate")
+    print(
+        f"The {len(JOBS)} qualification jobs, and their {len(GROUPS)} groups, "
+        "run every gate"
+    )
     return 0
 
 

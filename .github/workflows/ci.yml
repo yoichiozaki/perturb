@@ -24,7 +24,8 @@ jobs:
   # checks job, which holds every gate that reads documentation; anything else runs every job. A push's
   # change set runs from the last commit on main that passed every job, so the scope needs `actions: read`. Pull
   # requests run Windows and Linux. Pushes to main and manual runs add macOS, whose minutes cost the most,
-  # so every commit on main has a three-OS result; scripts/cloud.py starts manual runs without it.
+  # so every commit on main has a three-OS result; scripts/cloud.py starts manual runs without it. macOS runs
+  # every job as qualify.py's four groups, because an account runs at most five macOS jobs at once.
   changes:
     if: vars.PERTURB_HOSTED_CI == 'true'
     runs-on: ubuntu-latest
@@ -33,8 +34,8 @@ jobs:
       contents: read
       actions: read
     outputs:
-      jobs: ${{ steps.scope.outputs.jobs }}
-      os: ${{ steps.scope.outputs.os }}
+      matrix: ${{ steps.scope.outputs.matrix }}
+      hosts: ${{ steps.scope.outputs.hosts }}
       full: ${{ steps.scope.outputs.full }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -55,22 +56,18 @@ jobs:
     name: qualify (${{ matrix.os }}, ${{ matrix.job }})
     strategy:
       fail-fast: false
-      matrix:
-        # The jobs of scripts/qualify.py, which together run every gate: adapter-hosts-1 and -2,
-        # mutations-dotnet-1 to -4, adapter-mutations, compare, checks, adapter-tests and mutations-python;
-        # the hosts job below then checks the host shards' records together. scripts/workflows.py
-        # requires scope.py's full list to be exactly qualify.py's JOBS. Run as one job, the Windows gates
-        # took 68 minutes, two thirds of them in mutation testing. The job comes first, so the jobs are
-        # created longest first on every system.
-        job: ${{ fromJSON(needs.changes.outputs.jobs) }}
-        os: ${{ fromJSON(needs.changes.outputs.os) }}
+      # The jobs of scripts/qualify.py, which together run every gate: adapter-hosts-1 and -2,
+      # mutations-dotnet-1 to -4, adapter-mutations, compare, checks, adapter-tests and mutations-python;
+      # the hosts job below then checks the host shards' records together. On macOS the same jobs run as
+      # qualify.py's groups, whose first gathers the host shards itself. scripts/workflows.py requires
+      # scope.py's full matrix to hold every job on every system exactly once. Run as one job, the Windows
+      # gates took 68 minutes, two thirds of them in mutation testing. The longest jobs are created first.
+      matrix: ${{ fromJSON(needs.changes.outputs.matrix) }}
     runs-on: ${{ matrix.os }}
     timeout-minutes: 45
     env:
-      # Scratch trees the mutation gates run side by side: a pytest run uses one core, a dotnet test several.
-      # In adapter-mutations the C# half ended three minutes before the Python half with two each.
-      PERTURB_JOBS: ${{ matrix.job == 'mutations-python' && '4' || matrix.job == 'adapter-mutations' && '3' || '2' }}
       # Lines reach the log when they are printed, so its timestamps show where a job spends its time.
+      # qualify.py sets each job's scratch trees for the mutation gates (PERTURB_JOBS).
       PYTHONUNBUFFERED: '1'
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -92,8 +89,9 @@ jobs:
           cache-dependency-path: '**/packages.lock.json'
       # Every gate lives in one script so local, WSL and hosted runs execute the same steps.
       - run: python scripts/qualify.py --job ${{ matrix.job }}
+      # The packages that checks built, which on macOS runs last in a group whose name ends with it.
       - name: Package checksums
-        if: matrix.job == 'checks'
+        if: endsWith(matrix.job, 'checks')
         run: python -c "import hashlib, pathlib; [print(hashlib.sha256(p.read_bytes()).hexdigest(), p.name) for p in sorted(pathlib.Path('dist').iterdir())]"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: always() && (contains(fromJSON('["checks", "compare"]'), matrix.job) || startsWith(matrix.job, 'adapter-'))
@@ -110,7 +108,8 @@ jobs:
             artifacts/integrations/
   # What the agent host runs of both adapter-hosts shards show together, checked on the system that ran them
   # from the records the shards uploaded: every run once, on this commit. Each shard already checked its own
-  # runs, so this job needs Python and the core only. It runs when every qualify job passed.
+  # runs, so this job needs Python and the core only. It runs when every qualify job passed, on the systems
+  # that ran the shards as separate jobs.
   hosts:
     if: vars.PERTURB_HOSTED_CI == 'true' && needs.changes.outputs.full == 'true'
     needs: [changes, qualify]
@@ -118,7 +117,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: ${{ fromJSON(needs.changes.outputs.os) }}
+        os: ${{ fromJSON(needs.changes.outputs.hosts) }}
     runs-on: ${{ matrix.os }}
     timeout-minutes: 15
     env:

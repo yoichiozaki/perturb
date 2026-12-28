@@ -2,7 +2,8 @@
 
 Usage: python scripts/scope.py >> "$GITHUB_OUTPUT"
 Reads the event from the environment that .github/workflows/ci.yml sets (EVENT,
-BASE, HEAD, MACOS, GITHUB_REPOSITORY) and prints the outputs jobs, os and full.
+BASE, HEAD, MACOS, GITHUB_REPOSITORY) and prints the outputs matrix (the qualify
+jobs and their systems), hosts (the systems of the hosts job) and full.
 
 A change set that touches only documentation runs the checks job alone, because it
 holds every gate that reads documentation: the live tables of the README and
@@ -19,10 +20,13 @@ import os
 import subprocess
 import sys
 
-from qualify import JOBS
+from qualify import GROUPS, JOBS
 
 SYSTEMS = ["windows-latest", "ubuntu-latest"]
 MACOS = "macos-latest"
+# Systems that run every job as qualify.py's GROUPS, which gather the host shards'
+# records themselves; the other systems run each job alone and a hosts job.
+GROUPED = (MACOS,)
 # The compare API lists at most this many files; a longer list may be cut short.
 LISTED = 300
 # Push runs on main searched for the last one that passed every job.
@@ -54,6 +58,19 @@ def jobs(paths):
     if paths and all(map(documentation, paths)):
         return ["checks"]
     return list(JOBS)
+
+
+def matrix(selected, systems):
+    """The qualify jobs of a run, as a matrix of (os, job) entries: every job of
+    ``selected`` on every system, longest first, except that a grouped system runs
+    every job as the groups. The groups come first: macOS runners are the scarcest."""
+    full = selected == list(JOBS)
+    grouped = [s for s in systems if full and s in GROUPED]
+    include = [{"os": s, "job": g} for g in GROUPS for s in grouped]
+    include += [
+        {"os": s, "job": j} for j in selected for s in systems if s not in grouped
+    ]
+    return {"include": include}
 
 
 def api(path):
@@ -137,8 +154,8 @@ def main():
         else f"a {event} run without a readable base"
     )
     print(f"scope: {reason}: {selected} on {systems}", file=sys.stderr)
-    print(f"jobs={json.dumps(selected)}")
-    print(f"os={json.dumps(systems)}")
+    print(f"matrix={json.dumps(matrix(selected, systems))}")
+    print(f"hosts={json.dumps([s for s in systems if s not in GROUPED])}")
     print(f"full={str(full).lower()}")
     return 0
 
