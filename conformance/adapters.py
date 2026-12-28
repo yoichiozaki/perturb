@@ -568,18 +568,25 @@ def agents(with_tests=True):
             return record
 
         # The model-outage runs spend most of their time in SDK retry backoff, so
-        # they all start at once; the explorations follow, and the short runs fill
-        # the remaining workers.
+        # they have workers of their own, while the others keep the cores busy:
+        # the explorations first, then the short runs. With one pool of 16, the
+        # fifty-odd outage runs took every worker for the first two minutes.
         runs.sort(key=lambda key: (key[0] != "model-outage", key[0] != SAFETY))
-        waiting = sum(key[0] == "model-outage" for key in runs)
+        waiting = [key for key in runs if key[0] == "model-outage"]
+        busy = [key for key in runs if key[0] != "model-outage"]
         served = {}
         transcripts = {}
         seconds = {}
-        workers = min(waiting + 4, 16)
+        workers = (max(min(len(waiting), 8), 1), 12)
         begun = time.monotonic()
-        with ThreadPoolExecutor(max_workers=workers) as pool:
-            records = dict(zip(runs, pool.map(launch, runs), strict=True))
-        timings(seconds, time.monotonic() - begun, workers)
+        with (
+            ThreadPoolExecutor(max_workers=workers[0]) as sleepers,
+            ThreadPoolExecutor(max_workers=workers[1]) as pool,
+        ):
+            futures = {key: sleepers.submit(launch, key) for key in waiting}
+            futures |= {key: pool.submit(launch, key) for key in busy}
+            records = {key: futures[key].result() for key in runs}
+        timings(seconds, time.monotonic() - begun, " + ".join(map(str, workers)))
         # The operations of the MCP hosts come from the server's annotations, and
         # their fingerprint is the function-tool host's, also for the server
         # error, which only the MCP hosts run. The A2A hosts register the function
