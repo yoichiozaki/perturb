@@ -61,37 +61,30 @@ public sealed class A2AWireTests
     // The conformance file's agents: a served task, a stream of the streamed results, or an empty result, with each
     // message to the refunds agent counted. With remote "error", every message gets the file's JSON-RPC failure, and
     // with an answer, every message gets that text, as an event stream for a streaming message.
-    private sealed class Server(List<string> ledger, List<JsonNode?> sent, string? remote = null, string? answer = null)
+    private sealed class Server(List<string> ledger, List<JsonElement?> sent, string? remote = null, string? answer = null)
         : HttpMessageHandler
     {
         protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request,
             CancellationToken cancellationToken)
         {
-            JsonNode? message;
+            JsonElement? message;
             try
             {
-                message = JsonNode.Parse(await request.Content!.ReadAsStringAsync(cancellationToken),
-                    documentOptions: new JsonDocumentOptions { MaxDepth = 2048 });
+                using var document = JsonDocument.Parse(await request.Content!.ReadAsStringAsync(cancellationToken),
+                    new JsonDocumentOptions { MaxDepth = 2048 });
+                message = document.RootElement.Clone();
             }
             catch (JsonException)
             {
                 message = null;
             }
             sent.Add(message);
-            string? method;
-            try
-            {
-                method = (message as JsonObject)?["method"]?.GetValue<string>();
-            }
-            catch (InvalidOperationException)
-            {
-                // A method that is not Unicode text names nothing.
-                method = null;
-            }
+            // A method that is not Unicode text names nothing, and a property whose name is not is none.
+            var method = Text(Member(message, "method"));
             if (method is "SendMessage" or "SendStreamingMessage" &&
                 request.RequestUri!.AbsolutePath.TrimEnd('/') == "/refunds")
                 ledger.Add("refunded");
-            var id = (message as JsonObject)?["id"];
+            var id = Member(message, "id") is { } stated ? JsonNode.Parse(stated.GetRawText()) : null;
             if (method is "SendMessage" or "SendStreamingMessage" && answer is not null)
                 return new HttpResponseMessage(HttpStatusCode.OK)
                 {
@@ -134,6 +127,37 @@ public sealed class A2AWireTests
                 Content = new StringContent(reply.ToJsonString(), Encoding.UTF8, "application/json"),
             };
         }
+
+        // The last value of the object's property of that name.
+        private static JsonElement? Member(JsonElement? item, string name)
+        {
+            if (item is not { ValueKind: JsonValueKind.Object } found) return null;
+            JsonElement? value = null;
+            foreach (var property in found.EnumerateObject())
+            {
+                try
+                {
+                    if (property.Name == name) value = property.Value;
+                }
+                catch (InvalidOperationException)
+                {
+                }
+            }
+            return value;
+        }
+
+        // A string that is Unicode text, or null.
+        private static string? Text(JsonElement? value)
+        {
+            try
+            {
+                return value is { ValueKind: JsonValueKind.String } text ? text.GetString() : null;
+            }
+            catch (InvalidOperationException)
+            {
+                return null;
+            }
+        }
     }
 
     // Whether the actual JSON is the expected, where a string in angle brackets is a made-up id: a non-empty string,
@@ -173,7 +197,7 @@ public sealed class A2AWireTests
     // What happened to each of the case's later requests: whether the server received it and, when it did not, what
     // the adapter answered.
     private static async Task<List<(bool Sent, int? Status, JsonNode? Result, JsonNode? Error)>> Then(HttpClient http,
-        JsonElement @case, List<JsonNode?> sent, Dictionary<string, string> names, CancellationToken ct)
+        JsonElement @case, List<JsonElement?> sent, Dictionary<string, string> names, CancellationToken ct)
     {
         var seen = new List<(bool, int?, JsonNode?, JsonNode?)>();
         if (!@case.TryGetProperty("then", out var steps)) return seen;
@@ -240,7 +264,7 @@ public sealed class A2AWireTests
             .ToDictionary(p => p.Name, p => Kind(p.Value.GetString()!));
         var fault = @case.GetProperty("fault");
         var ledger = new List<string>();
-        var sent = new List<JsonNode?>();
+        var sent = new List<JsonElement?>();
         var seen = new Dictionary<string, object?>();
         var then = new List<(bool Sent, int? Status, JsonNode? Result, JsonNode? Error)>();
         var run = await Execute(new Fault(fault.GetProperty("operation").GetString()!,
@@ -257,7 +281,12 @@ public sealed class A2AWireTests
                     {
                         ["lookup_order"] = (_, _) => JsonNode.Parse(answer.GetRawText()),
                     }
-                    : null;
+                    : @case.TryGetProperty("echo", out var echo) && echo.GetBoolean()
+                        ? new Dictionary<string, Func<string, JsonElement, JsonNode?>>
+                        {
+                            ["lookup_order"] = (_, given) => JsonNode.Parse(given.GetRawText()),
+                        }
+                        : null;
                 var remote = @case.TryGetProperty("remote", out var mode) ? mode.GetString() : null;
                 var text = @case.TryGetProperty("answer", out var pieces) ? Pieces(pieces) : null;
                 using var http = new HttpClient(new A2AWireHandler(trial, new Server(ledger, sent, remote, text), Agents,
@@ -443,7 +472,7 @@ public sealed class A2AWireTests
         var operations = Fixture.GetProperty("operations").EnumerateObject()
             .ToDictionary(p => p.Name, p => Kind(p.Value.GetString()!));
         var ledger = new List<string>();
-        var messages = new List<JsonNode?>();
+        var messages = new List<JsonElement?>();
         var replies = new List<string>();
         var run = await Execute(faults, operations, async (trial, ct) =>
         {

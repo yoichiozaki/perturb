@@ -19,6 +19,7 @@ import asyncio
 import importlib
 import inspect
 import json
+import math
 from collections.abc import Callable, Iterable, Mapping
 from contextvars import ContextVar
 from types import TracebackType
@@ -209,6 +210,16 @@ class WireTransport(Generic[Req, Resp]):
     passes unobserved. A tool call's response is read whole before it is
     returned, so a write's commit probe runs after the server has answered.
 
+    A request is read as both SDKs read it: a POST whose body is UTF-8 without a
+    byte order mark, any byte that is not UTF-8 standing for a lone surrogate,
+    JSON without NaN or Infinity, nested at most 64 arrays and objects deep,
+    the last value of a repeated property counting in the place of its first,
+    as a fixture also gets the arguments. Any other body passes unobserved. A
+    tool call that both SDKs could not write back, one with a string that is
+    not Unicode text, an integer of more than 4300 digits or a number past the
+    largest double, counting the values that a repeated property hides, ends
+    the arm as Infrastructure Error too.
+
     Faults act on the HTTP exchange, so the client's own transport, session and
     error handling run. ``fail``, and any custom kind that fails, does not send
     the request and answers 500, as a failing server or gateway does.
@@ -265,6 +276,14 @@ class WireTransport(Generic[Req, Resp]):
             raise self._port.defect(
                 ValueError("A JSON-RPC batch that calls a tool is not supported")
             )
+        if call == "unwritable":
+            raise self._port.defect(
+                ValueError(
+                    "An MCP tool call must hold only Unicode text, integers of at "
+                    "most 4300 digits and finite numbers, which both SDKs can "
+                    "write back; this one does not"
+                )
+            )
         rpc_id, name, arguments = call
         capability = self._session.operations.get(name)
         if capability is None:
@@ -304,8 +323,10 @@ class WireTransport(Generic[Req, Resp]):
         finally:
             _CALLING.reset(token)
         if flight.lost is not None:
+            # The answer is built before the injection is recorded applied.
+            gone = _library(request).Response(404, request=request)
             self._session.expose(*flight.lost, True)
-            return cast(Resp, _library(request).Response(404, request=request))
+            return cast(Resp, gone)
         return response
 
     async def _dispatch(
@@ -376,31 +397,151 @@ class WireTransport(Generic[Req, Resp]):
 
 async def _tool_call(
     request: Any,
-) -> tuple[object, str, dict[str, Any]] | Literal["batch"] | None:
-    """The id, tool name and arguments of a ``tools/call`` request, or None."""
-    if getattr(request, "method", None) != "POST":
-        return None
-    try:
-        message = json.loads(await request.aread())
-    except ValueError:
-        return None
+) -> tuple[object, str, dict[str, Any]] | Literal["batch", "unwritable"] | None:
+    """The id, tool name and arguments of a ``tools/call`` request, or None;
+    "unwritable" marks one that both SDKs could not write back in an answer."""
+    message = await _body(request)
     if isinstance(message, list):
-        calls = any(
-            isinstance(m, Mapping) and m.get("method") == "tools/call" for m in message
-        )
+        calls = any(_method(m) == "tools/call" for m in message)
         return "batch" if calls else None
-    if not isinstance(message, Mapping) or message.get("method") != "tools/call":
+    if not isinstance(message, Mapping) or _method(message) != "tools/call":
         return None
     params = message.get("params")
     name = params.get("name") if isinstance(params, Mapping) else None
     if "id" not in message or not isinstance(name, str):
         return None
-    arguments = params.get("arguments") if isinstance(params, Mapping) else None
+    if not _writable(message):
+        return "unwritable"
+    arguments = cast(Mapping[str, Any], params).get("arguments")
     return (
         message["id"],
         name,
         dict(arguments) if isinstance(arguments, Mapping) else {},
     )
+
+
+def _method(message: object) -> str | None:
+    """The method of a JSON-RPC request, when it is a string."""
+    method = message.get("method") if isinstance(message, Mapping) else None
+    return method if isinstance(method, str) else None
+
+
+async def _body(request: Any) -> object:
+    """The JSON body of a POST request, read as .NET reads it: UTF-8 without a
+    byte order mark, any byte that is not UTF-8 standing for a lone surrogate,
+    without NaN or Infinity, at most ``_DEPTH`` deep, the last value of a repeated
+    property counting; otherwise None."""
+    if getattr(request, "method", None) != "POST":
+        return None
+    try:
+        body = json.loads(
+            (await request.aread()).decode("utf-8", "surrogateescape"),
+            object_pairs_hook=_object,
+            parse_constant=_constant,
+            parse_int=_integer,
+            parse_float=_real,
+        )
+    except (ValueError, RecursionError):
+        return None
+    return body if _within(body, _DEPTH) else None
+
+
+def _constant(name: str) -> object:
+    raise ValueError(f"{name} is not JSON")
+
+
+# A request nested deeper than this is not read, in either SDK, as in the A2A
+# adapter.
+_DEPTH = 64
+
+
+class _Object(dict[str, object]):
+    """A JSON object that states a property more than once. Its last value counts,
+    in its first place, as in both SDKs' readers; ``shadowed`` keeps the earlier
+    values, which .NET's reader also checks for depth and writing."""
+
+    __slots__ = ("shadowed",)
+
+    def __init__(self, pairs: list[tuple[str, object]]) -> None:
+        super().__init__(pairs)
+        last = {key: i for i, (key, _) in enumerate(pairs)}
+        self.shadowed = [v for i, (key, v) in enumerate(pairs) if last[key] != i]
+
+
+def _object(pairs: list[tuple[str, object]]) -> dict[str, object]:
+    value = dict(pairs)
+    return value if len(value) == len(pairs) else _Object(pairs)
+
+
+def _stated(item: dict[str, object]) -> Iterable[object]:
+    """Every value that a JSON object states, those that a repeated property hides
+    too."""
+    if isinstance(item, _Object):
+        return [*item.values(), *item.shadowed]
+    return item.values()
+
+
+def _within(value: object, depth: int) -> bool:
+    """Whether the JSON value nests at most ``depth`` arrays and objects, counting
+    the values that a repeated property hides."""
+    pending = [(value, 1)]
+    while pending:
+        item, level = pending.pop()
+        if isinstance(item, dict):
+            children: Iterable[object] = _stated(item)
+        elif isinstance(item, list):
+            children = item
+        else:
+            continue
+        if level > depth:
+            return False
+        pending.extend((child, level + 1) for child in children)
+    return True
+
+
+def _scalars(text: str) -> bool:
+    """Whether the string is Unicode text, without a lone surrogate."""
+    try:
+        text.encode("utf-8")
+    except UnicodeEncodeError:
+        return False
+    return True
+
+
+class _Unwritable:
+    """A number of a request that Python cannot write back as JSON."""
+
+
+_UNWRITABLE = _Unwritable()
+
+# CPython writes no integer of more than this many digits by default.
+_DIGITS = 4300
+
+
+def _integer(text: str) -> object:
+    return _UNWRITABLE if len(text.lstrip("-")) > _DIGITS else int(text)
+
+
+def _real(text: str) -> object:
+    value = float(text)
+    return _UNWRITABLE if math.isinf(value) else value
+
+
+def _writable(value: object) -> bool:
+    """Whether both SDKs can write the JSON value back: every string and key
+    Unicode text, and every number one that Python reads exactly or finitely,
+    counting the values that a repeated property hides."""
+    pending = [value]
+    while pending:
+        item = pending.pop()
+        if item is _UNWRITABLE or (isinstance(item, str) and not _scalars(item)):
+            return False
+        if isinstance(item, dict):
+            pending.extend(item.keys())
+            pending.extend(_stated(item))
+        elif isinstance(item, list):
+            pending.extend(item)
+    return True
 
 
 async def _whole(request: object, response: Resp) -> Resp:

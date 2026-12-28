@@ -9,7 +9,7 @@
 ## Decision
 
 1. **A tool call on the wire is an invocation.** The adapter wraps the client's HTTP stack: an async httpx-compatible transport in Python (httpx or httpx2, whichever the request belongs to) and a `DelegatingHandler` in .NET. A POST whose body is a JSON-RPC `tools/call` request becomes an invocation of the operation that the tool's name names, with the capability that the host registered, normally from `operations` or `McpTools.Operations`. Everything else passes unobserved: discovery or `initialize`, `tools/list`, notifications, the event streams and the closing DELETE.
-2. **Fail closed.** A call to a tool the scenario did not register, or a JSON-RPC batch that calls a tool, ends the arm as Infrastructure Error without being sent. As in the tool adapters, every write needs a commit probe and fixtures are only for reads.
+2. **Fail closed.** A call to a tool the scenario did not register, or a JSON-RPC batch that calls a tool, ends the arm as Infrastructure Error without being sent. As in the tool adapters, every write needs a commit probe and fixtures are only for reads. Both SDKs now read a request alike, and a tool call that they could not write back fails closed too ([ADR 0034](0034-mcp-requests-read-alike.md)).
 3. **Read a tool call's reply whole.** The adapter reads the server's response to a tool call, JSON or an event stream, to its end before it returns it, so a write's commit probe runs after the server answered and `response_loss` drops a reply that the server has finished.
 4. **Faults as HTTP fails them.**
    - `fail`, and any custom kind that fails, does not send the call and answers 500, as a failing server or gateway does.

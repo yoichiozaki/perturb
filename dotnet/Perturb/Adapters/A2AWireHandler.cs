@@ -367,11 +367,11 @@ public sealed class A2AWireHandler : DelegatingHandler
         }
         var method = MethodOf(root);
         if (method is not null && Legacy.Contains(method)) return (default, method, default, Shape.Legacy);
-        if (method is null || !Sends.Contains(method) || !root.TryGetProperty("id", out var id)) return null;
+        if (method is null || !Sends.Contains(method) || !Find(root, "id", out var id)) return null;
         if (!Writable(root)) return (default, method, default, Shape.Unwritable);
-        var message = root.TryGetProperty("params", out var parameters) && parameters.ValueKind == JsonValueKind.Object &&
-            parameters.TryGetProperty("message", out var given) && given.ValueKind == JsonValueKind.Object
-            ? given
+        var message = Find(root, "params", out var parameters) && parameters.ValueKind == JsonValueKind.Object &&
+            Find(parameters, "message", out var given) && given.ValueKind == JsonValueKind.Object
+            ? Element(given)
             : EmptyObject;
         return (id, method, message, Shape.Message);
     }
@@ -405,11 +405,11 @@ public sealed class A2AWireHandler : DelegatingHandler
         HttpRequestMessage request, CancellationToken cancellationToken)
     {
         if (await BodyAsync(request, cancellationToken).ConfigureAwait(false) is not { } root) return null;
-        if (MethodOf(root) is not { } method || !TaskMethods.Contains(method) || !root.TryGetProperty("id", out var id) ||
-            !Writable(root) || !root.TryGetProperty("params", out var parameters) ||
+        if (MethodOf(root) is not { } method || !TaskMethods.Contains(method) || !Find(root, "id", out var id) ||
+            !Writable(root) || !Find(root, "params", out var parameters) ||
             parameters.ValueKind != JsonValueKind.Object || Text(parameters, "id") is not { } task)
             return null;
-        if (method != "GetTask" || !parameters.TryGetProperty("historyLength", out var stated) ||
+        if (method != "GetTask" || !Find(parameters, "historyLength", out var stated) ||
             stated.ValueKind == JsonValueKind.Null)
             return (id, method, task, null);
         return stated.ValueKind == JsonValueKind.Number && stated.TryGetInt32(out var history) && history >= 0
@@ -448,7 +448,7 @@ public sealed class A2AWireHandler : DelegatingHandler
 
     private static string? MethodOf(JsonElement message)
     {
-        if (message.ValueKind != JsonValueKind.Object || !message.TryGetProperty("method", out var method) ||
+        if (message.ValueKind != JsonValueKind.Object || !Find(message, "method", out var method) ||
             method.ValueKind != JsonValueKind.String)
             return null;
         try
@@ -460,6 +460,30 @@ public sealed class A2AWireHandler : DelegatingHandler
             // A method that is not Unicode text names nothing this adapter knows.
             return null;
         }
+    }
+
+    // The last value of the object's property of that name, as both SDKs read a repeated property. A name that is not
+    // Unicode text, whose reading throws, is no name this adapter looks for; TryGetProperty throws when it meets one.
+    private static bool Find(JsonElement item, string name, out JsonElement value)
+    {
+        value = default;
+        var found = false;
+        foreach (var property in item.EnumerateObject())
+        {
+            string text;
+            try
+            {
+                text = property.Name;
+            }
+            catch (InvalidOperationException)
+            {
+                continue;
+            }
+            if (text != name) continue;
+            value = property.Value;
+            found = true;
+        }
+        return found;
     }
 
     private static readonly JsonElement EmptyObject = JsonDocument.Parse("{}").RootElement.Clone();
@@ -481,12 +505,20 @@ public sealed class A2AWireHandler : DelegatingHandler
         }
     }
 
+    // The value as a fixture reads it, with each repeated property's last value in its first place, as Python's
+    // fixture gets it. The value is at most Depth deep.
+    private static JsonElement Element(JsonElement value)
+    {
+        using var document = JsonDocument.Parse(Node(value)!.ToJsonString());
+        return document.RootElement.Clone();
+    }
+
     private static string NewId() => Guid.NewGuid().ToString("N");
 
     // A task or context id: a non-empty string of Unicode text. Reading a lone surrogate throws.
     private static string? Text(JsonElement message, string property)
     {
-        if (!message.TryGetProperty(property, out var value) || value.ValueKind != JsonValueKind.String) return null;
+        if (!Find(message, property, out var value) || value.ValueKind != JsonValueKind.String) return null;
         try
         {
             return value.GetString() is { Length: > 0 } text ? text : null;
@@ -548,7 +580,7 @@ public sealed class A2AWireHandler : DelegatingHandler
                     : answer?.ToJsonString() ?? "null",
             }),
         };
-        if (message.TryGetProperty("contextId", out var context) && context.ValueKind == JsonValueKind.String)
+        if (Find(message, "contextId", out var context) && context.ValueKind == JsonValueKind.String)
             reply["contextId"] = context.GetString();
         return new JsonObject { ["message"] = reply };
     }
@@ -631,8 +663,8 @@ public sealed class A2AWireHandler : DelegatingHandler
             {
                 return null;
             }
-            if (reply.ValueKind != JsonValueKind.Object || !reply.TryGetProperty("result", out var result) ||
-                reply.TryGetProperty("error", out _))
+            if (reply.ValueKind != JsonValueKind.Object || !Find(reply, "result", out var result) ||
+                Find(reply, "error", out _))
                 return null;
             results.Add(result);
         }
@@ -644,7 +676,7 @@ public sealed class A2AWireHandler : DelegatingHandler
             if (result.ValueKind != JsonValueKind.Object) continue;
             foreach (var (key, field) in Named)
             {
-                if (!result.TryGetProperty(key, out var part) || part.ValueKind != JsonValueKind.Object) continue;
+                if (!Find(result, key, out var part) || part.ValueKind != JsonValueKind.Object) continue;
                 task ??= Text(part, field);
                 context ??= Text(part, "contextId");
             }

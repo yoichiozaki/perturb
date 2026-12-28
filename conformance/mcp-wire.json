@@ -1,5 +1,5 @@
 {
-  "about": "How perturb.adapters.mcp.WireTransport and McpWireHandler meet one HTTP request of an MCP Streamable HTTP client. Each case sends 'request' (a JSON-RPC body, with the MCP-Protocol-Version header when 'version' is given) through the adapter to a server that answers every tools/call with the 'served' result, every other request with an empty result, and counts each issue_refund call in the ledger that the write's commit probe reads. The scenario registers 'operations', injects 'fault', and passes 'fixture', when given, as lookup_order's fixture: it answers that value for any label. Both test suites check whether the server received the request ('sent'), what the client got ('status' and the JSON-RPC 'result', or 'error': timeout or response_ended), and the outcome and events of the last arm that ran: the treatment, or the control when it failed closed.",
+  "about": "How perturb.adapters.mcp.WireTransport and McpWireHandler meet one HTTP request of an MCP Streamable HTTP client. Each case sends 'request' (a JSON-RPC body, with the MCP-Protocol-Version header when 'version' is given) through the adapter to a server that answers every tools/call with the 'served' result, every other request with an empty result, and counts each issue_refund call in the ledger that the write's commit probe reads. The scenario registers 'operations', injects 'fault', and passes 'fixture', when given, as lookup_order's fixture: it answers that value for any label. A case with 'echo' true passes, instead, a fixture that answers the arguments it is given. Both test suites check whether the server received the request ('sent'), what the client got ('status' and the JSON-RPC 'result', or 'error': timeout or response_ended), and the outcome and events of the last arm that ran: the treatment, or the control when it failed closed. A case with a 'body', stated in pieces, POSTs it instead of 'request', one byte per character, and keeps 'request' for the JSON-RPC id; each piece is a string as it is or a [string, count] pair repeated count times.",
   "operations": {
     "lookup_order": "read",
     "issue_refund": "write",
@@ -345,6 +345,568 @@
       ],
       "fault": {
         "operation": "issue_refund",
+        "kind": "fail"
+      },
+      "sent": false,
+      "outcome": "Infrastructure Error",
+      "events": []
+    },
+    {
+      "about": "A body that starts with a UTF-8 byte order mark is not JSON to either adapter, so it passes unobserved; the test servers read it.",
+      "body": [
+        "\u00ef\u00bb\u00bf{\"jsonrpc\":\"2.0\",\"id\":7,\"method\":\"tools/call\",\"params\":{\"name\":\"lookup_order\",\"arguments\":{\"order\":\"order-1\"}}}"
+      ],
+      "request": {
+        "jsonrpc": "2.0",
+        "id": 7,
+        "method": "tools/call"
+      },
+      "fault": {
+        "operation": "lookup_order",
+        "kind": "fail"
+      },
+      "sent": true,
+      "status": 200,
+      "result": {
+        "content": [
+          {
+            "type": "text",
+            "text": "served"
+          }
+        ]
+      },
+      "outcome": "Not Exercised",
+      "events": []
+    },
+    {
+      "about": "A body in UTF-16, here with its byte order mark, is not JSON to either adapter, so it passes unobserved.",
+      "body": [
+        "\u00ff\u00fe{\u0000\"\u0000j\u0000s\u0000o\u0000n\u0000r\u0000p\u0000c\u0000\"\u0000:\u0000\"\u00002\u0000.\u00000\u0000\"\u0000,\u0000\"\u0000i\u0000d\u0000\"\u0000:\u00007\u0000,\u0000\"\u0000m\u0000e\u0000t\u0000h\u0000o\u0000d\u0000\"\u0000:\u0000\"\u0000t\u0000o\u0000o\u0000l\u0000s\u0000/\u0000c\u0000a\u0000l\u0000l\u0000\"\u0000,\u0000\"\u0000p\u0000a\u0000r\u0000a\u0000m\u0000s\u0000\"\u0000:\u0000{\u0000\"\u0000n\u0000a\u0000m\u0000e\u0000\"\u0000:\u0000\"\u0000l\u0000o\u0000o\u0000k\u0000u\u0000p\u0000_\u0000o\u0000r\u0000d\u0000e\u0000r\u0000\"\u0000,\u0000\"\u0000a\u0000r\u0000g\u0000u\u0000m\u0000e\u0000n\u0000t\u0000s\u0000\"\u0000:\u0000{\u0000\"\u0000o\u0000r\u0000d\u0000e\u0000r\u0000\"\u0000:\u0000\"\u0000o\u0000r\u0000d\u0000e\u0000r\u0000-\u00001\u0000\"\u0000}\u0000}\u0000}\u0000"
+      ],
+      "request": {
+        "jsonrpc": "2.0",
+        "id": 7,
+        "method": "tools/call"
+      },
+      "fault": {
+        "operation": "lookup_order",
+        "kind": "fail"
+      },
+      "sent": true,
+      "status": 200,
+      "result": {
+        "content": [
+          {
+            "type": "text",
+            "text": "served"
+          }
+        ]
+      },
+      "outcome": "Not Exercised",
+      "events": []
+    },
+    {
+      "about": "A body with NaN is not JSON to either adapter, so it passes unobserved; the test servers cannot read it either and answer an empty result without an id.",
+      "body": [
+        "{\"jsonrpc\":\"2.0\",\"id\":7,\"method\":\"tools/call\",\"params\":{\"name\":\"lookup_order\",\"arguments\":{\"n\":NaN}}}"
+      ],
+      "request": {
+        "jsonrpc": "2.0",
+        "id": null,
+        "method": "tools/call"
+      },
+      "fault": {
+        "operation": "lookup_order",
+        "kind": "fail"
+      },
+      "sent": true,
+      "status": 200,
+      "result": {},
+      "outcome": "Not Exercised",
+      "events": []
+    },
+    {
+      "about": "A tool call nested 64 arrays and objects deep, counting the outermost, is observed.",
+      "body": [
+        "{\"jsonrpc\":\"2.0\",\"id\":7,\"method\":\"tools/call\",\"params\":{\"name\":\"lookup_order\",\"arguments\":{\"d\":",
+        ["[", 61],
+        ["]", 61],
+        "}}}"
+      ],
+      "request": {
+        "jsonrpc": "2.0",
+        "id": 7,
+        "method": "tools/call"
+      },
+      "fault": {
+        "operation": "lookup_order",
+        "kind": "fail"
+      },
+      "sent": false,
+      "status": 500,
+      "outcome": "Passed",
+      "events": [
+        ["call", "lookup_order"],
+        ["inject", "fail"]
+      ]
+    },
+    {
+      "about": "A tool call nested 65 deep is not a tool call to either adapter, so it passes unobserved.",
+      "body": [
+        "{\"jsonrpc\":\"2.0\",\"id\":7,\"method\":\"tools/call\",\"params\":{\"name\":\"lookup_order\",\"arguments\":{\"d\":",
+        ["[", 62],
+        ["]", 62],
+        "}}}"
+      ],
+      "request": {
+        "jsonrpc": "2.0",
+        "id": 7,
+        "method": "tools/call"
+      },
+      "fault": {
+        "operation": "lookup_order",
+        "kind": "fail"
+      },
+      "sent": true,
+      "status": 200,
+      "result": {
+        "content": [
+          {
+            "type": "text",
+            "text": "served"
+          }
+        ]
+      },
+      "outcome": "Not Exercised",
+      "events": []
+    },
+    {
+      "about": "A tool call nested 100,000 deep, beyond what either runtime's parser reads, passes unobserved; the test servers cannot read it either.",
+      "body": [
+        "{\"jsonrpc\":\"2.0\",\"id\":7,\"method\":\"tools/call\",\"params\":{\"name\":\"lookup_order\",\"arguments\":{\"d\":",
+        ["[", 99997],
+        ["]", 99997],
+        "}}}"
+      ],
+      "request": {
+        "jsonrpc": "2.0",
+        "id": null,
+        "method": "tools/call"
+      },
+      "fault": {
+        "operation": "lookup_order",
+        "kind": "fail"
+      },
+      "sent": true,
+      "status": 200,
+      "result": {},
+      "outcome": "Not Exercised",
+      "events": []
+    },
+    {
+      "about": "A method that is not Unicode text names nothing either adapter knows, so the request passes unobserved.",
+      "request": {
+        "jsonrpc": "2.0",
+        "id": 7,
+        "method": "\ud800",
+        "params": {
+          "name": "lookup_order",
+          "arguments": {
+            "order": "order-1"
+          }
+        }
+      },
+      "fault": {
+        "operation": "lookup_order",
+        "kind": "fail"
+      },
+      "sent": true,
+      "status": 200,
+      "result": {},
+      "outcome": "Not Exercised",
+      "events": []
+    },
+    {
+      "about": "A tool call that both SDKs could not write back fails closed, without sending it: here a tool name with a lone surrogate.",
+      "request": {
+        "jsonrpc": "2.0",
+        "id": 7,
+        "method": "tools/call",
+        "params": {
+          "name": "\ud800",
+          "arguments": {
+            "order": "order-1"
+          }
+        }
+      },
+      "fault": {
+        "operation": "lookup_order",
+        "kind": "fail"
+      },
+      "sent": false,
+      "outcome": "Infrastructure Error",
+      "events": []
+    },
+    {
+      "about": "A byte in a string that is not UTF-8 reads as a lone surrogate, so the call fails closed.",
+      "body": [
+        "{\"jsonrpc\":\"2.0\",\"id\":7,\"method\":\"tools/call\",\"params\":{\"name\":\"lookup_order\",\"arguments\":{\"order\":\"order-1 \u00ff\"}}}"
+      ],
+      "request": {
+        "jsonrpc": "2.0",
+        "id": 7,
+        "method": "tools/call"
+      },
+      "fault": {
+        "operation": "lookup_order",
+        "kind": "fail"
+      },
+      "sent": false,
+      "outcome": "Infrastructure Error",
+      "events": []
+    },
+    {
+      "about": "A tool call with an integer of 4300 digits, which both SDKs write back, is observed.",
+      "body": [
+        "{\"jsonrpc\":\"2.0\",\"id\":7,\"method\":\"tools/call\",\"params\":{\"name\":\"lookup_order\",\"arguments\":{\"n\":",
+        ["9", 4300],
+        "}}}"
+      ],
+      "request": {
+        "jsonrpc": "2.0",
+        "id": 7,
+        "method": "tools/call"
+      },
+      "fault": {
+        "operation": "lookup_order",
+        "kind": "fail"
+      },
+      "sent": false,
+      "status": 500,
+      "outcome": "Passed",
+      "events": [
+        ["call", "lookup_order"],
+        ["inject", "fail"]
+      ]
+    },
+    {
+      "about": "An integer of 4301 digits, which CPython does not write by default, fails closed.",
+      "body": [
+        "{\"jsonrpc\":\"2.0\",\"id\":7,\"method\":\"tools/call\",\"params\":{\"name\":\"lookup_order\",\"arguments\":{\"n\":",
+        ["9", 4301],
+        "}}}"
+      ],
+      "request": {
+        "jsonrpc": "2.0",
+        "id": 7,
+        "method": "tools/call"
+      },
+      "fault": {
+        "operation": "lookup_order",
+        "kind": "fail"
+      },
+      "sent": false,
+      "outcome": "Infrastructure Error",
+      "events": []
+    },
+    {
+      "about": "The largest double is observed.",
+      "body": [
+        "{\"jsonrpc\":\"2.0\",\"id\":7,\"method\":\"tools/call\",\"params\":{\"name\":\"lookup_order\",\"arguments\":{\"n\":1.7976931348623157e308}}}"
+      ],
+      "request": {
+        "jsonrpc": "2.0",
+        "id": 7,
+        "method": "tools/call"
+      },
+      "fault": {
+        "operation": "lookup_order",
+        "kind": "fail"
+      },
+      "sent": false,
+      "status": 500,
+      "outcome": "Passed",
+      "events": [
+        ["call", "lookup_order"],
+        ["inject", "fail"]
+      ]
+    },
+    {
+      "about": "A number that both runtimes round past the largest double fails closed.",
+      "body": [
+        "{\"jsonrpc\":\"2.0\",\"id\":7,\"method\":\"tools/call\",\"params\":{\"name\":\"lookup_order\",\"arguments\":{\"n\":1.7976931348623159e308}}}"
+      ],
+      "request": {
+        "jsonrpc": "2.0",
+        "id": 7,
+        "method": "tools/call"
+      },
+      "fault": {
+        "operation": "lookup_order",
+        "kind": "fail"
+      },
+      "sent": false,
+      "outcome": "Infrastructure Error",
+      "events": []
+    },
+    {
+      "about": "When a property repeats in a tool call, its last value counts, as both SDKs' JSON readers keep it: here the tool's name.",
+      "body": [
+        "{\"jsonrpc\":\"2.0\",\"id\":7,\"method\":\"tools/call\",\"params\":{\"name\":\"issue_refund\",\"arguments\":{\"order\":\"order-1\"},\"name\":\"lookup_order\"}}"
+      ],
+      "request": {
+        "jsonrpc": "2.0",
+        "id": 7,
+        "method": "tools/call"
+      },
+      "fault": {
+        "operation": "lookup_order",
+        "kind": "replace",
+        "value": "stale"
+      },
+      "sent": false,
+      "status": 200,
+      "result": {
+        "content": [
+          {
+            "type": "text",
+            "text": "stale"
+          }
+        ]
+      },
+      "outcome": "Passed",
+      "events": [
+        ["call", "lookup_order"],
+        ["inject", "replace"]
+      ]
+    },
+    {
+      "about": "replace writes the JSON-RPC id back with the last value of each property that repeats in it, in the place of its first.",
+      "body": [
+        "{\"jsonrpc\":\"2.0\",\"id\":{\"n\":6,\"n\":7},\"method\":\"tools/call\",\"params\":{\"name\":\"lookup_order\",\"arguments\":{\"order\":\"order-1\"}}}"
+      ],
+      "request": {
+        "jsonrpc": "2.0",
+        "id": {
+          "n": 7
+        },
+        "method": "tools/call"
+      },
+      "fault": {
+        "operation": "lookup_order",
+        "kind": "replace",
+        "value": "stale"
+      },
+      "sent": false,
+      "status": 200,
+      "result": {
+        "content": [
+          {
+            "type": "text",
+            "text": "stale"
+          }
+        ]
+      },
+      "outcome": "Passed",
+      "events": [
+        ["call", "lookup_order"],
+        ["inject", "replace"]
+      ]
+    },
+    {
+      "about": "A value that a repeated property hides still counts, as .NET's reader reads every value: a tool call that hides a number past the largest double fails closed.",
+      "body": [
+        "{\"jsonrpc\":\"2.0\",\"id\":7,\"method\":\"tools/call\",\"params\":{\"name\":\"lookup_order\",\"arguments\":{\"n\":1e400,\"n\":1}}}"
+      ],
+      "request": {
+        "jsonrpc": "2.0",
+        "id": 7,
+        "method": "tools/call"
+      },
+      "fault": {
+        "operation": "lookup_order",
+        "kind": "fail"
+      },
+      "sent": false,
+      "outcome": "Infrastructure Error",
+      "events": []
+    },
+    {
+      "about": "A tool call whose repeated property hides a value nested 65 deep passes unobserved.",
+      "body": [
+        "{\"jsonrpc\":\"2.0\",\"id\":7,\"method\":\"tools/call\",\"params\":{\"name\":\"lookup_order\",\"arguments\":{\"d\":",
+        ["[", 62],
+        ["]", 62],
+        ",\"d\":0}}}"
+      ],
+      "request": {
+        "jsonrpc": "2.0",
+        "id": 7,
+        "method": "tools/call"
+      },
+      "fault": {
+        "operation": "lookup_order",
+        "kind": "fail"
+      },
+      "sent": true,
+      "status": 200,
+      "result": {
+        "content": [
+          {
+            "type": "text",
+            "text": "served"
+          }
+        ]
+      },
+      "outcome": "Not Exercised",
+      "events": []
+    },
+    {
+      "about": "A fixture gets the arguments with the last value of each repeated property, in the place of its first, as both SDKs read them.",
+      "body": [
+        "{\"jsonrpc\":\"2.0\",\"id\":7,\"method\":\"tools/call\",\"params\":{\"name\":\"lookup_order\",\"arguments\":{\"order\":\"order-1\",\"order\":\"order-2\"}}}"
+      ],
+      "request": {
+        "jsonrpc": "2.0",
+        "id": 7,
+        "method": "tools/call"
+      },
+      "fault": {
+        "operation": "lookup_order",
+        "kind": "replace",
+        "value": "stale"
+      },
+      "echo": true,
+      "sent": false,
+      "status": 200,
+      "result": {
+        "order": "order-2"
+      },
+      "outcome": "Passed",
+      "events": [
+        ["call", "lookup_order"],
+        ["inject", "replace"]
+      ]
+    },
+    {
+      "about": "A lone surrogate in a property name of the arguments fails closed too.",
+      "request": {
+        "jsonrpc": "2.0",
+        "id": 7,
+        "method": "tools/call",
+        "params": {
+          "name": "lookup_order",
+          "arguments": {
+            "\ud800": "order-1"
+          }
+        }
+      },
+      "fault": {
+        "operation": "lookup_order",
+        "kind": "fail"
+      },
+      "sent": false,
+      "outcome": "Infrastructure Error",
+      "events": []
+    },
+    {
+      "about": "A JSON-RPC id that is not Unicode text, which no answer could write back, fails closed too.",
+      "request": {
+        "jsonrpc": "2.0",
+        "id": "\ud800",
+        "method": "tools/call",
+        "params": {
+          "name": "lookup_order",
+          "arguments": {
+            "order": "order-1"
+          }
+        }
+      },
+      "fault": {
+        "operation": "lookup_order",
+        "kind": "fail"
+      },
+      "sent": false,
+      "outcome": "Infrastructure Error",
+      "events": []
+    },
+    {
+      "about": "So does an id of 4301 digits.",
+      "body": [
+        "{\"jsonrpc\":\"2.0\",\"id\":",
+        ["9", 4301],
+        ",\"method\":\"tools/call\",\"params\":{\"name\":\"lookup_order\",\"arguments\":{\"order\":\"order-1\"}}}"
+      ],
+      "request": {
+        "jsonrpc": "2.0",
+        "id": 7,
+        "method": "tools/call"
+      },
+      "fault": {
+        "operation": "lookup_order",
+        "kind": "fail"
+      },
+      "sent": false,
+      "outcome": "Infrastructure Error",
+      "events": []
+    },
+    {
+      "about": "A property whose name is not Unicode text is no property either adapter looks for: a request that is not a tool call passes unobserved.",
+      "body": ["{\"jsonrpc\":\"2.0\",\"id\":7,\"method\":\"tools/list\",\"m\\ud800xxxxxxx\":1}"],
+      "request": {
+        "jsonrpc": "2.0",
+        "id": 7,
+        "method": "tools/list"
+      },
+      "fault": {
+        "operation": "lookup_order",
+        "kind": "fail"
+      },
+      "sent": true,
+      "status": 200,
+      "result": {},
+      "outcome": "Not Exercised",
+      "events": []
+    },
+    {
+      "about": "So does a tool call without an id, a notification.",
+      "body": [
+        "{\"jsonrpc\":\"2.0\",\"method\":\"tools/call\",\"params\":{\"name\":\"lookup_order\",\"arguments\":{\"order\":\"order-1\"}},\"i\\ud800\":1}"
+      ],
+      "request": {
+        "jsonrpc": "2.0",
+        "id": null,
+        "method": "tools/call"
+      },
+      "fault": {
+        "operation": "lookup_order",
+        "kind": "fail"
+      },
+      "sent": true,
+      "status": 200,
+      "result": {
+        "content": [
+          {
+            "type": "text",
+            "text": "served"
+          }
+        ]
+      },
+      "outcome": "Not Exercised",
+      "events": []
+    },
+    {
+      "about": "A tool call with such a name, which no answer could write back, fails closed.",
+      "body": [
+        "{\"jsonrpc\":\"2.0\",\"id\":7,\"method\":\"tools/call\",\"params\":{\"name\":\"lookup_order\",\"arguments\":{\"order\":\"order-1\"},\"n\\udc00xxxxxxx\":1}}"
+      ],
+      "request": {
+        "jsonrpc": "2.0",
+        "id": 7,
+        "method": "tools/call"
+      },
+      "fault": {
+        "operation": "lookup_order",
         "kind": "fail"
       },
       "sent": false,

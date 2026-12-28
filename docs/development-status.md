@@ -786,6 +786,54 @@ Limits:
 
 Next test: [#43](https://github.com/yoichiozaki/perturb/issues/43), the MCP wire adapters reading requests as the A2A ones now do, repeated properties included. Then #39, a later slice: either MCP session eviction that persists until the client re-initializes, or `task_canceled` and `task_input_required`.
 
+1.16, fifth slice (#43): MCP requests read alike in both SDKs ([ADR 0034](adr/0034-mcp-requests-read-alike.md), [review](reviews/1.16.0.md#mcp-requests-read-alike-43)).
+
+Measured first, with the new vectors against the previous adapters:
+- 13 of the first 33 cases of [`mcp-wire.json`](../conformance/mcp-wire.json) fail in each SDK:
+  - Python: a byte-order mark, UTF-16, NaN, 65 deep, 100,000 deep (`RecursionError` escaped the transport), a byte that is not UTF-8, 4,301 digits, past the largest double, two hidden values, a lone surrogate in a property name or in the id, and a 4,301-digit id.
+  - .NET: 65 deep, a method or tool name with a lone surrogate (`GetString` threw), a byte that is not UTF-8, 4,301 digits, past the largest double, an id that repeats a property (written back with every repetition), two hidden values, a fixture that reads repeated arguments, and the three unwritable property name and id cases.
+- Eight of those cases fail in one SDK only, so the SDKs decided them differently: Python alone observed a byte-order mark, UTF-16 and NaN, and failed on 100,000 deep; .NET alone failed on a method or tool name with a lone surrogate, on a repeated id and on a fixture that reads repeated arguments.
+- The A2A .NET handler had the fixture gap too: its fixture got every repetition of a repeated message property, and a node parsed from it threw. Its new `echo` case fails with the previous handler.
+
+Decision:
+- One reader, as in A2A: UTF-8 without a byte-order mark, no NaN or Infinity, at most 64 deep, the last value of a repeated property counting, its hidden values counting toward the depth and the writing.
+- A method that is not Unicode text passes unobserved. A tool call with an id and a string name that both SDKs could not write back ends the arm as Infrastructure Error, the tool name and the id included.
+- This narrows the 1.9 decision (ASTRA-26) that .NET reads MCP requests 1,024 deep. Its test now asserts that a 75-deep tool call passes unobserved and the treatment is Not Exercised.
+- A .NET fixture gets the arguments (MCP) or the message (A2A) rebuilt from each repeated property's last value, as Python's always did.
+- `session_lost` builds its 404 before it records the injection as applied.
+- The helpers are copied from the A2A adapters, which `conformance/fitness.py` keeps independent.
+
+Vectors: [`mcp-wire.json`](../conformance/mcp-wire.json) gains `body`, a body in pieces sent byte by byte, and `echo`, a fixture that answers what it is given, and 24 cases (36). [`a2a-wire.json`](../conformance/a2a-wire.json) gains `echo` and four cases (54). Both MCP test servers now read a body they cannot parse as one without a method or id, and both .NET test servers look properties up by enumerating, as the handlers now do. A 1,100-deep case was dropped: Python 3.11's test server cannot parse it, so its answer would depend on the interpreter.
+
+Negative controls: 25 new mutation controls, all caught.
+- 13 Python controls in `MCP`, run by `check_adapters` against the MCP wire cases. They cover the depth, the write-back check, the byte decoding, NaN, `RecursionError`, the digit and overflow rules, lone surrogates in strings and in property names, and the hidden values.
+- 12 C# controls in `check_dotnet`, with `McpWireTests` in the mutation gate. They cover:
+  - the depth, the write-back check and the method;
+  - the digit and overflow rules;
+  - the last-value id, the fixture's arguments and the node rebuild;
+  - the lookup that skips a property name that is not Unicode text, in both handlers.
+
+  Two of them are in the A2A handler: its fixture's message, and its lookup.
+
+That makes 358 in total (182 Python, 176 C#), with one older A2A control dropped: once the message is rebuilt from the last values, the control that had `Failed` parse it raw changed nothing. `check_adapters` runs 72.
+
+Tests: 1,067 Python core, 351 agents tests, 1,062 C# core, 211 C# Extensions.AI.
+
+Review: a code-review agent found that .NET's `TryGetProperty` throws on a property name that is not Unicode text when it meets one on its way to another, so both .NET handlers threw raw where Python read the request or answer. Both now look properties up through `Find`, which skips such names. Six vectors pin it (MCP 33–35, A2A 51–53); all six fail with `TryGetProperty` restored. The re-review found nothing further and checked five bodies with invalid UTF-8 bytes in names, which both SDKs decide alike.
+
+CI: the hosted run of slice C (`5562847`) passed on all three runners, which confirms the macOS fix of `check_http_dotnet`. Windows took 67 of its 75 minutes (Ubuntu 37, macOS 50): `conformance/mutations.py` took 32 of them, `conformance/adapters.py` about 21 and `conformance/compare.py` 6. This slice adds 25 controls, so the job timeout is now 100 minutes in both workflows.
+
+Qualification: `python scripts/qualify.py` passed in 3,417 seconds in a fresh Windows copy (CPython 3.13.17, .NET SDK 10.0.405); all 358 mutation controls were caught, including the 72 Python adapter controls run by `check_adapters`. Three earlier runs failed. The first two failed in the mutation gate, on the older A2A controls described under Found. The third passed every other gate, mutations included, and then failed in `conformance/adapters.py` with pytest `MemoryError` and `OSError` (WinError 1450), because other processes had exhausted the shared machine's memory; the control that it was running is caught on its own.
+
+No live model ran, and no money or message moved.
+
+Limits:
+- The wire adapters observe only `tools/call` over Streamable HTTP; a JSON-RPC batch that calls a tool still fails closed.
+- A tool whose arguments nest more than 61 levels cannot be faulted, because the whole request may be at most 64 deep.
+- The 4,300-digit rule follows CPython's default, as in A2A.
+
+Next test: #39, a later slice: either MCP session eviction that persists until the client re-initializes, or `task_canceled` and `task_input_required`.
+
 ## Resume here
 
 1. Read [AGENTS.md](../AGENTS.md), the [known limitations](known-limitations.md), the [1.0.0 reviews](reviews/1.0.0.md) and the review logs for [1.1](reviews/1.1.0.md), [1.2](reviews/1.2.0.md), [1.3](reviews/1.3.0.md), [1.4](reviews/1.4.0.md), [1.5](reviews/1.5.0.md), [1.6](reviews/1.6.0.md), [1.7](reviews/1.7.0.md), [1.8](reviews/1.8.0.md), [1.9](reviews/1.9.0.md), [1.10](reviews/1.10.0.md), [1.11](reviews/1.11.0.md), [1.12](reviews/1.12.0.md), [1.14](reviews/1.14.0.md), [1.15](reviews/1.15.0.md) and [1.16](reviews/1.16.0.md), and the [2.0 roadmap review](reviews/2.0.0-roadmap.md).

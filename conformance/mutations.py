@@ -152,12 +152,21 @@ SHARED = [
 
 
 def _oracle_tests():
-    """The C# tests check_dotnet selects: 540 written by hand (5 of them
-    A2AWireTests), plus A2AWireTests' case per A2A request, and ScriptTests'
-    record per case, refusal per forgery and refund golden trace."""
+    """The C# tests check_dotnet selects: 543 written by hand (5 of them
+    A2AWireTests and 3 McpWireTests), plus A2AWireTests' case per A2A request,
+    McpWireTests' case per MCP request, and ScriptTests' record per case,
+    refusal per forgery and refund golden trace."""
     cases = json.loads((ROOT / "conformance/oracle.json").read_bytes())["cases"]
     a2a = json.loads((ROOT / "conformance/a2a-wire.json").read_bytes())["cases"]
-    return 540 + len(a2a) + len(cases) + sum(len(c["forgeries"]) for c in cases) + 1
+    mcp = json.loads((ROOT / "conformance/mcp-wire.json").read_bytes())["cases"]
+    return (
+        543
+        + len(a2a)
+        + len(mcp)
+        + len(cases)
+        + sum(len(c["forgeries"]) for c in cases)
+        + 1
+    )
 
 
 ORACLE_TESTS = _oracle_tests()
@@ -741,9 +750,46 @@ HTTP = [
     ),
 ]
 
+# What the MCP wire adapter reads alike in a request (#43), caught by the MCP
+# wire cases; check_dotnet holds the C# half.
+MCP = [
+    ("_DEPTH = 64", "_DEPTH = 65"),
+    ("if not _writable(message):", "if not _writable({}):"),
+    (
+        '(await request.aread()).decode("utf-8", "surrogateescape"),',
+        "(await request.aread()),",
+    ),
+    (
+        "return body if _within(body, _DEPTH) else None",
+        "return body if _within(body, _DEPTH + 1) else None",
+    ),
+    (
+        "            parse_constant=_constant,\n            parse_int=_integer,",
+        "            parse_int=_integer,",
+    ),
+    (
+        "    except (ValueError, RecursionError):\n        return None",
+        "    except ValueError:\n        return None",
+    ),
+    ("_DIGITS = 4300", "_DIGITS = 4301"),
+    ("_UNWRITABLE if math.isinf(value) else value", "value"),
+    ('        text.encode("utf-8")', '        text.encode("utf-8", "surrogatepass")'),
+    ("            pending.extend(item.keys())\n", ""),
+    (
+        "            object_pairs_hook=_object,\n            parse_constant=_constant,\n",
+        "            parse_constant=_constant,\n",
+    ),
+    (
+        "children: Iterable[object] = _stated(item)",
+        "children: Iterable[object] = item.values()",
+    ),
+    ("pending.extend(_stated(item))", "pending.extend(item.values())"),
+]
+
 # Each Python adapter's controls, with the adapter tests that must catch them.
 ADAPTER_CONTROLS = [
     ("adapters/a2a.py", "a2a or task_failed", A2A),
+    ("adapters/mcp.py", "wire_faults_meet_mcp", MCP),
     ("adapters/transport.py", "proposal", HTTP),
 ]
 
@@ -1585,8 +1631,8 @@ def check_dotnet():
         ),
         (
             "Adapters/A2AWireHandler.cs",
-            '!Writable(root) || !root.TryGetProperty("params", out var parameters) ||',
-            '!root.TryGetProperty("params", out var parameters) ||',
+            '!Writable(root) || !Find(root, "params", out var parameters) ||',
+            '!Find(root, "params", out var parameters) ||',
         ),
         ("Adapters/A2AWireHandler.cs", '["code"] = -32002', '["code"] = -32001'),
         (
@@ -1607,11 +1653,70 @@ def check_dotnet():
         ),
         (
             "Adapters/A2AWireHandler.cs",
-            "var asked = (JsonObject)Node(message)!;",
-            "var asked = JsonNode.Parse(message.GetRawText())!.AsObject();",
+            "foreach (var property in value.EnumerateObject()) node[property.Name] = Node(property.Value);",
+            "foreach (var property in value.EnumerateObject())\n"
+            "                    if (!node.ContainsKey(property.Name)) node[property.Name] = Node(property.Value);",
         ),
         (
             "Adapters/A2AWireHandler.cs",
+            "            ? Element(given)",
+            "            ? given",
+        ),
+        # A property name that is not Unicode text is none (#43 review).
+        (
+            "Adapters/A2AWireHandler.cs",
+            "catch (InvalidOperationException)\n            {\n                continue;",
+            "catch (ArgumentException)\n            {\n                continue;",
+        ),
+        (
+            "Adapters/McpWireHandler.cs",
+            "catch (InvalidOperationException)\n            {\n                continue;",
+            "catch (ArgumentException)\n            {\n                continue;",
+        ),
+        # What the MCP wire handler reads alike in a request (#43), caught by
+        # McpWireTests; check_adapters holds the Python half.
+        (
+            "Adapters/McpWireHandler.cs",
+            "private const int Depth = 64;",
+            "private const int Depth = 65;",
+        ),
+        (
+            "Adapters/McpWireHandler.cs",
+            "JsonDocument.Parse(body, new JsonDocumentOptions { MaxDepth = Depth });",
+            "JsonDocument.Parse(body, new JsonDocumentOptions { MaxDepth = Depth + 1 });",
+        ),
+        (
+            "Adapters/McpWireHandler.cs",
+            'if (!Writable(message)) return (default, "", default, Shape.Unwritable);',
+            "_ = Writable(message);",
+        ),
+        (
+            "Adapters/McpWireHandler.cs",
+            "catch (InvalidOperationException)\n        {\n            // A method that is not Unicode text",
+            "catch (ArgumentException)\n        {\n            // A method that is not Unicode text",
+        ),
+        (
+            "Adapters/McpWireHandler.cs",
+            "private const int Digits = 4300;",
+            "private const int Digits = 4301;",
+        ),
+        (
+            "Adapters/McpWireHandler.cs",
+            "!double.IsInfinity(double.Parse(number, CultureInfo.InvariantCulture))",
+            "!double.IsNaN(double.Parse(number, CultureInfo.InvariantCulture))",
+        ),
+        (
+            "Adapters/McpWireHandler.cs",
+            '["id"] = Node(id),',
+            '["id"] = JsonNode.Parse(id.GetRawText()),',
+        ),
+        (
+            "Adapters/McpWireHandler.cs",
+            "            ? Element(given)",
+            "            ? given",
+        ),
+        (
+            "Adapters/McpWireHandler.cs",
             "foreach (var property in value.EnumerateObject()) node[property.Name] = Node(property.Value);",
             "foreach (var property in value.EnumerateObject())\n"
             "                    if (!node.ContainsKey(property.Name)) node[property.Name] = Node(property.Value);",
@@ -1633,6 +1738,7 @@ def check_dotnet():
             "conformance/oracle.json",
             "conformance/refund.golden.json",
             "conformance/a2a-wire.json",
+            "conformance/mcp-wire.json",
             "experiments/refund.json",
             "python/perturb/report.html",
             "python/perturb/explore.html",
@@ -1679,7 +1785,7 @@ def check_dotnet():
                     "-c",
                     "Release",
                     "--filter",
-                    "FullyQualifiedName~RefundReconcilesAnActualLostAcknowledgement|FullyQualifiedName~WrongPredicateFailsOnlySupportAndQueueDriftFailsOnlyPair|FullyQualifiedName~GlobalApprovalAndOnePostingCannotDistinguishWrongSubject|FullyQualifiedName~AttemptTests|FullyQualifiedName~PhaseTests|FullyQualifiedName~PortTests|FullyQualifiedName~BoundaryTests|FullyQualifiedName~FactsTests|FullyQualifiedName~SamplingTests|FullyQualifiedName~OutageTests|FullyQualifiedName~ProfileTests|FullyQualifiedName~StatisticsTests|FullyQualifiedName~ScriptTests|FullyQualifiedName~A2AWireTests",
+                    "FullyQualifiedName~RefundReconcilesAnActualLostAcknowledgement|FullyQualifiedName~WrongPredicateFailsOnlySupportAndQueueDriftFailsOnlyPair|FullyQualifiedName~GlobalApprovalAndOnePostingCannotDistinguishWrongSubject|FullyQualifiedName~AttemptTests|FullyQualifiedName~PhaseTests|FullyQualifiedName~PortTests|FullyQualifiedName~BoundaryTests|FullyQualifiedName~FactsTests|FullyQualifiedName~SamplingTests|FullyQualifiedName~OutageTests|FullyQualifiedName~ProfileTests|FullyQualifiedName~StatisticsTests|FullyQualifiedName~ScriptTests|FullyQualifiedName~A2AWireTests|FullyQualifiedName~McpWireTests",
                     "--logger",
                     "trx;LogFileName=oracle.trx",
                     "--results-directory",

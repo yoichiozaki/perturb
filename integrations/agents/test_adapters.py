@@ -1530,16 +1530,24 @@ def test_wire_faults_meet_mcp_http_requests_as_the_conformance_file_says(case):
     got: list[dict[str, object]] = []
 
     def server(request: httpx2.Request) -> httpx2.Response:
-        message = json.loads(request.content)
+        # A body that .NET's server would not read, such as one with NaN or nested
+        # beyond any reader's limit, has no method and no id.
+        try:
+            message = json.loads(request.content, parse_constant=a2a_refuse)
+        except (ValueError, RecursionError):
+            message = None
         sent.append(message)
-        if isinstance(message, dict) and message.get("method") == "tools/call":
-            if message["params"]["name"] == "issue_refund":
+        method = message.get("method") if isinstance(message, dict) else None
+        if method == "tools/call":
+            params = message.get("params") if isinstance(message, dict) else None
+            if isinstance(params, dict) and params.get("name") == "issue_refund":
                 ledger.append("refunded")
             result = WIRE_CASES["served"]
         else:
             result = {}
+        rpc_id = message.get("id") if isinstance(message, dict) else None
         return httpx2.Response(
-            200, json={"jsonrpc": "2.0", "id": message.get("id"), "result": result}
+            200, json={"jsonrpc": "2.0", "id": rpc_id, "result": result}
         )
 
     async def scenario(session):
@@ -1548,6 +1556,8 @@ def test_wire_faults_meet_mcp_http_requests_as_the_conformance_file_says(case):
         fixtures = (
             {"lookup_order": lambda label, arguments: case["fixture"]}
             if "fixture" in case
+            else {"lookup_order": lambda label, arguments: arguments}
+            if case.get("echo")
             else None
         )
         wire = WireTransport(
@@ -1557,11 +1567,18 @@ def test_wire_faults_meet_mcp_http_requests_as_the_conformance_file_says(case):
             fixtures=fixtures,
         )
         headers = {"mcp-protocol-version": case["version"]} if "version" in case else {}
+        body = (
+            a2a_text(case["body"]).encode("latin-1")
+            if "body" in case
+            else json.dumps(case["request"]).encode()
+        )
         seen: dict[str, object] = {}
         async with httpx2.AsyncClient(transport=wire) as http:
             try:
                 response = await http.post(
-                    "http://127.0.0.1/mcp", json=case["request"], headers=headers
+                    "http://127.0.0.1/mcp",
+                    content=body,
+                    headers={"content-type": "application/json", **headers},
                 )
             except httpx2.ReadTimeout:
                 seen["error"] = "timeout"
@@ -1875,6 +1892,8 @@ def test_a2a_wire_faults_meet_agent_messages_as_the_conformance_file_says(case):
         fixtures = (
             {"lookup_order": lambda label, message: case["fixture"]}
             if "fixture" in case
+            else {"lookup_order": lambda label, message: message}
+            if case.get("echo")
             else None
         )
         wire = A2AWireTransport(

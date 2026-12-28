@@ -52,24 +52,36 @@ public sealed class McpWireTests
         return new Runner(registry, McpWireHandler.Faults).RunAsync(plan);
     }
 
-    // Answers every tools/call with the fixture's served result and anything else with an empty result.
-    private sealed class Server(List<string> ledger, List<JsonNode?> sent) : HttpMessageHandler
+    // Answers every tools/call with the fixture's served result and anything else with an empty result. A body that it
+    // cannot read, such as one with NaN or nested beyond its limit, has no method and no id, and a property whose name
+    // is not Unicode text is none.
+    private sealed class Server(List<string> ledger, List<JsonElement?> sent) : HttpMessageHandler
     {
         protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request,
             CancellationToken cancellationToken)
         {
-            var message = JsonNode.Parse(await request.Content!.ReadAsStringAsync(cancellationToken));
+            JsonElement? message;
+            try
+            {
+                using var document = JsonDocument.Parse(await request.Content!.ReadAsStringAsync(cancellationToken),
+                    new JsonDocumentOptions { MaxDepth = 2048 });
+                message = document.RootElement.Clone();
+            }
+            catch (JsonException)
+            {
+                message = null;
+            }
             sent.Add(message);
             JsonNode result = new JsonObject();
-            if (message is JsonObject call && call["method"]?.GetValue<string>() == "tools/call")
+            if (Text(Member(message, "method")) == "tools/call")
             {
-                if (call["params"]?["name"]?.GetValue<string>() == "issue_refund") ledger.Add("refunded");
+                if (Text(Member(Member(message, "params"), "name")) == "issue_refund") ledger.Add("refunded");
                 result = JsonNode.Parse(Fixture.GetProperty("served").GetRawText())!;
             }
             var reply = new JsonObject
             {
                 ["jsonrpc"] = "2.0",
-                ["id"] = (message as JsonObject)?["id"]?.DeepClone(),
+                ["id"] = Member(message, "id") is { } id ? JsonNode.Parse(id.GetRawText()) : null,
                 ["result"] = result,
             };
             return new HttpResponseMessage(HttpStatusCode.OK)
@@ -77,7 +89,45 @@ public sealed class McpWireTests
                 Content = new StringContent(reply.ToJsonString(), Encoding.UTF8, "application/json"),
             };
         }
+
+        // The last value of the object's property of that name.
+        private static JsonElement? Member(JsonElement? item, string name)
+        {
+            if (item is not { ValueKind: JsonValueKind.Object } found) return null;
+            JsonElement? value = null;
+            foreach (var property in found.EnumerateObject())
+            {
+                try
+                {
+                    if (property.Name == name) value = property.Value;
+                }
+                catch (InvalidOperationException)
+                {
+                }
+            }
+            return value;
+        }
+
+        // A string that is Unicode text, or null.
+        private static string? Text(JsonElement? value)
+        {
+            try
+            {
+                return value is { ValueKind: JsonValueKind.String } text ? text.GetString() : null;
+            }
+            catch (InvalidOperationException)
+            {
+                return null;
+            }
+        }
     }
+
+    // A text the conformance file states in pieces: a string as it is, and a string with a count repeated that many
+    // times.
+    private static string Pieces(JsonElement pieces) => string.Concat(pieces.EnumerateArray().Select(p =>
+        p.ValueKind == JsonValueKind.String
+            ? p.GetString()!
+            : string.Concat(Enumerable.Repeat(p[0].GetString()!, p[1].GetInt32()))));
 
     [Theory]
     [MemberData(nameof(Cases))]
@@ -88,7 +138,7 @@ public sealed class McpWireTests
             .ToDictionary(p => p.Name, p => Kind(p.Value.GetString()!));
         var fault = @case.GetProperty("fault");
         var ledger = new List<string>();
-        var sent = new List<JsonNode?>();
+        var sent = new List<JsonElement?>();
         var seen = new Dictionary<string, object?>();
         var run = await Execute(new Fault(fault.GetProperty("operation").GetString()!,
             fault.GetProperty("kind").GetString()!,
@@ -103,7 +153,12 @@ public sealed class McpWireTests
                     {
                         ["lookup_order"] = (_, _) => JsonNode.Parse(answer.GetRawText()),
                     }
-                    : null;
+                    : @case.TryGetProperty("echo", out var echo) && echo.GetBoolean()
+                        ? new Dictionary<string, Func<string, JsonElement, JsonNode?>>
+                        {
+                            ["lookup_order"] = (_, given) => JsonNode.Parse(given.GetRawText()),
+                        }
+                        : null;
                 using var http = new HttpClient(new McpWireHandler(trial, new Server(ledger, sent),
                     new Dictionary<string, Func<CancellationToken, ValueTask<object?>>>
                     {
@@ -111,8 +166,13 @@ public sealed class McpWireTests
                     }, fixtures));
                 using var request = new HttpRequestMessage(HttpMethod.Post, "http://127.0.0.1/mcp")
                 {
-                    Content = new StringContent(@case.GetProperty("request").GetRawText(), Encoding.UTF8,
-                        "application/json"),
+                    Content = @case.TryGetProperty("body", out var raw)
+                        ? new ByteArrayContent(Encoding.Latin1.GetBytes(Pieces(raw)))
+                        {
+                            Headers = { ContentType = new("application/json") },
+                        }
+                        : new StringContent(@case.GetProperty("request").GetRawText(), Encoding.UTF8,
+                            "application/json"),
                 };
                 if (@case.TryGetProperty("version", out var version))
                     request.Headers.Add("MCP-Protocol-Version", version.GetString());

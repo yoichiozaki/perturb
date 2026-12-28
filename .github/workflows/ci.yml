@@ -22,8 +22,9 @@ jobs:
       matrix:
         os: ${{ github.event_name == 'pull_request' && fromJSON('["windows-latest", "ubuntu-latest"]') || fromJSON('["windows-latest", "ubuntu-latest", "macos-latest"]') }}
     runs-on: ${{ matrix.os }}
-    # Mutation testing grows with every rule: with 172 controls the Windows job ran past 45 minutes.
-    timeout-minutes: 75
+    # Mutation testing grows with every rule: with 172 controls the Windows job ran past 45 minutes, and with 334
+    # it took 67 of 75 minutes.
+    timeout-minutes: 100
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:

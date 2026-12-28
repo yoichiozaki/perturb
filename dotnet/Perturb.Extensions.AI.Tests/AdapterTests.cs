@@ -1604,9 +1604,9 @@ public sealed class AdapterTests
             });
         Assert.Equal("passed", gzRun.Verdict);
 
-        // 5. Deep valid JSON-RPC (>64 levels) is still observed by McpWireHandler (ASTRA-26). A2AWireHandler reads a
-        // request at most 64 deep, as the Python adapter does, so every failed task can echo its message (ADR 0031):
-        // a deeper message passes unobserved and the fault never acts.
+        // 5. Deep valid JSON-RPC (>64 levels) was observed by both wire handlers (ASTRA-26). Each now reads a request at
+        // most 64 deep, as the Python adapters do, so every answer can write back what it echoes (ADR 0031, ADR 0034):
+        // a deeper request passes unobserved and the fault never acts.
         string deep = new string('[', 75) + "1" + new string(']', 75);
         string mcpBody = "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"tools/call\",\"params\":{\"name\":\"quote\",\"arguments\":{\"d\":" + deep + "}}}";
         var mcpDeep = await Execute(Plan(new Fault("quote", "fail")), new() { ["quote"] = OperationKind.Read },
@@ -1615,10 +1615,11 @@ public sealed class AdapterTests
                 using var client = new HttpClient(new McpWireHandler(trial,
                     new FixedHandler(_ => new HttpResponseMessage(HttpStatusCode.OK) { Content = new StringContent("""{"jsonrpc":"2.0","id":1,"result":{}}""") })));
                 using var resp = await client.PostAsync("http://127.0.0.1/mcp", new StringContent(mcpBody, Encoding.UTF8, "application/json"), ct);
-                Assert.Equal(trial.Arm == "treatment" ? HttpStatusCode.InternalServerError : HttpStatusCode.OK, resp.StatusCode);
+                Assert.Equal(HttpStatusCode.OK, resp.StatusCode);
                 return new Dictionary<string, int> { ["done"] = 1 };
             });
-        Assert.Equal("passed", mcpDeep.Verdict);
+        Assert.Equal("incomplete", mcpDeep.Verdict);
+        Assert.Equal("Not Exercised", mcpDeep.Results[^1].Outcome);
 
         string a2aBody = "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"SendMessage\",\"params\":{\"message\":{\"role\":\"ROLE_USER\",\"parts\":[{\"data\":" + deep + "}]}}}";
         var a2aDeep = await Execute(Plan(new Fault("quote", "fail")), new() { ["quote"] = OperationKind.Read },

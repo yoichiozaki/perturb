@@ -137,6 +137,22 @@ No definition, record, `explore.json` shape or public API changes. After `task_f
 
 Both SDKs now read a property that repeats in a request alike. Its last value counts, in the place of its first. In .NET, `task_failed` threw `ArgumentException` when the message repeated a property, and an id that repeated one was written back with every repetition. The values that a repeated property hides still count toward the 64-deep limit and the writing, as .NET's reader always counted them: in Python, a message request that hides a value nested too deep now passes unobserved, and one that hides a value that no answer could write now ends the arm as Infrastructure Error. Before, both were observed. An agent's answer that hides a value nested more than 64 deep is no longer a result in Python, as in .NET.
 
+### MCP requests read alike (unreleased)
+
+No definition, record, `explore.json` shape or public API changes. The MCP wire adapters read a request as the A2A ones do ([ADR 0034](adr/0034-mcp-requests-read-alike.md)):
+
+- **Depth.** A tool call nested more than 64 arrays and objects deep now passes unobserved in both SDKs, so no fault acts on it. This narrows the 1.9 decision that raised .NET's `MaxDepth` to 1,024. Before, .NET observed calls up to 1,024 deep, and Python up to its recursion limit, past which `RecursionError` escaped the transport.
+- **Unwritable calls.** A tool call that both SDKs could not write back now ends the arm as Infrastructure Error, even with no fault. That is one with a lone surrogate in any string or property name, an integer of more than 4300 digits, or a number beyond the largest double, counting the values that a repeated property hides. Before, such a call to a registered tool was observed, except that Python could not read an integer of more than 4300 digits and passed the call unobserved. A tool name with a lone surrogate threw out of `SendAsync` in .NET, and named an unregistered tool in Python.
+- **Bytes.** The Python adapter reads a request's bytes as the .NET one does. A body with a byte-order mark, in UTF-16 or UTF-32, or with NaN or Infinity now passes unobserved in Python too, where it used to be observed.
+- **Methods.** In .NET, a request whose method is not Unicode text now passes unobserved, as in Python, where it used to throw.
+- **Property names.** A property whose name is not Unicode text is now no property that either SDK looks for, in the MCP and A2A requests and in an A2A agent's answer. In .NET, such a name used to throw `InvalidOperationException` out of the handler, wherever `TryGetProperty` met it on its way to another name; Python read it as any other. A request with such a name now passes unobserved when it is not a tool call or message, and fails closed as one that no answer could write back when it is.
+- **Repeated properties.** A property that repeats counts with its last value, in the place of its first:
+  - `replace` writes an id that repeats a property back that way in .NET, which used to write every repetition.
+  - A .NET fixture gets the arguments that way, as a Python one always did. Before, it saw every repetition.
+
+  The A2A handler now gives its fixture the message the same way.
+- **`session_lost`.** It builds its 404 before it records the injection as applied.
+
 ### Streamed proposal swap (unreleased)
 
 No definition, record, `explore.json` shape or public API changes. A model request under `ProposalSwap` may now stream. Before, a request with `"stream": true` ended the arm as Infrastructure Error. Now `swap_subject` acts on the streamed Chat Completions or Responses answer, and the records equal those of the same run without streaming ([ADR 0032](adr/0032-streamed-proposal-swap.md)). A `stream` member that is neither `true` nor `false`, such as `null`, is still refused. A streamed answer that the SDKs would assemble differently ends the arm as Infrastructure Error instead of being rewritten: several choices, tool calls whose indexes do not come in order, a call that states its name twice, or Responses events whose statements of a call's arguments disagree.
