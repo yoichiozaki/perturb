@@ -283,7 +283,7 @@ Both clients speak protocol 2026-07-28, in which each request stands alone. `--s
 | `timeout` | Not sent; the library's timeout | The connection closes: this call and every later one fail without reaching the server | `TaskCanceledException`; only this call fails |
 | `response_loss` | Sent; the server answers, then the connection drops | The connection closes, as for `timeout` | `HttpRequestException`; only this call fails |
 | `replace` | Not sent; a tool result from the fixture | The result, checked against the tool's output schema | The result |
-| `session_lost` | Sent, so the server runs the call; then 404 | Stateless: `MCPError` `Not Found`, an error for the model. With sessions: a new session and the call sent again, without telling the model | Stateless: `HttpRequestException`, an error for the model. With sessions: this call and every later one fail |
+| `session_lost` | Sent, so the server runs the call; then 404, and 404 unsent for every later request in that session | Stateless: `MCPError` `Not Found`, an error for the model. With sessions: a new session and the call sent again, without telling the model; the old session's DELETE gets 404, which the client logs | Stateless: `HttpRequestException`, an error for the model. With sessions: this call and every later one fail |
 
 ```powershell
 .\.venv-agents\Scripts\python integrations\agents\refund_agent.py integrations\agents\session-lost.json --variant guarded --tools mcp --transport http --instrument wire --sessions --out out\py-lost
@@ -307,6 +307,8 @@ In `ack-loss` and `stale-status` the reply of the first refund is lost after the
 | .NET, with sessions | The client keeps the lost session, so this call and every later tool call fail | Its retries fail: one refund, passes | Its status read fails: one refund, passes | Passes |
 
 With sessions, Agent Framework Python repeats a write that the server already ran, and the model never learns that the first call may have run, so the guarded prompt cannot help: only an idempotent tool protects the agent. The .NET host passes only because no tool works after the loss; it never confirms the refund either. Losing the session of the first `lookup_order` there, in an exploration by hand, leaves four failed tool calls in a row, after which `FunctionInvokingChatClient` throws the last error out of the run (`MaximumConsecutiveErrorsPerRequest` is 3); the reference host does not catch it, so the candidate is incomplete. The gate explores only the stateless hosts.
+
+A lost session stays lost ([ADR 0035](adr/0035-mcp-session-lost-stays-lost.md)): the adapters answer every later request with the lost `Mcp-Session-Id` to the same endpoint 404, without reading or sending it, as a server that lost the session would. Neither Agent Framework client sends a tool call in the old session, so the records above do not change. A client that keeps the session after the 404 does: the `mcp` package's own `ClientSession` keeps the id, and its next `issue_refund` used to reach the server and refund a second time, a double effect that a real lost session cannot cause. It now fails with `MCPError` "Session terminated" without reaching the server; a new session works.
 
 ### Agents that call agents
 

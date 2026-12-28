@@ -153,6 +153,16 @@ No definition, record, `explore.json` shape or public API changes. The MCP wire 
   The A2A handler now gives its fixture the message the same way.
 - **`session_lost`.** It builds its 404 before it records the injection as applied.
 
+### An MCP session lost stays lost (unreleased)
+
+No definition, record, `explore.json` shape or public API changes. After `session_lost` is recorded applied on a request that names one session (exactly one `Mcp-Session-Id` field whose value, without the spaces and tabs around it, is visible ASCII), the MCP wire adapters answer every later request with that id to the same endpoint 404, whatever its method, without reading or sending it ([ADR 0035](adr/0035-mcp-session-lost-stays-lost.md)). Before, they passed those requests to the server, which still had the session.
+
+- A tool call in the lost session is no longer an invocation. It records no event, takes no rule and leaves the rule's count untouched, so a rule for a later call now meets the first call of the next session. A client that retried in place used to reach the server, run a write again and record a second `call` and `commit`; it now reads 404.
+- A request in the lost session that would fail closed, such as a batch or a call to an unregistered tool, now gets 404 instead of ending the arm as Infrastructure Error.
+- The client's closing DELETE of the lost session gets 404 instead of reaching the server. Agent Framework Python logs it as a warning; the reference hosts' records do not change.
+- A loss that a later rule masked, a lost call without a session header, and a header that names no session (two fields, or a value that is empty or not visible ASCII) change nothing after it, as before. Neither does a URL whose host is an IPv6 address with a zone.
+- The endpoint of a session is computed alike in both SDKs: the path normalized as RFC 3986 section 6.2.2 says, a numeric host as the IPv4 address that .NET's `Uri` reads, and a host name in its ASCII form. In .NET, an `Mcp-Session-Id` among the content's headers counts, as `HttpClient` sends it.
+
 ### Streamed proposal swap (unreleased)
 
 No definition, record, `explore.json` shape or public API changes. A model request under `ProposalSwap` may now stream. Before, a request with `"stream": true` ended the arm as Infrastructure Error. Now `swap_subject` acts on the streamed Chat Completions or Responses answer, and the records equal those of the same run without streaming ([ADR 0032](adr/0032-streamed-proposal-swap.md)). A `stream` member that is neither `true` nor `false`, such as `null`, is still refused. A streamed answer that the SDKs would assemble differently ends the arm as Infrastructure Error instead of being rewritten: several choices, tool calls whose indexes do not come in order, a call that states its name twice, or Responses events whose statements of a call's arguments disagree.

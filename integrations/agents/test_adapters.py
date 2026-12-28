@@ -1566,7 +1566,10 @@ def test_wire_faults_meet_mcp_http_requests_as_the_conformance_file_says(case):
             commits={"issue_refund": lambda: len(ledger)},
             fixtures=fixtures,
         )
-        headers = {"mcp-protocol-version": case["version"]} if "version" in case else {}
+        headers = [("content-type", "application/json")]
+        if "version" in case:
+            headers.append(("mcp-protocol-version", case["version"]))
+        headers.extend((name, value) for name, value in case.get("headers", []))
         body = (
             a2a_text(case["body"]).encode("latin-1")
             if "body" in case
@@ -1576,9 +1579,9 @@ def test_wire_faults_meet_mcp_http_requests_as_the_conformance_file_says(case):
         async with httpx2.AsyncClient(transport=wire) as http:
             try:
                 response = await http.post(
-                    "http://127.0.0.1/mcp",
+                    case.get("url", "http://127.0.0.1/mcp"),
                     content=body,
-                    headers={"content-type": "application/json", **headers},
+                    headers=headers,
                 )
             except httpx2.ReadTimeout:
                 seen["error"] = "timeout"
@@ -1592,14 +1595,22 @@ def test_wire_faults_meet_mcp_http_requests_as_the_conformance_file_says(case):
                     reply = response.json()
                     assert reply["id"] == case["request"]["id"]
                     seen["result"] = reply["result"]
-        seen["sent"] = bool(sent)
+            seen["sent"] = bool(sent)
+            seen["then"] = [
+                await mcp_step(http, step, sent) for step in case.get("then", [])
+            ]
         got.append(seen)
         return {"done": 1}
 
-    fault = case["fault"]
+    faults = case.get("faults", [case.get("fault")])
     plan = replace(
         PLAN,
-        faults=(Fault(fault["operation"], fault["kind"], value=fault.get("value")),),
+        faults=tuple(
+            Fault(
+                f["operation"], f["kind"], value=f.get("value"), start=f.get("start", 1)
+            )
+            for f in faults
+        ),
     )
     # The last arm that ran: the treatment, or a control that failed closed.
     treated = asyncio.run(
@@ -1611,8 +1622,8 @@ def test_wire_faults_meet_mcp_http_requests_as_the_conformance_file_says(case):
             interventions=WIRE,
         )
     ).results[-1]
-    seen = got[-1]
     assert treated.outcome == case["outcome"], treated.error
+    seen = got[-1]
     assert [[e.kind, e.name] for e in treated.events] == case["events"]
     assert seen["sent"] is case["sent"]
     if case["outcome"] == "Infrastructure Error":
@@ -1620,6 +1631,26 @@ def test_wire_faults_meet_mcp_http_requests_as_the_conformance_file_says(case):
     assert seen.get("status") == case.get("status")
     assert seen.get("error") == case.get("error")
     assert seen.get("result") == case.get("result")
+    then = [{"sent": s["sent"], "status": s["status"]} for s in case.get("then", [])]
+    assert seen["then"] == then
+
+
+async def mcp_step(
+    http: httpx2.AsyncClient, step: dict, sent: list[object]
+) -> dict[str, object]:
+    """Whether the server received one of a case's later requests, and the status
+    the client got."""
+    before = len(sent)
+    response = await http.request(
+        step.get("method", "POST"),
+        step.get("url", "http://127.0.0.1" + step.get("path", "/mcp")),
+        content=json.dumps(step["request"]).encode() if "request" in step else None,
+        headers=[
+            *([("content-type", "application/json")] if "request" in step else []),
+            *((name, value) for name, value in step.get("headers", [])),
+        ],
+    )
+    return {"sent": len(sent) > before, "status": response.status_code}
 
 
 def test_wire_transport_needs_probes_and_read_fixtures_and_session_lost_needs_it():
@@ -1722,6 +1753,200 @@ def test_a_lost_session_records_whether_the_client_saw_it(faults, exposures, out
     assert [e.exposure for e in treated.events if e.kind == "inject"] == exposures
     assert statuses[-1] == (404 if len(faults) == 1 else 500)
     assert (treated.outcome, treated.issues) == outcome
+
+
+def test_a_lost_session_answers_later_requests_unread_and_lets_earlier_ones_finish():
+    """A request in the lost session that would fail closed if it were read is
+    answered 404 all the same, and a request that the adapter admitted before
+    the loss, such as an event stream, still finishes."""
+    seen: list[object] = []
+
+    class Server(httpx2.AsyncBaseTransport):
+        def __init__(self) -> None:
+            self.opened = asyncio.Event()
+            self.release = asyncio.Event()
+
+        async def handle_async_request(self, request):
+            if request.method == "GET":
+                self.opened.set()
+                await self.release.wait()
+            return httpx2.Response(200, json={"jsonrpc": "2.0", "id": 1, "result": {}})
+
+    call = {
+        "jsonrpc": "2.0",
+        "id": 1,
+        "method": "tools/call",
+        "params": {"name": "pay", "arguments": {}},
+    }
+    later = [
+        [call],
+        {**call, "params": {"name": "unregistered"}},
+        {**call, "params": {"name": "pay", "arguments": {"note": "\ud800"}}},
+    ]
+
+    async def scenario(session):
+        server = Server()
+        named = {"mcp-session-id": "s-1"}
+        url = "http://127.0.0.1/mcp"
+        async with httpx2.AsyncClient(transport=WireTransport(session, server)) as http:
+            stream = asyncio.ensure_future(http.get(url, headers=named))
+            await server.opened.wait()
+            lost = await http.post(url, json=call, headers=named)
+            if session.treatment:
+                for body in later:
+                    response = await http.post(
+                        url,
+                        content=json.dumps(body).encode(),
+                        headers={**named, "content-type": "application/json"},
+                    )
+                    seen.append(response.status_code)
+            server.release.set()
+            seen.append(((await stream).status_code, lost.status_code))
+        return {"done": 1}
+
+    plan = replace(PLAN, faults=(Fault("pay", "session_lost"),), api_version=V3)
+    _, treated = asyncio.run(
+        run(
+            plan,
+            scenario,
+            target="adapters",
+            operations={"pay": "call"},
+            interventions=WIRE,
+        )
+    ).results
+    assert (treated.outcome, treated.error) == ("Passed", None)
+    assert [e.exposure for e in treated.events if e.kind == "inject"] == ["applied"]
+    assert seen[-4:] == [404, 404, 404, (200, 404)]
+
+
+def test_a_lost_session_on_a_host_of_many_digits_stays_lost():
+    """A host of more digits than CPython converts is a name, as in .NET, whose
+    Uri cannot even hold it, so reading the session does not raise."""
+    url = "http://" + "1" * 4400 + "/mcp"
+    seen: list[int] = []
+
+    def server(_: httpx2.Request) -> httpx2.Response:
+        return httpx2.Response(200, json={"jsonrpc": "2.0", "id": 1, "result": {}})
+
+    async def scenario(session):
+        named = {"mcp-session-id": "s-1"}
+        call = {
+            "jsonrpc": "2.0",
+            "id": 1,
+            "method": "tools/call",
+            "params": {"name": "pay", "arguments": {}},
+        }
+        wire = WireTransport(session, httpx2.MockTransport(server))
+        async with httpx2.AsyncClient(transport=wire) as http:
+            for _ in range(2):
+                response = await http.post(url, json=call, headers=named)
+                seen.append(response.status_code)
+        return {"done": 1}
+
+    plan = replace(PLAN, faults=(Fault("pay", "session_lost"),), api_version=V3)
+    results = asyncio.run(
+        run(
+            plan,
+            scenario,
+            target="adapters",
+            operations={"pay": "call"},
+            interventions=WIRE,
+        )
+    ).results
+    assert [(r.outcome, r.error) for r in results] == [("Passed", None)] * 2
+    assert seen[-2:] == [404, 404]
+
+
+def test_a_lost_session_stays_lost_for_the_mcp_client():
+    """The exit test of #39 slice D: the `mcp` package's own client, with
+    sessions, keeps the id of a session that it was told is lost. Its next
+    call in that session fails without reaching the server, so a write runs
+    once, and a new session works."""
+    from mcp import ClientSession
+    from mcp.client.streamable_http import streamable_http_client
+    from refund_agent import URL, Ledger, Serving, Sessions, build_tools, refund_server
+
+    class Log(httpx2.AsyncBaseTransport):
+        def __init__(self, inner, log):
+            self._inner = inner
+            self._log = log
+
+        async def handle_async_request(self, request):
+            body = await request.aread()
+            message = json.loads(body) if body else {}
+            self._log.append((request.method, message.get("method")))
+            return await self._inner.handle_async_request(request)
+
+        async def aclose(self):
+            await self._inner.aclose()
+
+    seen: dict[bool, tuple[list[object], int, list[object]]] = {}
+    refund = {"order_id": "order-1", "amount_cents": 3500}
+
+    async def scenario(session):
+        log: list[object] = []
+        results: list[object] = []
+        ledger = Ledger()
+        server = refund_server(build_tools(session, ledger, "broken"))
+        app = server.streamable_http_app()
+        async with server.session_manager.run():
+            wire = WireTransport(
+                session,
+                Log(Sessions(Serving(app)), log),
+                commits={"issue_refund": lambda: len(ledger.entries)},
+            )
+            async with httpx2.AsyncClient(transport=wire, timeout=30) as http:
+                for calls in (
+                    (("issue_refund", refund),) * 2,
+                    (("refund_status", {"order_id": "order-1"}),),
+                ):
+                    async with (
+                        streamable_http_client(URL, http_client=http) as (
+                            read,
+                            write,
+                            *_,
+                        ),
+                        ClientSession(read, write) as client,
+                    ):
+                        await client.initialize()
+                        for name, arguments in calls:
+                            try:
+                                result = await client.call_tool(name, arguments)
+                                results.append(result.content[0].text)
+                            except Exception as error:  # noqa: BLE001
+                                results.append((type(error).__name__, str(error)))
+        seen[session.treatment] = (results, ledger.count("order-1"), log)
+        return {"done": 1}
+
+    plan = replace(
+        PLAN, faults=(Fault("issue_refund", "session_lost"),), api_version=V3
+    )
+    _, treated = asyncio.run(
+        run(
+            plan,
+            scenario,
+            target="adapters",
+            operations={"issue_refund": "write", "refund_status": "read"},
+            interventions=WIRE,
+        )
+    ).results
+    assert (treated.outcome, treated.error) == ("Passed", None)
+    assert [
+        (e.kind, e.name, e.exposure) for e in treated.events if e.kind != "mark"
+    ] == [
+        ("call", "issue_refund", None),
+        ("inject", "session_lost", "applied"),
+        ("commit", "issue_refund", None),
+        ("call", "refund_status", None),
+    ]
+    lost = ("MCPError", "Session terminated")
+    assert seen[False][:2] == (["rf-1", "rf-2", "refunded"], 2)
+    assert seen[True][:2] == ([lost, lost, "refunded"], 1)
+    calls = [m for _, m in seen[True][2] if m == "tools/call"]
+    # The second refund and the closing DELETE of the lost session never reach
+    # the server.
+    assert len(calls) == 2
+    assert seen[True][2].count(("DELETE", None)) == 1
 
 
 A2A_CASES = json.loads(

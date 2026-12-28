@@ -152,15 +152,15 @@ SHARED = [
 
 
 def _oracle_tests():
-    """The C# tests check_dotnet selects: 543 written by hand (5 of them
-    A2AWireTests and 3 McpWireTests), plus A2AWireTests' case per A2A request,
+    """The C# tests check_dotnet selects: 545 written by hand (5 of them
+    A2AWireTests and 5 McpWireTests), plus A2AWireTests' case per A2A request,
     McpWireTests' case per MCP request, and ScriptTests' record per case,
     refusal per forgery and refund golden trace."""
     cases = json.loads((ROOT / "conformance/oracle.json").read_bytes())["cases"]
     a2a = json.loads((ROOT / "conformance/a2a-wire.json").read_bytes())["cases"]
     mcp = json.loads((ROOT / "conformance/mcp-wire.json").read_bytes())["cases"]
     return (
-        543
+        545
         + len(a2a)
         + len(mcp)
         + len(cases)
@@ -784,12 +784,57 @@ MCP = [
         "children: Iterable[object] = item.values()",
     ),
     ("pending.extend(_stated(item))", "pending.extend(item.values())"),
+    # An MCP session that a fault lost stays lost (#39), caught by the MCP wire
+    # cases and the focused lost-session tests.
+    ("if named is not None and named in self._lost:", "if False:"),
+    ("                self._lost.add(named)", "                pass"),
+    (
+        "                    self._session.expose(*flight.lost, False)\n",
+        "                    self._session.expose(*flight.lost, False)\n"
+        "                    if named is not None:\n"
+        "                        self._lost.add(named)\n",
+    ),
+    (
+        "    if len(values) != 1:\n        return None",
+        "    if not values:\n        return None",
+    ),
+    ('value = bytes(values[0]).strip(b" \\t")', "value = bytes(values[0])"),
+    ("if not value or any(", "if any("),
+    ("byte < 0x21 or", "byte < 0x20 or"),
+    ("or byte > 0x7E for", "or byte > 0x7F for"),
+    ("if k.lower() == _SESSION_HEADER]", "if k == _SESSION_HEADER]"),
+    (
+        'else (endpoint, value.decode("ascii"))',
+        'else (("", "", 0, ""), value.decode("ascii"))',
+    ),
+    # The endpoint, computed as in C# (#39 review).
+    (
+        'return _remove_dot_segments("".join(out)).rstrip("/")',
+        'return _remove_dot_segments("".join(out))',
+    ),
+    (
+        'return _remove_dot_segments("".join(out)).rstrip("/")',
+        'return "".join(out).rstrip("/")',
+    ),
+    ("if chr(byte) in _UNRESERVED:", "if False:"),
+    (
+        "out.append(path[i : i + 3].upper())",
+        "out.append(path[i : i + 3])",
+    ),
+    (
+        'out.append("".join(f"%{b:02X}" for b in c.encode("utf-8", "surrogatepass")))',
+        "out.append(c)",
+    ),
+    ("host = _ipv4(host) or host", "host = host"),
+    (" or (base == 10 and len(digits) > 10)", ""),
+    ('host = f"[{ipaddress.IPv6Address(host)}]"', 'host = f"[{host}]"'),
+    ('        if "%" in host:\n            return None\n', ""),
 ]
 
 # Each Python adapter's controls, with the adapter tests that must catch them.
 ADAPTER_CONTROLS = [
     ("adapters/a2a.py", "a2a or task_failed", A2A),
-    ("adapters/mcp.py", "wire_faults_meet_mcp", MCP),
+    ("adapters/mcp.py", "wire_faults_meet_mcp or a_lost_session", MCP),
     ("adapters/transport.py", "proposal", HTTP),
 ]
 
@@ -1720,6 +1765,88 @@ def check_dotnet():
             "foreach (var property in value.EnumerateObject()) node[property.Name] = Node(property.Value);",
             "foreach (var property in value.EnumerateObject())\n"
             "                    if (!node.ContainsKey(property.Name)) node[property.Name] = Node(property.Value);",
+        ),
+        # An MCP session that a fault lost stays lost (#39), caught by
+        # McpWireTests; check_adapters holds the Python half.
+        (
+            "Adapters/McpWireHandler.cs",
+            "if (named is { } stale && lost.ContainsKey(stale))",
+            'if (named is { } stale && lost.ContainsKey((stale.Endpoint, "")))',
+        ),
+        (
+            "Adapters/McpWireHandler.cs",
+            "if (named is { } ended) lost.TryAdd(ended, 0);",
+            "if (named is { } ended) lost.TryRemove(ended, out _);",
+        ),
+        (
+            "Adapters/McpWireHandler.cs",
+            "                port.Expose(lost.Attempt, lost.Rule, false);\n",
+            "                port.Expose(lost.Attempt, lost.Rule, false);\n"
+            "                if (named is { } masked) this.lost.TryAdd(masked, 0);\n",
+        ),
+        (
+            "Adapters/McpWireHandler.cs",
+            "if (values.Count != 1) return null;",
+            "if (values.Count == 0) return null;",
+        ),
+        (
+            "Adapters/McpWireHandler.cs",
+            "var value = values[0].Trim(' ', '\\t');",
+            "var value = values[0];",
+        ),
+        (
+            "Adapters/McpWireHandler.cs",
+            "if (value.Length == 0 || value.Any(",
+            "if (value.Any(",
+        ),
+        (
+            "Adapters/McpWireHandler.cs",
+            "c < '!' ||",
+            "c < ' ' ||",
+        ),
+        (
+            "Adapters/McpWireHandler.cs",
+            "|| c > '~')",
+            "|| c > '\\x7f')",
+        ),
+        (
+            "Adapters/McpWireHandler.cs",
+            "return Endpoint(uri) is { } endpoint",
+            'return Endpoint(new Uri(uri, "/")) is { } endpoint',
+        ),
+        # The session id among the content's headers, and the endpoint, computed
+        # as in Python (#39 review). Uri already decodes unreserved escapes,
+        # removes dot segments and writes IPv6 canonically, so those steps have
+        # no control here.
+        (
+            "Adapters/McpWireHandler.cs",
+            "            values.AddRange(more);",
+            "            _ = more;",
+        ),
+        (
+            "Adapters/McpWireHandler.cs",
+            "return RemoveDotSegments(builder.ToString()).TrimEnd('/');",
+            "return RemoveDotSegments(builder.ToString());",
+        ),
+        (
+            "Adapters/McpWireHandler.cs",
+            "if (uri.IdnHost.Contains('%', StringComparison.Ordinal)) return null;",
+            "if (uri.IdnHost.Length < 0) return null;",
+        ),
+        (
+            "Adapters/McpWireHandler.cs",
+            "else host = uri.IdnHost.ToLowerInvariant();",
+            "else host = uri.Host.ToLowerInvariant();",
+        ),
+        (
+            "Adapters/McpWireHandler.cs",
+            ".Append(char.ToUpperInvariant(path[i + 1])).Append(char.ToUpperInvariant(path[i + 2]));",
+            ".Append(path[i + 1]).Append(path[i + 2]);",
+        ),
+        (
+            "Adapters/McpWireHandler.cs",
+            "else if (PathCharacters.Contains(c, StringComparison.Ordinal)) builder.Append(c);",
+            "else if (c > 0) builder.Append(c);",
         ),
         *(dotnet for _, _, dotnet in SHARED),
     ]

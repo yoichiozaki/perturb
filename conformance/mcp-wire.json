@@ -1,5 +1,5 @@
 {
-  "about": "How perturb.adapters.mcp.WireTransport and McpWireHandler meet one HTTP request of an MCP Streamable HTTP client. Each case sends 'request' (a JSON-RPC body, with the MCP-Protocol-Version header when 'version' is given) through the adapter to a server that answers every tools/call with the 'served' result, every other request with an empty result, and counts each issue_refund call in the ledger that the write's commit probe reads. The scenario registers 'operations', injects 'fault', and passes 'fixture', when given, as lookup_order's fixture: it answers that value for any label. A case with 'echo' true passes, instead, a fixture that answers the arguments it is given. Both test suites check whether the server received the request ('sent'), what the client got ('status' and the JSON-RPC 'result', or 'error': timeout or response_ended), and the outcome and events of the last arm that ran: the treatment, or the control when it failed closed. A case with a 'body', stated in pieces, POSTs it instead of 'request', one byte per character, and keeps 'request' for the JSON-RPC id; each piece is a string as it is or a [string, count] pair repeated count times.",
+  "about": "How perturb.adapters.mcp.WireTransport and McpWireHandler meet one HTTP request of an MCP Streamable HTTP client. Each case sends 'request' (a JSON-RPC body, with the MCP-Protocol-Version header when 'version' is given) through the adapter to a server that answers every tools/call with the 'served' result, every other request with an empty result, and counts each issue_refund call in the ledger that the write's commit probe reads. The scenario registers 'operations', injects 'fault', and passes 'fixture', when given, as lookup_order's fixture: it answers that value for any label. A case with 'echo' true passes, instead, a fixture that answers the arguments it is given. Both test suites check whether the server received the request ('sent'), what the client got ('status' and the JSON-RPC 'result', or 'error': timeout or response_ended), and the outcome and events of the last arm that ran: the treatment, or the control when it failed closed. A case with a 'body', stated in pieces, POSTs it instead of 'request', one byte per character, and keeps 'request' for the JSON-RPC id; each piece is a string as it is or a [string, count] pair repeated count times. 'headers' adds each [name, value] pair to the request as one field, so a name may repeat. 'faults', when given instead of 'fault', injects each in order; a fault's 'start' is the first call it meets. 'url', when given, is the absolute URL that the case POSTs to instead of http://127.0.0.1/mcp. 'then' sends later requests in the same arm, in the control as in the treatment, each with its 'method' (POST when not given), its absolute 'url' or its 'path' on http://127.0.0.1 (/mcp when neither is given), 'headers' and JSON 'request', if any, and states whether the server received it ('sent') and the status the client got in the arm the case checks.",
   "operations": {
     "lookup_order": "read",
     "issue_refund": "write",
@@ -912,6 +912,848 @@
       "sent": false,
       "outcome": "Infrastructure Error",
       "events": []
+    },
+    {
+      "about": "Once session_lost is applied to a request that names a session, the session stays lost: every later request with that id to the same endpoint, whatever its method, gets 404 without being read, sent or recorded. The header's name is read in any case and its value without the spaces and tabs around it; the id is compared exactly. Another endpoint, a request without a session and a new session pass, and a call in the new session is an invocation.",
+      "headers": [
+        ["mcp-session-id", "s-1"]
+      ],
+      "request": {
+        "jsonrpc": "2.0",
+        "id": 7,
+        "method": "tools/call",
+        "params": {
+          "name": "issue_refund",
+          "arguments": {
+            "order": "order-1"
+          }
+        }
+      },
+      "fault": {
+        "operation": "issue_refund",
+        "kind": "session_lost"
+      },
+      "sent": true,
+      "status": 404,
+      "outcome": "Passed",
+      "events": [
+        ["call", "issue_refund"],
+        ["inject", "session_lost"],
+        ["commit", "issue_refund"],
+        ["call", "issue_refund"],
+        ["commit", "issue_refund"]
+      ],
+      "then": [
+        {
+          "request": {
+            "jsonrpc": "2.0",
+            "id": 8,
+            "method": "tools/call",
+            "params": {
+              "name": "issue_refund",
+              "arguments": {
+                "order": "order-1"
+              }
+            }
+          },
+          "headers": [
+            ["mcp-session-id", "s-1"]
+          ],
+          "sent": false,
+          "status": 404
+        },
+        {
+          "request": {
+            "jsonrpc": "2.0",
+            "id": 9,
+            "method": "tools/list"
+          },
+          "headers": [
+            ["MCP-Session-Id", "s-1"]
+          ],
+          "sent": false,
+          "status": 404
+        },
+        {
+          "method": "GET",
+          "headers": [
+            ["mcp-session-id", " s-1\t"]
+          ],
+          "sent": false,
+          "status": 404
+        },
+        {
+          "method": "DELETE",
+          "headers": [
+            ["mcp-session-id", "s-1"]
+          ],
+          "sent": false,
+          "status": 404
+        },
+        {
+          "request": {
+            "jsonrpc": "2.0",
+            "id": 9,
+            "method": "tools/list"
+          },
+          "path": "/mcp/",
+          "headers": [
+            ["mcp-session-id", "s-1"]
+          ],
+          "sent": false,
+          "status": 404
+        },
+        {
+          "request": {
+            "jsonrpc": "2.0",
+            "id": 9,
+            "method": "tools/list"
+          },
+          "path": "/other",
+          "headers": [
+            ["mcp-session-id", "s-1"]
+          ],
+          "sent": true,
+          "status": 200
+        },
+        {
+          "request": {
+            "jsonrpc": "2.0",
+            "id": 10,
+            "method": "initialize",
+            "params": {}
+          },
+          "sent": true,
+          "status": 200
+        },
+        {
+          "request": {
+            "jsonrpc": "2.0",
+            "id": 9,
+            "method": "tools/list"
+          },
+          "headers": [
+            ["mcp-session-id", "S-1"]
+          ],
+          "sent": true,
+          "status": 200
+        },
+        {
+          "request": {
+            "jsonrpc": "2.0",
+            "id": 8,
+            "method": "tools/call",
+            "params": {
+              "name": "issue_refund",
+              "arguments": {
+                "order": "order-1"
+              }
+            }
+          },
+          "headers": [
+            ["mcp-session-id", "s-2"]
+          ],
+          "sent": true,
+          "status": 200
+        }
+      ]
+    },
+    {
+      "about": "A retry in the lost session is no invocation, so a rule for the second call meets the first call of the new session.",
+      "headers": [
+        ["mcp-session-id", "s-1"]
+      ],
+      "request": {
+        "jsonrpc": "2.0",
+        "id": 7,
+        "method": "tools/call",
+        "params": {
+          "name": "issue_refund",
+          "arguments": {
+            "order": "order-1"
+          }
+        }
+      },
+      "faults": [
+        {
+          "operation": "issue_refund",
+          "kind": "session_lost"
+        },
+        {
+          "operation": "issue_refund",
+          "kind": "fail",
+          "start": 2
+        }
+      ],
+      "sent": true,
+      "status": 404,
+      "outcome": "Passed",
+      "events": [
+        ["call", "issue_refund"],
+        ["inject", "session_lost"],
+        ["commit", "issue_refund"],
+        ["call", "issue_refund"],
+        ["inject", "fail"]
+      ],
+      "then": [
+        {
+          "request": {
+            "jsonrpc": "2.0",
+            "id": 8,
+            "method": "tools/call",
+            "params": {
+              "name": "issue_refund",
+              "arguments": {
+                "order": "order-1"
+              }
+            }
+          },
+          "headers": [
+            ["mcp-session-id", "s-1"]
+          ],
+          "sent": false,
+          "status": 404
+        },
+        {
+          "request": {
+            "jsonrpc": "2.0",
+            "id": 8,
+            "method": "tools/call",
+            "params": {
+              "name": "issue_refund",
+              "arguments": {
+                "order": "order-1"
+              }
+            }
+          },
+          "headers": [
+            ["mcp-session-id", "s-2"]
+          ],
+          "sent": false,
+          "status": 500
+        }
+      ]
+    },
+    {
+      "about": "A 404 that a later rule masks loses no session: the call fails before it is sent, and the session goes on.",
+      "headers": [
+        ["mcp-session-id", "s-1"]
+      ],
+      "request": {
+        "jsonrpc": "2.0",
+        "id": 7,
+        "method": "tools/call",
+        "params": {
+          "name": "issue_refund",
+          "arguments": {
+            "order": "order-1"
+          }
+        }
+      },
+      "faults": [
+        {
+          "operation": "issue_refund",
+          "kind": "session_lost"
+        },
+        {
+          "operation": "issue_refund",
+          "kind": "fail"
+        }
+      ],
+      "sent": false,
+      "status": 500,
+      "outcome": "Passed",
+      "events": [
+        ["call", "issue_refund"],
+        ["inject", "session_lost"],
+        ["inject", "fail"],
+        ["call", "issue_refund"],
+        ["commit", "issue_refund"]
+      ],
+      "then": [
+        {
+          "request": {
+            "jsonrpc": "2.0",
+            "id": 9,
+            "method": "tools/list"
+          },
+          "headers": [
+            ["mcp-session-id", "s-1"]
+          ],
+          "sent": true,
+          "status": 200
+        },
+        {
+          "request": {
+            "jsonrpc": "2.0",
+            "id": 8,
+            "method": "tools/call",
+            "params": {
+              "name": "issue_refund",
+              "arguments": {
+                "order": "order-1"
+              }
+            }
+          },
+          "headers": [
+            ["mcp-session-id", "s-1"]
+          ],
+          "sent": true,
+          "status": 200
+        }
+      ]
+    },
+    {
+      "about": "A lost call that names no session, as in the protocol without sessions, loses nothing after it.",
+      "request": {
+        "jsonrpc": "2.0",
+        "id": 7,
+        "method": "tools/call",
+        "params": {
+          "name": "issue_refund",
+          "arguments": {
+            "order": "order-1"
+          }
+        }
+      },
+      "fault": {
+        "operation": "issue_refund",
+        "kind": "session_lost"
+      },
+      "sent": true,
+      "status": 404,
+      "outcome": "Passed",
+      "events": [
+        ["call", "issue_refund"],
+        ["inject", "session_lost"],
+        ["commit", "issue_refund"],
+        ["call", "issue_refund"],
+        ["commit", "issue_refund"]
+      ],
+      "then": [
+        {
+          "request": {
+            "jsonrpc": "2.0",
+            "id": 8,
+            "method": "tools/call",
+            "params": {
+              "name": "issue_refund",
+              "arguments": {
+                "order": "order-1"
+              }
+            }
+          },
+          "sent": true,
+          "status": 200
+        },
+        {
+          "request": {
+            "jsonrpc": "2.0",
+            "id": 9,
+            "method": "tools/list"
+          },
+          "headers": [
+            ["mcp-session-id", "s-1"]
+          ],
+          "sent": true,
+          "status": 200
+        }
+      ]
+    },
+    {
+      "about": "Two Mcp-Session-Id fields, even alike, name no session, so nothing stays lost.",
+      "headers": [
+        ["mcp-session-id", "s-1"],
+        ["mcp-session-id", "s-1"]
+      ],
+      "request": {
+        "jsonrpc": "2.0",
+        "id": 7,
+        "method": "tools/call",
+        "params": {
+          "name": "issue_refund",
+          "arguments": {
+            "order": "order-1"
+          }
+        }
+      },
+      "fault": {
+        "operation": "issue_refund",
+        "kind": "session_lost"
+      },
+      "sent": true,
+      "status": 404,
+      "outcome": "Passed",
+      "events": [
+        ["call", "issue_refund"],
+        ["inject", "session_lost"],
+        ["commit", "issue_refund"]
+      ],
+      "then": [
+        {
+          "request": {
+            "jsonrpc": "2.0",
+            "id": 9,
+            "method": "tools/list"
+          },
+          "headers": [
+            ["mcp-session-id", "s-1"]
+          ],
+          "sent": true,
+          "status": 200
+        },
+        {
+          "request": {
+            "jsonrpc": "2.0",
+            "id": 9,
+            "method": "tools/list"
+          },
+          "headers": [
+            ["mcp-session-id", "s-1"],
+            ["mcp-session-id", "s-1"]
+          ],
+          "sent": true,
+          "status": 200
+        }
+      ]
+    },
+    {
+      "about": "A value that is not visible ASCII names no session either.",
+      "headers": [
+        ["mcp-session-id", "s 1"]
+      ],
+      "request": {
+        "jsonrpc": "2.0",
+        "id": 7,
+        "method": "tools/call",
+        "params": {
+          "name": "issue_refund",
+          "arguments": {
+            "order": "order-1"
+          }
+        }
+      },
+      "fault": {
+        "operation": "issue_refund",
+        "kind": "session_lost"
+      },
+      "sent": true,
+      "status": 404,
+      "outcome": "Passed",
+      "events": [
+        ["call", "issue_refund"],
+        ["inject", "session_lost"],
+        ["commit", "issue_refund"]
+      ],
+      "then": [
+        {
+          "request": {
+            "jsonrpc": "2.0",
+            "id": 9,
+            "method": "tools/list"
+          },
+          "headers": [
+            ["mcp-session-id", "s 1"]
+          ],
+          "sent": true,
+          "status": 200
+        }
+      ]
+    },
+    {
+      "about": "A value of only spaces and tabs names no session, so an empty one does not stay lost.",
+      "headers": [
+        ["mcp-session-id", " \t"]
+      ],
+      "request": {
+        "jsonrpc": "2.0",
+        "id": 7,
+        "method": "tools/call",
+        "params": {
+          "name": "issue_refund",
+          "arguments": {
+            "order": "order-1"
+          }
+        }
+      },
+      "fault": {
+        "operation": "issue_refund",
+        "kind": "session_lost"
+      },
+      "sent": true,
+      "status": 404,
+      "outcome": "Passed",
+      "events": [
+        ["call", "issue_refund"],
+        ["inject", "session_lost"],
+        ["commit", "issue_refund"]
+      ],
+      "then": [
+        {
+          "request": {
+            "jsonrpc": "2.0",
+            "id": 9,
+            "method": "tools/list"
+          },
+          "headers": [
+            ["mcp-session-id", ""]
+          ],
+          "sent": true,
+          "status": 200
+        }
+      ]
+    },
+    {
+      "about": "A value with a control character, here DEL, names no session.",
+      "headers": [
+        ["mcp-session-id", "s\u007f1"]
+      ],
+      "request": {
+        "jsonrpc": "2.0",
+        "id": 7,
+        "method": "tools/call",
+        "params": {
+          "name": "issue_refund",
+          "arguments": {
+            "order": "order-1"
+          }
+        }
+      },
+      "fault": {
+        "operation": "issue_refund",
+        "kind": "session_lost"
+      },
+      "sent": true,
+      "status": 404,
+      "outcome": "Passed",
+      "events": [
+        ["call", "issue_refund"],
+        ["inject", "session_lost"],
+        ["commit", "issue_refund"]
+      ],
+      "then": [
+        {
+          "request": {
+            "jsonrpc": "2.0",
+            "id": 9,
+            "method": "tools/list"
+          },
+          "headers": [
+            ["mcp-session-id", "s\u007f1"]
+          ],
+          "sent": true,
+          "status": 200
+        }
+      ]
+    },
+    {
+      "about": "A session belongs to its endpoint, which both SDKs compute alike: the scheme, the host, the port and the path normalized as RFC 3986 section 6.2.2 says, without a trailing slash and the query. An escaped unreserved character or a dot segment in escapes is the same path, and a host is the IPv4 address it denotes. Another host, port or scheme, or an escaped slash, is another endpoint.",
+      "headers": [
+        ["mcp-session-id", "s-1"]
+      ],
+      "request": {
+        "jsonrpc": "2.0",
+        "id": 7,
+        "method": "tools/call",
+        "params": {
+          "name": "issue_refund",
+          "arguments": {
+            "order": "order-1"
+          }
+        }
+      },
+      "fault": {
+        "operation": "issue_refund",
+        "kind": "session_lost"
+      },
+      "sent": true,
+      "status": 404,
+      "outcome": "Passed",
+      "events": [
+        ["call", "issue_refund"],
+        ["inject", "session_lost"],
+        ["commit", "issue_refund"]
+      ],
+      "then": [
+        {
+          "request": {
+            "jsonrpc": "2.0",
+            "id": 9,
+            "method": "tools/list"
+          },
+          "url": "http://127.0.0.1/%6Dcp",
+          "headers": [
+            ["mcp-session-id", "s-1"]
+          ],
+          "sent": false,
+          "status": 404
+        },
+        {
+          "request": {
+            "jsonrpc": "2.0",
+            "id": 9,
+            "method": "tools/list"
+          },
+          "url": "http://127.0.0.1/a/%2e%2E/m%63p/",
+          "headers": [
+            ["mcp-session-id", "s-1"]
+          ],
+          "sent": false,
+          "status": 404
+        },
+        {
+          "request": {
+            "jsonrpc": "2.0",
+            "id": 9,
+            "method": "tools/list"
+          },
+          "url": "http://127.1/mcp",
+          "headers": [
+            ["mcp-session-id", "s-1"]
+          ],
+          "sent": false,
+          "status": 404
+        },
+        {
+          "request": {
+            "jsonrpc": "2.0",
+            "id": 9,
+            "method": "tools/list"
+          },
+          "url": "http://0x7f.0.0.1:80/mcp?x=1",
+          "headers": [
+            ["mcp-session-id", "s-1"]
+          ],
+          "sent": false,
+          "status": 404
+        },
+        {
+          "request": {
+            "jsonrpc": "2.0",
+            "id": 9,
+            "method": "tools/list"
+          },
+          "url": "http://127.0.0.2/mcp",
+          "headers": [
+            ["mcp-session-id", "s-1"]
+          ],
+          "sent": true,
+          "status": 200
+        },
+        {
+          "request": {
+            "jsonrpc": "2.0",
+            "id": 9,
+            "method": "tools/list"
+          },
+          "url": "http://127.0.0.1:8080/mcp",
+          "headers": [
+            ["mcp-session-id", "s-1"]
+          ],
+          "sent": true,
+          "status": 200
+        },
+        {
+          "request": {
+            "jsonrpc": "2.0",
+            "id": 9,
+            "method": "tools/list"
+          },
+          "url": "https://127.0.0.1/mcp",
+          "headers": [
+            ["mcp-session-id", "s-1"]
+          ],
+          "sent": true,
+          "status": 200
+        },
+        {
+          "request": {
+            "jsonrpc": "2.0",
+            "id": 9,
+            "method": "tools/list"
+          },
+          "url": "http://127.0.0.1/m%2Fcp",
+          "headers": [
+            ["mcp-session-id", "s-1"]
+          ],
+          "sent": true,
+          "status": 200
+        },
+        {
+          "request": {
+            "jsonrpc": "2.0",
+            "id": 9,
+            "method": "tools/list"
+          },
+          "url": "http://127.0.0.1/%7Emcp",
+          "headers": [
+            ["mcp-session-id", "s-1"]
+          ],
+          "sent": true,
+          "status": 200
+        }
+      ]
+    },
+    {
+      "about": "An IPv6 host is the address it denotes, however it is written, and an escape that stays escaped is compared in upper case.",
+      "url": "http://[0:0:0:0:0:0:0:1]/m%2fcp",
+      "headers": [
+        ["mcp-session-id", "s-1"]
+      ],
+      "request": {
+        "jsonrpc": "2.0",
+        "id": 7,
+        "method": "tools/call",
+        "params": {
+          "name": "issue_refund",
+          "arguments": {
+            "order": "order-1"
+          }
+        }
+      },
+      "fault": {
+        "operation": "issue_refund",
+        "kind": "session_lost"
+      },
+      "sent": true,
+      "status": 404,
+      "outcome": "Passed",
+      "events": [
+        ["call", "issue_refund"],
+        ["inject", "session_lost"],
+        ["commit", "issue_refund"]
+      ],
+      "then": [
+        {
+          "request": {
+            "jsonrpc": "2.0",
+            "id": 9,
+            "method": "tools/list"
+          },
+          "url": "http://[::1]/m%2Fcp/",
+          "headers": [
+            ["mcp-session-id", "s-1"]
+          ],
+          "sent": false,
+          "status": 404
+        },
+        {
+          "request": {
+            "jsonrpc": "2.0",
+            "id": 9,
+            "method": "tools/list"
+          },
+          "url": "http://[::2]/m%2Fcp",
+          "headers": [
+            ["mcp-session-id", "s-1"]
+          ],
+          "sent": true,
+          "status": 200
+        }
+      ]
+    },
+    {
+      "about": "An IPv6 host with a zone names no endpoint, so nothing stays lost: .NET's Uri drops the zone from its host, which would join addresses that differ.",
+      "url": "http://[fe80::1%251]/mcp",
+      "headers": [
+        ["mcp-session-id", "s-1"]
+      ],
+      "request": {
+        "jsonrpc": "2.0",
+        "id": 7,
+        "method": "tools/call",
+        "params": {
+          "name": "issue_refund",
+          "arguments": {
+            "order": "order-1"
+          }
+        }
+      },
+      "fault": {
+        "operation": "issue_refund",
+        "kind": "session_lost"
+      },
+      "sent": true,
+      "status": 404,
+      "outcome": "Passed",
+      "events": [
+        ["call", "issue_refund"],
+        ["inject", "session_lost"],
+        ["commit", "issue_refund"]
+      ],
+      "then": [
+        {
+          "request": {
+            "jsonrpc": "2.0",
+            "id": 9,
+            "method": "tools/list"
+          },
+          "url": "http://[fe80::1%251]/mcp",
+          "headers": [
+            ["mcp-session-id", "s-1"]
+          ],
+          "sent": true,
+          "status": 200
+        }
+      ]
+    },
+    {
+      "about": "A host name is compared in its ASCII form, so an internationalized name and its Punycode are one endpoint, and a character outside the path's set is compared escaped.",
+      "url": "http://\u4f8b\u3048.jp/m[cp]",
+      "headers": [
+        ["mcp-session-id", "s-1"]
+      ],
+      "request": {
+        "jsonrpc": "2.0",
+        "id": 7,
+        "method": "tools/call",
+        "params": {
+          "name": "issue_refund",
+          "arguments": {
+            "order": "order-1"
+          }
+        }
+      },
+      "fault": {
+        "operation": "issue_refund",
+        "kind": "session_lost"
+      },
+      "sent": true,
+      "status": 404,
+      "outcome": "Passed",
+      "events": [
+        ["call", "issue_refund"],
+        ["inject", "session_lost"],
+        ["commit", "issue_refund"]
+      ],
+      "then": [
+        {
+          "request": {
+            "jsonrpc": "2.0",
+            "id": 9,
+            "method": "tools/list"
+          },
+          "url": "http://XN--R8JZ45G.jp/m%5bcp%5d",
+          "headers": [
+            ["mcp-session-id", "s-1"]
+          ],
+          "sent": false,
+          "status": 404
+        },
+        {
+          "request": {
+            "jsonrpc": "2.0",
+            "id": 9,
+            "method": "tools/list"
+          },
+          "url": "http://xn--r8jz45g.jp/other",
+          "headers": [
+            ["mcp-session-id", "s-1"]
+          ],
+          "sent": true,
+          "status": 200
+        }
+      ]
     }
   ]
 }

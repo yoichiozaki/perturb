@@ -63,7 +63,8 @@ public sealed class McpWireTests
             JsonElement? message;
             try
             {
-                using var document = JsonDocument.Parse(await request.Content!.ReadAsStringAsync(cancellationToken),
+                using var document = JsonDocument.Parse(
+                    request.Content is null ? "" : await request.Content.ReadAsStringAsync(cancellationToken),
                     new JsonDocumentOptions { MaxDepth = 2048 });
                 message = document.RootElement.Clone();
             }
@@ -129,6 +130,36 @@ public sealed class McpWireTests
             ? p.GetString()!
             : string.Concat(Enumerable.Repeat(p[0].GetString()!, p[1].GetInt32()))));
 
+    // Each [name, value] pair is one field, so a name may repeat.
+    private static void AddHeaders(HttpRequestMessage request, JsonElement item)
+    {
+        if (!item.TryGetProperty("headers", out var headers)) return;
+        foreach (var pair in headers.EnumerateArray())
+            Assert.True(request.Headers.TryAddWithoutValidation(pair[0].GetString()!, pair[1].GetString()));
+    }
+
+    private static Fault FaultOf(JsonElement fault) => new(fault.GetProperty("operation").GetString()!,
+        fault.GetProperty("kind").GetString()!,
+        Start: fault.TryGetProperty("start", out var start) ? start.GetInt32() : 1,
+        Value: fault.TryGetProperty("value", out var value) ? value.GetString() : null);
+
+    // Whether the server received one of a case's later requests, and the status the client got.
+    private static async Task<(bool Sent, int Status)> Step(HttpClient http, JsonElement step,
+        List<JsonElement?> sent, CancellationToken ct)
+    {
+        var before = sent.Count;
+        using var request = new HttpRequestMessage(
+            new HttpMethod(step.TryGetProperty("method", out var method) ? method.GetString()! : "POST"),
+            step.TryGetProperty("url", out var url)
+                ? url.GetString()!
+                : "http://127.0.0.1" + (step.TryGetProperty("path", out var path) ? path.GetString() : "/mcp"));
+        if (step.TryGetProperty("request", out var body))
+            request.Content = new StringContent(body.GetRawText(), Encoding.UTF8, "application/json");
+        AddHeaders(request, step);
+        using var response = await http.SendAsync(request, ct);
+        return (sent.Count > before, (int)response.StatusCode);
+    }
+
     [Theory]
     [MemberData(nameof(Cases))]
     public async Task WireFaultsMeetMcpHttpRequestsAsTheConformanceFileSays(int index)
@@ -136,18 +167,20 @@ public sealed class McpWireTests
         var @case = Fixture.GetProperty("cases")[index];
         var operations = Fixture.GetProperty("operations").EnumerateObject()
             .ToDictionary(p => p.Name, p => Kind(p.Value.GetString()!));
-        var fault = @case.GetProperty("fault");
+        var faults = @case.TryGetProperty("faults", out var listed)
+            ? listed.EnumerateArray().Select(FaultOf).ToArray()
+            : [FaultOf(@case.GetProperty("fault"))];
         var ledger = new List<string>();
         var sent = new List<JsonElement?>();
         var seen = new Dictionary<string, object?>();
-        var run = await Execute(new Fault(fault.GetProperty("operation").GetString()!,
-            fault.GetProperty("kind").GetString()!,
-            Value: fault.TryGetProperty("value", out var value) ? value.GetString() : null), operations,
+        var then = new List<(bool Sent, int Status)>();
+        var run = await Execute(faults, operations,
             async (trial, ct) =>
             {
                 ledger.Clear();
                 sent.Clear();
                 seen.Clear();
+                then.Clear();
                 var fixtures = @case.TryGetProperty("fixture", out var answer)
                     ? new Dictionary<string, Func<string, JsonElement, JsonNode?>>
                     {
@@ -164,7 +197,8 @@ public sealed class McpWireTests
                     {
                         ["issue_refund"] = _ => ValueTask.FromResult<object?>(ledger.Count),
                     }, fixtures));
-                using var request = new HttpRequestMessage(HttpMethod.Post, "http://127.0.0.1/mcp")
+                using var request = new HttpRequestMessage(HttpMethod.Post,
+                    @case.TryGetProperty("url", out var url) ? url.GetString()! : "http://127.0.0.1/mcp")
                 {
                     Content = @case.TryGetProperty("body", out var raw)
                         ? new ByteArrayContent(Encoding.Latin1.GetBytes(Pieces(raw)))
@@ -176,6 +210,7 @@ public sealed class McpWireTests
                 };
                 if (@case.TryGetProperty("version", out var version))
                     request.Headers.Add("MCP-Protocol-Version", version.GetString());
+                AddHeaders(request, @case);
                 try
                 {
                     using var response = await http.SendAsync(request, ct);
@@ -200,13 +235,17 @@ public sealed class McpWireTests
                 {
                     seen["error"] = "infrastructure";
                 }
-            });
+                seen["sent"] = sent.Count > 0;
+                if (@case.TryGetProperty("then", out var steps))
+                    foreach (var step in steps.EnumerateArray())
+                        then.Add(await Step(http, step, sent, ct));
+            }, Experiment.Version);
         // The last arm that ran: the treatment, or a control that failed closed.
         var row = run.Results[^1];
         Assert.Equal(@case.GetProperty("outcome").GetString(), row.Outcome);
         Assert.Equal(@case.GetProperty("events").EnumerateArray().Select(e => (e[0].GetString(), e[1].GetString())),
             row.Events.Select(e => ((string?)e.Kind, (string?)e.Name)));
-        Assert.Equal(@case.GetProperty("sent").GetBoolean(), sent.Count > 0);
+        Assert.Equal(@case.GetProperty("sent").GetBoolean(), seen.GetValueOrDefault("sent") as bool? ?? false);
         if (row.Outcome == "Infrastructure Error") return;
         Assert.Equal(@case.TryGetProperty("status", out var status) ? status.GetInt32() : null,
             seen.GetValueOrDefault("status") as int?);
@@ -215,6 +254,9 @@ public sealed class McpWireTests
         var expected = @case.TryGetProperty("result", out var result) ? JsonNode.Parse(result.GetRawText()) : null;
         Assert.True(JsonNode.DeepEquals(expected, seen.GetValueOrDefault("result") as JsonNode),
             (seen.GetValueOrDefault("result") as JsonNode)?.ToJsonString());
+        Assert.Equal(@case.TryGetProperty("then", out var later)
+            ? later.EnumerateArray().Select(s => (s.GetProperty("sent").GetBoolean(), s.GetProperty("status").GetInt32()))
+            : [], then);
     }
 
     [Fact]
@@ -274,5 +316,132 @@ public sealed class McpWireTests
         Assert.Equal(failToo ? 500 : 404, statuses[^1]);
         Assert.Equal(failToo ? "Not Exercised" : "Passed", treated.Outcome);
         Assert.Equal(failToo ? ["unexposed-1"] : [], treated.Issues);
+    }
+
+    // Answers a GET, such as an event stream, only once released.
+    private sealed class Holding : HttpMessageHandler
+    {
+        public TaskCompletionSource Opened { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+
+        public TaskCompletionSource Release { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+
+        protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request,
+            CancellationToken cancellationToken)
+        {
+            if (request.Method == HttpMethod.Get)
+            {
+                Opened.TrySetResult();
+                await Release.Task.WaitAsync(cancellationToken);
+            }
+            return new HttpResponseMessage(HttpStatusCode.OK)
+            {
+                Content = new StringContent("""{"jsonrpc":"2.0","id":1,"result":{}}""", Encoding.UTF8,
+                    "application/json"),
+            };
+        }
+    }
+
+    // A request in the lost session that would fail closed if it were read is answered 404 all the same, and a
+    // request that the handler admitted before the loss, such as an event stream, still finishes.
+    [Fact]
+    public async Task ALostSessionAnswersLaterRequestsUnreadAndLetsEarlierOnesFinish()
+    {
+        const string url = "http://127.0.0.1/mcp";
+        const string call = """{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"pay","arguments":{}}}""";
+        string[] later =
+        [
+            "[" + call + "]",
+            """{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"unregistered"}}""",
+            """{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"pay","arguments":{"note":"\ud800"}}}""",
+        ];
+        var seen = new List<int>();
+        var run = await Execute([new Fault("pay", "session_lost")],
+            new Dictionary<string, OperationKind> { ["pay"] = OperationKind.Call }, async (trial, ct) =>
+            {
+                seen.Clear();
+                var server = new Holding();
+                using var http = new HttpClient(new McpWireHandler(trial, server));
+                HttpRequestMessage Named(HttpMethod method, string? body)
+                {
+                    var request = new HttpRequestMessage(method, url)
+                    {
+                        Content = body is null ? null : new StringContent(body, Encoding.UTF8, "application/json"),
+                    };
+                    request.Headers.Add("Mcp-Session-Id", "s-1");
+                    return request;
+                }
+                using var open = Named(HttpMethod.Get, null);
+                var stream = http.SendAsync(open, ct);
+                await server.Opened.Task.WaitAsync(ct);
+                using var post = Named(HttpMethod.Post, call);
+                using var lost = await http.SendAsync(post, ct);
+                if (trial.Arm == "treatment")
+                    foreach (var body in later)
+                    {
+                        using var request = Named(HttpMethod.Post, body);
+                        using var response = await http.SendAsync(request, ct);
+                        seen.Add((int)response.StatusCode);
+                    }
+                server.Release.SetResult();
+                using var streamed = await stream;
+                seen.Add((int)streamed.StatusCode);
+                seen.Add((int)lost.StatusCode);
+            }, Experiment.V3);
+        var treated = run.Results[1];
+        Assert.Equal("Passed", treated.Outcome);
+        Assert.Null(treated.Error);
+        Assert.Equal(["applied"], treated.Events.Where(e => e.Kind == "inject").Select(e => e.Exposure));
+        Assert.Equal([404, 404, 404, 200, 404], seen);
+    }
+
+    // Answers every request with an empty result, counting what it receives.
+    private sealed class Counting : HttpMessageHandler
+    {
+        public int Received { get; private set; }
+
+        protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request,
+            CancellationToken cancellationToken)
+        {
+            Received++;
+            return Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK)
+            {
+                Content = new StringContent("""{"jsonrpc":"2.0","id":1,"result":{}}""", Encoding.UTF8,
+                    "application/json"),
+            });
+        }
+    }
+
+    // HttpClient sends the content's headers with the request's, so a session id among them names the session, and
+    // one in each is two fields, which name none, as two fields do in Python.
+    [Fact]
+    public async Task ASessionIdAmongTheContentHeadersCounts()
+    {
+        const string call = """{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"pay","arguments":{}}}""";
+        const string list = """{"jsonrpc":"2.0","id":2,"method":"tools/list"}""";
+        var seen = new List<(bool Sent, int Status)>();
+        var run = await Execute([new Fault("pay", "session_lost")],
+            new Dictionary<string, OperationKind> { ["pay"] = OperationKind.Call }, async (trial, ct) =>
+            {
+                seen.Clear();
+                var server = new Counting();
+                using var http = new HttpClient(new McpWireHandler(trial, server));
+                foreach (var (body, inRequest, inContent) in new[]
+                         {
+                             (call, false, true), (list, true, false), (list, false, true), (list, true, true),
+                         })
+                {
+                    using var request = new HttpRequestMessage(HttpMethod.Post, "http://127.0.0.1/mcp")
+                    {
+                        Content = new StringContent(body, Encoding.UTF8, "application/json"),
+                    };
+                    if (inRequest) Assert.True(request.Headers.TryAddWithoutValidation("Mcp-Session-Id", "s-1"));
+                    if (inContent) Assert.True(request.Content.Headers.TryAddWithoutValidation("Mcp-Session-Id", "s-1"));
+                    var before = server.Received;
+                    using var response = await http.SendAsync(request, ct);
+                    seen.Add((server.Received > before, (int)response.StatusCode));
+                }
+            }, Experiment.V3);
+        Assert.Equal("Passed", run.Results[1].Outcome);
+        Assert.Equal([(true, 404), (false, 404), (false, 404), (true, 200)], seen);
     }
 }

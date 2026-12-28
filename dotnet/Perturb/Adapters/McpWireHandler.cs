@@ -1,3 +1,4 @@
+using System.Collections.Concurrent;
 using System.Collections.Frozen;
 using System.Globalization;
 using System.Net;
@@ -35,11 +36,16 @@ namespace Perturb.Adapters;
 /// without a fixture, is its single text content, a string as it is and other values as compact JSON; under protocol version 2026-07-28
 /// or later the result also states <c>resultType: complete</c>. <c>session_lost</c>, enabled by <see cref="Faults"/>,
 /// sends the request, so the server runs the call, and answers 404, as a server answers a session it no longer knows:
-/// a client of the session-based protocol reads that its session ended.
+/// a client of the session-based protocol reads that its session ended. When the request named a session, one
+/// <c>Mcp-Session-Id</c> field of visible ASCII, the session stays lost once the 404 is recorded applied: every later
+/// request with that id to the same endpoint, whatever its method, is answered 404 without being read, sent or
+/// recorded, so a client must start a new session. An event stream that the client opened before stays open.
 /// </remarks>
 public sealed class McpWireHandler : DelegatingHandler
 {
     private const string SessionLost = "session_lost";
+
+    private const string SessionHeader = "Mcp-Session-Id";
 
     // The first protocol version whose results state their type.
     private const string ResultTypes = "2026-07-28";
@@ -67,6 +73,9 @@ public sealed class McpWireHandler : DelegatingHandler
     private readonly IReadOnlyDictionary<string, Func<CancellationToken, ValueTask<object?>>> commits;
     private readonly IReadOnlyDictionary<string, Func<string, JsonElement, JsonNode?>> fixtures;
     private readonly string agent;
+
+    // The sessions that session_lost ended, by endpoint and id.
+    private readonly ConcurrentDictionary<(string Endpoint, string Id), byte> lost = new();
 
     /// <summary>
     /// Observe the tool calls that pass to <paramref name="inner"/>. A commit probe returns the current version of the
@@ -107,6 +116,10 @@ public sealed class McpWireHandler : DelegatingHandler
     protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request,
         CancellationToken cancellationToken)
     {
+        var named = SessionOf(request);
+        // A session that a fault ended stays lost: the request is not read, sent or recorded.
+        if (named is { } stale && lost.ContainsKey(stale))
+            return new HttpResponseMessage(HttpStatusCode.NotFound) { RequestMessage = request };
         var call = await ToolCallAsync(request, cancellationToken).ConfigureAwait(false);
         if (call is null) return await base.SendAsync(request, cancellationToken).ConfigureAwait(false);
         var (id, name, arguments, shape) = call.Value;
@@ -159,12 +172,110 @@ public sealed class McpWireHandler : DelegatingHandler
         }
         if (flight.Lost is not { } reported) return response;
         response.Dispose();
-        // The answer is built before the injection is recorded applied.
+        // The answer is built before the injection is recorded applied, and the session is lost from then on.
         var gone = new HttpResponseMessage(HttpStatusCode.NotFound) { RequestMessage = request };
         port.Expose(reported.Attempt, reported.Rule, true);
+        if (named is { } ended) lost.TryAdd(ended, 0);
         return gone;
     }
 
+    // The endpoint and session that a request names: one Mcp-Session-Id field, whatever the case of its name, among
+    // the request's headers and its content's, which go out with them, whose value without the spaces and tabs around
+    // it is visible ASCII, as the protocol requires of a session id. Two fields, even alike, or any other value name
+    // no session.
+    private static (string Endpoint, string Id)? SessionOf(HttpRequestMessage request)
+    {
+        if (request.RequestUri is not { IsAbsoluteUri: true } uri ||
+            (uri.Scheme != Uri.UriSchemeHttp && uri.Scheme != Uri.UriSchemeHttps))
+            return null;
+        var values = new List<string>(1);
+        if (request.Headers.NonValidated.TryGetValues(SessionHeader, out var fields)) values.AddRange(fields);
+        if (request.Content is { } content && content.Headers.NonValidated.TryGetValues(SessionHeader, out var more))
+            values.AddRange(more);
+        if (values.Count != 1) return null;
+        var value = values[0].Trim(' ', '\t');
+        if (value.Length == 0 || value.Any(c => c < '!' || c > '~')) return null;
+        return Endpoint(uri) is { } endpoint ? (endpoint, value) : null;
+    }
+
+    private const string Unreserved = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-._~";
+
+    private const string PathCharacters = Unreserved + "!$&'()*+,;=:@/";
+
+    // A session belongs to its endpoint: the scheme, host, port and normalized path, computed by the same steps as in
+    // Python, so that both agree on which URLs are one endpoint. The host is the ASCII name in lower case, the dotted
+    // IPv4 address that Uri reads or the canonical IPv6 address; an IPv6 address with a zone names no endpoint.
+    private static string? Endpoint(Uri uri)
+    {
+        string host;
+        if (uri.HostNameType == UriHostNameType.IPv6)
+        {
+            if (uri.IdnHost.Contains('%', StringComparison.Ordinal)) return null;
+            host = uri.Host;
+        }
+        else host = uri.IdnHost.ToLowerInvariant();
+        return $"{uri.Scheme}://{host}:{uri.Port}{NormalizedPath(uri.AbsolutePath)}";
+    }
+
+    // A path normalized as RFC 3986 section 6.2.2 says: an escape of an unreserved character decoded and every other
+    // escape in upper case, every other character outside the path's set escaped as UTF-8, and the dot segments
+    // removed; then without a trailing slash.
+    private static string NormalizedPath(string path)
+    {
+        var builder = new StringBuilder(path.Length);
+        Span<byte> bytes = stackalloc byte[4];
+        for (int i = 0; i < path.Length; i++)
+        {
+            var c = path[i];
+            if (c == '%' && i + 2 < path.Length && char.IsAsciiHexDigit(path[i + 1]) &&
+                char.IsAsciiHexDigit(path[i + 2]))
+            {
+                var decoded = (char)Convert.ToByte(path.Substring(i + 1, 2), 16);
+                if (Unreserved.Contains(decoded, StringComparison.Ordinal)) builder.Append(decoded);
+                else builder.Append('%').Append(char.ToUpperInvariant(path[i + 1])).Append(char.ToUpperInvariant(path[i + 2]));
+                i += 2;
+            }
+            else if (PathCharacters.Contains(c, StringComparison.Ordinal)) builder.Append(c);
+            else
+            {
+                // A code point as UTF-8, and a lone surrogate as the three bytes that Python's surrogatepass writes.
+                int point = c;
+                if (char.IsSurrogatePair(path, i)) point = char.ConvertToUtf32(path[i], path[++i]);
+                var count = point < 0x80 ? 1 : point < 0x800 ? 2 : point < 0x10000 ? 3 : 4;
+                for (int k = count - 1; k > 0; k--, point >>= 6) bytes[k] = (byte)(0x80 | (point & 0x3F));
+                bytes[0] = (byte)((count == 1 ? 0 : (0xF00 >> count) & 0xFF) | point);
+                foreach (var b in bytes[..count]) builder.Append('%').Append(b.ToString("X2", CultureInfo.InvariantCulture));
+            }
+        }
+        return RemoveDotSegments(builder.ToString()).TrimEnd('/');
+    }
+
+    // RFC 3986 section 5.2.4.
+    private static string RemoveDotSegments(string path)
+    {
+        var input = path;
+        var output = new List<string>();
+        while (input.Length > 0)
+        {
+            if (input.StartsWith("../", StringComparison.Ordinal)) input = input[3..];
+            else if (input.StartsWith("./", StringComparison.Ordinal)) input = input[2..];
+            else if (input.StartsWith("/./", StringComparison.Ordinal)) input = "/" + input[3..];
+            else if (input == "/.") input = "/";
+            else if (input.StartsWith("/../", StringComparison.Ordinal) || input == "/..")
+            {
+                input = "/" + input[(input == "/.." ? 3 : 4)..];
+                if (output.Count > 0) output.RemoveAt(output.Count - 1);
+            }
+            else if (input is "." or "..") input = "";
+            else
+            {
+                var end = input.IndexOf('/', input.StartsWith('/') ? 1 : 0);
+                output.Add(end == -1 ? input : input[..end]);
+                input = end == -1 ? "" : input[end..];
+            }
+        }
+        return string.Concat(output);
+    }
     private async Task<HttpResponseMessage> DispatchAsync(HttpRequestMessage request, JsonElement id, string name,
         OperationKind kind, JsonElement arguments, CancellationToken cancellationToken)
     {

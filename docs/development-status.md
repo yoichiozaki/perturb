@@ -834,6 +834,69 @@ Limits:
 
 Next test: #39, a later slice: either MCP session eviction that persists until the client re-initializes, or `task_canceled` and `task_input_required`.
 
+1.16, sixth slice (#39, slice D): an MCP session lost stays lost ([ADR 0035](adr/0035-mcp-session-lost-stays-lost.md), [review](reviews/1.16.0.md#an-mcp-session-lost-stays-lost-39-slice-d)).
+
+Measured first, with the `mcp` package's own Python `ClientSession` over the reference refund server with sessions, the broken ledger and the previous adapter:
+- After `session_lost` on the first `issue_refund`, the client read `MCPError` "Session terminated" and kept the session id.
+- Its second `issue_refund` went out with the same `Mcp-Session-Id`. The server, which still had the session, ran it, so the ledger held two refunds, and the trace recorded a second `call` and `commit`.
+- The closing DELETE reached the server too.
+
+A real lost session cannot cause that double effect, so it is a false finding. Read from the clients' sources:
+- `mcp` 2.3.0 keeps the id after a 404 and only logs a 404 to its DELETE.
+- .NET's `ModelContextProtocol` 2.4.1 marks the session expired after a 404 and sends nothing more in it.
+
+Decision:
+- Once a loss is reported applied on a request that names a session, every later request in that session, whatever its method, gets 404 before anything else. The adapter does not read or send it, applies no rule, records no event and reports nothing. The contract and ADR 0016 name this as the one exception to "a tool call on the wire is an invocation".
+- A session is exactly one `Mcp-Session-Id` field, the name in any case, whose stored value without the spaces and tabs around it is not empty and is 0x21–0x7E. It is compared exactly, never split on commas, and keyed with its endpoint. In .NET the content's headers count too, as `HttpClient` sends them.
+- Both SDKs compute the endpoint by the same steps: the scheme and port; the host as an ASCII name, a numeric host as the IPv4 address that .NET's `Uri` reads, or a canonical IPv6 address, where one with a zone names no endpoint; and the path normalized as RFC 3986 section 6.2.2 says, without a trailing slash.
+- A masked or `unknown` loss ends no session. A request without the header passes, so a new `initialize` opens a new session. Requests admitted before the loss finish.
+- A rubber-duck review of the design set the header-first 404, the endpoint key, the single-field rule, the order of eviction after the report, and the limit for an open stream.
+
+Vectors: [`mcp-wire.json`](../conformance/mcp-wire.json) gains `headers`, `url`, `faults` with `start`, and `then`, the requests that follow in the same transport and run in both arms, and twelve cases (48). With the previous adapters, cases 36 and 37 fail in each SDK, and the next six pass, as they assert that nothing is evicted. Cases 44–47 pin the endpoint: escaped unreserved characters and dot segments, IPv4 forms, IPv6 spellings, a zone and an internationalized name.
+
+Exit test: `test_a_lost_session_stays_lost_for_the_mcp_client` runs the `mcp` package's own client with sessions.
+- The treatment's second refund fails with "Session terminated" and never reaches the server, so the ledger holds one refund.
+- The closing DELETE gets 404.
+- A new session reads `refund_status` as `refunded`.
+- The control refunds twice.
+
+With the previous adapter, the second refund reaches the server and commits. A focused test in each suite, in the treatment only, sends a batch, an unregistered tool and a call with a lone surrogate in the lost session; all get 404. An event stream opened before the loss finishes with 200. Both focused tests fail with the previous adapters.
+
+Hosts: `session-lost.json` with `--sessions`, on the chat API, gave byte-identical records, transcripts and reports, every variant, on both Agent Framework hosts with and without eviction. The exit codes were Python 1, 1, 0 and .NET 0, 0, 0. Agent Framework Python's log now shows its DELETE of the old session as `404` and "Session termination failed: 404".
+
+Review: a code-review agent found two ways in which the SDKs disagreed, both now fixed.
+- **URLs.** The endpoint had been copied from the A2A adapters. .NET's `Uri` decodes unreserved escapes and dot segments in escapes, keeps `[`, compresses IPv6, drops an IPv6 zone and reads `127.1` or `0x7f.0.0.1` as `127.0.0.1`. httpx keeps each as written, and makes an internationalized name Punycode where `Uri.Host` keeps Unicode. Both SDKs now compute the endpoint by the explicit steps above.
+- **Content headers.** `HttpClient` sends the content's headers with the request's, and C# read only the request's. It now counts both.
+
+A differential run of 120 URLs through both SDKs' session readers then found one pair decided differently: a backslash in the path. .NET sends it as a slash and httpx escapes it, so the clients send different requests, and each SDK follows what it sends; that is now a documented limit. A second code review of the fixes found one more kind: an escaped dot segment followed by a raw one, such as `/x/%2E%2E/../mcp`, which httpx resolves to `/x/mcp`, since it removes only raw dot segments, and .NET to `/mcp`. The clients send different paths here too, and neither adapter sees the URL as written, so it is a documented limit as well. The run also showed that Python's IPv4 reading raised `ValueError` for a host of more than 4,300 digits, which .NET's `Uri` cannot hold; more than 10 decimal digits is now a name. The A2A adapters keep the old rule, tracked in [#44](https://github.com/yoichiozaki/perturb/issues/44).
+
+Negative controls: 34 new mutation controls, all caught.
+- 19 Python controls in `MCP`, whose `check_adapters` selection now includes the focused tests. They cover:
+  - the eviction check and the eviction itself;
+  - eviction on a masked loss;
+  - the single-field rule, the trim, the empty value and both ends of the visible range;
+  - the name's case;
+  - the endpoint in the key;
+  - the path's trailing slash, escapes, character set and dot segments;
+  - the IPv4 reading and its digit guard, the IPv6 form and the zone.
+- 15 C# controls in `check_dotnet`. They cover the same, except the name's case, which .NET headers ignore, and three path and host steps that `Uri` already performs, whose mutants change nothing. They also cover the content's headers and the ASCII host. `ORACLE_TESTS` counts 545 C# tests written by hand, two more `McpWireTests`.
+
+That makes 392 in total (201 Python, 191 C#). `check_adapters` runs 91. Every control's target was rescanned and occurs exactly once.
+
+Tests: 1,067 Python core, 366 agents tests (351 before), 1,076 C# core (1,062 before), 211 C# Extensions.AI. ruff, mypy, `dotnet format`, `conformance/fitness.py` and the site build (73 pages) pass; the API snapshot is unchanged.
+
+Qualification: `python scripts/qualify.py` passed in 3,032 seconds in a fresh Windows copy (CPython 3.13.17, .NET SDK 10.0.405); all 392 mutation controls were caught, including the 91 Python adapter controls run by `check_adapters`.
+
+No live model ran, and no money or message moved.
+
+Limits:
+- An event stream opened before the loss stays open. A server that lost the session would close it.
+- The server keeps the session; only the client side is refused.
+- Lost sessions last for one transport or handler, so a host that builds a new one in the same arm starts with none lost.
+- A backslash in the path, or an escaped dot segment followed by a raw one, is compared as each client sends it.
+
+Next test: #39, the remaining kinds `task_canceled` and `task_input_required` on A2A, then #38 slice B.
+
 ## Resume here
 
 1. Read [AGENTS.md](../AGENTS.md), the [known limitations](known-limitations.md), the [1.0.0 reviews](reviews/1.0.0.md) and the review logs for [1.1](reviews/1.1.0.md), [1.2](reviews/1.2.0.md), [1.3](reviews/1.3.0.md), [1.4](reviews/1.4.0.md), [1.5](reviews/1.5.0.md), [1.6](reviews/1.6.0.md), [1.7](reviews/1.7.0.md), [1.8](reviews/1.8.0.md), [1.9](reviews/1.9.0.md), [1.10](reviews/1.10.0.md), [1.11](reviews/1.11.0.md), [1.12](reviews/1.12.0.md), [1.14](reviews/1.14.0.md), [1.15](reviews/1.15.0.md) and [1.16](reviews/1.16.0.md), and the [2.0 roadmap review](reviews/2.0.0-roadmap.md).

@@ -18,12 +18,15 @@ from __future__ import annotations
 import asyncio
 import importlib
 import inspect
+import ipaddress
 import json
 import math
+import re
 from collections.abc import Callable, Iterable, Mapping
 from contextvars import ContextVar
 from types import TracebackType
 from typing import Any, Generic, Literal, Protocol, TypeVar, cast
+from urllib.parse import urlsplit
 
 from ..engine import (
     ExperimentStopped,
@@ -146,6 +149,152 @@ def _library(request: object) -> Any:
     return importlib.import_module(type(request).__module__.partition(".")[0])
 
 
+# A session belongs to its endpoint. Both SDKs compute the endpoint by the same
+# steps, so that they agree on which URLs are one endpoint whatever their URL
+# libraries keep or rewrite.
+_UNRESERVED = frozenset(
+    "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-._~"
+)
+_PATH_CHARACTERS = _UNRESERVED | frozenset("!$&'()*+,;=:@/")
+_HEX = frozenset("0123456789abcdefABCDEF")
+_IPV4_PART = {
+    16: re.compile(r"[0-9a-f]+"),
+    8: re.compile(r"[0-7]+"),
+    10: re.compile(r"[0-9]+"),
+}
+
+
+def _remove_dot_segments(path: str) -> str:
+    """RFC 3986 section 5.2.4 dot-segment removal."""
+    inp = path
+    out: list[str] = []
+    while inp:
+        if inp.startswith("../"):
+            inp = inp[3:]
+        elif inp.startswith("./"):
+            inp = inp[2:]
+        elif inp.startswith("/./"):
+            inp = "/" + inp[3:]
+        elif inp == "/.":
+            inp = "/"
+        elif inp.startswith("/../"):
+            inp = "/" + inp[4:]
+            if out:
+                out.pop()
+        elif inp == "/..":
+            inp = "/"
+            if out:
+                out.pop()
+        elif inp in (".", ".."):
+            inp = ""
+        else:
+            if inp.startswith("/"):
+                end = inp.find("/", 1)
+            else:
+                end = inp.find("/")
+            if end == -1:
+                out.append(inp)
+                inp = ""
+            else:
+                out.append(inp[:end])
+                inp = inp[end:]
+    return "".join(out)
+
+
+def _path(path: str) -> str:
+    """A path normalized as RFC 3986 section 6.2.2 says: an escape of an
+    unreserved character decoded and every other escape in upper case, every
+    other character outside the path's set escaped as UTF-8, and the dot
+    segments removed; then without a trailing slash."""
+    out: list[str] = []
+    i = 0
+    while i < len(path):
+        c = path[i]
+        if c == "%" and i + 2 < len(path) and set(path[i + 1 : i + 3]) <= _HEX:
+            byte = int(path[i + 1 : i + 3], 16)
+            if chr(byte) in _UNRESERVED:
+                out.append(chr(byte))
+            else:
+                out.append(path[i : i + 3].upper())
+            i += 3
+            continue
+        if c in _PATH_CHARACTERS:
+            out.append(c)
+        else:
+            out.append("".join(f"%{b:02X}" for b in c.encode("utf-8", "surrogatepass")))
+        i += 1
+    return _remove_dot_segments("".join(out)).rstrip("/")
+
+
+def _ipv4(host: str) -> str | None:
+    """The dotted address that a host of one to four parts denotes, read as
+    .NET's ``Uri`` reads it: each part decimal, octal after a leading zero or
+    hexadecimal after ``0x``, every part but the last at most 255 and the last
+    filling the bytes that remain; otherwise None, for a name."""
+    pieces = host.split(".")
+    if not 1 <= len(pieces) <= 4:
+        return None
+    numbers: list[int] = []
+    for piece in pieces:
+        if piece.startswith("0x"):
+            digits, base = piece[2:], 16
+        elif len(piece) > 1 and piece.startswith("0"):
+            digits, base = piece[1:], 8
+        else:
+            digits, base = piece, 10
+        # More than 10 decimal digits exceed any address, and CPython refuses
+        # to convert more than 4,300.
+        if not _IPV4_PART[base].fullmatch(digits) or (base == 10 and len(digits) > 10):
+            return None
+        numbers.append(int(digits, base))
+    *head, last = numbers
+    if any(n > 255 for n in head) or last >= 256 ** (5 - len(numbers)):
+        return None
+    value = sum(n << (8 * (3 - i)) for i, n in enumerate(head)) + last
+    return str(ipaddress.IPv4Address(value))
+
+
+def _endpoint(url: str) -> tuple[str, str, int, str] | None:
+    """An endpoint as the scheme, host, port and normalized path, or None for
+    a URL that is not absolute http or https or whose host is an IPv6 address
+    with a zone. The host is the ASCII name in lower case, the dotted IPv4
+    address or the canonical IPv6 address in brackets."""
+    parts = urlsplit(url)
+    scheme = parts.scheme.lower()
+    if scheme not in ("http", "https") or not parts.hostname:
+        return None
+    host = parts.hostname
+    if ":" in host:
+        if "%" in host:
+            return None
+        try:
+            host = f"[{ipaddress.IPv6Address(host)}]"
+        except ValueError:
+            return None
+    else:
+        host = _ipv4(host) or host
+    port = (443 if scheme == "https" else 80) if parts.port is None else parts.port
+    return scheme, host, port, _path(parts.path)
+
+
+_SESSION_HEADER = b"mcp-session-id"
+
+
+def _session(request: Any) -> tuple[tuple[str, str, int, str], str] | None:
+    """The endpoint and session that a request names: one ``Mcp-Session-Id``
+    field, whatever the case of its name, whose value without the spaces and
+    tabs around it is visible ASCII, as the protocol requires of a session id.
+    Two fields, even alike, or any other value name no session."""
+    values = [v for k, v in request.headers.raw if k.lower() == _SESSION_HEADER]
+    if len(values) != 1:
+        return None
+    value = bytes(values[0]).strip(b" \t")
+    if not value or any(byte < 0x21 or byte > 0x7E for byte in value):
+        return None
+    endpoint = _endpoint(str(request.url))
+    return None if endpoint is None else (endpoint, value.decode("ascii"))
+
+
 async def _observe(port: Port, probe: Probe) -> object:
     try:
         value = probe()
@@ -235,7 +384,12 @@ class WireTransport(Generic[Req, Resp]):
     result also states ``resultType: complete``. ``session_lost``, enabled by
     :data:`INTERVENTIONS`, sends the request, so the server runs the call, and
     answers 404, as a server answers a session it no longer knows: a client of
-    the session-based protocol reads that its session ended.
+    the session-based protocol reads that its session ended. When the request
+    named a session, one ``Mcp-Session-Id`` field of visible ASCII, the session
+    stays lost once the 404 is recorded applied: every later request with that
+    id to the same endpoint, whatever its method, is answered 404 without being
+    read, sent or recorded, so a client must start a new session. An event
+    stream that the client opened before stays open.
     """
 
     def __init__(
@@ -267,8 +421,15 @@ class WireTransport(Generic[Req, Resp]):
         self._commits = commits
         self._fixtures = fixtures
         self._agent = label(agent)
+        # The sessions that session_lost ended, by endpoint and id.
+        self._lost: set[tuple[tuple[str, str, int, str], str]] = set()
 
     async def handle_async_request(self, request: Req) -> Resp:
+        named = _session(request)
+        if named is not None and named in self._lost:
+            # A session that a fault ended stays lost: the request is not read,
+            # sent or recorded.
+            return cast(Resp, _library(request).Response(404, request=request))
         call = await _tool_call(request)
         if call is None:
             return await self._inner.handle_async_request(request)
@@ -323,9 +484,12 @@ class WireTransport(Generic[Req, Resp]):
         finally:
             _CALLING.reset(token)
         if flight.lost is not None:
-            # The answer is built before the injection is recorded applied.
+            # The answer is built before the injection is recorded applied, and
+            # the session is lost from then on.
             gone = _library(request).Response(404, request=request)
             self._session.expose(*flight.lost, True)
+            if named is not None:
+                self._lost.add(named)
             return cast(Resp, gone)
         return response
 
