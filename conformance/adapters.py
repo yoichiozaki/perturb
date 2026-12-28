@@ -303,20 +303,54 @@ def sdk_tests(python):
 
 
 def tests_only():
-    """sdk_tests in an agents' environment of its own, without the hosts."""
+    """sdk_tests in an agents' environment of its own, without the hosts, beside
+    the hosts' type checks against each Python stack's vendors."""
     with TemporaryDirectory() as scratch:
-        python = environment(ROOT / "integrations/agents", scratch)
-        tests = ROOT / "dotnet/Perturb.Extensions.AI.Tests"
-        subprocess.run(["dotnet", "restore", tests, "--locked-mode"], check=True)
-        base = ROOT / "integrations/agents"
-        subprocess.run(["dotnet", "restore", base, "--locked-mode"], check=True)
-        subprocess.run(
-            ["dotnet", "build", base, "--no-restore", "-c", "Release"], check=True
-        )
-        sdk_tests(python)
+        stacks = python_stacks()
+
+        def prepare(folder):
+            python = environment(ROOT / "integrations" / folder, Path(scratch) / folder)
+            return python, pool.submit(
+                type_check, folder, python, Path(scratch) / folder
+            )
+
+        with ThreadPoolExecutor(max_workers=2 * len(stacks)) as pool:
+            pending = {f: pool.submit(prepare, f) for f in stacks}
+            tests = ROOT / "dotnet/Perturb.Extensions.AI.Tests"
+            subprocess.run(["dotnet", "restore", tests, "--locked-mode"], check=True)
+            base = ROOT / "integrations/agents"
+            subprocess.run(["dotnet", "restore", base, "--locked-mode"], check=True)
+            subprocess.run(
+                ["dotnet", "build", base, "--no-restore", "-c", "Release"], check=True
+            )
+            python, _ = pending["agents"].result()
+            sdk_tests(python)
+            for future in pending.values():
+                future.result()[1].result()
 
 
-def agents(with_tests=True):
+def python_stacks():
+    """The folders under integrations/ whose environments run Python hosts."""
+    return sorted({f for f, e, _ in HOSTS.values() if e.endswith(".py")})
+
+
+def type_check(folder, python, scratch):
+    """A stack's Python hosts, and in the agents' stack the core with its
+    adapters, type-checked against the stack's vendors with ``python``."""
+    config = ["--config-file", ROOT / "python/pyproject.toml"]
+    base = ROOT / "integrations" / folder
+    scripts = [e for f, e, _ in HOSTS.values() if f == folder and e.endswith(".py")]
+    checks = [[*config, "--strict", base / e] for e in dict.fromkeys(scripts)]
+    if folder == "agents":
+        checks.insert(0, [*config, ROOT / "python/perturb"])
+        checks.append([*config, "--strict", base / "reply_fixture.py"])
+    # Concurrent mypy processes must not share a cache directory.
+    cache = ["--cache-dir", Path(scratch).with_name(f"{folder}.mypy_cache")]
+    for check in checks:
+        subprocess.run([python, "-m", "mypy", *cache, *check], check=True)
+
+
+def agents(with_tests=True, typed=True):
     """LLM agent hosts over the real SDK stacks, with the scripted offline model.
 
     Every host in HOSTS runs the shared experiment files with the same tools, prompts
@@ -345,25 +379,17 @@ def agents(with_tests=True):
     of one call before any arm runs.
     """
     agents = ROOT / "integrations/agents"
-    config = ["--config-file", ROOT / "python/pyproject.toml"]
 
     def prepare(folder, scratch):
-        """A stack's environment, with its hosts type-checked against the vendors."""
-        base = ROOT / "integrations" / folder
-        python = environment(base, scratch)
-        scripts = [e for f, e, _ in HOSTS.values() if f == folder and e.endswith(".py")]
-        checks = [[*config, "--strict", base / e] for e in dict.fromkeys(scripts)]
-        if folder == "agents":
-            checks.insert(0, [*config, ROOT / "python/perturb"])
-            checks.append([*config, "--strict", base / "reply_fixture.py"])
-        # Concurrent mypy processes must not share a cache directory.
-        cache = ["--cache-dir", Path(scratch).with_name(f"{folder}.mypy_cache")]
-        for check in checks:
-            subprocess.run([python, "-m", "mypy", *cache, *check], check=True)
+        """A stack's environment, with its hosts type-checked against the vendors
+        unless ``typed`` is false."""
+        python = environment(ROOT / "integrations" / folder, scratch)
+        if typed:
+            type_check(folder, python, scratch)
         return python
 
     with TemporaryDirectory() as scratch:
-        stacks = sorted({f for f, e, _ in HOSTS.values() if e.endswith(".py")})
+        stacks = python_stacks()
         with ThreadPoolExecutor(max_workers=len(stacks)) as pool:
             pending = {f: pool.submit(prepare, f, Path(scratch) / f) for f in stacks}
             # The .NET side builds meanwhile, one project at a time: the hosts share
@@ -1427,7 +1453,8 @@ if __name__ == "__main__":
         with TemporaryDirectory() as scratch:
             controls(environment(ROOT / "integrations/agents", scratch))
     elif part == "hosts":
-        agents(with_tests=False)
+        # The tests part type-checks the hosts, so the runs start sooner here.
+        agents(with_tests=False, typed=False)
     else:
         exercise("maf", "workflow.py", "workflow.json", "Workflow")
         exercise("protocols", "probe.py", "experiment.json", "Protocols")
