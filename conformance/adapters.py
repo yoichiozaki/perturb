@@ -379,9 +379,9 @@ def agents(with_tests=True, typed=True, shard=None):
     changed nothing. They and the two wire hosts must refuse two effects in one phase
     of one call before any arm runs.
 
-    With ``shard`` (K, N) only every N-th host run from the K-th runs, each checked
-    on its own, and the K-th shard writes the list of its runs; gather() then checks
-    what the runs show together.
+    With ``shard`` (K, N) only every N-th host run from the K-th, grouped by host
+    and model API, runs, each checked on its own, and the K-th shard writes the
+    list of its runs; gather() then checks what the runs show together.
     """
     agents = ROOT / "integrations/agents"
 
@@ -454,10 +454,24 @@ def agents(with_tests=True, typed=True, shard=None):
             encoding="utf-8",
         )
         expected = {**EXPECTED, ("stop", "broken"): 3}
-        # A shard runs every count-th run from its index; the order spreads the
-        # outage runs, the explorations and each host's runs over the shards.
         index, count = shard or (1, 1)
-        runs = host_runs()[index - 1 :: count]
+        runs = host_runs()
+        if shard:
+            # Every count-th run of the list grouped by host and model API, so that
+            # each host's runs on each API, the outage runs and the explorations
+            # spread evenly. Dealt in the list's own order, where a host's Chat
+            # Completions and Responses runs alternate, one of two shards took
+            # every Chat Completions run and the other every slower Responses run:
+            # 3,354 against 5,029 s of host runs on Windows.
+            runs = sorted(
+                runs,
+                key=lambda key: (
+                    key[0] != "model-outage",
+                    key[0] != SAFETY,
+                    key[3],
+                    key[2],
+                ),
+            )[index - 1 :: count]
 
         def code(experiment, variant, host):
             if experiment == MALFORMED:
