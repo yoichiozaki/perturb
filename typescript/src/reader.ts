@@ -28,6 +28,7 @@ import {
   isObject,
   items,
   label,
+  profileOf,
   text,
   utf8,
   type Check,
@@ -35,7 +36,7 @@ import {
   type JsonObject,
   type Outcome,
 } from "./model.js";
-import { decide, readDecisions, readFacts } from "./obligations.js";
+import { decide, readDecisions, readFacts, type Fact } from "./obligations.js";
 
 const STATUS: readonly Outcome[] = [
   "Passed",
@@ -85,7 +86,7 @@ const INCOMPLETE: ReadonlyMap<string, Outcome> = new Map([
   ["unhandled", "Failed"],
 ]);
 
-function verify(row: Trial, plan: Experiment, legacy: boolean): void {
+function verify(row: Trial, plan: Experiment, legacy: boolean, control: readonly Fact[] | null): void {
   const [injected, unfinished] = (plan.apiVersion === V3 ? attempts : trace)(row, plan);
   const only = row.issues.length === 1 ? (row.issues[0] as string) : undefined;
   const incomplete = only === undefined ? undefined : INCOMPLETE.get(only);
@@ -102,7 +103,7 @@ function verify(row: Trial, plan: Experiment, legacy: boolean): void {
     return;
   }
   if (unfinished) refuse("A completed arm cannot end before its selected injections");
-  verdict(row, plan, legacy);
+  verdict(row, plan, legacy, control);
 }
 
 /**
@@ -449,10 +450,11 @@ function trace(row: Trial, plan: Experiment): [boolean, boolean] {
   return [injected, pending.length > 0 || owedLoss];
 }
 
-function verdict(row: Trial, plan: Experiment, legacy: boolean): void {
+function verdict(row: Trial, plan: Experiment, legacy: boolean, control: readonly Fact[] | null): void {
   const [, expected] = evaluate(plan, row.events, row.metrics, {
     treatment: row.arm === "treatment",
     facts: row.facts,
+    control,
   });
   const declared: string[] = [];
   let seenMiss = false;
@@ -600,8 +602,9 @@ export function readDocument(document: unknown): Run {
   const rows: Trial[] = [];
   let arm: Arm = "control";
   let number = 1;
-  // Rows keep facts for declared facts (ADR 0026).
-  const evidence = plan.facts.length > 0;
+  // Rows keep facts for declared facts or a profile (ADR 0026, ADR 0028).
+  const evidence = plan.facts.length > 0 || plan.profile !== null;
+  const profiled = plan.profile !== null ? profileOf(plan.profile.name) : null;
   for (const raw of items(obj["results"], 200)) {
     const row = fields(raw, "trial arm outcome issues metrics events" + (evidence ? " facts decisions" : ""));
     const previous = rows[rows.length - 1];
@@ -694,27 +697,39 @@ export function readDocument(document: unknown): Run {
     if (status === "Passed" && arm === "treatment" && !events.some((e) => e.rule !== 0)) {
       refuse("A passing treatment needs injection evidence");
     }
-    const values = new Map<string, number>();
-    for (const [key, value] of inOrder(metrics)) {
-      values.set(label(key), integer(value, 0, 1000000));
-    }
     // A row that ended without a decision keeps no facts, as no metrics;
     // every other row states the decisions its facts give.
     const terminal =
       status === "Aborted" ||
       status === "Infrastructure Error" ||
       (issues.length === 1 && issues[0] === "unhandled");
+    if (
+      profiled !== null &&
+      events.some(
+        (e) =>
+          (e.kind === "call" && !profiled.operations.has(e.name)) ||
+          (e.kind === "commit" && profiled.operations.get(e.name) !== "write"),
+      )
+    ) {
+      refuse("The row calls an operation outside its profile");
+    }
     const facts = evidence ? readFacts(plan, row["facts"], events.length) : [];
     if (terminal && facts.length > 0) {
       refuse("A row that ended without a decision keeps no facts");
     }
-    const expected = terminal ? [] : decide(plan, facts);
+    // A treatment follows the passing control of its trial.
+    const control = arm === "treatment" ? (rows[rows.length - 1] as Trial).facts : null;
+    const expected = terminal ? [] : decide(plan, facts, control, events);
     const decisions = evidence ? readDecisions(row["decisions"], expected.length) : [];
     if (
       decisions.length !== expected.length ||
       decisions.some((d, n) => !d.equals(expected[n] as (typeof expected)[number]))
     ) {
       refuse("The decisions differ from what the row's facts show");
+    }
+    const values = new Map<string, number>();
+    for (const [key, value] of inOrder(metrics)) {
+      values.set(label(key), integer(value, 0, 1000000));
     }
     rows.push(
       new Trial(
@@ -729,7 +744,7 @@ export function readDocument(document: unknown): Run {
         decisions,
       ),
     );
-    verify(rows[rows.length - 1] as Trial, plan, legacy);
+    verify(rows[rows.length - 1] as Trial, plan, legacy, control);
     if (arm === "control" && status === "Passed") {
       arm = "treatment";
     } else {

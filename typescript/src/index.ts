@@ -9,6 +9,7 @@ export {
   Receipt,
   Run,
   Session,
+  Tape,
   Trial,
   assuranceText,
   evaluate,
@@ -39,6 +40,7 @@ export {
   Experiment,
   Fault,
   LEGACY,
+  ProfileCase,
   SDK_VERSION,
   V3,
   VERSION,
@@ -57,3 +59,5 @@ export { Decision, Fact, type FactSlots } from "./obligations.js";
 export { RECORD_LIMIT, readDocument, readRecord } from "./reader.js";
 export { MAX_POOL, explain, exitCode, report, statistics, type Statistics } from "./report.js";
 export { builtin } from "./targets.js";
+// Registers the semantic profiles (ADR 0028) when the package loads.
+import "./semantics.js";

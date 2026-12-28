@@ -140,6 +140,31 @@ describe("the perturb command line", () => {
     ]);
   });
 
+  test("a profile's attested check names its decision, and replay prints it", () => {
+    const out = join(SCRATCH, "profile");
+    const { code, lines } = perturb("run", "experiments/profiles/refund-stale.json", "--variant", "broken", "--out", out);
+    assert.equal(code, 1);
+    assert.equal(
+      lines[1],
+      "  trial 1 treatment: Failed check-2 (refund.v1 agrees: truth at fact 4 (reply), after fact 2 (ledger))",
+    );
+    const replayed = perturb("replay", join(out, "run.json"));
+    assert.equal(replayed.code, 1);
+    const treatment = replayed.lines.indexOf("1 treatment Failed check-2");
+    assert.deepEqual(replayed.lines.slice(treatment + 4, treatment + 11), [
+      "4 agent inject replace 1 call 3 stop",
+      "fact 1 request subject 1 anchor 0",
+      "fact 2 ledger subject 1 value 1 revision 2 anchor 4",
+      "fact 3 available subject 1 revision 1 anchor 4",
+      "fact 4 reply subject 1 anchor 4",
+      "fact 5 closed subject 1 anchor 4",
+      "decision check-1 passed ok",
+    ]);
+    assert.equal(replayed.lines[treatment + 11], "decision check-2 failed truth fact 4 reference 2");
+    const fixed = perturb("run", "experiments/profiles/refund-stale.json", "--variant", "fixed", "--out", out);
+    assert.equal(fixed.code, 0);
+  });
+
   test("an outage prints its domain and every event its virtual time", () => {
     const out = join(SCRATCH, "reconcile");
     const { code, lines } = perturb("run", "experiments/domains/reconcile.json", "--variant", "broken", "--out", out);

@@ -6,9 +6,10 @@
 
 import { createHash } from "node:crypto";
 
-import { Injected, Receipt, type MetricsLike, type Scenario, type Session } from "./engine.js";
-import { ValidationError, unsupported, type Capability } from "./model.js";
+import { Injected, Receipt, Tape, type MetricsLike, type Scenario, type Session } from "./engine.js";
+import { ValidationError, type Capability } from "./model.js";
 import { Fact } from "./obligations.js";
+import { operations as served, simulation } from "./semantics.js";
 
 type Workload = (s: Session, fixed: boolean) => Promise<MetricsLike>;
 
@@ -588,20 +589,29 @@ const TARGETS = new Map<string, readonly [Workload, Readonly<Record<string, Capa
   ["reconcile", [reconcile, { issue_refund: "write", refund_status: "read", notify: "call" }]],
 ]);
 
-/** The targets whose simulations need a feature of a later slice. */
-const LATER = new Map([
-  ["refund.v1", "The refund.v1 target, which runs a semantic profile (ADR 0028),"],
-  ["policy.v1", "The policy.v1 target, which runs a semantic profile (ADR 0028),"],
-  ["authority.v1", "The authority.v1 target, which runs a semantic profile (ADR 0028),"],
-]);
+/** The targets whose simulations run a semantic profile (ADR 0028): the case comes from the definition. */
+const PROFILED = ["refund.v1", "policy.v1", "authority.v1"];
+
+async function profiled(s: Session, fixed: boolean, name: string): Promise<Map<string, number>> {
+  const profile = s.experiment.profile;
+  if (profile === null || profile.name !== name) {
+    throw new ValidationError(`Target ${name} runs a definition of profile ${name}`);
+  }
+  const simulate = simulation(name);
+  if (simulate === null) throw new ValidationError(`Profile ${name} has no built-in simulation`);
+  await simulate(s, new Tape(s), profile.case, fixed);
+  return new Map();
+}
 
 /** A built-in simulation and its operations, as the command line runs it. */
 export function builtin(
   target: string,
   variant: string,
 ): [Scenario, Map<string, Capability>] {
-  const later = LATER.get(target);
-  if (later !== undefined && (variant === "broken" || variant === "fixed")) unsupported(later);
+  if (PROFILED.includes(target) && (variant === "broken" || variant === "fixed")) {
+    const fixed = variant === "fixed";
+    return [(s) => profiled(s, fixed, target), new Map(served(target))];
+  }
   const found = TARGETS.get(target);
   if (found === undefined || (variant !== "broken" && variant !== "fixed")) {
     throw new ValidationError("Use a registered local target and broken or fixed");

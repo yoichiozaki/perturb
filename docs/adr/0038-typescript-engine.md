@@ -209,6 +209,46 @@ that names the TypeScript track of the roadmap.
   keep the order given. The first entry refused, and so the message, is then
   Python's.
 
+## Slice 3c: semantic profiles
+
+- **Model.** A `v3alpha1` definition names `profile`, a profile and one of
+  its cases ([ADR 0028](0028-semantic-profiles.md)). The profile fixes the
+  target, the one fault that delivers the case and its `attested` checks in
+  order; the definition declares no facts of its own, and `sampling` cannot be
+  `independent`. The canonical form puts `profile` after `apiVersion`. A host
+  registers exactly the profile's operations.
+- **Evaluators.** `src/semantic_refund.ts`, `semantic_policy.ts`,
+  `semantic_authority.ts` and `semantic_proposal.ts` port the four profiles'
+  pure checks, and `src/semantics.ts` their evaluator: it checks each fact,
+  requires the case to be delivered at the profile's first call, binds each
+  profile's evidence to its operations (policy evidence to the selected
+  search, an authority plan to the selected handoff and each dispatch,
+  posting and review to its call, a complete authority ledger to its commits,
+  refund availability to the status read and then each reconciliation), and
+  overrides a passed posting check that no single commit supports
+  (`post-count`). The registry is filled when the package loads; a host can
+  neither add nor replace a profile.
+- **Engine.** A treatment's attested checks are decided over its facts, the
+  facts of the same trial's control and its events. `new Tape(session)`
+  reports each fact to the arm's row, as `session.observe` does, so a
+  host that takes a tape serves any profile. A fact the profile refuses, or
+  evidence that does not bind, ends the arm as Infrastructure Error.
+- **Reader.** It refuses a row that calls an operation outside the profile,
+  pairs each treatment with the control before it, and recomputes every
+  decision with the profile's evaluator; a refusal of the evaluator refuses
+  the record.
+- **Targets and text.** `refund.v1`, `policy.v1` and `authority.v1` run their
+  simulations; `proposal.v1` has none and needs a host. The explanation of a
+  failed attested check names the profile, the check and the facts it decided
+  at.
+- **Not ported.** The `perturb.dev/v2` envelope (`SemanticPlan`, `SemanticRun`
+  and the `semantic` command), which ADR 0028 plans to retire at the release
+  candidate: every one of its cases runs as a profile definition.
+- **Three command lines.** `verify_profiles` runs the runs of `profiles.json`,
+  their replays and dry runs, the 65 shared cases and the forgeries in the
+  three command lines; its exploration, pools and comparisons stay between
+  Python and C# until slices 4 and 6.
+
 ## Consequences
 
 - Slice 1 passes 526 tests in about 2.3 s: the 117 oracle cases and their 70
@@ -273,12 +313,31 @@ that names the TypeScript track of the roadmap.
   `trailing-outage-dropped` do, with a matching control in Python and C#. The
   .NET forgery test wrote `null` where a vector removes a list item, so a
   removed event was refused as a null one; it now removes the item.
+- Slice 3c adds 130 tests (926 in about 3.0 s): every row of the 65 shared
+  cases, the definitions, invalid definitions, runs and forgeries of
+  `profiles.json`, the negative-control host, the proposal host with its swap
+  and forgery, the pairing of each treatment with its own control when it
+  runs and when it is read, and a direct test of each binding rule. On the 5
+  runs and the 65 cases, the TypeScript command line writes Python's four
+  files byte for byte apart from the manifest and prints the same replay and
+  dry run, and every forgery gets Python's exit code, output and message.
+  Twenty-two profile mutation controls join the 62 (84).
+- Five of those controls survived at first: pairing a treatment with the
+  first control when it runs, and removing any of four binding rules (policy
+  evidence, an authority plan, an authority observation's call, an authority
+  ledger's commits). Python's suite let the same four rules go too. A test now
+  pins the pairing with a proposal host that proposes a different unit in
+  each trial, and `profiles.json` gains four forgeries that each break one
+  binding and nothing else (`evidence-unbound`, `plan-unbound`,
+  `dispatch-at-injection` and `commit-dropped`); all three readers refuse
+  them, and a control in each runtime that removes one of the four rules or
+  the refund availability rule is caught.
 
 ## Limits
 
-- `conformance/compare.py` covers TypeScript only for the definitions its
-  engine supports; pools, comparisons, explorations and profiles are
-  compared between Python and C# alone until their slice.
+- `conformance/compare.py` covers TypeScript only for the commands its
+  engine supports; pools, comparisons and explorations are compared between
+  Python and C# alone until their slice.
 - Host work that ignores `session.signal` keeps running after an arm is
   abandoned; the record is still correct, but the process holds the work until
   it settles.

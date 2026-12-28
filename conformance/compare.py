@@ -19,8 +19,9 @@ PY = [sys.executable, "-m", "perturb.cli"]
 CS = ["dotnet", str(Path("dotnet/Perturb.Cli/bin/Release/net10.0/Perturb.Cli.dll"))]
 # The TypeScript command line, built by qualify.py's TypeScript gates (ADR 0038).
 TS = [shutil.which("node") or "node", str(Path("typescript/dist/src/cli.js"))]
-# Every definition runs in TWO; THREE adds TypeScript for the definitions its
-# engine supports so far: those without profiles or exploration.
+# Every definition runs in TWO; THREE adds TypeScript for the commands its
+# engine supports so far: every run and replay, but not exploration, pooling or
+# comparison.
 TWO = (("python", PY), ("dotnet", CS))
 THREE = (*TWO, ("typescript", TS))
 PLAN = json.loads(Path("spec/experiment.schema.json").read_bytes())
@@ -1344,11 +1345,12 @@ def verify_tolerance():
 
 def verify_profiles():
     """The exit test of #35 slice B1 (ADR 0028). A semantic profile named by a
-    v3alpha1 definition runs as an ordinary run: both CLIs write the same
+    v3alpha1 definition runs as an ordinary run: the three CLIs write the same
     records, which decide each of the 65 shared cases as the v2 record of the
-    case does, print the same replay, refuse every forgery in profiles.json,
-    refuse to explore a profile, and pool and compare its runs while refusing
-    to mix them with v2 records."""
+    case does, print the same replay and dry run, and refuse every forgery in
+    profiles.json; the two that explore, pool and compare refuse to explore a
+    profile, and pool and compare its runs while refusing to mix them with v2
+    records."""
     from perturb.model import _PROFILES
 
     vectors = json.loads(Path("conformance/profiles.json").read_bytes())
@@ -1373,18 +1375,20 @@ def verify_profiles():
         Draft202012Validator(PLAN).validate(document)
         path.write_text(json.dumps(document), encoding="utf-8")
         expected = exits[case["verdict"]]
-        rows = compare(path, case["variant"], expected)
+        rows = compare(path, case["variant"], expected, THREE)
         assert [r["issues"] for r in rows] == case["issues"], case["name"]
         record = OUT / "python" / path.stem / case["variant"] / "run.json"
         records[case["name"]] = record
-        lines = [invoke(cli, "replay", record, expected=expected) for cli in (PY, CS)]
-        assert lines[0] == lines[1], case["name"]
+        lines = [invoke(cli, "replay", record, expected=expected) for _, cli in THREE]
+        assert lines[0] == lines[1] == lines[2], case["name"]
+        dry = [invoke(cli, "run", path, "--dry-run") for _, cli in THREE]
+        assert dry[0] == dry[1] == dry[2], case["name"]
         decided = [line for line in lines[0] if line.startswith("decision ")]
         assert len(decided) == sum(len(r["decisions"]) for r in rows), case["name"]
         if case["name"] == "refund-broken":
             assert "decision check-2 failed truth fact 4 reference 2" in decided
     # Every shared case decides as its v2 record: the C# CLI writes the v2
-    # record and both CLIs the v3alpha1 one.
+    # record and the three CLIs the v3alpha1 one.
     v2 = json.loads(Path("experiments/semantic/refund.json").read_bytes())
     source = root / "v2.json"
     path = root / "case.json"
@@ -1431,7 +1435,7 @@ def verify_profiles():
             Draft202012Validator(PLAN).validate(document)
             path.write_text(json.dumps(document), encoding="utf-8")
             new = []
-            for lang, cli in (("python", PY), ("dotnet", CS)):
+            for lang, cli in THREE:
                 output = root / lang
                 invoke(
                     cli,
@@ -1446,7 +1450,8 @@ def verify_profiles():
                 raw = json.loads((output / "run.json").read_bytes())
                 RECORD.validate(raw)
                 new.append(evidence(raw))
-            assert new[0] == new[1], (profile, case, variant)
+            assert new[0] == new[1] == new[2], (profile, case, variant)
+            same_files(root / "python", root / "typescript")
             assert old["verdict"] == new[0]["verdict"] == verdict, (profile, case)
             for before, after in zip(old["results"], new[0]["results"], strict=True):
                 assert [before[k] for k in ("trial", "arm", "outcome", "issues")] == [
@@ -1469,7 +1474,7 @@ def verify_profiles():
             forged.write_text(json.dumps(document, indent=2), encoding="utf-8")
             accepted = case.get("accepted")
             expected = 2 if accepted is None else exits[accepted["verdict"]]
-            for cli in (PY, CS):
+            for _, cli in THREE:
                 invoke(cli, "replay", forged, expected=expected)
         refund = root / "refund-broken.json"
         for cli in (PY, CS):
@@ -1509,9 +1514,9 @@ def verify_profiles():
     refused = sum("accepted" not in c for c in vectors["forgeries"])
     print(
         f"Semantic profiles: {len(vectors['runs'])} runs and the 65 shared cases "
-        "decide as their v2 records in both CLIs, both readers refuse "
-        f"{refused} forged profile records, and neither explores a profile or "
-        "mixes it with a v2 record"
+        "decide as their v2 records in the three CLIs, the three readers refuse "
+        f"{refused} forged profile records, and neither explorer explores a "
+        "profile nor mixes it with a v2 record"
     )
 
 

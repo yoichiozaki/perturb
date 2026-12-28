@@ -11,6 +11,7 @@ import {
   has,
   integer,
   label,
+  profileOf,
   type Check,
   type Experiment,
   type JsonObject,
@@ -21,6 +22,8 @@ import {
 export const LIMIT = 64;
 /** The checks that read facts. */
 export const KINDS: ReadonlySet<string> = new Set(["count", "permits"]);
+/** The checks a row's decisions decide: the fact checks and a profile's attested checks. */
+export const DECIDED: ReadonlySet<string> = new Set([...KINDS, "attested"]);
 
 export interface FactSlots {
   readonly subject?: number;
@@ -146,6 +149,12 @@ function closers(plan: Experiment): Map<string, Set<string>> {
  */
 export function admit(plan: Experiment, facts: readonly Fact[], fact: Fact): void {
   fact.validate();
+  if (plan.profile !== null) {
+    // A profile's SDK evaluator owns its roles and their slots (ADR 0028).
+    profileOf(plan.profile.name).validate(fact);
+    if (facts.length >= LIMIT) throw new ValidationError(`An arm reports at most ${LIMIT} facts`);
+    return;
+  }
   const declared = plan.facts.find((d) => d.role === fact.role);
   if (declared === undefined) {
     throw new ValidationError(`The definition declares no fact role '${fact.role}'`);
@@ -248,8 +257,22 @@ function permits(c: Check, facts: readonly Fact[]): Decision {
   return closed ? OK : new Decision(null, "open", seal);
 }
 
-/** One decision for each fact check, in check order. */
-export function decide(plan: Experiment, facts: readonly Fact[]): Decision[] {
+/**
+ * One decision for each fact check, in check order. A profile's SDK evaluator
+ * decides its attested checks from the arm's facts, the facts of the same
+ * trial's control when the arm is a treatment, and the arm's events; it refuses
+ * facts that its operations do not bind (ADR 0028).
+ */
+export function decide(
+  plan: Experiment,
+  facts: readonly Fact[],
+  control: readonly Fact[] | null = null,
+  events: readonly unknown[] = [],
+): Decision[] {
+  if (plan.profile !== null) {
+    const spec = profileOf(plan.profile.name);
+    return [...spec.decide(plan.profile.case, facts, control, events)] as Decision[];
+  }
   return plan.checks
     .filter((c) => KINDS.has(c.kind))
     .map((c) => (c.kind === "count" ? count(c, facts) : permits(c, facts)));

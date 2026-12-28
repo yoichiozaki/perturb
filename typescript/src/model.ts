@@ -747,8 +747,7 @@ export class Check {
     }
     if (kind === "attested") {
       if (legacy) refuse(`Attested checks need apiVersion ${V3}`);
-      fields(item, "kind name");
-      refuse("An attested check needs a profile: the profile's SDK evaluator decides it");
+      return new Check(kind, null, null, null, null, null, null, null, label(fields(item, "kind name")["name"]));
     }
     return refuse(
       "Expected max, min, require, before, within" +
@@ -921,6 +920,133 @@ function sampling(
   ];
 }
 
+/**
+ * A semantic profile and one of its cases (v3alpha1, ADR 0028). The SDK's
+ * evaluator for the profile decides the definition's attested checks over the
+ * facts its host reports.
+ */
+export class ProfileCase {
+  readonly case: string;
+
+  constructor(
+    readonly name: string,
+    value: string,
+  ) {
+    this.case = value;
+  }
+}
+
+/**
+ * @internal What a profile fixes in a definition, and its SDK evaluator.
+ * Facts, decisions and events are typed in the layers above the model.
+ */
+export interface Profile {
+  readonly cases: readonly string[];
+  readonly operations: ReadonlyMap<string, Capability>;
+  checks(value: string): readonly string[];
+  fault(value: string): Fault;
+  validate(fact: unknown): void;
+  decide(
+    value: string,
+    facts: readonly unknown[],
+    control: readonly unknown[] | null,
+    events: readonly unknown[],
+  ): readonly unknown[];
+}
+
+// Registered by the semantic modules when the package loads. Their
+// simulations need the engine, which the model cannot import.
+const PROFILES = new Map<string, Profile>();
+
+/** @internal Register a profile once; a host can neither add nor replace one. */
+export function registerProfile(name: string, profile: Profile): void {
+  if (PROFILES.has(name)) refuse(`Profile ${name} is already registered`);
+  PROFILES.set(name, profile);
+}
+
+/** @internal The registered profile of a parsed definition. */
+export function profileOf(name: string): Profile {
+  const found = PROFILES.get(name);
+  if (found === undefined) refuse(`Unknown semantic profile ${name}`);
+  return found;
+}
+
+function sameFault(a: Fault, b: Fault): boolean {
+  return (
+    a.operation === b.operation &&
+    a.kind === b.kind &&
+    a.agent === b.agent &&
+    a.after === b.after &&
+    a.invocation === b.invocation &&
+    a.chance === b.chance &&
+    a.start === b.start &&
+    a.end === b.end &&
+    a.limit === b.limit &&
+    a.ms === b.ms &&
+    a.value === b.value &&
+    a.domain === b.domain &&
+    a.until === b.until
+  );
+}
+
+/**
+ * The profile a definition names, and what it fixes: the target, the one
+ * fault that delivers the case and the profile's attested checks, in order.
+ */
+function profileCase(
+  obj: JsonObject,
+  target: unknown,
+  faults: readonly Fault[],
+  checks: readonly Check[],
+  facts: readonly Declaration[],
+  kind: Sampling | null,
+): ProfileCase | null {
+  const attested = checks.filter((c) => c.kind === "attested").length;
+  if (!has(obj, "profile")) {
+    if (attested > 0) {
+      refuse("An attested check needs a profile: the profile's SDK evaluator decides it");
+    }
+    return null;
+  }
+  if (obj["apiVersion"] !== V3) {
+    refuse(`A profile needs apiVersion ${V3}: earlier records keep no facts`);
+  }
+  const d = fields(obj["profile"], "name case");
+  const name = label(d["name"]);
+  const value = label(d["case"]);
+  const spec = PROFILES.get(name);
+  if (spec === undefined) {
+    refuse(`Use one of the profiles ${[...PROFILES.keys()].sort().join(", ")}, not '${name}'`);
+  }
+  if (!spec.cases.includes(value)) refuse(`Profile ${name} has no case '${value}'`);
+  if (facts.length > 0) {
+    refuse(`Profile ${name} declares its own facts; remove the definition's facts`);
+  }
+  if (target !== name) refuse(`A definition of profile ${name} targets '${name}'`);
+  const names = spec.checks(value);
+  if (
+    attested !== checks.length ||
+    checks.length !== names.length ||
+    checks.some((c, n) => c.name !== names[n])
+  ) {
+    refuse(
+      `Profile ${name} decides the attested checks ${names.join(", ")}, in that order, and no others`,
+    );
+  }
+  const fault = spec.fault(value);
+  if (faults.length !== 1 || !sameFault(faults[0] as Fault, fault)) {
+    refuse(
+      `Profile ${name} delivers case '${value}' with one fault: ${fault.kind} ` +
+        `on '${fault.operation}' at invocation 1` +
+        (fault.value !== null ? ` with value '${fault.value}'` : ""),
+    );
+  }
+  if (kind === "independent") {
+    refuse(`Profile ${name} replays one scripted case; it cannot sample independent trials`);
+  }
+  return new ProfileCase(name, value);
+}
+
 export interface ValidateOptions {
   /** The registered custom fault kinds. */
   readonly custom?: ReadonlySet<string>;
@@ -954,6 +1080,11 @@ export class Experiment {
      * keep the time of every event.
      */
     readonly domains: readonly Domain[] = [],
+    /**
+     * The semantic profile whose SDK evaluator decides the attested checks, and
+     * the case its one fault delivers (v3alpha1, ADR 0028).
+     */
+    readonly profile: ProfileCase | null = null,
   ) {}
 
   /** Whether runs keep a virtual clock in their records (ADR 0030). */
@@ -990,13 +1121,6 @@ export class Experiment {
       refuse("State the hypothesis in 1..256 printable ASCII characters");
     }
     const faults = items(obj["faults"], 16).map((f) => Fault.parse(f, custom, legacy));
-    // A profile decides its attested checks, so it is refused before they are read.
-    if (has(obj, "profile")) {
-      if (version !== V3) {
-        refuse(`A profile needs apiVersion ${V3}: earlier records keep no facts`);
-      }
-      unsupported("A semantic profile (ADR 0028)");
-    }
     const checks = items(obj["checks"], 32).map((c) => Check.parse(c, legacy));
     if (version !== V3 && checks.some((c) => c.kind === "committed")) {
       refuse(
@@ -1010,6 +1134,7 @@ export class Experiment {
     const facts = has(obj, "facts") ? items(obj["facts"], 32).map((d) => Declaration.parse(d)) : [];
     bindFacts(facts, checks);
     const [kind, tolerance, confidence] = sampling(obj);
+    const profile = profileCase(obj, obj["target"], faults, checks, facts, kind);
     const deadlineMs = integer(
       has(obj, "deadline_ms") ? obj["deadline_ms"] : DEADLINE_MS,
       100,
@@ -1056,6 +1181,7 @@ export class Experiment {
       confidence,
       facts,
       declared,
+      profile,
     );
   }
 
@@ -1086,6 +1212,7 @@ export class Experiment {
       this.confidence,
       this.facts,
       this.domains,
+      this.profile,
     );
   }
 
@@ -1126,6 +1253,7 @@ export class Experiment {
     };
     if (version !== LEGACY) doc["deadline_ms"] = this.deadlineMs;
     doc["apiVersion"] = version;
+    if (this.profile !== null) doc["profile"] = { name: this.profile.name, case: this.profile.case };
     if (this.sampling !== null) doc["sampling"] = this.sampling;
     if (this.tolerance !== null) doc["tolerance"] = this.tolerance;
     if (this.confidence !== null) doc["confidence"] = this.confidence;
@@ -1170,6 +1298,16 @@ export class Experiment {
       label(name);
       if (capability !== "read" && capability !== "write" && capability !== "call") {
         refuse(`Declare '${name}' as read, write or call`);
+      }
+    }
+    if (this.profile !== null) {
+      const fixed = profileOf(this.profile.name).operations;
+      if (operations.size !== fixed.size || [...fixed].some(([name, cap]) => operations.get(name) !== cap)) {
+        refuse(
+          `Profile ${this.profile.name} reads its facts from the operations ` +
+            [...fixed].map(([name, cap]) => `${name} (${cap})`).join(", ") +
+            "; register exactly those",
+        );
       }
     }
     for (const d of this.domains) {

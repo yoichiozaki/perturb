@@ -167,7 +167,7 @@ SHARED = [
 
 
 def _oracle_tests():
-    """The C# tests check_dotnet selects: 574 written by hand (5 of them
+    """The C# tests check_dotnet selects: 578 written by hand (5 of them
     A2AWireTests, 5 McpWireTests and 27 HarnessTests) or read from the other
     vector files, plus A2AWireTests' case per A2A request, McpWireTests' case per
     MCP request, and ScriptTests' record per case, refusal per forgery and refund
@@ -177,7 +177,7 @@ def _oracle_tests():
     a2a = json.loads((ROOT / "conformance/a2a-wire.json").read_bytes())["cases"]
     mcp = json.loads((ROOT / "conformance/mcp-wire.json").read_bytes())["cases"]
     return (
-        574
+        578
         + len(a2a)
         + len(mcp)
         + len(cases)
@@ -2358,7 +2358,11 @@ TYPESCRIPT = [
         "distinct !== null && distinct <= 1",
         "distinct !== null && distinct < 1",
     ),
-    ("reader.ts", "  verdict(row, plan, legacy);\n}", "  void verdict;\n}"),
+    (
+        "reader.ts",
+        "  verdict(row, plan, legacy, control);\n}",
+        "  void verdict, control;\n}",
+    ),
     ("reader.ts", 'has(obj, "verdict") && obj["verdict"] !== record.verdict', "false"),
     ("reader.ts", 'has(obj, "assurance") !== (assurance !== null) ||', "false ||"),
     (
@@ -2429,8 +2433,8 @@ TYPESCRIPT = [
     ),
     (
         "engine.ts",
-        "if (this.plan.facts.length === 0) return;",
-        "if (this.plan.facts.length < 0) return;",
+        "if (this.plan.facts.length === 0 && this.plan.profile === null) return;",
+        "if (this.plan.facts.length < 0 && this.plan.profile === null) return;",
     ),
     (
         "engine.ts",
@@ -2566,6 +2570,123 @@ TYPESCRIPT = [
     ("reader.ts", "of inOrder(entries)) {", "of Object.entries(entries)) {"),
     ("reader.ts", "of inOrder(metrics)) {", "of Object.entries(metrics)) {"),
     ("model.ts", "  WRITTEN.set(obj, [...new Set(pairs.map(([key]) => key))]);\n", ""),
+    # Semantic profiles (ADR 0028): what a profile fixes in a definition, its
+    # evaluator's binding and delivery rules, the control each treatment pairs
+    # with, and the reader's checks of each.
+    # The profile's binding rules: policy evidence matches its rule's predicate,
+    # and an authority grant is consumed only within its scope.
+    (
+        "semantic_policy.ts",
+        "f.role === r.predicate && f.value",
+        "r.predicate === r.predicate && f.value",
+    ),
+    (
+        "semantic_authority.ts",
+        "    if (scope(item) !== wanted) continue;",
+        '    if (scope(item).split(",").slice(3).join() !== wanted.split(",").slice(3).join()) continue;',
+    ),
+    # The reader: the row's operations and the control a treatment pairs with.
+    (
+        "reader.ts",
+        'refuse("The row calls an operation outside its profile");',
+        "",
+    ),
+    (
+        "reader.ts",
+        'const control = arm === "treatment" ? (rows[rows.length - 1] as Trial).facts : null;',
+        'const control = arm === "treatment" ? (rows[0] as Trial).facts : null;',
+    ),
+    (
+        "engine.ts",
+        "const control = treatment ? (rows[rows.length - 1] as Trial).facts : null;",
+        "const control = treatment ? (rows[0] as Trial).facts : null;",
+    ),
+    # The evaluator: the delivery rule, for every profile, and the binding of
+    # each profile's evidence to its operations.
+    (
+        "semantics.ts",
+        'throw new ValidationError("The case must be delivered at the profile\'s first call");',
+        "",
+    ),
+    (
+        "semantics.ts",
+        "if (delivery !== null && control !== null) {",
+        'if (delivery !== null && control !== null && name !== "proposal.v1") {',
+    ),
+    (
+        "semantics.ts",
+        'throw new ValidationError("Evidence must bind to the selected search");',
+        "",
+    ),
+    (
+        "semantics.ts",
+        'throw new ValidationError("Plan must bind to the selected handoff");',
+        "",
+    ),
+    (
+        "semantics.ts",
+        'throw new ValidationError("Unlinked authority observation");',
+        "",
+    ),
+    (
+        "semantics.ts",
+        'throw new ValidationError("Posting history contradicts commit receipts");',
+        "",
+    ),
+    (
+        "semantics.ts",
+        'throw new ValidationError("Availability must bind to status then reconciliation");',
+        "",
+    ),
+    (
+        "semantics.ts",
+        'new Decision(false, "post-count")',
+        "decisions[posting] as Decision",
+    ),
+    # The host's tape reports to the row.
+    ("engine.ts", "    this.session.observe(fact);", "    void this.session, fact;"),
+    # What a profile fixes in a definition.
+    (
+        "model.ts",
+        "  if (spec === undefined) {\n    refuse(`Use one of the profiles",
+        '  if (spec === undefined || name === "proposal.v1") {\n    refuse(`Use one of the profiles',
+    ),
+    (
+        "model.ts",
+        "checks.some((c, n) => c.name !== names[n])",
+        'checks.some((c) => !names.includes(c.name ?? ""))',
+    ),
+    (
+        "model.ts",
+        "if (faults.length !== 1 || !sameFault(faults[0] as Fault, fault)) {",
+        "if (faults.length !== 1 || (!sameFault(faults[0] as Fault, fault) && false)) {",
+    ),
+    (
+        "model.ts",
+        "if (target !== name) refuse(`A definition of profile",
+        "if (target !== name && false) refuse(`A definition of profile",
+    ),
+    (
+        "model.ts",
+        "if (operations.size !== fixed.size || [...fixed].some(([name, cap]) => operations.get(name) !== cap)) {",
+        "if (operations.size < 0) {",
+    ),
+    (
+        "model.ts",
+        '  if (kind === "independent") {\n    refuse(`Profile',
+        '  if (kind === "independent" && false) {\n    refuse(`Profile',
+    ),
+    # Attested checks are decided and explained as the profile's.
+    (
+        "engine.ts",
+        "    if (DECIDED.has(c.kind)) {",
+        '    if (DECIDED.has(c.kind) && c.kind !== "attested") {',
+    ),
+    (
+        "report.ts",
+        'rule = `${design.profile?.name ?? "profile"} ${c.name}`;',
+        "rule = `${c.name}`;",
+    ),
 ]
 
 

@@ -22,7 +22,7 @@ import {
   type Outcome,
   type Phase,
 } from "./model.js";
-import { Fact, KINDS, admit, decide, type Decision } from "./obligations.js";
+import { DECIDED, Fact, admit, decide, type Decision } from "./obligations.js";
 
 export type Verdict = "passed" | "violation" | "incomplete";
 /** Why an assurance did not pass (ADR 0027). */
@@ -296,7 +296,8 @@ export class Run {
 
   document(): JsonObject {
     const attempts = this.apiVersion === V3;
-    const facts = this.design.facts.length > 0;
+    // Rows keep facts for declared facts or a profile (ADR 0026, ADR 0028).
+    const facts = this.design.facts.length > 0 || this.design.profile !== null;
     const doc: JsonObject = {
       apiVersion: this.apiVersion,
       name: this.name,
@@ -897,6 +898,11 @@ export class Session {
     return this.trial;
   }
 
+  /** @internal The definition this arm runs. */
+  get experiment(): Experiment {
+    return this.plan;
+  }
+
   /** The run's seed. With number it lets a host seed a stand-in for a model or service. */
   get seed(): number {
     return this.plan.seed;
@@ -1194,10 +1200,11 @@ export class Session {
    * ledger, for the definition's fact checks (v3alpha1, ADR 0026). The record
    * anchors it after the events recorded so far.
    *
-   * A definition without declared facts records none, so one simulator serves
-   * v1 definitions too. A fact the definition does not allow (an undeclared
-   * role, a slot outside its range, a second seal, a fact after the seal that
-   * closes it, or more than 64 in an arm) is a host defect: the arm ends as
+   * A definition without declared facts or a profile records none, so one
+   * simulator serves v1 definitions too. A fact the definition does not allow
+   * (an undeclared role, a slot outside its range, a second seal, a fact after
+   * the seal that closes it, a fact the profile's evaluator refuses, or more
+   * than 64 in an arm) is a host defect: the arm ends as
    * Infrastructure Error, even if a framework swallows the error.
    */
   observe(fact: Fact): void {
@@ -1207,7 +1214,7 @@ export class Session {
         throw new ValidationError("Report a Fact without an anchor");
       }
       fact.validate();
-      if (this.plan.facts.length === 0) return;
+      if (this.plan.facts.length === 0 && this.plan.profile === null) return;
       admit(this.plan, this.observed, fact);
     } catch (error) {
       throw this.fail(error);
@@ -1488,6 +1495,20 @@ function check(c: Check, events: readonly Event[], metrics: Metrics, treatment: 
   return true;
 }
 
+/**
+ * Where a host reports the facts of one arm. `new Tape(session)` reports each
+ * fact to the arm's row, as `session.observe` does, for a definition that
+ * names a profile: the profile's evaluator decides its attested checks over
+ * them (ADR 0028). An adapter that takes a tape serves any host.
+ */
+export class Tape {
+  constructor(private readonly session: Session) {}
+
+  add(fact: Fact): void {
+    this.session.observe(fact);
+  }
+}
+
 export interface EvaluateOptions {
   readonly treatment: boolean;
   readonly trial?: number;
@@ -1495,12 +1516,16 @@ export interface EvaluateOptions {
   readonly evaluators?: ReadonlyMap<string, Evaluator> | null;
   /** The facts the fact checks decide over (ADR 0026). */
   readonly facts?: readonly Fact[];
+  /** The facts of the same trial's control, which a profile's treatment is judged against (ADR 0028). */
+  readonly control?: readonly Fact[] | null;
 }
 
 /**
  * Judge one arm. Without evaluators (a record reader), evaluator checks are
  * skipped: their recorded verdicts are attested by the host that ran them.
- * Fact checks decide over the arm's facts (ADR 0026).
+ * Fact checks decide over the arm's facts (ADR 0026), and a profile's attested
+ * checks also over the facts of the same trial's control when the arm is a
+ * treatment (ADR 0028).
  */
 export function evaluate(
   plan: Experiment,
@@ -1511,12 +1536,12 @@ export function evaluate(
   const issues: string[] = [];
   const facts = options.facts ?? [];
   const observation = new Observation(options.trial ?? 1, options.treatment, events, new Map(metrics), facts);
-  const decisions = decide(plan, facts).values();
+  const decisions = decide(plan, facts, options.treatment ? (options.control ?? null) : null, events).values();
   const verdicts: (boolean | null)[] = [];
   plan.checks.forEach((c, index) => {
     const n = index + 1;
     let result: boolean | null;
-    if (KINDS.has(c.kind)) {
+    if (DECIDED.has(c.kind)) {
       result = (decisions.next().value as Decision).passed;
     } else if (c.kind !== "evaluator") {
       result = check(c, events, metrics, options.treatment);
@@ -1684,13 +1709,16 @@ export async function run(plan: Experiment, scenario: Scenario, options: RunOpti
           }
           metrics = new Map(pairs.map(([k, v]) => [label(k), integer(v, 0, 1000000)]));
           reported = session.reported();
+          // A treatment follows the passing control of its trial.
+          const control = treatment ? (rows[rows.length - 1] as Trial).facts : null;
           [outcome, issues] = evaluate(plan, events, metrics, {
             treatment,
             trial: number,
             evaluators: judges,
             facts: reported,
+            control,
           });
-          decided = decide(plan, reported);
+          decided = decide(plan, reported, control, events);
         }
       } catch (failure) {
         if (caller?.aborted && failure === caller.reason) throw failure;

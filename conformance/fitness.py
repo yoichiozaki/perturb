@@ -288,16 +288,33 @@ RULE = re.compile(r"\bR-[A-Z]+-\d+\b")
 
 TS = ROOT / "typescript"
 # What each module of the TypeScript core may import from the others (ADR 0038):
-# the model nothing, the engine the model, the reader both; index re-exports.
+# the model nothing, the engine the model, the reader both; each semantic
+# profile the core, and semantics the profiles, which it registers in the
+# model's registry; index re-exports.
+TS_PROFILE = {"model", "engine", "obligations"}
 TS_LAYERS = {
     "model": set(),
     "obligations": {"model"},
     "engine": {"model", "obligations"},
     "reader": {"model", "engine", "obligations"},
-    "targets": {"model", "engine", "obligations"},
+    "semantic_refund": TS_PROFILE,
+    "semantic_policy": TS_PROFILE,
+    "semantic_authority": TS_PROFILE,
+    "semantic_proposal": {"model", "obligations"},
+    "semantics": TS_PROFILE
+    | {"semantic_refund", "semantic_policy", "semantic_authority", "semantic_proposal"},
+    "targets": {"model", "engine", "obligations", "semantics"},
     "report": {"model", "engine", "obligations"},
     "cli": {"model", "engine", "obligations", "reader", "report", "targets"},
-    "index": {"model", "engine", "obligations", "reader", "report", "targets"},
+    "index": {
+        "model",
+        "engine",
+        "obligations",
+        "reader",
+        "report",
+        "targets",
+        "semantics",
+    },
 }
 # The only packages the TypeScript engine has, both to build and test it.
 TS_TOOLS = {"typescript", "@types/node"}

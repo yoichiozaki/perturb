@@ -226,17 +226,6 @@ test("the definition is validated against its target and operations", async () =
   );
 });
 
-test("features of later slices are refused, not ignored", () => {
-  assert.throws(
-    () =>
-      plan({
-        apiVersion: "perturb.dev/v3alpha1",
-        profile: { name: "refund.v1" },
-      }),
-    /not supported by the TypeScript SDK/,
-  );
-});
-
 test("strict JSON refuses what Python's reader refuses", () => {
   assert.throws(() => decode('{"a": 1, "a": 2}'), /duplicate/);
   assert.throws(() => decode("\ufeff{}"), ValidationError);

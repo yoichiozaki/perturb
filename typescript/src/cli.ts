@@ -25,7 +25,7 @@ import {
   SLOTS,
   type Domain,
 } from "./model.js";
-import { KINDS } from "./obligations.js";
+import { DECIDED } from "./obligations.js";
 import { readRecord } from "./reader.js";
 import { MAX_POOL, explain, exitCode, pythonJson, report, statistics, statisticsJson } from "./report.js";
 import { builtin } from "./targets.js";
@@ -272,7 +272,7 @@ function replay(result: Run): void {
         f.anchor,
       );
     });
-    const numbers = result.design.checks.flatMap((c, index) => (KINDS.has(c.kind) ? [index + 1] : []));
+    const numbers = result.design.checks.flatMap((c, index) => (DECIDED.has(c.kind) ? [index + 1] : []));
     // A row without a decision, such as an aborted one, has none.
     row.decisions.forEach((d, index) => {
       const n = numbers[index];

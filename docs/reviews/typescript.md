@@ -206,3 +206,49 @@ node typescript/dist/src/cli.js replay out/reconcile/run.json
 ```
 
 **Next acceptance test.** The TypeScript engine runs `profiles.json` with the results the other two record, `compare.py` runs its profile checks in three command lines, and a mutated profile rule fails the TypeScript suite.
+
+## Slice 3c: semantic profiles
+
+**Decisions.**
+- The model ports `_profile_case`: a definition that names `profile` needs `v3alpha1`, a known profile and case, the profile as its target, no facts of its own, the profile's attested checks in order and no others, the one fault that delivers the case, and no `independent` sampling; each refusal has Python's message, in Python's order. `profile` follows `apiVersion` in the canonical form. Binding requires exactly the profile's operations.
+- `semantic_refund.ts`, `semantic_policy.ts`, `semantic_authority.ts` and `semantic_proposal.ts` port the four profiles' `checks`, `validate`, `judge` and, but for the proposal, `simulate`. `semantics.ts` ports `_decide` and `_fault` and registers the four at load, so a host cannot add or replace a profile. The registry lives in the model behind `@internal` functions, and `package.json` exports only `.`, so a host cannot reach it. The model imports nothing; the profile interface takes `unknown`.
+- `Tape` lives in the engine, not in `semantics.ts`, so the profile modules and the registry do not import each other in a cycle; `conformance/fitness.py` declares the six new layers.
+- A treatment is decided against the facts of the row before it, which is its trial's control, at run time and in the reader, as in Python and C#.
+- The `perturb.dev/v2` envelope (`SemanticPlan`, `SemanticRun`, the `semantic` command) is not ported: ADR 0028 plans to retire it at the release candidate, and each of its cases runs as a profile definition. Its equivalence with the envelope is checked through Python: `verify_profiles` requires the TypeScript records of the 65 cases to equal Python's, and the Python records to decide as the C# `v2` records do.
+- `verify_profiles` uses `THREE` for the runs, replays and dry runs, the 65 cases and the forgeries; its exploration, pools and comparisons stay in `TWO` until slices 4 and 6.
+
+**Measured.** On the i7-12700K workstation, Node.js 22.23.2:
+- `node --test`: 926 tests in 3.0 s, 130 more than slice 3b: 65 equivalence rows, 6 definitions, 17 invalid definitions, 5 runs, 22 forgeries, the pairing forgery, the explanation, the negative-control host, the operations refusal, an arm whose facts do not bind, the target refusals, the proposal host's 2 runs, its run-time pairing and forgery, 4 direct tests of the binding rules, and one test of the command line's text; an obsolete refusal test was removed.
+- Python against TypeScript, serially, without .NET: the 5 runs write the same four files apart from the manifest and print the same replays and dry runs; the 22 forgeries get the same exit code, standard output and message; the 65 cases write the same four files (37 s). The .NET command line prints the same dry runs for the 5 runs.
+- The new TypeScript profile controls, run alone, serially: 22 of 22 caught in about 4 s each.
+- `qualify.py --quick`: passed in 73 s.
+
+**Found while porting.**
+- Five controls survived at first. Pairing a treatment with the first control instead of its own survived at run time, because every built-in simulation's controls report the same facts; a proposal host that proposes a different unit in each trial now pins it. Removing the evaluator's refusal of policy evidence outside the selected search, an authority plan outside the selected handoff, an authority observation at an event that is not its call, or a complete authority ledger whose postings contradict the commits survived too, and Python's `test_profiles.py` and semantic tests passed with any of the four removed (measured on a scratch copy). `profiles.json` gains `evidence-unbound`, `plan-unbound`, `dispatch-at-injection` and `commit-dropped`, each of which breaks one binding and leaves the decisions as recorded, so only that rule can refuse it: with the rule removed, Python's command line accepts each as the recorded violation. Five controls each in Python and C# remove one of the four rules or the refund availability rule; each is caught, the C# ones by exactly their forgery in `ProfileTests`.
+- Three first drafts of TypeScript controls did not compile: a removed `observe` left an unused parameter, a removed `sameFault` left an unused function, and `&& false` made a block unreachable, so the compiler dropped the narrowing of `this.profile`. Each control now keeps its symbols referenced and compiles.
+- Two older TypeScript controls no longer matched their lines, which this slice changed (`verdict` takes the control, and `observe` keeps facts for a profile); both are retargeted and caught.
+- In CI, every `mutations-dotnet` shard of `f2e2f1c` failed its baseline because the oracle count did not include the two outage rows of slice 3b; `12027b6` fixed it, and this slice adds its four forgeries (578).
+
+**Negative controls.** The 22 profile controls, each caught by the suite:
+- Model: the proposal profile unknown, the checks compared as a set, any one fault accepted, another target accepted, any operations accepted, `independent` sampling accepted.
+- Evaluator: the delivery rule removed, and skipped for the proposal; each of the five binding rules removed; the `post-count` override removed; the policy truth match that ignores the role; the authority scope compared by actor and unit alone.
+- Engine and reader: a treatment paired with the first control, at run time and when read; a tape that reports nothing; a row calling another operation accepted; an attested check decided as another kind; an explanation that names no profile.
+
+**Review.** A code review compared `decide`, the four profile modules, `profileCase`, the operations check, the run-time and reader pairing, `Tape` and the reader's profile checks with Python line by line, including which check refuses first. It ran every case of `refund.v1`, `policy.v1` and `authority.v1`, both variants and two trials, in the Python and TypeScript command lines (same exit codes, output, messages and records apart from the manifest, and the same replays), replayed every forgery of `profiles.json` in both, confirmed that each of the four new forgeries is refused for the binding it targets, checked that each of the 84 TypeScript controls targets text that occurs once, and compiled each new or changed replacement under the strict configuration. It found no divergence. The .NET command line refuses the four new forgeries too, with the same messages ending in a period, and `ProfileTests` passes them.
+
+**Open risks.**
+- Pools, comparisons and explorations are compared between Python and C# alone until their slice.
+- The equivalence of a profile run with its `v2` record is checked in TypeScript only through Python's records.
+- The .NET reader ends each profile refusal with a period, as its other messages do; the exit code is the same.
+
+**Commands.**
+
+```powershell
+npm run --prefix typescript build
+npm test --prefix typescript
+node typescript/dist/src/cli.js run experiments/profiles/refund-stale.json --variant broken --out out/profile
+node typescript/dist/src/cli.js replay out/profile/run.json
+.\.venv\Scripts\python scripts\qualify.py --quick
+```
+
+**Next acceptance test.** The TypeScript engine explores the definitions that `boundary.json` covers with the frontiers the other two record, `verify-search` refuses its forgeries in three command lines, and a mutated search rule fails the TypeScript suite.

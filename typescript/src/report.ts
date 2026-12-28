@@ -12,7 +12,7 @@ import { join } from "node:path";
 
 import { assuranceText, evaluable, type Run, type Trial } from "./engine.js";
 import { ValidationError, type Check, type Experiment, type Fault } from "./model.js";
-import { KINDS } from "./obligations.js";
+import { DECIDED } from "./obligations.js";
 
 /** The most records a pool holds, as in the other runtimes. */
 export const MAX_POOL = 100;
@@ -180,11 +180,15 @@ export function statisticsJson(stats: Statistics, layout: Layout = "spaced"): st
   );
 }
 
-/** One line per non-passing arm: the outcome and what each issue means. */
-/** A fact check, and what the row's facts decided for it (ADR 0026). */
+/**
+ * A fact check or an attested check, and what the row's facts decided for it
+ * (ADR 0026, ADR 0028).
+ */
 function obligation(c: Check, number: number, row: Trial, design: Experiment): string {
   let rule: string;
-  if (c.kind === "count") {
+  if (c.kind === "attested") {
+    rule = `${design.profile?.name ?? "profile"} ${c.name}`;
+  } else if (c.kind === "count") {
     rule = `count ${c.role}` + (c.per?.length ? ` per ${c.per.join(", ")}` : "");
     for (const [name, limit] of [["min", c.min], ["max", c.max]] as const) {
       if (limit !== null) rule += ` ${name} ${limit}`;
@@ -195,7 +199,7 @@ function obligation(c: Check, number: number, row: Trial, design: Experiment): s
     if (c.scope?.length) rule += ` per ${c.scope.join(", ")}`;
   }
   if (c.closed) rule += `, closed by ${c.closed}`;
-  const order = design.checks.slice(0, number - 1).filter((d) => KINDS.has(d.kind)).length;
+  const order = design.checks.slice(0, number - 1).filter((d) => DECIDED.has(d.kind)).length;
   const decision = row.decisions[order];
   if (decision === undefined) return rule;
   const fact = (n: number): string => {
@@ -208,6 +212,7 @@ function obligation(c: Check, number: number, row: Trial, design: Experiment): s
   return detail;
 }
 
+/** One line per non-passing arm: the outcome and what each issue means. */
 export function explain(row: Trial, design: Experiment): string {
   const parts = [`trial ${row.trial} ${row.arm}: ${row.outcome}`];
   for (const issue of row.issues) {
@@ -253,7 +258,7 @@ export function explain(row: Trial, design: Experiment): string {
         detail = `require ${c.event}`;
       } else if (c.kind === "before") {
         detail = `${c.prior} before ${c.event}`;
-      } else if (KINDS.has(c.kind)) {
+      } else if (DECIDED.has(c.kind)) {
         detail = obligation(c, number, row, design);
       } else {
         detail = `${c.then} within ${c.steps} steps of ${c.event}`;

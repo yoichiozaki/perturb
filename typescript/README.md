@@ -195,6 +195,42 @@ task or gather member can run, since their events could otherwise land on
 either side of the wait; anything else ends the arm as Infrastructure Error.
 The arm's deadline stays on the real clock.
 
+## Semantic profiles
+
+A `perturb.dev/v3alpha1` definition can name a semantic profile and one of
+its cases ([ADR 0028](../docs/adr/0028-semantic-profiles.md)). The profile
+fixes the target, the one fault that delivers the case and its `attested`
+checks, which the profile's evaluator in this package decides over the facts
+the host reports:
+
+```json
+"target": "refund.v1",
+"faults": [{"operation": "status", "kind": "replace", "invocation": 1, "value": "stale"}],
+"checks": [
+  {"kind": "attested", "name": "exposure"},
+  {"kind": "attested", "name": "agrees"},
+  {"kind": "attested", "name": "supported_by"},
+  {"kind": "attested", "name": "posted"}
+],
+"profile": {"name": "refund.v1", "case": "stale"}
+```
+
+A treatment is decided against the facts of its own trial's control. The
+profiles are `refund.v1`, `policy.v1` and `authority.v1`, which have built-in
+simulations, and `proposal.v1`, whose facts come from a host: register exactly
+the profile's operations and report each fact with `new Tape(session).add(fact)`.
+Evidence the profile cannot bind to its operations, such as an availability
+reported before the status read, ends the arm as Infrastructure Error, and the
+reader refuses such a record.
+
+```powershell
+node typescript/dist/src/cli.js run experiments/profiles/refund-stale.json --variant broken --out out/profile
+```
+
+```text
+  trial 1 treatment: Failed check-2 (refund.v1 agrees: truth at fact 4 (reply), after fact 2 (ledger))
+```
+
 ## The command line
 
 The package installs a `perturb` command with four of the Python and C#
@@ -224,23 +260,24 @@ refund-acknowledgement-loss broken Not passed {"planned": 3, "treated": 3, "supp
 same: 0 passed, 1 a check was violated, 2 invalid input, 3 evidence
 incomplete. `replay` and `report` read a record that any of the three
 runtimes wrote. The built-in targets are `refund`, `rag`, `grounded-policy`,
-`finance`, `team`, `cart`, `inflight`, `inflight-retry`, `outage`, `stock` and
-`reconcile`.
+`finance`, `team`, `cart`, `inflight`, `inflight-retry`, `outage`, `stock`,
+`reconcile`, `refund.v1`, `policy.v1` and `authority.v1`.
 
 ## What it covers
 
 Supported: `perturb.dev/v1alpha1`, `perturb.dev/v1` and `perturb.dev/v3alpha1`
-definitions and records without profiles; every built-in fault; custom fault
+definitions and records; every built-in fault; custom fault
 kinds with handlers and phases; declared facts; failure domains and the
-virtual clock; the `committed`, `agrees`, `changed`, `max`, `min`,
-`require`, `before`, `within`, `evaluator`, `count` and `permits` checks; `sampling`, `tolerance` and
+virtual clock; semantic profiles; the `committed`, `agrees`, `changed`, `max`, `min`,
+`require`, `before`, `within`, `evaluator`, `count`, `permits` and `attested` checks; `sampling`, `tolerance` and
 `confidence` with the assurance they record; the `validate`, `run`, `replay`
 and `report` commands.
 
-Not yet: profiles and `attested` checks, the versioned targets that need
-them, the adapter port,
+Not yet: the adapter port,
 exploration, the `init`, `compare`, `pool`, `explore`, `verify-search` and
-`semantic` commands, and the framework adapters. The
+`semantic` commands, and the framework adapters. The `perturb.dev/v2`
+semantic envelope is not ported: each of its cases runs as a profile
+definition. The
 [roadmap](../ROADMAP.md#typescript--a-third-native-engine) lists them by
 slice.
 
