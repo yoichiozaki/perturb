@@ -20,7 +20,7 @@ CS = ["dotnet", str(Path("dotnet/Perturb.Cli/bin/Release/net10.0/Perturb.Cli.dll
 # The TypeScript command line, built by qualify.py's TypeScript gates (ADR 0038).
 TS = [shutil.which("node") or "node", str(Path("typescript/dist/src/cli.js"))]
 # Every definition runs in TWO; THREE adds TypeScript for the definitions its
-# engine supports so far: those without facts, profiles, domains or exploration.
+# engine supports so far: those without profiles, domains or exploration.
 TWO = (("python", PY), ("dotnet", CS))
 THREE = (*TWO, ("typescript", TS))
 PLAN = json.loads(Path("spec/experiment.schema.json").read_bytes())
@@ -1090,12 +1090,13 @@ def verify_search_boundary():
 
 
 def verify_facts():
-    """The stock exit test of #35, a domain written as a definition alone. Both
-    CLIs record the same facts and decisions, print the same replay, explore the
-    same candidates and accept each other's search. The permits check fails only
-    the broken agent, which holds the last unit twice; the v1 definition of the
-    same fault, judged by its end state, passes both. Both readers refuse every
-    forgery in facts.json and accept the cases marked accepted."""
+    """The stock exit test of #35, a domain written as a definition alone. The
+    three CLIs record the same facts and decisions and print the same replay;
+    Python and .NET explore the same candidates and accept each other's search.
+    The permits check fails only the broken agent, which holds the last unit
+    twice; the v1 definition of the same fault, judged by its end state, passes
+    every CLI. The three readers refuse every forgery in facts.json and accept
+    the cases marked accepted."""
     vectors = json.loads(Path("conformance/facts.json").read_bytes())
     exits = {v: k for k, v in VERDICT.items()}
     records = {}
@@ -1103,11 +1104,13 @@ def verify_facts():
         path = Path(case["definition"])
         Draft202012Validator(PLAN).validate(json.loads(path.read_bytes()))
         expected = exits[case["verdict"]]
-        rows = compare(path, case["variant"], expected)
+        rows = compare(path, case["variant"], expected, THREE)
         record = OUT / "python" / path.stem / case["variant"] / "run.json"
         records[case["name"]] = json.loads(record.read_bytes())
-        lines = [invoke(cli, "replay", record, expected=expected) for cli in (PY, CS)]
-        assert lines[0] == lines[1], case["name"]
+        lines = [invoke(cli, "replay", record, expected=expected) for _, cli in THREE]
+        assert lines[0] == lines[1] == lines[2], case["name"]
+        dry = [invoke(cli, "run", path, "--dry-run") for _, cli in THREE]
+        assert dry[0] == dry[1] == dry[2], dry
         treatment = case.get("treatment")
         if treatment is None:
             assert not any("facts" in r or "decisions" in r for r in rows), case
@@ -1130,7 +1133,7 @@ def verify_facts():
             forged.write_text(json.dumps(document, indent=2), encoding="utf-8")
             accepted = case.get("accepted")
             expected = 2 if accepted is None else exits[accepted["verdict"]]
-            for cli in (PY, CS):
+            for _, cli in THREE:
                 invoke(cli, "replay", forged, expected=expected)
     path = Path("experiments/stock/hold.json")
     broken, folders = explore_both(path, "broken")
@@ -1157,9 +1160,9 @@ def verify_facts():
         invoke(cli, "verify-search", folder / "explore.json", expected=3)
     forgeries = sum("accepted" not in c for c in vectors["forgeries"])
     print(
-        "Stock reservation: the permits check fails only the broken agent in both "
-        f"CLIs, v1 passes both, both readers refuse {forgeries} forged facts, and "
-        "both explorations match byte for byte and verify across the CLIs"
+        "Stock reservation: the permits check fails only the broken agent in the "
+        f"three CLIs, v1 passes them all, the three readers refuse {forgeries} forged "
+        "facts, and both explorations match byte for byte and verify across the CLIs"
     )
 
 

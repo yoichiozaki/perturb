@@ -109,6 +109,37 @@ describe("the perturb command line", () => {
     assert.equal(record.manifest["perturb.sdk"], "typescript");
   });
 
+  test("a fact check names the facts it decided at, and replay prints them", () => {
+    const out = join(SCRATCH, "stock");
+    const { code, lines } = perturb("run", "experiments/stock/hold.json", "--variant", "broken", "--out", out);
+    assert.equal(code, 1);
+    assert.equal(
+      lines[1],
+      "  trial 1 treatment: Failed check-1 (permits hold by unit, release per subject, " +
+        "closed by ledger: exhausted at fact 3 (hold), after fact 2 (hold))",
+    );
+    const replayed = perturb("replay", join(out, "run.json"));
+    assert.equal(replayed.code, 1);
+    const treatment = replayed.lines.indexOf("1 treatment Failed check-1");
+    assert.deepEqual(
+      replayed.lines.slice(treatment).filter((line) => /^(fact|decision) /.test(line)).slice(0, 7),
+      [
+        "fact 1 unit subject 1 anchor 0",
+        "fact 2 hold subject 1 actor 2 anchor 5",
+        "fact 3 hold subject 1 actor 1 anchor 7",
+        "fact 4 release subject 1 actor 1 anchor 10",
+        "fact 5 ledger anchor 11",
+        "decision check-1 failed exhausted fact 3 reference 2",
+        "decision check-2 passed ok",
+      ],
+    );
+    const dry = perturb("run", "experiments/stock/hold.json", "--dry-run");
+    assert.deepEqual(dry.lines.slice(2, 4), [
+      '  check 1: permits {"grant": ["unit", "release"], "consume": ["hold"], "scope": ["subject"], "closed": "ledger"}',
+      '  check 2: count {"role": "hold", "max": 1, "per": ["actor"], "closed": "ledger"}',
+    ]);
+  });
+
   test("a dry run prints the resolved plan without running", () => {
     const { code, lines } = perturb("run", "experiments/rag.json", "--seed", "7", "--dry-run");
     assert.equal(code, 0);

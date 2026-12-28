@@ -7,7 +7,7 @@ namespace Perturb.Tests;
 /// <summary>Facts and the closed fact checks count and permits (ADR 0026, #35).</summary>
 public sealed class FactsTests
 {
-    private static readonly DirectoryInfo Root = FindRoot();
+    internal static readonly DirectoryInfo Root = FindRoot();
     private static readonly JsonNode Vectors =
         JsonNode.Parse(File.ReadAllBytes(Path.Combine(Root.FullName, "conformance", "facts.json")))!;
     private static readonly Dictionary<string, Task<Run>> Runs = [];
@@ -315,5 +315,30 @@ public sealed class FactsTests
         else Assert.Empty(findings);
         var read = Exploration.Parse(Encoding.UTF8.GetBytes(found.ToJson()));
         Assert.Equal(found.ToJson(), read.ToJson());
+    }
+}
+
+/// <summary>The command line's text, read from the process-wide console, so it runs alone.</summary>
+[Collection(nameof(ProcessEnvironment))]
+public sealed class FactsConsoleTests
+{
+    [Fact]
+    public async Task ADryRunPrintsEveryFieldOfAFactCheck()
+    {
+        var output = new StringWriter();
+        var console = Console.Out;
+        Console.SetOut(output);
+        try
+        {
+            Assert.Equal(0, await Perturb.Cli.Commands.ExecuteAsync(
+                ["run", Path.Combine(FactsTests.Root.FullName, "experiments", "stock", "hold.json"), "--dry-run"]));
+        }
+        finally { Console.SetOut(console); }
+        var lines = output.ToString().Split(Environment.NewLine);
+        // As Python's json.dumps writes them: the lists too, in field order.
+        Assert.Contains("  check 1: permits {\"grant\": [\"unit\", \"release\"], \"consume\": [\"hold\"], "
+            + "\"scope\": [\"subject\"], \"closed\": \"ledger\"}", lines);
+        Assert.Contains("  check 2: count {\"role\": \"hold\", \"max\": 1, \"per\": [\"actor\"], \"closed\": \"ledger\"}", lines);
+        Assert.Contains("  check 3: max {\"metric\": \"short\", \"limit\": 0}", lines);
     }
 }

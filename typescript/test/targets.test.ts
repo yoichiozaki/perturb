@@ -188,7 +188,7 @@ describe("relations.json with the grounded-policy target", () => {
 
 describe("the built-in targets", () => {
   test("a target of a later slice is refused, an unknown one too", () => {
-    assert.throws(() => builtin("stock", "fixed"), /stock target, which reports facts .* TypeScript SDK yet/);
+    assert.throws(() => builtin("refund.v1", "fixed"), /semantic profile .* TypeScript SDK yet/);
     assert.throws(() => builtin("reconcile", "broken"), /virtual time/);
     assert.throws(() => builtin("refund", "other"), /registered local target and broken or fixed/);
     assert.throws(() => builtin("toString", "fixed"), /registered local target/);

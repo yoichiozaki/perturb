@@ -32,6 +32,7 @@ export {
   BUILT_INS,
   Check,
   DEADLINE_MS,
+  Declaration,
   Experiment,
   Fault,
   LEGACY,
@@ -43,10 +44,13 @@ export {
   decode,
   fingerprint,
   type Capability,
+  type FactCheckFields,
   type Outcome,
   type Phase,
   type Sampling,
+  type Slot,
 } from "./model.js";
+export { Decision, Fact, type FactSlots } from "./obligations.js";
 export { RECORD_LIMIT, readDocument, readRecord } from "./reader.js";
 export { MAX_POOL, explain, exitCode, report, statistics, type Statistics } from "./report.js";
 export { builtin } from "./targets.js";

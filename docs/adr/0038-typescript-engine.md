@@ -133,6 +133,39 @@ that names the TypeScript track of the roadmap.
   it disables referenced. The CI's `compare` job runs them after
   `compare.py`.
 
+## Slice 3a: facts
+
+- **Facts and the fact checks.** `src/obligations.ts` ports
+  `perturb.obligations`: `Fact`, `Decision`, the admission rules and the two
+  closed operators, `count` and `permits` ([ADR 0026](0026-facts-and-obligations.md)).
+  The model parses a `v3alpha1` definition's `facts` declarations and its
+  `count` and `permits` checks and binds them as the other two do; earlier
+  versions refuse them. `session.observe(fact)` reports a fact, and the record
+  anchors it after the events recorded so far. A fact the definition does not
+  allow ends the arm as Infrastructure Error even when the host swallows the
+  error, and a definition without declarations records none. A row that ended
+  without a decision keeps no facts, as it keeps no metrics.
+- **Reader.** Each recorded fact is admitted as the runtime admits it, with
+  anchors that never decrease or pass the row's events; a terminal row with
+  facts is refused; every decision is recomputed from the facts and must match
+  the recorded one, and the verdict is then recomputed with those decisions.
+- **Target and text.** `stock` joins the built-in targets. The explanation of
+  a failed fact check names the rule and the facts it decided at (`permits hold
+  by unit, release per subject, closed by ledger: exhausted at fact 3 (hold),
+  after fact 2 (hold)`), and `replay` prints each fact and decision, as the
+  Python command line does.
+- **`--seed`.** The command line used to rebuild the experiment field by field
+  to change its seed, so a new field could be dropped without an error. The
+  model now copies itself (`withSeed`, internal), and the command line calls
+  it.
+- **Layers.** `obligations` imports only the model; the engine, reader,
+  targets, report and command line import it. `index.ts` exports `Fact`,
+  `Decision`, `Declaration`, `FactSlots`, `FactCheckFields` and `Slot`.
+- **Three command lines.** `verify_facts` in `conformance/compare.py` runs the
+  `stock` runs of `facts.json`, their replays and dry runs, and its forgeries in
+  the three command lines; its exploration stays between Python and C# until
+  slice 4.
+
 ## Consequences
 
 - Slice 1 passes 526 tests in about 2.3 s: the 117 oracle cases and their 70
@@ -168,12 +201,23 @@ that names the TypeScript track of the roadmap.
   forgeries are refused alike, and the 35 attempt vectors give the same
   replays and reports. Each of the 18 mutation controls fails the suite, and
   the 18 run in about a minute.
+- Slice 3a adds 115 tests (691 in about 2.3 s): the 32 operator, 13
+  admission and 31 invalid-definition vectors of `facts.json`, its 4 `stock`
+  runs and 30 forgeries, and tests of `observe`, the round trip and the
+  command line's text. On `experiments/stock/hold.json` and `hold-v1.json`,
+  both variants, the TypeScript command line writes Python's four files byte
+  for byte apart from the manifest and prints the same summary, dry run and
+  replay. Fifteen fact mutation controls join the 18; the 33 run in 58 s.
+- Comparing the dry runs in three command lines found that the .NET command
+  line printed a `count` or `permits` check without its fields and a
+  `committed` check without its operation. It now prints every field in
+  Python's order and form.
 
 ## Limits
 
 - `conformance/compare.py` covers TypeScript only for the definitions its
-  engine supports; pools, comparisons, explorations, facts, profiles and
-  domains are compared between Python and C# alone until their slice.
+  engine supports; pools, comparisons, explorations, profiles and domains are
+  compared between Python and C# alone until their slice.
 - Host work that ignores `session.signal` keeps running after an arm is
   abandoned; the record is still correct, but the process holds the work until
   it settles.

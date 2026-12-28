@@ -110,3 +110,47 @@ node typescript/dist/src/cli.js run experiments/refund.json --variant broken --o
 ```
 
 **Next acceptance test.** The TypeScript engine runs `facts.json`, `outage.json` and `profiles.json` with the results the other two record, `compare.py` runs its facts, outage and profile checks in three command lines, and a mutated fact rule fails the TypeScript suite.
+
+## Slice 3a: facts
+
+**Decisions.**
+- `src/obligations.ts` ports `perturb.obligations` for definitions without a profile: `Fact`, `Decision`, `admit`, the `count` and `permits` operators, `decide`, and the reader's `readFacts` and `readDecisions`. It imports only the model; the engine, reader, targets, report and command line import it, and `conformance/fitness.py` holds that graph.
+- `Session.observe` follows Python step for step: a fact with an anchor or outside the record's bounds is refused, a definition without declarations records nothing, and any refusal latches Infrastructure Error, so a host that swallows the error still loses the arm. The run loop keeps facts and decisions only in a row that reached a decision.
+- The reader admits recorded facts in order with non-decreasing anchors, refuses facts in a terminal row, recomputes the decisions and requires the recorded ones, then recomputes the verdict with them.
+- The command line rebuilt `Experiment` argument by argument for `--seed`, so a field added to the model, such as `facts`, could be lost without an error. `Experiment.withSeed` (internal) copies the model instead.
+- `compare.py`'s `verify_facts` uses `THREE` for the stock runs, replays, dry runs and forgeries; its exploration stays in `TWO` until slice 4.
+
+**Measured.** On the i7-12700K workstation, Node.js 22.23.2:
+- `node --test`: 691 tests in 2.3 s, 115 more than slice 2: the 32 operator, 13 admission and 31 invalid-definition vectors of `facts.json`, its 4 `stock` runs and 30 forgeries, 4 tests of `observe` and the round trip, and one of the command line's text.
+- Against the Python command line, on `experiments/stock/hold.json` and `hold-v1.json`, both variants: the same four files byte for byte apart from the manifest, the same summary, dry run and replay.
+- `verify_facts` with the three command lines: passed in 27 s.
+- `mutations.py --part typescript --jobs 2`: 33 of 33 caught in 58 s.
+
+**Found while porting.** Comparing the dry runs of the three command lines found that the .NET dry run listed only nine of a check's fields: it printed `permits {}`, `count {}` and a `committed` check without its operation. It now prints every field in Python's order, lists as `json.dumps` writes them; a .NET test pins the `stock` dry run, and dropping `role` from the list fails it.
+
+**Negative controls.** The 15 fact mutation controls, each caught by the suite:
+- Operators: a count excess one fact late, a revoke that keeps the permits, a use with no permit left accepted, an incomplete seal treated as complete.
+- Admission and reading: a fact after the seal that closes it admitted, decreasing anchors accepted, a count whose min exceeds its max accepted.
+- Engine: every fact check passing, a definition without declarations recording facts, facts anchored at 0.
+- Reader: a terminal row with facts accepted, recorded decisions not compared.
+- Text: an explanation without the fact it decided after, a replay that prints the empty slots.
+- Target: the fixed ledger holding past the last unit.
+
+**Review.** A code review of the slice compared the TypeScript and Python command lines beyond the vectors and found no divergence: five more definitions (an unreported seal that leaves decisions open with `missing-1`, `permits` with `revoke` and `scope`, `count` per two slots with `max 0`, and `fail` faults on `hold` and on `release` beside the deferral), both variants, gave the same `run.json` bytes, replay and dry run; facts reported from a deferred, gathered write agreed; 26 hand-edited records (null or integer `passed`, incomplete facts and seals, anchors that decrease or pass the events, missing or extra keys, a float slot, terminal rows with and without facts) got the same exit code from both readers; `report` wrote the same four files. It found one defect, in the new .NET test: it replaced the process-wide `Console.Out` while other test classes ran in parallel. The test now runs in the `ProcessEnvironment` collection, which runs alone.
+
+**Open risks.**
+- `CliTests.LegacyRecordsAndDefinitionsRemainUsable` still replaces `Console.Out` in a parallel collection, as it did before this slice; a test that prints at the same moment could reach its writer.
+- Pools, comparisons, explorations, profiles and domains are compared between Python and C# alone until their slice.
+
+**Commands.**
+
+```powershell
+npm run --prefix typescript build
+npm test --prefix typescript
+node typescript/dist/src/cli.js run experiments/stock/hold.json --variant broken --out out/stock
+node typescript/dist/src/cli.js replay out/stock/run.json
+.\.venv\Scripts\python conformance\mutations.py --part typescript --jobs 2
+.\.venv\Scripts\python scripts\qualify.py --quick
+```
+
+**Next acceptance test.** The TypeScript engine runs `outage.json` and `profiles.json` with the results the other two record, `compare.py` runs its outage and profile checks in three command lines, and a mutated domain or profile rule fails the TypeScript suite.

@@ -510,7 +510,35 @@ export function apart(a: Fault, b: Fault, maxCalls: number): boolean {
   );
 }
 
+/** What a fact check reads (v3alpha1, ADR 0026); every field is absent from other checks. */
+export interface FactCheckFields {
+  /** count: the role whose facts it counts. */
+  readonly role?: string | null;
+  readonly min?: number | null;
+  readonly max?: number | null;
+  /** count: the slots whose values each get their own group, bounded by max. */
+  readonly per?: readonly Slot[] | null;
+  /** permits: grant roles add a permit, consume roles use one, revoke roles withdraw them. */
+  readonly grant?: readonly string[] | null;
+  readonly consume?: readonly string[] | null;
+  readonly revoke?: readonly string[] | null;
+  /** permits: the slots that keep their own permits. */
+  readonly scope?: readonly Slot[] | null;
+  /** A seal role: until the arm reports it complete, a decision more facts could change is unknown. */
+  readonly closed?: string | null;
+}
+
 export class Check {
+  readonly role: string | null;
+  readonly min: number | null;
+  readonly max: number | null;
+  readonly per: readonly Slot[] | null;
+  readonly grant: readonly string[] | null;
+  readonly consume: readonly string[] | null;
+  readonly revoke: readonly string[] | null;
+  readonly scope: readonly Slot[] | null;
+  readonly closed: string | null;
+
   constructor(
     readonly kind: string,
     readonly metric: string | null = null,
@@ -524,7 +552,27 @@ export class Check {
     readonly reference: string | null = null,
     /** A committed check (v3alpha1): the write whose commits the metric names. */
     readonly operation: string | null = null,
-  ) {}
+    facts: FactCheckFields = {},
+  ) {
+    this.role = facts.role ?? null;
+    this.min = facts.min ?? null;
+    this.max = facts.max ?? null;
+    this.per = facts.per ?? null;
+    this.grant = facts.grant ?? null;
+    this.consume = facts.consume ?? null;
+    this.revoke = facts.revoke ?? null;
+    this.scope = facts.scope ?? null;
+    this.closed = facts.closed ?? null;
+  }
+
+  /** The fact roles a fact check reads, apart from its seal. */
+  get roles(): readonly string[] {
+    if (this.kind === "count") return [String(this.role)];
+    if (this.kind === "permits") {
+      return [...(this.grant ?? []), ...(this.consume ?? []), ...(this.revoke ?? [])];
+    }
+    return [];
+  }
 
   static parse(item: unknown, legacy = false): Check {
     if (!isObject(item)) refuse("Each check must be an object");
@@ -533,9 +581,42 @@ export class Check {
       const d = fields(item, "kind operation metric");
       return new Check(kind, label(d["metric"]), null, null, null, null, null, null, null, null, label(d["operation"]));
     }
-    if (kind === "count" || kind === "permits") {
-      if (legacy) refuse(`Facts and fact checks need apiVersion ${V3}`);
-      unsupported("A fact check (ADR 0026)");
+    if (kind === "count") {
+      const d = fields(item, "kind role", "min max per closed");
+      const low = has(d, "min") ? integer(d["min"], 1, 64) : null;
+      const high = has(d, "max") ? integer(d["max"], 0, 64) : null;
+      if (low === null && high === null) refuse("A count check states min, max or both");
+      if (low !== null && high !== null && low > high) {
+        refuse("A count check's min cannot exceed its max");
+      }
+      const per = has(d, "per") ? slots(d["per"]) : null;
+      if (per !== null && (high === null || low !== null)) {
+        refuse("A count check bounds each group of per with max alone");
+      }
+      return new Check(kind, null, null, null, null, null, null, null, null, null, null, {
+        role: label(d["role"]),
+        min: low,
+        max: high,
+        per,
+        closed: opt(d, "closed"),
+      });
+    }
+    if (kind === "permits") {
+      const d = fields(item, "kind grant consume", "revoke scope closed");
+      const grant = roles(d["grant"]);
+      const consume = roles(d["consume"]);
+      const revoke = has(d, "revoke") ? roles(d["revoke"]) : null;
+      const named = [...grant, ...consume, ...(revoke ?? [])];
+      if (new Set(named).size !== named.length) {
+        refuse("A permits check names each role once, as a grant, a use or a withdrawal");
+      }
+      return new Check(kind, null, null, null, null, null, null, null, null, null, null, {
+        grant,
+        consume,
+        revoke,
+        scope: has(d, "scope") ? slots(d["scope"]) : null,
+        closed: opt(d, "closed"),
+      });
     }
     if (kind === "agrees" || kind === "changed") {
       if (legacy) refuse(`Metric relations need apiVersion ${VERSION}`);
@@ -599,12 +680,119 @@ export class Check {
       ["name", this.name],
       ["reference", this.reference],
       ["operation", this.operation],
+      ["role", this.role],
+      ["min", this.min],
+      ["max", this.max],
+      ["per", this.per],
+      ["grant", this.grant],
+      ["consume", this.consume],
+      ["revoke", this.revoke],
+      ["scope", this.scope],
+      ["closed", this.closed],
     ];
     for (const [key, value] of entries) {
-      if (value !== null) doc[key] = value;
+      if (value !== null) doc[key] = Array.isArray(value) ? [...value] : value;
     }
     return doc;
   }
+}
+
+/** The integer slots of a fact, in record order. */
+export const SLOTS = ["subject", "value", "revision", "actor", "unit", "source"] as const;
+export type Slot = (typeof SLOTS)[number];
+
+function slots(value: unknown): Slot[] {
+  const names = items(value, SLOTS.length).map(label);
+  if (
+    new Set(names).size !== names.length ||
+    names.some((n) => !(SLOTS as readonly string[]).includes(n))
+  ) {
+    refuse(`Name distinct fact slots from ${SLOTS.join(", ")}`);
+  }
+  return names as Slot[];
+}
+
+function roles(value: unknown): string[] {
+  return items(value, 8).map(label);
+}
+
+/**
+ * A fact role a v3alpha1 definition allows (ADR 0026). A slot without a range
+ * is 0. A seal has no slots: the system of record reports it, complete or not,
+ * when the history of the roles it closes ends.
+ */
+export class Declaration {
+  constructor(
+    readonly role: string,
+    readonly seal = false,
+    readonly subject: readonly [number, number] | null = null,
+    readonly value: readonly [number, number] | null = null,
+    readonly revision: readonly [number, number] | null = null,
+    readonly actor: readonly [number, number] | null = null,
+    readonly unit: readonly [number, number] | null = null,
+    readonly source: readonly [number, number] | null = null,
+  ) {}
+
+  static parse(item: unknown): Declaration {
+    const obj = fields(item, "role", `seal ${SLOTS.join(" ")}`);
+    if (has(obj, "seal")) {
+      if (obj["seal"] !== true || SLOTS.some((s) => has(obj, s))) {
+        refuse('A seal is {"role": ..., "seal": true}, without slots');
+      }
+      return new Declaration(label(obj["role"]), true);
+    }
+    const ranges = new Map<Slot, readonly [number, number]>();
+    for (const slot of SLOTS) {
+      if (!has(obj, slot)) continue;
+      const bounds = obj[slot];
+      if (!Array.isArray(bounds) || bounds.length !== 2) refuse(`Declare ${slot} as [low, high]`);
+      const top = slot === "value" ? 1000000 : 255;
+      const low = integer(bounds[0], 0, top);
+      ranges.set(slot, [low, integer(bounds[1], low, top)]);
+    }
+    const range = (slot: Slot): readonly [number, number] | null => ranges.get(slot) ?? null;
+    return new Declaration(
+      label(obj["role"]),
+      false,
+      range("subject"),
+      range("value"),
+      range("revision"),
+      range("actor"),
+      range("unit"),
+      range("source"),
+    );
+  }
+
+  document(): JsonObject {
+    const doc: JsonObject = { role: this.role };
+    if (this.seal) doc["seal"] = true;
+    for (const slot of SLOTS) {
+      const bounds = this[slot];
+      if (bounds !== null) doc[slot] = [...bounds];
+    }
+    return doc;
+  }
+}
+
+/**
+ * Each role is declared once, and a fact check reads declared roles and is
+ * closed by a declared seal.
+ */
+function bindFacts(facts: readonly Declaration[], checks: readonly Check[]): void {
+  const declared = facts.map((d) => d.role);
+  if (new Set(declared).size !== declared.length) refuse("Declare each fact role once");
+  const seals = new Set(facts.filter((d) => d.seal).map((d) => d.role));
+  checks.forEach((c, index) => {
+    const n = index + 1;
+    for (const role of c.roles) {
+      if (!declared.includes(role) || seals.has(role)) {
+        refuse(`Check ${n} reads facts of '${role}'; declare it in facts, not as a seal`);
+      }
+    }
+    if (c.closed !== null && !seals.has(c.closed)) {
+      refuse(`Check ${n} is closed by '${c.closed}'; declare it in facts with "seal": true`);
+    }
+  });
 }
 
 function sampling(
@@ -667,6 +855,8 @@ export class Experiment {
     readonly sampling: Sampling | null = null,
     readonly tolerance: number | null = null,
     readonly confidence: number | null = null,
+    /** The fact roles its host reports (v3alpha1, ADR 0026). */
+    readonly facts: readonly Declaration[] = [],
   ) {}
 
   /** Load a definition file of at most 64 KiB. */
@@ -712,12 +902,11 @@ export class Experiment {
           "the call that committed",
       );
     }
-    if (has(obj, "facts")) {
-      if (version !== V3) {
-        refuse(`Facts and fact checks need apiVersion ${V3}: earlier records keep no facts`);
-      }
-      unsupported("Declared facts (ADR 0026)");
+    if (version !== V3 && (has(obj, "facts") || checks.some((c) => c.kind === "count" || c.kind === "permits"))) {
+      refuse(`Facts and fact checks need apiVersion ${V3}: earlier records keep no facts`);
     }
+    const facts = has(obj, "facts") ? items(obj["facts"], 32).map((d) => Declaration.parse(d)) : [];
+    bindFacts(facts, checks);
     const [kind, tolerance, confidence] = sampling(obj);
     const deadlineMs = integer(
       has(obj, "deadline_ms") ? obj["deadline_ms"] : DEADLINE_MS,
@@ -761,25 +950,36 @@ export class Experiment {
       kind,
       tolerance,
       confidence,
+      facts,
     );
   }
 
   /** The same definition with another hypothesis, as a record redacts it. */
   withHypothesis(hypothesis: string): Experiment {
+    return this.copy({ hypothesis });
+  }
+
+  /** @internal The same definition with another seed, as run --seed gives it. */
+  withSeed(seed: number): Experiment {
+    return this.copy({ seed });
+  }
+
+  private copy(changes: { readonly hypothesis?: string; readonly seed?: number }): Experiment {
     return new Experiment(
       this.name,
       this.target,
-      hypothesis,
+      changes.hypothesis ?? this.hypothesis,
       this.faults,
       this.checks,
       this.trials,
-      this.seed,
+      changes.seed ?? this.seed,
       this.maxCalls,
       this.deadlineMs,
       this.apiVersion,
       this.sampling,
       this.tolerance,
       this.confidence,
+      this.facts,
     );
   }
 
@@ -812,6 +1012,8 @@ export class Experiment {
       hypothesis: this.hypothesis,
       faults: this.faults.map((f) => f.document()),
       checks: this.checks.map((c) => c.document()),
+      // The declarations follow the checks that read them.
+      ...(this.facts.length > 0 ? { facts: this.facts.map((d) => d.document()) } : {}),
       trials: this.trials,
       seed: this.seed,
       max_calls: this.maxCalls,

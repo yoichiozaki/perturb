@@ -468,13 +468,22 @@ namespace Perturb.Cli
             n = 0;
             foreach (var c in plan.Checks)
             {
+                // Every stated field, in Python's order and as its json.dumps writes it.
+                static string Json(object value) => value switch
+                {
+                    string s => $"\"{s}\"",
+                    IReadOnlyList<string> list => $"[{string.Join(", ", list.Select(s => $"\"{s}\""))}]",
+                    _ => Convert.ToString(value, CultureInfo.InvariantCulture)!,
+                };
                 var detail = new (string Key, object? Value)[]
                 {
                     ("metric", c.Metric), ("limit", c.Limit), ("event", c.Event), ("prior", c.Prior),
                     ("reset", c.Reset), ("then", c.Then), ("steps", c.Steps), ("name", c.Name),
-                    ("reference", c.Reference)
+                    ("reference", c.Reference), ("operation", c.Operation), ("role", c.Role), ("min", c.Min),
+                    ("max", c.Max), ("per", c.Per), ("grant", c.Grant), ("consume", c.Consume),
+                    ("revoke", c.Revoke), ("scope", c.Scope), ("closed", c.Closed)
                 }.Where(p => p.Value is not null)
-                    .Select(p => $"\"{p.Key}\": {(p.Value is string s ? $"\"{s}\"" : p.Value)}");
+                    .Select(p => $"\"{p.Key}\": {Json(p.Value!)}");
                 yield return $"  check {++n}: {c.Kind} {{{string.Join(", ", detail)}}}";
             }
             if (plan.Domains.Count != 0)

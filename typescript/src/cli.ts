@@ -21,7 +21,9 @@ import {
   integer,
   unsupported,
   utf8,
+  SLOTS,
 } from "./model.js";
+import { KINDS } from "./obligations.js";
 import { readRecord } from "./reader.js";
 import { MAX_POOL, explain, exitCode, pythonJson, report, statistics, statisticsJson } from "./report.js";
 import { builtin } from "./targets.js";
@@ -142,21 +144,7 @@ function print(...parts: unknown[]): void {
 }
 
 function withSeed(plan: Experiment, seed: number): Experiment {
-  return new Experiment(
-    plan.name,
-    plan.target,
-    plan.hypothesis,
-    plan.faults,
-    plan.checks,
-    plan.trials,
-    seed,
-    plan.maxCalls,
-    plan.deadlineMs,
-    plan.apiVersion,
-    plan.sampling,
-    plan.tolerance,
-    plan.confidence,
-  );
+  return plan.withSeed(seed);
 }
 
 /** What the declared sampling lets a pass claim, before anything runs. */
@@ -256,6 +244,31 @@ function replay(result: Run): void {
         ...(e.gather ? ["gather"] : []),
       );
     }
+    row.facts.forEach((f, index) => {
+      print(
+        "fact",
+        index + 1,
+        f.role,
+        ...SLOTS.flatMap((slot) => (f[slot] ? [slot, f[slot]] : [])),
+        ...(f.complete ? [] : ["incomplete"]),
+        "anchor",
+        f.anchor,
+      );
+    });
+    const numbers = result.design.checks.flatMap((c, index) => (KINDS.has(c.kind) ? [index + 1] : []));
+    // A row without a decision, such as an aborted one, has none.
+    row.decisions.forEach((d, index) => {
+      const n = numbers[index];
+      if (n === undefined) return;
+      print(
+        "decision",
+        `check-${n}`,
+        d.passed === null ? "unknown" : d.passed ? "passed" : "failed",
+        d.reason,
+        ...(d.fact ? ["fact", d.fact] : []),
+        ...(d.reference ? ["reference", d.reference] : []),
+      );
+    });
   }
   const value = result.assurance;
   if (value !== null) print(assuranceText(value));

@@ -235,7 +235,7 @@ test("features of later slices are refused, not ignored", () => {
     () =>
       plan({
         apiVersion: "perturb.dev/v3alpha1",
-        facts: [{ role: "hold", subject: [0, 9] }],
+        profile: { name: "refund.v1" },
       }),
     /not supported by the TypeScript SDK/,
   );

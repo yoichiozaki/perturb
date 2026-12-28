@@ -2380,6 +2380,70 @@ TYPESCRIPT = [
         "stopping || (marker !== null && existsSync(marker))",
         "stopping || (marker !== null && existsSync(marker) && false)",
     ),
+    # Facts and the fact checks count and permits (ADR 0026).
+    ("obligations.ts", "seen + 1 > c.max", "seen > c.max"),
+    ("obligations.ts", "      available.set(scope, 0);\n", ""),
+    ("obligations.ts", "if (left > 0) {", "if (left >= 0) {"),
+    (
+        "obligations.ts",
+        "[(facts[index] as Fact).complete, index + 1]",
+        "[true, index + 1]",
+    ),
+    (
+        "obligations.ts",
+        "if (sealed.has(seal) && roles.has(fact.role)) {",
+        "if (sealed.has(seal) && roles.has(fact.role) && false) {",
+    ),
+    (
+        "obligations.ts",
+        'anchor = integer(obj["anchor"], anchor, events);',
+        'anchor = integer(obj["anchor"], 0, events);',
+    ),
+    (
+        "model.ts",
+        "if (low !== null && high !== null && low > high) {",
+        "if (low !== null && high !== null && low > high && false) {",
+    ),
+    (
+        "engine.ts",
+        "result = (decisions.next().value as Decision).passed;",
+        "result = Boolean(decisions);",
+    ),
+    (
+        "engine.ts",
+        "if (this.plan.facts.length === 0) return;",
+        "if (this.plan.facts.length < 0) return;",
+    ),
+    (
+        "engine.ts",
+        "fact.anchored(this.events.length)",
+        "fact.anchored(0)",
+    ),
+    (
+        "reader.ts",
+        "if (terminal && facts.length > 0) {",
+        "if (terminal && facts.length > 0 && false) {",
+    ),
+    (
+        "reader.ts",
+        "decisions.some((d, n) => !d.equals(expected[n] as (typeof expected)[number]))",
+        "decisions.some((d) => !d.equals(d))",
+    ),
+    (
+        "report.ts",
+        "  if (fact(decision.reference)) detail += `, after ${fact(decision.reference)}`;\n",
+        "",
+    ),
+    (
+        "cli.ts",
+        "(f[slot] ? [slot, f[slot]] : [])",
+        "[slot, f[slot]]",
+    ),
+    (
+        "targets.ts",
+        "if (fixed && ledger.stock <= 0) return",
+        "if (fixed && ledger.stock < 0) return",
+    ),
 ]
 
 

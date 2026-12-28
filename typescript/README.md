@@ -107,6 +107,7 @@ it.
 | `session.write(name, action)` with a `Receipt` | `session.write` | `trial.WriteAsync` |
 | `session.read`, `session.call`, `session.mark`, `session.note` | the same names | `ReadAsync`, `CallAsync`, `Mark`, `Note` |
 | `session.spawn(work)`, `session.gather(...works)` | `spawn`, `gather` | `Fork`, `GatherAsync` |
+| `session.observe(new Fact(role, { subject, actor }))` | `session.observe(Fact(role, subject=..., actor=...))` | `trial.Observe(new Fact(role, Subject: ...))` |
 | `session.stop()` | `session.stop()` | `trial.Stop()` |
 | `session.signal` | task cancellation | the `CancellationToken` each action gets |
 | `Receipt.unknown(value)` | `Receipt.unknown` | `Receipt<T>.Unknown` |
@@ -132,6 +133,32 @@ engine works with both:
   signal's reason.
 - An injected fault is an `Injected` error. Catch it like any other failure of
   the call; a fault that escapes the scenario is a violation.
+
+## Facts
+
+A `perturb.dev/v3alpha1` definition can declare the facts its system of
+record reports and judge them with the closed checks `count` and `permits`
+([ADR 0026](../docs/adr/0026-facts-and-obligations.md)). The host reports
+each fact with `session.observe`; the record anchors it after the events so
+far, and every reader recomputes each decision from the recorded facts:
+
+```ts
+import { Fact } from "perturb-agents";
+
+await session.write("hold", async () => {
+  ledger.stock -= 1;
+  session.observe(new Fact("hold", { subject: 1, actor }));
+  return new Receipt(true, true);
+});
+// ...
+session.observe(new Fact("ledger")); // the seal: the history is complete
+```
+
+A fact the definition does not allow (an undeclared role, a slot outside its
+range, a second seal, a fact after the seal that closes it, or more than 64 in
+an arm) ends the arm as Infrastructure Error, even if the host swallows the
+error. A definition that declares no facts records none, so one host serves
+its `v1` definitions too.
 
 ## The command line
 
@@ -162,21 +189,20 @@ refund-acknowledgement-loss broken Not passed {"planned": 3, "treated": 3, "supp
 same: 0 passed, 1 a check was violated, 2 invalid input, 3 evidence
 incomplete. `replay` and `report` read a record that any of the three
 runtimes wrote. The built-in targets are `refund`, `rag`, `grounded-policy`,
-`finance`, `team`, `cart`, `inflight`, `inflight-retry` and `outage`.
+`finance`, `team`, `cart`, `inflight`, `inflight-retry`, `outage` and `stock`.
 
 ## What it covers
 
 Supported: `perturb.dev/v1alpha1`, `perturb.dev/v1` and `perturb.dev/v3alpha1`
-definitions and records without facts, profiles, failure domains or timed
-events; every built-in fault but `outage`; custom fault kinds with handlers
-and phases; the `committed`, `agrees`, `changed`, `max`, `min`, `require`,
-`before`, `within` and `evaluator` checks; `sampling`, `tolerance` and
+definitions and records without profiles, failure domains or timed events;
+every built-in fault but `outage`; custom fault kinds with handlers and
+phases; declared facts; the `committed`, `agrees`, `changed`, `max`, `min`,
+`require`, `before`, `within`, `evaluator`, `count` and `permits` checks; `sampling`, `tolerance` and
 `confidence` with the assurance they record; the `validate`, `run`, `replay`
 and `report` commands.
 
-Not yet: facts and the `count` and `permits` checks, profiles and `attested`
-checks, failure domains, `outage` and the virtual clock, the `stock`,
-`reconcile` and versioned targets that need them, the adapter port,
+Not yet: profiles and `attested` checks, failure domains, `outage` and the
+virtual clock, the `reconcile` and versioned targets that need them, the adapter port,
 exploration, the `init`, `compare`, `pool`, `explore`, `verify-search` and
 `semantic` commands, and the framework adapters. The
 [roadmap](../ROADMAP.md#typescript--a-third-native-engine) lists them by
@@ -195,7 +221,9 @@ cases and forgeries (`conformance/oracle.json`, or the file that
 `PERTURB_ORACLE` names), `attempts.json`, `fault-pairs.json`,
 `commit-binding.json`, the frozen record corpus, `assurance.json`,
 `phases.json`, the definitions of `sampling.json` and `relations.json`, and
-the runs and forgeries of `sampling.json` with the `outage` target.
+the runs and forgeries of `sampling.json` with the `outage` target, and
+`facts.json`: its operators, admissions, invalid definitions, and the runs
+and forgeries of the `stock` target.
 `python scripts/qualify.py --quick` runs them with the other SDKs' tests, and
 `python conformance/generate.py --sweep N` runs all three engines on N sampled
 cases. `conformance/fitness.py` checks this package's dependencies and import

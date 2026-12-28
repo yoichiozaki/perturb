@@ -21,6 +21,7 @@ import {
   type Outcome,
   type Phase,
 } from "./model.js";
+import { Fact, KINDS, admit, decide, type Decision } from "./obligations.js";
 
 export type Verdict = "passed" | "violation" | "incomplete";
 /** Why an assurance did not pass (ADR 0027). */
@@ -139,6 +140,13 @@ export class Trial {
      * customer data.
      */
     readonly error: unknown = undefined,
+    /**
+     * With declared facts (v3alpha1, ADR 0026): what the host reported, and one
+     * decision for each fact check. A row that ended without a decision keeps
+     * neither, as it keeps no metrics.
+     */
+    readonly facts: readonly Fact[] = [],
+    readonly decisions: readonly Decision[] = [],
   ) {}
 }
 
@@ -280,6 +288,7 @@ export class Run {
 
   document(): JsonObject {
     const attempts = this.apiVersion === V3;
+    const facts = this.design.facts.length > 0;
     const doc: JsonObject = {
       apiVersion: this.apiVersion,
       name: this.name,
@@ -292,6 +301,9 @@ export class Run {
         issues: [...r.issues],
         metrics: metricsDocument(r.metrics),
         events: r.events.map((e) => e.document(attempts)),
+        ...(facts
+          ? { facts: r.facts.map((f) => f.document()), decisions: r.decisions.map((d) => d.document()) }
+          : {}),
       })),
       design: this.design.definition(this.apiVersion),
     };
@@ -371,6 +383,8 @@ export class Observation {
     readonly treatment: boolean,
     readonly events: readonly Event[],
     readonly metrics: Metrics,
+    /** The facts the host reported in the arm (ADR 0026). */
+    readonly facts: readonly Fact[] = [],
   ) {}
 
   get arm(): Arm {
@@ -688,6 +702,8 @@ export interface ReadOptions<T> extends OperationOptions {
 export class Session {
   private readonly schedule: Schedule;
   private readonly events: Event[] = [];
+  /** The facts the host reported (ADR 0026). */
+  private readonly observed: Fact[] = [];
   private closed = false;
   private aborted = false;
   private failure: { error: unknown } | null = null;
@@ -974,6 +990,37 @@ export class Session {
   }
 
   /**
+   * Report a fact of the system of record, such as a posted hold or a complete
+   * ledger, for the definition's fact checks (v3alpha1, ADR 0026). The record
+   * anchors it after the events recorded so far.
+   *
+   * A definition without declared facts records none, so one simulator serves
+   * v1 definitions too. A fact the definition does not allow (an undeclared
+   * role, a slot outside its range, a second seal, a fact after the seal that
+   * closes it, or more than 64 in an arm) is a host defect: the arm ends as
+   * Infrastructure Error, even if a framework swallows the error.
+   */
+  observe(fact: Fact): void {
+    this.guard();
+    try {
+      if (!(fact instanceof Fact) || fact.anchor !== 0) {
+        throw new ValidationError("Report a Fact without an anchor");
+      }
+      fact.validate();
+      if (this.plan.facts.length === 0) return;
+      admit(this.plan, this.observed, fact);
+    } catch (error) {
+      throw this.fail(error);
+    }
+    this.observed.push(fact.anchored(this.events.length));
+  }
+
+  /** @internal The facts the host reported so far. */
+  reported(): readonly Fact[] {
+    return [...this.observed];
+  }
+
+  /**
    * Observe a read. A replace fault skips action and returns
    * replacement(label), or the label itself without a replacement.
    */
@@ -1229,11 +1276,14 @@ export interface EvaluateOptions {
   readonly trial?: number;
   /** Without evaluators (a record reader), evaluator checks are skipped. */
   readonly evaluators?: ReadonlyMap<string, Evaluator> | null;
+  /** The facts the fact checks decide over (ADR 0026). */
+  readonly facts?: readonly Fact[];
 }
 
 /**
  * Judge one arm. Without evaluators (a record reader), evaluator checks are
  * skipped: their recorded verdicts are attested by the host that ran them.
+ * Fact checks decide over the arm's facts (ADR 0026).
  */
 export function evaluate(
   plan: Experiment,
@@ -1242,12 +1292,16 @@ export function evaluate(
   options: EvaluateOptions,
 ): [Outcome, string[]] {
   const issues: string[] = [];
-  const observation = new Observation(options.trial ?? 1, options.treatment, events, new Map(metrics));
+  const facts = options.facts ?? [];
+  const observation = new Observation(options.trial ?? 1, options.treatment, events, new Map(metrics), facts);
+  const decisions = decide(plan, facts).values();
   const verdicts: (boolean | null)[] = [];
   plan.checks.forEach((c, index) => {
     const n = index + 1;
     let result: boolean | null;
-    if (c.kind !== "evaluator") {
+    if (KINDS.has(c.kind)) {
+      result = (decisions.next().value as Decision).passed;
+    } else if (c.kind !== "evaluator") {
       result = check(c, events, metrics, options.treatment);
     } else if (options.evaluators === undefined || options.evaluators === null) {
       return;
@@ -1363,6 +1417,8 @@ export async function run(plan: Experiment, scenario: Scenario, options: RunOpti
       caller?.throwIfAborted();
       const session = new Session(plan, ops, number, treatment, stop, overrides);
       let metrics: Map<string, number> = new Map();
+      let reported: readonly Fact[] = [];
+      let decided: readonly Decision[] = [];
       let outcome: Outcome;
       let issues: string[];
       let error: unknown = undefined;
@@ -1410,11 +1466,14 @@ export async function run(plan: Experiment, scenario: Scenario, options: RunOpti
             throw new ValidationError(`A scenario returns at most ${MAX_METRICS} metrics`);
           }
           metrics = new Map(pairs.map(([k, v]) => [label(k), integer(v, 0, 1000000)]));
+          reported = session.reported();
           [outcome, issues] = evaluate(plan, events, metrics, {
             treatment,
             trial: number,
             evaluators: judges,
+            facts: reported,
           });
+          decided = decide(plan, reported);
         }
       } catch (failure) {
         if (caller?.aborted && failure === caller.reason) throw failure;
@@ -1443,8 +1502,23 @@ export async function run(plan: Experiment, scenario: Scenario, options: RunOpti
         metrics = new Map();
         error = latched.error;
       }
+      // A row that ended without a decision keeps no facts, as no metrics.
+      const decisive =
+        outcome !== "Aborted" &&
+        outcome !== "Infrastructure Error" &&
+        !(issues.length === 1 && issues[0] === "unhandled");
       rows.push(
-        new Trial(number, treatment ? "treatment" : "control", outcome, issues, metrics, events, error),
+        new Trial(
+          number,
+          treatment ? "treatment" : "control",
+          outcome,
+          issues,
+          metrics,
+          events,
+          error,
+          decisive ? reported : [],
+          decisive ? decided : [],
+        ),
       );
       if (outcome === "Aborted" || outcome === "Infrastructure Error") return finished();
       if (!treatment && outcome !== "Passed") break;

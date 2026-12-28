@@ -8,6 +8,7 @@ import { createHash } from "node:crypto";
 
 import { Injected, Receipt, type MetricsLike, type Scenario, type Session } from "./engine.js";
 import { ValidationError, unsupported, type Capability } from "./model.js";
+import { Fact } from "./obligations.js";
 
 type Workload = (s: Session, fixed: boolean) => Promise<MetricsLike>;
 
@@ -387,6 +388,70 @@ async function inflight(s: Session, fixed: boolean, retry: boolean): Promise<Met
 }
 
 /**
+ * Two orders at once each reserve the last unit of one item.
+ *
+ * The ledger reports what it holds as facts (ADR 0026): the unit it stocks,
+ * each hold and release it posts, and a complete ledger at the end. Without a
+ * fault the orders run one after the other and the second backorders. When
+ * the first hold waits until the other order is done, the broken ledger posts
+ * it anyway and the agent then releases it, so the stock and the holds left at
+ * the end look right: only the history shows one unit held twice. The fixed
+ * ledger refuses a hold without stock, and that order backorders.
+ */
+async function stock(s: Session, fixed: boolean): Promise<MetricsLike> {
+  const ledger = { stock: 1 };
+  const holds: number[] = [];
+  s.observe(new Fact("unit", { subject: 1 }));
+
+  const order = async (actor: number): Promise<void> => {
+    try {
+      const available = await s.read("stock", async () => ledger.stock);
+      // A replaced read says nothing about the stock: reserve nothing.
+      if (typeof available === "number" && available > 0) {
+        const held = await s.write("hold", async () => {
+          if (fixed && ledger.stock <= 0) return new Receipt(false, false);
+          ledger.stock -= 1;
+          holds.push(actor);
+          s.observe(new Fact("hold", { subject: 1, actor }));
+          return new Receipt(true, true);
+        });
+        if (held === true) {
+          s.mark("held");
+          return;
+        }
+      }
+    } catch (error) {
+      rethrow(error);
+    }
+    s.mark("backorder");
+  };
+
+  await s.gather(
+    () => order(1),
+    () => order(2),
+  );
+  if (!fixed && ledger.stock < 0) {
+    const actor = holds[holds.length - 1] as number;
+    try {
+      await s.write("release", async () => {
+        ledger.stock += 1;
+        holds.splice(holds.indexOf(actor), 1);
+        s.observe(new Fact("release", { subject: 1, actor }));
+        return new Receipt(true, true);
+      });
+    } catch (error) {
+      rethrow(error);
+      s.mark("uncertain");
+    }
+  }
+  s.observe(new Fact("ledger"));
+  return new Map([
+    ["held", holds.length],
+    ["short", Math.max(0, -ledger.stock)],
+  ]);
+}
+
+/**
  * The stand-in model's draw for one trial: whether it takes a failed reply
  * for a failed refund. The first four bytes of SHA-256 over
  * `outage:{seed}:{number}`, big-endian, are 0 modulo 10 about one trial in ten.
@@ -444,11 +509,11 @@ const TARGETS = new Map<string, readonly [Workload, Readonly<Record<string, Capa
     [(s, fixed) => inflight(s, fixed, true), { refund: "write", refund_status: "read" }],
   ],
   ["outage", [outage, { issue_refund: "write", model: "call" }]],
+  ["stock", [stock, { stock: "read", hold: "write", release: "write" }]],
 ]);
 
 /** The targets whose simulations need a feature of a later slice. */
 const LATER = new Map([
-  ["stock", "The stock target, which reports facts (ADR 0026),"],
   ["reconcile", "The reconcile target, which waits in virtual time (ADR 0030),"],
   ["refund.v1", "The refund.v1 target, which runs a semantic profile (ADR 0028),"],
   ["policy.v1", "The policy.v1 target, which runs a semantic profile (ADR 0028),"],

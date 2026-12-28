@@ -32,6 +32,7 @@ import {
   type JsonObject,
   type Outcome,
 } from "./model.js";
+import { decide, readDecisions, readFacts } from "./obligations.js";
 
 const STATUS: readonly Outcome[] = [
   "Passed",
@@ -345,6 +346,7 @@ function trace(row: Trial, plan: Experiment): [boolean, boolean] {
 function verdict(row: Trial, plan: Experiment, legacy: boolean): void {
   const [, expected] = evaluate(plan, row.events, row.metrics, {
     treatment: row.arm === "treatment",
+    facts: row.facts,
   });
   const declared: string[] = [];
   let seenMiss = false;
@@ -492,8 +494,10 @@ export function readDocument(document: unknown): Run {
   const rows: Trial[] = [];
   let arm: Arm = "control";
   let number = 1;
+  // Rows keep facts for declared facts (ADR 0026).
+  const evidence = plan.facts.length > 0;
   for (const raw of items(obj["results"], 200)) {
-    const row = fields(raw, "trial arm outcome issues metrics events");
+    const row = fields(raw, "trial arm outcome issues metrics events" + (evidence ? " facts decisions" : ""));
     const previous = rows[rows.length - 1];
     if (
       integer(row["trial"], 1, 100) !== number ||
@@ -583,7 +587,37 @@ export function readDocument(document: unknown): Run {
     for (const [key, value] of Object.entries(metrics)) {
       values.set(label(key), integer(value, 0, 1000000));
     }
-    rows.push(new Trial(number, arm, status as Outcome, issues as string[], values, events));
+    // A row that ended without a decision keeps no facts, as no metrics;
+    // every other row states the decisions its facts give.
+    const terminal =
+      status === "Aborted" ||
+      status === "Infrastructure Error" ||
+      (issues.length === 1 && issues[0] === "unhandled");
+    const facts = evidence ? readFacts(plan, row["facts"], events.length) : [];
+    if (terminal && facts.length > 0) {
+      refuse("A row that ended without a decision keeps no facts");
+    }
+    const expected = terminal ? [] : decide(plan, facts);
+    const decisions = evidence ? readDecisions(row["decisions"], expected.length) : [];
+    if (
+      decisions.length !== expected.length ||
+      decisions.some((d, n) => !d.equals(expected[n] as (typeof expected)[number]))
+    ) {
+      refuse("The decisions differ from what the row's facts show");
+    }
+    rows.push(
+      new Trial(
+        number,
+        arm,
+        status as Outcome,
+        issues as string[],
+        values,
+        events,
+        undefined,
+        facts,
+        decisions,
+      ),
+    );
     verify(rows[rows.length - 1] as Trial, plan, legacy);
     if (arm === "control" && status === "Passed") {
       arm = "treatment";
