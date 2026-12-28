@@ -32,6 +32,10 @@ jobs:
           python -m venv "$env:RUNNER_TEMP\venv"
           "$env:RUNNER_TEMP\venv\Scripts" | Out-File -Append -Encoding utf8 $env:GITHUB_PATH
       - run: dotnet --list-sdks
+      # checks builds and tests the TypeScript engine; setup-node is a JavaScript action, so no script policy applies.
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: '22'
       - run: python scripts/qualify.py
       - name: Package checksums
         run: python -c "import hashlib, pathlib; [print(hashlib.sha256(p.read_bytes()).hexdigest(), p.name) for p in sorted(pathlib.Path('dist').iterdir())]"

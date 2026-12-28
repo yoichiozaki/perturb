@@ -1,0 +1,1442 @@
+/** Local paired trials. A hook observes dispatch, not the meaning of a payload. */
+
+import { AsyncLocalStorage } from "node:async_hooks";
+import process from "node:process";
+
+import {
+  LEGACY,
+  SDK_VERSION,
+  V3,
+  VERSION,
+  ValidationError,
+  checkManifest,
+  integer,
+  isObject,
+  label,
+  type Capability,
+  type Check,
+  type Experiment,
+  type Fault,
+  type JsonObject,
+  type Outcome,
+  type Phase,
+} from "./model.js";
+
+export type Verdict = "passed" | "violation" | "incomplete";
+/** Why an assurance did not pass (ADR 0027). */
+export type Reason =
+  | "failure"
+  | "attrition"
+  | "no_tolerance"
+  | "repeated_seed"
+  | "too_few"
+  | "uniform";
+/** Bounds what one arm adds to a record, so the largest record stays readable. */
+export const MAX_METRICS = 256;
+
+/** The signal an injected fault raises in the agent's code. */
+export class Injected extends Error {
+  override name = "Injected";
+  constructor(readonly kind: string) {
+    super(kind);
+  }
+}
+
+/**
+ * Stops the arm. JavaScript has no exception a catch-all cannot catch, so the
+ * session latches the stop: a framework that swallows it cannot hide it,
+ * because the session raises it again when the arm finishes.
+ */
+export class ExperimentStopped extends Error {
+  override name = "ExperimentStopped";
+  constructor() {
+    super("The experiment stopped this arm");
+  }
+}
+
+/**
+ * What a write did: its value for the agent and whether it changed state.
+ * committed is null when the host cannot tell; only perturb.dev/v3alpha1
+ * definitions record that, as an unknown event.
+ */
+export class Receipt<T> {
+  constructor(
+    readonly value: T,
+    readonly committed: boolean | null,
+  ) {}
+
+  /** A receipt for a write whose effect the host cannot determine. */
+  static unknown<T>(value: T): Receipt<T> {
+    return new Receipt(value, null);
+  }
+}
+
+export class Event {
+  constructor(
+    readonly seq: number,
+    readonly kind: string,
+    readonly name: string,
+    readonly agent: string,
+    readonly rule = 0,
+    /** perturb.dev/v3alpha1 only: the seq of the call an injection or commit belongs to. */
+    readonly call = 0,
+    /** perturb.dev/v3alpha1 only: whether an injection ended its call. */
+    readonly stop: boolean | null = null,
+    /** perturb.dev/v3alpha1 only: applied, ineffective or unknown. */
+    readonly exposure: string | null = null,
+    /** perturb.dev/v3alpha1 only: a call made inside a gather with another member. */
+    readonly gather = false,
+  ) {}
+
+  with(changes: { stop?: boolean; exposure?: string }): Event {
+    return new Event(
+      this.seq,
+      this.kind,
+      this.name,
+      this.agent,
+      this.rule,
+      this.call,
+      changes.stop ?? this.stop,
+      changes.exposure ?? this.exposure,
+      this.gather,
+    );
+  }
+
+  document(attempts = false): JsonObject {
+    const doc: JsonObject = {
+      seq: this.seq,
+      kind: this.kind,
+      name: this.name,
+      agent: this.agent,
+      rule: this.rule,
+    };
+    if (attempts && ["inject", "commit", "unknown"].includes(this.kind)) {
+      doc["call"] = this.call;
+      if (this.kind === "inject") {
+        doc["stop"] = this.stop;
+        doc["exposure"] = this.exposure;
+      }
+    }
+    if (attempts && this.gather) doc["gather"] = true;
+    return doc;
+  }
+}
+
+export type Arm = "control" | "treatment";
+export type Metrics = ReadonlyMap<string, number>;
+
+export class Trial {
+  constructor(
+    readonly trial: number,
+    readonly arm: Arm,
+    readonly outcome: Outcome,
+    readonly issues: readonly string[],
+    readonly metrics: Metrics,
+    readonly events: readonly Event[],
+    /**
+     * The exception behind an Infrastructure Error or an unhandled fault, for
+     * the calling test only. Records never contain it: its text can hold
+     * customer data.
+     */
+    readonly error: unknown = undefined,
+  ) {}
+}
+
+/** Whether evaluable treatments rule out a failure rate (ADR 0027). */
+export interface Assurance {
+  readonly bound: number | null;
+  readonly confidence: number | null;
+  readonly evaluated: number;
+  readonly failed: number;
+  readonly required: number | null;
+  readonly verdict: Verdict;
+  readonly reason: Reason | null;
+}
+
+export function evaluable(row: Trial): boolean {
+  return (
+    row.arm === "treatment" &&
+    (row.outcome === "Passed" || row.outcome === "Failed") &&
+    row.events.some((e) => e.rule !== 0) &&
+    row.issues.every((i) => i.startsWith("check-"))
+  );
+}
+
+/**
+ * The fewest failure-free trials that rule out a failure rate of bound at
+ * confidence, both in basis points: the smallest n with
+ * (1 - bound)^n <= 1 - confidence, in exact integer arithmetic.
+ */
+function required(bound: number, confidence: number): number {
+  let n = 1;
+  let survive = BigInt(10000 - bound);
+  let scale = 10000n;
+  while (survive * 10000n > BigInt(10000 - confidence) * scale) {
+    n += 1;
+    survive *= BigInt(10000 - bound);
+    scale *= 10000n;
+  }
+  return n;
+}
+
+export function assurance(
+  bound: number | null,
+  confidence: number | null,
+  planned: number,
+  evaluated: number,
+  failed: number,
+  distinct: number | null,
+  verdict: Verdict,
+  repeated = false,
+): Assurance {
+  if ((bound === null) !== (confidence === null)) {
+    throw new ValidationError("State a confidence exactly with a bound");
+  }
+  if (bound !== null && (!Number.isInteger(bound) || bound < 10 || bound > 9999)) {
+    throw new ValidationError("The bound is 10 to 9999 basis points");
+  }
+  if (
+    confidence !== null &&
+    (!Number.isInteger(confidence) || confidence < 5000 || confidence > 9999)
+  ) {
+    throw new ValidationError("The confidence is 5000 to 9999 basis points");
+  }
+  const needed = bound !== null && confidence !== null ? required(bound, confidence) : null;
+  let outcome: Verdict = "incomplete";
+  let reason: Reason | null;
+  if (verdict === "violation" || failed > 0) {
+    outcome = "violation";
+    reason = "failure";
+  } else if (verdict === "incomplete" || evaluated < planned) {
+    reason = "attrition";
+  } else if (needed === null) {
+    reason = "no_tolerance";
+  } else if (repeated) {
+    reason = "repeated_seed";
+  } else if (evaluated < needed) {
+    reason = "too_few";
+  } else if (distinct !== null && distinct <= 1) {
+    reason = "uniform";
+  } else {
+    outcome = "passed";
+    reason = null;
+  }
+  return { bound, confidence, evaluated, failed, required: needed, verdict: outcome, reason };
+}
+
+/** One line that states what the treatments rule out. */
+export function assuranceText(value: Assurance): string {
+  const percent = (points: number): string =>
+    `${Math.floor(points / 100)}.${String(points % 100).padStart(2, "0")}%`;
+  const reason = value.reason ? ` (${value.reason})` : "";
+  const counts = `${value.evaluated} evaluated, ${value.failed} failed: ${value.verdict}${reason}`;
+  if (value.bound === null || value.confidence === null) {
+    return `Assurance: independent trials with no tolerance declared; ${counts}`;
+  }
+  return (
+    `Assurance: at most ${percent(value.bound)} failures at ` +
+    `${percent(value.confidence)} confidence needs ${value.required} evaluable ` +
+    `treatments; ${counts}`
+  );
+}
+
+/**
+ * What the arms decided, before any declared tolerance: passed when every
+ * planned arm passed, violation when an arm is Failed, otherwise incomplete.
+ */
+export function arms(run: Run): Verdict {
+  const complete =
+    run.results.length > 0 &&
+    run.results.length === 2 * run.design.trials &&
+    run.results.every(
+      (row, index) =>
+        row.outcome === "Passed" &&
+        row.trial === Math.floor(index / 2) + 1 &&
+        row.arm === (index % 2 === 0 ? "control" : "treatment") &&
+        (row.arm === "control" || row.events.some((e) => e.rule !== 0)),
+    );
+  if (complete) return "passed";
+  if (run.results.some((row) => row.outcome === "Failed")) return "violation";
+  return "incomplete";
+}
+
+function metricsDocument(metrics: Metrics): JsonObject {
+  const doc: JsonObject = {};
+  for (const [key, value] of metrics) doc[key] = value;
+  return doc;
+}
+
+export class Run {
+  constructor(
+    readonly name: string,
+    readonly target: string,
+    readonly variant: string,
+    readonly results: readonly Trial[],
+    readonly design: Experiment,
+    /** Provenance differs by SDK and host. */
+    readonly manifest: Readonly<Record<string, string>> = {},
+    readonly apiVersion: string = VERSION,
+  ) {}
+
+  document(): JsonObject {
+    const attempts = this.apiVersion === V3;
+    const doc: JsonObject = {
+      apiVersion: this.apiVersion,
+      name: this.name,
+      target: this.target,
+      variant: this.variant,
+      results: this.results.map((r) => ({
+        trial: r.trial,
+        arm: r.arm,
+        outcome: r.outcome,
+        issues: [...r.issues],
+        metrics: metricsDocument(r.metrics),
+        events: r.events.map((e) => e.document(attempts)),
+      })),
+      design: this.design.definition(this.apiVersion),
+    };
+    if (this.apiVersion !== LEGACY) {
+      doc["verdict"] = this.verdict;
+      const value = this.assurance;
+      if (value !== null) doc["assurance"] = { ...value };
+      doc["manifest"] = { ...this.manifest };
+    }
+    return doc;
+  }
+
+  /**
+   * For a definition that declares independent sampling (ADR 0027), the
+   * failure rate its evaluable treatments rule out; null otherwise.
+   */
+  get assurance(): Assurance | null {
+    const plan = this.design;
+    if (plan.sampling !== "independent") return null;
+    const rows = this.results.filter(evaluable);
+    return assurance(
+      plan.tolerance,
+      plan.confidence,
+      plan.trials,
+      rows.length,
+      rows.filter((row) => row.outcome === "Failed").length,
+      null,
+      arms(this),
+    );
+  }
+
+  /**
+   * The run's result in one word, as run.json states it: passed when every
+   * planned arm passed; violation when an arm is Failed; incomplete otherwise.
+   */
+  get verdict(): Verdict {
+    const value = this.assurance;
+    return value === null ? arms(this) : value.verdict;
+  }
+
+  get passed(): boolean {
+    return this.verdict === "passed";
+  }
+
+  assertPassed(): void {
+    if (this.passed) return;
+    const lines = [`${this.name} (${this.variant}) did not pass:`];
+    for (const r of this.results) {
+      if (r.outcome !== "Passed") {
+        let line = `  trial ${r.trial} ${r.arm}: ${r.outcome} ${JSON.stringify(r.issues)}`;
+        if (r.error !== undefined) {
+          const error = r.error instanceof Error ? `${r.error.name}: ${r.error.message}` : String(r.error);
+          line += ` caused by ${error}`;
+        }
+        lines.push(line);
+      }
+    }
+    if (this.results.length < 2 * this.design.trials) {
+      lines.push(
+        `  ${this.results.length} of ${2 * this.design.trials} arms ran; a failed ` +
+          "control skips its treatment and a terminal outcome ends the run",
+      );
+    }
+    const value = this.assurance;
+    if (value !== null) lines.push(`  ${assuranceText(value)}`);
+    throw new Error(lines.join("\n"));
+  }
+}
+
+export type MetricsLike = Readonly<Record<string, number>> | ReadonlyMap<string, number>;
+export type Scenario = (session: Session) => Promise<MetricsLike> | MetricsLike;
+
+/** One finished arm, as an evaluator sees it. */
+export class Observation {
+  constructor(
+    readonly trial: number,
+    readonly treatment: boolean,
+    readonly events: readonly Event[],
+    readonly metrics: Metrics,
+  ) {}
+
+  get arm(): Arm {
+    return this.treatment ? "treatment" : "control";
+  }
+}
+
+/**
+ * What a custom fault handler knows about the injection it performs. rule is
+ * the 1-based fault index, call the arm's global call number and attempt the
+ * seq of the call event: a handler that returns continue leaves the effect to
+ * an adapter, which reports with session.expose(attempt, rule, applied).
+ */
+export class FaultContext {
+  constructor(
+    readonly fault: Fault,
+    readonly trial: number,
+    readonly rule: number,
+    readonly call: number,
+    readonly agent: string,
+    readonly attempt = 0,
+  ) {}
+}
+
+export type Evaluator = (observation: Observation) => boolean | null | undefined;
+export type Intervention = (context: FaultContext) => Promise<"continue" | "fail">;
+
+const PHASES = new WeakMap<Intervention, Phase>();
+
+/**
+ * Declare where the effect of a custom kind whose handler continues acts:
+ * dispatch, response or admit (the default). In perturb.dev/v3alpha1, run
+ * refuses two rules that could act in one dispatch or response phase of one call.
+ */
+export function phased(phase: Phase, handler: Intervention): Intervention {
+  if (phase !== "admit" && phase !== "dispatch" && phase !== "response") {
+    throw new ValidationError(
+      "Declare admit, dispatch or response; acknowledge belongs to response_loss, " +
+        "which acts after the write commits",
+    );
+  }
+  if (typeof handler !== "function") {
+    throw new TypeError("Pass the handler whose phase this declares");
+  }
+  const wrapped: Intervention = (context) => handler(context);
+  PHASES.set(wrapped, phase);
+  return wrapped;
+}
+
+/** The phase phased declared for handler, else admit. */
+export function phaseOf(handler: Intervention): Phase {
+  return PHASES.get(handler) ?? "admit";
+}
+
+function killed(): boolean {
+  return process.env["PERTURB_STOP"] === "1";
+}
+
+/** One arm's rule counters, shared by dispatch and evidence verification. */
+export class Schedule {
+  readonly faults: readonly Fault[];
+  readonly marks = new Set<string>();
+  private readonly counts: number[];
+  readonly hits: number[];
+  calls = 0;
+  /**
+   * v3alpha1 consumes a response_loss limit when the write commits, not when
+   * it is called, so deferred writes cannot exceed it.
+   */
+  readonly atCommit: boolean;
+  private readonly seed: number;
+
+  constructor(
+    plan: Experiment,
+    private readonly trial: number,
+    enabled: boolean,
+  ) {
+    this.seed = plan.seed;
+    this.faults = enabled ? plan.faults : [];
+    this.counts = this.faults.map(() => 0);
+    this.hits = this.faults.map(() => 0);
+    this.atCommit = plan.apiVersion === V3;
+  }
+
+  enter(name: string, agent: string): [number, Fault][] {
+    this.calls += 1;
+    const selected: [number, Fault][] = [];
+    this.faults.forEach((fault, idx) => {
+      if (
+        fault.operation !== name ||
+        (fault.agent !== null && fault.agent !== agent) ||
+        (fault.after !== null && !this.marks.has(fault.after))
+      ) {
+        return;
+      }
+      this.counts[idx] = (this.counts[idx] ?? 0) + 1;
+      const sample =
+        (this.seed + this.trial * 1009 + (idx + 1) * 9176 + this.calls * 7919) % 10000;
+      if (
+        (fault.invocation === null || fault.invocation === this.counts[idx]) &&
+        fault.start <= this.calls &&
+        this.calls <= fault.end &&
+        ((this.hits[idx] ?? 0) < fault.limit ||
+          (this.atCommit && fault.kind === "response_loss")) &&
+        sample < fault.chance
+      ) {
+        selected.push([idx, fault]);
+      }
+    });
+    return selected;
+  }
+
+  /** The response_loss rule a committing call applies, if any. */
+  lost(rules: readonly [number, Fault][]): number | null {
+    for (const [idx, f] of rules) {
+      if (
+        f.kind === "response_loss" &&
+        (!this.atCommit || (this.hits[idx] ?? 0) < f.limit)
+      ) {
+        return idx;
+      }
+    }
+    return null;
+  }
+}
+
+interface Waiter {
+  resolve(): void;
+  reject(error: unknown): void;
+}
+
+function waiter(): [Promise<void>, Waiter] {
+  let resolve!: () => void;
+  let reject!: (error: unknown) => void;
+  const promise = new Promise<void>((yes, no) => {
+    resolve = yes;
+    reject = no;
+  });
+  return [promise, { resolve, reject }];
+}
+
+type MemberState = "running" | "waiting" | "deferred" | "done";
+
+/**
+ * Turns for the members of one session.gather. An operation of a member
+ * starts only when no member of the group is running code: every member waits
+ * for an operation, is deferred or has finished. The lowest-numbered waiting
+ * member goes first; when none waits, deferred members resume in the order
+ * they were deferred. So the order of operations does not depend on timing.
+ */
+class Group {
+  readonly state: MemberState[];
+  readonly busy: boolean[];
+  private readonly turns = new Map<number, Waiter>();
+  private readonly deferred: number[] = [];
+
+  constructor(readonly size: number) {
+    this.state = Array.from({ length: size }, () => "running" as MemberState);
+    this.busy = Array.from({ length: size }, () => false);
+  }
+
+  private pump(): void {
+    if (this.state.includes("running")) return;
+    let member: number;
+    if (this.state.includes("waiting")) {
+      member = this.state.indexOf("waiting");
+    } else if (this.deferred.length > 0) {
+      member = this.deferred.shift() as number;
+    } else {
+      return;
+    }
+    this.state[member] = "running";
+    const turn = this.turns.get(member);
+    this.turns.delete(member);
+    turn?.resolve();
+  }
+
+  async wait(member: number, state: "waiting" | "deferred"): Promise<void> {
+    const [turn, handle] = waiter();
+    this.state[member] = state;
+    this.turns.set(member, handle);
+    if (state === "deferred") this.deferred.push(member);
+    this.pump();
+    try {
+      await turn;
+    } catch (error) {
+      if (this.turns.get(member) === handle) {
+        this.turns.delete(member);
+        const at = this.deferred.indexOf(member);
+        if (at >= 0) this.deferred.splice(at, 1);
+        if (this.state[member] === state) this.state[member] = "running";
+        this.pump();
+      }
+      throw error;
+    }
+  }
+
+  finish(member: number): void {
+    this.state[member] = "done";
+    this.turns.delete(member);
+    const at = this.deferred.indexOf(member);
+    if (at >= 0) this.deferred.splice(at, 1);
+    this.pump();
+  }
+
+  /** Stop every waiting member, as cancelling its task does in Python. */
+  halt(error: unknown): void {
+    const turns = [...this.turns.values()];
+    this.turns.clear();
+    for (const turn of turns) turn.reject(error);
+  }
+}
+
+/** A first-in, first-out lock: release hands it to the oldest waiter. */
+class Lock {
+  private held = false;
+  private readonly waiters: Waiter[] = [];
+
+  get locked(): boolean {
+    return this.held;
+  }
+
+  async acquire(): Promise<void> {
+    if (!this.held) {
+      this.held = true;
+      return;
+    }
+    const [turn, handle] = waiter();
+    this.waiters.push(handle);
+    try {
+      await turn;
+    } catch (error) {
+      const at = this.waiters.indexOf(handle);
+      if (at >= 0) this.waiters.splice(at, 1);
+      throw error;
+    }
+  }
+
+  release(): void {
+    const next = this.waiters.shift();
+    if (next === undefined) this.held = false;
+    else next.resolve();
+  }
+
+  halt(error: unknown): void {
+    const waiting = this.waiters.splice(0);
+    for (const handle of waiting) handle.reject(error);
+  }
+}
+
+interface Scope {
+  /** The seq of the call event of the running operation, or 0 outside one. */
+  readonly executing: number;
+  readonly member: readonly [Group, number] | null;
+  readonly forked: boolean;
+}
+
+const OUTSIDE: Scope = { executing: 0, member: null, forked: false };
+
+interface Tracked {
+  readonly promise: Promise<unknown>;
+  settled: boolean;
+  failed: boolean;
+  error: unknown;
+}
+
+function track(promise: Promise<unknown>): Tracked {
+  const entry: Tracked = { promise, settled: false, failed: false, error: undefined };
+  promise.then(
+    () => {
+      entry.settled = true;
+    },
+    (error: unknown) => {
+      entry.settled = true;
+      entry.failed = true;
+      entry.error = error;
+    },
+  );
+  return entry;
+}
+
+function sleep(ms: number, signal: AbortSignal): Promise<void> {
+  return new Promise((resolve, reject) => {
+    if (signal.aborted) {
+      reject(new ExperimentStopped());
+      return;
+    }
+    const onAbort = (): void => {
+      clearTimeout(timer);
+      reject(new ExperimentStopped());
+    };
+    const timer = setTimeout(() => {
+      signal.removeEventListener("abort", onAbort);
+      resolve();
+    }, ms);
+    signal.addEventListener("abort", onAbort, { once: true });
+  });
+}
+
+export interface OperationOptions {
+  readonly agent?: string;
+}
+
+export interface ReadOptions<T> extends OperationOptions {
+  /** Builds the value a replace fault returns from its label. */
+  readonly replacement?: (value: string) => T;
+}
+
+export class Session {
+  private readonly scope = new AsyncLocalStorage<Scope>();
+  private readonly schedule: Schedule;
+  private readonly events: Event[] = [];
+  private closed = false;
+  private aborted = false;
+  private failure: { error: unknown } | null = null;
+  private readonly lock = new Lock();
+  private readonly children: Tracked[] = [];
+  private readonly members: Tracked[] = [];
+  private readonly groups: Group[] = [];
+  /** Injections whose handler continued, by attempt and rule: the index of the inject event. */
+  private readonly open = new Map<string, number>();
+  private readonly controller = new AbortController();
+
+  constructor(
+    private readonly plan: Experiment,
+    private readonly registered: ReadonlyMap<string, Capability>,
+    private readonly trial: number,
+    enabled: boolean,
+    private readonly stopRequested: () => boolean,
+    private readonly interventions: ReadonlyMap<string, Intervention>,
+  ) {
+    this.schedule = new Schedule(plan, trial, enabled);
+  }
+
+  private get context(): Scope {
+    return this.scope.getStore() ?? OUTSIDE;
+  }
+
+  /** Aborted when the arm stops, reaches its deadline or its caller cancels it. */
+  get signal(): AbortSignal {
+    return this.controller.signal;
+  }
+
+  get treatment(): boolean {
+    return this.schedule.faults.length > 0;
+  }
+
+  /** The attempt the current operation belongs to: the seq of its call event, or null outside one. */
+  get attempt(): number | null {
+    return this.context.executing || null;
+  }
+
+  get number(): number {
+    return this.trial;
+  }
+
+  /** The run's seed. With number it lets a host seed a stand-in for a model or service. */
+  get seed(): number {
+    return this.plan.seed;
+  }
+
+  /** Registered boundaries, for adapters that route framework calls. */
+  get operations(): ReadonlyMap<string, Capability> {
+    return new Map(this.registered);
+  }
+
+  /**
+   * Run work beside the scenario. The scenario must await it before
+   * returning; an unfinished or failed child makes the arm an Infrastructure Error.
+   */
+  spawn<T>(work: () => Promise<T>): Promise<T> {
+    this.guard();
+    if (this.children.length + this.members.length >= 256) this.stop();
+    const promise = this.scope.run({ ...this.context, forked: true }, () =>
+      Promise.resolve().then(work),
+    );
+    this.children.push(track(promise));
+    return promise;
+  }
+
+  /**
+   * Run works at once and return their results in order. Perturb chooses the
+   * order of their operations: an operation starts only when every other
+   * member waits for one or has finished, and the first member goes first.
+   * defer makes an operation wait until the other members have finished.
+   * Every member runs to its end; then the first member's exception, in member
+   * order, is raised. A member cannot run another gather.
+   */
+  async gather<T>(...works: Array<() => Promise<T>>): Promise<T[]> {
+    this.guard();
+    if (this.context.member !== null) {
+      throw this.fail(new Error("session.gather cannot run inside a member of a gather"));
+    }
+    if (this.children.length + this.members.length + works.length > 256) this.stop();
+    const group = new Group(works.length);
+    this.groups.push(group);
+    const tasks = works.map((work, index) =>
+      this.scope.run({ ...this.context, member: [group, index] }, async () => {
+        try {
+          return await work();
+        } finally {
+          group.finish(index);
+        }
+      }),
+    );
+    this.members.push(...tasks.map(track));
+    const settled = await Promise.allSettled(tasks);
+    if (
+      this.aborted ||
+      settled.some((s) => s.status === "rejected" && s.reason instanceof ExperimentStopped)
+    ) {
+      this.aborted = true;
+      throw new ExperimentStopped();
+    }
+    for (const outcome of settled) {
+      if (outcome.status === "rejected") throw outcome.reason;
+    }
+    return settled.map((s) => (s as PromiseFulfilledResult<T>).value);
+  }
+
+  /** Abort the arm and raise ExperimentStopped. */
+  stop(): never {
+    this.halt();
+    throw new ExperimentStopped();
+  }
+
+  private halt(): void {
+    this.aborted = true;
+    this.cancel();
+  }
+
+  /**
+   * Stop the arm's waiting work, as cancelling its tasks does in Python: every
+   * member waiting for its turn and every operation waiting for the lock
+   * raises ExperimentStopped, and the session's signal aborts for host code.
+   */
+  private cancel(): void {
+    const stopped = new ExperimentStopped();
+    for (const group of this.groups) group.halt(stopped);
+    this.lock.halt(stopped);
+    if (!this.controller.signal.aborted) this.controller.abort(stopped);
+  }
+
+  /**
+   * Latch a host or adapter defect: the arm ends as Infrastructure Error even
+   * if a framework swallows the exception.
+   */
+  private fail<E>(error: E): E {
+    if (this.failure === null) this.failure = { error };
+    return error;
+  }
+
+  /** @internal The defect latched in this arm, if any. */
+  latched(): { error: unknown } | null {
+    return this.failure;
+  }
+
+  /** @internal */
+  guard(): void {
+    if (this.closed) throw new Error("Session ended; join all work before returning");
+    if (this.aborted || killed() || this.stopRequested()) {
+      this.halt();
+      throw new ExperimentStopped();
+    }
+  }
+
+  /** @internal */
+  close(): readonly Event[] {
+    this.closed = true;
+    return [...this.events];
+  }
+
+  /** @internal Deadline or cancellation: stop the arm, allow a short grace period, then abandon it. */
+  async expire(task: Promise<unknown>): Promise<void> {
+    this.aborted = true;
+    this.closed = true;
+    this.halt();
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const grace = new Promise<void>((resolve) => {
+      timer = setTimeout(resolve, 1000);
+    });
+    const running = [task, ...this.children.map((c) => c.promise), ...this.members.map((m) => m.promise)];
+    await Promise.race([Promise.allSettled(running), grace]);
+    clearTimeout(timer);
+  }
+
+  /** @internal The scenario returned or raised: join its managed work. */
+  async finish(unhandled = false): Promise<readonly Event[]> {
+    this.closed = true;
+    const pendingChildren = this.children.filter((c) => !c.settled);
+    const pendingMembers = this.members.filter((m) => !m.settled);
+    // JavaScript cannot cancel a promise: unfinished work is stopped where it
+    // waits on the session and otherwise abandoned.
+    if (pendingChildren.length > 0 || pendingMembers.length > 0) this.cancel();
+    if (this.children.length > 0 || pendingMembers.length > 0) {
+      if (this.aborted) throw new ExperimentStopped();
+      if (!unhandled) {
+        if (pendingMembers.length > 0) {
+          throw new Error("Await session.gather before returning");
+        }
+        if (
+          pendingChildren.length > 0 ||
+          this.children.some((c) => c.failed && !(c.error instanceof Injected))
+        ) {
+          throw new Error("Await successful session children before returning");
+        }
+      }
+    }
+    if (this.lock.locked) {
+      await this.lock.acquire();
+      try {
+        // An abort takes precedence over the unjoined work it interrupted.
+        if (this.aborted || killed() || this.stopRequested()) throw new ExperimentStopped();
+        if (!unhandled) throw new Error("Scenario returned with unjoined operations");
+      } finally {
+        this.lock.release();
+      }
+    }
+    if (this.aborted || killed() || this.stopRequested()) throw new ExperimentStopped();
+    return this.close();
+  }
+
+  private emit(
+    kind: string,
+    name: string,
+    agent: string,
+    rule = 0,
+    call = 0,
+    stop: boolean | null = null,
+    exposure: string | null = null,
+    gather = false,
+  ): void {
+    if (this.events.length >= 2048) this.stop();
+    if (!this.schedule.atCommit) {
+      call = 0;
+      stop = null;
+      exposure = null;
+      gather = false;
+    }
+    this.events.push(
+      new Event(this.events.length + 1, kind, name, agent, rule, call, stop, exposure, gather),
+    );
+  }
+
+  private exposed(index: number, exposure: string): void {
+    if (this.schedule.atCommit) {
+      this.events[index] = (this.events[index] as Event).with({ exposure });
+    }
+  }
+
+  /**
+   * Report what a custom effect did after its handler returned continue:
+   * applied if it changed what the agent received, false if it changed
+   * nothing. An injection nobody reports stays unknown. Reporting an injection
+   * that does not wait for a report is a host defect.
+   */
+  expose(attempt: number, rule: number, applied: boolean): void {
+    this.guard();
+    if (typeof applied !== "boolean") {
+      throw this.fail(new TypeError("applied must be true or false"));
+    }
+    const key = `${attempt}:${rule}`;
+    const index = this.open.get(key);
+    if (index === undefined) {
+      throw this.fail(
+        new ValidationError(
+          `No injection of rule ${rule} into attempt ${attempt} waits for its exposure`,
+        ),
+      );
+    }
+    this.open.delete(key);
+    this.exposed(index, applied ? "applied" : "ineffective");
+  }
+
+  /** Record a state that rules (after) and checks can refer to. */
+  mark(name: string, options: OperationOptions = {}): void {
+    this.guard();
+    this.emit("mark", label(name), label(options.agent ?? "agent"));
+    this.schedule.marks.add(name);
+  }
+
+  /**
+   * Record a diagnostic observation. Rules and checks ignore notes, and within
+   * windows do not count them, so observing never changes a verdict.
+   */
+  note(name: string, options: OperationOptions = {}): void {
+    this.guard();
+    this.emit("note", label(name), label(options.agent ?? "agent"));
+  }
+
+  /**
+   * Observe a read. A replace fault skips action and returns
+   * replacement(label), or the label itself without a replacement.
+   */
+  read<T>(
+    name: string,
+    action: () => Promise<T>,
+    options: ReadOptions<T> = {},
+  ): Promise<T | string> {
+    return this.dispatch(name, options.agent ?? "agent", action, "read", options.replacement ?? null);
+  }
+
+  call<T>(name: string, action: () => Promise<T>, options: OperationOptions = {}): Promise<T> {
+    return this.dispatch(name, options.agent ?? "agent", action, "call", null) as Promise<T>;
+  }
+
+  async write<T>(
+    name: string,
+    action: () => Promise<Receipt<T>>,
+    options: OperationOptions = {},
+  ): Promise<T> {
+    const receipt = (await this.dispatch(name, options.agent ?? "agent", action, "write", null)) as Receipt<T>;
+    return receipt.value;
+  }
+
+  private async dispatch<T>(
+    name: string,
+    agent: string,
+    action: () => Promise<T>,
+    capability: Capability,
+    replacement: ((value: string) => T) | null,
+  ): Promise<T | string> {
+    const registered = this.registered.get(name);
+    if (registered !== capability) {
+      throw this.fail(
+        new ValidationError(
+          registered === undefined
+            ? `Operation '${name}' is not registered; add it to run(operations) as ${capability}`
+            : `Operation '${name}' is registered as ${registered}; call ` +
+                `session.${registered}() for it, not session.${capability}()`,
+        ),
+      );
+    }
+    const context = this.context;
+    if (context.executing) {
+      throw this.fail(new Error(`Operation '${name}' was called inside another operation`));
+    }
+    const member = context.member;
+    if (member !== null) {
+      const [group, index] = member;
+      if (group.state[index] !== "running" || group.busy[index]) {
+        throw this.fail(new Error("A member of session.gather runs one operation at a time"));
+      }
+      group.busy[index] = true;
+    }
+    try {
+      if (member !== null) await member[0].wait(member[1], "waiting");
+      await this.lock.acquire();
+      const held = { value: true };
+      try {
+        return await this.admitted(name, agent, action, capability, replacement, member, held);
+      } finally {
+        if (held.value) this.lock.release();
+      }
+    } finally {
+      if (member !== null) member[0].busy[member[1]] = false;
+    }
+  }
+
+  /**
+   * Let the other members of the group go first, releasing the lock so that
+   * they can. The deferral is applied when any event but a note was recorded
+   * while it waited: a mark or an event of another call.
+   */
+  private async defer(
+    member: readonly [Group, number] | null,
+    held: { value: boolean },
+    deferrals: readonly number[],
+  ): Promise<void> {
+    if (member === null || deferrals.length === 0) return;
+    this.lock.release();
+    held.value = false;
+    const start = this.events.length;
+    await member[0].wait(member[1], "deferred");
+    await this.lock.acquire();
+    held.value = true;
+    if (this.events.slice(start).some((e) => e.kind !== "note")) {
+      for (const index of deferrals) this.exposed(index, "applied");
+    }
+    this.guard();
+  }
+
+  private async admitted<T>(
+    name: string,
+    agent: string,
+    action: () => Promise<T>,
+    capability: Capability,
+    replacement: ((value: string) => T) | null,
+    member: readonly [Group, number] | null,
+    held: { value: boolean },
+  ): Promise<T | string> {
+    this.guard();
+    if (this.schedule.calls >= this.plan.maxCalls || this.events.length > 2028) this.stop();
+    const call = this.events.length + 1;
+    return this.scope.run({ ...this.context, executing: call }, async () => {
+      this.emit("call", name, label(agent), 0, 0, null, null, member !== null && member[0].size > 1);
+      const rules = this.schedule.enter(name, agent);
+      // A deferral waits after every injection of the call, right before the
+      // call ends: its action, its replacement or its injected failure.
+      const deferrals: number[] = [];
+      for (const [idx, f] of rules) {
+        if (f.kind === "response_loss") continue;
+        this.schedule.hits[idx] = (this.schedule.hits[idx] ?? 0) + 1;
+        const custom = f.kind !== "defer" && this.interventions.has(f.kind);
+        // A custom effect ends the call unless its handler says continue. A
+        // deferral changes nothing until another call goes first; a custom
+        // effect is unknown until it fails or an adapter reports.
+        this.emit(
+          "inject",
+          f.kind,
+          agent,
+          idx + 1,
+          call,
+          f.kind !== "delay" && f.kind !== "defer",
+          f.kind === "defer" ? "ineffective" : custom ? "unknown" : "applied",
+        );
+        const injection = this.events.length - 1;
+        if (f.kind === "defer") {
+          deferrals.push(injection);
+        } else if (custom) {
+          const handler = this.interventions.get(f.kind) as Intervention;
+          const context = new FaultContext(f, this.trial, idx + 1, this.schedule.calls, agent, call);
+          let effect: unknown;
+          try {
+            effect = await handler(context);
+          } catch (error) {
+            this.fail(error);
+            throw error;
+          }
+          if (effect === "fail") {
+            this.exposed(injection, "applied");
+            await this.defer(member, held, deferrals);
+            throw new Injected(f.kind);
+          }
+          if (effect !== "continue") {
+            throw this.fail(
+              new ValidationError(
+                `The handler for '${f.kind}' must return 'continue' or 'fail', not ${JSON.stringify(effect)}`,
+              ),
+            );
+          }
+          if (this.schedule.atCommit) {
+            this.events[injection] = (this.events[injection] as Event).with({ stop: false });
+          }
+          this.open.set(`${call}:${idx + 1}`, injection);
+        } else if (f.ms !== null) {
+          await sleep(f.ms, this.signal);
+        } else if (f.value !== null) {
+          await this.defer(member, held, deferrals);
+          if (replacement === null) return f.value;
+          try {
+            return replacement(f.value);
+          } catch (error) {
+            this.fail(error);
+            throw error;
+          }
+        } else {
+          await this.defer(member, held, deferrals);
+          throw new Injected(f.kind);
+        }
+        this.guard();
+      }
+      if (deferrals.length > 0) await this.defer(member, held, deferrals);
+      const result = await action();
+      if (capability === "write") {
+        if (
+          !(result instanceof Receipt) ||
+          !(result.committed === null || typeof result.committed === "boolean")
+        ) {
+          throw this.fail(
+            new TypeError(`The action for write '${name}' must return new Receipt(value, committed)`),
+          );
+        }
+        if (result.committed === null) {
+          if (this.plan.apiVersion !== V3) {
+            throw this.fail(
+              new ValidationError(`Receipt.unknown for write '${name}' needs apiVersion ${V3}`),
+            );
+          }
+          this.emit("unknown", name, agent, 0, call);
+        } else if (result.committed) {
+          this.emit("commit", name, agent, 0, call);
+          const lost = this.schedule.lost(rules);
+          if (lost !== null) {
+            this.schedule.hits[lost] = (this.schedule.hits[lost] ?? 0) + 1;
+            this.emit("inject", "response_loss", agent, lost + 1, call, true, "applied");
+            throw new Injected("response_loss");
+          }
+        }
+      }
+      return result;
+    });
+  }
+}
+
+function check(c: Check, events: readonly Event[], metrics: Metrics, treatment: boolean): boolean | null {
+  if (c.kind === "agrees" || c.kind === "changed") {
+    if (c.metric === null || c.reference === null) {
+      throw new ValidationError("Metric relations require a metric and reference");
+    }
+    if (!metrics.has(c.metric) || !metrics.has(c.reference)) return null;
+    const equal = metrics.get(c.metric) === metrics.get(c.reference);
+    if (c.kind === "changed" && treatment) return equal ? null : true;
+    return equal;
+  }
+  if (c.kind === "committed") {
+    // The metric names the attempt that changed state: a commit's call, or 0
+    // when no call committed the operation. A call whose effect is unknown
+    // leaves the answer open unless the metric names a commit.
+    if (c.metric === null || !metrics.has(c.metric)) return null;
+    const calls = new Set(events.filter((e) => e.kind === "commit" && e.name === c.operation).map((e) => e.call));
+    const unknown = new Set(events.filter((e) => e.kind === "unknown" && e.name === c.operation).map((e) => e.call));
+    const value = metrics.get(c.metric) as number;
+    if (calls.has(value)) return true;
+    if (unknown.has(value)) return null;
+    if (value) return false;
+    return unknown.size > 0 && calls.size === 0 ? null : calls.size === 0;
+  }
+  if (c.metric !== null && c.limit !== null) {
+    if (!metrics.has(c.metric)) return null;
+    const value = metrics.get(c.metric) as number;
+    return c.kind === "max" ? value <= c.limit : value >= c.limit;
+  }
+  // Notes are diagnostics: they neither satisfy a check nor use up a window.
+  const marks = events.filter((e) => e.kind !== "note").map((e) => (e.kind === "mark" ? e.name : ""));
+  if (c.kind === "require") return marks.includes(c.event as string);
+  let ready = false;
+  for (let pos = 0; pos < marks.length; pos += 1) {
+    const mark = marks[pos];
+    if (mark === c.event) {
+      if (c.kind === "before" && !ready) return false;
+      if (c.steps !== null && !marks.slice(pos + 1, pos + 1 + c.steps).includes(c.then as string)) {
+        return false;
+      }
+    }
+    if (mark === c.prior) ready = true;
+    if (mark === c.reset) ready = false;
+  }
+  return true;
+}
+
+export interface EvaluateOptions {
+  readonly treatment: boolean;
+  readonly trial?: number;
+  /** Without evaluators (a record reader), evaluator checks are skipped. */
+  readonly evaluators?: ReadonlyMap<string, Evaluator> | null;
+}
+
+/**
+ * Judge one arm. Without evaluators (a record reader), evaluator checks are
+ * skipped: their recorded verdicts are attested by the host that ran them.
+ */
+export function evaluate(
+  plan: Experiment,
+  events: readonly Event[],
+  metrics: Metrics,
+  options: EvaluateOptions,
+): [Outcome, string[]] {
+  const issues: string[] = [];
+  const observation = new Observation(options.trial ?? 1, options.treatment, events, new Map(metrics));
+  const verdicts: (boolean | null)[] = [];
+  plan.checks.forEach((c, index) => {
+    const n = index + 1;
+    let result: boolean | null;
+    if (c.kind !== "evaluator") {
+      result = check(c, events, metrics, options.treatment);
+    } else if (options.evaluators === undefined || options.evaluators === null) {
+      return;
+    } else {
+      const judged: unknown = (options.evaluators.get(String(c.name)) as Evaluator)(observation);
+      if (judged !== null && judged !== undefined && typeof judged !== "boolean") {
+        throw new TypeError(
+          `Evaluator '${c.name}' must return true, false or null, not ${typeof judged}`,
+        );
+      }
+      result = judged ?? null;
+    }
+    verdicts.push(result);
+    if (result === false) issues.push(`check-${n}`);
+    else if (result === null) issues.push(`missing-${n}`);
+  });
+  if (options.treatment) {
+    // A rule that never fired is missed. In perturb.dev/v3alpha1 a rule that
+    // fired but never applied is unexposed. v1 records carry no exposure.
+    const hits = new Set(events.filter((e) => e.kind === "inject").map((e) => e.rule));
+    const applied = new Set(
+      events
+        .filter((e) => e.kind === "inject" && (e.exposure === null || e.exposure === "applied"))
+        .map((e) => e.rule),
+    );
+    for (let n = 1; n <= plan.faults.length; n += 1) {
+      if (!hits.has(n)) issues.push(`miss-${n}`);
+      else if (!applied.has(n)) issues.push(`unexposed-${n}`);
+    }
+  }
+  if (verdicts.includes(false)) return ["Failed", issues];
+  if (verdicts.includes(null)) return ["Inconclusive", issues];
+  return [issues.length > 0 ? "Not Exercised" : "Passed", issues];
+}
+
+/** The scenario and the joining of its managed work, under one deadline. */
+async function execute(scenario: Scenario, session: Session): Promise<[unknown, readonly Event[]]> {
+  let unhandled = false;
+  let observed: unknown;
+  let events: readonly Event[];
+  try {
+    observed = await scenario(session);
+  } catch (error) {
+    if (error instanceof Injected) unhandled = true;
+    throw error;
+  } finally {
+    events = await session.finish(unhandled);
+  }
+  return [observed, events];
+}
+
+function entries(observed: unknown): [unknown, unknown][] {
+  if (observed instanceof Map) return [...observed.entries()];
+  if (isObject(observed)) return Object.entries(observed);
+  throw new TypeError("A scenario returns its metrics as an object or a Map of integers");
+}
+
+function toMap<V>(value: ReadonlyMap<string, V> | Readonly<Record<string, V>> | undefined, what: string): Map<string, V> {
+  if (value === undefined) return new Map();
+  if (value instanceof Map) return new Map(value);
+  if (isObject(value)) return new Map(Object.entries(value) as [string, V][]);
+  throw new TypeError(`Pass ${what} as an object or a Map`);
+}
+
+export interface RunOptions {
+  readonly target: string;
+  readonly operations: ReadonlyMap<string, Capability> | Readonly<Record<string, Capability>>;
+  readonly variant?: string;
+  /** Polled before each step of the arm; true stops it as Aborted. */
+  readonly stop?: () => boolean;
+  readonly evaluators?: ReadonlyMap<string, Evaluator> | Readonly<Record<string, Evaluator>>;
+  readonly interventions?: ReadonlyMap<string, Intervention> | Readonly<Record<string, Intervention>>;
+  readonly manifest?: Readonly<Record<string, string>>;
+  /** Cancels the run: the current arm stops and run rejects with the signal's reason. */
+  readonly signal?: AbortSignal;
+}
+
+function environment(): Record<string, string> {
+  const system = process.platform;
+  return {
+    "perturb.sdk": "typescript",
+    "perturb.version": SDK_VERSION,
+    "perturb.runtime": `Node.js ${process.versions.node}`,
+    "perturb.os":
+      system === "win32" ? "windows" : system === "darwin" ? "macos" : system || "unknown",
+  };
+}
+
+type Settled = { ok: true; value: [unknown, readonly Event[]] } | { ok: false; error: unknown };
+
+/** Run paired control and treatment arms of plan against scenario. */
+export async function run(plan: Experiment, scenario: Scenario, options: RunOptions): Promise<Run> {
+  const ops = toMap(options.operations, "operations");
+  const overrides = toMap(options.interventions, "interventions");
+  const judges = toMap(options.evaluators, "evaluators");
+  plan.validate(options.target, ops, {
+    custom: new Set(overrides.keys()),
+    evaluators: new Set(judges.keys()),
+    phases: new Map([...overrides].map(([kind, handler]) => [kind, phaseOf(handler)])),
+  });
+  const variant = label(options.variant ?? "custom");
+  const provenance = { ...environment(), ...checkManifest(options.manifest ?? {}) };
+  const stop = options.stop ?? ((): boolean => false);
+  const caller = options.signal;
+  caller?.throwIfAborted();
+  const rows: Trial[] = [];
+  const design = plan.withHypothesis("redacted");
+  const finished = (): Run =>
+    new Run(plan.name, options.target, variant, [...rows], design, provenance, plan.apiVersion);
+
+  for (let number = 1; number <= plan.trials; number += 1) {
+    for (const treatment of [false, true]) {
+      caller?.throwIfAborted();
+      const session = new Session(plan, ops, number, treatment, stop, overrides);
+      let metrics: Map<string, number> = new Map();
+      let outcome: Outcome;
+      let issues: string[];
+      let error: unknown = undefined;
+      try {
+        session.guard();
+        const deadlineAt = performance.now() + plan.deadlineMs;
+        const task: Promise<Settled> = execute(scenario, session).then(
+          (value) => ({ ok: true, value }),
+          (failure: unknown) => ({ ok: false, error: failure }),
+        );
+        let timer: ReturnType<typeof setTimeout> | undefined;
+        let onAbort: (() => void) | undefined;
+        const deadline = new Promise<"deadline">((resolve) => {
+          timer = setTimeout(() => resolve("deadline"), Math.max(0, deadlineAt - performance.now()));
+        });
+        const cancelled = new Promise<"cancelled">((resolve) => {
+          if (caller === undefined) return;
+          onAbort = (): void => resolve("cancelled");
+          if (caller.aborted) onAbort();
+          else caller.addEventListener("abort", onAbort, { once: true });
+        });
+        const first = await Promise.race([task, deadline, cancelled]);
+        clearTimeout(timer);
+        if (onAbort !== undefined) caller?.removeEventListener("abort", onAbort);
+        if (first === "cancelled") {
+          // Caller cancellation: stop managed work before propagating.
+          await session.expire(task);
+          session.close();
+          throw (caller as AbortSignal).reason;
+        }
+        const overrun = performance.now() >= deadlineAt;
+        if (
+          first === "deadline" ||
+          (overrun && !(!first.ok && first.error instanceof ExperimentStopped))
+        ) {
+          await session.expire(task);
+          outcome = "Aborted";
+          issues = ["deadline"];
+        } else if (!first.ok) {
+          throw first.error;
+        } else {
+          const [observed, events] = first.value;
+          const pairs = entries(observed);
+          if (pairs.length > MAX_METRICS) {
+            throw new ValidationError(`A scenario returns at most ${MAX_METRICS} metrics`);
+          }
+          metrics = new Map(pairs.map(([k, v]) => [label(k), integer(v, 0, 1000000)]));
+          [outcome, issues] = evaluate(plan, events, metrics, {
+            treatment,
+            trial: number,
+            evaluators: judges,
+          });
+        }
+      } catch (failure) {
+        if (caller?.aborted && failure === caller.reason) throw failure;
+        metrics = new Map();
+        if (failure instanceof ExperimentStopped) {
+          outcome = "Aborted";
+          issues = ["aborted"];
+        } else if (failure instanceof Injected) {
+          outcome = "Failed";
+          issues = ["unhandled"];
+          error = failure;
+        } else {
+          // Trust boundary: an arbitrary plugin exception can contain customer
+          // data, so the record keeps only the outcome; the row keeps the error.
+          outcome = "Infrastructure Error";
+          issues = ["infrastructure"];
+          error = failure;
+        }
+      }
+      const events = session.close();
+      const latched = session.latched();
+      if (latched !== null && outcome !== "Aborted") {
+        // A latched defect wins even if the scenario swallowed it.
+        outcome = "Infrastructure Error";
+        issues = ["infrastructure"];
+        metrics = new Map();
+        error = latched.error;
+      }
+      rows.push(
+        new Trial(number, treatment ? "treatment" : "control", outcome, issues, metrics, events, error),
+      );
+      if (outcome === "Aborted" || outcome === "Infrastructure Error") return finished();
+      if (!treatment && outcome !== "Passed") break;
+    }
+  }
+  return finished();
+}

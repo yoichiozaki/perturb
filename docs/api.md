@@ -1,6 +1,6 @@
 # SDK and extension guide
 
-This guide shows how to put an existing agent under a Perturb experiment in Python or C#. It assumes you have run the [quickstart](../README.md#five-minute-experiment-no-api-key). The [contract](../spec/contract.md) gives the exact semantics.
+This guide shows how to put an existing agent under a Perturb experiment in Python or C#, and in the [TypeScript preview](#typescript-preview). It assumes you have run the [quickstart](../README.md#five-minute-experiment-no-api-key). The [contract](../spec/contract.md) gives the exact semantics.
 
 You write a **scenario** and, optionally, wrap your framework with adapters. A scenario is one isolated run of your agent: it builds fresh state, runs the agent once and returns integer measurements from an independent source, such as a ledger count. Perturb calls it twice per trial: once as the **control**, without faults, and once as the **treatment**, with the experiment's faults armed. Each named dependency the agent touches is an **operation** with a capability:
 
@@ -353,6 +353,35 @@ AIAgent agent = new ChatClientAgent(chat, instructions, tools: [.. tools]);
 ### xUnit
 
 There is no xUnit-specific package. Call the runner in a test, assert with `result.AssertPassed()` or on `result.Results`, and write the evidence with `Reports.Write(result, directory)` into a folder your CI publishes. [`Perturb.Extensions.AI.Tests`](../dotnet/Perturb.Extensions.AI.Tests/AdapterTests.cs) shows the pattern.
+
+## TypeScript (preview)
+
+The `perturb-agents` package in [`typescript`](../typescript/README.md) is a third native engine, for Node.js 22 or later ([ADR 0038](adr/0038-typescript-engine.md)). It reads the same definitions and writes the same records as the Python and C# SDKs, and it passes the same conformance vectors. It is not published yet; build it from a clone. This first slice has the engine and the record reader but no command line, reports or adapters, and it refuses facts, profiles, failure domains and exploration with an error that says so.
+
+```ts
+import { Experiment, Injected, Receipt, run } from "perturb-agents";
+
+// Loses the acknowledgement of the first refund after the order is eligible.
+const plan = Experiment.load("experiments/refund.json");
+const result = await run(plan, async (session) => {
+  const ledger: string[] = []; // the system of record, fresh for every arm
+  session.mark("verified");
+  session.mark("eligible");
+  try {
+    await session.write("issue_refund", async () => {
+      ledger.push("order-1");
+      return new Receipt(ledger.length, true);
+    });
+  } catch (error) {
+    if (!(error instanceof Injected)) throw error; // the reply was lost, not the refund
+  }
+  session.mark("resolved");
+  return { refunds: ledger.length };
+}, { target: "refund", operations: { issue_refund: "write" } });
+result.assertPassed();
+```
+
+`run(plan, scenario, options)` takes the target, the operations with their capabilities, and optionally the variant, custom fault handlers (`interventions`), named evaluators, a kill switch (`stop`), a manifest and an `AbortSignal`. The session offers `read`, `write`, `call`, `mark`, `note`, `spawn`, `gather`, `stop` and `expose`, and `session.signal`, which the deadline, a stop and your signal abort: pass it to your own I/O. A stop that a framework swallows still ends the arm Aborted. `readRecord(path)` loads and verifies a record. The [package's README](../typescript/README.md) has a complete example and the API beside the other SDKs.
 
 ## Concurrent calls
 

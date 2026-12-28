@@ -286,6 +286,173 @@ def dotnet_contract():
 
 RULE = re.compile(r"\bR-[A-Z]+-\d+\b")
 
+TS = ROOT / "typescript"
+# What each module of the TypeScript core may import from the others (ADR 0038):
+# the model nothing, the engine the model, the reader both; index re-exports.
+TS_LAYERS = {
+    "model": set(),
+    "engine": {"model"},
+    "reader": {"model", "engine"},
+    "index": {"model", "engine", "reader"},
+}
+# The only packages the TypeScript engine has, both to build and test it.
+TS_TOOLS = {"typescript", "@types/node"}
+TS_IMPORT = re.compile(
+    r"""(?:\bfrom\s*|\bimport\s*\(\s*|^\s*import\s+)["']([^"']+)["']""", re.MULTILINE
+)
+
+
+def ts_imports(source: str) -> list[str]:
+    """The module specifiers a TypeScript source imports or re-exports."""
+    code = re.sub(r"//[^\n]*|/\*.*?\*/", "", source, flags=re.S)
+    names = TS_IMPORT.findall(code)
+    if re.search(r"\brequire\s*\(", code):
+        names.append("require()")
+    return names
+
+
+def ts_problems(manifest: dict, lock: dict, sources: dict[str, str]) -> list[str]:
+    """What breaks the TypeScript engine's rules: no runtime dependency, exactly
+    the pinned compiler and Node types, a lock whose packages all come with an
+    integrity hash from the npm registry and none with an install script, and
+    imports only of Node's built-in modules and the modules each layer may use."""
+    problems = []
+    for field in (
+        "dependencies",
+        "peerDependencies",
+        "optionalDependencies",
+        "bundledDependencies",
+        "bundleDependencies",
+    ):
+        if manifest.get(field):
+            problems.append(f"package.json declares {field}")
+    tools = manifest.get("devDependencies") or {}
+    if set(tools) != TS_TOOLS or not all(
+        re.fullmatch(r"\d+\.\d+\.\d+", str(v)) for v in tools.values()
+    ):
+        problems.append(f"package.json must pin exactly {sorted(TS_TOOLS)}: {tools}")
+    if manifest.get("private") is not True:
+        problems.append("package.json must stay private until a release publishes it")
+    hooks = {"preinstall", "install", "postinstall", "prepare", "prepublish"}
+    if hooks & set(manifest.get("scripts") or {}):
+        problems.append("package.json runs an install script")
+    packages = lock.get("packages") or {}
+    root = packages.get("") or {}
+    if (
+        lock.get("lockfileVersion", 0) < 3
+        or (root.get("devDependencies") or {}) != tools
+    ):
+        problems.append("package-lock.json does not lock package.json's tools")
+    for name, entry in packages.items():
+        if not name:
+            continue
+        if not str(entry.get("resolved", "")).startswith(
+            "https://registry.npmjs.org/"
+        ) or not str(entry.get("integrity", "")).startswith("sha512-"):
+            problems.append(f"{name} is not locked to the registry by integrity")
+        if entry.get("hasInstallScript"):
+            problems.append(f"{name} runs an install script")
+        if not entry.get("dev"):
+            problems.append(f"{name} is a runtime dependency")
+    if set(sources) != set(TS_LAYERS):
+        problems.append(
+            f"Declare layer rules for {sorted(set(sources) ^ set(TS_LAYERS))}"
+        )
+    if re.search(r"\bexport\s*\*", sources.get("index", "")):
+        problems.append("typescript/src/index.ts must name each export for api.json")
+    for stem, source in sorted(sources.items()):
+        for spec in ts_imports(source):
+            if spec.startswith("node:"):
+                continue
+            local = re.fullmatch(r"\./(\w+)\.js", spec)
+            if local is None or local.group(1) not in TS_LAYERS.get(stem, set()):
+                problems.append(f"typescript/src/{stem}.ts imports {spec}")
+    return problems
+
+
+def ts_exports(index: str) -> list[str]:
+    """The names typescript/src/index.ts exports, types included."""
+    names = []
+    for block in re.findall(r"export\s*\{([^}]*)\}", index):
+        for item in block.split(","):
+            item = item.strip()
+            if item:
+                names.append(item.removeprefix("type ").split(" as ")[-1].strip())
+    return sorted(names)
+
+
+TS_DECLARATION = re.compile(
+    r"export\s+(?:declare\s+)?(?:abstract\s+)?"
+    r"(?:class|function|const|let|type|interface|enum)\s+(\w+)"
+)
+
+
+def ts_declarations(text: str) -> dict[str, list[str]]:
+    """The exported top-level declarations of a compiled .d.ts file, by name, with
+    comments removed and whitespace collapsed. A statement starts on a line with
+    no indent that does not close a bracket."""
+    code = re.sub(r"/\*.*?\*/|//[^\n]*", "", text, flags=re.S)
+    statements: list[list[str]] = []
+    for line in code.splitlines():
+        if not line.strip():
+            continue
+        if line[0] not in " \t})]" or not statements:
+            statements.append([])
+        statements[-1].append(line)
+    found: dict[str, list[str]] = {}
+    for lines in statements:
+        text = " ".join(" ".join(lines).split())
+        # A private member's name shows in a declaration file, but no caller sees it.
+        text = re.sub(
+            r"\bprivate (?:static )?(?:readonly )?(?:[gs]et )?\w+(?:\(\))?; ", "", text
+        )
+        match = TS_DECLARATION.match(text)
+        if match:
+            found.setdefault(match.group(1), []).append(text)
+    return found
+
+
+def ts_surface(names: list[str]) -> dict[str, list[str]]:
+    """What a caller of the package sees of each exported name: its compiled
+    declarations, without the members marked @internal."""
+    built = TS / "dist" / "src"
+    declared: dict[str, list[str]] = {}
+    for stem in ("model", "engine", "reader"):
+        path = built / f"{stem}.d.ts"
+        assert path.is_file(), f"Build the TypeScript engine first: {path} is missing"
+        for name, texts in ts_declarations(path.read_text(encoding="utf-8")).items():
+            declared.setdefault(name, []).extend(texts)
+    missing = sorted(set(names) - set(declared))
+    assert not missing, f"index.ts exports undeclared names: {missing}"
+    surface = {name: declared[name] for name in names}
+    assert not any(
+        "@internal" in t or "latched(" in t for d in surface.values() for t in d
+    )
+    return surface
+
+
+def typescript_contract():
+    manifest = json.loads((TS / "package.json").read_bytes())
+    lock = json.loads((TS / "package-lock.json").read_bytes())
+    for path in TS.joinpath("src").rglob("*"):
+        assert path.parent == TS / "src", f"Declare layer rules for {path}"
+    sources = {
+        p.stem: p.read_text(encoding="utf-8") for p in sorted((TS / "src").glob("*.ts"))
+    }
+    problems = ts_problems(manifest, lock, sources)
+    assert not problems, problems
+    # Negative controls: the rules see what they exist to refuse.
+    assert ts_problems({**manifest, "dependencies": {"x": "1.0.0"}}, lock, sources)
+    assert ts_problems(manifest, lock, {**sources, "model": 'import "./engine.js";'})
+    assert ts_problems(manifest, lock, {**sources, "engine": 'import x from "lodash";'})
+    assert ts_problems(manifest, lock, {**sources, "reader": "const x = require('y');"})
+    hooked = {**lock, "packages": {**lock["packages"], "x": {"hasInstallScript": True}}}
+    assert ts_problems(manifest, hooked, sources)
+    assert ts_problems(
+        manifest, lock, {**sources, "index": 'export * from "./model.js";'}
+    )
+    return ts_surface(ts_exports(sources["index"]))
+
 
 def numbered_rules(contract: str, oracle: list[str], cases: list[dict]) -> list[str]:
     """Every numbered rule of the contract is the oracle's, and the generated
@@ -371,7 +538,11 @@ def main():
                     assert not any(
                         n.name.startswith("integrations") for n in stmt.names
                     )
-    state = {"python": py_contract(), "dotnet": dotnet_contract()}
+    state = {
+        "python": py_contract(),
+        "dotnet": dotnet_contract(),
+        "typescript": typescript_contract(),
+    }
     if sys.argv[1:] == ["--snapshot"]:
         BASELINE.write_text(
             json.dumps(state, indent=2, sort_keys=True) + "\n",

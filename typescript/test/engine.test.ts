@@ -1,0 +1,293 @@
+/** Non-pass outcomes, cancellation, arm isolation and strict input. */
+
+import assert from "node:assert/strict";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { test } from "node:test";
+
+import {
+  Experiment,
+  ExperimentStopped,
+  Injected,
+  Receipt,
+  ValidationError,
+  checkManifest,
+  decode,
+  phased,
+  readDocument,
+  readRecord,
+  run,
+  type Session,
+} from "../src/index.js";
+import { accepted } from "./support.js";
+
+function definition(overrides: { [key: string]: unknown } = {}): { [key: string]: unknown } {
+  return {
+    apiVersion: "perturb.dev/v1",
+    name: "probe",
+    target: "probe",
+    hypothesis: "The agent survives a failed lookup.",
+    trials: 1,
+    seed: 0,
+    faults: [{ operation: "lookup", kind: "fail" }],
+    checks: [{ kind: "require", event: "done" }],
+    ...overrides,
+  };
+}
+
+function plan(overrides: { [key: string]: unknown } = {}): Experiment {
+  return Experiment.parse(definition(overrides));
+}
+
+const operations = { lookup: "read" } as const;
+
+async function resilient(s: Session): Promise<{ [key: string]: number }> {
+  try {
+    await s.read("lookup", async () => "value");
+  } catch (error) {
+    if (!(error instanceof Injected)) throw error;
+  }
+  s.mark("done");
+  return { done: 1 };
+}
+
+test("a resilient scenario passes and its record reads back", async () => {
+  const result = await run(plan(), resilient, { target: "probe", operations });
+  assert.equal(result.verdict, "passed");
+  assert.deepStrictEqual(
+    result.results.map((r) => [r.arm, r.outcome]),
+    [
+      ["control", "Passed"],
+      ["treatment", "Passed"],
+    ],
+  );
+  assert.equal(result.document()["manifest"] instanceof Object, true);
+  assert.equal((result.document()["manifest"] as { [k: string]: string })["perturb.sdk"], "typescript");
+  assert.ok(accepted(JSON.parse(JSON.stringify(result.document()))));
+  const directory = mkdtempSync(join(tmpdir(), "perturb-"));
+  try {
+    const path = join(directory, "run.json");
+    writeFileSync(path, JSON.stringify(result.document()));
+    assert.equal(readRecord(path).verdict, "passed");
+  } finally {
+    rmSync(directory, { recursive: true, force: true });
+  }
+});
+
+test("an unhandled injected signal fails the treatment and the run", async () => {
+  const result = await run(
+    plan(),
+    async (s) => {
+      await s.read("lookup", async () => "value");
+      s.mark("done");
+      return {};
+    },
+    { target: "probe", operations },
+  );
+  assert.equal(result.verdict, "violation");
+  const treatment = result.results[1];
+  assert.deepStrictEqual([treatment?.outcome, treatment?.issues], ["Failed", ["unhandled"]]);
+  assert.ok(treatment?.error instanceof Injected);
+  assert.throws(() => result.assertPassed(), /did not pass/);
+});
+
+test("a defect the scenario swallows still ends the arm as Infrastructure Error", async () => {
+  const result = await run(
+    plan(),
+    async (s) => {
+      try {
+        await s.call("unregistered", async () => null);
+      } catch {
+        // A framework that swallows the error cannot hide the defect.
+      }
+      s.mark("done");
+      return {};
+    },
+    { target: "probe", operations },
+  );
+  assert.deepStrictEqual(
+    result.results.map((r) => [r.arm, r.outcome, r.issues]),
+    [["control", "Infrastructure Error", ["infrastructure"]]],
+  );
+  assert.equal(result.verdict, "incomplete");
+  assert.ok(accepted(JSON.parse(JSON.stringify(result.document()))));
+});
+
+test("a stop the scenario swallows still aborts the arm", async () => {
+  const result = await run(
+    plan(),
+    async (s) => {
+      try {
+        s.stop();
+      } catch (error) {
+        assert.ok(error instanceof ExperimentStopped);
+      }
+      return { done: 1 };
+    },
+    { target: "probe", operations },
+  );
+  assert.deepStrictEqual(
+    result.results.map((r) => [r.outcome, r.issues]),
+    [["Aborted", ["aborted"]]],
+  );
+});
+
+test("the deadline aborts a hung arm, which never passes", async () => {
+  let signal: AbortSignal | undefined;
+  const result = await run(
+    plan({ deadline_ms: 100 }),
+    (s) => {
+      signal = s.signal;
+      return new Promise(() => {});
+    },
+    { target: "probe", operations },
+  );
+  assert.deepStrictEqual(
+    result.results.map((r) => [r.outcome, r.issues]),
+    [["Aborted", ["deadline"]]],
+  );
+  assert.equal(result.verdict, "incomplete");
+  assert.equal(signal?.aborted, true);
+});
+
+test("cancelling the run stops the arm and rejects with the reason", async () => {
+  const controller = new AbortController();
+  let signal: AbortSignal | undefined;
+  const pending = run(
+    plan(),
+    (s) => {
+      signal = s.signal;
+      setTimeout(() => controller.abort(new Error("cancelled by the caller")), 10);
+      return new Promise(() => {});
+    },
+    { target: "probe", operations, signal: controller.signal },
+  );
+  await assert.rejects(pending, /cancelled by the caller/);
+  assert.equal(signal?.aborted, true);
+});
+
+test("a write must return a Receipt, and Receipt.unknown needs v3alpha1", async () => {
+  const definition = {
+    faults: [{ operation: "post", kind: "fail" }],
+    checks: [{ kind: "max", metric: "posted", limit: 1 }],
+  };
+  const writes = { post: "write" } as const;
+  const bare = await run(
+    plan(definition),
+    async (s) => {
+      await s.write("post", (async () => true) as unknown as () => Promise<Receipt<boolean>>);
+      return { posted: 1 };
+    },
+    { target: "probe", operations: writes },
+  );
+  assert.equal(bare.results[0]?.outcome, "Infrastructure Error");
+  const unknown = await run(
+    plan(definition),
+    async (s) => {
+      await s.write("post", async () => Receipt.unknown(true));
+      return { posted: 1 };
+    },
+    { target: "probe", operations: writes },
+  );
+  assert.equal(unknown.results[0]?.outcome, "Infrastructure Error");
+});
+
+test("custom effects declare their phase and a handler must continue or fail", async () => {
+  assert.throws(() => phased("acknowledge", async () => "fail"), ValidationError);
+  const throttled = definition({
+    apiVersion: "perturb.dev/v3alpha1",
+    faults: [{ operation: "lookup", kind: "throttle" }],
+  });
+  assert.throws(() => Experiment.parse(throttled), /Unknown fault kind/);
+  const rate = Experiment.parse(throttled, { custom: new Set(["throttle"]) });
+  // Running a custom kind needs its handler.
+  await assert.rejects(run(rate, resilient, { target: "probe", operations }), /Unknown fault kind/);
+  const result = await run(rate, resilient, {
+    target: "probe",
+    operations,
+    interventions: { throttle: async () => "maybe" as "fail" },
+  });
+  assert.equal(result.results[1]?.outcome, "Infrastructure Error");
+});
+
+test("the definition is validated against its target and operations", async () => {
+  await assert.rejects(run(plan(), resilient, { target: "other", operations }), ValidationError);
+  await assert.rejects(
+    run(plan({ faults: [{ operation: "lookup", kind: "replace", value: "stale" }] }), resilient, {
+      target: "probe",
+      operations: { lookup: "write" },
+    }),
+    /replace requires a read/,
+  );
+  assert.throws(
+    () => plan({ faults: [{ operation: "lookup", kind: "delay", ms: 500 }], deadline_ms: 500 }),
+    /shorter than deadline_ms/,
+  );
+});
+
+test("features of later slices are refused, not ignored", () => {
+  assert.throws(
+    () => plan({ apiVersion: "perturb.dev/v3alpha1", domains: { pay: ["lookup"] } }),
+    /not supported by the TypeScript SDK/,
+  );
+  assert.throws(
+    () =>
+      plan({
+        apiVersion: "perturb.dev/v3alpha1",
+        facts: [{ role: "hold", subject: [0, 9] }],
+      }),
+    /not supported by the TypeScript SDK/,
+  );
+});
+
+test("strict JSON refuses what Python's reader refuses", () => {
+  assert.throws(() => decode('{"a": 1, "a": 2}'), /duplicate/);
+  assert.throws(() => decode("\ufeff{}"), ValidationError);
+  assert.throws(() => decode("[]"), /JSON object/);
+  assert.throws(() => decode('{"a": NaN}'), ValidationError);
+  assert.throws(() => decode('{"a": 1} x'), /extra data/);
+  assert.throws(() => decode("[".repeat(600) + "]".repeat(600)), ValidationError);
+  assert.throws(() => decode(`{"a": 1${"0".repeat(400)}}`), /2\^53/);
+  assert.throws(() => decode('{"a": -9007199254740992}'), /2\^53/);
+  assert.equal(decode('{"a": -9007199254740991}')["a"], -Number.MAX_SAFE_INTEGER);
+  const floats = decode('{"trials": 1.0, "seed": 1e2}');
+  assert.throws(
+    () =>
+      Experiment.parse({
+        apiVersion: "perturb.dev/v1",
+        name: "probe",
+        target: "probe",
+        hypothesis: "Integers stay integers.",
+        trials: floats["trials"],
+        seed: 0,
+        faults: [{ operation: "lookup", kind: "fail" }],
+        checks: [{ kind: "require", event: "done" }],
+      }),
+    /integer/,
+  );
+  const polluted = decode('{"__proto__": {"x": 1}}');
+  assert.equal(Object.getPrototypeOf(polluted), Object.prototype);
+  assert.ok(Object.prototype.hasOwnProperty.call(polluted, "__proto__"));
+});
+
+test("a record whose assurance names a huge integer is refused, like a changed one", async () => {
+  const result = await run(
+    plan({ apiVersion: "perturb.dev/v3alpha1", trials: 2, sampling: "independent" }),
+    resilient,
+    { target: "probe", operations },
+  );
+  const text = JSON.stringify(result.document());
+  assert.ok(text.includes('"bound":null'), text);
+  assert.equal(readDocument(decode(text)).verdict, result.verdict);
+  for (const forged of [`1${"0".repeat(400)}`, "500"]) {
+    assert.throws(() => readDocument(decode(text.replace('"bound":null', `"bound":${forged}`))), ValidationError);
+  }
+});
+
+test("manifest entries that look like credentials are refused", () => {
+  assert.throws(() => checkManifest({ "api-key": "x" }), /credential/);
+  assert.throws(() => checkManifest({ build: "Bearer abc" }), /credential/);
+  assert.throws(() => checkManifest({ "perturb.sdk": "x" }), /reserved/);
+  assert.deepStrictEqual(checkManifest({ build: "1.2.3" }), { build: "1.2.3" });
+});

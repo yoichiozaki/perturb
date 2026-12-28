@@ -1,7 +1,9 @@
 """Run every qualification gate, in the same order on every OS (local, WSL and CI).
 
 Usage: python scripts/qualify.py [--job NAME | --quick | --gather]
-Needs Python 3.11+ with pip and the .NET 10 SDK on PATH. The optional-stack checks
+Needs Python 3.11+ with pip and the .NET 10 SDK on PATH, and for the checks gates
+Node.js 22+ with npm, which build and test the TypeScript engine from its lock file.
+The optional-stack checks
 (conformance/adapters.py and the adapter package check in conformance/install.py)
 download hash-locked packages from the configured feeds.
 
@@ -45,6 +47,23 @@ PROJECTS = [
     "Perturb.Extensions.AI.Tests",
 ]
 PIP = [PY, "-m", "pip", "install", "--disable-pip-version-check", "-q"]
+# npm is npm.cmd on Windows, which a command list cannot start by its bare name.
+NPM = shutil.which("npm") or "npm"
+# The TypeScript engine (ADR 0038): its lock file pins the compiler and the Node
+# types, the only packages it has, and no package may run an install script.
+TYPESCRIPT = [
+    [
+        NPM,
+        "ci",
+        "--prefix",
+        "typescript",
+        "--ignore-scripts",
+        "--no-audit",
+        "--no-fund",
+    ],
+    [NPM, "run", "--prefix", "typescript", "build"],
+    [NPM, "test", "--prefix", "typescript"],
+]
 CONFIG = ["--config", "python/pyproject.toml"]
 # The hash-locked backend builds the wheel; isolation would fetch it unverified.
 WHEEL = [PY, "-m", "build", "--wheel", "--no-isolation", "--outdir", "dist", "python"]
@@ -183,9 +202,10 @@ def gates(job=None, quick=False, gather=False):
             "--verify-no-changes",
             "--no-restore",
         ]
+    yield from TYPESCRIPT
     yield [PY, "conformance/fitness.py"]
     # The reference interpreter must still compute every vector; the suites
-    # above already ran both SDKs against them.
+    # above already ran the three SDKs against them.
     yield [PY, "conformance/generate.py", "--check", "--oracle-only"]
     yield [
         PY,
@@ -196,7 +216,7 @@ def gates(job=None, quick=False, gather=False):
     ]
     if quick:
         return
-    # Both SDKs against the reference on 10,000 more sampled cases.
+    # The three SDKs against the reference on 10,000 more sampled cases.
     yield [PY, "conformance/generate.py", "--sweep", "10000"]
     # The benchmarks need a quiet machine, so they only have to build here.
     yield ["dotnet", "build", "dotnet/Bench", "-c", "Release"]
@@ -329,12 +349,16 @@ def main():
         **os.environ,
         "PATH": sysconfig.get_path("scripts") + os.pathsep + os.environ["PATH"],
     }
-    for tool in (["dotnet", "--version"], [PY, "--version"]):
+    for tool in (["dotnet", "--version"], [PY, "--version"], ["node", "--version"]):
+        # A job whose gates need no Node.js may run where it is missing.
+        found = shutil.which(tool[0], path=env["PATH"])
         print(
             "Toolchain:",
             subprocess.run(
-                tool, capture_output=True, text=True, env=env, check=False
-            ).stdout.strip(),
+                [found, *tool[1:]], capture_output=True, text=True, env=env, check=False
+            ).stdout.strip()
+            if found
+            else f"{tool[0]} not found",
             flush=True,
         )
     times = []

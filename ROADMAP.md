@@ -111,6 +111,19 @@ A team should reach its first useful finding on an agent it already runs without
 
 **Next acceptance test:** reference application B in both languages, where the naive approver overspends the budget after a lost approval reply, the guarded one still does after a stale budget read, and the enforced one passes, with summaries identical across the languages.
 
+## TypeScript — a third native engine
+
+Agents built on Node.js get the same experiments, records and verdicts without a Python or .NET host ([ADR 0038](docs/adr/0038-typescript-engine.md), [package](typescript)). The engine is native and independent, like the other two, and each slice is done only when it passes the shared vectors that cover it; a feature of a later slice is refused, never ignored.
+
+1. **Core engine (done).** The model, the engine and the record reader for `v1alpha1`, `v1` and `v3alpha1` without facts, profiles, domains or timed events; `sampling` and assurance; the reference interpreter's 117 cases and forgeries and its sweep, the attempt, fault-pair, commit-binding, corpus, assurance and phase vectors, and the definitions of `sampling.json` and `relations.json`; Node.js 22, 24 and 26 in CI.
+2. **A command line and the differential gate.** The built-in targets, and `run`, `validate`, `replay`, `verify` and `explain` with the same output and exit codes, so `conformance/compare.py` runs every built-in definition in three CLIs and replays each runtime's records on the others, and the runs of `sampling.json` and `relations.json` run in TypeScript too; TypeScript mutation controls in `conformance/mutations.py`.
+3. **Facts, domains and profiles.** `count` and `permits`, failure domains with `outage` and the virtual clock, the `attested` profiles, with `facts.json`, `outage.json` and `profiles.json`.
+4. **The adapter port and exploration.** `Port`, `instrument`, `explore` and `verify-search` with `boundary.json`.
+5. **Adapters.** The OpenAI and Azure OpenAI clients over `fetch`, the Model Context Protocol and Agent2Agent SDKs, against the shared wire fixtures (`mcp-wire.json`, `a2a-wire.json`).
+6. **A package a team can adopt.** Reports and `compare`, a published `perturb-agents` with provenance, once the owner reserves the name.
+
+**Next acceptance test:** the TypeScript CLI runs every built-in definition and writes the records that the Python and C# CLIs write, byte for byte, and `compare.py` fails when one TypeScript rule is mutated.
+
 ## 2.0.0 — Proof, not agreement
 
 Planned from three independent architecture reviews ([synthesis](docs/reviews/2.0.0-roadmap.md)); contract strategy in [ADR 0020](docs/adr/0020-road-to-2.md). Epic: [#31](https://github.com/yoichiozaki/perturb/issues/31).

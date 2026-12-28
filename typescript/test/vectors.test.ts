@@ -1,0 +1,308 @@
+/**
+ * The shared engine vectors: v3alpha1 attempt evidence, every ordered fault
+ * pair, commit binding in v1, and the records earlier releases wrote.
+ */
+
+import assert from "node:assert/strict";
+import { readFileSync, readdirSync } from "node:fs";
+import { join } from "node:path";
+import { describe, test } from "node:test";
+
+import {
+  Experiment,
+  Injected,
+  LEGACY,
+  Receipt,
+  V3,
+  VERSION,
+  readDocument,
+  readRecord,
+  run,
+  type Capability,
+  type Intervention,
+  type Session,
+} from "../src/index.js";
+import { ROOT, accepted } from "./support.js";
+
+type Json = { [key: string]: unknown };
+
+function load(...parts: string[]): Json {
+  return JSON.parse(readFileSync(join(ROOT, ...parts), "utf8")) as Json;
+}
+
+function plain(document: Json): Json {
+  return JSON.parse(JSON.stringify(document)) as Json;
+}
+
+/**
+ * Two writers in one gather; each posting records the attempt that made it.
+ * A writer in unknown cannot tell whether it posted.
+ */
+function ledger(
+  commits: ReadonlySet<number>,
+  unknown: ReadonlySet<number> = new Set(),
+  first = true,
+) {
+  return async (s: Session) => {
+    const postings: number[] = [];
+    const attempt = async (n: number): Promise<void> => {
+      try {
+        await s.write(
+          "post",
+          async () => {
+            if (unknown.has(n)) {
+              postings.push(s.attempt as number);
+              return Receipt.unknown(true);
+            }
+            if (!commits.has(n)) return new Receipt(false, false);
+            postings.push(s.attempt as number);
+            return new Receipt(true, true);
+          },
+          { agent: "worker" },
+        );
+      } catch (error) {
+        if (!(error instanceof Injected)) throw error;
+      }
+    };
+    await s.gather(
+      () => attempt(1),
+      () => attempt(2),
+    );
+    return first
+      ? { postings: postings.length, first: postings[0] ?? 0 }
+      : { postings: postings.length };
+  };
+}
+
+async function execute(
+  definition: Json,
+  commits: number[],
+  effect: string | null,
+  unknown: number[] = [],
+): Promise<Json> {
+  const throttle: Intervention = async () => {
+    if (effect === "raise") throw new Error("the throttle handler failed");
+    return effect as "continue" | "fail";
+  };
+  const plan = Experiment.parse(definition, { custom: new Set(effect ? ["throttle"] : []) });
+  const result = await run(plan, ledger(new Set(commits), new Set(unknown)), {
+    target: "ledger",
+    operations: { post: "write" },
+    ...(effect ? { interventions: { throttle } } : {}),
+  });
+  return plain(result.document());
+}
+
+describe("v3alpha1 attempt evidence (attempts.json)", () => {
+  const cases = (load("conformance", "attempts.json")["cases"] as Json[]);
+  for (const c of cases.filter((c) => c["valid"])) {
+    test(`the runtime writes the shared record: ${c["name"]}`, async () => {
+      const definition = c["definition"] as Json;
+      const record = c["record"] as Json;
+      const unknown = (c["unknown"] as number[] | undefined) ?? [];
+      const document = await execute(definition, c["commits"] as number[], c["handler"] as string | null, unknown);
+      assert.equal(document["apiVersion"], V3);
+      assert.deepStrictEqual(document["design"], record["design"]);
+      assert.deepStrictEqual(document["results"], record["results"]);
+      assert.equal(readDocument(record).apiVersion, V3);
+      // Negative control: the same definition under v1 loses a reply past the
+      // rule's limit or writes a record its own reader refuses.
+      const checks = (definition["checks"] as Json[]).filter((k) => k["kind"] !== "committed");
+      const old = await execute(
+        { ...definition, apiVersion: VERSION, checks },
+        c["commits"] as number[],
+        c["handler"] as string | null,
+        unknown,
+      );
+      const rows = old["results"] as Json[];
+      const last = rows[rows.length - 1] as Json;
+      const losses = (last["events"] as Json[]).filter((e) => e["name"] === "response_loss").length;
+      const v1 = c["v1"] as Json;
+      assert.deepStrictEqual(
+        [losses, accepted(old), last["outcome"]],
+        [v1["losses"], v1["accepted"], v1["outcome"]],
+      );
+    });
+  }
+  for (const c of cases.filter((c) => !c["valid"])) {
+    test(`the reader refuses forged attempts: ${c["name"]}`, () => {
+      assert.ok(!accepted(c["record"]));
+    });
+  }
+});
+
+describe("every ordered fault pair (fault-pairs.json)", () => {
+  const pairs = load("conformance", "fault-pairs.json");
+  const faults = pairs["faults"] as { [kind: string]: Json };
+  const handlers = pairs["handlers"] as { [kind: string]: "continue" | "fail" };
+  const capabilities = pairs["capabilities"] as { [capability: string]: string[] };
+  const cases = pairs["cases"] as Json[];
+
+  async function pair(capability: Capability, first: string, second: string, version: string): Promise<Json> {
+    const workload = async (s: Session) => {
+      const act = async () => (capability === "write" ? new Receipt("fresh", true) : "fresh");
+      try {
+        if (capability === "write") await s.write("op", act as () => Promise<Receipt<string>>);
+        else if (capability === "read") await s.read("op", act);
+        else await s.call("op", act);
+      } catch (error) {
+        if (error instanceof Injected) return { done: 0 };
+        throw error;
+      }
+      return { done: 1 };
+    };
+    const plan = Experiment.parse(
+      {
+        apiVersion: version,
+        name: "pair",
+        target: "pairs",
+        hypothesis: "Both rules of a pair are verifiable.",
+        trials: 1,
+        seed: 0,
+        faults: [
+          { operation: "op", ...faults[first] },
+          { operation: "op", ...faults[second] },
+        ],
+        checks: [{ kind: "max", metric: "done", limit: 1 }],
+      },
+      { custom: new Set(Object.keys(handlers)) },
+    );
+    const interventions = new Map<string, Intervention>(
+      Object.entries(handlers).map(([kind, effect]) => [kind, async () => effect]),
+    );
+    const result = await run(plan, workload, {
+      target: "pairs",
+      operations: { op: capability },
+      interventions,
+    });
+    return plain(result.document());
+  }
+
+  test("the cases are every ordered pair of each capability's kinds", () => {
+    const expected = Object.entries(capabilities).flatMap(([capability, kinds]) =>
+      kinds.flatMap((first) => kinds.map((second) => [capability, first, second])),
+    );
+    assert.deepStrictEqual(
+      cases.map((c) => [c["capability"], c["first"], c["second"]]),
+      expected,
+    );
+    assert.equal(expected.length, 134);
+  });
+
+  for (const c of cases) {
+    const capability = c["capability"] as Capability;
+    const first = c["first"] as string;
+    const second = c["second"] as string;
+    test(`${capability} ${first} then ${second}`, async () => {
+      const record = await pair(capability, first, second, V3);
+      assert.deepStrictEqual(record["results"], c["results"]);
+      assert.ok(accepted(record));
+      // Negative control: v1 cannot tell a custom stop from a missing injection.
+      assert.equal(accepted(await pair(capability, first, second, VERSION)), c["v1"]);
+    });
+  }
+});
+
+describe("a v1 commit binds to the attempt whose selection follows it (commit-binding.json)", () => {
+  const cases = load("conformance", "commit-binding.json")["cases"] as Json[];
+  test("four cases are valid", () => {
+    assert.equal(cases.filter((c) => c["valid"]).length, 4);
+  });
+  for (const c of cases) {
+    test(String(c["name"]), async () => {
+      if (!c["valid"]) {
+        assert.ok(!accepted(c["record"]));
+        return;
+      }
+      readDocument(c["record"]);
+      const plan = Experiment.parse({
+        apiVersion: VERSION,
+        name: "commit-binding",
+        target: "ledger",
+        hypothesis: "A commit binds to the attempt that made it.",
+        trials: 1,
+        seed: 0,
+        faults: [
+          { operation: "post", kind: "defer", agent: "worker", limit: c["defer_limit"] },
+          { operation: "post", kind: "response_loss", invocation: c["loss_invocation"] },
+        ],
+        checks: [{ kind: "max", metric: "postings", limit: 2 }],
+      });
+      const result = await run(plan, ledger(new Set(c["commits"] as number[]), new Set(), false), {
+        target: "ledger",
+        operations: { post: "write" },
+      });
+      const document = plain(result.document());
+      assert.deepStrictEqual(document["results"], (c["record"] as Json)["results"]);
+    });
+  }
+});
+
+function files(...parts: string[]): string[] {
+  const directory = join(ROOT, ...parts);
+  return readdirSync(directory)
+    .filter((name) => name.endsWith(".json"))
+    .sort()
+    .map((name) => join(directory, name));
+}
+
+describe("records earlier releases wrote stay readable", () => {
+  for (const path of files("conformance", "corpus", "v1alpha1", "records")) {
+    test(`v1alpha1 ${path.split(/[\\/]/).pop()}`, () => {
+      const record = readRecord(path);
+      assert.equal(record.apiVersion, LEGACY);
+      const original = JSON.parse(readFileSync(path, "utf8")) as Json;
+      assert.deepStrictEqual(plain(record.document()), original);
+      // The legacy contract has no verdict field.
+      assert.ok(!accepted({ ...original, verdict: record.verdict }));
+    });
+  }
+  // Each 1.0.0 record's verdict, from its file name: language-scenario-variant.
+  const incomplete = new Set(["limit", "miss", "missing", "window"]);
+  for (const path of files("conformance", "corpus", "v1", "records")) {
+    const stem = (path.split(/[\\/]/).pop() as string).replace(/\.json$/, "");
+    test(`v1 ${stem} gains only the derived verdict`, () => {
+      const record = readRecord(path);
+      assert.equal(record.apiVersion, VERSION);
+      const original = JSON.parse(readFileSync(path, "utf8")) as Json;
+      assert.ok(!("verdict" in original));
+      const emitted = plain(record.document());
+      const verdict = emitted["verdict"];
+      delete emitted["verdict"];
+      assert.deepStrictEqual(emitted, original);
+      const expected = incomplete.has(stem.split("-")[1] as string)
+        ? "incomplete"
+        : stem.endsWith("broken")
+          ? "violation"
+          : "passed";
+      assert.equal(verdict, expected);
+      assert.equal(record.verdict, expected);
+      // The re-emitted record reads back as the same run.
+      assert.deepStrictEqual(plain(readDocument(plain(record.document())).document()), plain(record.document()));
+    });
+  }
+  test("first-release definitions parse to the same design", () => {
+    const paths = files("conformance", "corpus", "v1", "definitions");
+    assert.equal(paths.length, 8);
+    for (const path of paths) {
+      const plan = Experiment.load(path, { custom: new Set(["rate_limit"]) });
+      assert.equal(plan.definition()["apiVersion"], VERSION);
+      const again = Experiment.parse(plan.definition(), { custom: new Set(["rate_limit"]) });
+      assert.deepStrictEqual(again.definition(), plan.definition());
+    }
+  });
+  test("previous-contract definitions migrate with an explicit deadline", () => {
+    for (const path of files("conformance", "corpus", "v1alpha1", "definitions")) {
+      const plan = Experiment.load(path, { custom: new Set(["rate_limit"]) });
+      assert.equal(plan.definition()["apiVersion"], VERSION);
+      assert.equal(plan.definition()["deadline_ms"], 300000);
+      assert.ok(!("deadline_ms" in plan.definition(LEGACY)));
+    }
+    const legacy = load("conformance", "corpus", "v1alpha1", "definitions", "refund.json");
+    assert.throws(() => Experiment.parse({ ...legacy, deadline_ms: 1000 }));
+    const current = Experiment.parse({ ...legacy, apiVersion: VERSION, deadline_ms: 1000 });
+    // The legacy contract cannot express a non-default deadline.
+    assert.throws(() => current.definition(LEGACY));
+    assert.throws(() => current.definition("perturb.dev/v2"));
+  });
+});

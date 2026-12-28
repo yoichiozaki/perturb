@@ -17,3 +17,4 @@ perturb-pool/
 .env
 .playwright-mcp/
 *.user
+node_modules/

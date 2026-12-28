@@ -1062,9 +1062,21 @@ Documentation commit: [run 52345570790](https://github.com/yoichiozaki/perturb/a
 
 Next test: the next change's push run on three systems; on macOS, how often a group still waits past GitHub's cancellation.
 
+## TypeScript engine
+
+Slice 1 of the [TypeScript track](../ROADMAP.md#typescript--a-third-native-engine) adds a third native engine in `typescript/` ([ADR 0038](adr/0038-typescript-engine.md)): the model, the engine and the record reader for `v1alpha1`, `v1` and `v3alpha1` without facts, profiles, failure domains or timed events. It has no runtime dependency, and a feature of a later slice is refused, never ignored.
+
+Decisions: the engine is held to the shared vectors, not to a reading of the other two: the reference interpreter's 117 cases and 70 forgeries and its sweep, the attempt, fault-pair, commit-binding, corpus, assurance and phase vectors, and the definitions of `sampling.json` and `relations.json`. `scripts/qualify.py` installs it from its lock file with `--ignore-scripts`, builds it and tests it in `checks` and `--quick`; `conformance/generate.py` runs its oracle suite beside the other two, so the 10,000-case sweep covers three engines; `conformance/fitness.py` checks its dependencies, lock file and import layers and adds its compiled declarations to `conformance/api.json`. CI sets up Node.js 22 for the jobs whose names end with `checks`, which `scripts/workflows.py` requires, and a `node-versions` job runs the suite on Node.js 24 and 26.
+
+Measured on the workstation: 526 tests in 2.3 s; `qualify.py --quick` in 64 s; a 1,000-case sweep in 1.8 s. The negative controls, the findings and the commands are in the [TypeScript review log](reviews/typescript.md).
+
+Open: no command line yet, so `compare.py` and `mutations.py` do not cover the engine.
+
+Next test: the TypeScript command line runs every built-in definition and writes the records that the Python and C# command lines write, byte for byte, and `compare.py` fails when one TypeScript rule is mutated.
+
 ## Resume here
 
-1. Read [AGENTS.md](../AGENTS.md), the [known limitations](known-limitations.md), the [1.0.0 reviews](reviews/1.0.0.md) and the review logs for [1.1](reviews/1.1.0.md), [1.2](reviews/1.2.0.md), [1.3](reviews/1.3.0.md), [1.4](reviews/1.4.0.md), [1.5](reviews/1.5.0.md), [1.6](reviews/1.6.0.md), [1.7](reviews/1.7.0.md), [1.8](reviews/1.8.0.md), [1.9](reviews/1.9.0.md), [1.10](reviews/1.10.0.md), [1.11](reviews/1.11.0.md), [1.12](reviews/1.12.0.md), [1.14](reviews/1.14.0.md), [1.15](reviews/1.15.0.md) and [1.16](reviews/1.16.0.md), the [adoption review log](reviews/adoption.md), and the [2.0 roadmap review](reviews/2.0.0-roadmap.md).
-2. Run `python scripts/qualify.py --quick` from a virtual environment before a commit, and the full gate on the hosted CI with `python scripts/cloud.py` (or a pull request); every job must pass before a change merges. Run the full gate locally only on a dedicated machine. If your pip configuration delays new releases (for example `uploaded-prior-to`), set `PIP_CONFIG_FILE` to the null device for the run: the locks pin exact artifacts by hash.
+1. Read [AGENTS.md](../AGENTS.md), the [known limitations](known-limitations.md), the [1.0.0 reviews](reviews/1.0.0.md) and the review logs for [1.1](reviews/1.1.0.md), [1.2](reviews/1.2.0.md), [1.3](reviews/1.3.0.md), [1.4](reviews/1.4.0.md), [1.5](reviews/1.5.0.md), [1.6](reviews/1.6.0.md), [1.7](reviews/1.7.0.md), [1.8](reviews/1.8.0.md), [1.9](reviews/1.9.0.md), [1.10](reviews/1.10.0.md), [1.11](reviews/1.11.0.md), [1.12](reviews/1.12.0.md), [1.14](reviews/1.14.0.md), [1.15](reviews/1.15.0.md) and [1.16](reviews/1.16.0.md), the [adoption review log](reviews/adoption.md), the [TypeScript review log](reviews/typescript.md), and the [2.0 roadmap review](reviews/2.0.0-roadmap.md).
+2. Run `python scripts/qualify.py --quick` from a virtual environment before a commit, and the full gate on the hosted CI with `python scripts/cloud.py` (or a pull request); every job must pass before a change merges. Run the full gate locally only on a dedicated machine. If your pip configuration delays new releases (for example `uploaded-prior-to`), set `PIP_CONFIG_FILE` to the null device for the run: the locks pin exact artifacts by hash. `--quick` needs Node.js 22 or later with npm on `PATH`.
 3. For a [live batch](integrations.md#live-batches), commit first, then use `integrations/agents/live.py` with fresh output per host and deployment. Review the records before adding them to `integrations/agents/results` and regenerate the tables with `integrations/agents/table.py --write README.md docs/integrations.md`.
 4. Pick the next roadmap item and write its exit test first.

@@ -5,7 +5,8 @@ The hosted CI matrix must run the jobs that scripts/scope.py chooses, every job 
 scripts/qualify.py on every system unless a change is documentation only, and those
 jobs, with the job that checks the agent host shards' records together, must run
 every gate of a full qualification. So must qualify.py's groups, which run every
-job on macOS and gather the host shards themselves.
+job on macOS and gather the host shards themselves. The jobs that build the
+TypeScript engine must set up the pinned Node.js.
 """
 
 import sys
@@ -13,7 +14,7 @@ from pathlib import Path
 
 import scope
 import yaml
-from qualify import GROUPS, JOBS, gates
+from qualify import GROUPS, JOBS, TYPESCRIPT, gates
 
 ROOT = Path(__file__).resolve().parents[1]
 MATRIX = "${{ fromJSON(needs.changes.outputs.matrix) }}"
@@ -155,6 +156,24 @@ def gathered(jobs):
     return None
 
 
+def node(steps):
+    """Why the qualify job's Node.js setup does not match the jobs that build the
+    TypeScript engine, or None. Only the jobs whose names end with checks run its
+    gates, and each must get the pinned Node.js rather than the runner's own."""
+    names = [*JOBS, *(g for g in GROUPS if g not in JOBS)]
+    typed = {j for j in names if any(g in TYPESCRIPT for g in gates(j))}
+    if typed != {j for j in names if j.endswith("checks")}:
+        return f"the TypeScript gates run in {sorted(typed)}"
+    setups = [
+        step.get("if")
+        for step in steps
+        if str(step.get("uses", "")).startswith("actions/setup-node@")
+    ]
+    if setups != [CHECKSUMS]:
+        return f"Node.js is set up if {setups}, not {CHECKSUMS}"
+    return None
+
+
 def main() -> int:
     paths = sorted((ROOT / ".github/workflows").glob("*.yml"))
     paths += sorted(ROOT.glob("*pipelines*.yml"))
@@ -178,6 +197,10 @@ def main() -> int:
             ]
             if sums != [CHECKSUMS]:
                 print(f"ci.yml prints the checksums if {sums}", file=sys.stderr)
+                return 1
+            problem = node(jobs["qualify"].get("steps") or [])
+            if problem:
+                print(f"ci.yml: {problem}", file=sys.stderr)
                 return 1
             problem = gathered(jobs)
             if problem:

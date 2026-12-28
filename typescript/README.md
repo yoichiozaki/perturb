@@ -1,0 +1,167 @@
+# Perturb for TypeScript (preview)
+
+A native TypeScript engine for [Perturb](../README.md), beside the Python and C#
+ones: the same experiment definitions, the same records and the same verdicts,
+with no Python, .NET, server or account behind it ([ADR 0038](../docs/adr/0038-typescript-engine.md)).
+It is an ES module for Node.js 22 or later and has no runtime dependency.
+
+This is slice 1 of the [TypeScript track](../ROADMAP.md#typescript--a-third-native-engine):
+the experiment model, the engine and the record reader. It is not published to
+npm. A feature of a later slice is refused with an error that says so, never
+ignored.
+
+## Install from a clone
+
+```powershell
+npm ci --prefix typescript --ignore-scripts
+npm run --prefix typescript build
+npm install <path-to-clone>/typescript    # from your own project
+```
+
+`npm ci` installs only the TypeScript compiler and the Node.js types that the
+lock file pins, with `--ignore-scripts` so that no package runs code while it
+installs.
+
+## Put your own agent under test
+
+The agent below retries a refund when the call fails. When the payment service
+commits the refund but its acknowledgement is lost, the broken agent refunds
+twice; the fixed one reads the refund's status before it retries. The check
+reads the ledger, not the agent's answer.
+
+```ts
+// Put your own agent under test: a lost refund acknowledgement must not cause a
+// second refund. Runs offline with only the perturb-agents package installed.
+import { Experiment, Injected, Receipt, run, type Scenario } from "perturb-agents";
+
+const plan = Experiment.parse({
+  apiVersion: "perturb.dev/v1",
+  name: "first-agent",
+  target: "refund-agent",
+  hypothesis: "A lost refund acknowledgement never causes a second refund.",
+  trials: 5,
+  seed: 7,
+  faults: [{ kind: "response_loss", operation: "issue_refund", invocation: 1 }],
+  checks: [{ kind: "max", metric: "refunds", limit: 1 }],
+});
+const operations = { issue_refund: "write", refund_status: "read" } as const;
+
+function refundAgent(checkBeforeRetry: boolean): Scenario {
+  return async (session) => {
+    const ledger: string[] = []; // the system of record, created fresh for every arm
+    const issueRefund = async () => {
+      ledger.push("order-1");
+      return new Receipt(ledger.length, true);
+    };
+    const refundStatus = async () => (ledger.includes("order-1") ? "refunded" : "none");
+
+    for (let attempt = 0; attempt < 2; attempt++) {
+      // retry once when the refund call fails
+      try {
+        await session.write("issue_refund", issueRefund);
+        break;
+      } catch (error) {
+        if (!(error instanceof Injected)) throw error;
+        if (checkBeforeRetry && (await session.read("refund_status", refundStatus)) === "refunded") {
+          break;
+        }
+      }
+    }
+    return { refunds: ledger.length };
+  };
+}
+
+for (const [variant, fixed] of [["broken", false], ["fixed", true]] as const) {
+  const result = await run(plan, refundAgent(fixed), { target: "refund-agent", operations, variant });
+  console.log(variant, result.passed ? "passed" : "failed");
+  for (const row of result.results) {
+    if (row.outcome !== "Passed") {
+      console.log(`  trial ${row.trial} ${row.arm}: ${row.issues.join(", ")}, refunds=${row.metrics.get("refunds")}`);
+    }
+  }
+}
+```
+
+It prints:
+
+```text
+broken failed
+  trial 1 treatment: check-1, refunds=2
+  trial 2 treatment: check-1, refunds=2
+  trial 3 treatment: check-1, refunds=2
+  trial 4 treatment: check-1, refunds=2
+  trial 5 treatment: check-1, refunds=2
+fixed passed
+```
+
+The same definition, as a JSON file, runs unchanged under the Python and C#
+SDKs and their command lines, and the three engines write the same record for
+it.
+
+## The API beside the other SDKs
+
+| TypeScript | Python | C# |
+|---|---|---|
+| `await run(plan, scenario, { target, operations, variant })` | `await run(plan, scenario, target=..., operations=...)` | `await new Runner(registry).RunAsync(plan, variant)` |
+| `Experiment.parse(value)`, `Experiment.load(path)` | `Experiment.parse`, `Experiment.load` | `Experiment.Parse(json)` |
+| `session.write(name, action)` with a `Receipt` | `session.write` | `trial.WriteAsync` |
+| `session.read`, `session.call`, `session.mark`, `session.note` | the same names | `ReadAsync`, `CallAsync`, `Mark`, `Note` |
+| `session.spawn(work)`, `session.gather(...works)` | `spawn`, `gather` | `Fork`, `GatherAsync` |
+| `session.stop()` | `session.stop()` | `trial.Stop()` |
+| `session.signal` | task cancellation | the `CancellationToken` each action gets |
+| `Receipt.unknown(value)` | `Receipt.unknown` | `Receipt<T>.Unknown` |
+| `phased(phase, handler)`, `phaseOf(handler)` | `phased`, `phase_of` | `FaultPhases.Phased`, `FaultPhases.Of` |
+| `readRecord(path)`, `readDocument(value)` | `perturb.reporting.read_record` | `Run.Parse` |
+| `run.verdict`, `run.assurance`, `run.assertPassed()` | `verdict`, `assurance`, `assert_passed()` | `Verdict`, `Assurance`, `AssertPassed()` |
+
+Operations are named with their capability: `"read"`, `"write"` or `"call"`.
+Metrics are integers; a scenario returns them as an object or a `Map`.
+
+## Cancellation
+
+JavaScript cannot cancel a promise, and a `catch` catches everything, so the
+engine works with both:
+
+- `session.stop()` throws `ExperimentStopped`. If the agent's framework swallows
+  it, the session throws it again when the scenario returns, and the arm is
+  Aborted, never Passed.
+- A deadline (`deadline_ms` in the definition) or the `signal` you pass to
+  `run` aborts `session.signal` and rejects every wait that the engine owns.
+  Pass `session.signal` to your own I/O. After one second of grace the arm is
+  abandoned and recorded as Aborted. Your cancellation rejects `run` with the
+  signal's reason.
+- An injected fault is an `Injected` error. Catch it like any other failure of
+  the call; a fault that escapes the scenario is a violation.
+
+## What slice 1 covers
+
+Supported: `perturb.dev/v1alpha1`, `perturb.dev/v1` and `perturb.dev/v3alpha1`
+definitions and records without facts, profiles, failure domains or timed
+events; every built-in fault but `outage`; custom fault kinds with handlers
+and phases; the `committed`, `agrees`, `changed`, `max`, `min`, `require`,
+`before`, `within` and `evaluator` checks; `sampling`, `tolerance` and
+`confidence` with the assurance they record.
+
+Not yet: facts and the `count` and `permits` checks, profiles and `attested`
+checks, failure domains, `outage` and the virtual clock, the adapter port,
+exploration, a command line, reports, `compare` and the framework adapters.
+The [roadmap](../ROADMAP.md#typescript--a-third-native-engine) lists them by
+slice.
+
+## Development
+
+```powershell
+npm ci --prefix typescript --ignore-scripts --no-audit --no-fund
+npm run --prefix typescript build
+npm test --prefix typescript
+```
+
+The tests run the shared conformance vectors: the reference interpreter's
+cases and forgeries (`conformance/oracle.json`, or the file that
+`PERTURB_ORACLE` names), `attempts.json`, `fault-pairs.json`,
+`commit-binding.json`, the frozen record corpus, `assurance.json`,
+`phases.json` and the definitions of `sampling.json` and `relations.json`.
+`python scripts/qualify.py --quick` runs them with the other SDKs' tests, and
+`python conformance/generate.py --sweep N` runs all three engines on N sampled
+cases. `conformance/fitness.py` checks this package's dependencies and import
+layers, and compares its compiled declarations with `conformance/api.json`.

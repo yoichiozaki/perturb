@@ -1,11 +1,12 @@
 """Write the reference interpreter's answers to conformance/oracle.json (#32).
 
     python conformance/generate.py                 # rewrite the file
-    python conformance/generate.py --check         # the file is current, and both
-                                                   # SDKs reproduce every case
+    python conformance/generate.py --check         # the file is current, and the
+                                                   # three SDKs reproduce every case
     python conformance/generate.py --check --oracle-only
-    python conformance/generate.py --sweep 10000   # both SDKs on N more sampled
-                                                   # cases, written to artifacts/
+    python conformance/generate.py --sweep 10000   # the three SDKs on N more
+                                                   # sampled cases, written to
+                                                   # artifacts/
 
 Each case runs a script from conformance/scripts under a definition: curated
 ones that reach the rules random ones rarely do, and ones drawn by a fixed
@@ -21,6 +22,7 @@ from __future__ import annotations
 
 import json
 import os
+import shutil
 import subprocess
 import sys
 import threading
@@ -538,7 +540,7 @@ def coverage(cases: list[dict[str, Any]]) -> list[str]:
 def sweep(count: int) -> list[dict[str, Any]]:
     """``count`` sampled cases, cycling through the scripts and both versions,
     with up to ``SWEPT_FORGERIES`` forgeries per rule. The release gate runs
-    both SDKs over 10,000 of them."""
+    the three SDKs over 10,000 of them."""
     scripts = [load(path) for path in sorted(SCRIPTS.glob("*.json"))]
     vocabs = [vocabulary(script) for script in scripts]
     rngs = [Lcg(SWEEP_SEED + n) for n in range(len(scripts))]
@@ -570,7 +572,8 @@ def sweep(count: int) -> list[dict[str, Any]]:
 
 
 def suites(path: Path) -> list[tuple[list[str], dict[str, str]]]:
-    """Both SDKs' tests against the cases in ``path``."""
+    """The three SDKs' tests against the cases in ``path``. The TypeScript suite
+    runs from the build that qualify.py's checks gates made."""
     env = {**os.environ, "PERTURB_ORACLE": str(path)}
     return [
         (
@@ -597,11 +600,20 @@ def suites(path: Path) -> list[tuple[list[str], dict[str, str]]]:
             ],
             env,
         ),
+        (
+            [
+                shutil.which("node") or "node",
+                "--test",
+                "--test-reporter=dot",
+                "typescript/dist/test/oracle.test.js",
+            ],
+            env,
+        ),
     ]
 
 
 def run_suites(path: Path) -> int:
-    """Run both SDKs' suites at once, since each only reads ``path``, and print
+    """Run the SDKs' suites at once, since each only reads ``path``, and print
     each one's output whole when it ends."""
 
     def run(step: list[str], env: dict[str, str]) -> int:
@@ -613,7 +625,7 @@ def run_suites(path: Path) -> int:
             sys.stdout.flush()
         return process.returncode
 
-    with ThreadPoolExecutor(2) as pool:
+    with ThreadPoolExecutor(3) as pool:
         codes = list(pool.map(lambda suite: run(*suite), suites(path)))
     return 1 if any(codes) else 0
 
