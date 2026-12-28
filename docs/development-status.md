@@ -1042,9 +1042,9 @@ Fifth run: [run 52299195345](https://github.com/yoichiozaki/perturb/actions/runs
 
 The run still took 17.0 minutes to its last `qualify` job, against 13.4 to 16.3 before, for want of runners, not for long jobs: its 28 jobs took 140.7 job-minutes, and the account's twenty concurrent jobs were shared. Windows `compare`, `mutations-python` and `adapter-mutations` started 3.6 to 4.3 minutes late, and `adapter-mutations` then took 10.5 minutes, against 6.3 in the fourth run on the same code, 577 s of it the mutation controls. The `hosts` jobs were created when the last `qualify` job ended, at 13:09:13, and started 92 and 101 s later: another repository's CI, macOS and Pages runs had started at 13:07:43. `qualified` started 6 s after `hosts`, as it did 6 to 8 s after its needs in the earlier runs. The wall time of a run is therefore bounded by its job-minutes over the runners it gets, about seven minutes for Windows and Linux on twenty runners, and by the slowest runner of the longest job.
 
-Sixth run: _pending_.
+Sixth run: [run 52302755652](https://github.com/yoichiozaki/perturb/actions/runs/52302755652) on `5261b8b`, all 28 jobs passed. The shards took 7.0 and 7.6 minutes on Windows and 5.0 and 5.0 on Linux. The longest job took 9.1 minutes (Windows `mutations-dotnet-4`), against 13.3 to 13.6 for Windows `adapter-hosts` before this work. The `hosts` jobs started 2 and 6 s after they were created and took 0.3 and 0.9 minutes. The run took 15.3 minutes, 147.7 job-minutes, because another repository's jobs held most runners when it started: eight jobs ran at first, and Windows `adapter-hosts-1` started 7.3 minutes late.
 
-Next test: the sixth run's shard durations, which should be within a minute of each other.
+Next test: the push run on `main`, on three systems, and a documentation commit after it, which must run `checks` alone and skip `hosts`.
 
 ## Resume here
 
