@@ -118,7 +118,7 @@ public static class Reports
         return template;
     }
 
-    private static string Indented(JsonElement element)
+    internal static string Indented(JsonElement element)
     {
         using var buffer = new MemoryStream();
         using (var writer = new Utf8JsonWriter(buffer, Exploration.FileOptions)) element.WriteTo(writer);

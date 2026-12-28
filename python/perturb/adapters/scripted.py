@@ -1,0 +1,246 @@
+"""A scripted model for offline experiments (ADR 0037).
+
+:class:`ScriptedModel` is an async httpx- or httpx2-compatible transport that
+answers Chat Completions and Responses requests as a model would, from a script:
+a function of what the model has seen so far that returns its next tool call or
+its final answer. A client of the real SDK built on it runs the SDK's own
+parsing, retries and error handling, so faults on its HTTP traffic reach the
+agent as a real model's would. It imports neither library.
+"""
+
+from __future__ import annotations
+
+import importlib
+import json
+from collections.abc import Callable, Mapping
+from dataclasses import dataclass, field
+from typing import Any
+
+
+@dataclass(frozen=True)
+class Turn:
+    """What the model has seen when it is asked for its next step:
+    ``instructions`` (system and developer text), the user's ``prompt``, each
+    tool ``result`` so far as (tool name, text), in order, and the names of the
+    ``tools`` it is offered. A result sent as a JSON string is read as the
+    string."""
+
+    instructions: str
+    prompt: str
+    results: tuple[tuple[str, str], ...]
+    tools: tuple[str, ...]
+
+    def called(self, tool: str) -> int:
+        """How many times the model has called ``tool`` and seen its result."""
+        return sum(name == tool for name, _ in self.results)
+
+    @property
+    def last(self) -> tuple[str, str] | None:
+        """The latest tool result, or None before any."""
+        return self.results[-1] if self.results else None
+
+
+@dataclass(frozen=True)
+class ToolCall:
+    """A tool call the scripted model makes."""
+
+    name: str
+    arguments: Mapping[str, object] = field(default_factory=dict)
+
+
+Script = Callable[[Turn], "ToolCall | str"]
+
+
+def _library(request: object) -> Any:
+    # httpx and httpx2 have the same Response; answer in the request's own.
+    return importlib.import_module(type(request).__module__.split(".")[0])
+
+
+def _text(content: object) -> str:
+    if isinstance(content, list):
+        return "".join(
+            str(part.get("text", "")) for part in content if isinstance(part, dict)
+        )
+    return "" if content is None else str(content)
+
+
+def _result(content: object) -> str:
+    """A tool result's text. Frameworks differ in whether they send a string
+    result as it is or as a JSON string; a script reads the string either way."""
+    text = _text(content)
+    if len(text) >= 2 and text[0] == text[-1] == '"':
+        try:
+            value = json.loads(text)
+        except ValueError:
+            return text
+        if isinstance(value, str):
+            return value
+    return text
+
+
+class ScriptedModel:
+    """Answer each Chat Completions or Responses request with the script's next
+    step. Create one per arm: like the service, it keeps the conversations of
+    the responses it returns, so a client may continue with
+    ``previous_response_id``."""
+
+    def __init__(self, script: Script, *, model: str = "scripted") -> None:
+        self._script = script
+        self._model = model
+        self._stored: dict[str, list[dict[str, Any]]] = {}
+        self.requests = 0
+
+    async def handle_async_request(self, request: Any) -> Any:
+        body = json.loads(await request.aread())
+        self.requests += 1
+        path = str(request.url.path)
+        if path.endswith("/chat/completions"):
+            document = self._completion(body)
+        elif path.endswith("/responses"):
+            document = self._response(body)
+        else:
+            return _library(request).Response(
+                404,
+                json={"error": {"message": f"No scripted route for {path}"}},
+                request=request,
+            )
+        return _library(request).Response(200, json=document, request=request)
+
+    async def aclose(self) -> None:
+        return None
+
+    def _step(self, turn: Turn) -> ToolCall | str:
+        step = self._script(turn)
+        if not isinstance(step, (ToolCall, str)):
+            raise TypeError(
+                f"A script returns a ToolCall or a str, not {type(step).__name__}"
+            )
+        return step
+
+    def _completion(self, body: Mapping[str, Any]) -> dict[str, Any]:
+        messages = body["messages"]
+        names = {
+            call["id"]: call["function"]["name"]
+            for m in messages
+            if m.get("role") == "assistant"
+            for call in m.get("tool_calls") or []
+        }
+        results = tuple(
+            (names.get(m.get("tool_call_id"), ""), _result(m.get("content")))
+            for m in messages
+            if m.get("role") == "tool"
+        )
+        turn = Turn(
+            instructions="".join(
+                _text(m.get("content"))
+                for m in messages
+                if m.get("role") in ("system", "developer")
+            ),
+            prompt=next(
+                (_text(m.get("content")) for m in messages if m.get("role") == "user"),
+                "",
+            ),
+            results=results,
+            tools=tuple(t["function"]["name"] for t in body.get("tools") or []),
+        )
+        step = self._step(turn)
+        if isinstance(step, str):
+            message: dict[str, object] = {"role": "assistant", "content": step}
+            finish = "stop"
+        else:
+            call = {
+                "id": f"call_{len(results) + 1}",
+                "type": "function",
+                "function": {
+                    "name": step.name,
+                    "arguments": json.dumps(dict(step.arguments)),
+                },
+            }
+            message = {"role": "assistant", "content": None, "tool_calls": [call]}
+            finish = "tool_calls"
+        return {
+            "id": f"chatcmpl-{self.requests}",
+            "object": "chat.completion",
+            "created": 0,
+            "model": self._model,
+            "choices": [{"index": 0, "finish_reason": finish, "message": message}],
+            "usage": {"prompt_tokens": 50, "completion_tokens": 10, "total_tokens": 60},
+        }
+
+    def _response(self, body: Mapping[str, Any]) -> dict[str, Any]:
+        previous = body.get("previous_response_id")
+        items = list(self._stored[previous]) if previous else []
+        new = body["input"]
+        items += (
+            [{"type": "message", "role": "user", "content": new}]
+            if isinstance(new, str)
+            else list(new)
+        )
+        names = {
+            item["call_id"]: item["name"]
+            for item in items
+            if item.get("type") == "function_call"
+        }
+        turn = Turn(
+            instructions=str(body.get("instructions") or "")
+            + "".join(
+                _text(item.get("content"))
+                for item in items
+                if item.get("role") in ("system", "developer")
+            ),
+            prompt=next(
+                (_text(i.get("content")) for i in items if i.get("role") == "user"), ""
+            ),
+            results=tuple(
+                (names.get(item["call_id"], ""), _result(item.get("output")))
+                for item in items
+                if item.get("type") == "function_call_output"
+            ),
+            tools=tuple(
+                str(t.get("name"))
+                for t in body.get("tools") or []
+                if t.get("type") == "function"
+            ),
+        )
+        step = self._step(turn)
+        if body.get("tool_choice") == "none" and not isinstance(step, str):
+            step = ""
+        number = len(self._stored) + 1
+        output: dict[str, object]
+        if isinstance(step, str):
+            output = {
+                "type": "message",
+                "id": f"msg_{number}",
+                "role": "assistant",
+                "status": "completed",
+                "content": [{"type": "output_text", "text": step, "annotations": []}],
+            }
+        else:
+            output = {
+                "type": "function_call",
+                "id": f"fc_{number}",
+                "call_id": f"call_{len(turn.results) + 1}",
+                "name": step.name,
+                "arguments": json.dumps(dict(step.arguments)),
+                "status": "completed",
+            }
+        response = f"resp_{number}"
+        self._stored[response] = [*items, output]
+        return {
+            "id": response,
+            "object": "response",
+            "created_at": 0,
+            "status": "completed",
+            "model": self._model,
+            "output": [output],
+            "parallel_tool_calls": False,
+            "tool_choice": "auto",
+            "tools": [],
+            "usage": {
+                "input_tokens": 50,
+                "input_tokens_details": {"cached_tokens": 0},
+                "output_tokens": 10,
+                "output_tokens_details": {"reasoning_tokens": 0},
+                "total_tokens": 60,
+            },
+        }

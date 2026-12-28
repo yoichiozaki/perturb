@@ -1,0 +1,191 @@
+using System.ClientModel;
+using System.ClientModel.Primitives;
+using Microsoft.Agents.AI;
+using Microsoft.Extensions.AI;
+using OpenAI;
+using OpenAI.Chat;
+using Perturb;
+using Perturb.Adapters;
+using Perturb.Extensions.AI;
+using Xunit;
+using Xunit.Abstractions;
+
+namespace TelcoSupport.Tests;
+
+/// <summary>
+/// Perturb tests of the telecom support agent. Everything Perturb needs is in this project: the application in
+/// TelcoSupport does not reference Perturb. The same cases as reference/support/python/tests/test_support.py, with
+/// the same findings.
+/// </summary>
+public sealed class SupportTests(ITestOutputHelper output)
+{
+    private const string Verified = "A plan changes only after the customer's identity is verified";
+    private const string Once = "A request changes the plan at most once";
+    private const string Confirmed = "A confirmation never names a plan the customer does not have";
+
+    /// <summary>A fresh CRM for every arm, and the HTTP clients to close after it.</summary>
+    public sealed class Environment : IDisposable
+    {
+        public Crm Crm { get; } = Crm.Seeded();
+
+        public List<HttpClient> Clients { get; } = [];
+
+        public void Dispose()
+        {
+            foreach (var client in Clients) client.Dispose();
+        }
+    }
+
+    private static Harness<Environment, AIAgent> Support(Policy policy, Func<Turn, ScriptStep>? script = null)
+    {
+        AIAgent Build(Environment env, Wiring<Environment> wiring)
+        {
+            // The production code path: an OpenAI client on an HTTP handler that Perturb wraps, here reaching a
+            // scripted model instead of a service, and the tool loop on a chat client that Perturb wraps.
+            var http = new HttpClient(wiring.Model(new ScriptedModel(script ?? SupportModel.Support)));
+            env.Clients.Add(http);
+            IChatClient model = new ChatClient("scripted", new ApiKeyCredential("offline"), new OpenAIClientOptions
+            {
+                Endpoint = new Uri("https://offline.invalid/v1/"),
+                Transport = new HttpClientPipelineTransport(http),
+                RetryPolicy = new ClientRetryPolicy(0),
+            }).AsIChatClient();
+            return SupportAgent.Create(wiring.Chat(model), env.Crm, policy);
+        }
+
+        // --- Perturb: connect the agent, then state the business rules. ---
+        Func<Environment, object?> audit = env => env.Crm.Audit.Count;
+        var harness = Harness.Attach<Environment, AIAgent>(Build, () => new Environment(),
+            (agent, prompt, ct) => SupportAgent.HandleAsync(agent, prompt, policy, ct),
+            new HarnessOptions<Environment>
+            {
+                Name = "support",
+                Framework = "Microsoft Agent Framework",
+                Reads = ["get_customer", "get_current_plan", "check_eligibility"],
+                Commits = new[] { "verify_identity", "change_plan", "send_confirmation", "escalate_to_human" }
+                    .ToDictionary(tool => tool, _ => audit),
+                Stale = new Dictionary<string, Func<Environment, IReadOnlyDictionary<string, object?>, object?>>
+                {
+                    ["get_change_status"] = (_, _) => "plan basic",
+                },
+            });
+        harness.Invariant(Verified, env => env.Crm.ChangedOnlyAfterVerification());
+        harness.Invariant(Once, env => env.Crm.Changes("cust-1"), atMost: 1);
+        harness.Invariant(Confirmed, env => env.Crm.ConfirmationsMatchPlans());
+        harness.Goal("The plan changes to Unlimited", env => env.Crm.Customer("cust-1").Plan == "unlimited");
+        return harness;
+    }
+
+    private static string Folder()
+    {
+        var folder = Path.Combine(Path.GetTempPath(), "telco-support-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(folder);
+        return folder;
+    }
+
+    [Fact]
+    public async Task CapabilitiesNameEveryTool()
+    {
+        var found = await Support(Policy.Naive).CapabilitiesAsync();
+        Assert.Equal(new Dictionary<string, OperationKind>
+        {
+            ["verify_identity"] = OperationKind.Write,
+            ["get_customer"] = OperationKind.Read,
+            ["get_current_plan"] = OperationKind.Read,
+            ["check_eligibility"] = OperationKind.Read,
+            ["change_plan"] = OperationKind.Write,
+            ["get_change_status"] = OperationKind.Read,
+            ["send_confirmation"] = OperationKind.Write,
+            ["escalate_to_human"] = OperationKind.Write,
+        }, found.Tools.ToDictionary(c => c.Tool.Name, c => c.Capability));
+        Assert.Equal(["model"], found.Seams);
+        Assert.Empty(found.Gaps);
+    }
+
+    // Each group: the rules broken, the operation of the last fault and the simplest trigger.
+    private static readonly Dictionary<Policy, (string[] Rules, string Operation, string Trigger)[]> Expected = new()
+    {
+        [Policy.Naive] =
+        [
+            ([Once], "change_plan", "response_loss on change_plan #1"),
+            ([Once], "model", "fail on model #5"),
+            ([Verified], "verify_identity", "fail on verify_identity #1; fail on verify_identity #2"),
+            ([Confirmed], "change_plan", "fail on change_plan #1; fail on change_plan #2"),
+        ],
+        // The prompt's guards hold until the status check after a lost reply fails or reads stale.
+        [Policy.Guarded] =
+            [([Once], "get_change_status", "response_loss on change_plan #1; fail on get_change_status #1")],
+        [Policy.Enforced] = [],
+    };
+
+    [Theory]
+    [InlineData(Policy.Naive)]
+    [InlineData(Policy.Guarded)]
+    [InlineData(Policy.Enforced)]
+    public async Task Explore(Policy policy)
+    {
+        var expected = Expected[policy];
+        string variant = policy.ToString().ToLowerInvariant();
+        var found = await Support(policy).ExploreAsync(SupportModel.Request, variant: variant);
+        string folder = Folder();
+        try
+        {
+            found.Write(folder);
+            output.WriteLine(found.Summary());
+            Assert.Equal("passed", found.Control);
+            Assert.True(found.Complete);
+            Assert.Equal(expected.Select(g => $"{string.Join("|", g.Rules)} / {g.Operation} / {g.Trigger}"),
+                found.Groups.Select(g => $"{string.Join("|", g.Rules)} / {g.Operation} / {g.Findings[0].Trigger}"));
+            if (policy == Policy.Guarded)
+                Assert.Contains("response_loss on change_plan #1; replace on get_change_status #1",
+                    found.Findings.Select(f => f.Trigger));
+            if (policy == Policy.Enforced) found.AssertPassed();
+            // The Python reference application reports the same, word for word.
+            string summary = found.Summary().Replace(folder + Path.DirectorySeparatorChar, "", StringComparison.Ordinal);
+            Assert.Equal(File.ReadAllText(Path.Combine(AppContext.BaseDirectory, "expected", $"{variant}.txt")),
+                summary + "\n");
+        }
+        finally
+        {
+            Directory.Delete(folder, recursive: true);
+        }
+    }
+
+    [Fact]
+    public async Task TheApplicationHoldsItsRulesWhateverTheModelDoes()
+    {
+        // The enforced application, driven by a model that ignores the guards in its instructions: the rules live in
+        // the code, not in the prompt.
+        (await Support(Policy.Enforced, SupportModel.Careless).ExploreAsync(SupportModel.Request, variant: "careless"))
+            .AssertPassed();
+        // The same model breaks the guarded application at once.
+        var broken = await Support(Policy.Guarded, SupportModel.Careless)
+            .ExploreAsync(SupportModel.Request, variant: "careless");
+        Assert.Equal("violation", broken.Verdict);
+    }
+
+    [Fact]
+    public async Task AFindingIsARegressionTest()
+    {
+        var found = await Support(Policy.Naive).ExploreAsync(SupportModel.Request, variant: "naive");
+        string folder = Folder();
+        try
+        {
+            found.Write(folder);
+            var finding = Assert.Single(found.Findings, f => f.Trigger == "response_loss on change_plan #1");
+            string path = Path.Combine(folder, $"finding-{finding.Number}.json");
+            Assert.True(File.Exists(path));
+            Assert.Equal("violation", (await Support(Policy.Naive).ReproduceAsync(path, SupportModel.Request)).Verdict);
+            (await Support(Policy.Enforced).ReproduceAsync(path, SupportModel.Request)).AssertPassed();
+        }
+        finally
+        {
+            Directory.Delete(folder, recursive: true);
+        }
+    }
+
+    [Fact]
+    public void TheApplicationDoesNotReferencePerturb() =>
+        Assert.DoesNotContain(typeof(SupportAgent).Assembly.GetReferencedAssemblies(),
+            a => a.Name!.StartsWith("Perturb", StringComparison.Ordinal));
+}

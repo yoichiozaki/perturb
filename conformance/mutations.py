@@ -152,15 +152,15 @@ SHARED = [
 
 
 def _oracle_tests():
-    """The C# tests check_dotnet selects: 545 written by hand (5 of them
-    A2AWireTests and 5 McpWireTests), plus A2AWireTests' case per A2A request,
-    McpWireTests' case per MCP request, and ScriptTests' record per case,
-    refusal per forgery and refund golden trace."""
+    """The C# tests check_dotnet selects: 572 written by hand (5 of them
+    A2AWireTests, 5 McpWireTests and 27 HarnessTests), plus A2AWireTests' case
+    per A2A request, McpWireTests' case per MCP request, and ScriptTests' record
+    per case, refusal per forgery and refund golden trace."""
     cases = json.loads((ROOT / "conformance/oracle.json").read_bytes())["cases"]
     a2a = json.loads((ROOT / "conformance/a2a-wire.json").read_bytes())["cases"]
     mcp = json.loads((ROOT / "conformance/mcp-wire.json").read_bytes())["cases"]
     return (
-        545
+        572
         + len(a2a)
         + len(mcp)
         + len(cases)
@@ -511,6 +511,34 @@ def check():
             "wait = min(2 * wait, 60000) if fixed else wait",
             "wait = min(wait, 60000) if fixed else wait",
         ),
+        # The harness (ADR 0037): a stage that leaves a seam out passes it
+        # through, every arm builds its own agent, a fault set is reported once,
+        # escaped faults are grouped apart, the stages share the budget and a
+        # goal judges only controls.
+        (
+            "harness.py",
+            "self._faulted is None or operation in self._faulted",
+            "True",
+        ),
+        ("harness.py", "if any(r() is value for r in seen):", "if False:"),
+        ("harness.py", "if key in reported:", "if False:"),
+        (
+            "harness.py",
+            "(rules, f.faults[-1].operation, f.unhandled)",
+            "(rules, f.faults[-1].operation, False)",
+        ),
+        ("harness.py", "left = budget - len(breadth.candidates)", "left = budget"),
+        (
+            "harness.py",
+            "        if observation.treatment:\n            return True\n",
+            "",
+        ),
+        # An unbounded count is not a predicate.
+        (
+            "harness.py",
+            "if type(value) is not bool:",
+            "if type(value) not in (bool, int):",
+        ),
         *(python for _, python, _ in SHARED),
     ]
     with TemporaryDirectory() as scratch:
@@ -542,6 +570,7 @@ def check():
                     str(ROOT / "python/tests/test_profiles.py"),
                     str(ROOT / "python/tests/test_statistics.py"),
                     str(ROOT / "python/tests/test_oracle.py"),
+                    str(ROOT / "python/tests/test_harness.py"),
                 ],
                 cwd=scratch,
                 env={**os.environ, "PYTHONPATH": scratch},
@@ -865,11 +894,35 @@ MCP = [
     ('        if "%" in host:\n            return None\n', ""),
 ]
 
+# The harness's Agent Framework driver, scripted model and model wiring (ADR
+# 0037), caught by the harness tests in test_adapters.py; check_dotnet and
+# CHAT_DOTNET hold the C# half. A tool the agent adds after discovery fails the
+# arm, discovery reads each tool's description and schema, a tool result sent as
+# a JSON string reads as the string, and a stage that leaves the model out
+# passes its traffic through.
+DRIVER = [
+    ('if kind is None or kind == "call":', 'if kind == "call":'),
+    (
+        'wiring.offer(Tool(t.name, t.description or "", t.parameters()) for t in tools)',
+        "wiring.offer(Tool(t.name) for t in tools)",
+    ),
+]
+SCRIPTED = [("        if isinstance(value, str):\n            return value\n", "")]
+MODEL_WIRING = [
+    (
+        "    if not wiring.faulted(operation):\n        return inner\n",
+        "    if wiring.discovering:\n        return inner\n",
+    ),
+]
+
 # Each Python adapter's controls, with the adapter tests that must catch them.
 ADAPTER_CONTROLS = [
     ("adapters/a2a.py", "a2a or task_failed", A2A),
     ("adapters/mcp.py", "wire_faults_meet_mcp or a_lost_session", MCP),
     ("adapters/transport.py", "proposal", HTTP),
+    ("adapters/agent_framework.py", "harness", DRIVER),
+    ("adapters/scripted.py", "harness", SCRIPTED),
+    ("adapters/transport.py", "harness", MODEL_WIRING),
 ]
 
 
@@ -1066,9 +1119,38 @@ HTTP_DOTNET = [
 ]
 
 
-def check_http_dotnet():
-    """Each control of HTTP_DOTNET must fail the proposal tests of
-    Perturb.Extensions.AI.Tests in a scratch copy."""
+# The harness's Microsoft.Extensions.AI wiring and model seam (ADR 0037), caught
+# by HarnessTests in Perturb.Extensions.AI.Tests through Agent Framework and the
+# OpenAI .NET SDK; DRIVER and MODEL_WIRING hold the Python half. Paths are under
+# dotnet/.
+CHAT_DOTNET = [
+    (
+        "Perturb.Extensions.AI/PerturbChat.cs",
+        "throw Discover(options);\n            return base.GetResponseAsync(",
+        "_ = 0;\n            return base.GetResponseAsync(",
+    ),
+    (
+        "Perturb.Extensions.AI/PerturbChat.cs",
+        "throw port.Defect(new InvalidOperationException(",
+        "throw (new InvalidOperationException(",
+    ),
+    (
+        "Perturb.Extensions.AI/PerturbChat.cs",
+        ".Select(f => new Tool(f.Name, f.Description, f.JsonSchema)));",
+        ".Select(f => new Tool(f.Name)));",
+    ),
+    (
+        "Perturb/Adapters/ModelWiring.cs",
+        "return wiring.Faulted(operation)",
+        "return !wiring.Discovering",
+    ),
+]
+
+
+def _check_extensions(selected, controls):
+    """Each control, a path under dotnet/ with the text to replace, must fail the
+    tests of Perturb.Extensions.AI.Tests that ``selected`` filters, in a scratch
+    copy."""
     with TemporaryDirectory() as scratch:
         # Resolved, because macOS reaches its temporary folders through a link,
         # and restore then names the projects that the tests reach through
@@ -1092,7 +1174,7 @@ def check_http_dotnet():
         subprocess.run(["dotnet", "restore", tests, "--locked-mode"], check=True)
 
         def verify():
-            trx = root / "http.trx"
+            trx = root / "controls.trx"
             trx.unlink(missing_ok=True)
             process = subprocess.run(
                 [
@@ -1103,9 +1185,9 @@ def check_http_dotnet():
                     "-c",
                     "Release",
                     "--filter",
-                    "FullyQualifiedName~Proposal",
+                    selected,
                     "--logger",
-                    "trx;LogFileName=http.trx",
+                    "trx;LogFileName=controls.trx",
                     "--results-directory",
                     root,
                 ],
@@ -1118,8 +1200,8 @@ def check_http_dotnet():
 
         code, outcomes = verify()
         assert code == 0 and outcomes and set(outcomes) == {"Passed"}, (code, outcomes)
-        for file, old, new in HTTP_DOTNET:
-            path = root / "dotnet/Perturb" / file
+        for file, old, new in controls:
+            path = root / "dotnet" / file
             content = path.read_text(encoding="utf-8")
             assert content.count(old) == 1, old
             path.write_text(content.replace(old, new), encoding="utf-8")
@@ -1128,6 +1210,21 @@ def check_http_dotnet():
             assert "Failed" in mutated, (old, code)
             path.write_text(content, encoding="utf-8")
             print("Rejected mutation:", old)
+
+
+def check_http_dotnet():
+    """Each control of HTTP_DOTNET must fail the proposal tests."""
+    _check_extensions(
+        "FullyQualifiedName~Proposal",
+        [(f"Perturb/{file}", old, new) for file, old, new in HTTP_DOTNET],
+    )
+
+
+def check_chat_dotnet():
+    """Each control of CHAT_DOTNET must fail the harness tests."""
+    _check_extensions(
+        "FullyQualifiedName~Perturb.Extensions.AI.Tests.HarnessTests", CHAT_DOTNET
+    )
 
 
 def check_dotnet():
@@ -1919,6 +2016,43 @@ def check_dotnet():
             "if (url.Any(c => c <= ' ' || c == '\\x7f') || ",
             "if (",
         ),
+        # The harness (ADR 0037), as in Python.
+        (
+            "Harness.cs",
+            "trial is not null && (faulted is null || faulted.Contains(operation))",
+            "trial is not null && (faulted is null || faulted.Count >= 0)",
+        ),
+        (
+            "Harness.cs",
+            "if (seen.TryGetValue(value, out _))",
+            "if (seen.TryGetValue(value, out _) && value is null)",
+        ),
+        (
+            "HarnessReports.cs",
+            "if (!reported.Add(Key(candidate.Faults))) continue;",
+            "reported.Add(Key(candidate.Faults));",
+        ),
+        (
+            "HarnessReports.cs",
+            "f.Faults[^1].Operation,\n                f.Unhandled);",
+            "f.Faults[^1].Operation,\n                false);",
+        ),
+        (
+            "Harness.cs",
+            "int left = budget - breadth.Candidates.Count;",
+            "int left = budget;",
+        ),
+        (
+            "Harness.cs",
+            'observation.Arm == "treatment" ? true',
+            'observation.Arm == "never" ? true',
+        ),
+        ("Harness.cs", "_ when !Counted => throw", "_ when false => throw"),
+        (
+            "Adapters/ScriptedModel.cs",
+            "? value.GetValue<string>() : text;",
+            "? text : text;",
+        ),
         *(dotnet for _, _, dotnet in SHARED),
     ]
     with TemporaryDirectory() as scratch:
@@ -1983,7 +2117,7 @@ def check_dotnet():
                     "-c",
                     "Release",
                     "--filter",
-                    "FullyQualifiedName~RefundReconcilesAnActualLostAcknowledgement|FullyQualifiedName~WrongPredicateFailsOnlySupportAndQueueDriftFailsOnlyPair|FullyQualifiedName~GlobalApprovalAndOnePostingCannotDistinguishWrongSubject|FullyQualifiedName~AttemptTests|FullyQualifiedName~PhaseTests|FullyQualifiedName~PortTests|FullyQualifiedName~BoundaryTests|FullyQualifiedName~FactsTests|FullyQualifiedName~SamplingTests|FullyQualifiedName~OutageTests|FullyQualifiedName~ProfileTests|FullyQualifiedName~StatisticsTests|FullyQualifiedName~ScriptTests|FullyQualifiedName~A2AWireTests|FullyQualifiedName~McpWireTests",
+                    "FullyQualifiedName~RefundReconcilesAnActualLostAcknowledgement|FullyQualifiedName~WrongPredicateFailsOnlySupportAndQueueDriftFailsOnlyPair|FullyQualifiedName~GlobalApprovalAndOnePostingCannotDistinguishWrongSubject|FullyQualifiedName~AttemptTests|FullyQualifiedName~PhaseTests|FullyQualifiedName~PortTests|FullyQualifiedName~BoundaryTests|FullyQualifiedName~FactsTests|FullyQualifiedName~SamplingTests|FullyQualifiedName~OutageTests|FullyQualifiedName~ProfileTests|FullyQualifiedName~StatisticsTests|FullyQualifiedName~ScriptTests|FullyQualifiedName~A2AWireTests|FullyQualifiedName~McpWireTests|FullyQualifiedName~Perturb.Tests.HarnessTests",
                     "--logger",
                     "trx;LogFileName=oracle.trx",
                     "--results-directory",

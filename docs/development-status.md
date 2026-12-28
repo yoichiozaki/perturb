@@ -929,9 +929,46 @@ Limits: the ADR 0035 limits apply to A2A too. A backslash in the path, and an es
 
 Next test: #39, the remaining kinds `task_canceled` and `task_input_required` on A2A, then #38 slice B.
 
+## Adoption progress
+
+Slice 1 of the [adoption track](../ROADMAP.md#adoption--attach-the-agent-you-already-have): attach an existing agent ([ADR 0037](adr/0037-attach-an-existing-agent.md), [review](reviews/adoption.md#slice-1-attach-an-existing-agent)).
+
+Problem: every earlier sample wrote its agent for Perturb. Its tools called `session.write`, its scenario named every operation, and its checks were written in the definition language. A team with an agent in production has a factory, a request handler and business rules about its own system of record, and none of the rest.
+
+Decision:
+- `attach` / `Harness.Attach` take the production factory, a fresh environment per arm and the request handler. `invariant` holds in every arm and `goal` in every control, each measured on the environment.
+- `explore` runs every fault alone, then tool faults combined with the budget left, and groups the minimal findings by rules and last operation. `reproduce` runs a finding's definition as a regression test.
+- Python wires through `wire_model`, `wire_tools` and the Agent Framework driver's `instrument` hook; C# through `wiring.Model`, `wiring.Chat` and `wiring.Tool` inside the factory. `ScriptedModel` in both SDKs runs everything offline.
+- [`reference/support`](../reference/support) is reference application A in both languages, with naive, guarded and enforced policies. The application imports nothing from Perturb.
+
+Measured, offline with the scripted model:
+- Naive: 17 findings in 4 groups, from 55 single-fault and 94 combined candidates. Guarded: 3 findings in 1 group (55 and 113). Enforced: none (55 and 113). The Python and C# summaries are identical byte for byte, and both suites compare them with [`reference/support/expected`](../reference/support/expected).
+- The Perturb side of each reference suite is one function, 51 non-blank lines of Python and 35 of C#, with the factory, the tool registration, three invariants and a goal.
+- The seven C# reference tests take about 4 s, the seven Python ones about 38 s.
+
+Found while building it:
+- Microsoft.Extensions.AI serializes a string tool result to JSON, so a C# model saw `"verified"` with quotes where Python's saw `verified`. Both scripted models now decode a result that is a JSON string literal.
+- The C# reference host excluded every `OperationCanceledException` from its retry, but an injected C# timeout is a `TaskCanceledException` with an inner `TimeoutException`, so it never retried where Python did. The host now retries unless the caller's token is cancelled. The golden summaries found both.
+- `conformance/fitness.py` refused the first Python design, in which the core `Wiring` imported the transport and tools adapters. The model and tool wiring are now adapter functions.
+- `dotnet/Api` refused the extension's new reference to `Microsoft.Extensions.Logging.Abstractions`, which the constructor of `FunctionInvokingChatClient` names. It is a dependency of Microsoft.Extensions.AI itself, so the allowlist admits it and the package references are unchanged.
+
+Review: a code review of the staged slice found that C# accepted a count rule with no bound and checked it as "at least 1", so "charged at most once" passed with two charges where Python ended the arm as Infrastructure Error; C# now refuses it the same way. It also found that the summary named an escaped injected fault `Injected` in Python and `InjectedFault` in C#; both print `error: injected fault` now. Each fix has a test in both SDKs and a mutation control.
+
+Negative controls: 23 new mutation controls, all caught. They are 7 Python controls on the harness (seam faulting, fresh arms, deduplication across stages, grouping, the second stage's budget, goals judging controls only, an unbounded count), 4 adapter controls with the selector `harness` (the driver's kind routing and tool offer, the scripted model's decoding, the model wiring), 8 C# controls on the harness, reports and scripted model, and 4 in `CHAT_DOTNET` on the chat and model wiring. That makes 435 in total (225 Python, 210 C#); `check_adapters` runs 108.
+
+Tests: 23 Python harness tests, 5 agents tests (376 in all), 27 C# harness results, 4 C# Extensions.AI harness tests, and 7 reference tests in each language. ruff, mypy 1.20.2 and 2.5.0, `mypy --strict` on the Python reference, `conformance/fitness.py` and the site build (76 pages, with ADR 0037 and the adoption review log) pass. The API snapshot only adds members.
+
+Qualification: QUALIFY_DX_PENDING
+
+No live model ran, and no money or message moved.
+
+Limits: the harness wires the model and function tools only; MCP and A2A seams and multi-agent hosts are not wired yet. C# discovery runs the host up to its first model request once outside any arm. A group is a reading aid, not a diagnosis.
+
+Next test: reference application B (purchase approval) in both languages. The naive approver overspends after a lost approval reply, the guarded one after a stale budget read, and the enforced one passes, with identical summaries.
+
 ## Resume here
 
-1. Read [AGENTS.md](../AGENTS.md), the [known limitations](known-limitations.md), the [1.0.0 reviews](reviews/1.0.0.md) and the review logs for [1.1](reviews/1.1.0.md), [1.2](reviews/1.2.0.md), [1.3](reviews/1.3.0.md), [1.4](reviews/1.4.0.md), [1.5](reviews/1.5.0.md), [1.6](reviews/1.6.0.md), [1.7](reviews/1.7.0.md), [1.8](reviews/1.8.0.md), [1.9](reviews/1.9.0.md), [1.10](reviews/1.10.0.md), [1.11](reviews/1.11.0.md), [1.12](reviews/1.12.0.md), [1.14](reviews/1.14.0.md), [1.15](reviews/1.15.0.md) and [1.16](reviews/1.16.0.md), and the [2.0 roadmap review](reviews/2.0.0-roadmap.md).
+1. Read [AGENTS.md](../AGENTS.md), the [known limitations](known-limitations.md), the [1.0.0 reviews](reviews/1.0.0.md) and the review logs for [1.1](reviews/1.1.0.md), [1.2](reviews/1.2.0.md), [1.3](reviews/1.3.0.md), [1.4](reviews/1.4.0.md), [1.5](reviews/1.5.0.md), [1.6](reviews/1.6.0.md), [1.7](reviews/1.7.0.md), [1.8](reviews/1.8.0.md), [1.9](reviews/1.9.0.md), [1.10](reviews/1.10.0.md), [1.11](reviews/1.11.0.md), [1.12](reviews/1.12.0.md), [1.14](reviews/1.14.0.md), [1.15](reviews/1.15.0.md) and [1.16](reviews/1.16.0.md), the [adoption review log](reviews/adoption.md), and the [2.0 roadmap review](reviews/2.0.0-roadmap.md).
 2. Run `python scripts/qualify.py` from a virtual environment. Every gate must pass before a commit. If your pip configuration delays new releases (for example `uploaded-prior-to`), set `PIP_CONFIG_FILE` to the null device for the run: the locks pin exact artifacts by hash.
 3. For a [live batch](integrations.md#live-batches), commit first, then use `integrations/agents/live.py` with fresh output per host and deployment. Review the records before adding them to `integrations/agents/results` and regenerate the tables with `integrations/agents/table.py --write README.md docs/integrations.md`.
 4. Pick the next roadmap item and write its exit test first.

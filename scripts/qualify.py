@@ -23,6 +23,7 @@ LINT = [
     "samples",
     "integrations",
     "benchmarks",
+    "reference",
     "scripts",
 ]
 PROJECTS = [

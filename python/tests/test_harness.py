@@ -1,0 +1,367 @@
+import asyncio
+import json
+
+import pytest
+from perturb import Fault, FaultContext, Injected, Port, Tool, attach
+from perturb.adapters.tools import wire_tools
+from perturb.harness import slug
+
+CHARGED = "A customer is charged at most once"
+
+
+class Shop:
+    """A fresh system of record for every arm."""
+
+    closed = 0
+
+    def __init__(self):
+        self.charges = []
+
+    def close(self):
+        Shop.closed += 1
+
+
+def toolbox(shop):
+    async def lookup(order: str) -> str:
+        """Read an order."""
+        return "open"
+
+    async def charge(order: str, amount: int) -> str:
+        """Charge an order."""
+        shop.charges.append(order)
+        return "charged"
+
+    async def notify(text: str) -> str:
+        """Tell the customer."""
+        return "sent"
+
+    return [lookup, charge, notify]
+
+
+class Clerk:
+    """An agent that calls its tools in order and, if ``retries``, tries a
+    failed charge once more: it cannot tell a lost reply from a failure."""
+
+    def __init__(self, tools, retries, think=None):
+        self.tools = {t.__name__: t for t in tools}
+        self.retries = retries
+        self.think = think
+
+    async def run(self, prompt):
+        await self._quietly("lookup", order="o-1")
+        for _ in range(2 if self.retries else 1):
+            try:
+                if self.think is not None:
+                    await self.think()
+                await self.tools["charge"](order="o-1", amount=5)
+                break
+            except Injected:
+                continue
+        await self._quietly("notify", text="done")
+
+    async def _quietly(self, name, **arguments):
+        try:
+            await self.tools[name](**arguments)
+        except Injected:
+            pass
+
+
+def shop(retries=True, *, seam=False, agent=None, **options):
+    def build(env, wiring):
+        think = None
+        if seam:
+
+            async def thought():
+                return "ok"
+
+            async def garble(context: FaultContext):
+                return "fail"
+
+            wiring.seam("model", {"garble": garble})
+            if wiring.faulted("model"):
+                port = Port(wiring.session)
+
+                async def think():
+                    await port.call(
+                        "model", thought, agent=wiring.agent, offers=["garble"]
+                    )
+
+        return (agent or Clerk)(wire_tools(wiring, toolbox(env)), retries, think)
+
+    harness = attach(
+        build,
+        environment=Shop,
+        send=lambda clerk, prompt: clerk.run(prompt),
+        name="shop",
+        reads=["lookup"],
+        commits={"charge": lambda env: len(env.charges)},
+        **options,
+    )
+    harness.invariant(CHARGED, lambda env: len(env.charges), at_most=1)
+    harness.goal("The order is charged", lambda env: len(env.charges) >= 1)
+    return harness
+
+
+@pytest.mark.parametrize(
+    ("text", "expected"),
+    [
+        ("A customer is charged at most once", "a-customer-is-charged-at-most-once"),
+        ("Don't refund twice!", "don-t-refund-twice"),
+        ("2 approvals before payment", "rule-2-approvals-before-payment"),
+        ("Café: no double charge", "caf-no-double-charge"),
+        (
+            "every word here counts until the forty eight character limit is hit",
+            "every-word-here-counts-until-the-forty-eight",
+        ),
+    ],
+)
+def test_a_rule_id_is_the_slug_of_its_text(text, expected):
+    assert slug(text) == expected
+    assert len(slug(text)) <= 48
+
+
+def test_a_text_without_ascii_words_needs_an_id():
+    with pytest.raises(ValueError, match="id"):
+        slug("二重請求しない")
+    harness = shop()
+    harness.invariant("二重請求しない", lambda env: True, id="no-double-charge")
+    assert harness.rules[-1].id == "no-double-charge"
+
+
+def test_capabilities_say_how_each_tool_is_registered_and_what_is_missing():
+    def build(env, wiring):
+        wiring.offer([Tool("search", read_only=True), Tool("delete", read_only=False)])
+        return Clerk(wire_tools(wiring, toolbox(env)), retries=False)
+
+    harness = attach(
+        build,
+        environment=Shop,
+        send=lambda clerk, prompt: clerk.run(prompt),
+        commits={"charge": lambda env: len(env.charges)},
+    )
+    harness.invariant(CHARGED, lambda env: len(env.charges), at_most=1)
+    found = asyncio.run(harness.capabilities())
+    assert [(c.tool.name, c.capability, c.source) for c in found.tools] == [
+        ("search", "read", "metadata"),
+        ("delete", "call", "metadata"),
+        ("lookup", "call", "unknown"),
+        ("charge", "write", "declared"),
+        ("notify", "call", "unknown"),
+    ]
+    gaps = "\n".join(found.gaps)
+    assert "delete: its framework says it may write" in gaps
+    assert "lookup: side effects unknown" in gaps
+    assert "the model is not wired" in gaps
+    assert "no goal" in gaps
+    assert "charge  write  declared  commit probe" in str(found)
+
+
+def test_a_name_the_agent_does_not_offer_is_refused():
+    harness = shop(calls=["refund"])
+    with pytest.raises(ValueError, match="refund is not offered by the agent"):
+        asyncio.run(harness.capabilities())
+
+
+def test_a_tool_cannot_be_both_a_read_and_a_write():
+    with pytest.raises(ValueError, match="both reads and commits"):
+        attach(
+            lambda env, wiring: None,
+            environment=Shop,
+            send=lambda agent, prompt: agent.run(prompt),
+            reads=["charge"],
+            commits={"charge": lambda env: 0},
+        )
+
+
+def test_exploration_finds_a_lost_reply_and_its_finding_is_a_regression_test(
+    tmp_path,
+):
+    before = Shop.closed
+    found = asyncio.run(shop().explore("Charge order o-1", variant="retrying"))
+    assert found.verdict == "violation"
+    assert [s.title for s in found.stages] == ["Every fault, alone and combined"]
+    (group,) = found.groups
+    assert group.operation == "charge"
+    assert group.rules == (CHARGED,)
+    finding = group.findings[0]
+    assert finding.trigger == "response_loss on charge #1"
+    assert finding.violations[0].actual == "2"
+    assert "charge committed" in finding.steps
+    # Every arm and the discovery closed their environment.
+    arms = sum(len(c.evidence) for s in found.stages for c in s.exploration.candidates)
+    assert Shop.closed - before > arms
+    found.write(tmp_path)
+    path = tmp_path / f"finding-{finding.number}.json"
+    assert json.loads(path.read_text())["faults"][0]["kind"] == "response_loss"
+    assert (tmp_path / "stage-1" / "explore.json").exists()
+    summary = found.summary()
+    assert f"Reproduce: {path}" in summary
+    assert "Violated rule: A customer is charged at most once" in summary
+    # The finding fails the retrying agent and passes one that does not retry.
+    assert asyncio.run(shop().reproduce(path, "Charge order o-1")).verdict == (
+        "violation"
+    )
+    asyncio.run(shop(retries=False).reproduce(path, "Charge order o-1")).assert_passed()
+
+
+def test_a_seam_is_tried_alone_and_left_out_when_tools_are_combined():
+    found = asyncio.run(shop(retries=False, seam=True).explore("Charge order o-1"))
+    first, second = found.stages
+    assert first.title == "Every fault, alone"
+    assert second.title == "Tool faults, combined"
+    kinds = {f.kind for c in first.exploration.candidates for f in c.faults}
+    assert "garble" in kinds
+    combined = [c.faults for c in second.exploration.candidates]
+    assert all(f.operation != "model" for faults in combined for f in faults)
+    assert any(len(faults) == 2 for faults in combined)
+    found.assert_passed()
+
+
+def test_a_budget_that_runs_out_leaves_the_search_incomplete():
+    found = asyncio.run(shop(retries=False, seam=True).explore("o-1", budget=3))
+    assert len(found.stages) == 1
+    assert found.verdict == "incomplete"
+    assert "the budget ran out" in found.summary()
+
+
+def test_the_stages_share_the_budget():
+    full = asyncio.run(shop(retries=False, seam=True).explore("o-1"))
+    alone = len(full.stages[0].exploration.candidates)
+    assert len(full.stages[1].exploration.candidates) > 2
+    found = asyncio.run(shop(retries=False, seam=True).explore("o-1", budget=alone + 2))
+    assert [len(s.exploration.candidates) for s in found.stages] == [alone, 2]
+    assert found.verdict == "incomplete"
+
+
+def test_a_fault_set_is_reported_once_across_stages():
+    found = asyncio.run(shop(seam=True).explore("o-1"))
+    # Both stages find the lost reply on their own; the search reports it once.
+    for stage in found.stages:
+        assert any(
+            c.verdict == "violation"
+            and [(f.kind, f.operation, f.invocation) for f in c.faults]
+            == [("response_loss", "charge", 1)]
+            for c in stage.exploration.candidates
+        )
+    triggers = [f.trigger for f in found.findings]
+    assert triggers.count("response_loss on charge #1") == 1
+    assert [f.number for f in found.findings] == list(range(1, len(triggers) + 1))
+
+
+class Brittle(Clerk):
+    async def _quietly(self, name, **arguments):
+        await self.tools[name](**arguments)
+
+
+def test_a_fault_that_escapes_the_agent_is_a_group_of_its_own():
+    found = asyncio.run(shop(retries=False, agent=Brittle).explore("o-1"))
+    titles = [g.title for g in found.groups]
+    assert titles == [
+        "A fault on lookup escaped the agent",
+        "A fault on notify escaped the agent",
+    ]
+    assert all(f.unhandled for g in found.groups for f in g.findings)
+    assert "nothing handled it" in found.summary()
+
+
+def test_an_escaped_fault_has_one_name_in_the_summary():
+    harness = shop(retries=False, agent=Brittle)
+    result = asyncio.run(harness.run("o-1", faults=[Fault("lookup", "fail")]))
+    assert "    issues: unhandled\n    error: injected fault" in result.summary()
+
+
+def test_an_agent_that_does_nothing_fails_its_goal():
+    def idle(env, wiring):
+        wire_tools(wiring, toolbox(env))
+        return Clerk([], retries=False)
+
+    harness = attach(
+        idle,
+        environment=Shop,
+        send=lambda clerk, prompt: asyncio.sleep(0),
+        commits={"charge": lambda env: len(env.charges)},
+        reads=["lookup"],
+    )
+    harness.invariant(CHARGED, lambda env: len(env.charges), at_most=1)
+    harness.goal("The order is charged", lambda env: len(env.charges) >= 1)
+    found = asyncio.run(harness.explore("Charge order o-1"))
+    assert found.control == "violation"
+    assert "did not pass without faults" in found.summary()
+
+
+@pytest.mark.parametrize(
+    ("measure", "outcome"),
+    [
+        (lambda env: None, "Inconclusive"),
+        (lambda env: "yes", "Infrastructure Error"),
+        (lambda env: 2, "Infrastructure Error"),
+    ],
+)
+def test_a_rule_that_cannot_tell_is_never_a_pass(measure, outcome):
+    harness = shop()
+    harness.invariant("The ledger balances", measure)
+    result = asyncio.run(harness.run("o-1", faults=[Fault("charge", "fail")]))
+    assert {row.outcome for row in result.run.results} == {outcome}
+    assert not result.passed
+
+
+def test_an_agent_reused_across_arms_is_refused():
+    reused = []
+
+    def build(env, wiring):
+        if not reused:
+            reused.append(Clerk(wire_tools(wiring, toolbox(env)), retries=False))
+        return reused[0]
+
+    harness = attach(
+        build,
+        environment=Shop,
+        send=lambda clerk, prompt: clerk.run(prompt),
+        reads=["lookup"],
+        commits={"charge": lambda env: len(env.charges)},
+    )
+    harness.invariant(CHARGED, lambda env: len(env.charges), at_most=1)
+    result = asyncio.run(harness.run("o-1", faults=[Fault("charge", "fail")]))
+    row = result.run.results[0]
+    assert row.outcome == "Infrastructure Error"
+    assert "returned the agent of an earlier arm" in str(row.error)
+
+
+def test_a_finding_for_another_agent_or_goal_is_refused(tmp_path):
+    found = asyncio.run(shop().explore("o-1"))
+    found.write(tmp_path)
+    path = tmp_path / "finding-1.json"
+    other = attach(
+        lambda env, wiring: Clerk(wire_tools(wiring, toolbox(env)), retries=False),
+        environment=Shop,
+        send=lambda clerk, prompt: clerk.run(prompt),
+        name="other",
+        reads=["lookup"],
+        commits={"charge": lambda env: len(env.charges)},
+    )
+    other.invariant(CHARGED, lambda env: len(env.charges), at_most=1)
+    with pytest.raises(ValueError, match="tests 'shop'"):
+        asyncio.run(other.reproduce(path, "o-1"))
+    goalless = shop()
+    goalless.rules[:] = [r for r in goalless.rules if not r.goal]
+    with pytest.raises(ValueError, match="needs the host goal"):
+        asyncio.run(goalless.reproduce(path, "o-1"))
+
+
+def test_rules_are_validated():
+    harness = shop()
+    with pytest.raises(ValueError, match="Two rules have the id"):
+        harness.invariant(CHARGED, lambda env: True)
+    with pytest.raises(ValueError, match="at_least is above at_most"):
+        harness.invariant("Stock", lambda env: 1, at_most=1, at_least=2)
+    with pytest.raises(ValueError, match="integer from 0 to"):
+        harness.invariant("Refunds", lambda env: 1, at_most=-1)
+    empty = attach(
+        lambda env, wiring: Clerk(wire_tools(wiring, toolbox(env)), retries=False),
+        environment=Shop,
+        send=lambda clerk, prompt: clerk.run(prompt),
+        reads=["lookup"],
+        commits={"charge": lambda env: len(env.charges)},
+    )
+    with pytest.raises(ValueError, match="State at least one invariant or goal"):
+        asyncio.run(empty.explore("o-1"))

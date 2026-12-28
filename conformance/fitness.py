@@ -23,6 +23,7 @@ ADAPTERS = {
     "tools": set(),
     "transport": set(),
     "pytest_plugin": {"pytest"},
+    "scripted": set(),
 }
 
 
@@ -182,7 +183,7 @@ def py_adapters():
     return api
 
 
-CORE = {"engine", "model", "reporting"}
+CORE = {"engine", "harness", "model", "reporting"}
 
 
 # Published .NET adapter packages and the only vendor packages each may use.
@@ -198,6 +199,8 @@ def dotnet_layers():
     adapter_groups = {
         "FaultHttpHandler.cs": "http",
         "ModelResponses.cs": "http",
+        "ModelWiring.cs": "http",
+        "ScriptedModel.cs": "scripted",
         "McpTools.cs": "mcp",
         "McpWireHandler.cs": "mcp",
         "A2AWireHandler.cs": "a2a",

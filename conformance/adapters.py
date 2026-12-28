@@ -11,7 +11,7 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 
 from jsonschema import Draft202012Validator
-from mutations import check_adapters, check_http_dotnet
+from mutations import check_adapters, check_chat_dotnet, check_http_dotnet
 from perturb import SemanticRun
 from perturb.reporting import exit_code, read_record, report
 from referencing import Registry, Resource
@@ -209,6 +209,68 @@ def adapter_tests(tests, output):
         )
 
 
+def reference(python):
+    """The reference application's Perturb tests in both languages, the Python
+    ones with ``python``, an interpreter with the agents' locked stack. The
+    applications do not use Perturb; each language's tests must find the same
+    groups and print the summaries in reference/support/expected."""
+    support = ROOT / "reference/support"
+    paths = os.pathsep.join(str(support / "python" / p) for p in ("", "tests"))
+    env = {**os.environ, "PYTHONPATH": paths, "MYPYPATH": paths}
+    subprocess.run(
+        [
+            python,
+            "-m",
+            "mypy",
+            "--config-file",
+            ROOT / "python/pyproject.toml",
+            "--strict",
+            support / "python",
+        ],
+        env=env,
+        check=True,
+    )
+    subprocess.run(
+        [
+            python,
+            "-B",
+            "-m",
+            "pytest",
+            "-q",
+            "-p",
+            "no:cacheprovider",
+            "--rootdir",
+            support / "python",
+            support / "python/tests",
+        ],
+        env=env,
+        check=True,
+        timeout=900,
+    )
+    tests = support / "dotnet/TelcoSupport.Tests"
+    subprocess.run(["dotnet", "restore", tests, "--locked-mode"], check=True)
+    for project in (
+        support / "dotnet/TelcoSupport/TelcoSupport.csproj",
+        tests / "TelcoSupport.Tests.csproj",
+    ):
+        subprocess.run(
+            [
+                "dotnet",
+                "format",
+                project,
+                "whitespace",
+                "--verify-no-changes",
+                "--no-restore",
+            ],
+            check=True,
+        )
+    subprocess.run(
+        ["dotnet", "test", tests, "-c", "Release", "--no-restore"],
+        check=True,
+        timeout=900,
+    )
+
+
 def agents():
     """LLM agent hosts over the real SDK stacks, with the scripted offline model.
 
@@ -289,6 +351,8 @@ def agents():
         check_adapters(venvs["agents"])
         adapter_tests(tests, OUT / "proposals")
         check_http_dotnet()
+        check_chat_dotnet()
+        reference(venvs["agents"])
         commands = {
             host: [
                 *(

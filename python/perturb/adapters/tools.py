@@ -18,11 +18,34 @@ from collections.abc import Awaitable, Callable, Iterable, Mapping
 from typing import Any
 
 from ..engine import ExperimentStopped, Port, Receipt, Session
+from ..harness import Tool as Offered
+from ..harness import Wiring
 from ..model import label
 
 Probe = Callable[[], object]
 Fixture = Callable[[str, Mapping[str, Any]], object]
 Tool = Callable[..., Awaitable[Any]]
+
+
+def wire_tools(wiring: Wiring[Any], functions: Iterable[Tool]) -> list[Tool]:
+    """Offer plain async tool functions to a harness arm and return them wired
+    through it with :func:`instrument`, with their names, signatures and
+    docstrings, for frameworks that build tools from functions. The arm's commit
+    probes and stale fixtures apply. While the harness discovers the agent, the
+    tools are the functions themselves."""
+    functions = list(functions)
+    wiring.offer(
+        Offered(getattr(f, "__name__", ""), inspect.getdoc(f) or "") for f in functions
+    )
+    if wiring.discovering:
+        return functions
+    return instrument(
+        wiring.session,
+        functions,
+        commits=wiring.probes(),
+        fixtures=wiring.fixtures(),
+        agent=wiring.agent,
+    )
 
 
 def instrument(

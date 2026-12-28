@@ -3,11 +3,16 @@ using System.Runtime.CompilerServices;
 using Perturb;
 using Perturb.Extensions.AI;
 
-// Each published assembly may reference only the runtime, the core and its own vendor.
+// Each published assembly may reference only the runtime, the core and its own vendor. The extension also names
+// Microsoft.Extensions.Logging.Abstractions, a dependency of Microsoft.Extensions.AI itself, because it derives
+// from FunctionInvokingChatClient, whose only constructor takes an ILoggerFactory (ADR 0037); its package
+// references stay Microsoft.Extensions.AI alone.
 var assemblies = new (Assembly Assembly, string[] Allowed)[]
 {
     (typeof(Runner).Assembly, []),
-    (typeof(PerturbTools).Assembly, ["Perturb", "Microsoft.Extensions.AI", "Microsoft.Extensions.AI.Abstractions"]),
+    (typeof(PerturbTools).Assembly,
+        ["Perturb", "Microsoft.Extensions.AI", "Microsoft.Extensions.AI.Abstractions",
+            "Microsoft.Extensions.Logging.Abstractions"]),
 };
 var lines = new List<string>();
 foreach (var (assembly, allowed) in assemblies)

@@ -1,0 +1,29 @@
+Perturb found 3 findings in support (guarded), in 1 group.
+
+Group 1: A request changes the plan at most once, after a fault on get_change_status
+Finding 1: response_loss on change_plan #1; fail on get_change_status #1
+  Violated rule: A request changes the plan at most once
+    expected at most 1, actual 2
+  Failed 1 of 1 treatments.
+  Observed in the treatment:
+    1. verify_identity committed
+    2. get_current_plan called
+    3. check_eligibility called
+    4. change_plan committed
+    5. Perturb: change_plan lost its reply after it committed
+    6. get_change_status called
+    7. Perturb: get_change_status failed before it ran
+    8. change_plan committed
+    9. send_confirmation committed
+  Reproduce: finding-1.json
+  Hints, not proven by the run:
+    - A write committed but its reply was lost. If the agent wrote again, look at idempotency keys and at whether it reads the system of record before it retries.
+    - A call failed. Look at the agent's error handling and at the work it did before the failure.
+  The same rules broke in:
+    Finding 2: response_loss on change_plan #1; timeout on get_change_status #1
+    Finding 3: response_loss on change_plan #1; replace on get_change_status #1
+
+Findings that break the same rules after a fault at the same operation are grouped; a group may still have more than one cause.
+
+Every fault, alone: 55 candidates of up to 1 fault; complete.
+Tool faults, combined: 113 candidates of up to 2 faults; complete.

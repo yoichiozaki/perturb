@@ -99,6 +99,18 @@ Proposed after the [fault model review](docs/reviews/1.9.0.md#fault-model-review
 3. **Bound time and shared failures.** Model one outage shared by two dependencies, an unaffected third dependency and recovery. Prove scope, release, cancellation and fresh state in the next arm. Do not equate virtual time with elapsed service latency.
 4. **Report the search boundary.** Find the same-site redelivery plus lost-key violation, show both single-fault controls, and report effects omitted because of incompatibility, variation or budget. Label the searched space explicitly, not as all possible errors.
 
+## Adoption — attach the agent you already have
+
+A team should reach its first useful finding on an agent it already runs without rewriting the agent: attach the production factory, state the business rules over the system of record, let Perturb explore, and read grouped findings that reproduce as regression tests ([ADR 0037](docs/adr/0037-attach-an-existing-agent.md)). Each step ships in both SDKs with identical output.
+
+1. **The vertical slice (done).** `attach` / `Harness.Attach`, invariants and goals, capability reports, a staged search with grouped findings, `reproduce`, the Agent Framework wiring in both languages, a scripted model, and reference application A ([`reference/support`](reference/support)), a support agent with naive, guarded and enforced policies whose summaries match byte for byte across the languages.
+2. **Reference application B: purchase approval.** Spending limits, an approver as a second agent, and a budget that a lost reply or a stale read can overspend.
+3. **Reports where developers look.** A command that explores an attached agent, JUnit output, a GitHub Actions example that fails a pull request on a new finding, and the HTML report for a search.
+4. **Brownfield measurement.** Attach an agent written without Perturb in mind and measure the lines added, the time to the first finding and what ordinary tests missed.
+5. **Reference applications C and D.** A retrieval-augmented support agent and a multi-agent workflow, through the MCP and A2A seams.
+
+**Next acceptance test:** reference application B in both languages, where the naive approver overspends the budget after a lost approval reply, the guarded one still does after a stale budget read, and the enforced one passes, with summaries identical across the languages.
+
 ## 2.0.0 — Proof, not agreement
 
 Planned from three independent architecture reviews ([synthesis](docs/reviews/2.0.0-roadmap.md)); contract strategy in [ADR 0020](docs/adr/0020-road-to-2.md). Epic: [#31](https://github.com/yoichiozaki/perturb/issues/31).

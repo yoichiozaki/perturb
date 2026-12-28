@@ -1,0 +1,17 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <IsTestProject>true</IsTestProject>
+  </PropertyGroup>
+  <ItemGroup>
+    <PackageReference Include="Microsoft.NET.Test.Sdk" Version="17.14.1" />
+    <PackageReference Include="xunit" Version="2.9.3" />
+    <PackageReference Include="xunit.runner.visualstudio" Version="3.1.5" PrivateAssets="all" />
+    <PackageReference Include="Microsoft.Agents.AI.OpenAI" Version="1.29.0" />
+    <ProjectReference Include="..\TelcoSupport\TelcoSupport.csproj" />
+    <ProjectReference Include="..\..\..\..\dotnet\Perturb.Extensions.AI\Perturb.Extensions.AI.csproj" />
+  </ItemGroup>
+  <ItemGroup>
+    <!-- The summaries that the Python reference tests compare against too. -->
+    <None Include="..\..\expected\*.txt" LinkBase="expected" CopyToOutputDirectory="PreserveNewest" />
+  </ItemGroup>
+</Project>

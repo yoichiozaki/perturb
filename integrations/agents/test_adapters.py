@@ -14,7 +14,7 @@ import httpx2
 import openai
 import pytest
 from agent_framework import Agent
-from agent_framework.openai import OpenAIChatCompletionClient
+from agent_framework.openai import OpenAIChatClient, OpenAIChatCompletionClient
 from perturb import (
     Check,
     Experiment,
@@ -33,13 +33,16 @@ from perturb import (
 from perturb.adapters.a2a import INTERVENTIONS as A2A
 from perturb.adapters.a2a import WireTransport as A2AWireTransport
 from perturb.adapters.agent_framework import PerturbMiddleware
+from perturb.adapters.agent_framework import attach as attach_agent
 from perturb.adapters.mcp import INTERVENTIONS as WIRE
 from perturb.adapters.mcp import WireTransport
+from perturb.adapters.scripted import ScriptedModel, ToolCall, Turn
 from perturb.adapters.transport import (
     INTERVENTIONS,
     PROPOSAL_INTERVENTIONS,
     FaultTransport,
     ProposalSwap,
+    wire_model,
 )
 from perturb.model import V3
 from perturb.reporting import read_record, report
@@ -2912,3 +2915,164 @@ def test_wave3_probe_latching_sse_utf8_gzip_stream_cleanup_and_a2a_url_parity():
     )
     assert mcp_res.verdict == "passed"
     assert len(mcp_sent) == 1  # control sent once; treatment sent zero times.
+
+
+# The harness attached to an Agent Framework agent as production builds it (ADR
+# 0037): the model client on wiring.model, the tools read from the agent, and the
+# scripted model behind the real OpenAI SDK. The same cases as HarnessTests in
+# Perturb.Extensions.AI.Tests.
+
+ONCE = "A plan is changed at most once"
+
+
+class Plans:
+    def __init__(self) -> None:
+        self.changes: list[str] = []
+        self.clients: list[openai.AsyncOpenAI] = []
+
+    async def aclose(self) -> None:
+        for client in self.clients:
+            await client.close()
+
+
+def naive(turn: Turn) -> ToolCall | str:
+    # Read the plan, change it, and try the change once more if the tool reported
+    # an error: the agent cannot tell a lost reply from a failure.
+    if "refund" in turn.tools and turn.called("refund") == 0:
+        return ToolCall("refund")
+    if turn.called("get_plan") == 0:
+        return ToolCall("get_plan", {"customer": "c-1"})
+    changes = turn.called("change_plan")
+    failed = turn.last is not None and turn.last[1].startswith("Error")
+    if changes == 0 or (changes == 1 and failed):
+        return ToolCall("change_plan", {"customer": "c-1", "plan": "max"})
+    return "Your plan is changed."
+
+
+def plans(api, models=None, late=False):
+    def build(env, wiring):
+        model = ScriptedModel(naive)
+        if models is not None:
+            models.append(model)
+        client = openai.AsyncOpenAI(
+            base_url="https://scripted.invalid/v1",
+            api_key="offline",
+            max_retries=0,
+            http_client=httpx2.AsyncClient(transport=wire_model(wiring, model)),
+        )
+        env.clients.append(client)
+        kind = OpenAIChatCompletionClient if api == "chat" else OpenAIChatClient
+
+        async def get_plan(customer: str) -> str:
+            """Read the customer's plan."""
+            return "basic"
+
+        async def change_plan(customer: str, plan: str) -> str:
+            """Change the customer's plan."""
+            env.changes.append(plan)
+            return "changed"
+
+        async def refund() -> str:
+            """Refund the customer."""
+            return "refunded"
+
+        tools = [get_plan, change_plan]
+        # A tool the agent adds after discovery would run unobserved.
+        if late and not wiring.discovering:
+            tools.append(refund)
+        return Agent(kind("m", async_client=client), "You change plans.", tools=tools)
+
+    harness = attach_agent(
+        build,
+        environment=Plans,
+        name="plans",
+        reads=["get_plan"],
+        commits={"change_plan": lambda env: len(env.changes)},
+    )
+    harness.invariant(ONCE, lambda env: len(env.changes), at_most=1)
+    harness.goal("The plan is changed", lambda env: len(env.changes) >= 1)
+    return harness
+
+
+def test_harness_discovery_reads_the_agents_tools_without_reaching_the_model():
+    models = []
+    found = asyncio.run(plans("chat", models).capabilities())
+    assert [(c.tool.name, c.capability) for c in found.tools] == [
+        ("get_plan", "read"),
+        ("change_plan", "write"),
+    ]
+    read = found.tools[0].tool
+    assert read.description == "Read the customer's plan."
+    assert "customer" in read.parameters["properties"]
+    assert found.seams == ("model",)
+    assert not any("model" in gap for gap in found.gaps)
+    (model,) = models
+    assert model.requests == 0
+
+
+@pytest.mark.parametrize("api", ["chat", "responses"])
+def test_harness_exploration_through_the_framework_finds_the_lost_reply(api):
+    found = asyncio.run(plans(api).explore("Move c-1 to max"))
+    assert found.verdict == "violation"
+    assert [s.title for s in found.stages] == [
+        "Every fault, alone",
+        "Tool faults, combined",
+    ]
+    group = found.groups[0]
+    assert group.title == f"{ONCE}, after a fault on change_plan"
+    assert group.findings[0].trigger == "response_loss on change_plan #1"
+    assert "change_plan committed" in group.findings[0].steps
+    # The model's own faults run alone; when tool faults are combined the model
+    # passes through unobserved.
+    first, second = (s.exploration for s in found.stages)
+    assert "malformed_arguments" in {f.kind for c in first.candidates for f in c.faults}
+    assert not any(
+        e.name == "model"
+        for c in second.candidates
+        for r in c.evidence
+        for e in r.events
+    )
+    assert any(len(c.faults) == 2 for c in second.candidates)
+    assert second.complete
+    assert all(c.verdict != "incomplete" for c in second.candidates)
+
+
+def test_harness_a_tool_not_offered_when_discovered_ends_the_arm():
+    result = asyncio.run(
+        plans("chat", late=True).run(
+            "Move c-1 to max", faults=[Fault("get_plan", "fail")]
+        )
+    )
+    assert {row.outcome for row in result.run.results} == {"Infrastructure Error"}
+
+
+def test_harness_scripted_model_reads_a_json_string_result_as_the_string():
+    seen = []
+
+    def script(turn: Turn) -> str:
+        seen.append(turn.results)
+        return "ok"
+
+    call = {
+        "id": "c1",
+        "type": "function",
+        "function": {"name": "t", "arguments": "{}"},
+    }
+    for content, text in [
+        ('"verified"', "verified"),
+        ("verified", "verified"),
+        ('{"plan": "basic"}', '{"plan": "basic"}'),
+        ('"unterminated', '"unterminated'),
+    ]:
+        messages = [
+            {"role": "user", "content": "x"},
+            {"role": "assistant", "content": None, "tool_calls": [call]},
+            {"role": "tool", "tool_call_id": "c1", "content": content},
+        ]
+        request = httpx2.Request(
+            "POST",
+            "https://scripted.invalid/v1/chat/completions",
+            json={"messages": messages},
+        )
+        asyncio.run(ScriptedModel(script).handle_async_request(request))
+        assert seen.pop() == (("t", text),)

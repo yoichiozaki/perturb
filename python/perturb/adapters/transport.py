@@ -12,11 +12,23 @@ import json
 from collections.abc import Callable, Mapping
 from contextvars import ContextVar
 from types import TracebackType
-from typing import Any, Generic, Literal, NamedTuple, Protocol, TypeVar, cast
+from typing import (
+    TYPE_CHECKING,
+    Any,
+    Generic,
+    Literal,
+    NamedTuple,
+    Protocol,
+    TypeVar,
+    cast,
+)
 
 from ..engine import FaultContext, Injected, Intervention, Port, Session, phased
 from ..evidence import Fact, Tape
 from ..model import decode, integer, label
+
+if TYPE_CHECKING:
+    from ..harness import Wiring
 
 STATUS: Mapping[str, int] = {
     "fail": 500,
@@ -473,6 +485,30 @@ class FaultTransport(Generic[Req, Resp]):
                 extensions=real.extensions,
             ),
         )
+
+
+def wire_model(
+    wiring: Wiring[Any],
+    inner: AsyncTransport[Req, Resp],
+    *,
+    operation: str = "model",
+) -> AsyncTransport[Req, Resp]:
+    """Wrap the async httpx or httpx2 transport that reaches the model, so the
+    model's requests are the ``operation`` call of a harness arm and the HTTP
+    faults of :class:`FaultTransport` apply; a real error records the
+    ``provider_error`` note. Build the model client on the returned transport.
+    While the harness discovers the agent, and in a search stage that leaves the
+    model out, the transport is ``inner`` itself."""
+    wiring.seam(operation, INTERVENTIONS)
+    if not wiring.faulted(operation):
+        return inner
+    return FaultTransport(
+        wiring.session,
+        inner,
+        operation=operation,
+        agent=wiring.agent,
+        error_note="provider_error",
+    )
 
 
 def _library(request: object) -> Any:

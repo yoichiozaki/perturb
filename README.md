@@ -168,6 +168,61 @@ The search rediscovers the hand-written experiment, a lost reply after the first
 
 `fail`, `timeout` and `response_loss` go on every call they can affect, `defer` on every call made inside a gather, and `cut`, `truncate`, `malformed_arguments`, `content_filter` and `prompt_filter` on every model request through the HTTP adapters; every other fault in the definition, such as a `replace` value, keeps its own operation. So [`experiments/explore/cart.json`](experiments/explore/cart.json), which writes down no `defer`, still finds the lost update ([ADR 0012](docs/adr/0012-exploring-cuts-and-orders.md)). Supersets of a finding never run, so each finding is minimal; `--depth` (default 2) bounds the faults per candidate and `--budget` (default 256) the runs. Explore with safety rules: liveness rules such as "a refund happens" fail under every fault that rightly ends in a handoff, so [`experiments/refund.json`](experiments/refund.json) explored as is reports 14 findings on the fixed agent. An agent whose model varies between trials is explored only at the calls every trial made; the report lists the others, and each candidate counts the trials in which it passed, failed or missed its fault, so a finding that fails in 1 of 3 trials says so ([ADR 0010](docs/adr/0010-exploring-agents-that-vary.md)). The [SDK guide](docs/api.md#explore-faults) covers the API and the rules.
 
+## Attach the agent you already have
+
+You do not need to rewrite an agent for Perturb. Give the harness the factory that production uses to build the agent, a function that builds a fresh system of record, and the request handler; then state your business rules as measures of that system of record. Perturb builds a new environment and agent for every arm, finds the tools the agent offers, runs the request once without faults, and then tries every fault alone and then combinations of tool faults. It reports each minimal set of faults that broke a rule, grouped by rule and operation, with the steps it observed and a definition that reproduces it.
+
+```mermaid
+flowchart LR
+    subgraph before["Before: an experiment written for Perturb"]
+        direction TB
+        b1["Wrap each tool call in session.write"] --> b2["Name every operation"] --> b3["Write checks in the definition language"]
+    end
+    subgraph after["After: attach the production agent"]
+        direction TB
+        a1["Production factory, environment, request handler"] --> a2["Invariants and goals over the system of record"] --> a3["explore(): grouped findings, each a regression test"]
+    end
+    before ~~~ after
+```
+
+[`reference/support`](reference/support) is a telecom support agent on Microsoft Agent Framework, written once in Python and once in C#, with three policies. The application imports nothing from Perturb; [its tests](reference/support/python/tests/test_support.py) attach it, in outline:
+
+```python
+from perturb.adapters.agent_framework import attach
+from perturb.adapters.transport import wire_model
+
+def build(env, wiring):  # the production factory, with the model's transport wired
+    transport = wire_model(wiring, httpx2.AsyncHTTPTransport())
+    sdk = openai.AsyncOpenAI(http_client=httpx2.AsyncClient(transport=transport))
+    return create_support_agent(OpenAIChatCompletionClient("gpt", async_client=sdk), env.crm, policy)
+
+harness = attach(
+    build,
+    environment=Environment,
+    send=lambda agent, prompt: handle(agent, prompt, policy),
+    reads=["get_customer", "get_current_plan", "check_eligibility"],
+    commits={tool: lambda env: len(env.crm.audit) for tool in ("verify_identity", "change_plan", "send_confirmation")},
+)
+harness.invariant("A request changes the plan at most once", lambda env: env.crm.changes("cust-1"), at_most=1)
+harness.goal("The plan changes to Unlimited", lambda env: env.crm.customer("cust-1").plan == "unlimited")
+search = await harness.explore("Please move me to the Unlimited plan.")
+print(search.summary())
+search.write("perturb-findings")  # finding-N.json: rerun with harness.reproduce(...)
+```
+
+In C#, the factory wires the handler and the chat client with `wiring.Model(handler)` and `wiring.Chat(client)` and passes them to `Harness.Attach`. With a scripted model, the naive policy's summary begins as below, and both languages print [the same summary](reference/support/expected/naive.txt), byte for byte:
+
+```text
+Perturb found 17 findings in support (naive), in 4 groups.
+
+Group 1: A request changes the plan at most once, after a fault on change_plan
+Finding 1: response_loss on change_plan #1
+  Violated rule: A request changes the plan at most once
+    expected at most 1, actual 2
+```
+
+The guarded policy, which only tells the model to check the change's status before retrying, still has 3 findings; the enforced policy, which keeps the rules in code, has none. [Attach an existing agent](docs/api.md#attach-an-existing-agent) describes the API, and [ADR 0037](docs/adr/0037-attach-an-existing-agent.md) the design.
+
 ## Put your own agent under test
 
 This complete example puts a small agent under the same experiment. Only the core package is needed. A ledger stands in for the payment system; your scenario would call your real agent and read your system of record.

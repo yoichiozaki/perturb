@@ -75,9 +75,13 @@ public static class PerturbTools
         if (missing.Length > 0)
             throw new ArgumentException($"Provide a commit probe for {string.Join(", ", missing)}.", nameof(commits));
         var port = new Port(trial);
-        return list.Select(tool => (AIFunction)new PerturbFunction(port, tool, trial.Operations[tool.Name],
-            commits.GetValueOrDefault(tool.Name), fixtures.GetValueOrDefault(tool.Name), agent)).ToArray();
+        return list.Select(tool => Wrap(port, tool, trial.Operations[tool.Name], commits.GetValueOrDefault(tool.Name),
+            fixtures.GetValueOrDefault(tool.Name), agent)).ToArray();
     }
+
+    // One tool through the port; a write needs its probe.
+    internal static AIFunction Wrap(Port port, AIFunction tool, OperationKind kind, CommitProbe? probe,
+        ToolFixture? fixture, string agent) => new PerturbFunction(port, tool, kind, probe, fixture, agent);
 
     private sealed class PerturbFunction(Port port, AIFunction inner, OperationKind kind, CommitProbe? probe,
         ToolFixture? fixture, string agent) : DelegatingAIFunction(inner)

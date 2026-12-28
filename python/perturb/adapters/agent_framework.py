@@ -4,16 +4,98 @@ from __future__ import annotations
 
 import asyncio
 import inspect
-from collections.abc import Awaitable, Callable, Mapping
-from typing import Any
+from collections.abc import Awaitable, Callable, Iterable, Mapping
+from typing import Any, TypeVar
 
-from agent_framework import FunctionInvocationContext, FunctionMiddleware, FunctionTool
+from agent_framework import (
+    Agent,
+    FunctionInvocationContext,
+    FunctionMiddleware,
+    FunctionTool,
+)
 
 from ..engine import ExperimentStopped, Port, Receipt, Session
+from ..harness import Factory, Harness, Tool, Wiring
+from ..harness import attach as _attach
 from ..model import label
 
 Probe = Callable[[], object]
 Fixture = Callable[[str, Mapping[str, Any]], object]
+EnvT = TypeVar("EnvT")
+AgentT = TypeVar("AgentT", bound=Agent)
+
+
+def attach(
+    agent: Factory[EnvT, AgentT],
+    *,
+    environment: Callable[[], object],
+    send: Callable[[AgentT, str], Awaitable[object]] | None = None,
+    name: str = "agent",
+    reads: Iterable[str] = (),
+    commits: Mapping[str, Callable[[EnvT], object]] | None = None,
+    stale: Mapping[str, Callable[[EnvT, Mapping[str, Any]], object]] | None = None,
+    calls: Iterable[str] = (),
+    trials: int = 1,
+    seed: int = 0,
+    max_calls: int = 64,
+    deadline_ms: int = 300_000,
+) -> Harness[EnvT, AgentT]:
+    """Attach Perturb to an Agent Framework agent that production code builds.
+
+    ``agent(environment, wiring)`` builds the agent, with its model client on
+    ``wire_model(wiring, transport)`` from :mod:`perturb.adapters.transport`. The
+    harness reads the function tools the agent
+    offers, adds a :class:`PerturbMiddleware` to ``agent.middleware`` in each arm,
+    and runs ``send(agent, prompt)``, by default ``agent.run(prompt)``, such as
+    the production host's own request handler; the agent's code is not changed.
+    See :func:`perturb.attach` for the other arguments."""
+    return _attach(
+        agent,
+        environment=environment,
+        send=send or _send,
+        instrument=_instrument,
+        name=name,
+        framework="Microsoft Agent Framework",
+        reads=reads,
+        commits=commits,
+        stale=stale,
+        calls=calls,
+        trials=trials,
+        seed=seed,
+        max_calls=max_calls,
+        deadline_ms=deadline_ms,
+    )
+
+
+async def _send(agent: Agent, prompt: str) -> object:
+    return (await agent.run(prompt)).text
+
+
+def _instrument(agent: Agent, wiring: Wiring[Any]) -> None:
+    if not isinstance(agent, Agent):
+        raise TypeError(
+            f"The factory must return an agent_framework.Agent, not {type(agent).__name__}"
+        )
+    if agent.mcp_tools:
+        raise ValueError(
+            "An MCP server's tools are known only once it connects; give the agent "
+            "the server's tools as function tools, or use perturb.adapters.mcp"
+        )
+    tools = [
+        t
+        for t in agent.default_options.get("tools") or []
+        if isinstance(t, FunctionTool)
+    ]
+    wiring.offer(Tool(t.name, t.description or "", t.parameters()) for t in tools)
+    if wiring.discovering:
+        return
+    middleware = PerturbMiddleware(
+        wiring.session,
+        commits=wiring.probes(),
+        fixtures=wiring.fixtures(),
+        agent=wiring.agent,
+    )
+    agent.middleware = [*(agent.middleware or []), middleware]
 
 
 class PerturbMiddleware(FunctionMiddleware):
