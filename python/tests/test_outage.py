@@ -272,7 +272,10 @@ def test_a_delay_advances_virtual_time_without_waiting():
     short = [{"kind": "delay", "operation": "read", "ms": 200}]
     began = time.monotonic()
     untimed = _go(_plan(short, None), workload)
-    assert time.monotonic() - began >= 0.2
+    # asyncio runs a timer up to one clock resolution early: about 16 ms on
+    # Windows, where a 200 ms delay measured 187 ms in CI.
+    early = time.get_clock_info("monotonic").resolution
+    assert time.monotonic() - began >= 0.2 - early
     assert untimed.results[1].metrics == {"now": 200}
     assert all(e.time is None for e in untimed.results[1].events)
 

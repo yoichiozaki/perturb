@@ -27,6 +27,7 @@ jobs:
         # of them in mutation testing.
         job:
           - checks
+          - compare
           - mutations-python
           - mutations-dotnet-1
           - mutations-dotnet-2
@@ -66,7 +67,7 @@ jobs:
         if: matrix.job == 'checks'
         run: python -c "import hashlib, pathlib; [print(hashlib.sha256(p.read_bytes()).hexdigest(), p.name) for p in sorted(pathlib.Path('dist').iterdir())]"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        if: always() && (matrix.job == 'checks' || startsWith(matrix.job, 'adapter-'))
+        if: always() && (contains(fromJSON('["checks", "compare"]'), matrix.job) || startsWith(matrix.job, 'adapter-'))
         with:
           name: perturb-${{ matrix.os }}-${{ matrix.job }}
           retention-days: 7

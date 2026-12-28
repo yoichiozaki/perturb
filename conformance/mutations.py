@@ -204,6 +204,11 @@ def _shard(text):
 JOBS = _jobs(os.environ.get("PERTURB_JOBS", "1"))
 SHARD = (1, 1)
 PRINTING = threading.Lock()
+# Options of every Python mutation run. Workers share the checkout, so none
+# writes pytest's cache there; conformance/loopback.py, copied into each
+# scratch tree, keeps side-by-side workers from using up Windows' loopback
+# ports; a test that hangs prints every thread's stack before the run times out.
+PYTEST = ["-p", "no:cacheprovider", "-p", "loopback", "-o", "faulthandler_timeout=60"]
 
 
 def say(*parts):
@@ -236,7 +241,15 @@ def _mutate(name: str, cases: list[Any], worker: Worker) -> None:
                         case = next(pending, None)
                     if case is None:
                         return
-                    say("Rejected mutation:", trial(case))
+                    try:
+                        old = trial(case)
+                    except BaseException as error:
+                        error.add_note(f"{name} mutation: {case!r:.600}")
+                        if isinstance(error, subprocess.TimeoutExpired):
+                            tail = (error.stderr or b"")[-6000:]
+                            error.add_note(tail.decode("utf-8", "replace"))
+                        raise
+                    say("Rejected mutation:", old)
         except BaseException as error:  # reported below, from the calling thread
             errors.append(error)
 
@@ -660,10 +673,20 @@ def check():
                 package,
                 ignore=shutil.ignore_patterns("__pycache__"),
             )
+            shutil.copy(ROOT / "conformance/loopback.py", scratch)
 
             def verify(*options):
                 return subprocess.run(
-                    [sys.executable, "-B", "-m", "pytest", "-q", *options, *tests],
+                    [
+                        sys.executable,
+                        "-B",
+                        "-m",
+                        "pytest",
+                        "-q",
+                        *PYTEST,
+                        *options,
+                        *tests,
+                    ],
                     cwd=scratch,
                     env={**os.environ, "PYTHONPATH": scratch},
                     capture_output=True,
@@ -1044,6 +1067,7 @@ def check_adapters(python):
                 package,
                 ignore=shutil.ignore_patterns("__pycache__"),
             )
+            shutil.copy(ROOT / "conformance/loopback.py", scratch)
             env = {**os.environ, "PYTHONPATH": scratch}
             found = subprocess.run(
                 [python, "-B", "-c", "import perturb; print(perturb.__file__)"],
@@ -1064,8 +1088,7 @@ def check_adapters(python):
                         "-m",
                         "pytest",
                         "-q",
-                        "-p",
-                        "no:cacheprovider",
+                        *PYTEST,
                         # Otherwise the root is the folder that holds both the
                         # scratch copy and the checkout, often the temporary
                         # folder, and collection fails when another process

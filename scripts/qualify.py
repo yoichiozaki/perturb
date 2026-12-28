@@ -47,6 +47,7 @@ WHEEL = [PY, "-m", "build", "--wheel", "--no-isolation", "--outdir", "dist", "py
 # scripts/workflows.py requires the CI matrix to list exactly these jobs.
 JOBS = {
     "checks": ("checks", None),
+    "compare": ("compare", None),
     "mutations-python": ("mutations-python", None),
     **{f"mutations-dotnet-{k}": ("mutations-dotnet", f"{k}/4") for k in range(1, 5)},
     "adapter-hosts": ("adapter-hosts", None),
@@ -139,8 +140,8 @@ def gates(job=None):
         "Release",
         "--no-restore",
     ]
-    yield [PY, "conformance/compare.py"]
     if group is None:
+        yield [PY, "conformance/compare.py"]
         yield [PY, "conformance/mutations.py"]
     # The memory, latency and leak budgets in miniature; run hours-long soaks with
     # --seconds on a quiet machine (docs/measurement.md).
@@ -185,7 +186,13 @@ def gates(job=None):
 
 def split(group, shard):
     """The gates of a job other than checks, after the setup gates."""
-    if group == "mutations-python":
+    if group == "compare":
+        # Both CLIs on every experiment: the Release CLI, which in a full run the
+        # C# test gate builds; compare.py builds the samples it runs itself.
+        yield ["dotnet", "restore", "dotnet/Perturb.Cli", "--locked-mode"]
+        yield ["dotnet", "build", "dotnet/Perturb.Cli", "-c", "Release", "--no-restore"]
+        yield [PY, "conformance/compare.py"]
+    elif group == "mutations-python":
         yield [PY, "conformance/mutations.py", "--part", "python"]
     elif group == "mutations-dotnet":
         yield [PY, "conformance/mutations.py", "--part", "dotnet", "--shard", shard]

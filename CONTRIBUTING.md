@@ -13,7 +13,7 @@ python -m venv .venv
 
 It took 48 minutes on an i7-12700K workstation, most of it in mutation testing, and needs package feed access for the locked dependencies. It prints each gate's duration, the slowest gates and finally `All qualification gates passed in N s`.
 
-`--job NAME` runs one of the jobs that CI runs side by side: `checks`, `mutations-python`, `mutations-dotnet-1` to `-4`, `adapter-hosts`, `adapter-tests` and `adapter-mutations`. Each job first runs the setup gates and builds what its own gates need; together they run every gate once, which `scripts/workflows.py` checks against the CI matrix. To reproduce one CI job, run it in a fresh clone. `PERTURB_JOBS=N` lets each mutation gate run N scratch trees at once (default 1). CI uses 4 for the Python mutations and 2 elsewhere; keep the default on a machine that other work shares.
+`--job NAME` runs one of the jobs that CI runs side by side: `checks`, `compare`, `mutations-python`, `mutations-dotnet-1` to `-4`, `adapter-hosts`, `adapter-tests` and `adapter-mutations`. Each job first runs the setup gates and builds what its own gates need; together they run every gate once, which `scripts/workflows.py` checks against the CI matrix. To reproduce one CI job, run it in a fresh clone. `PERTURB_JOBS=N` lets each mutation gate run N scratch trees at once (default 1). CI uses 4 for the Python mutations and 2 elsewhere; keep the default on a machine that other work shares.
 
 ## Individual gates
 
@@ -75,7 +75,7 @@ dotnet pack dotnet\Perturb.Extensions.AI -c Release --no-restore -o dist
 
 ## Continuous integration
 
-`.github/workflows/ci.yml` defines the hosted matrix: the nine jobs of `scripts/qualify.py` on Windows, Linux and macOS, a `qualified` job that passes only when all of them pass, and the core tests on Python 3.11 and 3.13. The jobs cache pip and NuGet downloads; pip still checks every hash and NuGet every lock file. Its jobs run only when the repository variable `PERTURB_HOSTED_CI` is `true`, so forks and private copies spend no runner minutes unless they opt in. This repository has opted in: pushes to `main` run all three systems, and pull requests run Windows and Linux, because macOS minutes cost the most. `.github/workflows/self-hosted.yml` runs the whole script in one job per machine, and the core tests on Python 3.11 and 3.13, on self-hosted runners labelled `perturb`. It has a manual trigger only, so a push cannot run code on those machines. `azure-pipelines.yml` defines the same gates for Azure DevOps and has not been run.
+`.github/workflows/ci.yml` defines the hosted matrix: the ten jobs of `scripts/qualify.py` on Windows, Linux and macOS, a `qualified` job that passes only when all of them pass, and the core tests on Python 3.11 and 3.13. The jobs cache pip and NuGet downloads; pip still checks every hash and NuGet every lock file. Its jobs run only when the repository variable `PERTURB_HOSTED_CI` is `true`, so forks and private copies spend no runner minutes unless they opt in. This repository has opted in: pushes to `main` run all three systems, and pull requests run Windows and Linux, because macOS minutes cost the most. `.github/workflows/self-hosted.yml` runs the whole script in one job per machine, and the core tests on Python 3.11 and 3.13, on self-hosted runners labelled `perturb`. It has a manual trigger only, so a push cannot run code on those machines. `azure-pipelines.yml` defines the same gates for Azure DevOps and has not been run.
 
 ## Change checklist
 
