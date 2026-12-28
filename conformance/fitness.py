@@ -360,6 +360,19 @@ def ts_problems(manifest: dict, lock: dict, sources: dict[str, str]) -> list[str
         )
     if re.search(r"\bexport\s*\*", sources.get("index", "")):
         problems.append("typescript/src/index.ts must name each export for api.json")
+    # Before Node.js 24 every AsyncLocalStorage ever created slows each later async
+    # step, so a storage per session or per run grows a long sweep quadratically.
+    storages = [
+        (stem, line)
+        for stem, source in sources.items()
+        for line in source.splitlines()
+        if "new AsyncLocalStorage" in line
+    ]
+    if len(storages) > 1 or any(
+        not re.match(r"const \w+ = new AsyncLocalStorage\b", line)
+        for _, line in storages
+    ):
+        problems.append(f"Create one AsyncLocalStorage at module level: {storages}")
     for stem, source in sorted(sources.items()):
         for spec in ts_imports(source):
             if spec.startswith("node:"):
@@ -451,6 +464,12 @@ def typescript_contract():
     assert ts_problems(
         manifest, lock, {**sources, "index": 'export * from "./model.js";'}
     )
+    per_session = sources["engine"].replace(
+        "export class Session {",
+        "export class Session {\n  private readonly scope = new AsyncLocalStorage();",
+    )
+    assert per_session != sources["engine"]
+    assert ts_problems(manifest, lock, {**sources, "engine": per_session})
     return ts_surface(ts_exports(sources["index"]))
 
 

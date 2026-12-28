@@ -604,6 +604,8 @@ def suites(path: Path) -> list[tuple[list[str], dict[str, str]]]:
             [
                 shutil.which("node") or "node",
                 "--test",
+                # A test that never settles fails with its name.
+                "--test-timeout=60000",
                 "--test-reporter=dot",
                 "typescript/dist/test/oracle.test.js",
             ],

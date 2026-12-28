@@ -56,8 +56,12 @@ and a slice is done only when its vectors pass.
   `session.signal`, which host code passes to its own I/O; after a one-second
   grace the arm is abandoned and reported as Aborted, as in the other SDKs.
   Caller cancellation rejects `run` with the signal's reason.
-- **Determinism.** One `AsyncLocalStorage` scope carries the arm, the gather
-  member and whether the code runs in a spawned child. Gather members start in
+- **Determinism.** One module-level `AsyncLocalStorage` maps each session to
+  its scope: the arm, the gather member and whether the code runs in a spawned
+  child. Sessions stay independent because each reads only its own entry, and
+  the storage is not created per session: before Node.js 24 every storage ever
+  created slows each later asynchronous step, so one per session made a long
+  sweep quadratic. Gather members start in
   index order and take turns at each operation exactly as the reference does
   (R-GATHER-1 to R-GATHER-3), so a record is byte-identical to Python's and
   C#'s for the same definition and seed.
@@ -109,6 +113,9 @@ that names the TypeScript track of the roadmap.
   runs the suite on Node.js 24 and 26. `scripts/workflows.py` requires the
   Node.js setup in exactly the jobs that run these gates.
 - The API snapshot only adds the `typescript` key.
+- `conformance/fitness.py` allows one `AsyncLocalStorage`, created at module
+  level; a storage per session is refused. The 10,000-case sweep takes 17 s on
+  Node.js 22.23.2 with one storage and stalls past 90 s with one per session.
 
 ## Limits
 

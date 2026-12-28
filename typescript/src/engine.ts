@@ -629,6 +629,12 @@ interface Scope {
 }
 
 const OUTSIDE: Scope = { executing: 0, member: null, forked: false };
+/**
+ * Every session's scope, in one storage for the whole process. Before Node.js 24
+ * each AsyncLocalStorage ever created stays registered and slows every later
+ * async step, so a storage per session made long runs quadratic.
+ */
+const SCOPES = new AsyncLocalStorage<ReadonlyMap<Session, Scope>>();
 
 interface Tracked {
   readonly promise: Promise<unknown>;
@@ -680,7 +686,6 @@ export interface ReadOptions<T> extends OperationOptions {
 }
 
 export class Session {
-  private readonly scope = new AsyncLocalStorage<Scope>();
   private readonly schedule: Schedule;
   private readonly events: Event[] = [];
   private closed = false;
@@ -706,7 +711,14 @@ export class Session {
   }
 
   private get context(): Scope {
-    return this.scope.getStore() ?? OUTSIDE;
+    return SCOPES.getStore()?.get(this) ?? OUTSIDE;
+  }
+
+  /** Runs work in this session's scope, keeping every other session's. */
+  private within<T>(scope: Scope, work: () => T): T {
+    const scopes = new Map(SCOPES.getStore());
+    scopes.set(this, scope);
+    return SCOPES.run(scopes, work);
   }
 
   /** Aborted when the arm stops, reaches its deadline or its caller cancels it. */
@@ -744,7 +756,7 @@ export class Session {
   spawn<T>(work: () => Promise<T>): Promise<T> {
     this.guard();
     if (this.children.length + this.members.length >= 256) this.stop();
-    const promise = this.scope.run({ ...this.context, forked: true }, () =>
+    const promise = this.within({ ...this.context, forked: true }, () =>
       Promise.resolve().then(work),
     );
     this.children.push(track(promise));
@@ -768,7 +780,7 @@ export class Session {
     const group = new Group(works.length);
     this.groups.push(group);
     const tasks = works.map((work, index) =>
-      this.scope.run({ ...this.context, member: [group, index] }, async () => {
+      this.within({ ...this.context, member: [group, index] }, async () => {
         try {
           return await work();
         } finally {
@@ -1065,7 +1077,7 @@ export class Session {
     this.guard();
     if (this.schedule.calls >= this.plan.maxCalls || this.events.length > 2028) this.stop();
     const call = this.events.length + 1;
-    return this.scope.run({ ...this.context, executing: call }, async () => {
+    return this.within({ ...this.context, executing: call }, async () => {
       this.emit("call", name, label(agent), 0, 0, null, null, member !== null && member[0].size > 1);
       const rules = this.schedule.enter(name, agent);
       // A deferral waits after every injection of the call, right before the

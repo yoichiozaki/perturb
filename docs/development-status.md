@@ -1070,6 +1070,8 @@ Decisions: the engine is held to the shared vectors, not to a reading of the oth
 
 Measured on the workstation: 526 tests in 2.3 s; `qualify.py --quick` in 64 s; a 1,000-case sweep in 1.8 s. The negative controls, the findings and the commands are in the [TypeScript review log](reviews/typescript.md).
 
+Found by CI: the first push run stalled the 10,000-case sweep on Node.js 22, because the engine created an `AsyncLocalStorage` per session and, before Node.js 24, each one slows every later asynchronous step. One module-level storage now maps sessions to their scopes; the sweep takes 17 s on Node.js 22.23.2, and `conformance/fitness.py` refuses a second storage.
+
 Open: no command line yet, so `compare.py` and `mutations.py` do not cover the engine.
 
 Next test: the TypeScript command line runs every built-in definition and writes the records that the Python and C# command lines write, byte for byte, and `compare.py` fails when one TypeScript rule is mutated.
