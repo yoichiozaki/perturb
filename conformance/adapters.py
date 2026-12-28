@@ -1,5 +1,9 @@
-"""Install each optional Python stack separately and compare real SDK traces."""
+"""Install each optional Python stack separately and compare real SDK traces.
 
+Usage: python conformance/adapters.py [--part hosts|mutations]
+"""
+
+import argparse
 import json
 import os
 import shutil
@@ -271,7 +275,20 @@ def reference(python):
     )
 
 
-def agents():
+def controls(python):
+    """The adapters' mutation controls: the Python ones with ``python``, an
+    interpreter with the agents' locked stack, beside the C# ones, each in
+    scratch copies of their own."""
+    with ThreadPoolExecutor(2) as pool:
+        halves = [
+            pool.submit(check_adapters, python),
+            pool.submit(lambda: (check_http_dotnet(), check_chat_dotnet())),
+        ]
+        for half in halves:
+            half.result()
+
+
+def agents(with_controls=True):
     """LLM agent hosts over the real SDK stacks, with the scripted offline model.
 
     Every host in HOSTS runs the shared experiment files with the same tools, prompts
@@ -348,10 +365,9 @@ def agents():
             timeout=120,
         )
         # The adapters' mutation controls need the agents' stack.
-        check_adapters(venvs["agents"])
+        if with_controls:
+            controls(venvs["agents"])
         adapter_tests(tests, OUT / "proposals")
-        check_http_dotnet()
-        check_chat_dotnet()
         reference(venvs["agents"])
         commands = {
             host: [
@@ -1358,6 +1374,14 @@ def unsettled(record):
 
 
 if __name__ == "__main__":
-    exercise("maf", "workflow.py", "workflow.json", "Workflow")
-    exercise("protocols", "probe.py", "experiment.json", "Protocols")
-    agents()
+    parser = argparse.ArgumentParser(description=__doc__)
+    # CI runs the two parts as separate jobs; without --part both run, in order.
+    parser.add_argument("--part", choices=["hosts", "mutations"])
+    part = parser.parse_args().part
+    if part == "mutations":
+        with TemporaryDirectory() as scratch:
+            controls(environment(ROOT / "integrations/agents", scratch))
+    else:
+        exercise("maf", "workflow.py", "workflow.json", "Workflow")
+        exercise("protocols", "probe.py", "experiment.json", "Protocols")
+        agents(with_controls=part is None)

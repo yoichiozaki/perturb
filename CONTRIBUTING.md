@@ -4,14 +4,16 @@ Use Python 3.12 for contributor checks and a .NET SDK capable of targeting .NET 
 
 ## One command
 
-`scripts/qualify.py` runs every gate in order and stops at the first failure. CI on every system runs exactly this script, so a green local run predicts a green CI run on the same OS. Run it from a virtual environment, because it installs the locked development tools into the active interpreter:
+`scripts/qualify.py` runs every gate in order and stops at the first failure. CI runs the same gates through this script, split into jobs, so a green local run predicts a green CI run on the same OS. Run it from a virtual environment, because it installs the locked development tools into the active interpreter:
 
 ```powershell
 python -m venv .venv
 .\.venv\Scripts\python scripts\qualify.py
 ```
 
-It takes about 8 minutes on a warm cache and needs package feed access for the locked dependencies. It ends with `All qualification gates passed in N s`.
+It took 48 minutes on an i7-12700K workstation, most of it in mutation testing, and needs package feed access for the locked dependencies. It prints each gate's duration, the slowest gates and finally `All qualification gates passed in N s`.
+
+`--job NAME` runs one of the jobs that CI runs side by side: `checks`, `mutations-python`, `mutations-dotnet-1`, `mutations-dotnet-2`, `adapters` and `adapter-mutations`. Each job first runs the setup gates and builds what its own gates need; together they run every gate once, which `scripts/workflows.py` checks against the CI matrix. To reproduce one CI job, run it in a fresh clone. `PERTURB_JOBS=N` lets each mutation gate run N scratch trees at once (default 1). CI uses 4 for the Python mutations and 2 elsewhere; keep the default on a machine that other work shares.
 
 ## Individual gates
 
@@ -33,14 +35,14 @@ foreach ($project in $projects) { dotnet format dotnet\$project\$project.csproj 
 & $py conformance\generate.py --check --oracle-only
 & $py conformance\generate.py --sweep 10000
 & $py conformance\compare.py
-& $py conformance\mutations.py
+& $py conformance\mutations.py                 # --part python|dotnet, --shard K/N, --jobs N
 ```
 
 `fitness.py` checks dependency direction (no vendor imports in either core, each adapter limited to its own vendor) and compares the public API of both SDKs and all adapters with `conformance/api.json`.
 
 The reference interpreter, `conformance/oracle.py`, computes from the contract's [numbered rules](spec/contract.md#numbered-rules) the record each run must write, without either SDK ([ADR 0029](docs/adr/0029-reference-interpreter.md)). When you change a numbered rule, change the contract, the interpreter and its mutant for that rule together, then run `python conformance/generate.py` to rewrite `conformance/oracle.json` and review its difference like a golden file: a changed `expected` record is a change of meaning for both SDKs. `--check` also runs both SDKs' oracle tests; `--sweep N` runs them on N more sampled cases written to `artifacts/`. `python conformance/mutations.py --shared` applies each wrong rule of its `SHARED` list to both SDKs at once and reports which ones `compare.py` misses; it took 77 minutes on Windows and is a measurement, not a gate.
 
-The differential gate uses the Release CLI, validates JSON Schemas, compares exact decoded evidence, checks the refund golden sequence, JUnit and derived statistics, and replays each runtime's records on the other. A broken variant is **expected** to fail. The harness verifies that failure and returns success only when the expected counterexample and correction are both observed. Mutation checks change disposable copies; a compile error is not a killed mutation.
+The differential gate uses the Release CLI, validates JSON Schemas, compares exact decoded evidence, checks the refund golden sequence, JUnit and derived statistics, and replays each runtime's records on the other. A broken variant is **expected** to fail. The harness verifies that failure and returns success only when the expected counterexample and correction are both observed. Mutation checks change disposable copies; a compile error is not a killed mutation. Each worker of a mutation gate builds its own copy and checks that its tests pass unchanged before it takes a mutation. A Python mutation runs its tests with `-x` first and again in full unless that run already shows the required failure, so the verdict is always the full run's.
 
 ## Website
 
@@ -73,7 +75,7 @@ dotnet pack dotnet\Perturb.Extensions.AI -c Release --no-restore -o dist
 
 ## Continuous integration
 
-`.github/workflows/ci.yml` defines the hosted matrix: `scripts/qualify.py` on Windows, Linux and macOS, and the core tests on Python 3.11 and 3.13. Its jobs run only when the repository variable `PERTURB_HOSTED_CI` is `true`, so forks and private copies spend no runner minutes unless they opt in. This repository has opted in: pushes to `main` run all three systems, and pull requests run Windows and Linux, because macOS minutes cost the most. `.github/workflows/self-hosted.yml` runs the same script, and the core tests on Python 3.11 and 3.13, on self-hosted runners labelled `perturb`. It has a manual trigger only, so a push cannot run code on those machines. `azure-pipelines.yml` defines the same gates for Azure DevOps and has not been run.
+`.github/workflows/ci.yml` defines the hosted matrix: the six jobs of `scripts/qualify.py` on Windows, Linux and macOS, a `qualified` job that passes only when all of them pass, and the core tests on Python 3.11 and 3.13. The jobs cache pip and NuGet downloads; pip still checks every hash and NuGet every lock file. Its jobs run only when the repository variable `PERTURB_HOSTED_CI` is `true`, so forks and private copies spend no runner minutes unless they opt in. This repository has opted in: pushes to `main` run all three systems, and pull requests run Windows and Linux, because macOS minutes cost the most. `.github/workflows/self-hosted.yml` runs the whole script in one job per machine, and the core tests on Python 3.11 and 3.13, on self-hosted runners labelled `perturb`. It has a manual trigger only, so a push cannot run code on those machines. `azure-pipelines.yml` defines the same gates for Azure DevOps and has not been run.
 
 ## Change checklist
 

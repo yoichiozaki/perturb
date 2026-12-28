@@ -89,6 +89,7 @@
 
 ### Changed
 
+- Qualification runs as six jobs per system in CI (`checks`, `mutations-python`, two `mutations-dotnet` shards, `adapters` and `adapter-mutations`), side by side; `python scripts/qualify.py --job NAME` runs one, and without `--job` the script still runs every gate in order. `scripts/workflows.py` requires the CI matrix to list exactly these jobs and the jobs to run every gate. The mutation gates take `--part`, `--shard K/N` and `--jobs N` (or `PERTURB_JOBS`) and run each worker in its own scratch tree; a Python mutation runs its tests with `-x` first and in full unless that run already shows the required failure. `conformance/adapters.py --part hosts|mutations` splits the adapters gate; its Python and C# mutation controls, and the oracle sweep's two suites, run side by side. CI caches pip and NuGet downloads. Every gate prints its duration, and the script ends with the slowest ones.
 - The adapter tests' exploration of a streamed answer now also finds truncations, and its shared document is [`conformance/explore-model.json`](conformance/explore-model.json), renamed from `explore-cut.json` (roadmap 1.5.1).
 - `defer` is a built-in fault kind, so a custom kind of that name is now refused.
 - Exploration ignores a definition's own `defer` faults, as it ignores its signals, and takes whether a write committed from the engine rather than from the order of events. Explorations of agents without gathers or HTTP adapters run the same candidates as before.

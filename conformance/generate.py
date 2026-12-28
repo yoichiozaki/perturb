@@ -23,6 +23,8 @@ import json
 import os
 import subprocess
 import sys
+import threading
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from typing import Any
 
@@ -34,6 +36,7 @@ OUT = ROOT / "conformance" / "oracle.json"
 SWEPT = ROOT / "artifacts" / "oracle-sweep.json"
 SWEEP_SEED = 32
 SWEPT_FORGERIES = 100
+PRINTING = threading.Lock()
 
 # Rules a reader can check from a record alone. A reader sees no gather
 # members, no host code and no swallowed defect, so the others have no forgery.
@@ -597,6 +600,24 @@ def suites(path: Path) -> list[tuple[list[str], dict[str, str]]]:
     ]
 
 
+def run_suites(path: Path) -> int:
+    """Run both SDKs' suites at once, since each only reads ``path``, and print
+    each one's output whole when it ends."""
+
+    def run(step: list[str], env: dict[str, str]) -> int:
+        process = subprocess.run(
+            step, cwd=ROOT, env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT
+        )
+        with PRINTING:
+            sys.stdout.buffer.write(process.stdout)
+            sys.stdout.flush()
+        return process.returncode
+
+    with ThreadPoolExecutor(2) as pool:
+        codes = list(pool.map(lambda suite: run(*suite), suites(path)))
+    return 1 if any(codes) else 0
+
+
 def main(argv: list[str]) -> int:
     if argv[:1] == ["--sweep"]:
         count = int(argv[1])
@@ -609,12 +630,10 @@ def main(argv: list[str]) -> int:
         forgeries = sum(len(case["forgeries"]) for case in cases)
         print(
             f"Wrote {count} sampled cases and {forgeries} forgeries to "
-            f"{SWEPT.relative_to(ROOT)}"
+            f"{SWEPT.relative_to(ROOT)}",
+            flush=True,
         )
-        for step, env in suites(SWEPT):
-            if subprocess.run(step, cwd=ROOT, env=env).returncode:
-                return 1
-        return 0
+        return run_suites(SWEPT)
     cases = select(candidates())
     text = render(cases)
     problems = coverage(cases)
@@ -629,13 +648,12 @@ def main(argv: list[str]) -> int:
     if OUT.read_text(encoding="utf-8") != text:
         print("conformance/oracle.json is stale: run python conformance/generate.py")
         return 1
-    print(f"The oracle reproduces conformance/oracle.json: {len(cases)} cases")
+    print(
+        f"The oracle reproduces conformance/oracle.json: {len(cases)} cases", flush=True
+    )
     if "--oracle-only" in argv:
         return 0
-    for step, env in suites(OUT):
-        if subprocess.run(step, cwd=ROOT, env=env).returncode:
-            return 1
-    return 0
+    return run_suites(OUT)
 
 
 if __name__ == "__main__":

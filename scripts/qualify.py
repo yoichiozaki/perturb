@@ -1,11 +1,17 @@
 """Run every qualification gate, in the same order on every OS (local, WSL and CI).
 
-Usage: python scripts/qualify.py
+Usage: python scripts/qualify.py [--job NAME]
 Needs Python 3.11+ with pip and the .NET 10 SDK on PATH. The optional-stack checks
 (conformance/adapters.py and the adapter package check in conformance/install.py)
 download hash-locked packages from the configured feeds.
+
+Without --job every gate runs, one after another. CI runs the gates as the jobs in
+JOBS, side by side on separate runners: each job runs the setup gates and then its
+own, and together they run every gate. PERTURB_JOBS sets how many scratch trees the
+mutation gates run at once (default 1).
 """
 
+import argparse
 import os
 import shutil
 import subprocess
@@ -35,9 +41,28 @@ PROJECTS = [
 ]
 PIP = [PY, "-m", "pip", "install", "--disable-pip-version-check", "-q"]
 CONFIG = ["--config", "python/pyproject.toml"]
+# The hash-locked backend builds the wheel; isolation would fetch it unverified.
+WHEEL = [PY, "-m", "build", "--wheel", "--no-isolation", "--outdir", "dist", "python"]
+# Each CI job: its group of gates and, for the C# mutations, its shard of them.
+# scripts/workflows.py requires the CI matrix to list exactly these jobs.
+JOBS = {
+    "checks": ("checks", None),
+    "mutations-python": ("mutations-python", None),
+    "mutations-dotnet-1": ("mutations-dotnet", "1/2"),
+    "mutations-dotnet-2": ("mutations-dotnet", "2/2"),
+    "adapters": ("adapters", None),
+    "adapter-mutations": ("adapter-mutations", None),
+}
 
 
-def gates():
+def gates(job=None):
+    """The gates of ``job``, or every gate in order. A gate split across jobs
+    runs whole without a job."""
+    group, shard = JOBS[job] if job else (None, None)
+
+    def runs(*groups):
+        return group is None or group in groups
+
     yield [
         *PIP,
         "--require-hashes",
@@ -46,8 +71,12 @@ def gates():
         "-r",
         "python/build.lock",
     ]
-    yield [PY, "scripts/workflows.py"]
+    if runs("checks"):
+        yield [PY, "scripts/workflows.py"]
     yield [*PIP, "--no-deps", "-e", "python"]
+    if not runs("checks"):
+        yield from split(group, shard)
+        return
     yield [PY, "-m", "ruff", "check", *CONFIG, *LINT]
     yield [PY, "-m", "ruff", "format", "--check", *CONFIG, *LINT]
     # The agent_framework adapter is type-checked against its vendor in conformance/adapters.py.
@@ -111,14 +140,14 @@ def gates():
         "--no-restore",
     ]
     yield [PY, "conformance/compare.py"]
-    yield [PY, "conformance/mutations.py"]
+    if group is None:
+        yield [PY, "conformance/mutations.py"]
     # The memory, latency and leak budgets in miniature; run hours-long soaks with
     # --seconds on a quiet machine (docs/measurement.md).
     yield [PY, "conformance/soak.py"]
     yield [PY, "conformance/limits.py"]
     yield "clean-dist"
-    # The hash-locked backend builds the wheel; isolation would fetch it unverified.
-    yield [PY, "-m", "build", "--wheel", "--no-isolation", "--outdir", "dist", "python"]
+    yield [*WHEEL]
     yield [
         "dotnet",
         "pack",
@@ -150,10 +179,40 @@ def gates():
         "dist",
     ]
     yield [PY, "conformance/install.py"]
-    yield [PY, "conformance/adapters.py"]
+    if group is None:
+        yield [PY, "conformance/adapters.py"]
+
+
+def split(group, shard):
+    """The gates of a job other than checks, after the setup gates."""
+    if group == "mutations-python":
+        yield [PY, "conformance/mutations.py", "--part", "python"]
+    elif group == "mutations-dotnet":
+        yield [PY, "conformance/mutations.py", "--part", "dotnet", "--shard", shard]
+    else:
+        # The adapters install the wheel into their own environments.
+        yield "clean-dist"
+        yield [*WHEEL]
+        part = "hosts" if group == "adapters" else "mutations"
+        if part == "hosts":
+            # The proposal tests replay records with the Release CLI, which in a
+            # full run the C# test gate builds.
+            yield ["dotnet", "restore", "dotnet/Perturb.Cli", "--locked-mode"]
+            yield [
+                "dotnet",
+                "build",
+                "dotnet/Perturb.Cli",
+                "-c",
+                "Release",
+                "--no-restore",
+            ]
+        yield [PY, "conformance/adapters.py", "--part", part]
 
 
 def main():
+    parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    parser.add_argument("--job", choices=JOBS)
+    job = parser.parse_args().job
     started = time.monotonic()
     # uv_build finds its executable on PATH, next to this interpreter.
     env = {
@@ -168,15 +227,25 @@ def main():
             ).stdout.strip(),
             flush=True,
         )
-    for gate in gates():
+    times = []
+    for gate in gates(job):
         if gate == "clean-dist":
             shutil.rmtree(ROOT / "dist", ignore_errors=True)
             continue
-        print("==>", " ".join(str(part) for part in gate), flush=True)
-        if subprocess.run(gate, cwd=ROOT, env=env, check=False).returncode:
-            print("Gate failed:", " ".join(str(part) for part in gate), flush=True)
+        command = " ".join(str(part) for part in gate)
+        print("==>", command, flush=True)
+        begun = time.monotonic()
+        failed = subprocess.run(gate, cwd=ROOT, env=env, check=False).returncode
+        times.append((time.monotonic() - begun, command))
+        print(f"<== {times[-1][0]:.0f} s", flush=True)
+        if failed:
+            print("Gate failed:", command, flush=True)
             return 1
-    print(f"All qualification gates passed in {time.monotonic() - started:.0f} s")
+    print("Slowest gates:")
+    for seconds, command in sorted(times, reverse=True)[:8]:
+        print(f"{seconds:7.0f} s  {command}")
+    passed = f"job {job}" if job else "All qualification gates"
+    print(f"{passed} passed in {time.monotonic() - started:.0f} s")
     return 0
 
 

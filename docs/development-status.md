@@ -966,6 +966,26 @@ Limits: the harness wires the model and function tools only; MCP and A2A seams a
 
 Next test: reference application B (purchase approval) in both languages. The naive approver overspends after a lost approval reply, the guarded one after a stale budget read, and the enforced one passes, with identical summaries.
 
+## Qualification speed
+
+Problem: one CI job per system ran every gate in sequence. On the last run before this change (commit `9f3b14d`), the Windows job took 68 minutes, Linux 49 and macOS 54. On Windows the mutation gate took 1,975 s, the adapters gate 1,369 s (136 runs of it the adapters' mutation controls, one after another), `compare.py` 361 s and the oracle sweep 124 s. Within the mutation gate the Python and C# halves already ran side by side, but each ran its mutations one at a time, and the C# half (182 mutations at about 11 s each) was the long pole.
+
+Decision:
+- `scripts/qualify.py --job NAME` runs one of six jobs: `checks`, `mutations-python`, `mutations-dotnet-1`, `mutations-dotnet-2`, `adapters` and `adapter-mutations`. Each runs the setup gates and then its own. Without `--job` the script runs every gate in the old order. `scripts/workflows.py` requires `ci.yml`'s matrix to list exactly these jobs and the jobs to run every gate of a full run, the split gates in all their parts and shards.
+- The mutation gates run each case on one of `PERTURB_JOBS` workers (default 1), each with its own scratch tree that must pass unchanged before it takes a case. `--shard K/N` runs every Nth case from the Kth. A Python mutation first runs its tests with `-x` and runs them again in full unless that run already shows the required failure, so the verdict is the full run's.
+- `conformance/adapters.py --part hosts|mutations` splits the adapters gate; the adapters' Python and C# mutation controls run side by side, and so do the oracle sweep's two suites.
+- CI caches pip and NuGet downloads. Pip still checks every hash, NuGet every lock file.
+
+Measured locally: one Python mutation run takes 11 s in full; `--part python --shard 1/40 --jobs 2` (3 mutations, 2 workers, `-x`) took 20 s with both baselines, and `--part dotnet --shard 1/60 --jobs 2` (4 mutations, 2 workers) 22 s. The sweep spends 17 s generating its 10,000 cases.
+
+Negative controls: a worker whose case survives stops the others and fails the gate; a run that stops at a failure other than the required one is repeated in full; `scripts/workflows.py` reports the missing gate when any one job, or both C# shards, is removed from `JOBS`.
+
+Review: a code review found that the `adapters` job lacked a prerequisite. In a full run, the C# test gate builds the Release CLI that the proposal tests replay records with, so on a fresh runner the job would have failed every time. The job now restores and builds `Perturb.Cli` itself. The review also found that the coverage check passed with no C# shard at all; it now requires at least one. `scripts/workflows.py` checks only which job runs a gate, not that the job has the gate's prerequisites: only a run of `--job NAME` in a fresh clone, as on a CI runner, shows that.
+
+CI after the change: CI_SPEED_PENDING
+
+Next test: the slowest job after the split sets the wall time; if it stays above 15 minutes, split it further rather than raise `PERTURB_JOBS` past the runner's cores.
+
 ## Resume here
 
 1. Read [AGENTS.md](../AGENTS.md), the [known limitations](known-limitations.md), the [1.0.0 reviews](reviews/1.0.0.md) and the review logs for [1.1](reviews/1.1.0.md), [1.2](reviews/1.2.0.md), [1.3](reviews/1.3.0.md), [1.4](reviews/1.4.0.md), [1.5](reviews/1.5.0.md), [1.6](reviews/1.6.0.md), [1.7](reviews/1.7.0.md), [1.8](reviews/1.8.0.md), [1.9](reviews/1.9.0.md), [1.10](reviews/1.10.0.md), [1.11](reviews/1.11.0.md), [1.12](reviews/1.12.0.md), [1.14](reviews/1.14.0.md), [1.15](reviews/1.15.0.md) and [1.16](reviews/1.16.0.md), the [adoption review log](reviews/adoption.md), and the [2.0 roadmap review](reviews/2.0.0-roadmap.md).

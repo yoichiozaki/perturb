@@ -1,13 +1,27 @@
-"""Run real oracle tests on isolated mutations, never editing the checkout."""
+"""Run real oracle tests on isolated mutations, never editing the checkout.
 
+Usage: python conformance/mutations.py [--part python|dotnet] [--shard K/N]
+       [--jobs N] | --shared
+
+Each check runs its mutations in scratch trees of its own. ``--jobs`` (or the
+environment variable PERTURB_JOBS, default 1) sets how many trees each check
+runs side by side; ``--shard K/N`` runs every Nth mutation from the Kth, so N
+shards together run each mutation once.
+"""
+
+import argparse
 import json
 import os
 import shutil
 import subprocess
 import sys
+import threading
+from collections.abc import Callable, Iterator
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import AbstractContextManager, contextmanager
 from pathlib import Path
 from tempfile import TemporaryDirectory
+from typing import Any
 from xml.etree import ElementTree as ET
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -170,6 +184,79 @@ def _oracle_tests():
 
 
 ORACLE_TESTS = _oracle_tests()
+
+
+def _jobs(text):
+    jobs = int(text)
+    if not 1 <= jobs <= 16:
+        raise argparse.ArgumentTypeError("jobs is an integer from 1 to 16")
+    return jobs
+
+
+def _shard(text):
+    index, _, count = text.partition("/")
+    shard = int(index), int(count)
+    if not 1 <= shard[0] <= shard[1] <= 64:
+        raise argparse.ArgumentTypeError("a shard is K/N with 1 <= K <= N <= 64")
+    return shard
+
+
+JOBS = _jobs(os.environ.get("PERTURB_JOBS", "1"))
+SHARD = (1, 1)
+PRINTING = threading.Lock()
+
+
+def say(*parts):
+    """Print a whole line at once, since checks and their workers run side by side."""
+    with PRINTING:
+        print(*parts, flush=True)
+
+
+Worker = Callable[[], AbstractContextManager[Callable[[Any], str]]]
+
+
+def _mutate(name: str, cases: list[Any], worker: Worker) -> None:
+    """Run this shard's cases on up to JOBS workers, each taking the next case.
+
+    ``worker()`` builds a scratch tree, checks that its tests pass unchanged and
+    yields a trial: a function that applies one case, requires the tests to
+    catch it, restores the file and returns the text it replaced. The first
+    failure stops every worker and fails the check."""
+    index, count = SHARD
+    mine = cases[index - 1 :: count]
+    pending = iter(mine)
+    taking = threading.Lock()
+    errors: list[BaseException] = []
+
+    def work():
+        try:
+            with worker() as trial:
+                while not errors:
+                    with taking:
+                        case = next(pending, None)
+                    if case is None:
+                        return
+                    say("Rejected mutation:", trial(case))
+        except BaseException as error:  # reported below, from the calling thread
+            errors.append(error)
+
+    threads = [threading.Thread(target=work) for _ in range(min(JOBS, len(mine)))]
+    for thread in threads:
+        thread.start()
+    for thread in threads:
+        thread.join()
+    if errors:
+        raise errors[0]
+    say(
+        f"{name}: rejected {len(mine)} of {len(cases)} mutations, shard {index}/{count}"
+    )
+
+
+def _caught(verify, caught):
+    """Stopping at the first failure decides most mutations at once. A run that
+    stops otherwise is repeated in full, so the verdict is always the full run's."""
+    result = verify("-x")
+    return result if caught(result) else verify()
 
 
 def check():
@@ -541,57 +628,65 @@ def check():
         ),
         *(python for _, python, _ in SHARED),
     ]
-    with TemporaryDirectory() as scratch:
-        package = Path(scratch) / "perturb"
-        shutil.copytree(
-            ROOT / "python/perturb",
-            package,
-            ignore=shutil.ignore_patterns("__pycache__"),
+    tests = [
+        str(ROOT / "python/tests" / f"test_{name}.py")
+        for name in (
+            "refund",
+            "semantic_policy",
+            "semantic_authority",
+            "attempts",
+            "phases",
+            "port",
+            "boundary",
+            "facts",
+            "sampling",
+            "outage",
+            "profiles",
+            "statistics",
+            "oracle",
+            "harness",
         )
+    ]
 
-        def verify():
-            return subprocess.run(
-                [
-                    sys.executable,
-                    "-B",
-                    "-m",
-                    "pytest",
-                    "-q",
-                    str(ROOT / "python/tests/test_refund.py"),
-                    str(ROOT / "python/tests/test_semantic_policy.py"),
-                    str(ROOT / "python/tests/test_semantic_authority.py"),
-                    str(ROOT / "python/tests/test_attempts.py"),
-                    str(ROOT / "python/tests/test_phases.py"),
-                    str(ROOT / "python/tests/test_port.py"),
-                    str(ROOT / "python/tests/test_boundary.py"),
-                    str(ROOT / "python/tests/test_facts.py"),
-                    str(ROOT / "python/tests/test_sampling.py"),
-                    str(ROOT / "python/tests/test_outage.py"),
-                    str(ROOT / "python/tests/test_profiles.py"),
-                    str(ROOT / "python/tests/test_statistics.py"),
-                    str(ROOT / "python/tests/test_oracle.py"),
-                    str(ROOT / "python/tests/test_harness.py"),
-                ],
-                cwd=scratch,
-                env={**os.environ, "PYTHONPATH": scratch},
-                capture_output=True,
-                timeout=90,
+    def caught(result):
+        return result.returncode == 1 and b"AssertionError" in result.stdout
+
+    @contextmanager
+    def worker() -> Iterator[Callable[[Any], str]]:
+        with TemporaryDirectory() as scratch:
+            package = Path(scratch) / "perturb"
+            shutil.copytree(
+                ROOT / "python/perturb",
+                package,
+                ignore=shutil.ignore_patterns("__pycache__"),
             )
 
-        baseline = verify()
-        assert baseline.returncode == 0, baseline.stdout
-        for file, old, new in cases:
-            path = package / file
-            content = path.read_text(encoding="utf-8")
-            assert content.count(old) == 1, old
-            path.write_text(content.replace(old, new), encoding="utf-8")
-            result = verify()
-            assert result.returncode == 1 and b"AssertionError" in result.stdout, (
-                old,
-                result.stdout,
-            )
-            path.write_text(content, encoding="utf-8")
-            print("Rejected mutation:", old)
+            def verify(*options):
+                return subprocess.run(
+                    [sys.executable, "-B", "-m", "pytest", "-q", *options, *tests],
+                    cwd=scratch,
+                    env={**os.environ, "PYTHONPATH": scratch},
+                    capture_output=True,
+                    timeout=90,
+                )
+
+            baseline = verify()
+            assert baseline.returncode == 0, baseline.stdout
+
+            def trial(case):
+                file, old, new = case
+                path = package / file
+                content = path.read_text(encoding="utf-8")
+                assert content.count(old) == 1, old
+                path.write_text(content.replace(old, new), encoding="utf-8")
+                result = _caught(verify, caught)
+                assert caught(result), (old, result.stdout)
+                path.write_text(content, encoding="utf-8")
+                return old
+
+            yield trial
+
+    _mutate("Python", cases, worker)
 
 
 # A2A tasks that fail after the work (#39, slice A). The adapter's tests need httpx
@@ -930,66 +1025,84 @@ def check_adapters(python):
     """Each adapter control must fail the adapter's tests, run by ``python``, an
     interpreter with the agents' locked stack, against a mutated copy of the
     package that shadows the installed one."""
-    with TemporaryDirectory() as scratch:
-        package = Path(scratch) / "perturb"
-        shutil.copytree(
-            ROOT / "python/perturb",
-            package,
-            ignore=shutil.ignore_patterns("__pycache__"),
-        )
-        env = {**os.environ, "PYTHONPATH": scratch}
-        found = subprocess.run(
-            [python, "-B", "-c", "import perturb; print(perturb.__file__)"],
-            cwd=scratch,
-            env=env,
-            capture_output=True,
-            check=True,
-        )
-        # Resolved, because macOS reaches its temporary folders through a link.
-        imported = Path(found.stdout.decode().strip()).resolve()
-        assert imported.parent == package.resolve(), found.stdout
+    cases = [
+        (file, selected, old, new)
+        for file, selected, controls in ADAPTER_CONTROLS
+        for old, new in controls
+    ]
 
-        def verify(selected):
-            return subprocess.run(
-                [
-                    python,
-                    "-B",
-                    "-m",
-                    "pytest",
-                    "-q",
-                    "-p",
-                    "no:cacheprovider",
-                    # Otherwise the root is the folder that holds both the scratch
-                    # copy and the checkout, often the temporary folder, and
-                    # collection fails when another process removes an entry.
-                    "--rootdir",
-                    str(ROOT / "integrations/agents"),
-                    str(ROOT / "integrations/agents/test_adapters.py"),
-                    "-k",
-                    selected,
-                ],
+    def caught(result):
+        # 1 is pytest's exit code for failed tests, not for a collection error.
+        return result.returncode == 1 and b" failed" in result.stdout
+
+    @contextmanager
+    def worker() -> Iterator[Callable[[Any], str]]:
+        with TemporaryDirectory() as scratch:
+            package = Path(scratch) / "perturb"
+            shutil.copytree(
+                ROOT / "python/perturb",
+                package,
+                ignore=shutil.ignore_patterns("__pycache__"),
+            )
+            env = {**os.environ, "PYTHONPATH": scratch}
+            found = subprocess.run(
+                [python, "-B", "-c", "import perturb; print(perturb.__file__)"],
                 cwd=scratch,
                 env=env,
                 capture_output=True,
-                timeout=300,
+                check=True,
             )
+            # Resolved, because macOS reaches its temporary folders through a link.
+            imported = Path(found.stdout.decode().strip()).resolve()
+            assert imported.parent == package.resolve(), found.stdout
 
-        for file, selected, controls in ADAPTER_CONTROLS:
-            baseline = verify(selected)
-            assert baseline.returncode == 0, baseline.stdout
-            path = package / file
-            content = path.read_text(encoding="utf-8")
-            for old, new in controls:
+            def verify(selected, *options):
+                return subprocess.run(
+                    [
+                        python,
+                        "-B",
+                        "-m",
+                        "pytest",
+                        "-q",
+                        "-p",
+                        "no:cacheprovider",
+                        # Otherwise the root is the folder that holds both the
+                        # scratch copy and the checkout, often the temporary
+                        # folder, and collection fails when another process
+                        # removes an entry.
+                        "--rootdir",
+                        str(ROOT / "integrations/agents"),
+                        str(ROOT / "integrations/agents/test_adapters.py"),
+                        "-k",
+                        selected,
+                        *options,
+                    ],
+                    cwd=scratch,
+                    env=env,
+                    capture_output=True,
+                    timeout=300,
+                )
+
+            passing = set()
+
+            def trial(case):
+                file, selected, old, new = case
+                if selected not in passing:
+                    baseline = verify(selected)
+                    assert baseline.returncode == 0, baseline.stdout
+                    passing.add(selected)
+                path = package / file
+                content = path.read_text(encoding="utf-8")
                 assert content.count(old) == 1, old
                 path.write_text(content.replace(old, new), encoding="utf-8")
-                # 1 is pytest's exit code for failed tests, not for a collection error.
-                result = verify(selected)
-                assert result.returncode == 1 and b" failed" in result.stdout, (
-                    old,
-                    result.stdout,
-                )
-                print("Rejected mutation:", old)
-            path.write_text(content, encoding="utf-8")
+                result = _caught(lambda *o: verify(selected, *o), caught)
+                assert caught(result), (old, result.stdout)
+                path.write_text(content, encoding="utf-8")
+                return old
+
+            yield trial
+
+    _mutate("Python adapters", cases, worker)
 
 
 # The C# half of HTTP, caught by the adapter tests through the OpenAI .NET SDK.
@@ -1147,74 +1260,87 @@ CHAT_DOTNET = [
 ]
 
 
-def _check_extensions(selected, controls):
+def _check_extensions(name, selected, controls):
     """Each control, a path under dotnet/ with the text to replace, must fail the
     tests of Perturb.Extensions.AI.Tests that ``selected`` filters, in a scratch
     copy."""
-    with TemporaryDirectory() as scratch:
-        # Resolved, because macOS reaches its temporary folders through a link,
-        # and restore then names the projects that the tests reach through
-        # Perturb.Extensions.AI by another path than the build does.
-        root = Path(scratch).resolve()
-        shutil.copytree(
-            ROOT / "dotnet",
-            root / "dotnet",
-            ignore=shutil.ignore_patterns("bin", "obj", "TestResults"),
-        )
-        shutil.copytree(ROOT / "experiments", root / "experiments")
-        # Perturb.csproj embeds the Python package's report pages.
-        for folder, pattern in (
-            ("conformance", "*.json"),
-            ("python/perturb", "*.html"),
-        ):
-            (root / folder).mkdir(parents=True)
-            for path in sorted((ROOT / folder).glob(pattern)):
-                shutil.copyfile(path, root / folder / path.name)
-        tests = root / "dotnet/Perturb.Extensions.AI.Tests"
-        subprocess.run(["dotnet", "restore", tests, "--locked-mode"], check=True)
 
-        def verify():
-            trx = root / "controls.trx"
-            trx.unlink(missing_ok=True)
-            process = subprocess.run(
-                [
-                    "dotnet",
-                    "test",
-                    tests,
-                    "--no-restore",
-                    "-c",
-                    "Release",
-                    "--filter",
-                    selected,
-                    "--logger",
-                    "trx;LogFileName=controls.trx",
-                    "--results-directory",
-                    root,
-                ],
-                capture_output=True,
-                timeout=600,
+    @contextmanager
+    def worker() -> Iterator[Callable[[Any], str]]:
+        with TemporaryDirectory() as scratch:
+            # Resolved, because macOS reaches its temporary folders through a
+            # link, and restore then names the projects that the tests reach
+            # through Perturb.Extensions.AI by another path than the build does.
+            root = Path(scratch).resolve()
+            shutil.copytree(
+                ROOT / "dotnet",
+                root / "dotnet",
+                ignore=shutil.ignore_patterns("bin", "obj", "TestResults"),
             )
-            assert trx.exists(), (process.stdout, process.stderr)
-            results = ET.parse(trx).findall(".//{*}UnitTestResult")
-            return process.returncode, [r.get("outcome") for r in results]
+            shutil.copytree(ROOT / "experiments", root / "experiments")
+            # Perturb.csproj embeds the Python package's report pages.
+            for folder, pattern in (
+                ("conformance", "*.json"),
+                ("python/perturb", "*.html"),
+            ):
+                (root / folder).mkdir(parents=True)
+                for path in sorted((ROOT / folder).glob(pattern)):
+                    shutil.copyfile(path, root / folder / path.name)
+            tests = root / "dotnet/Perturb.Extensions.AI.Tests"
+            subprocess.run(["dotnet", "restore", tests, "--locked-mode"], check=True)
 
-        code, outcomes = verify()
-        assert code == 0 and outcomes and set(outcomes) == {"Passed"}, (code, outcomes)
-        for file, old, new in controls:
-            path = root / "dotnet" / file
-            content = path.read_text(encoding="utf-8")
-            assert content.count(old) == 1, old
-            path.write_text(content.replace(old, new), encoding="utf-8")
-            code, mutated = verify()
-            assert code == 1 and len(mutated) == len(outcomes), (old, code)
-            assert "Failed" in mutated, (old, code)
-            path.write_text(content, encoding="utf-8")
-            print("Rejected mutation:", old)
+            def verify():
+                trx = root / "controls.trx"
+                trx.unlink(missing_ok=True)
+                process = subprocess.run(
+                    [
+                        "dotnet",
+                        "test",
+                        tests,
+                        "--no-restore",
+                        "-c",
+                        "Release",
+                        "--filter",
+                        selected,
+                        "--logger",
+                        "trx;LogFileName=controls.trx",
+                        "--results-directory",
+                        root,
+                    ],
+                    capture_output=True,
+                    timeout=600,
+                )
+                assert trx.exists(), (process.stdout, process.stderr)
+                results = ET.parse(trx).findall(".//{*}UnitTestResult")
+                return process.returncode, [r.get("outcome") for r in results]
+
+            code, outcomes = verify()
+            assert code == 0 and outcomes and set(outcomes) == {"Passed"}, (
+                code,
+                outcomes,
+            )
+
+            def trial(case):
+                file, old, new = case
+                path = root / "dotnet" / file
+                content = path.read_text(encoding="utf-8")
+                assert content.count(old) == 1, old
+                path.write_text(content.replace(old, new), encoding="utf-8")
+                code, mutated = verify()
+                assert code == 1 and len(mutated) == len(outcomes), (old, code)
+                assert "Failed" in mutated, (old, code)
+                path.write_text(content, encoding="utf-8")
+                return old
+
+            yield trial
+
+    _mutate(name, controls, worker)
 
 
 def check_http_dotnet():
     """Each control of HTTP_DOTNET must fail the proposal tests."""
     _check_extensions(
+        "C# HTTP adapter",
         "FullyQualifiedName~Proposal",
         [(f"Perturb/{file}", old, new) for file, old, new in HTTP_DOTNET],
     )
@@ -1223,7 +1349,9 @@ def check_http_dotnet():
 def check_chat_dotnet():
     """Each control of CHAT_DOTNET must fail the harness tests."""
     _check_extensions(
-        "FullyQualifiedName~Perturb.Extensions.AI.Tests.HarnessTests", CHAT_DOTNET
+        "C# chat wiring",
+        "FullyQualifiedName~Perturb.Extensions.AI.Tests.HarnessTests",
+        CHAT_DOTNET,
     )
 
 
@@ -2055,92 +2183,102 @@ def check_dotnet():
         ),
         *(dotnet for _, _, dotnet in SHARED),
     ]
-    with TemporaryDirectory() as scratch:
-        root = Path(scratch)
-        shutil.copytree(
-            ROOT / "dotnet",
-            root / "dotnet",
-            ignore=shutil.ignore_patterns("bin", "obj", "TestResults"),
-        )
-        for resource in (
-            *(
-                path.relative_to(ROOT).as_posix()
-                for path in sorted((ROOT / "conformance/scripts").glob("*.json"))
-            ),
-            "conformance/oracle.json",
-            "conformance/refund.golden.json",
-            "conformance/a2a-wire.json",
-            "conformance/mcp-wire.json",
-            "experiments/refund.json",
-            "python/perturb/report.html",
-            "python/perturb/explore.html",
-            "python/perturb/semantic.html",
-            "conformance/semantic-authority.json",
-            "conformance/semantic-policy.json",
-            "conformance/attempts.json",
-            "conformance/fault-pairs.json",
-            "conformance/phases.json",
-            "conformance/boundary.json",
-            "conformance/facts.json",
-            "conformance/sampling.json",
-            "conformance/outage.json",
-            "experiments/domains/reconcile.json",
-            "experiments/domains/reconcile-v1.json",
-            "conformance/assurance.json",
-            "conformance/profiles.json",
-            "conformance/semantic-refund.json",
-            "experiments/profiles/refund-stale.json",
-            "experiments/outage/outage.json",
-            "experiments/stock/hold.json",
-            "experiments/stock/hold-v1.json",
-            "experiments/attempts/inflight.json",
-            "experiments/attempts/inflight-v1.json",
-            "experiments/attempts/inflight-late.json",
-            "experiments/attempts/inflight-missing.json",
-            "experiments/attempts/inflight-retry.json",
-            "experiments/attempts/inflight-retry-v1.json",
-        ):
-            (root / resource).parent.mkdir(parents=True, exist_ok=True)
-            shutil.copyfile(ROOT / resource, root / resource)
-        tests = root / "dotnet/Perturb.Tests"
-        subprocess.run(["dotnet", "restore", tests, "--locked-mode"], check=True)
 
-        def verify():
-            trx = root / "oracle.trx"
-            trx.unlink(missing_ok=True)
-            process = subprocess.run(
-                [
-                    "dotnet",
-                    "test",
-                    tests,
-                    "--no-restore",
-                    "-c",
-                    "Release",
-                    "--filter",
-                    "FullyQualifiedName~RefundReconcilesAnActualLostAcknowledgement|FullyQualifiedName~WrongPredicateFailsOnlySupportAndQueueDriftFailsOnlyPair|FullyQualifiedName~GlobalApprovalAndOnePostingCannotDistinguishWrongSubject|FullyQualifiedName~AttemptTests|FullyQualifiedName~PhaseTests|FullyQualifiedName~PortTests|FullyQualifiedName~BoundaryTests|FullyQualifiedName~FactsTests|FullyQualifiedName~SamplingTests|FullyQualifiedName~OutageTests|FullyQualifiedName~ProfileTests|FullyQualifiedName~StatisticsTests|FullyQualifiedName~ScriptTests|FullyQualifiedName~A2AWireTests|FullyQualifiedName~McpWireTests|FullyQualifiedName~Perturb.Tests.HarnessTests",
-                    "--logger",
-                    "trx;LogFileName=oracle.trx",
-                    "--results-directory",
-                    root,
-                ],
-                capture_output=True,
-                timeout=120,
+    @contextmanager
+    def worker() -> Iterator[Callable[[Any], str]]:
+        with TemporaryDirectory() as scratch:
+            root = Path(scratch)
+            shutil.copytree(
+                ROOT / "dotnet",
+                root / "dotnet",
+                ignore=shutil.ignore_patterns("bin", "obj", "TestResults"),
             )
-            assert trx.exists(), (process.stdout, process.stderr)
-            results = ET.parse(trx).findall(".//{*}UnitTestResult")
-            assert len(results) == ORACLE_TESTS
-            return process.returncode, [r.get("outcome") for r in results]
+            for resource in (
+                *(
+                    path.relative_to(ROOT).as_posix()
+                    for path in sorted((ROOT / "conformance/scripts").glob("*.json"))
+                ),
+                "conformance/oracle.json",
+                "conformance/refund.golden.json",
+                "conformance/a2a-wire.json",
+                "conformance/mcp-wire.json",
+                "experiments/refund.json",
+                "python/perturb/report.html",
+                "python/perturb/explore.html",
+                "python/perturb/semantic.html",
+                "conformance/semantic-authority.json",
+                "conformance/semantic-policy.json",
+                "conformance/attempts.json",
+                "conformance/fault-pairs.json",
+                "conformance/phases.json",
+                "conformance/boundary.json",
+                "conformance/facts.json",
+                "conformance/sampling.json",
+                "conformance/outage.json",
+                "experiments/domains/reconcile.json",
+                "experiments/domains/reconcile-v1.json",
+                "conformance/assurance.json",
+                "conformance/profiles.json",
+                "conformance/semantic-refund.json",
+                "experiments/profiles/refund-stale.json",
+                "experiments/outage/outage.json",
+                "experiments/stock/hold.json",
+                "experiments/stock/hold-v1.json",
+                "experiments/attempts/inflight.json",
+                "experiments/attempts/inflight-v1.json",
+                "experiments/attempts/inflight-late.json",
+                "experiments/attempts/inflight-missing.json",
+                "experiments/attempts/inflight-retry.json",
+                "experiments/attempts/inflight-retry-v1.json",
+            ):
+                (root / resource).parent.mkdir(parents=True, exist_ok=True)
+                shutil.copyfile(ROOT / resource, root / resource)
+            tests = root / "dotnet/Perturb.Tests"
+            subprocess.run(["dotnet", "restore", tests, "--locked-mode"], check=True)
 
-        assert verify() == (0, ["Passed"] * ORACLE_TESTS)
-        for file, old, new in cases:
-            path = root / "dotnet/Perturb" / file
-            content = path.read_text(encoding="utf-8")
-            assert content.count(old) == 1, old
-            path.write_text(content.replace(old, new), encoding="utf-8")
-            code, outcomes = verify()
-            assert code == 1 and "Failed" in outcomes, (old, code, outcomes)
-            path.write_text(content, encoding="utf-8")
-            print("Rejected mutation:", old)
+            # The first build compiles the whole tree, beside the other workers'.
+            def verify(timeout=120):
+                trx = root / "oracle.trx"
+                trx.unlink(missing_ok=True)
+                process = subprocess.run(
+                    [
+                        "dotnet",
+                        "test",
+                        tests,
+                        "--no-restore",
+                        "-c",
+                        "Release",
+                        "--filter",
+                        "FullyQualifiedName~RefundReconcilesAnActualLostAcknowledgement|FullyQualifiedName~WrongPredicateFailsOnlySupportAndQueueDriftFailsOnlyPair|FullyQualifiedName~GlobalApprovalAndOnePostingCannotDistinguishWrongSubject|FullyQualifiedName~AttemptTests|FullyQualifiedName~PhaseTests|FullyQualifiedName~PortTests|FullyQualifiedName~BoundaryTests|FullyQualifiedName~FactsTests|FullyQualifiedName~SamplingTests|FullyQualifiedName~OutageTests|FullyQualifiedName~ProfileTests|FullyQualifiedName~StatisticsTests|FullyQualifiedName~ScriptTests|FullyQualifiedName~A2AWireTests|FullyQualifiedName~McpWireTests|FullyQualifiedName~Perturb.Tests.HarnessTests",
+                        "--logger",
+                        "trx;LogFileName=oracle.trx",
+                        "--results-directory",
+                        root,
+                    ],
+                    capture_output=True,
+                    timeout=timeout,
+                )
+                assert trx.exists(), (process.stdout, process.stderr)
+                results = ET.parse(trx).findall(".//{*}UnitTestResult")
+                assert len(results) == ORACLE_TESTS
+                return process.returncode, [r.get("outcome") for r in results]
+
+            assert verify(timeout=600) == (0, ["Passed"] * ORACLE_TESTS)
+
+            def trial(case):
+                file, old, new = case
+                path = root / "dotnet/Perturb" / file
+                content = path.read_text(encoding="utf-8")
+                assert content.count(old) == 1, old
+                path.write_text(content.replace(old, new), encoding="utf-8")
+                code, outcomes = verify()
+                assert code == 1 and "Failed" in outcomes, (old, code, outcomes)
+                path.write_text(content, encoding="utf-8")
+                return old
+
+            yield trial
+
+    _mutate("C#", cases, worker)
 
 
 def check_shared():
@@ -2215,12 +2353,26 @@ def check_shared():
         )
 
 
-if __name__ == "__main__":
-    if sys.argv[1:] == ["--shared"]:
+def main(argv):
+    global JOBS, SHARD
+    parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    parser.add_argument("--shared", action="store_true")
+    parser.add_argument("--part", choices=["python", "dotnet"])
+    parser.add_argument("--shard", type=_shard, default=(1, 1))
+    parser.add_argument("--jobs", type=_jobs, default=JOBS)
+    args = parser.parse_args(argv)
+    if args.shared:
         check_shared()
-    else:
-        # Each SDK's mutations run in their own scratch copy, so the two halves
-        # run side by side; either failure fails the gate.
-        with ThreadPoolExecutor(2) as pool:
-            for gate in [pool.submit(check), pool.submit(check_dotnet)]:
-                gate.result()
+        return
+    JOBS, SHARD = args.jobs, args.shard
+    parts = {"python": check, "dotnet": check_dotnet}
+    selected = [parts[args.part]] if args.part else list(parts.values())
+    # Each SDK's mutations run in their own scratch copies, so the two halves
+    # run side by side; either failure fails the gate.
+    with ThreadPoolExecutor(len(selected)) as pool:
+        for gate in [pool.submit(part) for part in selected]:
+            gate.result()
+
+
+if __name__ == "__main__":
+    main(sys.argv[1:])
