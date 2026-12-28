@@ -4,16 +4,23 @@ Use Python 3.12 for contributor checks and a .NET SDK capable of targeting .NET 
 
 ## One command
 
-`scripts/qualify.py` runs every gate in order and stops at the first failure. CI runs the same gates through this script, split into jobs, so a green local run predicts a green CI run on the same OS. Run it from a virtual environment, because it installs the locked development tools into the active interpreter:
+`scripts/qualify.py` runs every gate in order and stops at the first failure. CI runs the same gates through this script, split into jobs, so a green full run predicts a green CI run on the same OS.
+
+On a workstation, run the light gates and let the hosted CI run the rest. Run them from a virtual environment, because the script installs the locked development tools into the active interpreter:
 
 ```powershell
 python -m venv .venv
-.\.venv\Scripts\python scripts\qualify.py
+.\.venv\Scripts\python scripts\qualify.py --quick
+.\.venv\Scripts\python scripts\cloud.py
 ```
 
-It took 48 minutes on an i7-12700K workstation, most of it in mutation testing, and needs package feed access for the locked dependencies. It prints each gate's duration, the slowest gates and finally `All qualification gates passed in N s`.
+`--quick` runs the setup gates, `scripts/workflows.py`, lint, formatting, type checks, both SDKs' unit tests, `conformance/fitness.py`, the reference interpreter's check and the live tables' check. It took 59 seconds on an i7-12700K workstation. It skips the oracle sweep, the soak and size checks, the benchmark builds, the packages and their installation, `compare.py`, the mutation gates and the framework hosts.
 
-`--job NAME` runs one of the jobs that CI runs side by side: `checks`, `compare`, `mutations-python`, `mutations-dotnet-1` to `-4`, `adapter-hosts`, `adapter-tests` and `adapter-mutations`. Each job first runs the setup gates and builds what its own gates need; together they run every gate once, which `scripts/workflows.py` checks against the CI matrix. To reproduce one CI job, run it in a fresh clone. `PERTURB_JOBS=N` lets each mutation gate run N scratch trees at once (default 1). CI uses 4 for the Python mutations and 2 elsewhere; keep the default on a machine that other work shares.
+`scripts/cloud.py` runs the full qualification on the hosted CI for HEAD and waits for it. It needs a clean tree and an authenticated `gh`, because the run checks the commit, not the working copy. It follows HEAD's newest run of the workflow if there is one (`--new` starts another), or pushes HEAD without forcing to the current branch and follows the run of its open pull request. Otherwise it starts a manual run on that branch, or on `cloud/<commit>` when HEAD is on `main` or detached. A manual run covers Windows and Linux, and macOS with `--macos`. The script prints each job as it finishes and the end of each failed job's log. It runs jobs that failed only because no runner took them again, up to twice, and exits 0 only when every job passed. `--run ID` follows a given run.
+
+The full run, without arguments, took 48 minutes on the same workstation with every core busy, most of it in mutation testing. Keep it for a dedicated machine, never one that other work shares, and use the hosted CI otherwise. It needs package feed access for the locked dependencies, prints each gate's duration and the slowest gates, and ends with `All qualification gates passed in N s`.
+
+`--job NAME` runs one of the jobs that CI runs side by side: `adapter-hosts`, `mutations-dotnet-1` to `-4`, `adapter-mutations`, `compare`, `checks`, `adapter-tests` and `mutations-python`, longest first. Each job first runs the setup gates and builds what its own gates need; together they run every gate once, which `scripts/workflows.py` checks; the CI matrix takes its jobs from `scripts/scope.py`, whose full set must be exactly these jobs. To reproduce one CI job, run it in a fresh clone. `PERTURB_JOBS=N` lets each mutation gate run N scratch trees at once (default 1). CI uses 4 for the Python mutations and 2 elsewhere; keep the default on a machine that other work shares.
 
 ## Individual gates
 
@@ -75,7 +82,7 @@ dotnet pack dotnet\Perturb.Extensions.AI -c Release --no-restore -o dist
 
 ## Continuous integration
 
-`.github/workflows/ci.yml` defines the hosted matrix: the ten jobs of `scripts/qualify.py` on Windows, Linux and macOS, a `qualified` job that passes only when all of them pass, and the core tests on Python 3.11 and 3.13. The jobs cache pip and NuGet downloads; pip still checks every hash and NuGet every lock file. Its jobs run only when the repository variable `PERTURB_HOSTED_CI` is `true`, so forks and private copies spend no runner minutes unless they opt in. This repository has opted in: pushes to `main` run all three systems, and pull requests run Windows and Linux, because macOS minutes cost the most. `.github/workflows/self-hosted.yml` runs the whole script in one job per machine, and the core tests on Python 3.11 and 3.13, on self-hosted runners labelled `perturb`. It has a manual trigger only, so a push cannot run code on those machines. `azure-pipelines.yml` defines the same gates for Azure DevOps and has not been run.
+`.github/workflows/ci.yml` defines the hosted matrix: the ten jobs of `scripts/qualify.py` on Windows, Linux and macOS, a `qualified` job that passes only when all of them pass, and the core tests on Python 3.11 and 3.13. A first job, `changes`, runs `scripts/scope.py` to choose the jobs and systems. A change set of documentation only (`docs/`, Markdown files at the top level and in `.github/`) runs the `checks` job alone, because it holds every gate that reads documentation, and skips the core tests on other Python versions. A pull request's change set runs from its base, a push's from the last commit on `main` that passed every job. Any other change, a manual run, and a change set it cannot read in full run every job. The jobs cache pip and NuGet downloads; pip still checks every hash and NuGet every lock file. Its jobs run only when the repository variable `PERTURB_HOSTED_CI` is `true`, so forks and private copies spend no runner minutes unless they opt in. This repository has opted in: pushes to `main` run all three systems, pull requests run Windows and Linux, because macOS minutes cost the most, and a manual run adds macOS unless its `macos` input is false. `.github/workflows/self-hosted.yml` runs the whole script in one job per machine, and the core tests on Python 3.11 and 3.13, on self-hosted runners labelled `perturb`. It has a manual trigger only, so a push cannot run code on those machines. `azure-pipelines.yml` defines the same gates for Azure DevOps and has not been run.
 
 ## Change checklist
 

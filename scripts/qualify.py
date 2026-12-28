@@ -1,14 +1,16 @@
 """Run every qualification gate, in the same order on every OS (local, WSL and CI).
 
-Usage: python scripts/qualify.py [--job NAME]
+Usage: python scripts/qualify.py [--job NAME | --quick]
 Needs Python 3.11+ with pip and the .NET 10 SDK on PATH. The optional-stack checks
 (conformance/adapters.py and the adapter package check in conformance/install.py)
 download hash-locked packages from the configured feeds.
 
-Without --job every gate runs, one after another. CI runs the gates as the jobs in
-JOBS, side by side on separate runners: each job runs the setup gates and then its
-own, and together they run every gate. PERTURB_JOBS sets how many scratch trees the
-mutation gates run at once (default 1).
+Without --job every gate runs, one after another: most of an hour on a workstation,
+with every core busy. CI runs the gates as the jobs in JOBS, side by side on
+separate runners: each job runs the setup gates and then its own, and together they
+run every gate. On a workstation run --quick, a minute or two of lint, types and
+unit tests, and let scripts/cloud.py run every job on the hosted CI. PERTURB_JOBS
+sets how many scratch trees the mutation gates run at once (default 1).
 """
 
 import argparse
@@ -44,22 +46,27 @@ CONFIG = ["--config", "python/pyproject.toml"]
 # The hash-locked backend builds the wheel; isolation would fetch it unverified.
 WHEEL = [PY, "-m", "build", "--wheel", "--no-isolation", "--outdir", "dist", "python"]
 # Each CI job: its group of gates and, for the C# mutations, its shard of them.
-# scripts/workflows.py requires the CI matrix to list exactly these jobs.
+# The CI matrix takes its jobs from scripts/scope.py, whose full set
+# scripts/workflows.py requires to be exactly these jobs. They are
+# in the order of their Windows durations, longest first: when the account's
+# concurrent jobs run out, the runners take the waiting jobs in this order.
 JOBS = {
-    "checks": ("checks", None),
-    "compare": ("compare", None),
-    "mutations-python": ("mutations-python", None),
-    **{f"mutations-dotnet-{k}": ("mutations-dotnet", f"{k}/4") for k in range(1, 5)},
     "adapter-hosts": ("adapter-hosts", None),
-    "adapter-tests": ("adapter-tests", None),
+    **{f"mutations-dotnet-{k}": ("mutations-dotnet", f"{k}/4") for k in range(1, 5)},
     "adapter-mutations": ("adapter-mutations", None),
+    "compare": ("compare", None),
+    "checks": ("checks", None),
+    "adapter-tests": ("adapter-tests", None),
+    "mutations-python": ("mutations-python", None),
 }
 
 
-def gates(job=None):
+def gates(job=None, quick=False):
     """The gates of ``job``, or every gate in order. A gate split across jobs
-    runs whole without a job."""
-    group, shard = JOBS[job] if job else (None, None)
+    runs whole without a job. ``quick`` keeps the gates of checks that need
+    neither a sampled sweep, a soak nor a package: lint, types, both SDKs' unit
+    tests, formatting, dependency direction and the documents' live tables."""
+    group, shard = ("checks", None) if quick else JOBS[job] if job else (None, None)
 
     def runs(*groups):
         return group is None or group in groups
@@ -108,8 +115,6 @@ def gates(job=None):
     # The reference interpreter must still compute every vector; the suites
     # above already ran both SDKs against them.
     yield [PY, "conformance/generate.py", "--check", "--oracle-only"]
-    # Both SDKs against the reference on 10,000 more sampled cases.
-    yield [PY, "conformance/generate.py", "--sweep", "10000"]
     yield [
         PY,
         "integrations/agents/table.py",
@@ -117,6 +122,10 @@ def gates(job=None):
         "README.md",
         "docs/integrations.md",
     ]
+    if quick:
+        return
+    # Both SDKs against the reference on 10,000 more sampled cases.
+    yield [PY, "conformance/generate.py", "--sweep", "10000"]
     # The benchmarks need a quiet machine, so they only have to build here.
     yield ["dotnet", "build", "dotnet/Bench", "-c", "Release"]
     yield ["dotnet", "restore", "benchmarks/AgentOverhead", "--locked-mode"]
@@ -218,8 +227,15 @@ def split(group, shard):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
-    parser.add_argument("--job", choices=JOBS)
-    job = parser.parse_args().job
+    choice = parser.add_mutually_exclusive_group()
+    choice.add_argument("--job", choices=JOBS)
+    choice.add_argument(
+        "--quick",
+        action="store_true",
+        help="the light gates for a workstation; scripts/cloud.py runs the rest",
+    )
+    arguments = parser.parse_args()
+    job = arguments.job
     started = time.monotonic()
     # uv_build finds its executable on PATH, next to this interpreter.
     env = {
@@ -235,7 +251,7 @@ def main():
             flush=True,
         )
     times = []
-    for gate in gates(job):
+    for gate in gates(job, arguments.quick):
         if gate == "clean-dist":
             shutil.rmtree(ROOT / "dist", ignore_errors=True)
             continue
@@ -251,6 +267,10 @@ def main():
     print("Slowest gates:")
     for seconds, command in sorted(times, reverse=True)[:8]:
         print(f"{seconds:7.0f} s  {command}")
+    if arguments.quick:
+        print(f"Quick gates passed in {time.monotonic() - started:.0f} s")
+        print("Run every gate on the hosted CI: python scripts/cloud.py")
+        return 0
     passed = f"job {job}" if job else "All qualification gates"
     print(f"{passed} passed in {time.monotonic() - started:.0f} s")
     return 0

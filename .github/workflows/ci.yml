@@ -4,38 +4,65 @@ on:
   push:
     branches: [main]
   workflow_dispatch:
+    inputs:
+      macos:
+        description: Also run on macOS
+        type: boolean
+        default: true
 permissions:
   contents: read
-# A newer push to the same pull request replaces its running checks; runs on main always finish.
+# A newer push to the same pull request replaces its running checks. A run on main is never cancelled once it
+# runs, but GitHub replaces a waiting one with the next push's; scripts/scope.py therefore compares a push with
+# the last commit on main that passed every job, not with the previous push.
 concurrency:
   group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 # The jobs run only when the repository variable PERTURB_HOSTED_CI is true, so forks and private copies
 # spend no runner minutes unless they opt in. Without it the jobs are skipped instead of failing.
 jobs:
+  # The jobs and systems this run needs (scripts/scope.py). A change set of documentation only runs the
+  # checks job, which holds every gate that reads documentation; anything else runs every job. A push's
+  # change set runs from the last commit on main that passed every job, so the scope needs `actions: read`. Pull
+  # requests run Windows and Linux. Pushes to main and manual runs add macOS, whose minutes cost the most,
+  # so every commit on main has a three-OS result; scripts/cloud.py starts manual runs without it.
+  changes:
+    if: vars.PERTURB_HOSTED_CI == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      actions: read
+    outputs:
+      jobs: ${{ steps.scope.outputs.jobs }}
+      os: ${{ steps.scope.outputs.os }}
+      full: ${{ steps.scope.outputs.full }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          sparse-checkout: scripts
+      - id: scope
+        run: python3 scripts/scope.py >> "$GITHUB_OUTPUT"
+        env:
+          GH_TOKEN: ${{ github.token }}
+          EVENT: ${{ github.event_name }}
+          BASE: ${{ github.event.pull_request.base.sha }}
+          HEAD: ${{ github.event.pull_request.head.sha || github.sha }}
+          MACOS: ${{ inputs.macos }}
   qualify:
     if: vars.PERTURB_HOSTED_CI == 'true'
+    needs: changes
     name: qualify (${{ matrix.os }}, ${{ matrix.job }})
     strategy:
       fail-fast: false
-      # Pull requests run Windows and Linux. Pushes to main and manual runs add macOS, whose minutes cost
-      # the most, so every commit on main has a three-OS result.
       matrix:
-        os: ${{ github.event_name == 'pull_request' && fromJSON('["windows-latest", "ubuntu-latest"]') || fromJSON('["windows-latest", "ubuntu-latest", "macos-latest"]') }}
-        # The jobs of scripts/qualify.py, which together run every gate; scripts/workflows.py requires this
-        # list to be exactly qualify.py's JOBS. Run as one job, the Windows gates took 68 minutes, two thirds
-        # of them in mutation testing.
-        job:
-          - checks
-          - compare
-          - mutations-python
-          - mutations-dotnet-1
-          - mutations-dotnet-2
-          - mutations-dotnet-3
-          - mutations-dotnet-4
-          - adapter-hosts
-          - adapter-tests
-          - adapter-mutations
+        # The jobs of scripts/qualify.py, which together run every gate: adapter-hosts, mutations-dotnet-1
+        # to -4, adapter-mutations, compare, checks, adapter-tests and mutations-python. scripts/workflows.py
+        # requires scope.py's full list to be exactly qualify.py's JOBS. Run as one job, the Windows gates
+        # took 68 minutes, two thirds of them in mutation testing. The job comes first, so the jobs are
+        # created longest first on every system.
+        job: ${{ fromJSON(needs.changes.outputs.jobs) }}
+        os: ${{ fromJSON(needs.changes.outputs.os) }}
     runs-on: ${{ matrix.os }}
     timeout-minutes: 45
     env:
@@ -77,18 +104,21 @@ jobs:
             dist/*.nupkg
             artifacts/parity/*/report.html
             artifacts/integrations/
-  # One status to require: every job on every system passed.
+  # One status to require: the scope was read and every job on every system passed.
   qualified:
     if: always() && vars.PERTURB_HOSTED_CI == 'true'
-    needs: qualify
+    needs: [changes, qualify]
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
-      - run: test "$RESULT" = success
+      - run: test "$SCOPE" = success && test "$RESULT" = success
         env:
+          SCOPE: ${{ needs.changes.result }}
           RESULT: ${{ needs.qualify.result }}
+  # Documentation cannot change what these runs check.
   python-versions:
-    if: vars.PERTURB_HOSTED_CI == 'true'
+    if: vars.PERTURB_HOSTED_CI == 'true' && needs.changes.outputs.full == 'true'
+    needs: changes
     strategy:
       fail-fast: false
       matrix:

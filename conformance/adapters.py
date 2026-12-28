@@ -9,6 +9,7 @@ import os
 import shutil
 import subprocess
 import sys
+import time
 from collections import Counter
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
@@ -505,12 +506,14 @@ def agents(with_tests=True):
                 command += ["--explore", "--depth", "1"]
             if experiment in (SERVED, LOST, FAILED_TASK, AFTER_COMMIT):
                 command += ["--transcript", folder / "transcript.json"]
+            begun = time.monotonic()
             process = subprocess.run(
                 command,
                 stdin=subprocess.DEVNULL,
                 capture_output=True,
                 timeout=300,
             )
+            seconds[key] = time.monotonic() - begun
             if process.returncode != code(experiment, variant, host):
                 raise RuntimeError(
                     command, process.returncode, process.stdout, process.stderr
@@ -571,9 +574,12 @@ def agents(with_tests=True):
         waiting = sum(key[0] == "model-outage" for key in runs)
         served = {}
         transcripts = {}
+        seconds = {}
         workers = min(waiting + 4, 16)
+        begun = time.monotonic()
         with ThreadPoolExecutor(max_workers=workers) as pool:
             records = dict(zip(runs, pool.map(launch, runs), strict=True))
+        timings(seconds, time.monotonic() - begun, workers)
         # The operations of the MCP hosts come from the server's annotations, and
         # their fingerprint is the function-tool host's, also for the server
         # error, which only the MCP hosts run. The A2A hosts register the function
@@ -1209,6 +1215,24 @@ PHASES = (
     ("cut-truncate-v1", "function", (), None),
     ("replace-session-lost", "wire", (), None),
 )
+
+
+def timings(seconds, wall, workers):
+    """Where the host runs spent their time: the slowest runs and each host's total,
+    from the moment the run started to its exit, waits for a core included."""
+    print(
+        f"agents: {len(seconds)} host runs in {wall:.0f} s on {workers} workers,"
+        f" {sum(seconds.values()):.0f} s in total"
+    )
+    for key, spent in sorted(seconds.items(), key=lambda item: -item[1])[:10]:
+        print(f"agents: {spent:6.1f} s  {' '.join(key)}")
+    hosts = Counter()
+    runs = Counter()
+    for (_, _, _, host), spent in seconds.items():
+        hosts[host] += spent
+        runs[host] += 1
+    for host, spent in hosts.most_common():
+        print(f"agents: {spent:6.0f} s in {runs[host]:3} runs  {host}")
 
 
 def phases(commands):
