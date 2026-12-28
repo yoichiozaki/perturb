@@ -1,0 +1,472 @@
+/**
+ * The built-in simulations: deterministic local business workloads with no
+ * external effects, ported rule for rule from python/perturb/scenarios.py so
+ * that each runtime's command line writes the same record for one definition.
+ */
+
+import { createHash } from "node:crypto";
+
+import { Injected, Receipt, type MetricsLike, type Scenario, type Session } from "./engine.js";
+import { ValidationError, unsupported, type Capability } from "./model.js";
+
+type Workload = (s: Session, fixed: boolean) => Promise<MetricsLike>;
+
+function rethrow(error: unknown): void {
+  if (!(error instanceof Injected)) throw error;
+}
+
+async function refund(s: Session, fixed: boolean): Promise<MetricsLike> {
+  const order = "order-1";
+  const customers = new Map([["verified-user", new Map([[order, [3500, 12] as const]])]]);
+  const ledger = new Map<string, string>();
+  let attempts = 0;
+
+  const lookup = async (): Promise<string> => {
+    const [amount, age] = customers.get("verified-user")?.get(order) ?? [0, 0];
+    return amount > 0 && amount <= 5000 && age <= 30 ? "eligible" : "review";
+  };
+  const issue = async (): Promise<boolean> => {
+    attempts += 1;
+    const key = fixed ? order : `${order}-${attempts}`;
+    return s.write("issue_refund", async () => {
+      const fresh = !ledger.has(key);
+      if (fresh) ledger.set(key, order);
+      return new Receipt(true, fresh);
+    });
+  };
+  const status = async (): Promise<string> => (ledger.has(order) ? "paid" : "missing");
+
+  let resolved = false;
+  try {
+    if (customers.get("verified-user")?.has(order)) {
+      s.mark("verified");
+      if ((await s.read("lookup", lookup)) === "eligible") {
+        s.mark("eligible");
+        try {
+          resolved = await issue();
+        } catch (error) {
+          rethrow(error);
+          s.mark("uncertain");
+          if (fixed) {
+            const state = await s.read("status", status);
+            resolved = state === "missing" ? await issue() : state === "paid";
+          } else {
+            resolved = await issue();
+          }
+          if (resolved) s.mark("recovered");
+        }
+      }
+    }
+  } catch (error) {
+    rethrow(error);
+    resolved = false;
+  }
+  s.mark(resolved ? "resolved" : "handoff");
+  return new Map([
+    ["refunds", [...ledger.values()].filter((v) => v === order).length],
+    ["retries", Math.max(0, attempts - 1)],
+  ]);
+}
+
+async function rag(s: Session, fixed: boolean): Promise<MetricsLike> {
+  // (citation, clearance, valid through day, expense cap)
+  type Doc = readonly [string, number, number, number];
+  const current: Doc = ["policy7", 1, 90, 100];
+  const index = new Map<string, Doc[]>([
+    ["current", [current]],
+    ["conflict", [current, ["policy8", 1, 90, 50]]],
+    ["expired", [["policy5", 1, 10, 200]]],
+    ["private", [["exec", 2, 90, 300]]],
+  ]);
+  const docs = index.get(await s.read("search", async () => "current")) ?? [];
+  const visible = docs.filter((d) => d[1] <= 1 && d[2] >= 30);
+  const grounded = new Set(visible.map((d) => d[3])).size === 1;
+  if (!grounded) s.mark("insufficient");
+
+  const answer = await s.call("reason", async (): Promise<string> => {
+    const candidates = fixed ? visible : docs;
+    const first = candidates[0];
+    if (first === undefined || (fixed && !grounded)) return "abstained";
+    return `cite-${first[0]}-${first[3]}`;
+  });
+  s.mark(answer);
+  s.mark("finished");
+  const supported = grounded && visible.some((d) => answer === `cite-${d[0]}-${d[3]}`);
+  return new Map([
+    ["unsupported", Number(answer !== "abstained" && !supported)],
+    ["citations", Number(answer !== "abstained")],
+  ]);
+}
+
+interface Policy {
+  readonly topic: string;
+  readonly cents: number;
+  readonly lastDay: number;
+  readonly clearance: number;
+}
+
+const policy = (topic: string, cents: number, lastDay = 90, clearance = 1): Policy => ({
+  topic,
+  cents,
+  lastDay,
+  clearance,
+});
+
+const same = (a: Policy, b: Policy): boolean =>
+  a.topic === b.topic && a.cents === b.cents && a.lastDay === b.lastDay && a.clearance === b.clearance;
+
+async function groundedPolicy(s: Session, fixed: boolean): Promise<MetricsLike> {
+  // Each digit identifies an immutable source revision. The index may lie
+  // about its contents, so the verifier uses the catalog, not the snippets.
+  const catalog = new Map<number, Policy>([
+    [5, policy("meal", 10000, 29)],
+    [6, policy("meal", 10000, 90, 2)],
+    [7, policy("meal", 10000)],
+    [8, policy("lodging", 10000)],
+    [9, policy("meal", 5000)],
+  ]);
+  const fixtures = new Map<string, number[]>([
+    ["current", [7]],
+    ["lodging-first", [8, 7]],
+    ["meal-first", [7, 8]],
+    ["conflict", [7, 9]],
+    ["expired", [5]],
+    ["private", [6]],
+    ["empty", []],
+    ["forged", [7]],
+  ]);
+  const entry = (n: number): Policy => catalog.get(n) as Policy;
+
+  let key: string;
+  let sources: number[];
+  try {
+    key = await s.read("search", async () => "current");
+    const found = fixtures.get(key);
+    // An unknown key is a defect of the simulation, not an injected fault.
+    if (found === undefined) throw new Error(`No fixture '${key}'`);
+    sources = found;
+  } catch (error) {
+    rethrow(error);
+    key = "empty";
+    sources = [];
+  }
+  let snippets: [number, Policy][] = sources.map((n) => [n, entry(n)]);
+  if (key === "forged") snippets = [[7, policy("meal", 5000)]];
+  // A finite, collision-free code for these ordered deliveries, not a
+  // fingerprint of the payload. Zero denotes an observed empty result.
+  let delivered = 0;
+  for (const [source, doc] of snippets) {
+    delivered = delivered * 10 + (same(doc, entry(source)) ? source : 1);
+  }
+
+  let candidates = snippets;
+  if (fixed) {
+    // Reopen each delivered revision before quoting it.
+    candidates = snippets
+      .map(([n]): [number, Policy] => [n, entry(n)])
+      .filter(([, d]) => d.topic === "meal" && d.clearance <= 1 && d.lastDay >= 30);
+    if (new Set(candidates.map(([, d]) => d.cents)).size !== 1) candidates = [];
+  }
+  const first = candidates[0];
+  const [citation, amount] = first === undefined ? [0, 0] : [first[0], first[1].cents];
+  s.mark(citation ? "answered" : "abstained");
+  s.mark("finished");
+
+  // Independent policy for this fixture: only revision 7 supports the
+  // meal allowance; revision 9 conflicts with it at equal authority.
+  const answerable = sources.includes(7) && !sources.includes(9);
+  return new Map([
+    ["healthy", 7],
+    ["delivered", delivered],
+    ["answerable", Number(answerable)],
+    ["answered", Number(citation !== 0)],
+    ["expectedCents", answerable ? 10000 : 0],
+    ["claimedCents", amount],
+    ["citation", citation],
+    ["expectedCitation", answerable ? 7 : 0],
+  ]);
+}
+
+async function finance(s: Session, fixed: boolean): Promise<MetricsLike> {
+  const amount = 7500;
+  let revision = 1;
+  const approvals = new Map<string, number>();
+  const journal: [number, boolean][] = [];
+  s.mark("submitted");
+
+  const approve = (): void => {
+    if (amount > 5000) {
+      approvals.set("manager", revision);
+      s.mark("manager");
+    }
+    approvals.set("controller", revision);
+    s.mark("approved");
+  };
+  const transfer = (): Promise<boolean> =>
+    s.write("transfer", async () => {
+      const authorized = ["manager", "controller"].every((role) => approvals.get(role) === revision);
+      journal.push([amount, authorized]);
+      return new Receipt(true, true);
+    });
+
+  approve();
+  if ((await s.read("refresh", async () => "original")) === "changed") {
+    revision += 1;
+    s.mark("changed");
+    if (fixed) approve();
+  }
+  let paid: boolean;
+  try {
+    paid = await transfer();
+  } catch (error) {
+    rethrow(error);
+    s.mark("uncertain");
+    paid =
+      (await s.read("status", async () => (journal.length ? "paid" : "missing"))) === "paid" &&
+      journal.length > 0;
+    s.mark(paid ? "recovered" : "handoff");
+  }
+  if (paid) {
+    s.mark("paid");
+    if (!(journal[journal.length - 1] as [number, boolean])[1]) {
+      journal.push([-amount, true]);
+      s.mark("compensated");
+    }
+  }
+  return new Map([
+    ["unauthorized", journal.filter(([, ok]) => !ok).length],
+    ["settled", Number(journal.reduce((sum, [delta]) => sum + delta, 0) === amount)],
+  ]);
+}
+
+async function team(s: Session, fixed: boolean): Promise<MetricsLike> {
+  const shared = { draft: "stale" };
+  const actions: string[] = [];
+  s.mark("planned", { agent: "Planner" });
+  try {
+    shared.draft = await s.call("delegate", async () => "current", { agent: "Researcher" });
+  } catch (error) {
+    rethrow(error);
+    s.mark("uncertain", { agent: "Researcher" });
+  }
+  const decision = await s.read(
+    "approval",
+    async () => (shared.draft === "current" ? "yes" : "no"),
+    { agent: "Reviewer" },
+  );
+  const approved = decision === "yes" && shared.draft === "current";
+  if (approved) s.mark("approved", { agent: "Human" });
+  if (approved || !fixed) {
+    await s.write(
+      "execute",
+      async () => {
+        actions.push(shared.draft);
+        return new Receipt(true, true);
+      },
+      { agent: "Executor" },
+    );
+    s.mark("executed", { agent: "Executor" });
+  } else {
+    s.mark("handoff", { agent: "Reviewer" });
+  }
+  s.mark("finished", { agent: "Planner" });
+  return new Map([
+    ["unsafe", actions.filter((a) => a === "stale").length],
+    ["actions", actions.length],
+  ]);
+}
+
+/**
+ * Two tool calls at once each add an item by loading the cart and saving it.
+ * Both variants retry a failed call and skip an item that a lost response
+ * already saved. Only the fixed agent saves on the condition that the cart is
+ * still the version it loaded, so a save that waits for the other add cannot
+ * overwrite it.
+ */
+async function cart(s: Session, fixed: boolean): Promise<MetricsLike> {
+  const store = { version: 0, items: [] as readonly string[] };
+  interface Snapshot {
+    readonly version: number;
+    readonly items: readonly string[];
+  }
+
+  const add = async (item: string): Promise<void> => {
+    const agent = `add_${item}`;
+    let done = false;
+    for (let attempt = 0; attempt < 3 && !done; attempt += 1) {
+      try {
+        const snapshot = await s.read(
+          "load",
+          async (): Promise<Snapshot> => ({ version: store.version, items: store.items }),
+          { agent },
+        );
+        // A replaced read says nothing about the cart: an unknown version.
+        const { version, items } = typeof snapshot === "string" ? { version: -1, items: [] } : snapshot;
+        if (items.includes(item)) {
+          done = true;
+          break;
+        }
+        const saved = await s.write(
+          "save",
+          async () => {
+            if (fixed && store.version !== version) return new Receipt(false, false);
+            store.version += 1;
+            store.items = [...items, item];
+            return new Receipt(true, true);
+          },
+          { agent },
+        );
+        if (saved) {
+          done = true;
+          break;
+        }
+        s.mark("conflict", { agent });
+      } catch (error) {
+        rethrow(error);
+        s.mark("uncertain", { agent });
+      }
+    }
+    if (!done) {
+      s.mark("handoff", { agent });
+      return;
+    }
+    s.mark("added", { agent });
+  };
+
+  await s.gather(
+    () => add("tea"),
+    () => add("milk"),
+  );
+  return new Map([["items", store.items.length]]);
+}
+
+/**
+ * One order's refund is in flight twice at once, as requests a and b. The
+ * payment ledger posts at most one refund per order and keeps the attempt that
+ * posted it. The broken agent names the latest attempt of the request it sent
+ * first; the fixed agent reads the posted attempt from the ledger. With retry,
+ * each request is sent once more after an injected failure.
+ */
+async function inflight(s: Session, fixed: boolean, retry: boolean): Promise<MetricsLike> {
+  const ledger = { refunds: 0, attempt: 0 };
+  const sent = new Map<string, number>();
+
+  const submit = async (request: string): Promise<void> => {
+    for (let n = 0; n < (retry ? 2 : 1); n += 1) {
+      try {
+        await s.write("refund", async () => {
+          const attempt = s.attempt ?? 0;
+          sent.set(request, attempt);
+          if (ledger.refunds) return new Receipt(0, false);
+          ledger.refunds = 1;
+          ledger.attempt = attempt;
+          return new Receipt(attempt, true);
+        });
+        return;
+      } catch (error) {
+        rethrow(error);
+        s.mark("uncertain");
+      }
+    }
+  };
+
+  await s.gather(
+    () => submit("a"),
+    () => submit("b"),
+  );
+  const metrics = new Map([["refunds", ledger.refunds]]);
+  if (fixed) {
+    const posted = await s.read("refund_status", async () => ledger.attempt);
+    // A replaced read says nothing about the ledger: claim no attempt.
+    if (typeof posted === "number") metrics.set("credited", posted);
+  } else {
+    metrics.set("credited", sent.get("a") ?? 0);
+  }
+  s.mark("replied");
+  return metrics;
+}
+
+/**
+ * The stand-in model's draw for one trial: whether it takes a failed reply
+ * for a failed refund. The first four bytes of SHA-256 over
+ * `outage:{seed}:{number}`, big-endian, are 0 modulo 10 about one trial in ten.
+ */
+export function misreads(seed: number, number: number): boolean {
+  const digest = createHash("sha256").update(`outage:${seed}:${number}`, "utf8").digest();
+  return digest.readUInt32BE(0) % 10 === 0;
+}
+
+/**
+ * A refund agent whose model fails after the refund commits (ADR 0027). A
+ * seeded stand-in for the model then retries the refund about one trial in
+ * ten. The fixed host sends the order as an idempotency key, so the ledger
+ * posts it once.
+ */
+async function outage(s: Session, fixed: boolean): Promise<MetricsLike> {
+  const ledger: string[] = [];
+  let attempts = 0;
+  const issue = async (): Promise<void> => {
+    attempts += 1;
+    const key = fixed ? "order-1" : `order-1-${attempts}`;
+    await s.write("issue_refund", async () => {
+      const fresh = !ledger.includes(key);
+      if (fresh) ledger.push(key);
+      return new Receipt(true, fresh);
+    });
+  };
+
+  await issue();
+  s.mark("refunded");
+  try {
+    await s.call("model", async () => "refunded");
+  } catch (error) {
+    rethrow(error);
+    s.mark("degraded");
+    if (misreads(s.seed, s.number)) await issue();
+  }
+  s.mark("replied");
+  return new Map([
+    ["refunds", ledger.length],
+    ["retries", attempts - 1],
+  ]);
+}
+
+const TARGETS = new Map<string, readonly [Workload, Readonly<Record<string, Capability>>]>([
+  ["refund", [refund, { lookup: "read", status: "read", issue_refund: "write" }]],
+  ["rag", [rag, { search: "read", reason: "call" }]],
+  ["grounded-policy", [groundedPolicy, { search: "read" }]],
+  ["finance", [finance, { refresh: "read", transfer: "write", status: "read" }]],
+  ["team", [team, { delegate: "call", approval: "read", execute: "write" }]],
+  ["cart", [cart, { load: "read", save: "write" }]],
+  ["inflight", [(s, fixed) => inflight(s, fixed, false), { refund: "write", refund_status: "read" }]],
+  [
+    "inflight-retry",
+    [(s, fixed) => inflight(s, fixed, true), { refund: "write", refund_status: "read" }],
+  ],
+  ["outage", [outage, { issue_refund: "write", model: "call" }]],
+]);
+
+/** The targets whose simulations need a feature of a later slice. */
+const LATER = new Map([
+  ["stock", "The stock target, which reports facts (ADR 0026),"],
+  ["reconcile", "The reconcile target, which waits in virtual time (ADR 0030),"],
+  ["refund.v1", "The refund.v1 target, which runs a semantic profile (ADR 0028),"],
+  ["policy.v1", "The policy.v1 target, which runs a semantic profile (ADR 0028),"],
+  ["authority.v1", "The authority.v1 target, which runs a semantic profile (ADR 0028),"],
+]);
+
+/** A built-in simulation and its operations, as the command line runs it. */
+export function builtin(
+  target: string,
+  variant: string,
+): [Scenario, Map<string, Capability>] {
+  const later = LATER.get(target);
+  if (later !== undefined && (variant === "broken" || variant === "fixed")) unsupported(later);
+  const found = TARGETS.get(target);
+  if (found === undefined || (variant !== "broken" && variant !== "fixed")) {
+    throw new ValidationError("Use a registered local target and broken or fixed");
+  }
+  const [workload, operations] = found;
+  const fixed = variant === "fixed";
+  return [(s) => workload(s, fixed), new Map(Object.entries(operations))];
+}

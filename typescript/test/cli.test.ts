@@ -1,0 +1,199 @@
+/**
+ * The command line and the report files: the same text, numbers and exit
+ * codes as the Python and .NET command lines (conformance/compare.py runs
+ * all three on every definition the engine supports).
+ */
+
+import assert from "node:assert/strict";
+import { spawnSync } from "node:child_process";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { EOL, tmpdir } from "node:os";
+import { join, sep } from "node:path";
+import { after, describe, test } from "node:test";
+
+import { readRecord } from "../src/index.js";
+import { pythonFloat, pythonJson, wilson } from "../src/report.js";
+import { ROOT } from "./support.js";
+
+const CLI = join(ROOT, "typescript", "dist", "src", "cli.js");
+const SCRATCH = mkdtempSync(join(tmpdir(), "perturb-cli-"));
+after(() => rmSync(SCRATCH, { recursive: true, force: true }));
+
+function perturb(...args: string[]): { code: number | null; lines: string[]; error: string } {
+  const result = spawnSync(process.execPath, [CLI, ...args], { cwd: ROOT, encoding: "utf8" });
+  // Python and .NET print with the platform's line endings, so splitting at EOL checks them too.
+  return { code: result.status, lines: result.stdout.split(EOL).filter(Boolean), error: result.stderr };
+}
+
+describe("numbers and text as Python writes them", () => {
+  test("floats keep Python's repr", () => {
+    const cases: [number, string][] = [
+      [0, "0.0"],
+      [1, "1.0"],
+      [123, "123.0"],
+      [0.5, "0.5"],
+      [0.1, "0.1"],
+      [0.0001, "0.0001"],
+      [1e-5, "1e-05"],
+      [2.5e-5, "2.5e-05"],
+      [1.5e-7, "1.5e-07"],
+      [1e-300, "1e-300"],
+      [1234567890123456.8, "1234567890123456.8"],
+      [1e16, "1e+16"],
+      [1e22, "1e+22"],
+    ];
+    for (const [value, text] of cases) assert.equal(pythonFloat(value), text, String(value));
+  });
+
+  test("JSON escapes every character outside printable ASCII", () => {
+    assert.equal(
+      pythonJson({ a: [1, 2], b: 'é\u2028😀\x7f"\\\n', c: [], d: {} }),
+      '{"a": [1, 2], "b": "\\u00e9\\u2028\\ud83d\\ude00\\u007f\\"\\\\\\n", "c": [], "d": {}}',
+    );
+    assert.equal(
+      pythonJson({ a: [1, 2], c: [], d: {}, e: null }, "indented"),
+      '{\n  "a": [\n    1,\n    2\n  ],\n  "c": [],\n  "d": {},\n  "e": null\n}',
+    );
+    assert.equal(pythonJson({ a: [1, { b: true }] }, "compact"), '{"a":[1,{"b":true}]}');
+  });
+
+  test("the Wilson interval matches Python's to the last digit", () => {
+    const cases: [number, number, [number, number]][] = [
+      [1, 2, [0.09453120573423071, 0.9054687942657693]],
+      [0, 3, [0, 0.5614970317550455]],
+      [3, 3, [0.4385029682449545, 1]],
+      [1, 59, [0.002998233918355644, 0.08995725964142297]],
+      [7, 1000, [0.003394868400990765, 0.014378315465766588]],
+      [1, 10000, [1.7652673601122275e-5, 0.000566268897401338]],
+    ];
+    for (const [failures, n, interval] of cases) assert.deepEqual(wilson(failures, n), interval);
+  });
+});
+
+describe("the perturb command line", () => {
+  test("a broken agent fails its check and the report states why", () => {
+    const out = join(SCRATCH, "broken");
+    const { code, lines } = perturb("run", "experiments/refund.json", "--variant", "broken", "--out", out);
+    assert.equal(code, 1);
+    assert.deepEqual(lines.slice(0, 2), [
+      'refund-acknowledgement-loss broken Not passed {"planned": 3, "treated": 3, ' +
+        '"suppressed": 0, "evaluated": 3, "failed": 3, "excluded": 0, "distinct": 1, ' +
+        '"failure_rate": 1.0, "wilson95": null}',
+      "  trial 1 treatment: Failed check-1 (max refunds 1, observed 2)",
+    ]);
+    assert.equal(lines.at(-1), join(out, "report.html"));
+    assert.equal(readRecord(join(out, "run.json")).verdict, "violation");
+    assert.equal(
+      readFileSync(join(out, "stats.json"), "utf8"),
+      ('{\n  "planned": 3,\n  "treated": 3,\n  "suppressed": 0,\n  "evaluated": 3,\n' +
+        '  "failed": 3,\n  "excluded": 0,\n  "distinct": 1,\n  "failure_rate": 1.0,\n' +
+        '  "wilson95": null\n}').replaceAll("\n", EOL),
+    );
+    const junit = readFileSync(join(out, "junit.xml"), "utf8");
+    assert.ok(junit.startsWith(`<?xml version='1.0' encoding='utf-8'?>${EOL}<testsuite name=`));
+    assert.equal(junit.split("<failure ").length - 1, 3);
+    const html = readFileSync(join(out, "report.html"), "utf8");
+    assert.ok(!html.includes("__PERTURB_DATA__") && html.includes('"verdict":"violation"'));
+    const replayed = perturb("replay", join(out, "run.json"));
+    assert.equal(replayed.code, 1);
+    assert.equal(replayed.lines[0], "1 control Passed");
+  });
+
+  test("the fixed agent passes and a manifest label is recorded", () => {
+    const out = join(SCRATCH, "fixed");
+    const { code } = perturb("run", "experiments/refund.json", "--manifest", "model=scripted", "--out", out);
+    assert.equal(code, 0);
+    const record = JSON.parse(readFileSync(join(out, "run.json"), "utf8"));
+    assert.equal(record.verdict, "passed");
+    assert.equal(record.manifest.model, "scripted");
+    assert.equal(record.manifest["perturb.sdk"], "typescript");
+  });
+
+  test("a dry run prints the resolved plan without running", () => {
+    const { code, lines } = perturb("run", "experiments/rag.json", "--seed", "7", "--dry-run");
+    assert.equal(code, 0);
+    assert.deepEqual(lines, [
+      "Dry run: policy-conflict on rag: 3 control/treatment pairs, seed 7, at most 64 calls and 300000 ms per arm",
+      "  fault 1: replace value conflict on search; every invocation, calls 1..256, at most 1, chance 100%",
+      "  fault 2: delay 1 ms on reason; every invocation, calls 1..256, at most 1, chance 100%, after mark insufficient",
+      '  check 1: max {"metric": "unsupported", "limit": 0}',
+      '  check 2: within {"event": "insufficient", "then": "abstained", "steps": 3}',
+      '  check 3: require {"event": "finished"}',
+    ]);
+  });
+
+  test("a stop file stops the run at the first operation and keeps the evidence", () => {
+    const stop = join(SCRATCH, "stop");
+    writeFileSync(stop, "");
+    const out = join(SCRATCH, "stopped");
+    assert.equal(perturb("run", "experiments/refund.json", "--stop-file", stop, "--out", out).code, 3);
+    const rows = JSON.parse(readFileSync(join(out, "run.json"), "utf8")).results;
+    assert.deepEqual(
+      rows.map((r: { outcome: string; issues: string[] }) => [r.outcome, r.issues]),
+      [["Aborted", ["aborted"]]],
+    );
+    // Python's Path("") is the current folder, which exists, and a folder counts.
+    for (const marker of ["", SCRATCH]) {
+      const { code } = perturb("run", "experiments/refund.json", "--stop-file", marker, "--out", out);
+      assert.equal(code, 3, JSON.stringify(marker));
+    }
+  });
+
+  test("report files have the platform's line endings, as Python writes them", () => {
+    const out = join(SCRATCH, "endings");
+    assert.equal(perturb("run", "experiments/team.json", "--out", out).code, 0);
+    for (const name of ["stats.json", "junit.xml", "report.html"]) {
+      const text = readFileSync(join(out, name), "utf8");
+      assert.ok(text.includes(EOL), name);
+      assert.doesNotMatch(text.split(EOL).join(""), /[\r\n]/, name);
+    }
+  });
+
+  test("printed paths keep '..' and drop '.', as Python's pathlib writes them", () => {
+    mkdirSync(join(SCRATCH, "a", "b"), { recursive: true });
+    const { code, lines } = perturb("run", "experiments/refund.json", "--out", `${SCRATCH}/a/./b//../c`);
+    assert.equal(code, 0);
+    assert.equal(lines.at(-1), [SCRATCH, "a", "b", "..", "c", "report.html"].join(sep));
+    const valid = perturb("validate", "./experiments/../experiments//refund.json");
+    assert.deepEqual(valid.lines, [`Valid: ${["experiments", "..", "experiments", "refund.json"].join(sep)}`]);
+  });
+
+  test("invalid input exits 2 and writes nothing", () => {
+    const out = join(SCRATCH, "invalid");
+    for (const args of [
+      ["run", "experiments/refund.json", "--seed", "-1"],
+      ["run", "experiments/refund.json", "--seed", "1.5"],
+      ["run", "experiments/refund.json", "--variant", "other"],
+      ["run", "experiments/refund.json", "--variant", "fixed", "--variant", "broken"],
+      ["run", "experiments/refund.json", "--manifest", "model"],
+      ["run", "experiments/refund.json", "--depth", "2"],
+      ["run", "experiments/missing.json"],
+      ["run"],
+      ["replay", "experiments/refund.json"],
+      ["frobnicate", "x"],
+    ]) {
+      const { code } = perturb(...args, ...(args[0] === "run" ? ["--out", out] : []));
+      assert.equal(code, 2, args.join(" "));
+    }
+    assert.ok(!existsSync(out));
+  });
+
+  test("a command of a later slice is refused, not ignored", () => {
+    for (const command of ["compare", "pool", "explore", "verify-search", "semantic", "init"]) {
+      const { code, error } = perturb(command, "x");
+      assert.equal(code, 2);
+      assert.match(error, new RegExp(`The ${command} command is not supported by the TypeScript SDK yet`));
+    }
+  });
+
+  test("validate reads a folder of definitions", () => {
+    const { code, lines } = perturb("validate", "experiments");
+    assert.equal(code, 0);
+    assert.deepEqual(
+      lines,
+      ["cart", "finance", "grounded-policy", "rag", "refund", "team"].map(
+        (name) => `Valid: ${join("experiments", `${name}.json`)}`,
+      ),
+    );
+  });
+});

@@ -1,6 +1,7 @@
 """Run real oracle tests on isolated mutations, never editing the checkout.
 
-Usage: python conformance/mutations.py [--part python|dotnet] [--shard K/N]
+Usage: python conformance/mutations.py [--part python|dotnet|typescript]
+       [--shard K/N]
        [--jobs N] | --shared
 
 Each check runs its mutations in scratch trees of its own. ``--jobs`` (or the
@@ -2321,6 +2322,128 @@ def check_dotnet():
     _mutate("C#", cases, worker)
 
 
+# Wrong rules in the TypeScript engine, its reader, built-in targets, reports
+# and command line (ADR 0038). Each must fail its own suite, which runs the
+# shared vectors; conformance/compare.py adds the other two runtimes' records.
+# The package compiles with noUnusedLocals and noUnusedParameters, so a mutant
+# keeps every symbol it disables referenced.
+TYPESCRIPT = [
+    # A fault meant for one agent applies to every agent, yet the parameter stays
+    # read, as the compiler requires.
+    (
+        "engine.ts",
+        "(fault.agent !== null && fault.agent !== agent) ||",
+        '(fault.agent !== null && agent === "") ||',
+    ),
+    ("engine.ts", "(fault.after !== null && !this.marks.has(fault.after))", "false"),
+    ("engine.ts", "this.calls <= fault.end &&", "this.calls < fault.end &&"),
+    ("engine.ts", "(idx + 1) * 9176", "idx * 9176"),
+    ("engine.ts", "this.deferred.shift() as number", "this.deferred.pop() as number"),
+    (
+        "engine.ts",
+        "distinct !== null && distinct <= 1",
+        "distinct !== null && distinct < 1",
+    ),
+    ("reader.ts", "  verdict(row, plan, legacy);\n}", "  void verdict;\n}"),
+    ("reader.ts", 'has(obj, "verdict") && obj["verdict"] !== record.verdict', "false"),
+    ("reader.ts", 'has(obj, "assurance") !== (assurance !== null) ||', "false ||"),
+    (
+        "model.ts",
+        "if (this.apiVersion === V3) this.refusePhases(declared);",
+        "if (this.apiVersion === V3) void this.refusePhases;",
+    ),
+    ("model.ts", "if (!Number.isSafeInteger(integral))", "if (false)"),
+    (
+        "report.ts",
+        '${digits.slice(exponent + 1) || "0"}',
+        "${digits.slice(exponent + 1)}",
+    ),
+    (
+        "report.ts",
+        "new Set(complete.map(signature)).size",
+        "Math.min(1, new Set(complete.map(signature)).size)",
+    ),
+    ("targets.ts", "readUInt32BE(0) % 10 === 0", "readUInt32BE(0) % 10 === 1"),
+    (
+        "targets.ts",
+        "const key = fixed ? order : `${order}-${attempts}`;",
+        "const key = order;",
+    ),
+    (
+        "targets.ts",
+        "(same(doc, entry(source)) ? source : 1)",
+        "(same(doc, doc) ? source : 1)",
+    ),
+    ("cli.ts", "    if (f.after) when.push(`after mark ${f.after}`);\n", ""),
+    (
+        "cli.ts",
+        "stopping || (marker !== null && existsSync(marker))",
+        "stopping || (marker !== null && existsSync(marker) && false)",
+    ),
+]
+
+
+def check_typescript():
+    """Each TYPESCRIPT case in a scratch copy of the package and the shared
+    vectors: the copy builds, and its suite fails with a failing test."""
+    npm = shutil.which("npm") or "npm"
+    modules = ROOT / "typescript/node_modules"
+    assert modules.is_dir(), "Run npm ci --prefix typescript --ignore-scripts first"
+
+    def caught(result):
+        return result.returncode == 1 and b"\nnot ok " in result.stdout
+
+    @contextmanager
+    def worker() -> Iterator[Callable[[Any], str]]:
+        with TemporaryDirectory() as scratch:
+            root = Path(scratch)
+            package = root / "typescript"
+            shutil.copytree(
+                ROOT / "typescript", package, ignore=shutil.ignore_patterns("dist")
+            )
+            for folder in ("conformance", "experiments"):
+                shutil.copytree(ROOT / folder, root / folder)
+            (root / "python/perturb").mkdir(parents=True)
+            shutil.copy(ROOT / "python/perturb/report.html", root / "python/perturb")
+
+            def verify(*options):
+                build = subprocess.run(
+                    [npm, "run", "build"], cwd=package, capture_output=True, timeout=300
+                )
+                assert build.returncode == 0, build.stdout
+                return subprocess.run(
+                    [
+                        shutil.which("node") or "node",
+                        "--test",
+                        "--test-timeout=60000",
+                        "--test-reporter=tap",
+                        *options,
+                        "dist/test/*.test.js",
+                    ],
+                    cwd=package,
+                    capture_output=True,
+                    timeout=600,
+                )
+
+            baseline = verify()
+            assert baseline.returncode == 0, baseline.stdout[-4000:]
+
+            def trial(case):
+                file, old, new = case
+                path = package / "src" / file
+                content = path.read_text(encoding="utf-8")
+                assert content.count(old) == 1, old
+                path.write_text(content.replace(old, new), encoding="utf-8")
+                result = verify()
+                assert caught(result), (old, result.stdout[-4000:])
+                path.write_text(content, encoding="utf-8")
+                return old
+
+            yield trial
+
+    _mutate("TypeScript", TYPESCRIPT, worker)
+
+
 def check_shared():
     """Apply each SHARED pair to both SDKs at once and run conformance/compare.py.
 
@@ -2397,7 +2520,7 @@ def main(argv):
     global JOBS, SHARD
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("--shared", action="store_true")
-    parser.add_argument("--part", choices=["python", "dotnet"])
+    parser.add_argument("--part", choices=["python", "dotnet", "typescript"])
     parser.add_argument("--shard", type=_shard, default=(1, 1))
     parser.add_argument("--jobs", type=_jobs, default=JOBS)
     args = parser.parse_args(argv)
@@ -2405,10 +2528,10 @@ def main(argv):
         check_shared()
         return
     JOBS, SHARD = args.jobs, args.shard
-    parts = {"python": check, "dotnet": check_dotnet}
+    parts = {"python": check, "dotnet": check_dotnet, "typescript": check_typescript}
     selected = [parts[args.part]] if args.part else list(parts.values())
-    # Each SDK's mutations run in their own scratch copies, so the two halves
-    # run side by side; either failure fails the gate.
+    # Each SDK's mutations run in their own scratch copies, so the parts run side
+    # by side; any failure fails the gate.
     with ThreadPoolExecutor(len(selected)) as pool:
         for gate in [pool.submit(part) for part in selected]:
             gate.result()

@@ -288,11 +288,15 @@ def gates(job=None, quick=False, gather=False):
 def split(group, shard):
     """The gates of a job other than checks, after the setup gates."""
     if group == "compare":
-        # Both CLIs on every experiment: the Release CLI, which in a full run the
-        # C# test gate builds; compare.py builds the samples it runs itself.
+        # The three CLIs on every experiment: the Release CLI, which in a full run
+        # the C# test gate builds, and the TypeScript CLI, which the TypeScript
+        # gates build; compare.py builds the samples it runs itself.
         yield ["dotnet", "restore", "dotnet/Perturb.Cli", "--locked-mode"]
         yield ["dotnet", "build", "dotnet/Perturb.Cli", "-c", "Release", "--no-restore"]
+        yield from TYPESCRIPT[:2]
         yield [PY, "conformance/compare.py"]
+        # Wrong rules in the TypeScript engine; its suite takes a minute or two.
+        yield [PY, "conformance/mutations.py", "--part", "typescript"]
     elif group == "mutations-python":
         yield [PY, "conformance/mutations.py", "--part", "python"]
     elif group == "mutations-dotnet":

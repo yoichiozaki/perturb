@@ -167,7 +167,7 @@ export function evaluable(row: Trial): boolean {
  * confidence, both in basis points: the smallest n with
  * (1 - bound)^n <= 1 - confidence, in exact integer arithmetic.
  */
-function required(bound: number, confidence: number): number {
+export function required(bound: number, confidence: number): number {
   let n = 1;
   let survive = BigInt(10000 - bound);
   let scale = 10000n;

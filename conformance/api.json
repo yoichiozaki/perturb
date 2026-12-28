@@ -1125,6 +1125,9 @@
     "MAX_METRICS": [
       "export declare const MAX_METRICS = 256;"
     ],
+    "MAX_POOL": [
+      "export declare const MAX_POOL = 100;"
+    ],
     "Metrics": [
       "export type Metrics = ReadonlyMap<string, number>;"
     ],
@@ -1173,6 +1176,9 @@
     "Session": [
       "export declare class Session { constructor(plan: Experiment, registered: ReadonlyMap<string, Capability>, trial: number, enabled: boolean, stopRequested: () => boolean, interventions: ReadonlyMap<string, Intervention>); get signal(): AbortSignal; get treatment(): boolean; get attempt(): number | null; get number(): number; get seed(): number; get operations(): ReadonlyMap<string, Capability>; spawn<T>(work: () => Promise<T>): Promise<T>; gather<T>(...works: Array<() => Promise<T>>): Promise<T[]>; stop(): never; expose(attempt: number, rule: number, applied: boolean): void; mark(name: string, options?: OperationOptions): void; note(name: string, options?: OperationOptions): void; read<T>(name: string, action: () => Promise<T>, options?: ReadOptions<T>): Promise<T | string>; call<T>(name: string, action: () => Promise<T>, options?: OperationOptions): Promise<T>; write<T>(name: string, action: () => Promise<Receipt<T>>, options?: OperationOptions): Promise<T>; }"
     ],
+    "Statistics": [
+      "export interface Statistics { readonly planned: number; readonly treated: number; readonly suppressed: number; readonly evaluated: number; readonly failed: number; readonly excluded: number; readonly distinct: number; readonly failure_rate: number | null; readonly wilson95: readonly [number, number] | null; }"
+    ],
     "Trial": [
       "export declare class Trial { readonly trial: number; readonly arm: Arm; readonly outcome: Outcome; readonly issues: readonly string[]; readonly metrics: Metrics; readonly events: readonly Event[]; readonly error: unknown; constructor(trial: number, arm: Arm, outcome: Outcome, issues: readonly string[], metrics: Metrics, events: readonly Event[], error?: unknown); }"
     ],
@@ -1191,6 +1197,9 @@
     "assuranceText": [
       "export declare function assuranceText(value: Assurance): string;"
     ],
+    "builtin": [
+      "export declare function builtin(target: string, variant: string): [Scenario, Map<string, Capability>];"
+    ],
     "checkManifest": [
       "export declare function checkManifest(entries: Readonly<Record<string, string>>): Record<string, string>;"
     ],
@@ -1199,6 +1208,12 @@
     ],
     "evaluate": [
       "export declare function evaluate(plan: Experiment, events: readonly Event[], metrics: Metrics, options: EvaluateOptions): [Outcome, string[]];"
+    ],
+    "exitCode": [
+      "export declare function exitCode(run: Run): number;"
+    ],
+    "explain": [
+      "export declare function explain(row: Trial, design: Experiment): string;"
     ],
     "fingerprint": [
       "export declare function fingerprint(content: string): string;"
@@ -1215,8 +1230,14 @@
     "readRecord": [
       "export declare function readRecord(path: string): Run;"
     ],
+    "report": [
+      "export declare function report(after: Run, directory: string): void;"
+    ],
     "run": [
       "export declare function run(plan: Experiment, scenario: Scenario, options: RunOptions): Promise<Run>;"
+    ],
+    "statistics": [
+      "export declare function statistics(run: Run): Statistics;"
     ]
   }
 }

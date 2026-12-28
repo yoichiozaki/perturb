@@ -90,6 +90,49 @@ clock, the adapter port and `instrument`, exploration, the command line,
 `compare`, and the adapters. Each refusal is a `ValidationError` or an error
 that names the TypeScript track of the roadmap.
 
+## Slice 2
+
+- **Command line.** `src/cli.ts` is the package's `perturb` command with
+  `validate`, `run`, `replay` and `report`, the options of the Python command
+  line (`--variant`, `--dry-run`, `--stop-file`, `--manifest`, `--seed`,
+  `--out`) and its exit codes. Arguments are read as the Python command line
+  reads them: an option given twice is refused, except `--manifest`, and
+  `--seed` takes only a decimal integer. `init`, `compare`, `pool`, `explore`,
+  `verify-search` and `semantic` are refused with exit 2 and a message that
+  names the roadmap.
+- **Built-in targets.** `src/targets.ts` ports the simulations of
+  `perturb.scenarios` that need no facts or domains: `refund`, `rag`,
+  `grounded-policy`, `finance`, `team`, `cart`, `inflight`, `inflight-retry`
+  and `outage`. The outage target's stand-in model misreads a trial when the
+  first four bytes of SHA-256 of `outage:{seed}:{number}`, read big-endian,
+  are a multiple of ten, as in Python and C#. `stock`, `reconcile` and the
+  versioned targets are refused until slice 3.
+- **Files as Python writes them.** `src/report.ts` writes `run.json`,
+  `stats.json`, `junit.xml` and `report.html`. Its JSON writer copies Python's
+  `json.dumps`: a float in Python's `repr` (`1.0`, `1e-05`, `1e+16`), every
+  character outside printable ASCII as a lowercase `\uXXXX` escape, and
+  Python's separators, so the bytes match rather than only the parsed values.
+  Like Python's text mode, it writes each file, and the command line prints
+  each line, with the platform's line endings, so on one platform the files
+  are Python's bytes apart from the manifest; `compare.py` checks them.
+  The Wilson interval uses the same z constant and steps and agrees to the last
+  digit. The HTML template is the Python package's `report.html`, which the
+  build copies next to the compiled module, as the C# build embeds it.
+- **Layers.** `targets` and `report` import the model and the engine; `cli`
+  imports every layer; `conformance/fitness.py` checks the graph and adds the
+  new exports to `conformance/api.json`.
+- **Three command lines.** `conformance/compare.py` runs every definition that
+  TypeScript supports in the Python, C# and TypeScript command lines, requires
+  the same records and statistics, and replays each runtime's records on the
+  other two. Pools, comparisons, explorations, facts, profiles and domains
+  stay between Python and C# until their slice.
+- **Mutation controls.** `conformance/mutations.py --part typescript` applies
+  18 wrong rules, one at a time, to a scratch copy of the package, which must
+  still build and must fail its suite. The package compiles with
+  `noUnusedLocals` and `noUnusedParameters`, so each mutant keeps the symbol
+  it disables referenced. The CI's `compare` job runs them after
+  `compare.py`.
+
 ## Consequences
 
 - Slice 1 passes 526 tests in about 2.3 s: the 117 oracle cases and their 70
@@ -116,15 +159,21 @@ that names the TypeScript track of the roadmap.
 - `conformance/fitness.py` allows one `AsyncLocalStorage`, created at module
   level; a storage per session is refused. The 10,000-case sweep takes 17 s on
   Node.js 22.23.2 with one storage and stalls past 90 s with one per session.
+- Slice 2 adds 50 tests (576 in about 2.3 s). On the six definitions at the top of
+  `experiments/`, both variants, the TypeScript command line writes the
+  `run.json`, `stats.json`, `junit.xml` and `report.html` that the Python one
+  writes, apart from the manifest that names the runtime, and prints the same
+  summary, dry run and replay; each replays the other's
+  record. The 7 runs of `sampling.json` give the same records, its 14
+  forgeries are refused alike, and the 35 attempt vectors give the same
+  replays and reports. Each of the 18 mutation controls fails the suite, and
+  the 18 run in about a minute.
 
 ## Limits
 
-- The TypeScript engine has no command line yet, so `conformance/compare.py`
-  does not replay its records and `conformance/mutations.py` has no TypeScript
-  controls; the vectors are its only differential check until the next slice.
-  The runs, forgeries, pools and comparisons of `sampling.json` and the cases
-  of `relations.json` need the built-in targets, which come with the command
-  line.
+- `conformance/compare.py` covers TypeScript only for the definitions its
+  engine supports; pools, comparisons, explorations, facts, profiles and
+  domains are compared between Python and C# alone until their slice.
 - Host work that ignores `session.signal` keeps running after an arm is
   abandoned; the record is still correct, but the process holds the work until
   it settles.

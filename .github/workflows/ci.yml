@@ -87,9 +87,9 @@ jobs:
           # The Python mutations restore nothing, and saving a cache folder that does not exist fails the job.
           cache: ${{ matrix.job != 'mutations-python' }}
           cache-dependency-path: '**/packages.lock.json'
-      # Only checks builds and tests the TypeScript engine. npm ci checks each package's integrity hash.
+      # Only checks and compare build the TypeScript engine. npm ci checks each package's integrity hash.
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
-        if: endsWith(matrix.job, 'checks')
+        if: endsWith(matrix.job, 'checks') || contains(matrix.job, 'compare')
         with:
           node-version: '22'
           cache: npm

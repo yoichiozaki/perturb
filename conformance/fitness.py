@@ -293,7 +293,10 @@ TS_LAYERS = {
     "model": set(),
     "engine": {"model"},
     "reader": {"model", "engine"},
-    "index": {"model", "engine", "reader"},
+    "targets": {"model", "engine"},
+    "report": {"model", "engine"},
+    "cli": {"model", "engine", "reader", "report", "targets"},
+    "index": {"model", "engine", "reader", "report", "targets"},
 }
 # The only packages the TypeScript engine has, both to build and test it.
 TS_TOOLS = {"typescript", "@types/node"}
@@ -430,7 +433,7 @@ def ts_surface(names: list[str]) -> dict[str, list[str]]:
     declarations, without the members marked @internal."""
     built = TS / "dist" / "src"
     declared: dict[str, list[str]] = {}
-    for stem in ("model", "engine", "reader"):
+    for stem in ("model", "engine", "reader", "report", "targets"):
         path = built / f"{stem}.d.ts"
         assert path.is_file(), f"Build the TypeScript engine first: {path} is missing"
         for name, texts in ts_declarations(path.read_text(encoding="utf-8")).items():

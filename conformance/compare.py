@@ -1,6 +1,8 @@
 """Run both distribution entry points. Invoke from the repository root after Release build."""
 
 import json
+import re
+import shutil
 import subprocess
 import sys
 from copy import deepcopy
@@ -15,6 +17,12 @@ from referencing import Registry, Resource
 OUT = Path("artifacts/parity")
 PY = [sys.executable, "-m", "perturb.cli"]
 CS = ["dotnet", str(Path("dotnet/Perturb.Cli/bin/Release/net10.0/Perturb.Cli.dll"))]
+# The TypeScript command line, built by qualify.py's TypeScript gates (ADR 0038).
+TS = [shutil.which("node") or "node", str(Path("typescript/dist/src/cli.js"))]
+# Every definition runs in TWO; THREE adds TypeScript for the definitions its
+# engine supports so far: those without facts, profiles, domains or exploration.
+TWO = (("python", PY), ("dotnet", CS))
+THREE = (*TWO, ("typescript", TS))
 PLAN = json.loads(Path("spec/experiment.schema.json").read_bytes())
 SCHEMA = json.loads(Path("spec/run.schema.json").read_bytes())
 RECORD = Draft202012Validator(
@@ -47,10 +55,24 @@ def evidence(record):
     return {key: value for key, value in record.items() if key != "manifest"}
 
 
-def compare(path, variant, expected):
+# The manifest as run.json and report.html write it, without whitespace.
+MANIFEST = re.compile(rb'"manifest":\{[^{}]*\}')
+
+
+def same_files(left, right):
+    """The TypeScript writer copies Python's bytes, line endings included (ADR
+    0038): the same files on each platform, apart from the manifest."""
+    for name in ("run.json", "stats.json", "junit.xml", "report.html"):
+        ours, theirs = ((side / name).read_bytes() for side in (left, right))
+        assert MANIFEST.sub(b"", ours) == MANIFEST.sub(b"", theirs), (name, right)
+
+
+def compare(path, variant, expected, clis=TWO):
+    """Run ``path`` in each command line of ``clis``; each record must match the
+    others and each other command line must replay it to the same exit code."""
     runs = []
     stats = []
-    for lang, cli in [("python", PY), ("dotnet", CS)]:
+    for lang, cli in clis:
         output = OUT / lang / path.stem / variant
         record = output / "run.json"
         record.unlink(missing_ok=True)
@@ -78,12 +100,18 @@ def compare(path, variant, expected):
         assert "__PERTURB_DATA__" not in (output / "report.html").read_text(
             encoding="utf-8"
         )
-        invoke(CS if lang == "python" else PY, "replay", record, expected=expected)
+        for other, reader in clis:
+            if other != lang:
+                invoke(reader, "replay", record, expected=expected)
         assert json.loads(json.dumps(parsed.document())) == raw
         assert raw["manifest"]["perturb.sdk"] == lang
         runs.append(evidence(raw))
-    assert runs[0] == runs[1], (path, variant, "cross-runtime difference", OUT)
-    assert stats[0] == stats[1], (path, stats)
+    assert all(run == runs[0] for run in runs), (path, variant, "difference", OUT)
+    assert all(s == stats[0] for s in stats), (path, stats)
+    if any(lang == "typescript" for lang, _ in clis):
+        same_files(
+            *(OUT / lang / path.stem / variant for lang in ("python", "typescript"))
+        )
     return runs[0]["results"]
 
 
@@ -102,20 +130,20 @@ def reject_impossible_records():
             record = deepcopy(source)
             record["design"]["faults"][0].update(change)
             path.write_text(json.dumps(record), encoding="utf-8")
-            for cli in (PY, CS):
+            for _, cli in THREE:
                 invoke(cli, "replay", path, expected=2)
         record = deepcopy(source)
         record["design"]["max_calls"] = 2
         path.write_text(json.dumps(record), encoding="utf-8")
-        for cli in (PY, CS):
+        for _, cli in THREE:
             invoke(cli, "replay", path, expected=2)
         for forged in ("violation", "incomplete", None):
             path.write_text(json.dumps({**source, "verdict": forged}), encoding="utf-8")
-            for cli in (PY, CS):
+            for _, cli in THREE:
                 invoke(cli, "replay", path, expected=2)
     print(
         "Rejected impossible schedules, exceeded call budgets and forged verdicts "
-        "in both readers"
+        "in the three readers"
     )
 
 
@@ -130,7 +158,7 @@ def verify_terminal_rules():
         source["faults"] = [first, {"kind": "timeout", "operation": "lookup"}]
         path.write_text(json.dumps(source), encoding="utf-8")
         for variant in ("broken", "fixed"):
-            row = compare(path, variant, 3 if terminal == "replace" else 1)[1]
+            row = compare(path, variant, 3 if terminal == "replace" else 1, THREE)[1]
             assert [e["rule"] for e in row["events"] if e["kind"] == "inject"] == [1]
             assert row["issues"][-1] == "miss-2"
             assert row["metrics"]["refunds"] == int(terminal == "replace")
@@ -146,9 +174,9 @@ def verify_terminal_rules():
     with TemporaryDirectory() as directory:
         altered = Path(directory) / "record.json"
         altered.write_text(json.dumps(record), encoding="utf-8")
-        for cli in (PY, CS):
+        for _, cli in THREE:
             invoke(cli, "replay", altered, expected=2)
-    print("Both readers distinguish terminal rules from missing injections")
+    print("The three readers distinguish terminal rules from missing injections")
 
 
 def verify_mixed_statistics():
@@ -165,7 +193,7 @@ def verify_mixed_statistics():
     with TemporaryDirectory() as directory:
         record = Path(directory) / "mixed.json"
         record.write_text(json.dumps(data), encoding="utf-8")
-        for name, cli in (("python", PY), ("dotnet", CS)):
+        for name, cli in THREE:
             output = Path(directory) / name
             invoke(cli, "report", record, "--out", output, expected=1)
             stats = json.loads((output / "stats.json").read_bytes())
@@ -178,16 +206,16 @@ def verify_mixed_statistics():
 
 
 def verify_cli_text():
-    """Both CLIs print the same dry-run plan and explanations, and honor a stop file."""
+    """The three CLIs print the same dry-run plan and explanations, and honor a stop file."""
     for path in sorted(Path("experiments").glob("*.json")):
-        plans = [invoke(cli, "run", path, "--dry-run") for cli in (PY, CS)]
-        assert plans[0] == plans[1], (path, plans)
+        plans = [invoke(cli, "run", path, "--dry-run") for _, cli in THREE]
+        assert plans[0] == plans[1] == plans[2], (path, plans)
     seeded = [
         invoke(cli, "run", "experiments/refund.json", "--seed", "7", "--dry-run")
-        for cli in (PY, CS)
+        for _, cli in THREE
     ]
-    assert seeded[0] == seeded[1] and ", seed 7, " in seeded[0][0], seeded
-    for cli in (PY, CS):
+    assert seeded[0] == seeded[1] == seeded[2] and ", seed 7, " in seeded[0][0], seeded
+    for _, cli in THREE:
         invoke(cli, "run", "experiments/refund.json", "--seed", "-1", expected=2)
     record = OUT / "python/refund/broken/run.json"
     with TemporaryDirectory() as directory:
@@ -199,12 +227,12 @@ def verify_cli_text():
                 )
                 if line.startswith("  trial")
             ]
-            for name, cli in (("python", PY), ("dotnet", CS))
+            for name, cli in THREE
         ]
-        assert explained[0] == explained[1] and explained[0], explained
+        assert explained[0] == explained[1] == explained[2] and explained[0], explained
         stop = Path(directory) / "stop"
         stop.touch()
-        for name, cli in (("python", PY), ("dotnet", CS)):
+        for name, cli in THREE:
             output = Path(directory) / f"stopped-{name}"
             invoke(
                 cli,
@@ -222,7 +250,7 @@ def verify_cli_text():
             ]
     print(
         "Same dry-run plans, seed overrides and explanations; "
-        "both CLIs stop on a stop file"
+        "the three CLIs stop on a stop file"
     )
 
 
@@ -301,7 +329,7 @@ def verify_fallbacks():
         source = json.loads(Path(f"experiments/{target}.json").read_bytes())
         path = OUT / f"{name}.json"
         path.write_text(json.dumps({**source, "faults": faults}), encoding="utf-8")
-        rows = compare(path, "fixed", code(status))
+        rows = compare(path, "fixed", code(status), THREE)
         assert len(rows) == 2 * source["trials"]
         for row in rows[1::2]:
             assert row["outcome"] == status and row["metrics"] == expected
@@ -754,7 +782,7 @@ def verify_semantic_profiles():
 
 
 def verify_attempts():
-    """Run every built-in definition as perturb.dev/v3alpha1 in both CLIs.
+    """Run every built-in definition as perturb.dev/v3alpha1 in the three CLIs.
 
     The records must match across runtimes and, without their call, stop,
     exposure and gather fields, match the v1 records of the same definition: the
@@ -767,7 +795,7 @@ def verify_attempts():
         target = OUT / f"attempts-{path.stem}.json"
         target.write_text(json.dumps(plan), encoding="utf-8")
         for variant in ("broken", "fixed"):
-            rows = compare(target, variant, int(variant == "broken"))
+            rows = compare(target, variant, int(variant == "broken"), THREE)
             before = json.loads(
                 (OUT / "python" / path.stem / variant / "run.json").read_bytes()
             )["results"]
@@ -810,7 +838,7 @@ def verify_attempts():
                 for e in r["events"]
                 if "call" in e
             ), (path, variant)
-    # Both CLIs replay the shared vectors that both test suites write: each valid
+    # The three CLIs replay the shared vectors that both test suites write: each valid
     # record exits by its verdict and each forgery exits 2.
     exits = {v: k for k, v in VERDICT.items()}
     cases = json.loads(Path("conformance/attempts.json").read_bytes())["cases"]
@@ -820,17 +848,17 @@ def verify_attempts():
         if case["valid"]:
             RECORD.validate(case["record"])
         expected = exits[case["record"]["verdict"]] if case["valid"] else 2
-        lines = [invoke(cli, "replay", source, expected=expected) for cli in (PY, CS)]
-        assert lines[0] == lines[1], case["name"]
+        lines = [invoke(cli, "replay", source, expected=expected) for _, cli in THREE]
+        assert lines[0] == lines[1] == lines[2], case["name"]
         if case["valid"]:
             # The report explains each arm that did not pass, unknown effects
             # included, in the same words.
             outputs = []
-            for name, cli in (("python", PY), ("dotnet", CS)):
+            for name, cli in THREE:
                 folder = OUT / "attempt-reports" / name / case["name"]
                 text = invoke(cli, "report", source, "--out", folder, expected=expected)
                 outputs.append([line for line in text if line.startswith("  ")])
-            assert outputs[0] == outputs[1], case["name"]
+            assert outputs[0] == outputs[1] == outputs[2], case["name"]
         if (
             any(
                 e["kind"] == "unknown"
@@ -842,7 +870,7 @@ def verify_attempts():
             assert any(" unknown post 0 call " in line + " " for line in lines[0])
     print(
         "v3alpha1 records of every built-in definition match across runtimes and v1;",
-        f"both CLIs replay the {len(cases)} attempt vectors alike",
+        f"the three CLIs replay the {len(cases)} attempt vectors alike",
     )
 
 
@@ -858,7 +886,7 @@ def verify_inflight():
         Draft202012Validator(PLAN).validate(json.loads(path.read_bytes()))
         for variant in ("broken", "fixed"):
             failing = name == "inflight" and variant == "broken"
-            rows = compare(path, variant, int(failing))
+            rows = compare(path, variant, int(failing), THREE)
             if name != "inflight":
                 continue
             for row in rows[1::2]:
@@ -881,7 +909,7 @@ def verify_inflight():
                         e["call"] = calls[0] if e["call"] == calls[1] else calls[1]
             swapped = OUT / f"inflight-swapped-{variant}.json"
             swapped.write_text(json.dumps(record), encoding="utf-8")
-            for cli in (PY, CS):
+            for _, cli in THREE:
                 invoke(cli, "replay", swapped, expected=2)
     # The other cases of the exit test, by the CLI exit code of each variant.
     # late: the held first request posts after the second fails, so naming it
@@ -898,7 +926,7 @@ def verify_inflight():
         path = Path("experiments/attempts") / f"{name}.json"
         Draft202012Validator(PLAN).validate(json.loads(path.read_bytes()))
         for variant, expected in zip(("broken", "fixed"), exits, strict=True):
-            rows = compare(path, variant, expected)
+            rows = compare(path, variant, expected, THREE)
             for row in rows[1::2]:
                 refunds = [
                     e["seq"]
@@ -927,7 +955,7 @@ def verify_inflight():
                         assert commits == [None], row
     print(
         "Refunds in flight: the committed check fails only the broken agent, "
-        "v1 passes both, and both readers refuse swapped attempts; late passes "
+        "v1 passes both, and the three readers refuse swapped attempts; late passes "
         "both, missing leaves the fixed agent incomplete, and a retry that posts "
         "fails only the broken agent"
     )
@@ -1164,9 +1192,9 @@ def verify_tolerance():
         (folder / "outage-v1.json", "broken", 0),
     ):
         Draft202012Validator(PLAN).validate(json.loads(path.read_bytes()))
-        compare(path, variant, expected)
-        dry = [invoke(cli, "run", path, "--dry-run") for cli in (PY, CS)]
-        assert dry[0] == dry[1], dry
+        compare(path, variant, expected, THREE)
+        dry = [invoke(cli, "run", path, "--dry-run") for _, cli in THREE]
+        assert dry[0] == dry[1] == dry[2], dry
         assert any(line.startswith("  sampling: ") for line in dry[0]) == (
             path.stem != "outage-v1"
         )
@@ -1187,15 +1215,15 @@ def verify_tolerance():
             path = OUT / f"sampling-{case['name']}.json"
             path.write_text(json.dumps(definition(case["changes"])), encoding="utf-8")
             expected = exits[case["verdict"]]
-            compare(path, case["variant"], expected)
+            compare(path, case["variant"], expected, THREE)
             record = OUT / "python" / path.stem / case["variant"] / "run.json"
             raw = json.loads(record.read_bytes())
             assert raw.get("assurance") == case["assurance"], (case["name"], raw)
             records[case["name"]] = raw
             lines = [
-                invoke(cli, "replay", record, expected=expected) for cli in (PY, CS)
+                invoke(cli, "replay", record, expected=expected) for _, cli in THREE
             ]
-            assert lines[0] == lines[1], case["name"]
+            assert lines[0] == lines[1] == lines[2], case["name"]
             stated = [line for line in lines[0] if line.startswith("Assurance: ")]
             assert len(stated) == (case["assurance"] is not None), lines[0][-3:]
         for case in vectors["forgeries"]:
@@ -1204,7 +1232,7 @@ def verify_tolerance():
             forged.write_text(json.dumps(document, indent=2), encoding="utf-8")
             accepted = case.get("accepted")
             expected = 2 if accepted is None else exits[accepted["verdict"]]
-            for cli in (PY, CS):
+            for _, cli in THREE:
                 invoke(cli, "replay", forged, expected=expected)
         for case in vectors["pools"]:
             path = directory / f"pool-{case['name']}.json"
@@ -1567,7 +1595,7 @@ def main():
         plan = json.loads(path.read_bytes())
         Draft202012Validator(PLAN).validate(plan)
         for variant in ("broken", "fixed"):
-            rows = compare(path, variant, int(variant == "broken"))
+            rows = compare(path, variant, int(variant == "broken"), THREE)
             assert len(rows) == plan["trials"] * 2
             assert all(r["outcome"] == "Passed" for r in rows[::2])
             for row in rows[1::2]:
@@ -1657,7 +1685,7 @@ def main():
     ]:
         path = OUT / f"{case}.json"
         path.write_text(json.dumps({**source, **data}), encoding="utf-8")
-        rows = compare(path, "fixed", code(status))
+        rows = compare(path, "fixed", code(status), THREE)
         assert rows[min(len(rows) - 1, 1)]["outcome"] == status
         if case == "window":
             assert [r["outcome"] for r in rows[1::2]] == [

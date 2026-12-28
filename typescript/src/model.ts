@@ -698,6 +698,13 @@ export class Experiment {
       refuse("State the hypothesis in 1..256 printable ASCII characters");
     }
     const faults = items(obj["faults"], 16).map((f) => Fault.parse(f, custom, legacy));
+    // A profile decides its attested checks, so it is refused before they are read.
+    if (has(obj, "profile")) {
+      if (version !== V3) {
+        refuse(`A profile needs apiVersion ${V3}: earlier records keep no facts`);
+      }
+      unsupported("A semantic profile (ADR 0028)");
+    }
     const checks = items(obj["checks"], 32).map((c) => Check.parse(c, legacy));
     if (version !== V3 && checks.some((c) => c.kind === "committed")) {
       refuse(
@@ -712,12 +719,6 @@ export class Experiment {
       unsupported("Declared facts (ADR 0026)");
     }
     const [kind, tolerance, confidence] = sampling(obj);
-    if (has(obj, "profile")) {
-      if (version !== V3) {
-        refuse(`A profile needs apiVersion ${V3}: earlier records keep no facts`);
-      }
-      unsupported("A semantic profile (ADR 0028)");
-    }
     const deadlineMs = integer(
       has(obj, "deadline_ms") ? obj["deadline_ms"] : DEADLINE_MS,
       100,

@@ -54,3 +54,59 @@ npm test --prefix typescript
 ```
 
 **Next acceptance test.** The TypeScript command line runs every built-in definition and writes the records that the Python and C# command lines write, byte for byte, and `compare.py` fails when one TypeScript rule is mutated.
+
+## Slice 2: the command line and the differential gate
+
+**Decisions.**
+- `src/cli.ts` is the package's `perturb` command (`bin`) with `validate`, `run`, `replay` and `report` and the Python command line's options, output and exit codes. An option given twice is refused except `--manifest`, as the Python and C# command lines refuse it. `init`, `compare`, `pool`, `explore`, `verify-search` and `semantic` exit 2 with a message that names the roadmap.
+- `src/targets.ts` ports the built-in simulations that need no facts or domains. `stock`, `reconcile` and the versioned targets are refused until slice 3.
+- `src/report.ts` writes Python's bytes, not only its values: floats in Python's `repr`, `ensure_ascii` escapes, Python's separators and `indent=2` layout, and ElementTree's JUnit serialization. The HTML template is `python/perturb/report.html`, copied into `dist/src` by the build, as the C# build embeds it. Like Python's text mode, it reads the template with universal newlines and writes every file, and every line it prints, with the platform's line endings; it prints paths as `pathlib` writes them, keeping `..`.
+- A profile is refused before the checks are read, so a definition with a profile and attested checks gets the slice refusal, as in the other two, rather than an error about an unknown check.
+- `conformance/compare.py` takes the command lines per comparison: `THREE` for the definitions the engine supports, `TWO` for pools, comparisons, explorations, facts, profiles and domains. Each record is replayed by every other command line.
+- `conformance/mutations.py --part typescript` copies the package without `dist`, with `node_modules`, and the shared vectors into a scratch folder; the baseline must pass, and each mutant must build and make `node --test` exit 1 with a `not ok` line. The CI's `compare` job runs it after `compare.py`, so the Node.js setup now covers `compare` too, and `scripts/workflows.py` requires exactly that.
+
+**Measured.** On the i7-12700K workstation, Node.js 22.23.2:
+- `npm test`: 576 tests in 2.3 s, 50 more than slice 1.
+- Against the Python command line, on the six definitions at the top of `experiments/` and both variants: the same `run.json`, `stats.json`, `junit.xml` and `report.html`, byte for byte with CRLF line endings apart from the manifest, the same summary, dry run and replay, and each command line replays the other's record. `compare()` with the three command lines on these twelve runs and the two of `attempts/inflight.json` took 23 s locally and found the same bytes. The `attempts` and `outage` definitions agree too.
+- `sampling.json`: the 7 runs give the same records and the 14 forgeries are refused alike. The 35 attempt vectors give the same replays and reports.
+- `mutations.py --part typescript`: 18 of 18 caught in 57 s, building the package 19 times.
+
+**Found while porting.**
+- The first three mutants did not compile: the package builds with `noUnusedLocals` and `noUnusedParameters`, so deleting the only use of a parameter, a function or a private method is a build error, not a wrong rule. Each mutant now keeps the symbol referenced (`agent === ""`, `void verdict`, `void this.refusePhases`), and `check_typescript` asserts that every mutant builds, so a mutant can never count as caught by a compiler error.
+- Adding `bin` to `package.json` changes the lock file's root entry; `npm install --package-lock-only --ignore-scripts` added only those three lines.
+
+**Review.** A code review of the slice, which ran both command lines, found four divergences from Python, now fixed:
+- On Windows, Python writes `stats.json`, `junit.xml` and `report.html` with CRLF, as text mode does, and the TypeScript writer wrote LF. `compare.py` compared parsed files, so it did not notice. The writer now uses the platform's line endings and reads the template with universal newlines, and `compare()` now requires the Python and TypeScript files to be the same bytes apart from the manifest, on each of the three systems.
+- Python and .NET print with CRLF on Windows; the TypeScript command line printed LF. It now prints, and writes errors, with the platform's line endings, and the tests split its output at `EOL`.
+- `--stop-file ""` stopped the Python run, because `Path("")` is the current folder, and not the TypeScript one. TypeScript now follows Python, a folder included. C# refuses the empty path and ignores a folder; that divergence between the two published command lines is [#46](https://github.com/yoichiozaki/perturb/issues/46).
+- Node's `join` and `normalize` removed `..` from printed paths, which `pathlib` keeps, in `Valid:` lines and the report path. The command line now writes paths as `str(pathlib.Path(...))` does, as Python printed them for the tested paths.
+
+The review found no wrong rule in the targets, the statistics, the JSON escaping or the JUnit layout, and no gap in `compare.py`'s three-way replay, `check_typescript` or the Node.js wiring. It also found that the README and the roadmap said `compare.py` runs every built-in definition in three command lines; they now say every definition the engine supports.
+
+**Negative controls.** The 18 mutation controls, each caught by the suite:
+- Engine: a fault meant for one agent applied to every agent, a fault that ignores its `after` mark, R-SCHED-4's window one call short, R-SCHED-5's draw from another index, deferred gather members resumed last in, first out, one distinct outcome no longer uniform.
+- Reader: a trial's verdict not recomputed from its evidence, the recorded run verdict not compared, a missing or extra assurance accepted.
+- Model: phase conflicts not refused in `v3alpha1`, a JSON integer beyond ±(2^53 − 1) accepted.
+- Report: an integral float written as `1.` rather than `1.0`, every run counted as at most one distinct outcome.
+- Targets: the stand-in model misreading another tenth of the trials, the broken refund agent sending the idempotency key, the grounded-policy target recording every delivered snippet as matching its source without comparing them.
+- Command line: the dry run without a fault's `after` mark, a stop file ignored.
+- The review's fixes, each reverted alone on Windows: files written with LF (2 tests fail), output printed with LF (4), an empty stop file not treated as the current folder (1), and `..` collapsed in the `Valid:` line or the report path (1 each).
+- `scripts/workflows.py`: Node.js set up only for `checks`, or for every job, is refused now that `compare` runs the TypeScript gates.
+
+**Open risks.**
+- Pools, comparisons, explorations, facts, profiles and domains are compared between Python and C# alone until their slice.
+- The package is not published, so `bin` is exercised from a clone (`node typescript/dist/src/cli.js`) and by `npm install <path>`.
+
+**Commands.**
+
+```powershell
+npm ci --prefix typescript --ignore-scripts --no-audit --no-fund
+npm run --prefix typescript build
+npm test --prefix typescript
+node typescript/dist/src/cli.js run experiments/refund.json --variant broken --out out/refund
+.\.venv\Scripts\python conformance\mutations.py --part typescript
+.\.venv\Scripts\python scripts\qualify.py --quick
+.\.venv\Scripts\python scripts\cloud.py    # compare.py needs the Release CLI and runs in the cloud
+```
+
+**Next acceptance test.** The TypeScript engine runs `facts.json`, `outage.json` and `profiles.json` with the results the other two record, `compare.py` runs its facts, outage and profile checks in three command lines, and a mutated fact rule fails the TypeScript suite.

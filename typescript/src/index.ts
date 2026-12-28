@@ -48,3 +48,5 @@ export {
   type Sampling,
 } from "./model.js";
 export { RECORD_LIMIT, readDocument, readRecord } from "./reader.js";
+export { MAX_POOL, explain, exitCode, report, statistics, type Statistics } from "./report.js";
+export { builtin } from "./targets.js";

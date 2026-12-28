@@ -5,10 +5,10 @@ ones: the same experiment definitions, the same records and the same verdicts,
 with no Python, .NET, server or account behind it ([ADR 0038](../docs/adr/0038-typescript-engine.md)).
 It is an ES module for Node.js 22 or later and has no runtime dependency.
 
-This is slice 1 of the [TypeScript track](../ROADMAP.md#typescript--a-third-native-engine):
-the experiment model, the engine and the record reader. It is not published to
-npm. A feature of a later slice is refused with an error that says so, never
-ignored.
+This is slices 1 and 2 of the [TypeScript track](../ROADMAP.md#typescript--a-third-native-engine):
+the experiment model, the engine, the record reader, and a `perturb` command
+line with the built-in simulations and reports. It is not published to npm. A
+feature of a later slice is refused with an error that says so, never ignored.
 
 ## Install from a clone
 
@@ -133,19 +133,53 @@ engine works with both:
 - An injected fault is an `Injected` error. Catch it like any other failure of
   the call; a fault that escapes the scenario is a violation.
 
-## What slice 1 covers
+## The command line
+
+The package installs a `perturb` command with four of the Python and C#
+commands. It runs the definitions in [`experiments/`](../experiments) against
+the same built-in simulations and writes the same files, byte for byte apart
+from the manifest that names the runtime:
+
+```powershell
+node typescript/dist/src/cli.js run experiments/refund.json --variant broken --out out/refund
+node typescript/dist/src/cli.js replay out/refund/run.json
+node typescript/dist/src/cli.js report out/refund/run.json --out out/refund
+node typescript/dist/src/cli.js validate experiments
+```
+
+`run` prints the summary and each failed trial, then writes `run.json`,
+`stats.json`, `junit.xml` and `report.html`:
+
+```text
+refund-acknowledgement-loss broken Not passed {"planned": 3, "treated": 3, "suppressed": 0, "evaluated": 3, "failed": 3, "excluded": 0, "distinct": 1, "failure_rate": 1.0, "wilson95": null}
+  trial 1 treatment: Failed check-1 (max refunds 1, observed 2)
+  trial 2 treatment: Failed check-1 (max refunds 1, observed 2)
+  trial 3 treatment: Failed check-1 (max refunds 1, observed 2)
+```
+
+`run` takes `--variant`, `--dry-run`, `--stop-file`, `--manifest KEY=VALUE`,
+`--seed` and `--out`, as in the other command lines. The exit codes are the
+same: 0 passed, 1 a check was violated, 2 invalid input, 3 evidence
+incomplete. `replay` and `report` read a record that any of the three
+runtimes wrote. The built-in targets are `refund`, `rag`, `grounded-policy`,
+`finance`, `team`, `cart`, `inflight`, `inflight-retry` and `outage`.
+
+## What it covers
 
 Supported: `perturb.dev/v1alpha1`, `perturb.dev/v1` and `perturb.dev/v3alpha1`
 definitions and records without facts, profiles, failure domains or timed
 events; every built-in fault but `outage`; custom fault kinds with handlers
 and phases; the `committed`, `agrees`, `changed`, `max`, `min`, `require`,
 `before`, `within` and `evaluator` checks; `sampling`, `tolerance` and
-`confidence` with the assurance they record.
+`confidence` with the assurance they record; the `validate`, `run`, `replay`
+and `report` commands.
 
 Not yet: facts and the `count` and `permits` checks, profiles and `attested`
-checks, failure domains, `outage` and the virtual clock, the adapter port,
-exploration, a command line, reports, `compare` and the framework adapters.
-The [roadmap](../ROADMAP.md#typescript--a-third-native-engine) lists them by
+checks, failure domains, `outage` and the virtual clock, the `stock`,
+`reconcile` and versioned targets that need them, the adapter port,
+exploration, the `init`, `compare`, `pool`, `explore`, `verify-search` and
+`semantic` commands, and the framework adapters. The
+[roadmap](../ROADMAP.md#typescript--a-third-native-engine) lists them by
 slice.
 
 ## Development
@@ -160,8 +194,15 @@ The tests run the shared conformance vectors: the reference interpreter's
 cases and forgeries (`conformance/oracle.json`, or the file that
 `PERTURB_ORACLE` names), `attempts.json`, `fault-pairs.json`,
 `commit-binding.json`, the frozen record corpus, `assurance.json`,
-`phases.json` and the definitions of `sampling.json` and `relations.json`.
+`phases.json`, the definitions of `sampling.json` and `relations.json`, and
+the runs and forgeries of `sampling.json` with the `outage` target.
 `python scripts/qualify.py --quick` runs them with the other SDKs' tests, and
 `python conformance/generate.py --sweep N` runs all three engines on N sampled
 cases. `conformance/fitness.py` checks this package's dependencies and import
 layers, and compares its compiled declarations with `conformance/api.json`.
+`conformance/compare.py` runs every built-in definition that this engine
+supports in the three command lines, replays each runtime's records on the
+other two and requires the Python and TypeScript files to be the same bytes
+apart from the manifest, and
+`python conformance/mutations.py --part typescript` checks that the suite
+catches 18 wrong rules; both run in the CI's `compare` job.
