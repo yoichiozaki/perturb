@@ -1058,6 +1058,10 @@ Push run of the groups: [run 52337353169](https://github.com/yoichiozaki/perturb
 
 Next test: this documentation commit, which must run `checks` alone on three systems, skip `hosts` and the other Python versions, and pass `qualified`.
 
+Documentation commit: [run 52345570790](https://github.com/yoichiozaki/perturb/actions/runs/52345570790) on `a2ab60a`. `changes` printed `scope: 1 files changed since 42e0184d4b7f: ['checks'] on ['windows-latest', 'ubuntu-latest', 'macos-latest']`. `python-versions` and `hosts` were skipped. `checks` took 6.4 minutes on Windows and 4.1 on Linux. macOS `checks` was cancelled twice, after waiting 15.0 and 17.9 minutes, then got a runner in the third attempt and passed in 5.7 minutes, and `qualified` passed. Meanwhile the other repository ran one macOS job at a time, so the account's limit of five was not reached. GitHub's own arm64 capacity, which its annotation names, also holds macOS jobs back, whatever their number; `cloud.py` runs them again.
+
+Next test: the next change's push run on three systems; on macOS, how often a group still waits past GitHub's cancellation.
+
 ## Resume here
 
 1. Read [AGENTS.md](../AGENTS.md), the [known limitations](known-limitations.md), the [1.0.0 reviews](reviews/1.0.0.md) and the review logs for [1.1](reviews/1.1.0.md), [1.2](reviews/1.2.0.md), [1.3](reviews/1.3.0.md), [1.4](reviews/1.4.0.md), [1.5](reviews/1.5.0.md), [1.6](reviews/1.6.0.md), [1.7](reviews/1.7.0.md), [1.8](reviews/1.8.0.md), [1.9](reviews/1.9.0.md), [1.10](reviews/1.10.0.md), [1.11](reviews/1.11.0.md), [1.12](reviews/1.12.0.md), [1.14](reviews/1.14.0.md), [1.15](reviews/1.15.0.md) and [1.16](reviews/1.16.0.md), the [adoption review log](reviews/adoption.md), and the [2.0 roadmap review](reviews/2.0.0-roadmap.md).
