@@ -2462,8 +2462,13 @@ def check_typescript():
         with TemporaryDirectory() as scratch:
             root = Path(scratch)
             package = root / "typescript"
+            # npm links node_modules/.bin/tsc to ../typescript/bin/tsc on POSIX;
+            # copied as a file, it would require ../lib/tsc.js beside .bin.
             shutil.copytree(
-                ROOT / "typescript", package, ignore=shutil.ignore_patterns("dist")
+                ROOT / "typescript",
+                package,
+                symlinks=True,
+                ignore=shutil.ignore_patterns("dist"),
             )
             for folder in ("conformance", "experiments"):
                 shutil.copytree(ROOT / folder, root / folder)
@@ -2474,7 +2479,7 @@ def check_typescript():
                 build = subprocess.run(
                     [npm, "run", "build"], cwd=package, capture_output=True, timeout=300
                 )
-                assert build.returncode == 0, build.stdout
+                assert build.returncode == 0, (build.stdout, build.stderr)
                 return subprocess.run(
                     [
                         shutil.which("node") or "node",
