@@ -158,7 +158,10 @@ def test_semantic_recovery_preserves_stop_deadline_and_cancellation():
     assert [(r.outcome, r.issues) for r in stopped.results] == [
         ("Aborted", ("aborted",))
     ]
-    deadline = execute(lambda: Slow(True), "deadline", replace(STRONG, deadline_ms=100))
+    # The deadline also binds the control arm in real time, so it leaves a busy machine room.
+    deadline = execute(
+        lambda: Slow(True), "deadline", replace(STRONG, deadline_ms=1000)
+    )
     assert [(r.outcome, r.issues) for r in deadline.results] == [
         ("Passed", ()),
         ("Aborted", ("deadline",)),

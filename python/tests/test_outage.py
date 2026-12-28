@@ -408,8 +408,13 @@ def test_stop_and_deadline_end_an_arm_inside_an_outage(tmp_path):
                 await asyncio.sleep(0.01)
 
     outage = [{"kind": "outage", "domain": "store"}]
-    plan = _plan(outage, DOMAINS, deadline_ms=300, max_calls=256)
+    # The deadline is real time and also binds the control arm, so it leaves a busy
+    # machine room; at 10 ms a failure the treatment still stays under max_calls.
+    plan = _plan(outage, DOMAINS, deadline_ms=1000, max_calls=256)
     deadline = _go(plan, stuck)
+    # The deadline can end that treatment just after its third failure, on a busy
+    # machine, and leave the flag set.
+    asked["stop"] = False
     stopped = asyncio.run(
         run(
             _plan(outage, DOMAINS),
@@ -420,7 +425,8 @@ def test_stop_and_deadline_end_an_arm_inside_an_outage(tmp_path):
         )
     )
     for result, issue, calls in ((deadline, "deadline", None), (stopped, "aborted", 3)):
-        assert result.results[0].outcome == "Passed"
+        control = result.results[0]
+        assert (issue, control.outcome, control.issues) == (issue, "Passed", ())
         treatment = result.results[1]
         assert (treatment.outcome, treatment.issues) == ("Aborted", (issue,))
         # The outage is still down when the arm ends; nothing releases it.

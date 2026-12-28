@@ -180,8 +180,9 @@ public sealed class SemanticTests
         var stopped = await Host(() => new Refund(true), stop: () => true).RunAsync(Strong, "stop");
         Assert.Equal("Aborted", Assert.Single(stopped.Results).Outcome);
         Assert.Equal(["aborted"], stopped.Results[0].Issues);
+        // The deadline also binds the control arm in real time, so it leaves a busy machine room.
         var shortPlan = Experiment.Create(Strong.Name, Strong.Target, Strong.Hypothesis,
-            Strong.Faults, Strong.Checks, deadlineMs: 100);
+            Strong.Faults, Strong.Checks, deadlineMs: 1000);
         var deadline = await Host(() => new Slow()).RunAsync(shortPlan, "deadline");
         Assert.Equal(["Passed", "Aborted"], deadline.Results.Select(r => r.Outcome));
         Assert.Equal(["deadline"], deadline.Results[1].Issues);

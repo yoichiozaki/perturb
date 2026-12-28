@@ -312,7 +312,8 @@ def test_deadline_aborts_a_hung_arm_instead_of_passing():
             await asyncio.Event().wait()
         return {"count": 1}
 
-    result = execute(scenario, replace(PLAN, deadline_ms=100))
+    # The deadline also binds the control arm in real time, so it leaves a busy machine room.
+    result = execute(scenario, replace(PLAN, deadline_ms=1000))
     assert [(r.arm, r.outcome, r.issues) for r in result.results] == [
         ("control", "Passed", ()),
         ("treatment", "Aborted", ("deadline",)),

@@ -332,8 +332,9 @@ public sealed class EngineTests
                 catch (Exception ex) { late.SetResult(ex); }
             }
         }));
+        // The deadline also binds the control arm in real time, so it leaves a busy machine room.
         var run = await runner.RunAsync(runner.Parse(Plan("""{"kind":"response_loss","operation":"write"}""",
-            checks: """{"kind":"max","metric":"count","limit":1}""", trials: 3, deadlineMs: 100)));
+            checks: """{"kind":"max","metric":"count","limit":1}""", trials: 3, deadlineMs: 1000)));
         Assert.Equal([("control", "Passed", ""), ("treatment", "Aborted", "deadline")],
             run.Results.Select(r => (r.Arm, r.Outcome, string.Join(',', r.Issues))));
         Assert.Equal(["call", "commit", "inject"], run.Results[1].Events.Select(e => e.Kind));

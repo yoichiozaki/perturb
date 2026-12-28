@@ -340,11 +340,16 @@ public sealed class OutageTests
             }
         }
         const string outage = """{"kind":"outage","domain":"store"}""";
-        var deadline = await Go(Host(Stuck), Plan(outage, extra: ""","deadline_ms":300,"max_calls":256"""));
+        // The deadline is real time and also binds the control arm, so it leaves a busy machine room; at 10 ms a
+        // failure the treatment still stays under max_calls.
+        var deadline = await Go(Host(Stuck), Plan(outage, extra: ""","deadline_ms":1000,"max_calls":256"""));
+        // The deadline can end that treatment just after its third failure, on a busy machine, and leave the flag set.
+        stopping = false;
         var stopped = await Go(Host(Stuck, () => stopping), Plan(outage));
         foreach (var (run, issue, calls) in new[] { (deadline, "deadline", (int?)null), (stopped, "aborted", 3) })
         {
-            Assert.Equal("Passed", run.Results[0].Outcome);
+            var control = run.Results[0];
+            Assert.Equal((issue, "Passed", ""), (issue, control.Outcome, string.Join(",", control.Issues)));
             var treatment = run.Results[1];
             Assert.Equal(("Aborted", issue), (treatment.Outcome, Assert.Single(treatment.Issues)));
             // The outage is still down when the arm ends; nothing releases it.
