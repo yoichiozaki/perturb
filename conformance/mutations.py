@@ -167,15 +167,17 @@ SHARED = [
 
 
 def _oracle_tests():
-    """The C# tests check_dotnet selects: 572 written by hand (5 of them
-    A2AWireTests, 5 McpWireTests and 27 HarnessTests), plus A2AWireTests' case
-    per A2A request, McpWireTests' case per MCP request, and ScriptTests' record
-    per case, refusal per forgery and refund golden trace."""
+    """The C# tests check_dotnet selects: 574 written by hand (5 of them
+    A2AWireTests, 5 McpWireTests and 27 HarnessTests) or read from the other
+    vector files, plus A2AWireTests' case per A2A request, McpWireTests' case per
+    MCP request, and ScriptTests' record per case, refusal per forgery and refund
+    golden trace. dotnet test --list-tests shows a theory whose rows xUnit cannot
+    serialize as one test, so count the rows of a trx file instead."""
     cases = json.loads((ROOT / "conformance/oracle.json").read_bytes())["cases"]
     a2a = json.loads((ROOT / "conformance/a2a-wire.json").read_bytes())["cases"]
     mcp = json.loads((ROOT / "conformance/mcp-wire.json").read_bytes())["cases"]
     return (
-        572
+        574
         + len(a2a)
         + len(mcp)
         + len(cases)
@@ -2309,7 +2311,7 @@ def check_dotnet():
                 )
                 assert trx.exists(), (process.stdout, process.stderr)
                 results = ET.parse(trx).findall(".//{*}UnitTestResult")
-                assert len(results) == ORACLE_TESTS
+                assert len(results) == ORACLE_TESTS, (len(results), ORACLE_TESTS)
                 return process.returncode, [r.get("outcome") for r in results]
 
             code, outcomes = verify(timeout=600)
