@@ -20,7 +20,7 @@ CS = ["dotnet", str(Path("dotnet/Perturb.Cli/bin/Release/net10.0/Perturb.Cli.dll
 # The TypeScript command line, built by qualify.py's TypeScript gates (ADR 0038).
 TS = [shutil.which("node") or "node", str(Path("typescript/dist/src/cli.js"))]
 # Every definition runs in TWO; THREE adds TypeScript for the definitions its
-# engine supports so far: those without profiles, domains or exploration.
+# engine supports so far: those without profiles or exploration.
 TWO = (("python", PY), ("dotnet", CS))
 THREE = (*TWO, ("typescript", TS))
 PLAN = json.loads(Path("spec/experiment.schema.json").read_bytes())
@@ -1517,12 +1517,13 @@ def verify_profiles():
 
 def verify_outage():
     """The exit test of #37: a refund's reply is lost while payments go down
-    with their status check for thirty virtual seconds. Both CLIs write the
-    same record, with the same virtual times, for every run of outage.json;
-    the broken agent refunds twice and fails, the fixed one passes, and the
-    same broken agent passes the v1 definition of independent per-call rules.
-    Both print the same replay and dry run, explore the same candidates
-    without placing an outage, and refuse every forgery in outage.json."""
+    with their status check for thirty virtual seconds. All three CLIs write
+    the same record, with the same virtual times, for every run of
+    outage.json; the broken agent refunds twice and fails, the fixed one
+    passes, and the same broken agent passes the v1 definition of independent
+    per-call rules. All three print the same replay and dry run and refuse
+    every forgery in outage.json; Python and .NET explore the same candidates
+    without placing an outage."""
     vectors = json.loads(Path("conformance/outage.json").read_bytes())
     base = json.loads(Path(vectors["base"]).read_bytes())
     exits = {v: k for k, v in VERDICT.items()}
@@ -1530,9 +1531,9 @@ def verify_outage():
         Draft202012Validator(PLAN).validate(json.loads(path.read_bytes()))
         legacy = "v1" in path.stem
         for variant in ("broken", "fixed"):
-            compare(path, variant, 0 if legacy or variant == "fixed" else 1)
-        lines = [invoke(cli, "run", path, "--dry-run") for cli in (PY, CS)]
-        assert lines[0] == lines[1], path
+            compare(path, variant, 0 if legacy or variant == "fixed" else 1, THREE)
+        lines = [invoke(cli, "run", path, "--dry-run") for _, cli in THREE]
+        assert lines[0] == lines[1] == lines[2], path
         assert any(line.startswith("  virtual time:") for line in lines[0]) != legacy
     records = {}
     with TemporaryDirectory() as directory:
@@ -1547,7 +1548,7 @@ def verify_outage():
             path = folder / f"{case['name']}.json"
             path.write_text(json.dumps(definition), encoding="utf-8")
             expected = exits[case["verdict"]]
-            rows = compare(path, case["variant"], expected)
+            rows = compare(path, case["variant"], expected, THREE)
             for row in rows[1::2]:
                 assert row["outcome"] == case["treatment"]["outcome"], case["name"]
                 assert [
@@ -1558,9 +1559,9 @@ def verify_outage():
             record = OUT / "python" / path.stem / case["variant"] / "run.json"
             records[case["name"]] = json.loads(record.read_bytes())
             replays = [
-                invoke(cli, "replay", record, expected=expected) for cli in (PY, CS)
+                invoke(cli, "replay", record, expected=expected) for _, cli in THREE
             ]
-            assert replays[0] == replays[1], case["name"]
+            assert replays[0] == replays[1] == replays[2], case["name"]
             timed = "domains" in definition
             assert all(line.endswith(" at 0") for line in replays[0][1:2]) == timed
         for case in vectors["forgeries"]:
@@ -1569,7 +1570,7 @@ def verify_outage():
                 json.dumps(_edited(records[case["run"]], case["edits"])),
                 encoding="utf-8",
             )
-            for cli in (PY, CS):
+            for _, cli in THREE:
                 invoke(cli, "replay", forged, expected=2)
     found, _ = explore_both(
         Path("experiments/domains/reconcile.json"), "fixed", "--depth", "1"
@@ -1583,10 +1584,10 @@ def verify_outage():
         for e in r["events"]
     )
     print(
-        "Outages: both CLIs write the same virtual times for "
+        "Outages: all three CLIs write the same virtual times for "
         f"{len(vectors['runs'])} runs, the broken reconcile agent fails while the "
         "v1 rules pass it, both explorations match without placing an outage, "
-        f"and both readers refuse {len(vectors['forgeries'])} forgeries"
+        f"and all three readers refuse {len(vectors['forgeries'])} forgeries"
     )
 
 

@@ -140,6 +140,45 @@ describe("the perturb command line", () => {
     ]);
   });
 
+  test("an outage prints its domain and every event its virtual time", () => {
+    const out = join(SCRATCH, "reconcile");
+    const { code, lines } = perturb("run", "experiments/domains/reconcile.json", "--variant", "broken", "--out", out);
+    assert.equal(code, 1);
+    assert.equal(lines[1], "  trial 1 treatment: Failed check-2 (max refunds 1, observed 2)");
+    const replayed = perturb("replay", join(out, "run.json"));
+    assert.equal(replayed.code, 1);
+    const treatment = replayed.lines.indexOf("1 treatment Failed check-2");
+    assert.deepEqual(replayed.lines.slice(treatment + 1, treatment + 6), [
+      "1 agent call issue_refund 0 at 0",
+      "2 agent commit issue_refund 0 call 1 at 0",
+      "3 agent inject response_loss 1 call 1 stop at 0",
+      "4 agent mark uncertain 0 at 0",
+      "5 perturb outage payments 2 at 0",
+    ]);
+    const dry = perturb("run", "experiments/domains/reconcile.json", "--dry-run");
+    assert.deepEqual([dry.lines[2], dry.lines.at(-1)], [
+      "  fault 2: outage of payments (issue_refund, refund_status); calls 2..256, " +
+        "at most 256 failed calls, for 30000 virtual ms",
+      "  virtual time: delays and waits advance each arm's clock without waiting, and every event records it",
+    ]);
+    // An outage that marks bound and that never fails a call names its domain.
+    const vectors = JSON.parse(readFileSync(join(ROOT, "conformance", "outage.json"), "utf8"));
+    const until = vectors.runs.find((r: { name: string }) => r.name === "until-notified");
+    const path = join(SCRATCH, "until.json");
+    writeFileSync(
+      path,
+      JSON.stringify({ ...JSON.parse(readFileSync(join(ROOT, vectors.base), "utf8")), ...until.changes }),
+    );
+    const missed = perturb("run", path, "--variant", "broken", "--out", join(SCRATCH, "until"));
+    assert.equal(missed.code, 3);
+    assert.equal(missed.lines[1], "  trial 1 treatment: Not Exercised miss-2 (outage on payments never fired)");
+    assert.equal(
+      perturb("run", path, "--dry-run").lines[2],
+      "  fault 2: outage of payments (issue_refund, refund_status); calls 1..256, " +
+        "at most 256 failed calls, after mark uncertain, until mark notified",
+    );
+  });
+
   test("a dry run prints the resolved plan without running", () => {
     const { code, lines } = perturb("run", "experiments/rag.json", "--seed", "7", "--dry-run");
     assert.equal(code, 0);
@@ -206,6 +245,16 @@ describe("the perturb command line", () => {
       const { code } = perturb(...args, ...(args[0] === "run" ? ["--out", out] : []));
       assert.equal(code, 2, args.join(" "));
     }
+    assert.ok(!existsSync(out));
+  });
+
+  test("manifest entries are checked in the order they were given, as Python checks them", () => {
+    const out = join(SCRATCH, "order");
+    const { code, error } = perturb(
+      "run", "experiments/refund.json", "--manifest", "password=x", "--manifest", "7=y", "--out", out,
+    );
+    assert.equal(code, 2);
+    assert.match(error, /Manifest entry 'password' looks like a credential/);
     assert.ok(!existsSync(out));
   });
 

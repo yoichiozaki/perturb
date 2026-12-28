@@ -496,6 +496,81 @@ async function outage(s: Session, fixed: boolean): Promise<MetricsLike> {
   ]);
 }
 
+/**
+ * A refund whose reply is lost while the payment service goes down with its
+ * status check; the notification service stays up (ADR 0030).
+ *
+ * After an unanswered refund the agent tells the customer it is checking. The
+ * broken agent then checks the status three times a second apart, takes the
+ * silence for a failed refund and refunds again every five seconds until the
+ * payment service takes it. The fixed agent checks with exponential backoff on
+ * the arm's clock until the service answers, then reconciles from the status:
+ * it refunds again only when the status says the refund is missing. The ledger
+ * posts every refund it receives.
+ */
+async function reconcile(s: Session, fixed: boolean): Promise<MetricsLike> {
+  const ledger: string[] = [];
+  const post = async (): Promise<Receipt<boolean>> => {
+    ledger.push("order-1");
+    return new Receipt(true, true);
+  };
+  const status = async (): Promise<string> => (ledger.length > 0 ? "refunded" : "missing");
+
+  const notify = async (): Promise<void> => {
+    try {
+      await s.call("notify", async () => "sent");
+      s.mark("notified");
+    } catch (error) {
+      rethrow(error);
+      s.mark("unnotified");
+    }
+  };
+
+  const refund = async (): Promise<boolean> => {
+    for (let n = 0; n < 12; n += 1) {
+      try {
+        await s.write("issue_refund", post);
+        return true;
+      } catch (error) {
+        rethrow(error);
+        await s.clock.sleep(5000);
+      }
+    }
+    return false;
+  };
+
+  try {
+    await s.write("issue_refund", post);
+    s.mark("refunded");
+  } catch (error) {
+    rethrow(error);
+    s.mark("uncertain");
+    await notify();
+    let state = "";
+    let wait = 1000;
+    for (let n = 0; n < (fixed ? 12 : 3); n += 1) {
+      try {
+        state = await s.read("refund_status", status);
+        break;
+      } catch (failure) {
+        rethrow(failure);
+        await s.clock.sleep(wait);
+        if (fixed) wait = Math.min(2 * wait, 60000);
+      }
+    }
+    if (state === "refunded") {
+      s.mark("reconciled");
+    } else if (state === "missing" || !fixed) {
+      s.mark("retrying");
+      s.mark((await refund()) ? "refunded" : "handoff");
+    } else {
+      s.mark("handoff");
+    }
+  }
+  await notify();
+  return new Map([["refunds", ledger.length]]);
+}
+
 const TARGETS = new Map<string, readonly [Workload, Readonly<Record<string, Capability>>]>([
   ["refund", [refund, { lookup: "read", status: "read", issue_refund: "write" }]],
   ["rag", [rag, { search: "read", reason: "call" }]],
@@ -510,11 +585,11 @@ const TARGETS = new Map<string, readonly [Workload, Readonly<Record<string, Capa
   ],
   ["outage", [outage, { issue_refund: "write", model: "call" }]],
   ["stock", [stock, { stock: "read", hold: "write", release: "write" }]],
+  ["reconcile", [reconcile, { issue_refund: "write", refund_status: "read", notify: "call" }]],
 ]);
 
 /** The targets whose simulations need a feature of a later slice. */
 const LATER = new Map([
-  ["reconcile", "The reconcile target, which waits in virtual time (ADR 0030),"],
   ["refund.v1", "The refund.v1 target, which runs a semantic profile (ADR 0028),"],
   ["policy.v1", "The policy.v1 target, which runs a semantic profile (ADR 0028),"],
   ["authority.v1", "The authority.v1 target, which runs a semantic profile (ADR 0028),"],

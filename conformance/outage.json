@@ -85,7 +85,10 @@
      "transitions": [[9, "outage", 3, 1000], [12, "release", 3, 1000]], "struck": 0},
     {"name": "defer-and-delay", "changes": {"domains": {"payments": ["issue_refund", "refund_status"], "messaging": ["notify"]}, "faults": [{"kind": "response_loss", "operation": "issue_refund", "invocation": 1}, {"kind": "outage", "domain": "messaging", "ms": 1000}, {"kind": "defer", "operation": "issue_refund", "invocation": 1}, {"kind": "delay", "operation": "issue_refund", "invocation": 1, "ms": 2000}]}, "variant": "broken", "verdict": "incomplete",
      "treatment": {"outcome": "Not Exercised", "issues": ["miss-2", "unexposed-3"], "metrics": {"refunds": 1}},
-     "transitions": [[1, "outage", 2, 0], [5, "release", 2, 1000]], "struck": 0}
+     "transitions": [[1, "outage", 2, 0], [5, "release", 2, 1000]], "struck": 0},
+    {"name": "after-last-mark", "changes": {"faults": [{"kind": "outage", "domain": "payments", "after": "notified"}]}, "variant": "fixed", "verdict": "incomplete",
+     "treatment": {"outcome": "Not Exercised", "issues": ["miss-1"], "metrics": {"refunds": 1}},
+     "transitions": [[6, "outage", 1, 0]], "struck": 0}
   ],
   "forgeries": [
     {"name": "release-late", "run": "broken", "edits": [{"path": ["results", 1, "events", 26, "time"], "value": 31000}]},
@@ -125,6 +128,7 @@
     {"name": "release-inside-struck-call", "run": "broken", "edits": [{"path": ["results", 1, "events", 25], "value": {"seq": 26, "kind": "release", "name": "payments", "agent": "perturb", "rule": 2, "time": 30000}}, {"path": ["results", 1, "events", 26], "value": {"seq": 27, "kind": "inject", "name": "outage", "agent": "agent", "rule": 2, "call": 25, "stop": true, "exposure": "applied", "time": 30000}}]},
     {"name": "mark-before-outage-failure", "run": "broken", "edits": [{"path": ["results", 1, "events", 6], "value": {"seq": 7, "kind": "call", "name": "refund_status", "agent": "agent", "rule": 0, "time": 0}}, {"path": ["results", 1, "events", 7], "value": {"seq": 8, "kind": "mark", "name": "notified", "agent": "agent", "rule": 0, "time": 0}}, {"path": ["results", 1, "events", 8, "call"], "value": 7}]},
     {"name": "injection-later-than-call", "run": "between-calls", "edits": [{"path": ["results", 1, "events", 7, "time"], "value": 1000}]},
-    {"name": "defer-applied-by-release", "run": "defer-and-delay", "edits": [{"path": ["results", 1, "events", 2, "exposure"], "value": "applied"}, {"path": ["results", 1, "issues"], "value": ["miss-2"]}]}
+    {"name": "defer-applied-by-release", "run": "defer-and-delay", "edits": [{"path": ["results", 1, "events", 2, "exposure"], "value": "applied"}, {"path": ["results", 1, "issues"], "value": ["miss-2"]}]},
+    {"name": "trailing-outage-dropped", "run": "after-last-mark", "edits": [{"path": ["results", 1, "events", 5], "remove": true}]}
   ]
 }

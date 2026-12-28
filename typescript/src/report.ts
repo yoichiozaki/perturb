@@ -261,7 +261,7 @@ export function explain(row: Trial, design: Experiment): string {
       parts.push(`${issue} (${detail})`);
     } else if (kind === "miss") {
       const f = design.faults[number - 1] as Fault;
-      parts.push(`${issue} (${f.kind} on ${f.operation} never fired)`);
+      parts.push(`${issue} (${f.kind} on ${f.domain || f.operation} never fired)`);
     } else if (kind === "unexposed") {
       const f = design.faults[number - 1] as Fault;
       const states = row.events

@@ -158,8 +158,14 @@ public sealed class OutageTests
             foreach (var key in path[..^1])
                 node = key!.GetValueKind() == JsonValueKind.Number ? node[key.GetValue<int>()]! : node[key.GetValue<string>()]!;
             var last = path[^1]!;
-            if (last.GetValueKind() == JsonValueKind.Number) node[last.GetValue<int>()] = edit["value"]?.DeepClone();
-            else if (edit["remove"]?.GetValue<bool>() == true) node.AsObject().Remove(last.GetValue<string>());
+            bool index = last.GetValueKind() == JsonValueKind.Number;
+            // A removed list item shifts the rest, as Python's del does.
+            if (edit["remove"]?.GetValue<bool>() == true)
+            {
+                if (index) node.AsArray().RemoveAt(last.GetValue<int>());
+                else node.AsObject().Remove(last.GetValue<string>());
+            }
+            else if (index) node[last.GetValue<int>()] = edit["value"]?.DeepClone();
             else node[last.GetValue<string>()] = edit["value"]?.DeepClone();
         }
         Assert.Throws<FormatException>(() => Run.Parse(Encoding.UTF8.GetBytes(document.ToJsonString())));

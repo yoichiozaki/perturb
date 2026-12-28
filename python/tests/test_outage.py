@@ -44,6 +44,7 @@ CROSS_FIELD = {
     "mark-before-outage-failure",
     "injection-later-than-call",
     "defer-applied-by-release",
+    "trailing-outage-dropped",
 }
 
 

@@ -605,6 +605,12 @@ def check():
             "transition(event, queue.pop(0))",
             "transition(event, queue.pop(0)); quiet.clear()",
         ),
+        # A completed arm cannot end before the transitions its last mark owes.
+        (
+            "reporting.py",
+            "or owed is not None or bool(queue) or bool(before)",
+            "or owed is not None",
+        ),
         (
             "model.py",
             "if after is not None and after == until:",
@@ -1835,6 +1841,12 @@ def check_dotnet():
             "if (strike && current < 0)",
         ),
         ("Run.cs", "Transition(e, next);", "Transition(e, next);\n quiet.Clear();"),
+        # A completed arm cannot end before the transitions its last mark owes.
+        (
+            "Run.cs",
+            "|| owed != null || queue.Count != 0 || before != 0);",
+            "|| owed != null);",
+        ),
         (
             "Experiment.cs",
             "if (after is not null && after == until) throw",
@@ -2374,7 +2386,11 @@ TYPESCRIPT = [
         "(same(doc, entry(source)) ? source : 1)",
         "(same(doc, doc) ? source : 1)",
     ),
-    ("cli.ts", "    if (f.after) when.push(`after mark ${f.after}`);\n", ""),
+    (
+        "cli.ts",
+        "    if (f.after) when.push(`after mark ${f.after}`);\n    const effect",
+        "    const effect",
+    ),
     (
         "cli.ts",
         "stopping || (marker !== null && existsSync(marker))",
@@ -2444,6 +2460,110 @@ TYPESCRIPT = [
         "if (fixed && ledger.stock <= 0) return",
         "if (fixed && ledger.stock < 0) return",
     ),
+    # Domains, outages and the virtual clock (ADR 0030).
+    ("engine.ts", "f.start <= this.calls + 1 &&", "f.start <= this.calls + 2 &&"),
+    (
+        "engine.ts",
+        "(this.hits[idx] ?? 0) >= (this.faults[idx] as Fault).limit",
+        "(this.hits[idx] ?? 0) > (this.faults[idx] as Fault).limit",
+    ),
+    ("engine.ts", "?.has(name)) return idx;", "?.has(name) && false) return idx;"),
+    (
+        "engine.ts",
+        '.some((e) => e.kind !== "note" && e.kind !== "outage" && e.kind !== "release")',
+        '.some((e) => e.kind !== "note")',
+    ),
+    (
+        "engine.ts",
+        "          this.advance(f.ms);\n",
+        "          this.advance(0 * f.ms);\n",
+    ),
+    (
+        "engine.ts",
+        "[...this.children, ...this.members].some((t) => !t.settled))",
+        "[...this.children, ...this.members].some((t) => !t.settled && false))",
+    ),
+    (
+        "engine.ts",
+        "this.transitions(this.schedule.marked(name));",
+        "this.schedule.marks.add(name);",
+    ),
+    (
+        "engine.ts",
+        "    this.transitions(this.schedule.entering());\n",
+        "",
+    ),
+    (
+        "engine.ts",
+        "if (target > CLOCK_LIMIT) this.stop();",
+        "if (target > CLOCK_LIMIT && false) this.stop();",
+    ),
+    ("engine.ts", "!Number.isInteger(ms) || ", ""),
+    (
+        "reader.ts",
+        'if (time < schedule.clock) refuse("Virtual time cannot run backwards");',
+        "",
+    ),
+    (
+        "reader.ts",
+        'if (strike && (event.kind !== "inject" || event.call !== current)) {',
+        "if (strike && false) {",
+    ),
+    (
+        "reader.ts",
+        "if (before === 0 && schedule.entering().length > 0) {",
+        "if (before === 0 && schedule.entering().length > 0 && false) {",
+    ),
+    (
+        "reader.ts",
+        "owed !== null || queue.length > 0 || before > 0]",
+        "owed !== null]",
+    ),
+    ("reader.ts", "floor = start + (fault.ms ?? 0);", "floor = start;"),
+    (
+        "reader.ts",
+        "if (still && queue.length === 0 && time !== schedule.clock) {",
+        "if (still && queue.length === 0 && time !== schedule.clock && false) {",
+    ),
+    (
+        "model.ts",
+        "if (after !== null && after === until)",
+        "if (after !== null && after === until && false)",
+    ),
+    (
+        "model.ts",
+        'if (f.kind === "outage" && !names.has(f.domain as string)) {',
+        'if (f.kind === "outage" && !names.has(f.domain as string) && false) {',
+    ),
+    (
+        "model.ts",
+        "if (!operations.has(member)) {",
+        "if (!operations.has(member) && false) {",
+    ),
+    (
+        "report.ts",
+        "${f.domain || f.operation} never fired",
+        "${f.operation} never fired",
+    ),
+    ("cli.ts", '        ...(e.time !== null ? ["at", e.time] : []),\n', ""),
+    ("cli.ts", "      if (f.until) when.push(`until mark ${f.until}`);\n", ""),
+    (
+        "targets.ts",
+        "if (fixed) wait = Math.min(2 * wait, 60000);",
+        "if (fixed) wait = Math.min(wait, 60000);",
+    ),
+    # Entries checked in JavaScript's key order, which lists index-like keys
+    # first, would refuse a different entry from the one Python refuses.
+    ("model.ts", "        keys.push(key);\n", ""),
+    (
+        "model.ts",
+        "  const pairs = inOrder(entries);",
+        "  const pairs = Object.entries(entries);",
+    ),
+    ("model.ts", "  return inOrder(value).map(", "  return Object.entries(value).map("),
+    ("reader.ts", "of inOrder(entries)) {", "of Object.entries(entries)) {"),
+    ("reader.ts", "of inOrder(metrics)) {", "of Object.entries(metrics)) {"),
+    ("model.ts", "  WRITTEN.set(obj, [...new Set(pairs.map(([key]) => key))]);\n", ""),
 ]
 
 

@@ -8,8 +8,10 @@ import {
   Trial,
   evaluate,
   type Arm,
+  type Transition,
 } from "./engine.js";
 import {
+  CLOCK_LIMIT,
   Experiment,
   JsonFloat,
   LEGACY,
@@ -21,6 +23,7 @@ import {
   fields,
   get,
   has,
+  inOrder,
   integer,
   isObject,
   items,
@@ -128,18 +131,93 @@ function attempts(row: Trial, plan: Experiment): [boolean, boolean] {
   let pending: number[] = [];
   let owed: [number, number] | null = null;
   let injected = false;
-  // Calls whose deferral is recorded as applied while only notes and their
-  // own injections have been recorded since: a deferral is applied only if a
-  // mark or an event of another call happened while it held its call.
+  // Calls whose deferral is recorded as applied while only notes, transitions
+  // and their own injections have been recorded since: a deferral is applied
+  // only if a mark or an event of another call happened while it held its
+  // call, and it holds the call before the call ends.
   let quiet = new Set<number>();
+  // Outages (ADR 0030): the transitions the record owes next, in order, and
+  // after transitions recorded before a call, how many there were.
+  const timed = plan.timed;
+  let queue: Transition[] = schedule.opening();
+  let before = 0;
+  // The time a delay advanced the clock to, once the releases it passed are
+  // recorded; whether the current call has injections to record before any
+  // time can pass; and whether its next event must be the outage that fails
+  // it.
+  let floor: number | null = null;
+  let still = false;
+  let strike = false;
 
   const leave = (): void => {
     if (!deferred.has(current)) eligible.delete(current);
   };
 
+  const transition = (event: Event, made: Transition): void => {
+    const [kind, idx, at] = made;
+    if (
+      event.kind !== kind ||
+      event.rule !== idx + 1 ||
+      event.name !== (plan.faults[idx] as Fault).domain ||
+      event.agent !== "perturb" ||
+      event.time !== at
+    ) {
+      refuse("Outage transition does not match its schedule");
+    }
+  };
+
   for (const event of row.events) {
     if (owed !== null && (event.kind !== "inject" || event.call !== owed[0])) {
       refuse("A selected response_loss must follow its commit");
+    }
+    if (strike && (event.kind !== "inject" || event.call !== current)) {
+      refuse("A call into a domain that is down fails at once");
+    }
+    strike = false;
+    if (timed) {
+      const time = event.time ?? 0;
+      if (time < schedule.clock) refuse("Virtual time cannot run backwards");
+      if (floor !== null && queue.length === 0) {
+        if (time < floor) refuse("A delay advances virtual time by its duration");
+        schedule.clock = floor;
+        floor = null;
+      }
+      // Only a delay or a custom effect can let time pass before a call has
+      // recorded its injections.
+      if (still && queue.length === 0 && time !== schedule.clock) {
+        refuse("Virtual time passed before a call's injection");
+      }
+      const due = schedule.due();
+      if (due !== null && due[0] <= time) {
+        // A timed release is recorded when the clock reaches it, before
+        // anything else at that time.
+        if (queue.length > 0 || before > 0) {
+          refuse("Outage transition does not match its schedule");
+        }
+        transition(event, schedule.lapse(due[0], due[1]));
+        continue;
+      }
+      if (before > 0 && time !== schedule.clock) {
+        refuse("Outage transitions before a call must precede it");
+      }
+      schedule.clock = time;
+      if (queue.length > 0) {
+        transition(event, queue.shift() as Transition);
+        if (before > 0) before += 1;
+        continue;
+      }
+      if (event.kind === "outage" || event.kind === "release") {
+        // The transitions of the window of the call that follows.
+        const made = before === 0 ? schedule.entering() : [];
+        if (made.length === 0) refuse("Outage transition does not match its schedule");
+        transition(event, made[0] as Transition);
+        queue = made.slice(1);
+        before = 1;
+        continue;
+      }
+      if (before > 0 && event.kind !== "call") {
+        refuse("Outage transitions before a call must precede it");
+      }
     }
     if (event.kind === "note") continue;
     const own = ["inject", "commit", "unknown"].includes(event.kind) ? event.call : 0;
@@ -150,25 +228,38 @@ function attempts(row: Trial, plan: Experiment): [boolean, boolean] {
     }
     quiet = quiet.has(own) ? new Set([own]) : new Set();
     if (event.kind === "mark") {
-      schedule.marks.add(event.name);
+      queue = schedule.marked(event.name);
       continue;
     }
     if (event.kind !== "inject" && pending.length > 0) {
       refuse("Selected injection missing after its call");
     }
     if (event.kind === "call") {
-      if (schedule.calls >= plan.maxCalls || event.seq > 2029) {
+      if (schedule.calls >= plan.maxCalls || event.seq - before > 2029) {
         refuse("Recorded call exceeds the arm budget");
       }
+      if (before === 0 && schedule.entering().length > 0) {
+        refuse("Outage transition missing before a call");
+      }
+      before = 0;
       leave();
       current = event.seq;
       calls.set(current, event);
       const rules = schedule.enter(event.name, event.agent);
-      pending = rules.filter(([, f]) => f.kind !== "response_loss").map(([i]) => i);
-      losses.set(
-        current,
-        rules.filter(([, f]) => f.kind === "response_loss"),
-      );
+      // A call into a domain that is down fails before any rule acts.
+      const down = schedule.covering(event.name);
+      if (down !== null) {
+        pending = [down];
+        losses.set(current, []);
+        strike = true;
+      } else {
+        pending = rules.filter(([, f]) => f.kind !== "response_loss").map(([i]) => i);
+        losses.set(
+          current,
+          rules.filter(([, f]) => f.kind === "response_loss"),
+        );
+      }
+      still = pending.length > 0;
       eligible.add(current);
     } else if (event.kind === "commit" || event.kind === "unknown") {
       // An unknown effect ends its call where a commit would, but no
@@ -220,6 +311,19 @@ function attempts(row: Trial, plan: Experiment): [boolean, boolean] {
       schedule.hits[index] = (schedule.hits[index] ?? 0) + 1;
       injected = true;
       owed = null;
+      if (fault.kind === "outage") queue = schedule.struck(index);
+      if (timed && fault.kind === "delay") {
+        // The delay advanced the clock at once, recording the releases it
+        // passed at their own times.
+        const start = schedule.clock;
+        floor = start + (fault.ms ?? 0);
+        if (floor <= CLOCK_LIMIT) {
+          for (let due = schedule.due(); due !== null && due[0] <= floor; due = schedule.due()) {
+            queue.push(schedule.lapse(due[0], due[1]));
+          }
+          schedule.clock = start;
+        }
+      }
       if (fault.kind === "defer") {
         deferred.add(source.seq);
         if (event.exposure === "applied") quiet.add(source.seq);
@@ -229,9 +333,11 @@ function attempts(row: Trial, plan: Experiment): [boolean, boolean] {
         eligible.delete(source.seq);
         if (current === source.seq) current = 0;
       }
+      // A custom handler may wait on the clock inside the operation.
+      still = pending.length > 0 && EXPOSURES.has(fault.kind);
     }
   }
-  return [injected, pending.length > 0 || owed !== null];
+  return [injected, pending.length > 0 || owed !== null || queue.length > 0 || before > 0];
 }
 
 /** Replay a v1 or v1alpha1 trace; returns what attempts returns. */
@@ -487,7 +593,7 @@ export function readDocument(document: unknown): Run {
   if (!legacy) {
     const entries = obj["manifest"];
     if (!isObject(entries) || Object.keys(entries).length > 40) refuse("Invalid manifest");
-    for (const [key, value] of Object.entries(entries)) {
+    for (const [key, value] of inOrder(entries)) {
       provenance[label(key)] = text(value, 128);
     }
   }
@@ -518,14 +624,16 @@ export function readDocument(document: unknown): Run {
         rawEvent,
         "seq kind name agent rule" +
           (owner ? " call" : "") +
-          (owner && named === "inject" ? " stop exposure" : ""),
+          (owner && named === "inject" ? " stop exposure" : "") +
+          (plan.timed ? " time" : ""),
         withAttempts && named === "call" ? "gather" : "",
       );
       const kind = label(event["kind"]);
       if (
-        !["call", "commit", "mark", "inject", "note", "unknown"].includes(kind) ||
+        !["call", "commit", "mark", "inject", "note", "unknown", "outage", "release"].includes(kind) ||
         (kind === "note" && legacy) ||
         (kind === "unknown" && !withAttempts) ||
+        ((kind === "outage" || kind === "release") && !plan.timed) ||
         integer(event["seq"], 1, 2048) !== seq
       ) {
         refuse("Invalid event sequence");
@@ -534,7 +642,9 @@ export function readDocument(document: unknown): Run {
       if (has(event, "gather") && event["gather"] !== true) {
         refuse("A call states gather only when it was in one");
       }
-      const rule = kind === "inject" ? integer(event["rule"], 1, 16) : integer(event["rule"], 0, 0);
+      const rule = ["inject", "outage", "release"].includes(kind)
+        ? integer(event["rule"], 1, 16)
+        : integer(event["rule"], 0, 0);
       if (rule && arm === "control") refuse("Control cannot contain injections");
       const call = owner ? integer(event["call"], 1, seq - 1) : 0;
       const stop = owner && kind === "inject" ? event["stop"] : null;
@@ -559,6 +669,7 @@ export function readDocument(document: unknown): Run {
           typeof stop === "boolean" ? stop : null,
           typeof exposure === "string" ? exposure : null,
           has(event, "gather"),
+          plan.timed ? integer(event["time"], 0, CLOCK_LIMIT) : null,
         ),
       );
     });
@@ -584,7 +695,7 @@ export function readDocument(document: unknown): Run {
       refuse("A passing treatment needs injection evidence");
     }
     const values = new Map<string, number>();
-    for (const [key, value] of Object.entries(metrics)) {
+    for (const [key, value] of inOrder(metrics)) {
       values.set(label(key), integer(value, 0, 1000000));
     }
     // A row that ended without a decision keeps no facts, as no metrics;

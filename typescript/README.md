@@ -108,6 +108,7 @@ it.
 | `session.read`, `session.call`, `session.mark`, `session.note` | the same names | `ReadAsync`, `CallAsync`, `Mark`, `Note` |
 | `session.spawn(work)`, `session.gather(...works)` | `spawn`, `gather` | `Fork`, `GatherAsync` |
 | `session.observe(new Fact(role, { subject, actor }))` | `session.observe(Fact(role, subject=..., actor=...))` | `trial.Observe(new Fact(role, Subject: ...))` |
+| `await session.clock.sleep(ms)`, `session.clock.now` | `await session.clock.sleep(ms)`, `session.clock.now` | `await trial.Clock.SleepAsync(ms)`, `trial.Clock.Now` |
 | `session.stop()` | `session.stop()` | `trial.Stop()` |
 | `session.signal` | task cancellation | the `CancellationToken` each action gets |
 | `Receipt.unknown(value)` | `Receipt.unknown` | `Receipt<T>.Unknown` |
@@ -160,6 +161,40 @@ an arm) ends the arm as Infrastructure Error, even if the host swallows the
 error. A definition that declares no facts records none, so one host serves
 its `v1` definitions too.
 
+## Outages and virtual time
+
+A `perturb.dev/v3alpha1` definition can declare failure domains, operations
+that fail together, and `outage` faults that take one down
+([ADR 0030](../docs/adr/0030-outages-and-virtual-time.md)):
+
+```json
+"faults": [{"kind": "outage", "domain": "payments", "start": 2, "ms": 30000}],
+"domains": {"payments": ["issue_refund", "refund_status"]}
+```
+
+While the outage is down, every call into the domain fails at once with an
+`Injected` error. It ends at its `until` mark, after `ms` virtual
+milliseconds, after `limit` failed calls or at its `end` call. Such a
+definition runs each arm on a virtual clock and records the time of every
+event: wait on `session.clock` instead of a timer, and a thirty-second outage
+passes in a moment:
+
+```ts
+for (let wait = 1000; ; wait = Math.min(2 * wait, 60000)) {
+  try {
+    return await session.read("refund_status", status);
+  } catch (error) {
+    if (!(error instanceof Injected)) throw error;
+    await session.clock.sleep(wait);
+  }
+}
+```
+
+Waiting on the clock outside an operation is allowed only when no spawned
+task or gather member can run, since their events could otherwise land on
+either side of the wait; anything else ends the arm as Infrastructure Error.
+The arm's deadline stays on the real clock.
+
 ## The command line
 
 The package installs a `perturb` command with four of the Python and C#
@@ -189,20 +224,21 @@ refund-acknowledgement-loss broken Not passed {"planned": 3, "treated": 3, "supp
 same: 0 passed, 1 a check was violated, 2 invalid input, 3 evidence
 incomplete. `replay` and `report` read a record that any of the three
 runtimes wrote. The built-in targets are `refund`, `rag`, `grounded-policy`,
-`finance`, `team`, `cart`, `inflight`, `inflight-retry`, `outage` and `stock`.
+`finance`, `team`, `cart`, `inflight`, `inflight-retry`, `outage`, `stock` and
+`reconcile`.
 
 ## What it covers
 
 Supported: `perturb.dev/v1alpha1`, `perturb.dev/v1` and `perturb.dev/v3alpha1`
-definitions and records without profiles, failure domains or timed events;
-every built-in fault but `outage`; custom fault kinds with handlers and
-phases; declared facts; the `committed`, `agrees`, `changed`, `max`, `min`,
+definitions and records without profiles; every built-in fault; custom fault
+kinds with handlers and phases; declared facts; failure domains and the
+virtual clock; the `committed`, `agrees`, `changed`, `max`, `min`,
 `require`, `before`, `within`, `evaluator`, `count` and `permits` checks; `sampling`, `tolerance` and
 `confidence` with the assurance they record; the `validate`, `run`, `replay`
 and `report` commands.
 
-Not yet: profiles and `attested` checks, failure domains, `outage` and the
-virtual clock, the `reconcile` and versioned targets that need them, the adapter port,
+Not yet: profiles and `attested` checks, the versioned targets that need
+them, the adapter port,
 exploration, the `init`, `compare`, `pool`, `explore`, `verify-search` and
 `semantic` commands, and the framework adapters. The
 [roadmap](../ROADMAP.md#typescript--a-third-native-engine) lists them by
@@ -223,7 +259,8 @@ cases and forgeries (`conformance/oracle.json`, or the file that
 `phases.json`, the definitions of `sampling.json` and `relations.json`, and
 the runs and forgeries of `sampling.json` with the `outage` target, and
 `facts.json`: its operators, admissions, invalid definitions, and the runs
-and forgeries of the `stock` target.
+and forgeries of the `stock` target, and every vector of `outage.json` with
+the `reconcile` target.
 `python scripts/qualify.py --quick` runs them with the other SDKs' tests, and
 `python conformance/generate.py --sweep N` runs all three engines on N sampled
 cases. `conformance/fitness.py` checks this package's dependencies and import

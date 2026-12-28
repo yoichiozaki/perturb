@@ -4,6 +4,7 @@ import { AsyncLocalStorage } from "node:async_hooks";
 import process from "node:process";
 
 import {
+  CLOCK_LIMIT,
   LEGACY,
   SDK_VERSION,
   V3,
@@ -87,6 +88,11 @@ export class Event {
     readonly exposure: string | null = null,
     /** perturb.dev/v3alpha1 only: a call made inside a gather with another member. */
     readonly gather = false,
+    /**
+     * perturb.dev/v3alpha1 with domains only (ADR 0030): the arm's virtual clock,
+     * in milliseconds, when the event was recorded.
+     */
+    readonly time: number | null = null,
   ) {}
 
   with(changes: { stop?: boolean; exposure?: string }): Event {
@@ -100,6 +106,7 @@ export class Event {
       changes.stop ?? this.stop,
       changes.exposure ?? this.exposure,
       this.gather,
+      this.time,
     );
   }
 
@@ -119,6 +126,7 @@ export class Event {
       }
     }
     if (attempts && this.gather) doc["gather"] = true;
+    if (this.time !== null) doc["time"] = this.time;
     return doc;
   }
 }
@@ -443,7 +451,10 @@ function killed(): boolean {
   return process.env["PERTURB_STOP"] === "1";
 }
 
-/** One arm's rule counters, shared by dispatch and evidence verification. */
+/** An outage begun or ended (ADR 0030): its kind, rule index and virtual time. */
+export type Transition = readonly ["outage" | "release", number, number];
+
+/** One arm's rule counters, outages and virtual clock, shared by dispatch and evidence verification. */
 export class Schedule {
   readonly faults: readonly Fault[];
   readonly marks = new Set<string>();
@@ -456,6 +467,12 @@ export class Schedule {
    */
   readonly atCommit: boolean;
   private readonly seed: number;
+  /** The arm's virtual clock in milliseconds (ADR 0030). */
+  clock = 0;
+  private readonly members: ReadonlyMap<string, ReadonlySet<string>>;
+  /** The outages that are down, with the time each began. */
+  readonly down = new Map<number, number>();
+  private readonly over = new Set<number>();
 
   constructor(
     plan: Experiment,
@@ -467,6 +484,7 @@ export class Schedule {
     this.counts = this.faults.map(() => 0);
     this.hits = this.faults.map(() => 0);
     this.atCommit = plan.apiVersion === V3;
+    this.members = new Map(plan.domains.map((d) => [d.name, new Set(d.operations)]));
   }
 
   enter(name: string, agent: string): [number, Fault][] {
@@ -508,6 +526,94 @@ export class Schedule {
       }
     }
     return null;
+  }
+
+  // Outages (ADR 0030). Each returns the transitions it makes, in the order
+  // they are recorded.
+
+  private sorted(): number[] {
+    return [...this.down.keys()].sort((a, b) => a - b);
+  }
+
+  private release(idx: number): Transition {
+    this.down.delete(idx);
+    this.over.add(idx);
+    return ["release", idx, this.clock];
+  }
+
+  /** Begin each outage that is due: not yet begun, its mark recorded and the arm's next call inside its window. */
+  private begin(): Transition[] {
+    const begun: Transition[] = [];
+    this.faults.forEach((f, idx) => {
+      if (
+        f.kind === "outage" &&
+        !this.down.has(idx) &&
+        !this.over.has(idx) &&
+        (f.after === null || this.marks.has(f.after)) &&
+        f.start <= this.calls + 1 &&
+        this.calls + 1 <= f.end
+      ) {
+        this.down.set(idx, this.clock);
+        begun.push(["outage", idx, this.clock]);
+      }
+    });
+    return begun;
+  }
+
+  /** At the start of the arm. */
+  opening(): Transition[] {
+    return this.begin();
+  }
+
+  /** After a mark: the outages it ends, then those it begins. */
+  marked(name: string): Transition[] {
+    this.marks.add(name);
+    const ended = this.sorted()
+      .filter((idx) => (this.faults[idx] as Fault).until === name)
+      .map((idx) => this.release(idx));
+    return [...ended, ...this.begin()];
+  }
+
+  /** Before a call: the outages whose window it leaves, then those whose window it enters. */
+  entering(): Transition[] {
+    const ended = this.sorted()
+      .filter((idx) => (this.faults[idx] as Fault).end < this.calls + 1)
+      .map((idx) => this.release(idx));
+    return [...ended, ...this.begin()];
+  }
+
+  /** The first outage that is down and takes down name. */
+  covering(name: string): number | null {
+    for (const idx of this.sorted()) {
+      if (this.members.get((this.faults[idx] as Fault).domain as string)?.has(name)) return idx;
+    }
+    return null;
+  }
+
+  /** After an outage fails a call: its release if that was its last. */
+  struck(idx: number): Transition[] {
+    if (this.down.has(idx) && (this.hits[idx] ?? 0) >= (this.faults[idx] as Fault).limit) {
+      return [this.release(idx)];
+    }
+    return [];
+  }
+
+  /** The next timed release: [time, rule index], earliest first. */
+  due(): [number, number] | null {
+    let next: [number, number] | null = null;
+    for (const [idx, begun] of this.down) {
+      const ms = (this.faults[idx] as Fault).ms;
+      if (ms === null) continue;
+      const at = begun + ms;
+      if (next === null || at < next[0] || (at === next[0] && idx < next[1])) next = [at, idx];
+    }
+    return next;
+  }
+
+  /** Release a timed outage at its time, which due gave. */
+  lapse(at: number, idx: number): Transition {
+    this.clock = at;
+    return this.release(idx);
   }
 }
 
@@ -690,6 +796,41 @@ function sleep(ms: number, signal: AbortSignal): Promise<void> {
   });
 }
 
+/** Yield to the event loop, as asyncio.sleep(0) does, so that timers such as the deadline can run. */
+function pause(): Promise<void> {
+  return new Promise((resolve) => setImmediate(resolve));
+}
+
+/**
+ * An arm's virtual clock, in milliseconds from the start of the arm (ADR
+ * 0030). Waiting on it advances it at once instead of waiting in real time, so
+ * a five-minute outage fits in a test. A definition that declares domains
+ * records its time on every event; a delay advances it too, and with domains it
+ * does not wait in real time either. The arm deadline stays on the real clock,
+ * and the virtual clock is never a latency.
+ */
+export class Clock {
+  /** @internal */
+  constructor(
+    private readonly schedule: Schedule,
+    private readonly wait: (ms: number) => Promise<void>,
+  ) {}
+
+  get now(): number {
+    return this.schedule.clock;
+  }
+
+  /**
+   * Advance the clock by ms (0 to 86,400,000), ending each outage whose time is
+   * up on the way. Waiting outside an operation from a gather member or a
+   * spawned task, or while one can run, is a host defect: the arm ends as
+   * Infrastructure Error. A wait past 86,400,000 ms stops the arm.
+   */
+  sleep(ms: number): Promise<void> {
+    return this.wait(ms);
+  }
+}
+
 export interface OperationOptions {
   readonly agent?: string;
 }
@@ -724,6 +865,7 @@ export class Session {
     private readonly interventions: ReadonlyMap<string, Intervention>,
   ) {
     this.schedule = new Schedule(plan, trial, enabled);
+    this.transitions(this.schedule.opening());
   }
 
   private get context(): Scope {
@@ -758,6 +900,11 @@ export class Session {
   /** The run's seed. With number it lets a host seed a stand-in for a model or service. */
   get seed(): number {
     return this.plan.seed;
+  }
+
+  /** The arm's virtual clock (ADR 0030). */
+  get clock(): Clock {
+    return new Clock(this.schedule, (ms) => this.wait(ms));
   }
 
   /** Registered boundaries, for adapters that route framework calls. */
@@ -939,8 +1086,61 @@ export class Session {
       gather = false;
     }
     this.events.push(
-      new Event(this.events.length + 1, kind, name, agent, rule, call, stop, exposure, gather),
+      new Event(
+        this.events.length + 1,
+        kind,
+        name,
+        agent,
+        rule,
+        call,
+        stop,
+        exposure,
+        gather,
+        this.plan.timed ? this.schedule.clock : null,
+      ),
     );
+  }
+
+  /** Record the outages that began or ended (ADR 0030). */
+  private transitions(made: readonly Transition[]): void {
+    for (const [kind, idx] of made) {
+      this.emit(kind, (this.schedule.faults[idx] as Fault).domain as string, "perturb", idx + 1);
+    }
+  }
+
+  /** Advance the arm's clock, recording each timed release on the way. Past the clock's limit the arm stops. */
+  private advance(ms: number): void {
+    const target = this.schedule.clock + ms;
+    if (target > CLOCK_LIMIT) this.stop();
+    for (let due = this.schedule.due(); due !== null && due[0] <= target; due = this.schedule.due()) {
+      this.transitions([this.schedule.lapse(due[0], due[1])]);
+    }
+    this.schedule.clock = target;
+  }
+
+  private async wait(ms: number): Promise<void> {
+    this.guard();
+    if (typeof ms !== "number" || !Number.isInteger(ms) || ms < 0 || ms > CLOCK_LIMIT) {
+      throw this.fail(new ValidationError(`Wait 0 to ${CLOCK_LIMIT} virtual milliseconds`));
+    }
+    // Outside an operation, other running work could record events before or
+    // after the wait, so the time of its events would depend on timing.
+    const scope = this.context;
+    if (
+      !scope.executing &&
+      (scope.member !== null ||
+        scope.forked ||
+        [...this.children, ...this.members].some((t) => !t.settled))
+    ) {
+      throw this.fail(
+        new Error(
+          "Wait on the arm's clock outside an operation only when no spawned task or gather member can run",
+        ),
+      );
+    }
+    this.advance(ms);
+    await pause();
+    this.guard();
   }
 
   private exposed(index: number, exposure: string): void {
@@ -977,7 +1177,7 @@ export class Session {
   mark(name: string, options: OperationOptions = {}): void {
     this.guard();
     this.emit("mark", label(name), label(options.agent ?? "agent"));
-    this.schedule.marks.add(name);
+    this.transitions(this.schedule.marked(name));
   }
 
   /**
@@ -1092,7 +1292,9 @@ export class Session {
   /**
    * Let the other members of the group go first, releasing the lock so that
    * they can. The deferral is applied when any event but a note was recorded
-   * while it waited: a mark or an event of another call.
+   * while it waited: a mark or an event of another call, an unknown effect
+   * included. Notes never count, so observing cannot change exposure; a
+   * transition counts through the mark or call that caused it.
    */
   private async defer(
     member: readonly [Group, number] | null,
@@ -1106,7 +1308,11 @@ export class Session {
     await member[0].wait(member[1], "deferred");
     await this.lock.acquire();
     held.value = true;
-    if (this.events.slice(start).some((e) => e.kind !== "note")) {
+    if (
+      this.events
+        .slice(start)
+        .some((e) => e.kind !== "note" && e.kind !== "outage" && e.kind !== "release")
+    ) {
       for (const index of deferrals) this.exposed(index, "applied");
     }
     this.guard();
@@ -1123,10 +1329,19 @@ export class Session {
   ): Promise<T | string> {
     this.guard();
     if (this.schedule.calls >= this.plan.maxCalls || this.events.length > 2028) this.stop();
+    this.transitions(this.schedule.entering());
     const call = this.events.length + 1;
     return this.within({ ...this.context, executing: call }, async () => {
       this.emit("call", name, label(agent), 0, 0, null, null, member !== null && member[0].size > 1);
       const rules = this.schedule.enter(name, agent);
+      // A call into a domain that is down fails before any rule acts.
+      const down = this.schedule.covering(name);
+      if (down !== null) {
+        this.schedule.hits[down] = (this.schedule.hits[down] ?? 0) + 1;
+        this.emit("inject", "outage", agent, down + 1, call, true, "applied");
+        this.transitions(this.schedule.struck(down));
+        throw new Injected("outage");
+      }
       // A deferral waits after every injection of the call, right before the
       // call ends: its action, its replacement or its injected failure.
       const deferrals: number[] = [];
@@ -1176,7 +1391,9 @@ export class Session {
           }
           this.open.set(`${call}:${idx + 1}`, injection);
         } else if (f.ms !== null) {
-          await sleep(f.ms, this.signal);
+          this.advance(f.ms);
+          if (this.plan.timed) await pause();
+          else await sleep(f.ms, this.signal);
         } else if (f.value !== null) {
           await this.defer(member, held, deferrals);
           if (replacement === null) return f.value;

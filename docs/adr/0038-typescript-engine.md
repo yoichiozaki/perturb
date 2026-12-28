@@ -166,6 +166,49 @@ that names the TypeScript track of the roadmap.
   the three command lines; its exploration stays between Python and C# until
   slice 4.
 
+## Slice 3b: domains, outages and the virtual clock
+
+- **Model.** A `v3alpha1` definition declares `domains`, 1 to 8 labels for 1 to
+  16 operations each, and `outage` faults that take one down
+  ([ADR 0030](0030-outages-and-virtual-time.md)). An outage has no
+  operation and no chance; it begins once its `start` call and its `after`
+  mark are reached and lasts until its `until` mark, `ms` virtual
+  milliseconds, `limit` failed calls or its `end` call. The canonical form puts
+  `domains` last; `timed` is true when a definition declares domains, and
+  binding refuses a domain member that is not a registered operation.
+- **Engine.** `Schedule` keeps the arm's clock and the outages that are down,
+  and returns each transition in the order it is recorded: at the start of the
+  arm, after a mark and before a call, a call into a down domain fails at once
+  with an `outage` injection, and the outage's last failed call releases it.
+  `session.clock` is a `Clock` whose `now` and `sleep(ms)` advance the arm's
+  virtual time and record each timed release on the way; a wait outside an
+  operation from a gather member or spawned task, or beside one that can
+  still run, is a host defect, and a wait past 86,400,000 ms stops the arm. A
+  delay advances the clock too; with domains it does not wait in real time
+  but yields to the event loop (`setImmediate`, as `asyncio.sleep(0)` does),
+  so the real deadline still fires. Every event of a timed record keeps its
+  `time`. A transition alone never applies a deferral: it counts through the
+  mark or call that caused it.
+- **Reader.** It replays every transition and refuses one that is missing,
+  late, early, out of order or attributed to the wrong rule, domain or agent;
+  time that runs backwards or passes before a call's injections; a delay that
+  advances the clock by less than its duration; and a completed arm that ends
+  before the transitions it owes.
+- **Target and text.** `reconcile` joins the built-in targets. The dry run
+  describes each outage and the virtual clock, `replay` appends `at T` to each
+  event of a timed record, and the explanation of a missed outage names its
+  domain.
+- **Three command lines.** `verify_outage` runs both definitions in
+  `experiments/domains`, the runs of `outage.json`, their replays and dry
+  runs, and its forgeries in the three command lines; its exploration stays
+  between Python and C# until slice 4.
+- **Order of entries.** JavaScript lists an object's keys that look like
+  array indices first. Python checks a mapping in the order the file writes
+  it, so the decoder records each object's keys as written and the checks of
+  domains, manifests and metrics iterate in that order; `--manifest` pairs
+  keep the order given. The first entry refused, and so the message, is then
+  Python's.
+
 ## Consequences
 
 - Slice 1 passes 526 tests in about 2.3 s: the 117 oracle cases and their 70
@@ -212,11 +255,29 @@ that names the TypeScript track of the roadmap.
   line printed a `count` or `permits` check without its fields and a
   `committed` check without its operation. It now prints every field in
   Python's order and form.
+- Slice 3b adds 105 tests (796 in about 2.7 s): the 4 definition, 30 invalid,
+  1 unrunnable and 14 run vectors of `outage.json`, its 39 forgeries, the exit
+  test with its v1 negative control, twelve tests of the clock and its
+  defects, a deferral that only a release followed, and the command line's
+  text, and two of the order of entries. Every forgery is refused with
+  Python's message. On both definitions
+  in `experiments/domains` and the 14 runs, the TypeScript command line writes
+  Python's four files byte for byte apart from the manifest and prints the
+  same dry run and replay. Twenty-three outage mutation controls and six of
+  the order of entries join the 33 (62).
+- Two of those controls survived at first. Counting a transition as another
+  call's event for a deferral was caught once a test pinned Python's record
+  of a read that waits past an outage while another call defers. No vector
+  ended with a transition, so none showed that a completed arm cannot end
+  before the transitions it owes; the new run `after-last-mark` and forgery
+  `trailing-outage-dropped` do, with a matching control in Python and C#. The
+  .NET forgery test wrote `null` where a vector removes a list item, so a
+  removed event was refused as a null one; it now removes the item.
 
 ## Limits
 
 - `conformance/compare.py` covers TypeScript only for the definitions its
-  engine supports; pools, comparisons, explorations, profiles and domains are
+  engine supports; pools, comparisons, explorations and profiles are
   compared between Python and C# alone until their slice.
 - Host work that ignores `session.signal` keeps running after an arm is
   abandoned; the record is still correct, but the process holds the work until

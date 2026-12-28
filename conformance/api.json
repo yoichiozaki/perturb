@@ -1083,11 +1083,17 @@
     "BUILT_INS": [
       "export declare const BUILT_INS: ReadonlySet<string>;"
     ],
+    "CLOCK_LIMIT": [
+      "export declare const CLOCK_LIMIT = 86400000;"
+    ],
     "Capability": [
       "export type Capability = \"read\" | \"write\" | \"call\";"
     ],
     "Check": [
       "export declare class Check { readonly kind: string; readonly metric: string | null; readonly limit: number | null; readonly event: string | null; readonly prior: string | null; readonly reset: string | null; readonly then: string | null; readonly steps: number | null; readonly name: string | null; readonly reference: string | null; readonly operation: string | null; readonly role: string | null; readonly min: number | null; readonly max: number | null; readonly per: readonly Slot[] | null; readonly grant: readonly string[] | null; readonly consume: readonly string[] | null; readonly revoke: readonly string[] | null; readonly scope: readonly Slot[] | null; readonly closed: string | null; constructor(kind: string, metric?: string | null, limit?: number | null, event?: string | null, prior?: string | null, reset?: string | null, then?: string | null, steps?: number | null, name?: string | null, reference?: string | null, operation?: string | null, facts?: FactCheckFields); get roles(): readonly string[]; static parse(item: unknown, legacy?: boolean): Check; document(): JsonObject; }"
+    ],
+    "Clock": [
+      "export declare class Clock { get now(): number; sleep(ms: number): Promise<void>; }"
     ],
     "DEADLINE_MS": [
       "export declare const DEADLINE_MS = 300000;"
@@ -1098,6 +1104,9 @@
     "Declaration": [
       "export declare class Declaration { readonly role: string; readonly seal: boolean; readonly subject: readonly [number, number] | null; readonly value: readonly [number, number] | null; readonly revision: readonly [number, number] | null; readonly actor: readonly [number, number] | null; readonly unit: readonly [number, number] | null; readonly source: readonly [number, number] | null; constructor(role: string, seal?: boolean, subject?: readonly [number, number] | null, value?: readonly [number, number] | null, revision?: readonly [number, number] | null, actor?: readonly [number, number] | null, unit?: readonly [number, number] | null, source?: readonly [number, number] | null); static parse(item: unknown): Declaration; document(): JsonObject; }"
     ],
+    "Domain": [
+      "export declare class Domain { readonly name: string; readonly operations: readonly string[]; constructor(name: string, operations: readonly string[]); }"
+    ],
     "EvaluateOptions": [
       "export interface EvaluateOptions { readonly treatment: boolean; readonly trial?: number; readonly evaluators?: ReadonlyMap<string, Evaluator> | null; readonly facts?: readonly Fact[]; }"
     ],
@@ -1105,10 +1114,10 @@
       "export type Evaluator = (observation: Observation) => boolean | null | undefined;"
     ],
     "Event": [
-      "export declare class Event { readonly seq: number; readonly kind: string; readonly name: string; readonly agent: string; readonly rule: number; readonly call: number; readonly stop: boolean | null; readonly exposure: string | null; readonly gather: boolean; constructor(seq: number, kind: string, name: string, agent: string, rule?: number, call?: number, stop?: boolean | null, exposure?: string | null, gather?: boolean); with(changes: { stop?: boolean; exposure?: string; }): Event; document(attempts?: boolean): JsonObject; }"
+      "export declare class Event { readonly seq: number; readonly kind: string; readonly name: string; readonly agent: string; readonly rule: number; readonly call: number; readonly stop: boolean | null; readonly exposure: string | null; readonly gather: boolean; readonly time: number | null; constructor(seq: number, kind: string, name: string, agent: string, rule?: number, call?: number, stop?: boolean | null, exposure?: string | null, gather?: boolean, time?: number | null); with(changes: { stop?: boolean; exposure?: string; }): Event; document(attempts?: boolean): JsonObject; }"
     ],
     "Experiment": [
-      "export declare class Experiment { readonly name: string; readonly target: string; readonly hypothesis: string; readonly faults: readonly Fault[]; readonly checks: readonly Check[]; readonly trials: number; readonly seed: number; readonly maxCalls: number; readonly deadlineMs: number; readonly apiVersion: string; readonly sampling: Sampling | null; readonly tolerance: number | null; readonly confidence: number | null; readonly facts: readonly Declaration[]; constructor(name: string, target: string, hypothesis: string, faults: readonly Fault[], checks: readonly Check[], trials?: number, seed?: number, maxCalls?: number, deadlineMs?: number, apiVersion?: string, sampling?: Sampling | null, tolerance?: number | null, confidence?: number | null, facts?: readonly Declaration[]); static load(path: string, options?: { custom?: ReadonlySet<string>; }): Experiment; static parse(value: unknown, options?: { custom?: ReadonlySet<string>; }): Experiment; withHypothesis(hypothesis: string): Experiment; definition(version?: string): JsonObject; validate(target: string, operations: ReadonlyMap<string, Capability>, options?: ValidateOptions): void; }"
+      "export declare class Experiment { readonly name: string; readonly target: string; readonly hypothesis: string; readonly faults: readonly Fault[]; readonly checks: readonly Check[]; readonly trials: number; readonly seed: number; readonly maxCalls: number; readonly deadlineMs: number; readonly apiVersion: string; readonly sampling: Sampling | null; readonly tolerance: number | null; readonly confidence: number | null; readonly facts: readonly Declaration[]; readonly domains: readonly Domain[]; constructor(name: string, target: string, hypothesis: string, faults: readonly Fault[], checks: readonly Check[], trials?: number, seed?: number, maxCalls?: number, deadlineMs?: number, apiVersion?: string, sampling?: Sampling | null, tolerance?: number | null, confidence?: number | null, facts?: readonly Declaration[], domains?: readonly Domain[]); get timed(): boolean; static load(path: string, options?: { custom?: ReadonlySet<string>; }): Experiment; static parse(value: unknown, options?: { custom?: ReadonlySet<string>; }): Experiment; withHypothesis(hypothesis: string): Experiment; definition(version?: string): JsonObject; validate(target: string, operations: ReadonlyMap<string, Capability>, options?: ValidateOptions): void; }"
     ],
     "ExperimentStopped": [
       "export declare class ExperimentStopped extends Error { name: string; constructor(); }"
@@ -1123,7 +1132,7 @@
       "export interface FactSlots { readonly subject?: number; readonly value?: number; readonly revision?: number; readonly actor?: number; readonly unit?: number; readonly source?: number; readonly complete?: boolean; readonly anchor?: number; }"
     ],
     "Fault": [
-      "export declare class Fault { readonly operation: string; readonly kind: string; readonly agent: string | null; readonly after: string | null; readonly invocation: number | null; readonly chance: number; readonly start: number; readonly end: number; readonly limit: number; readonly ms: number | null; readonly value: string | null; constructor(operation: string, kind: string, agent?: string | null, after?: string | null, invocation?: number | null, chance?: number, start?: number, end?: number, limit?: number, ms?: number | null, value?: string | null); static parse(item: unknown, custom?: ReadonlySet<string>, legacy?: boolean): Fault; document(): JsonObject; }"
+      "export declare class Fault { readonly operation: string; readonly kind: string; readonly agent: string | null; readonly after: string | null; readonly invocation: number | null; readonly chance: number; readonly start: number; readonly end: number; readonly limit: number; readonly ms: number | null; readonly value: string | null; readonly domain: string | null; readonly until: string | null; constructor(operation: string, kind: string, agent?: string | null, after?: string | null, invocation?: number | null, chance?: number, start?: number, end?: number, limit?: number, ms?: number | null, value?: string | null, domain?: string | null, until?: string | null); static parse(item: unknown, custom?: ReadonlySet<string>, legacy?: boolean): Fault; document(): JsonObject; }"
     ],
     "FaultContext": [
       "export declare class FaultContext { readonly fault: Fault; readonly trial: number; readonly rule: number; readonly call: number; readonly agent: string; readonly attempt: number; constructor(fault: Fault, trial: number, rule: number, call: number, agent: string, attempt?: number); }"
@@ -1189,7 +1198,7 @@
       "export type Scenario = (session: Session) => Promise<MetricsLike> | MetricsLike;"
     ],
     "Session": [
-      "export declare class Session { constructor(plan: Experiment, registered: ReadonlyMap<string, Capability>, trial: number, enabled: boolean, stopRequested: () => boolean, interventions: ReadonlyMap<string, Intervention>); get signal(): AbortSignal; get treatment(): boolean; get attempt(): number | null; get number(): number; get seed(): number; get operations(): ReadonlyMap<string, Capability>; spawn<T>(work: () => Promise<T>): Promise<T>; gather<T>(...works: Array<() => Promise<T>>): Promise<T[]>; stop(): never; expose(attempt: number, rule: number, applied: boolean): void; mark(name: string, options?: OperationOptions): void; note(name: string, options?: OperationOptions): void; observe(fact: Fact): void; read<T>(name: string, action: () => Promise<T>, options?: ReadOptions<T>): Promise<T | string>; call<T>(name: string, action: () => Promise<T>, options?: OperationOptions): Promise<T>; write<T>(name: string, action: () => Promise<Receipt<T>>, options?: OperationOptions): Promise<T>; }"
+      "export declare class Session { constructor(plan: Experiment, registered: ReadonlyMap<string, Capability>, trial: number, enabled: boolean, stopRequested: () => boolean, interventions: ReadonlyMap<string, Intervention>); get signal(): AbortSignal; get treatment(): boolean; get attempt(): number | null; get number(): number; get seed(): number; get clock(): Clock; get operations(): ReadonlyMap<string, Capability>; spawn<T>(work: () => Promise<T>): Promise<T>; gather<T>(...works: Array<() => Promise<T>>): Promise<T[]>; stop(): never; expose(attempt: number, rule: number, applied: boolean): void; mark(name: string, options?: OperationOptions): void; note(name: string, options?: OperationOptions): void; observe(fact: Fact): void; read<T>(name: string, action: () => Promise<T>, options?: ReadOptions<T>): Promise<T | string>; call<T>(name: string, action: () => Promise<T>, options?: OperationOptions): Promise<T>; write<T>(name: string, action: () => Promise<Receipt<T>>, options?: OperationOptions): Promise<T>; }"
     ],
     "Slot": [
       "export type Slot = (typeof SLOTS)[number];"

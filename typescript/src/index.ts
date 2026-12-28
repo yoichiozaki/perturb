@@ -1,4 +1,5 @@
 export {
+  Clock,
   Event,
   ExperimentStopped,
   FaultContext,
@@ -30,9 +31,11 @@ export {
 } from "./engine.js";
 export {
   BUILT_INS,
+  CLOCK_LIMIT,
   Check,
   DEADLINE_MS,
   Declaration,
+  Domain,
   Experiment,
   Fault,
   LEGACY,

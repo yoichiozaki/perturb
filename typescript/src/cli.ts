@@ -19,9 +19,11 @@ import {
   checkManifest,
   decode,
   integer,
+  ordered,
   unsupported,
   utf8,
   SLOTS,
+  type Domain,
 } from "./model.js";
 import { KINDS } from "./obligations.js";
 import { readRecord } from "./reader.js";
@@ -181,6 +183,15 @@ function planLines(plan: Experiment): string[] {
       `${plan.deadlineMs} ms per arm`,
   ];
   plan.faults.forEach((f, index) => {
+    if (f.kind === "outage") {
+      const members = (plan.domains.find((d) => d.name === f.domain) as Domain).operations;
+      const when = [`calls ${f.start}..${f.end}`, `at most ${f.limit} failed calls`];
+      if (f.after) when.push(`after mark ${f.after}`);
+      if (f.until) when.push(`until mark ${f.until}`);
+      if (f.ms) when.push(`for ${f.ms} virtual ms`);
+      lines.push(`  fault ${index + 1}: outage of ${f.domain} (${members.join(", ")}); ${when.join(", ")}`);
+      return;
+    }
     const where = f.operation + (f.agent ? ` by ${f.agent}` : "");
     const when = [
       f.invocation ? `invocation ${f.invocation}` : "every invocation",
@@ -201,6 +212,11 @@ function planLines(plan: Experiment): string[] {
     const { kind: _, ...detail } = c.document();
     lines.push(`  check ${index + 1}: ${c.kind} ${pythonJson(detail)}`);
   });
+  if (plan.timed) {
+    lines.push(
+      "  virtual time: delays and waits advance each arm's clock without waiting, and every event records it",
+    );
+  }
   lines.push(...samplingLines(plan));
   return lines;
 }
@@ -242,6 +258,7 @@ function replay(result: Run): void {
         ...(e.stop ? ["stop"] : []),
         ...(e.exposure !== null && e.exposure !== "applied" ? [e.exposure] : []),
         ...(e.gather ? ["gather"] : []),
+        ...(e.time !== null ? ["at", e.time] : []),
       );
     }
     row.facts.forEach((f, index) => {
@@ -335,7 +352,7 @@ async function main(argv: readonly string[]): Promise<number> {
     let result: Run;
     if (command === "run") {
       const manifest = checkManifest(
-        Object.fromEntries(
+        ordered(
           args.manifest.map((item) => {
             const equals = item.indexOf("=");
             if (equals < 0) throw new ValidationError("Use --manifest KEY=VALUE");

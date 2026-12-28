@@ -228,10 +228,6 @@ test("the definition is validated against its target and operations", async () =
 
 test("features of later slices are refused, not ignored", () => {
   assert.throws(
-    () => plan({ apiVersion: "perturb.dev/v3alpha1", domains: { pay: ["lookup"] } }),
-    /not supported by the TypeScript SDK/,
-  );
-  assert.throws(
     () =>
       plan({
         apiVersion: "perturb.dev/v3alpha1",

@@ -154,3 +154,55 @@ node typescript/dist/src/cli.js replay out/stock/run.json
 ```
 
 **Next acceptance test.** The TypeScript engine runs `outage.json` and `profiles.json` with the results the other two record, `compare.py` runs its outage and profile checks in three command lines, and a mutated domain or profile rule fails the TypeScript suite.
+
+## Slice 3b: domains, outages and the virtual clock
+
+**Decisions.**
+- The model ports `Fault._outage`, `Domain`, the `domains` section and its binding, `timed`, the canonical form with `domains` last, and the binding rule that each domain member is a registered operation. The deadline check skips an outage's `ms`, which is virtual. Entries are checked in the order the file writes them, as Python checks them (see the review below).
+- `Schedule` returns each transition as `[kind, rule index, time]` in the order it is recorded: `opening`, `marked` (ends, then begins), `entering` (ends, then begins), `covering`, `struck`, `due` (earliest time, then lowest index) and `lapse`. The session records them in its constructor, after a mark, before a call's budget-checked call event, and after the call an outage strikes.
+- `Clock.sleep` advances the clock and records each timed release on the way, then yields with `setImmediate`: a microtask alone would let a loop of zero waits starve the real deadline timer, which `asyncio.sleep(0)` does not. A timed delay yields the same way; an untimed delay still waits in real time and advances the clock. The wait's guard uses the session's scope (`executing`, `member`, `forked`) and the tracked children and members, which settle before the code that awaits them resumes.
+- A transition never applies a deferral, as in Python and C#: it counts through the mark or call that caused it.
+- The reader ports `_attempts`' transition replay line for line, including the call budget that discounts the transitions recorded before a call (`seq - before > 2029`).
+- `compare.py`'s `verify_outage` uses `THREE` for both definitions in `experiments/domains`, the runs, replays, dry runs and forgeries of `outage.json`; its exploration stays in `TWO` until slice 4.
+
+**Measured.** On the i7-12700K workstation, Node.js 22.23.2:
+- `node --test`: 796 tests in 2.7 s, 105 more than slice 3a: the 4 definition, 30 invalid, 1 unrunnable and 14 run vectors of `outage.json`, its 39 forgeries, the exit test with its v1 negative control, 12 tests of the clock and its defects (7 waits that are host defects among them), a deferral that only a release followed, one test of the command line's text, and two of the order in which entries are checked.
+- Every forgery of `outage.json` is refused by the TypeScript reader with the message Python's reader gives.
+- `verify_outage` with the three command lines: passed in 50 s.
+- `mutations.py --part typescript --jobs 2`: 56 of 56 caught in 103 s before the review; its six order controls, run alone, were caught in 23 s.
+- `qualify.py --quick`: passed in 68 s.
+
+**Found while porting.**
+- Counting a transition as another call's event for a deferral survived the suite. Python and C# catch only the broader control that applies every deferral. The case is reachable: a deferred read resumes when a write defers too, sleeps on the clock inside its operation past an outage's end and completes without a commit, so the write's deferral sees only the release. A test now pins Python's record of that run, and the reader refuses the record that the wrong rule writes.
+- No vector ended with a transition, so nothing showed that a completed arm cannot end before the transitions it owes, and dropping that rule survived in all three runtimes. `outage.json` gains the run `after-last-mark`, whose last mark begins an outage, and the forgery `trailing-outage-dropped`, which removes it; each reader refuses it with "A completed arm cannot end before its selected injections", and a control in each runtime that drops the rule is caught.
+- The .NET forgery test set a list item to `null` where a vector removes it, so it refused `trailing-outage-dropped` because of the null event even with the rule dropped. It now removes the item, as `FactsTests` and `BoundaryTests` do, and the .NET control is caught.
+- In CI, the TypeScript mutation gate of slice 2 failed its baseline build on Linux and macOS: `shutil.copytree` followed `node_modules/.bin/tsc`, a relative symlink. Fixed in `06d9ca2` by copying symlinks as symlinks.
+
+**Negative controls.** The 23 outage mutation controls, each caught by the suite:
+- Engine: an outage begun a call early, released a call late by its limit, never covering a call, a release that applies a deferral, a timed delay that does not advance the clock, a wait beside a running task allowed, a mark that begins and ends no outage, no transitions before a call, a clock past a day that keeps going, a fractional wait accepted.
+- Reader: time that runs backwards, a struck call whose next event is not its outage, a missing transition before a call, a completed arm that ends owing transitions, a delay that advances the clock by nothing, time that passes before a call's injection.
+- Model: an outage that begins and ends at one mark, an outage of an undeclared domain, a domain member that is not registered.
+- Text and target: an explanation that names no domain, a replay without times, a dry run without the until mark, and the fixed reconcile agent backing off without doubling.
+
+Six more controls come from the review: the decoder that records no key order, `ordered` that records none, and the manifest check, the domains, the reader's manifest and its metrics each iterated in JavaScript's order.
+
+**Review.** A code review ran 28 more command lines in Python and TypeScript. Six hand-made definitions (overlapping outages, a delay that an outage releases, ties at one time, a struck call with a delay, a long fixed run and an outage that ends with the window) wrote the same four files apart from the manifest, and their replays, dry runs and four hand-made forgeries agreed. Every mutation target occurs once. It found one divergence. The decoder built plain objects, and JavaScript lists keys that look like array indices first, so for `{"payments": ["issue_refund", "issue_refund"], "7": ["notify"]}` TypeScript reported the label error of `7` where Python reports `Domain 'payments' names an operation twice`. Both exit 2, but the message is the contract's. The same order decided which entry the manifest check, the reader's manifest and its metrics refused first. The decoder now records each object's keys as written, `inOrder` iterates in that order (an object the host builds keeps its own), and `--manifest` pairs keep the order given; three tests pin Python's messages for such texts.
+
+**Open risks.**
+- Pools, comparisons, explorations and profiles are compared between Python and C# alone until their slice.
+- The .NET outage forgery test checks only that `Run.Parse` throws `FormatException`, not why; a forgery refused for another reason passes it, as `trailing-outage-dropped` did.
+- A JavaScript object literal has already moved index-like keys first, so a manifest passed to `run` or metrics returned by a scenario can refuse a different first entry from the same Python literal; both refuse.
+- Python checks a domain's members before its name, while C# checks the name first and ends the message with a period: `{"7": ["a", "a"]}` gets a different message from each. Both exit 2; unchanged here.
+
+**Commands.**
+
+```powershell
+npm run --prefix typescript build
+npm test --prefix typescript
+node typescript/dist/src/cli.js run experiments/domains/reconcile.json --variant broken --out out/reconcile
+node typescript/dist/src/cli.js replay out/reconcile/run.json
+.\.venv\Scripts\python conformance\mutations.py --part typescript --jobs 2
+.\.venv\Scripts\python scripts\qualify.py --quick
+```
+
+**Next acceptance test.** The TypeScript engine runs `profiles.json` with the results the other two record, `compare.py` runs its profile checks in three command lines, and a mutated profile rule fails the TypeScript suite.

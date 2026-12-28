@@ -18,6 +18,8 @@ export const LEGACY = "perturb.dev/v1alpha1";
 export const V3 = "perturb.dev/v3alpha1";
 export const SDK_VERSION = "0.1.0";
 export const DEADLINE_MS = 300000;
+/** The most virtual milliseconds an arm's clock reaches (ADR 0030). */
+export const CLOCK_LIMIT = 86_400_000;
 export const LEGACY_BUILT_INS: ReadonlySet<string> = new Set([
   "fail",
   "timeout",
@@ -115,7 +117,7 @@ const SECRET_PHRASE = /accountkey=|sharedaccesssignature|sig=|password=|pwd=|bea
 export function checkManifest(
   entries: Readonly<Record<string, string>>,
 ): Record<string, string> {
-  const pairs = Object.entries(entries);
+  const pairs = inOrder(entries);
   if (pairs.length > 32) refuse("Record at most 32 manifest entries");
   for (const [key, value] of pairs) {
     if (label(key).startsWith("perturb.")) {
@@ -177,6 +179,31 @@ export function has(obj: object, key: string): boolean {
 /** The value of an own property, never an inherited one. */
 export function get(obj: JsonObject, key: string): unknown {
   return has(obj, key) ? obj[key] : undefined;
+}
+
+/**
+ * The order in which each object's keys were written. JavaScript lists keys
+ * that look like array indices first, while Python keeps the written order;
+ * code that checks each entry iterates in this order, so that it refuses the
+ * entry Python refuses first.
+ */
+const WRITTEN = new WeakMap<object, readonly string[]>();
+
+/** An object's entries in the order they were written, then any added since. */
+export function inOrder<V>(obj: Readonly<Record<string, V>>): [string, V][] {
+  const keys = new Set((WRITTEN.get(obj) ?? []).filter((key) => has(obj, key)));
+  for (const key of Object.keys(obj)) keys.add(key);
+  return [...keys].map((key) => [key, obj[key] as V]);
+}
+
+/** @internal An object of pairs that keeps their order, as Python's dict does: a repeated key keeps its first place and its last value. */
+export function ordered<V>(pairs: readonly (readonly [string, V])[]): Record<string, V> {
+  const obj: Record<string, V> = {};
+  for (const [key, value] of pairs) {
+    Object.defineProperty(obj, key, { value, enumerable: true, writable: true, configurable: true });
+  }
+  WRITTEN.set(obj, [...new Set(pairs.map(([key]) => key))]);
+  return obj;
 }
 
 const MAX_DEPTH = 512;
@@ -284,6 +311,8 @@ export function decode(source: string): JsonObject {
     if (c === "{") {
       at += 1;
       const obj: JsonObject = {};
+      const keys: string[] = [];
+      WRITTEN.set(obj, keys);
       space();
       if (source[at] === "}") {
         at += 1;
@@ -298,6 +327,7 @@ export function decode(source: string): JsonObject {
         at += 1;
         const item = value(depth + 1);
         if (has(obj, key)) refuse("Remove duplicate JSON properties");
+        keys.push(key);
         Object.defineProperty(obj, key, {
           value: item,
           enumerable: true,
@@ -424,6 +454,10 @@ export class Fault {
     readonly limit = 1,
     readonly ms: number | null = null,
     readonly value: string | null = null,
+    /** outage only (ADR 0030): the declared domain it takes down; operation is empty. */
+    readonly domain: string | null = null,
+    /** outage only: the mark that releases it. */
+    readonly until: string | null = null,
   ) {}
 
   static parse(
@@ -431,10 +465,7 @@ export class Fault {
     custom: ReadonlySet<string> = new Set(),
     legacy = false,
   ): Fault {
-    if (isObject(item) && get(item, "kind") === "outage") {
-      if (legacy) refuse(`An outage needs apiVersion ${V3}`);
-      unsupported("An outage of a failure domain (ADR 0030)");
-    }
+    if (isObject(item) && get(item, "kind") === "outage") return Fault.outage(item, legacy);
     const obj = fields(
       item,
       "kind operation",
@@ -472,8 +503,42 @@ export class Fault {
     );
   }
 
+  /**
+   * An outage of a declared domain (ADR 0030). It begins before the arm's
+   * call start once its after mark is recorded and lasts until its until mark,
+   * ms virtual milliseconds, limit failed calls or the arm's call end,
+   * whichever comes first.
+   */
+  private static outage(item: JsonObject, legacy: boolean): Fault {
+    if (legacy) refuse(`An outage needs apiVersion ${V3}`);
+    const obj = fields(item, "kind domain", "after chance start end limit ms until");
+    if (integer(has(obj, "chance") ? obj["chance"] : 10000, 0, 10000) !== 10000) {
+      refuse("An outage has no chance: it begins when its start and mark are reached");
+    }
+    const start = integer(has(obj, "start") ? obj["start"] : 1, 1, 256);
+    const after = opt(obj, "after");
+    const until = opt(obj, "until");
+    if (after !== null && after === until) refuse("An outage cannot begin and end at the same mark");
+    return new Fault(
+      "",
+      "outage",
+      null,
+      after,
+      null,
+      10000,
+      start,
+      integer(has(obj, "end") ? obj["end"] : 256, start, 256),
+      integer(has(obj, "limit") ? obj["limit"] : 256, 1, 256),
+      has(obj, "ms") ? integer(obj["ms"], 1, CLOCK_LIMIT) : null,
+      null,
+      label(obj["domain"]),
+      until,
+    );
+  }
+
   document(): JsonObject {
-    const doc: JsonObject = { operation: this.operation, kind: this.kind };
+    // An outage has no operation.
+    const doc: JsonObject = this.kind === "outage" ? { kind: this.kind } : { operation: this.operation, kind: this.kind };
     if (this.agent !== null) doc["agent"] = this.agent;
     if (this.after !== null) doc["after"] = this.after;
     if (this.invocation !== null) doc["invocation"] = this.invocation;
@@ -483,8 +548,34 @@ export class Fault {
     doc["limit"] = this.limit;
     if (this.ms !== null) doc["ms"] = this.ms;
     if (this.value !== null) doc["value"] = this.value;
+    if (this.domain !== null) doc["domain"] = this.domain;
+    if (this.until !== null) doc["until"] = this.until;
     return doc;
   }
+}
+
+/**
+ * A failure domain of a v3alpha1 definition (ADR 0030): operations that an
+ * outage takes down together, such as a payment service and its status check.
+ */
+export class Domain {
+  constructor(
+    readonly name: string,
+    readonly operations: readonly string[],
+  ) {}
+}
+
+function domains(value: unknown): Domain[] {
+  if (!isObject(value) || Object.keys(value).length < 1 || Object.keys(value).length > 8) {
+    refuse("Declare 1..8 domains, each a label for 1..16 operations");
+  }
+  return inOrder(value).map(([name, members]) => {
+    const operations = items(members, 16).map(label);
+    if (new Set(operations).size !== operations.length) {
+      refuse(`Domain '${name}' names an operation twice`);
+    }
+    return new Domain(label(name), operations);
+  });
 }
 
 /**
@@ -857,7 +948,18 @@ export class Experiment {
     readonly confidence: number | null = null,
     /** The fact roles its host reports (v3alpha1, ADR 0026). */
     readonly facts: readonly Declaration[] = [],
+    /**
+     * The failure domains its outages take down (v3alpha1, ADR 0030). A
+     * definition that declares domains runs on a virtual clock and its records
+     * keep the time of every event.
+     */
+    readonly domains: readonly Domain[] = [],
   ) {}
+
+  /** Whether runs keep a virtual clock in their records (ADR 0030). */
+  get timed(): boolean {
+    return this.domains.length > 0;
+  }
 
   /** Load a definition file of at most 64 KiB. */
   static load(path: string, options: { custom?: ReadonlySet<string> } = {}): Experiment {
@@ -914,18 +1016,20 @@ export class Experiment {
       3600000,
     );
     faults.forEach((f, n) => {
-      if (f.ms !== null && f.ms >= deadlineMs) {
+      if (f.kind !== "outage" && f.ms !== null && f.ms >= deadlineMs) {
         refuse(`Fault ${n + 1}: the delay must be shorter than deadline_ms`);
       }
     });
-    if (has(obj, "domains")) {
-      if (version !== V3) {
-        refuse(
-          `Domains and outages need apiVersion ${V3}: earlier records keep no virtual time`,
-        );
-      }
-      unsupported("Failure domains (ADR 0030)");
+    if (version !== V3 && (has(obj, "domains") || faults.some((f) => f.kind === "outage"))) {
+      refuse(`Domains and outages need apiVersion ${V3}: earlier records keep no virtual time`);
     }
+    const declared = has(obj, "domains") ? domains(obj["domains"]) : [];
+    const names = new Set(declared.map((d) => d.name));
+    faults.forEach((f, n) => {
+      if (f.kind === "outage" && !names.has(f.domain as string)) {
+        refuse(`Fault ${n + 1} takes down '${f.domain}'; declare it in domains`);
+      }
+    });
     const replaced = new Set(faults.filter((f) => f.kind === "replace").map((f) => f.operation));
     const conflict = faults
       .filter((f) => f.kind === "response_loss" && replaced.has(f.operation))
@@ -951,6 +1055,7 @@ export class Experiment {
       tolerance,
       confidence,
       facts,
+      declared,
     );
   }
 
@@ -980,6 +1085,7 @@ export class Experiment {
       this.tolerance,
       this.confidence,
       this.facts,
+      this.domains,
     );
   }
 
@@ -1023,6 +1129,10 @@ export class Experiment {
     if (this.sampling !== null) doc["sampling"] = this.sampling;
     if (this.tolerance !== null) doc["tolerance"] = this.tolerance;
     if (this.confidence !== null) doc["confidence"] = this.confidence;
+    // The domains come last.
+    if (this.domains.length > 0) {
+      doc["domains"] = Object.fromEntries(this.domains.map((d) => [d.name, [...d.operations]]));
+    }
     return doc;
   }
 
@@ -1062,8 +1172,16 @@ export class Experiment {
         refuse(`Declare '${name}' as read, write or call`);
       }
     }
+    for (const d of this.domains) {
+      for (const member of d.operations) {
+        if (!operations.has(member)) {
+          refuse(`Domain '${d.name}' names '${member}'; register that operation before running`);
+        }
+      }
+    }
     this.faults.forEach((f, index) => {
       const n = index + 1;
+      if (f.kind === "outage") return;
       const cap = operations.get(f.operation);
       if (cap === undefined) {
         refuse(`Fault ${n} targets '${f.operation}'; register that operation before running`);
