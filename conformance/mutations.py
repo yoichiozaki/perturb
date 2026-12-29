@@ -3244,6 +3244,489 @@ TYPESCRIPT = [
         "    if (!Number.isFinite(number)) {",
         "    if (Number.isNaN(number)) {",
     ),
+    # The A2A wire adapter, caught by a2a.test.ts through the shared wire
+    # vectors, its endpoint, answer and historyLength tables, exploration and
+    # the A2A JavaScript SDK. First the mutations of the MCP adapter's steps
+    # that it repeats, the adapters importing nothing from each other: the
+    # endpoint, the body it reads, the answer it reads whole, compact JSON and
+    # the JSON reader. Then its own: the agents it checks, the messages and
+    # task requests it reads, the failed task and the answers about it, the
+    # agent's answer that task_failed_after_commit reads and the exposure it
+    # records, the injected errors, a replace's answer and the kinds it
+    # offers. Which flight check misuse fails has no control, as in the MCP
+    # adapter: only an operation nested in the call could reach it. Nor have
+    # the IPv6 checks that the hextet rule makes again later, the cap on a
+    # decimal part of an IPv4 host, which only spares the conversion, the
+    # check that historyLength is an integer, which a number read without a
+    # fraction or an exponent always is, the refusal of an empty host before
+    # the one after the ASCII form, or the refusal of an empty id, which every
+    # use passes over as it passes over none, and no failed task has.
+    (
+        "a2a.ts",
+        '      input = "/" + input.slice(4);\n      out.pop();',
+        '      input = "/" + input.slice(4);',
+    ),
+    (
+        "a2a.ts",
+        "UNRESERVED.has(byte) ? byte : `%${pair.toUpperCase()}`;",
+        "UNRESERVED.has(byte) ? byte : `%${pair}`;",
+    ),
+    (
+        "a2a.ts",
+        '  return withoutDots(out).replace(/\\/+$/, "");',
+        "  return withoutDots(out);",
+    ),
+    (
+        "a2a.ts",
+        '    else if (piece.length > 1 && piece.startsWith("0"))',
+        '    else if (piece.startsWith("0"))',
+    ),
+    (
+        "a2a.ts",
+        "  if (numbers.some((n) => n > 255) || last",
+        "  if (numbers.some((n) => n > 256) || last",
+    ),
+    (
+        "a2a.ts",
+        "last >= 256 ** (4 - numbers.length)) return null;",
+        "last > 256 ** (4 - numbers.length)) return null;",
+    ),
+    ("a2a.ts", "/^(0|[1-9][0-9]{0,2})$/.test(part)", "/^([0-9]{1,3})$/.test(part)"),
+    (
+        "a2a.ts",
+        "if (skip === -1 ? missing !== 0 : missing < 1) return null;",
+        "if (skip === -1 ? missing !== 0 : missing < 0) return null;",
+    ),
+    (
+        "a2a.ts",
+        '  if (host.startsWith("v")) return /^v[a-fA-F0-9]+\\.[^\\n]+$/.test(host);',
+        '  if (host.startsWith("v")) return /^v[a-fA-F0-9]+\\.[^\\n]+$/.test(host) || true;',
+    ),
+    (
+        "a2a.ts",
+        '    if (netloc.includes("[") !== netloc.includes("]")) return null;\n',
+        "",
+    ),
+    (
+        "a2a.ts",
+        "if (normal !== plain && /[/?#@:]/.test(normal)) return null;",
+        "if (normal !== plain && /[/?#@]/.test(normal)) return null;",
+    ),
+    (
+        "a2a.ts",
+        'if (before !== "" || (after !== "" && !after.startsWith(":"))) return null;',
+        'if (before !== "") return null;',
+    ),
+    (
+        "a2a.ts",
+        "  let host = zoned ? `${name.toLowerCase()}%${zone}` : name.toLowerCase();",
+        "  let host = zoned ? `${name.toLowerCase()}%${zone}` : name;",
+    ),
+    (
+        "a2a.ts",
+        '  let number = parts.scheme === "https" ? 443 : 80;',
+        '  let number = parts.scheme === "https" ? 443 : 8080;',
+    ),
+    (
+        "a2a.ts",
+        "Number(port) > 65535) return null;",
+        "Number(port) > 65536) return null;",
+    ),
+    (
+        "a2a.ts",
+        '    if (kind !== "read") {\n      const state',
+        "    if (kind === undefined) {\n      const state",
+    ),
+    (
+        "a2a.ts",
+        "new Receipt(response, !isDeepStrictEqual(await this.observe(probe), before));",
+        "new Receipt(response, !isDeepStrictEqual(await this.observe(probe), before) || true);",
+    ),
+    (
+        "a2a.ts",
+        "    if (input instanceof Request) return [new Uint8Array(await input.clone().arrayBuffer()), init];\n",
+        "    if (input instanceof Request) return [new Uint8Array(await input.clone().arrayBuffer()).subarray(0, 0), init];\n",
+    ),
+    (
+        "a2a.ts",
+        "    const [mine, theirs] = body.tee();",
+        "    const [mine, theirs] = [body, body];",
+    ),
+    ("a2a.ts", "new Set([204, 205, 304]);", "new Set([204, 304]);"),
+    (
+        "a2a.ts",
+        'new Set(["content-length", "content-encoding", "transfer-encoding"]);',
+        'new Set(["content-length", "transfer-encoding"]);',
+    ),
+    (
+        "a2a.ts",
+        '"Perturb injected a read timeout", "TimeoutError");',
+        '"Perturb injected a read timeout", "AbortError");',
+    ),
+    (
+        "a2a.ts",
+        "Number.isSafeInteger(value) ? String(value) : float(value);",
+        "Number.isInteger(value) && Math.abs(value) < 1e21 ? String(value) : float(value);",
+    ),
+    (
+        "a2a.ts",
+        "  if (exponent < -4 || exponent >= 16) {",
+        "  if (exponent < -4 || exponent >= 17) {",
+    ),
+    (
+        "a2a.ts",
+        "    else if (code >= 0x20 && code <= 0x7e) out += ch;",
+        "    else if (code >= 0x20 && code <= 0x7f) out += ch;",
+    ),
+    ("a2a.ts", "const DEPTH = 64;", "const DEPTH = 65;"),
+    ("a2a.ts", "const DIGITS = 4300;", "const DIGITS = 4301;"),
+    (
+        "a2a.ts",
+        "    else if (b >= 0xc2 && b <= 0xdf) {",
+        "    else if (b >= 0xc0 && b <= 0xdf) {",
+    ),
+    (
+        "a2a.ts",
+        "      const low = b === 0xe0 ? 0xa0 : 0x80;",
+        "      const low = b === 0xe0 ? 0x80 : 0x80;",
+    ),
+    (
+        "a2a.ts",
+        "      const high = b === 0xed ? 0x9f : 0xbf;",
+        "      const high = b === 0xed ? 0xbf : 0xbf;",
+    ),
+    (
+        "a2a.ts",
+        "      const low = b === 0xf0 ? 0x90 : 0x80;",
+        "      const low = b === 0xf0 ? 0x80 : 0x80;",
+    ),
+    (
+        "a2a.ts",
+        "      const high = b === 0xf4 ? 0x8f : 0xbf;",
+        "      const high = b === 0xf4 ? 0xbf : 0xbf;",
+    ),
+    (
+        "a2a.ts",
+        "    if (reader.at < reader.text.length) return null;",
+        "    if (reader.at < 0) return null;",
+    ),
+    (
+        "a2a.ts",
+        '" \\t\\n\\r".includes(this.text[this.at] as string)',
+        '" \\t\\n\\r\\f".includes(this.text[this.at] as string)',
+    ),
+    ("a2a.ts", "      if (code < 0x20) throw new Unreadable();\n", ""),
+    (
+        "a2a.ts",
+        "        const size = code >= 0xd800 && code <= 0xdbff ? 2 : 1;",
+        "        const size = code >= 0xd800 && code <= 0xdbff ? 1 : 1;",
+    ),
+    (
+        "a2a.ts",
+        "        if (size === 1 && code >= 0xdc00 && code <= 0xdfff) this.writable = false;\n",
+        "",
+    ),
+    (
+        "a2a.ts",
+        "        if (low >= 0xdc00 && low <= 0xdfff) {",
+        "        if (low >= 0xdc00) {",
+    ),
+    (
+        "a2a.ts",
+        "      if (unit >= 0xd800 && unit <= 0xdfff) this.writable = false;\n",
+        "",
+    ),
+    (
+        "a2a.ts",
+        "      return Number.isSafeInteger(number) ? number : SOURCE.rawJSON(text);",
+        "      return number;",
+    ),
+    (
+        "a2a.ts",
+        "    if (!Number.isFinite(number)) {",
+        "    if (Number.isNaN(number)) {",
+    ),
+    (
+        "a2a.ts",
+        '  if (agents.length === 0) throw new ValidationError("Name at least one A2A agent and its operation");\n',
+        "",
+    ),
+    (
+        "a2a.ts",
+        "const plain = !/[\\u0000-\\u0020\\u007f]/.test(url);",
+        "const plain = !/[\\u0000-\\u001f]/.test(url);",
+    ),
+    (
+        "a2a.ts",
+        "    if (endpoints.has(at)) throw",
+        '    if (endpoints.has(at) && at === "") throw',
+    ),
+    (
+        "a2a.ts",
+        "    if (!session.operations.has(operation)) {",
+        '    if (!session.operations.has(operation) && operation === "") {',
+    ),
+    (
+        "a2a.ts",
+        '.filter((name) => session.operations.get(name) === "write" && !commits.has(name))',
+        '.filter((name) => session.operations.get(name) === "call" && !commits.has(name))',
+    ),
+    ("a2a.ts", 'label(options?.agent ?? "agent")', 'options?.agent ?? label("agent")'),
+    (
+        "a2a.ts",
+        '    const verb = (init?.method ?? request?.method ?? "GET").toUpperCase();',
+        '    const verb = init?.method ?? request?.method ?? "GET";',
+    ),
+    (
+        "a2a.ts",
+        "      if (!convert) return null;",
+        '      if (!convert && host === "") return null;',
+    ),
+    (
+        "a2a.ts",
+        "      host = domainToASCII(host);",
+        "      host = domainToASCII(host) && host;",
+    ),
+    (
+        "a2a.ts",
+        '  if (parts.netloc.includes("[") && !bracketable(raw)) return null;',
+        '  if (parts.netloc.includes("[") && !bracketable(raw) && raw === "") return null;',
+    ),
+    ("a2a.ts", 'url.replace(/^[\\u0000-\\u0020]+/, "").replace(', "url.replace("),
+    ("a2a.ts", '.replace(/[\\t\\r\\n]/g, "");', ";"),
+    (
+        "a2a.ts",
+        "    scheme = rest.slice(0, colon).toLowerCase();",
+        "    scheme = rest.slice(0, colon);",
+    ),
+    (
+        "a2a.ts",
+        'const info = parts.netloc.slice(parts.netloc.lastIndexOf("@") + 1);',
+        "const info = parts.netloc;",
+    ),
+    (
+        "a2a.ts",
+        'path: partition(partition(rest, "#")[0], "?")[0]',
+        'path: partition(rest, "?")[0]',
+    ),
+    ("a2a.ts", '..."!$&\'()*+,;=:@/"]', '..."!$&\'()*+,;=:@/%"]'),
+    ("a2a.ts", '    if (piece.startsWith("0x"))', '    if (piece.startsWith("0X"))'),
+    (
+        "a2a.ts",
+        'new Set(["SendMessage", "SendStreamingMessage"]);',
+        'new Set(["SendMessage"]);',
+    ),
+    (
+        "a2a.ts",
+        'new Set(["GetTask", "CancelTask", "SubscribeToTask"]);',
+        'new Set(["GetTask", "CancelTask"]);',
+    ),
+    ("a2a.ts", "  flight(context, TASK_FAILED);\n", "  void context;\n"),
+    (
+        "a2a.ts",
+        "flight(context, AFTER_COMMIT).after = [context.attempt, context.rule];",
+        "flight(context, AFTER_COMMIT).after = [context.attempt, 0];",
+    ),
+    (
+        "a2a.ts",
+        "      if (failed === undefined) return this.inner(input, init);",
+        "      if (failed === undefined || history === 0) return this.inner(input, init);",
+    ),
+    (
+        "a2a.ts",
+        "      return name !== null && (SENDS.has(name) || LEGACY.has(name));",
+        "      return name !== null && SENDS.has(name);",
+    ),
+    ("a2a.ts", '      ? "batch"\n      : null;', "      ? null\n      : null;"),
+    ("a2a.ts", '  if (name !== null && LEGACY.has(name)) return "legacy";\n', ""),
+    (
+        "a2a.ts",
+        '  if (name === null || !SENDS.has(name) || !Object.hasOwn(body, "id")) return null;',
+        "  if (name === null || !SENDS.has(name)) return null;",
+    ),
+    ("a2a.ts", '  if (!read.writable) return "unwritable";\n', ""),
+    (
+        "a2a.ts",
+        '  return [body["id"], name, isObject(message) ? { ...message } : {}];',
+        '  return [body["id"], name, isObject(message) ? {} : {}];',
+    ),
+    (
+        "a2a.ts",
+        '!TASK_METHODS.has(name) || !Object.hasOwn(body, "id")) {',
+        "!TASK_METHODS.has(name)) {",
+    ),
+    (
+        "a2a.ts",
+        "  if (!read.writable || task === null) return null;",
+        "  if (task === null) return null;",
+    ),
+    (
+        "a2a.ts",
+        '  const history = name === "GetTask" ? (params as JsonObject)["historyLength"] : null;',
+        '  const history = (params as JsonObject)["historyLength"];',
+    ),
+    (
+        "a2a.ts",
+        '  const real = read.reals.get(params as JsonObject)?.has("historyLength") === true;',
+        "  const real = false;",
+    ),
+    ("a2a.ts", "history < 0 || history >= 2 ** 31", "history < 0 || history > 2 ** 31"),
+    ("a2a.ts", "      } else reals?.delete(key);\n", "      }\n"),
+    (
+        "a2a.ts",
+        "    this.real = match[2] !== undefined || match[3] !== undefined;",
+        "    this.real = match[2] !== undefined;",
+    ),
+    (
+        "a2a.ts",
+        'key !== "history" || history !== 0',
+        'key !== "history" || history === null',
+    ),
+    ("a2a.ts", "code: -32002,", "code: -32001,"),
+    ("a2a.ts", "code: -32004,", "code: -32001,"),
+    (
+        "a2a.ts",
+        "terminal state: TASK_STATE_FAILED` }",
+        "terminal state: TASK_STATE_CANCELED` }",
+    ),
+    (
+        "a2a.ts",
+        '  if (typeof context === "string") reply["contextId"] = context;',
+        '  if (typeof context === "number") reply["contextId"] = context;',
+    ),
+    (
+        "a2a.ts",
+        '  const text = typeof answer === "string" ? answer : compact(answer);',
+        "  const text = compact(answer);",
+    ),
+    (
+        "a2a.ts",
+        'value is Record<string, unknown> {\n  return typeof value === "object" && value !== null && !Array.isArray(value)',
+        'value is Record<string, unknown> {\n  return typeof value === "object" && value !== null',
+    ),
+    (
+        "a2a.ts",
+        '  const taskId = task || id(message["taskId"]) || made();',
+        "  const taskId = task || made();",
+    ),
+    (
+        "a2a.ts",
+        '  const contextId = context || id(message["contextId"]) || made();',
+        "  const contextId = context || made();",
+    ),
+    (
+        "a2a.ts",
+        "      history: [{ ...message, contextId, taskId }],",
+        "      history: [{ ...message }],",
+    ),
+    ("a2a.ts", '  return randomUUID().replaceAll("-", "");', "  return randomUUID();"),
+    ("a2a.ts", '.split("\\n").slice(0, -1)) {', '.split("\\n")) {'),
+    ("a2a.ts", "      if (data.length > 0) found.push(", "      found.push("),
+    (
+        "a2a.ts",
+        'data.push(colon && value.startsWith(" ") ? value.slice(1) : value);',
+        "data.push(colon ? value.slice(1) : value);",
+    ),
+    (
+        "a2a.ts",
+        '    if (field === "data") data.push',
+        '    if (field.startsWith("data")) data.push',
+    ),
+    ("a2a.ts", "[\\ud800-\\udbff](?![\\udc00-\\udfff])|", "[\\ud800-\\udbff]|"),
+    (
+        "a2a.ts",
+        "  if (response.status !== 200) return null;",
+        "  if (response.status >= 300) return null;",
+    ),
+    (
+        "a2a.ts",
+        "  const text = new TextDecoder().decode(await response.clone().arrayBuffer());",
+        '  const text = new TextDecoder("utf-8", { ignoreBOM: true }).decode(await response.clone().arrayBuffer());',
+    ),
+    ("a2a.ts", "[0].trim().toLowerCase();", "[0].toLowerCase();"),
+    ("a2a.ts", ".trim().toLowerCase();", ".trim();"),
+    (
+        "a2a.ts",
+        '!Object.hasOwn(reply, "result") || Object.hasOwn(reply, "error")) return null;',
+        '!Object.hasOwn(reply, "result")) return null;',
+    ),
+    ("a2a.ts", "  if (results.length === 0) return null;\n", ""),
+    (
+        "a2a.ts",
+        "      task = task || id(part[field]);",
+        "      task = id(part[field]) || task;",
+    ),
+    (
+        "a2a.ts",
+        '      context = context || id(part["contextId"]);',
+        '      context = id(part["contextId"]) || context;',
+    ),
+    ("a2a.ts", '  ["message", "taskId"],\n', ""),
+    ("a2a.ts", '  ["statusUpdate", "taskId"],\n', ""),
+    ("a2a.ts", '  ["artifactUpdate", "taskId"],\n', ""),
+    (
+        "a2a.ts",
+        '  if (method === "SendStreamingMessage") {\n    return new Response(`data: ',
+        '  if (method === "message/stream") {\n    return new Response(`data: ',
+    ),
+    (
+        "a2a.ts",
+        "? SOURCE.rawJSON(item.toString()) : item))",
+        "? item.toString() : item))",
+    ),
+    (
+        "a2a.ts",
+        '    throw new TypeError("Perturb injected response_loss',
+        '    throw new Error("Perturb injected response_loss',
+    ),
+    (
+        "a2a.ts",
+        "return new Response(`Perturb injected ${error.kind}`, { status: 500 });",
+        "return new Response(`Perturb injected ${error.kind}`, { status: 503 });",
+    ),
+    (
+        "a2a.ts",
+        "      if (error.kind === TASK_FAILED) {",
+        "      if (error.kind === AFTER_COMMIT) {",
+    ),
+    (
+        "a2a.ts",
+        "        this.failed.set(JSON.stringify([at, result.task.id]), result.task);\n        return reply;",
+        "        return reply;",
+    ),
+    (
+        "a2a.ts",
+        "\n    this.failed.set(JSON.stringify([at, result.task.id]), result.task);\n    this.port.expose",
+        "\n    this.port.expose",
+    ),
+    (
+        "a2a.ts",
+        "        this.port.expose(call.after[0], call.after[1], false);\n      }",
+        "        this.port.expose(call.after[0], call.after[1], true);\n      }",
+    ),
+    (
+        "a2a.ts",
+        "      this.port.expose(call.after[0], call.after[1], false);\n      return response;",
+        "      this.port.expose(call.after[0], call.after[1], true);\n      return response;",
+    ),
+    (
+        "a2a.ts",
+        "    this.port.expose(call.after[0], call.after[1], true);\n    return reply;",
+        "    this.port.expose(call.after[0], call.after[1], false);\n    return reply;",
+    ),
+    (
+        "a2a.ts",
+        "!(error instanceof ExperimentStopped) && !aborted(input, init)) {",
+        "!(error instanceof ExperimentStopped) && !aborted(input, undefined)) {",
+    ),
+    (
+        "a2a.ts",
+        "    const ids = call.sent ? await remote(response) : null;",
+        "    const ids = await remote(response);",
+    ),
+    ("a2a.ts", "      call.sent = true;", "      call.sent = false;"),
+    ("a2a.ts", "fixture(fault, { ...message })", "fixture(fault, {})"),
+    ("a2a.ts", "offers: OFFERS };", "offers: new Set([...OFFERS].slice(1)) };"),
     # The request the adapter carries keeps the caller's scope, and an inner
     # scope keeps the request.
     (
@@ -3271,7 +3754,11 @@ def check_typescript():
 
     # An adapter's mutation runs the suite that drives it, which fails whenever
     # the whole one would; the engine's run every suite.
-    suites = {"fetch.ts": "dist/test/fetch.test.js", "mcp.ts": "dist/test/mcp.test.js"}
+    suites = {
+        "fetch.ts": "dist/test/fetch.test.js",
+        "mcp.ts": "dist/test/mcp.test.js",
+        "a2a.ts": "dist/test/a2a.test.js",
+    }
 
     @contextmanager
     def worker() -> Iterator[Callable[[Any], str]]:
@@ -3280,11 +3767,15 @@ def check_typescript():
             package = root / "typescript"
             # npm links node_modules/.bin/tsc to ../typescript/bin/tsc on POSIX;
             # copied as a file, it would require ../lib/tsc.js beside .bin.
+            # Only the package's own build is left behind: an SDK in
+            # node_modules may keep its code in a folder named dist too.
             shutil.copytree(
                 ROOT / "typescript",
                 package,
                 symlinks=True,
-                ignore=shutil.ignore_patterns("dist"),
+                ignore=lambda folder, names: (
+                    ["dist"] if Path(folder) == ROOT / "typescript" else []
+                ),
             )
             for folder in ("conformance", "experiments"):
                 shutil.copytree(ROOT / folder, root / folder)

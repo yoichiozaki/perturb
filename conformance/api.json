@@ -1269,6 +1269,24 @@
     "Verdict": [
       "export type Verdict = \"passed\" | \"violation\" | \"incomplete\";"
     ],
+    "a2a.Fetch": [
+      "export type Fetch = (input: string | URL | Request, init?: RequestInit) => Promise<Response>;"
+    ],
+    "a2a.Fixture": [
+      "export type Fixture = (label: string, message: Record<string, unknown>) => unknown;"
+    ],
+    "a2a.INTERVENTIONS": [
+      "export declare const INTERVENTIONS: Readonly<Record<string, Intervention>>;"
+    ],
+    "a2a.Probe": [
+      "export type Probe = () => unknown;"
+    ],
+    "a2a.WireFetchOptions": [
+      "export interface WireFetchOptions { readonly agents: Readonly<Record<string, string>>; readonly commits?: Readonly<Record<string, Probe>>; readonly fixtures?: Readonly<Record<string, Fixture>>; readonly agent?: string; }"
+    ],
+    "a2a.wireFetch": [
+      "export declare function wireFetch(session: Session, inner: Fetch, options: WireFetchOptions): Fetch;"
+    ],
     "assuranceText": [
       "export declare function assuranceText(value: Assurance): string;"
     ],

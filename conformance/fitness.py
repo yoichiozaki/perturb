@@ -307,11 +307,12 @@ TS_LAYERS = {
     | {"semantic_refund", "semantic_policy", "semantic_authority", "semantic_proposal"},
     "targets": {"model", "engine", "obligations", "semantics"},
     "report": {"model", "engine", "obligations", "exploration"},
-    # The adapters for fetch and for MCP over HTTP, subpaths of the package, as
-    # Python's transports are modules of perturb.adapters: each drives the
-    # engine through its port, and neither imports the other.
+    # The adapters for fetch, for MCP over HTTP and for A2A, subpaths of the
+    # package, as Python's transports are modules of perturb.adapters: each
+    # drives the engine through its port, and none imports another.
     "fetch": {"model", "engine"},
     "mcp": {"model", "engine"},
+    "a2a": {"model", "engine"},
     "cli": {
         "model",
         "engine",
@@ -333,12 +334,18 @@ TS_LAYERS = {
     },
 }
 # The only packages the TypeScript engine has, all to build and test it: the
-# OpenAI SDK and the official MCP SDK only for the adapter tests to drive the
-# fetch and MCP adapters, as the Python and .NET adapter tests drive theirs; no
-# source imports them.
-TS_TOOLS = {"typescript", "@types/node", "openai", "@modelcontextprotocol/sdk"}
+# OpenAI SDK, the official MCP SDK and the A2A JavaScript SDK only for the
+# adapter tests to drive the fetch, MCP and A2A adapters, as the Python and .NET
+# adapter tests drive theirs; no source imports them.
+TS_TOOLS = {
+    "typescript",
+    "@types/node",
+    "openai",
+    "@modelcontextprotocol/sdk",
+    "@a2a-js/sdk",
+}
 # The package's entry points beside its root, each a module of typescript/src.
-TS_SUBPATHS = ("fetch", "mcp")
+TS_SUBPATHS = ("fetch", "mcp", "a2a")
 TS_IMPORT = re.compile(
     r"""(?:\bfrom\s*|\bimport\s*\(\s*|^\s*import\s+)["']([^"']+)["']""", re.MULTILINE
 )
@@ -546,6 +553,13 @@ def typescript_contract():
             "mcp": 'import { Client } from "@modelcontextprotocol/sdk/client";',
         },
     )
+    assert ts_problems(manifest, lock, {**sources, "a2a": 'import "./mcp.js";'})
+    assert ts_problems(
+        manifest, lock, {**sources, "a2a": 'import { Client } from "@a2a-js/sdk";'}
+    )
+    tools = dict(manifest["devDependencies"])
+    del tools["@a2a-js/sdk"]
+    assert ts_problems({**manifest, "devDependencies": tools}, lock, sources)
     assert ts_problems(
         {**manifest, "exports": {".": manifest["exports"]["."]}}, lock, sources
     )

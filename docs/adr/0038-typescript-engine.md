@@ -360,6 +360,44 @@ that names the TypeScript track of the roadmap.
   `test/globals.d.ts` declares it from `Headers`' constructor; the compiler
   still checks every declaration file.
 
+## Slice 5c: the A2A wire adapter
+
+- **Adapter.** `src/a2a.ts`, the package subpath `perturb-agents/a2a`, ports
+  `perturb.adapters.a2a`: `INTERVENTIONS` enables `task_failed` and
+  `task_failed_after_commit`, and `wireFetch(session, inner, { agents,
+  commits, fixtures, agent })` returns the `fetch` that an A2A client takes,
+  the A2A JavaScript SDK's `JsonRpcTransportFactory({ fetchImpl })` among
+  them. It reads the JSON-RPC binding of protocol 1.0 and needs no A2A
+  package.
+- **No shared module.** The adapters import nothing from each other, which
+  fitness enforces, so `a2a.ts` repeats the MCP adapter's endpoint steps, its
+  body reading, its whole read and its JSON reader. Its suite ports the MCP
+  suite's tables for them, so a wrong rule in either copy fails that copy's
+  own suite.
+- **An agent's URL as the other two check it.** Its host must be written in
+  ASCII without an IPv6 zone, and the URL may hold no space or control
+  character, which .NET's `Uri` would trim or escape. A request's host outside
+  ASCII is compared in its ASCII form.
+- **A float that is whole.** JavaScript has one number type, but Python reads
+  `historyLength: 1.0` as a float, which is no integer, and passes the request
+  to the agent. The reader records, per object, the properties whose last
+  value was written with a fraction or an exponent.
+- **The agent's answer as Python reads it.** `Response.text()` in Node.js
+  strips every leading byte order mark, where Python's `utf-8-sig` strips
+  one, so the adapter decodes the bytes with `TextDecoder`, which strips one
+  and replaces what is not UTF-8 as Python does.
+- **Tests through the real SDK.** `@a2a-js/sdk` 1.3.0, a development
+  dependency that no source imports, drives the adapter with its own client
+  (`ClientFactory` over `JsonRpcTransportFactory`) against its own server
+  (`DefaultRequestHandler`, `InMemoryTaskStore` and
+  `JsonRpcTransportHandler`), served in process by a `fetch` that answers as
+  its Express handler does. Its server differs from the A2A Python SDK's in
+  two ways that the test states: its own failed task keeps the status message
+  in the history (2 messages, not 1), and it words its errors otherwise
+  ("Task not cancelable: <id>") with the same codes, so its client raises the
+  same error classes. The adapter answers as the Python SDK's server does,
+  which `a2a-wire.json` pins for all three.
+
 ## Consequences
 
 - Slice 1 passes 526 tests in about 2.3 s: the 117 oracle cases and their 70
@@ -538,11 +576,45 @@ that names the TypeScript track of the roadmap.
 - An adapter's mutants now run its own suite, which fails whenever the whole
   one would; the engine's run every suite. Each of the 19 fetch and 59 MCP
   controls is caught by its own suite alone.
+- Slice 5c adds 85 tests (1,229 in about 3.7 s). They cover:
+  - the 59 cases of `a2a-wire.json`;
+  - the agents, probes and fixtures that `wireFetch` refuses, misuse of both
+    kinds, the exposure of `task_failed_after_commit` after a later rule, a
+    lost reply, a replace or a timeout, a caller's abort, and two rules on one
+    call;
+  - the exit test: through the A2A JavaScript SDK 1.3.0's client and server,
+    a task that either kind failed reads as failed through `GetTask`,
+    `CancelTask` and `SubscribeToTask`, as the agent's own failed task does,
+    while the agent knows it as completed or not at all;
+  - exploration, which places both kinds at a message and finds the client
+    that takes any answer as done;
+  - the MCP suite's endpoint, body, whole-read, bodiless, compact JSON and
+    surrogateescape tables, ported; 37 answers that
+    `task_failed_after_commit` reads; 16 `historyLength` values; a batch, a
+    notification and the other task methods' `historyLength`.
+- A differential check found no difference from Python: the 37 answers and
+  16 `historyLength` values through `_remote` and `_task_request`, and two
+  random seeds of 4,000 agent URLs each against `_endpoint`, about 3,000
+  request URLs each, and 4,000 bodies each against `_message` and
+  `_task_request` (476 messages, 87 task requests, 72 that could not be
+  written back, 113 batches and 537 messages of protocol 0.3).
+- One hundred and eighteen TypeScript controls join the 188 (306): 41
+  repeat the MCP adapter's controls on the copied helpers and 77 cover the
+  adapter's own rules. Of 120 candidates, 107 were caught at first and 8 did
+  not compile. Three were gaps: no test sent a batch whose only message was
+  of protocol 0.3, a message without an id, or a `historyLength` on a task
+  method other than `GetTask`. Two are equivalent, an empty host refused
+  before the ASCII form, which the check after it refuses too, and an empty
+  id, which every use passes over as it passes over none; they are not in
+  the gate.
 
 ## Limits
 
-- The TypeScript HTTP adapter has no proposal swap (`swap_subject`), and the
-  Model Context Protocol and Agent2Agent adapters are not ported yet.
+- The TypeScript HTTP adapter has no proposal swap (`swap_subject`).
+- The A2A JavaScript SDK's server keeps a failed task's status message in its
+  history and words its errors otherwise. An agent served by it answers
+  `GetTask` with two messages where the adapter answers with one, as the A2A
+  Python SDK's server does.
 - On bodies no API writes, the three SDKs still differ in ways no vector
   pins. C# keys a choice by its JSON text, so a null index is choice 0, `1.0`
   and `1` are two choices, and an array output type is rewritten where

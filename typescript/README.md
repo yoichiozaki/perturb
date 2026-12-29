@@ -5,11 +5,11 @@ ones: the same experiment definitions, the same records and the same verdicts,
 with no Python, .NET, server or account behind it ([ADR 0038](../docs/adr/0038-typescript-engine.md)).
 It is an ES module for Node.js 22 or later and has no runtime dependency.
 
-This is slices 1 to 4 and the first two adapters of slice 5 of the [TypeScript track](../ROADMAP.md#typescript--a-third-native-engine):
+This is slices 1 to 4 and the three adapters of slice 5 of the [TypeScript track](../ROADMAP.md#typescript--a-third-native-engine):
 the experiment model, the engine, the record reader, a `perturb` command line
 with the built-in simulations and reports, facts, failure domains, semantic
-profiles, the adapter port, exploration, model faults over `fetch` and MCP
-tool calls over `fetch`. It is
+profiles, the adapter port, exploration, model faults over `fetch`, and MCP
+tool calls and A2A messages over `fetch`. It is
 not published to npm. A feature of a later slice is refused with an error that
 says so, never ignored.
 
@@ -22,9 +22,9 @@ npm install <path-to-clone>/typescript    # from your own project
 ```
 
 `npm ci` installs only what the lock file pins for building and testing: the
-TypeScript compiler, the Node.js types, and the OpenAI SDK and the official
-MCP SDK that the adapter tests drive. It runs with `--ignore-scripts`, so no
-package runs code while it installs.
+TypeScript compiler, the Node.js types, and the OpenAI SDK, the official MCP
+SDK and the A2A JavaScript SDK that the adapter tests drive. It runs with
+`--ignore-scripts`, so no package runs code while it installs.
 
 ## Put your own agent under test
 
@@ -118,6 +118,7 @@ it.
 | `faultFetch(session, fetch, { operation, agent, errorNote })` from `perturb-agents/fetch` | `FaultTransport(session, inner, operation=..., agent=..., error_note=...)` | `new FaultHttpHandler(trial, inner, operation, agent, errorNote)` |
 | `wireFetch(session, fetch, { commits, fixtures, agent })` from `perturb-agents/mcp` | `perturb.adapters.mcp.WireTransport(session, inner, commits=..., fixtures=..., agent=...)` | `new McpWireHandler(trial, inner, commits, fixtures, agent)` |
 | `operations(tools, registered)` from `perturb-agents/mcp` | `perturb.adapters.mcp.operations(tools, registered)` | `McpTools.Operations(tools, registered)` |
+| `wireFetch(session, fetch, { agents, commits, fixtures, agent })` from `perturb-agents/a2a` | `perturb.adapters.a2a.WireTransport(session, inner, agents=..., commits=..., fixtures=..., agent=...)` | `new A2AWireHandler(trial, inner, agents, commits, fixtures, agent)` |
 | `readExploration(path)`, `reportExploration(found, dir)` | `read_exploration`, `report_exploration` | `Exploration.Parse`, `Reports.WriteExploration` |
 | `await session.clock.sleep(ms)`, `session.clock.now` | `await session.clock.sleep(ms)`, `session.clock.now` | `await trial.Clock.SleepAsync(ms)`, `trial.Clock.Now` |
 | `session.stop()` | `session.stop()` | `trial.Stop()` |
@@ -397,6 +398,67 @@ const result = await run(
   from the URL that the client gives `fetch`; a host name outside ASCII is
   compared in its ASCII form.
 
+## A2A messages over fetch
+
+`perturb-agents/a2a` is the port of Python's `perturb.adapters.a2a` and .NET's
+`A2AWireHandler`. `wireFetch(session, fetch, options)` wraps the `fetch` of an
+Agent2Agent client, such as the A2A JavaScript SDK's JSON-RPC transport, and
+makes every message it sends to a named remote agent an invocation of that
+agent's operation, so the client's own error handling meets the faults. It
+reads the JSON-RPC binding of A2A protocol 1.0 and needs no A2A package:
+
+```ts
+import { ClientFactory, JsonRpcTransportFactory } from "@a2a-js/sdk/client";
+import { Experiment, run } from "perturb-agents";
+import { INTERVENTIONS, wireFetch } from "perturb-agents/a2a";
+
+const plan = Experiment.parse(definition, { custom: new Set(Object.keys(INTERVENTIONS)) });
+const result = await run(
+  plan,
+  async (session) => {
+    const through = wireFetch(session, fetch, {
+      agents: { "https://agents.example/refunds": "issue_refund" },
+      commits: { issue_refund: () => ledger.read() },
+    });
+    const factory = new ClientFactory({ transports: [new JsonRpcTransportFactory({ fetchImpl: through as typeof fetch })] });
+    const client = await factory.createFromAgentCard(card);
+    // ... the agent delegates through client.sendMessage(...)
+    return { refunds: await ledger.count() };
+  },
+  { target: "refunds", operations: { issue_refund: "write" }, interventions: INTERVENTIONS },
+);
+```
+
+- `agents` maps each remote agent's JSON-RPC URL, as its agent card states
+  it, to a registered operation. A request reaches an agent when both name
+  one endpoint, computed as the other two compute it. An agent's host must be
+  written in ASCII, an internationalized name in Punycode, without an IPv6
+  zone, space or control character; a request's host outside ASCII is
+  compared in its ASCII form.
+- Register a commit probe for every write and fixtures only for reads. A
+  message of protocol 0.3, a JSON-RPC batch with a message, or a message that
+  the other SDKs could not write back ends the arm as Infrastructure Error.
+  Every other request, the agent card and the task methods included, passes
+  unobserved, except a question about a task that a fault failed (below).
+- `fail` answers 500 without sending the message, `timeout` rejects with the
+  `DOMException` named `TimeoutError`, `response_loss` sends it and rejects
+  with the `TypeError` of a closed connection after the write commits, and
+  `replace` answers with a message from the agent: the fixture's object as the
+  JSON-RPC result, any other answer, or the fault's label, as its text.
+- `task_failed`, enabled by `INTERVENTIONS`, does not send the message and
+  answers with a task in `TASK_STATE_FAILED` whose history holds the message.
+  `task_failed_after_commit` sends it, so the agent runs it and a write
+  commits, and then answers the same with the task and context ids of the
+  agent's own answer. A streaming message gets either as a stream of one
+  event.
+- After either, a `GetTask`, `CancelTask` or `SubscribeToTask` for that task,
+  to the same agent, is answered as the A2A Python SDK's server answers about
+  a failed task: the task, -32002 "Task cannot be canceled", and -32004.
+  These answers record nothing.
+- A body is read as the MCP adapter reads one, and a message's response,
+  a whole event stream included, is read before the client gets it, so a
+  write's probe runs after the agent has answered.
+
 ## The command line
 
 The package installs a `perturb` command with six of the Python and C#
@@ -438,13 +500,13 @@ virtual clock; semantic profiles; the `committed`, `agrees`, `changed`, `max`, `
 `require`, `before`, `within`, `evaluator`, `count`, `permits` and `attested` checks; `sampling`, `tolerance` and
 `confidence` with the assurance they record; the adapter port and
 `session.instrument`; model faults over `fetch` (`perturb-agents/fetch`);
-MCP tool calls over Streamable HTTP (`perturb-agents/mcp`);
+MCP tool calls over Streamable HTTP (`perturb-agents/mcp`); A2A messages
+over JSON-RPC (`perturb-agents/a2a`);
 exploration and its boundary; the `validate`, `run`, `replay`, `report`,
 `explore` and `verify-search` commands.
 
-Not yet: the `init`, `compare`, `pool` and `semantic` commands, the
-Agent2Agent adapter, and the proposal swap of the HTTP
-adapter (`swap_subject`). The `perturb.dev/v2`
+Not yet: the `init`, `compare`, `pool` and `semantic` commands, and the
+proposal swap of the HTTP adapter (`swap_subject`). The `perturb.dev/v2`
 semantic envelope is not ported: each of its cases runs as a profile
 definition. The
 [roadmap](../ROADMAP.md#typescript--a-third-native-engine) lists them by
@@ -470,9 +532,11 @@ the `reconcile` target, `profiles.json` with its 65 shared cases,
 `boundary.json` and `explore-varied.json` for exploration, and the rewrite
 vectors (`truncate.json`, `content-filter.json`, `malformed-arguments.json`,
 `prompt-filter.json`) and `explore-model.json` for the fetch adapter, through
-the OpenAI SDK for Node.js, and `mcp-wire.json` and `mcp-tools.json` for the
-MCP adapter, through the official MCP TypeScript SDK. These two SDKs are the
-package's only other development dependencies; no source imports them.
+the OpenAI SDK for Node.js, `mcp-wire.json` and `mcp-tools.json` for the
+MCP adapter, through the official MCP TypeScript SDK, and `a2a-wire.json` for
+the A2A adapter, through the A2A JavaScript SDK's client and server. These
+three SDKs are the package's only other development dependencies; no source
+imports them.
 `python scripts/qualify.py --quick` runs them with the other SDKs' tests, and
 `python conformance/generate.py --sweep N` runs all three engines on N sampled
 cases. `conformance/fitness.py` checks this package's dependencies and import
@@ -482,5 +546,5 @@ this engine supports in the three command lines, replays each runtime's
 records and searches on another and requires the Python and TypeScript files
 to be the same bytes apart from a run's manifest, and
 `python conformance/mutations.py --part typescript` checks that the suite
-catches 188 wrong rules, an adapter's on its own suite; both run in the CI's
+catches 306 wrong rules, an adapter's on its own suite; both run in the CI's
 `compare` job.
