@@ -284,6 +284,21 @@ test("the definition is validated against its target and operations", async () =
     () => plan({ faults: [{ operation: "lookup", kind: "delay", ms: 500 }], deadline_ms: 500 }),
     /shorter than deadline_ms/,
   );
+  const replace = { operation: "lookup", kind: "replace", value: "stale" };
+  assert.throws(
+    () => plan({ faults: [replace, { operation: "lookup", kind: "response_loss" }] }),
+    /both a read/,
+  );
+  // A committed check makes its operation a write as well (#61).
+  assert.throws(
+    () =>
+      plan({
+        apiVersion: "perturb.dev/v3alpha1",
+        faults: [replace],
+        checks: [{ kind: "committed", operation: "lookup", metric: "done" }],
+      }),
+    /both a read/,
+  );
 });
 
 test("strict JSON refuses what Python's reader refuses", () => {

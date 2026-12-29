@@ -169,7 +169,7 @@ The search rediscovers the hand-written experiment, a lost reply after the first
 
 `explore.html` opens offline. Its fault map has a row per call the agent made and a column per fault, so each cell is one candidate: here, `response_loss` on the first `issue_refund` is the only red cell, and a second `issue_refund` call, which the agent only makes after a fault, appears in pairs alone. Every cell opens its candidate's evidence: the control beside the faulted treatment, with the broken check, the metrics and both traces, so a finding shows how the agent failed and a pass shows how it recovered.
 
-`fail`, `timeout` and `response_loss` go on every call they can affect, `defer` on every call made inside a gather, and `cut`, `truncate`, `malformed_arguments`, `content_filter` and `prompt_filter` on every model request through the HTTP adapters; every other fault in the definition, such as a `replace` value, keeps its own operation. So [`experiments/explore/cart.json`](experiments/explore/cart.json), which writes down no `defer`, still finds the lost update ([ADR 0012](docs/adr/0012-exploring-cuts-and-orders.md)). Supersets of a finding never run, so each finding is minimal; `--depth` (default 2) bounds the faults per candidate and `--budget` (default 256) the runs. Explore with safety rules: liveness rules such as "a refund happens" fail under every fault that rightly ends in a handoff, so [`experiments/refund.json`](experiments/refund.json) explored as is reports 14 findings on the fixed agent. An agent whose model varies between trials is explored only at the calls every trial made; the report lists the others, and each candidate counts the trials in which it passed, failed or missed its fault, so a finding that fails in 1 of 3 trials says so ([ADR 0010](docs/adr/0010-exploring-agents-that-vary.md)). The [SDK guide](docs/api.md#explore-faults) covers the API and the rules.
+`fail`, `timeout` and `response_loss` go on every call they can affect, `defer` on every call made inside a gather, and `cut`, `truncate`, `malformed_arguments`, `content_filter` and `prompt_filter` on every model request through the HTTP adapters; every other fault in the definition, such as a `replace` value, keeps its own operation. So [`experiments/explore/cart.json`](experiments/explore/cart.json), which writes down no `defer`, still finds the lost update ([ADR 0012](docs/adr/0012-exploring-cuts-and-orders.md)). Supersets of a finding never run, so each finding is minimal; `--depth` (default 2) bounds the faults per candidate and `--budget` (default 256) the runs. Explore with safety rules: liveness rules such as "a refund happens" fail under every fault that rightly ends in a handoff, so [`experiments/refund.json`](experiments/refund.json) explored as is reports 14 findings on the fixed agent. An agent whose model varies between trials is explored only at the calls every trial made; the report lists the others, and each candidate counts the trials in which it passed, failed or missed its fault, so a finding that fails in 1 of 3 trials says so ([ADR 0010](docs/adr/0010-exploring-agents-that-vary.md)). The [SDK guide](docs/guide/explore.md) covers the API and the rules.
 
 ## Attach the agent you already have
 
@@ -224,7 +224,7 @@ Finding 1: response_loss on change_plan #1
     expected at most 1, actual 2
 ```
 
-The guarded policy, which only tells the model to check the change's status before retrying, still has 3 findings; the enforced policy, which keeps the rules in code, has none. [Attach an existing agent](docs/api.md#attach-an-existing-agent) describes the API, and [ADR 0037](docs/adr/0037-attach-an-existing-agent.md) the design.
+The guarded policy, which only tells the model to check the change's status before retrying, still has 3 findings; the enforced policy, which keeps the rules in code, has none. [Attach an existing agent](docs/guide/attach.md) describes the API, and [ADR 0037](docs/adr/0037-attach-an-existing-agent.md) the design.
 
 ## Put your own agent under test
 
@@ -304,7 +304,7 @@ For an agent on Microsoft Agent Framework, you do not wrap each tool by hand. Ad
 
 The v1 CLIs include six scripted simulations with no model behind them. They show the experiment semantics, not the behavior of a real retrieval system or agent team. Each has a broken and a fixed variant under one definition.
 
-For a different question, try [semantic evidence](docs/api.md#semantic-evidence-opt-in-v2) (opt-in, unreleased). A correct answer can be a guess. A valid tool call can refund the wrong order. `perturb semantic explore experiments/semantic/pairs.json --variant broken --out pairs` finds a routing error that neither arm reveals alone. Re-run with `--variant fixed` in a fresh directory. These tests use declared propositions and local evidence, not a live model or an LLM judge.
+For a different question, try [semantic evidence](docs/guide/facts.md#semantic-evidence-opt-in-v2) (opt-in, unreleased). A correct answer can be a guess. A valid tool call can refund the wrong order. `perturb semantic explore experiments/semantic/pairs.json --variant broken --out pairs` finds a routing error that neither arm reveals alone. Re-run with `--variant fixed` in a fresh directory. These tests use declared propositions and local evidence, not a live model or an LLM judge.
 
 | Definition | Fault and broken behavior | Fix and evidence |
 |---|---|---|
@@ -327,7 +327,7 @@ The first command is supposed to exit 1: `check-4 (agrees citation=8, reference 
 
 ## Status
 
-Version 1.0.0. The gates in [`scripts/qualify.py`](scripts/qualify.py) pass on Windows 11 and Ubuntu 24.04 with Python 3.12 and .NET 10, and on the hosted Windows, Linux and macOS runners of the [CI workflow](.github/workflows/ci.yml); the core also passes on Python 3.11 and 3.13. The packages are not published to PyPI or nuget.org.
+Version 1.0.0. The gates in [`scripts/qualify.py`](scripts/qualify.py) pass on Windows 11 and Ubuntu 24.04 with Python 3.12 and .NET 10, and on the hosted Windows, Linux and macOS runners of the [CI workflow](.github/workflows/ci.yml); the core also passes on Python 3.11, 3.13, 3.14 and 3.15, every minor the package names. The packages are not published to PyPI or nuget.org.
 
 On a Microsoft Agent Framework turn with an in-process model, the time Perturb adds could not be told apart from run-to-run noise in either language. The engine alone adds about 0.04 ms (.NET) or 0.17 ms (Python) to each pair of control and treatment arms ([measurements](docs/measurement.md#performance-measurements)).
 

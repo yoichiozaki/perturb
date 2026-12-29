@@ -12,6 +12,8 @@ The `perturb-agents` wheel and the `Perturb`, `Perturb.Cli` and `Perturb.Extensi
 
 The Python plain-tool adapter now observes calls with invalid arguments even when a read fixture is configured. Such calls can receive injected faults instead of escaping before observation; existing definitions, record shapes and public signatures are unchanged.
 
+Each runtime states the same release: the version of the newest released heading of [`CHANGELOG.md`](../CHANGELOG.md), with `-preview` in the TypeScript package until it is supported. Completing a milestone raises the SDK constants and package files of all three together with a new heading, and `conformance/fitness.py` fails when one differs ([ADR 0049](adr/0049-release-hygiene.md)). `perturb.version` in a record's manifest is that version.
+
 ## Contract versions
 
 The wire format has its own version, separate from the package version:
@@ -65,7 +67,9 @@ No definition, event, outcome, signature or record shape changes. Readers now ac
 
 `perturb.dev/v3alpha1` is opt-in: a `v1` definition, record, event or verdict does not change, and `v1` records are written byte for byte as before. A definition that states `v3alpha1` has the same fields and one more check kind, `committed`; its records add `call` to `inject` and `commit` events and `stop` to `inject` events ([contract](../spec/contract.md#attempt-evidence-v3alpha1)). One execution rule differs: a `response_loss` rule's `limit` is consumed at commit, so deferred writes that all selected a `limit: 1` rule lose one reply instead of one each. Earlier readers reject `v3alpha1` definitions and records as unknown versions. To migrate a definition, change its `apiVersion` and run it again; never relabel a record. Pools and comparisons refuse to mix the two versions.
 
-Public API changes, all additive except one: Python `Experiment` gains a last field `api_version` (default `perturb.dev/v1`), `Event` gains `call` and `stop` with defaults and a `document()` method, `Session` gains `attempt`, and `perturb.model` gains `V3`. C# `Experiment` gains `V3` and `ApiVersion`, `Experiment.Create` an overload with a last optional `apiVersion` parameter (the 1.x signature remains, so compiled callers keep binding to it), `TraceEvent` init-only `Call` and `Stop`, `Check` init-only `Operation` (Python `Check.operation`) for the `committed` check, and `Trial` gains `Attempt`. `Receipt` gains `Receipt.unknown(value)` in Python, whose `committed` field is now typed `bool | None`, and `Receipt<T>.Unknown(value)` with the init-only `IsUnknown` in C#; a type checker may ask code that reads `committed` to handle `None`. The built-in registries gain the targets `inflight` and `inflight-retry` (the same agents, which send each refund request once more after an injected failure). `Experiment.Definition(redact, version)` now takes `string? version = null`, meaning the definition's own version: source compatible, but a compiled caller that relied on the old default passes `perturb.dev/v1` explicitly, which a `v3alpha1` definition refuses. Python `Experiment.definition(version=None)` changed the same way. Exploration (`explore`, `Runner.ExploreAsync`) accepts `v3alpha1` definitions: `explore.json` then states `perturb.dev/v3alpha1`, so `spec/explore.schema.json` now admits that `apiVersion` and requires the evidence rows to follow it.
+Public API changes, all additive except one: Python `Experiment` gains a last field `api_version` (default `perturb.dev/v1`), `Event` gains `call` and `stop` with defaults and a `document()` method, `Session` gains `attempt`, and `perturb.model` gains `V3`. C# `Experiment` gains `V3` and `ApiVersion`, `Experiment.Create` an overload with a last optional `apiVersion` parameter (the 1.x signature remains, so compiled callers keep binding to it), `TraceEvent` init-only `Call` and `Stop`, `Check` init-only `Operation` (Python `Check.operation`) for the `committed` check, and `Trial` gains `Attempt`. `Receipt` gains `Receipt.unknown(value)` in Python, whose `committed` field is now typed `bool | None`, and `Receipt<T>.Unknown(value)` with the init-only `IsUnknown` in C#; a type checker may ask code that reads `committed` to handle `None`.
+
+The built-in registries gain the targets `inflight` and `inflight-retry` (the same agents, which send each refund request once more after an injected failure). `Experiment.Definition(redact, version)` now takes `string? version = null`, meaning the definition's own version: source compatible, but a compiled caller that relied on the old default passes `perturb.dev/v1` explicitly, which a `v3alpha1` definition refuses. Python `Experiment.definition(version=None)` changed the same way. Exploration (`explore`, `Runner.ExploreAsync`) accepts `v3alpha1` definitions: `explore.json` then states `perturb.dev/v3alpha1`, so `spec/explore.schema.json` now admits that `apiVersion` and requires the evidence rows to follow it.
 
 ### Exposure (unreleased)
 
@@ -225,6 +229,31 @@ Public API changes, none released: C# `SearchSide` gains `Depth` and `Budget` af
 
 The canonical definition lists `domains` in the ordinal order of their names, whatever order a definition gives them ([#56](https://github.com/yoichiozaki/perturb/issues/56)). A `perturb.dev/v3alpha1` record or `explore.json` of a definition whose domains were not in that order now lists them sorted, and `Experiment.domains` (`Domains` in C#) holds them in that order. Every reader already accepted either order, so records written before this change still verify. `compare` and `pool` in Python and TypeScript, and `compare-search` in TypeScript, now accept two records whose definitions differ only in the order of their domains, as C# did; another member list or another order of the faults is still refused. The public API does not change.
 
+### Records no runtime writes (unreleased)
+
+The readers refuse more `perturb.dev/v3alpha1` records that no runtime writes ([#61](https://github.com/yoichiozaki/perturb/issues/61)). Runs, definitions that run, and the records the SDKs write do not change, and `v1` records read as before. What changes:
+
+- **Deferrals.** A deferral recorded `applied` needs a mark or another call's event after its call's last injection, even when the row ends there, and a call's deferrals record one exposure.
+- **Time.** In a timed record, a `response_loss` has its commit's time, and a delay past 86,400,000 ms ends its arm as Aborted.
+- **Profiles.** A profile row refuses an `unknown` event of an operation that is not a write.
+- **Definitions.** A `committed` check makes its operation a write, so a definition with a `replace` rule on that operation is refused when parsed. The refusal for `replace` with `response_loss` on one operation now reads `Operation 'x' cannot be both a read (replace) and a write (response_loss or committed)` in all three SDKs; it read `cannot use both replace (read) and response_loss (write)`.
+- **Proposals.** The `proposal.v1` evaluator binds the proposal's facts to the events, not to fixed anchors. A run with a note before the first `model` call now passes the `exposure` check, where it decided `unlinked`. A record that an earlier runtime wrote with that `unlinked` decision is refused, because its decisions differ from the ones the reader computes: run it again. A record whose wire facts are not anchored at the first `model` call (or its swap), or whose dispatch is anchored at or after the `post` call that committed, now decides `unlinked` or `order` and is refused if it recorded `ok`.
+
+The public API does not change.
+
+### Search record bounds (unreleased)
+
+A `perturb.dev/v3alpha1` search bounds the records it writes ([ADR 0048](adr/0048-search-record-bounds.md), [#62](https://github.com/yoichiozaki/perturb/issues/62)). What changes:
+
+- **Layout.** A `v3alpha1` `explore.json` is written without whitespace; its JSON values are unchanged, so only a consumer that compares bytes sees it. A `v1` `explore.json` stays indented. `finding-N.json` stays indented unless that would take it past the 65,536 bytes `run` reads; then it is written without whitespace. A finding that does not fit even then is refused before any file is written, where a search used to write a finding that `run` refused. The attached harness writes its findings by the same rule.
+- **Size stop.** The boundary's `omitted` gains `size`, the fault sets left when the next candidate would have taken `explore.json` past 96 MiB; `eligible` adds it. A `v3alpha1` `explore.json` written before this change has no `omitted.size` and is refused: explore the definition again. `Boundary` gains `size` (`Size` in C#, `size` in TypeScript), last and 0 by default; a compiled C# caller of its constructor is rebuilt.
+- **Readers.** Every reader refuses a candidate whose passed and failed treatments exceed its exposed ones, whose exposed and missed treatments exceed its trials, whose issues name a check or rule it lacks or come in another order than its first trial shows them, or, with one trial, whose counts differ from its evidence's. C# checks each count before adding any, so a forged `int.MaxValue` no longer wraps. `varied` may hold up to (1 + extended candidates) × `trials` × `max_calls` entries, so a search whose trials call as other agents reads back.
+- **C# derivation.** C# derives a candidate's and a finding's design without the 64 KiB input bound, as Python and TypeScript do, so a search of a definition near the limit no longer throws `FormatException`.
+
+### The explore report states what the search did (unreleased)
+
+`explore.html` describes every check kind, explains `unexposed-N` and `miss-N` issues, labels outage and release events, shows each event's virtual time and lists the rules a search does not place under "Not searched" ([#63](https://github.com/yoichiozaki/perturb/issues/63)). A decision appears only beside the `count`, `permits` or `attested` check it decides. Only the page's text changes: `explore.json`, the findings and the public API do not. A page saved before this change still opens, and a script that reads a page's text sees the new wording.
+
 ### A harness reproduces what it states (unreleased)
 
 An attached harness runs a saved finding again only when the definition judges each of its rules as the harness states it ([ADR 0047](adr/0047-reproduce-what-is-stated.md), [#59](https://github.com/yoichiozaki/perturb/issues/59)). What changes for a test that uses it:
@@ -245,6 +274,7 @@ The Python, C# and TypeScript command lines read arguments by one grammar, argpa
 - **Printed lines.** The C# command line prints its statistics and comparisons with `json.dumps`'s spacing, as the other two do. Written to a pipe or a file, Python and .NET write UTF-8 on every system; on Windows they wrote the locale's or the console's code page.
 
 Public API: C# `Run.ToJson()` now writes the record in the Python SDK's form, and the `ToJson()` of `Statistics`, `Pool` and `Comparison` writes Python's floats. No signature changes. Records and their schemas do not change.
+
 ### Output folders claimed before any work (unreleased)
 
 Every writer and command line claims its output folder before it works ([ADR 0045](adr/0045-output-folders.md), [#57](https://github.com/yoichiozaki/perturb/issues/57)). `run`, `report`, `compare`, `pool`, `explore`, `compare-search`, `semantic run` and `semantic explore` now refuse a folder that holds another command's evidence after checking their arguments and before reading their input or running an arm, and exit 2 with the folder untouched; `explore` and `run` used to run every arm first and then refuse it. `run --dry-run` claims nothing. What changes for a folder you reuse:
@@ -287,6 +317,21 @@ An operation, mark or note whose agent or name is not a label, and anything a se
 `v1` definitions and records do not change: a write whose action raises still raises at once and records nothing ([#51](https://github.com/yoichiozaki/perturb/issues/51)). In `perturb.dev/v3alpha1`, a write that returns `Receipt.failed(error, committed)` records its commit or unknown effect before the error reaches the agent. A run whose gateway posted and then failed therefore records the commit, and a selected `response_loss` applies there, so a `committed` check may now pass or fail where it was open or wrongly violated, and a treatment that was Not Exercised may now pass or fail. The tool wrappers, the Agent Framework middleware and the MCP and A2A wire adapters return such a receipt themselves, so `v3alpha1` runs through them record these effects without a host change: each reads the commit probe once more after the error, and the effect is `unknown` when the probe raises too. The harness runs `v1` and is unchanged.
 
 Public API changes are additive: Python `Receipt` gains a last field `error` (default `None`) and `Receipt.failed(error, committed)`; C# `Receipt<T>` gains the init-only `Error` and `Receipt<T>.Failed(error, committed)`; TypeScript `Receipt` gains an optional third constructor parameter `error` and `Receipt.failed(error, committed)`. A receipt whose error is not an exception is a host defect.
+
+### The SDK guide in task pages (unreleased)
+
+The SDK guide is split by task into the pages of [`docs/guide`](guide/attach.md) ([#66](https://github.com/yoichiozaki/perturb/issues/66)). [`docs/api.md`](api.md) keeps its introduction and lists the pages, so a link to the guide itself still works, but a link to one of its sections, such as `docs/api.md#explore-faults`, now ends at the top of the index: point it at the section's page, here [`docs/guide/explore.md`](guide/explore.md). Section titles and their anchors are the same on the new pages, apart from the two "Adapters for real stacks", now the Python and C# sections of [Tool adapters](guide/tools.md) and the pages on model HTTP, MCP and A2A, and the first "Write an adapter", now "Build an adapter on a port" in [Extend Perturb](guide/extend.md). The code, records, schemas and public API do not change.
+
+### Release hygiene (unreleased)
+
+CI runs every Python minor the package names, the runtimes state one release, and a release relies on a receipt of a full run ([ADR 0049](adr/0049-release-hygiene.md), [#67](https://github.com/yoichiozaki/perturb/issues/67)). What changes:
+
+- **Python 3.14 and 3.15.** The package names them, and CI runs the core on them. The Python command line prints a usage error without color or a "maybe you meant" suggestion on every minor, and an invalid choice as `argument --variant: invalid choice: 'brokn' (choose from broken, fixed)`, choices unquoted; on 3.11 and 3.13 it quoted each choice. A script that matched the quoted form matches the unquoted one.
+- **TypeScript.** An unknown command ends with `perturb: error: argument command: invalid choice: 'rn' (choose from ...)`, where it printed `perturb rn: error: invalid choice: 'rn'`. `perturb --version` and `perturb.version` say `1.0.0-preview`, where they said `0.1.0`, and `npm pack` writes `perturb-agents-1.0.0-preview.tgz`.
+- **Explore schema.** `spec/explore.schema.json` refuses a `perturb.dev/v3alpha1` row without the evidence its run schema requires (times with failure domains, facts and decisions with facts or a profile) and a design without `deadline_ms`, `max_calls`, or a fault's `chance`, `start`, `end` and `limit`. Every reader already refused those documents, and every document a runtime writes still validates.
+- **Azure Pipelines.** The pipeline publishes `artifacts/parity/passing/*.xml`, the JUnit of the runs that must pass; its old pattern matched no file.
+
+What a runtime writes, apart from TypeScript's version, and the API's signatures do not change; the value of TypeScript's exported `SDK_VERSION` is the only change to the API snapshot.
 
 ## Migrating from 0.1.0
 

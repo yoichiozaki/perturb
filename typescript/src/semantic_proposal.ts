@@ -82,10 +82,9 @@ export function judge(value: string, facts: readonly Fact[], control: readonly F
       }
     }
     const seen = at(wire.length - 1)[0];
-    if (
-      wire.some(([, f]) => f.anchor !== (control === null ? 1 : 2)) ||
-      [...dispatches, ...postings, ...histories, ...resolutions].some((i) => i < seen)
-    ) {
+    // Where the wire facts bind is the evaluator's to check: it sees the
+    // events (semantics.decide).
+    if ([...dispatches, ...postings, ...histories, ...resolutions].some((i) => i < seen)) {
       return new Decision(control === null ? false : null, "unlinked", seen);
     }
     return new Decision(true, "ok", seen, control !== null ? at(2)[0] : 0);

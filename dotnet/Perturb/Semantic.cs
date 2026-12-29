@@ -103,6 +103,7 @@ public static class Semantic
                 throw new FormatException("Posting history contradicts commit receipts.");
         }
         var decisions = spec.Judge(which, facts, control);
+        if (profile == "proposal.v1") Proposal(facts, control, events, delivery, decisions);
         if (profile == "refund.v1")
         {
             var available = facts.Where(f => f.Role == "available" && f.Subject == 1).Select(f => f.Anchor).ToArray();
@@ -121,6 +122,28 @@ public static class Semantic
                 decisions[posting] = new(false, "post-count");
         }
         return decisions;
+    }
+
+    private static readonly string[] ProposalWire = ["selected", "before", "after", "no-target", "non-success", "proposed"];
+
+    // Binds the proposal's facts to the events: what the model proposed to the first model call (in a treatment, to
+    // its swap), and the dispatch to before the post call that committed. A note is no operation, so a note before the
+    // model call moves the call, not the facts' meaning.
+    private static void Proposal(IReadOnlyList<Fact> facts, IReadOnlyList<Fact>? control,
+        IReadOnlyList<TraceEvent> events, int? delivery, Decision[] decisions)
+    {
+        if (decisions[0].Passed == true && facts.Any(f => ProposalWire.Contains(f.Role) && f.Anchor != delivery))
+            decisions[0] = new(control is null ? false : null, "unlinked", decisions[0].Fact);
+        var indices = Enumerable.Range(1, facts.Count);
+        var dispatches = indices.Where(i => facts[i - 1].Role == "dispatched").ToArray();
+        var postings = indices.Where(i => facts[i - 1].Role == "posted").ToArray();
+        var commits = events.Where(e => e.Kind == "commit" && e.Name == "post").ToArray();
+        if (decisions[2].Passed == true && dispatches.Length != 0 && commits.Length == 1)
+        {
+            int owner = commits[0].Call ?? events.Where(e => e.Kind == "call" && e.Name == "post" && e.Seq < commits[0].Seq)
+                .Max(e => e.Seq);
+            if (facts[dispatches[0] - 1].Anchor >= owner) decisions[2] = new(false, "order", postings[0], dispatches[0]);
+        }
     }
 
     internal static readonly JsonSerializerOptions Json = new JsonSerializerOptions

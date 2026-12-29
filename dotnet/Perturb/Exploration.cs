@@ -65,7 +65,8 @@ public sealed record Extension(int After, IReadOnlyList<Result> Rows);
 /// The space an <see cref="Experiment.V3"/> search covered and what it left out. <c>Eligible</c> fault sets could act
 /// at their calls: <c>Attempted</c> ran (<c>Passed</c>, <c>Violation</c>, <c>Incomplete</c> and <c>Ineffective</c> by verdict;
 /// <c>Exposed</c> had a treatment in which every rule applied), <c>Superset</c> contained a finding, and
-/// <c>Budget</c> or <c>Stopped</c> were still pending when the budget or a stop ended the search. Pending sets are
+/// <c>Budget</c>, <c>Stopped</c> or <c>Size</c> were still pending when the budget, a stop or the size of the record
+/// ended the search: the next candidate would have taken <c>explore.json</c> past what a reader reads. Pending sets are
 /// those the search had discovered; the candidates it did not run could have extended it. <c>Incompatible</c> counts
 /// placements on a matching call where the effect cannot act (<c>defer</c> outside a gather, <c>replace</c> off a
 /// read, <c>response_loss</c> on a write that did not commit, a kind the adapter did not offer), and <c>Varied</c> the
@@ -77,13 +78,13 @@ public sealed record Extension(int After, IReadOnlyList<Result> Rows);
 public sealed record Boundary(IReadOnlyList<string> Kinds, IReadOnlyList<Result> Baseline,
     IReadOnlyList<Extension> Extended, IReadOnlyList<SearchedCall> Calls, int Eligible,
     int Attempted, int Passed, int Violation, int Incomplete, int Ineffective, int Exposed, int Incompatible,
-    int Superset, int Varied, int Budget, int Stopped);
+    int Superset, int Varied, int Budget, int Stopped, int Size = 0);
 
 /// <summary>
 /// The fault sets <see cref="Runner.ExploreAsync"/> ran, in order, and what they found. <c>Control</c> is the verdict of
-/// the definition's control arms, which must pass before any fault runs. <c>Complete</c> is false when the budget or a
-/// stop ended the search before every candidate up to <c>Depth</c> faults ran. <c>Varied</c> lists the calls the search
-/// did not explore because only some trials made them.
+/// the definition's control arms, which must pass before any fault runs. <c>Complete</c> is false when the budget, a
+/// stop or the size of the record ended the search before every candidate up to <c>Depth</c> faults ran. <c>Varied</c>
+/// lists the calls the search did not explore because only some trials made them.
 /// </summary>
 public sealed partial record Exploration(Experiment Design, string Variant, int Depth, int Budget, string Control,
     IReadOnlyList<Candidate> Candidates, bool Complete, IReadOnlyList<VariedCall> Varied)
@@ -165,66 +166,14 @@ public sealed partial record Exploration(Experiment Design, string Variant, int 
             w.WriteBoolean("complete", Complete);
             w.WriteString("verdict", Verdict);
             w.WriteStartArray("candidates");
-            foreach (var c in Candidates)
-            {
-                w.WriteStartObject();
-                w.WriteStartArray("faults");
-                foreach (var f in c.Faults)
-                {
-                    w.WriteStartObject();
-                    w.WriteString("operation", f.Operation);
-                    w.WriteString("kind", f.Kind);
-                    w.WriteString("agent", f.Agent);
-                    w.WriteNumber("invocation", f.Invocation ?? 0);
-                    if (f.Ms is { } ms) w.WriteNumber("ms", ms);
-                    if (f.Value is { } value) w.WriteString("value", value);
-                    w.WriteEndObject();
-                }
-                w.WriteEndArray();
-                w.WriteString("verdict", c.Verdict);
-                w.WriteStartObject("treatments");
-                w.WriteNumber("passed", c.Treatments.Passed);
-                w.WriteNumber("failed", c.Treatments.Failed);
-                w.WriteNumber("missed", c.Treatments.Missed);
-                w.WriteEndObject();
-                if (Design.ApiVersion == Experiment.V3)
-                {
-                    w.WriteStartArray("exposures");
-                    foreach (var x in c.Exposures)
-                    {
-                        w.WriteStartObject();
-                        w.WriteNumber("applied", x.Applied);
-                        w.WriteNumber("ineffective", x.Ineffective);
-                        w.WriteNumber("unknown", x.Unknown);
-                        w.WriteEndObject();
-                    }
-                    w.WriteEndArray();
-                    w.WriteNumber("exposed", c.Exposed);
-                }
-                w.WriteStartArray("issues");
-                foreach (var issue in c.Issues) w.WriteStringValue(issue);
-                w.WriteEndArray();
-                w.WriteStartArray("evidence");
-                foreach (var row in c.Evidence) WriteRow(w, row);
-                w.WriteEndArray();
-                w.WriteEndObject();
-            }
+            foreach (var c in Candidates) WriteCandidate(w, c, Design.ApiVersion == Experiment.V3);
             w.WriteEndArray();
             w.WriteStartArray("findings");
             for (int n = 1; n <= Candidates.Count; n++)
                 if (Candidates[n - 1].Verdict == "violation") w.WriteNumberValue(n);
             w.WriteEndArray();
             w.WriteStartArray("varied");
-            foreach (var v in Varied)
-            {
-                w.WriteStartObject();
-                w.WriteNumber("after", v.After);
-                w.WriteString("operation", v.Operation);
-                w.WriteString("agent", v.Agent);
-                w.WriteNumber("invocation", v.Invocation);
-                w.WriteNumber("trials", v.Trials);
-                w.WriteEndObject();
-            }
+            foreach (var v in Varied) WriteVaried(w, v);
             w.WriteEndArray();
             if (Boundary is { } b) WriteBoundary(w, b);
             w.WritePropertyName("design");
@@ -232,6 +181,97 @@ public sealed partial record Exploration(Experiment Design, string Variant, int 
             w.WriteEndObject();
         }
         return Encoding.UTF8.GetString(buffer.ToArray());
+    }
+
+    /// <summary>The bytes a part takes in a compact <c>explore.json</c>, with the comma before it, as Python's
+    /// <c>json.dumps</c> writes it, only in ASCII, so that every SDK stops a search at the same candidate.</summary>
+    internal static int SizeOf(Action<Utf8JsonWriter> write)
+    {
+        using var buffer = new MemoryStream();
+        using (var w = new Utf8JsonWriter(buffer, FileOptions with { Indented = false })) write(w);
+        return PythonJson.Write(Encoding.UTF8.GetString(buffer.ToArray()), PythonJson.Layout.Compact).Length + 1;
+    }
+
+    internal static void WriteCandidate(Utf8JsonWriter w, Candidate c, bool v3)
+    {
+        w.WriteStartObject();
+        w.WriteStartArray("faults");
+        foreach (var f in c.Faults)
+        {
+            w.WriteStartObject();
+            w.WriteString("operation", f.Operation);
+            w.WriteString("kind", f.Kind);
+            w.WriteString("agent", f.Agent);
+            w.WriteNumber("invocation", f.Invocation ?? 0);
+            if (f.Ms is { } ms) w.WriteNumber("ms", ms);
+            if (f.Value is { } value) w.WriteString("value", value);
+            w.WriteEndObject();
+        }
+        w.WriteEndArray();
+        w.WriteString("verdict", c.Verdict);
+        w.WriteStartObject("treatments");
+        w.WriteNumber("passed", c.Treatments.Passed);
+        w.WriteNumber("failed", c.Treatments.Failed);
+        w.WriteNumber("missed", c.Treatments.Missed);
+        w.WriteEndObject();
+        if (v3)
+        {
+            w.WriteStartArray("exposures");
+            foreach (var x in c.Exposures)
+            {
+                w.WriteStartObject();
+                w.WriteNumber("applied", x.Applied);
+                w.WriteNumber("ineffective", x.Ineffective);
+                w.WriteNumber("unknown", x.Unknown);
+                w.WriteEndObject();
+            }
+            w.WriteEndArray();
+            w.WriteNumber("exposed", c.Exposed);
+        }
+        w.WriteStartArray("issues");
+        foreach (var issue in c.Issues) w.WriteStringValue(issue);
+        w.WriteEndArray();
+        w.WriteStartArray("evidence");
+        foreach (var row in c.Evidence) WriteRow(w, row);
+        w.WriteEndArray();
+        w.WriteEndObject();
+    }
+
+    internal static void WriteVaried(Utf8JsonWriter w, VariedCall v)
+    {
+        w.WriteStartObject();
+        w.WriteNumber("after", v.After);
+        w.WriteString("operation", v.Operation);
+        w.WriteString("agent", v.Agent);
+        w.WriteNumber("invocation", v.Invocation);
+        w.WriteNumber("trials", v.Trials);
+        w.WriteEndObject();
+    }
+
+    internal static void WriteExtension(Utf8JsonWriter w, Extension x)
+    {
+        w.WriteStartObject();
+        w.WriteNumber("after", x.After);
+        w.WriteStartArray("rows");
+        foreach (var row in x.Rows) WriteRow(w, row);
+        w.WriteEndArray();
+        w.WriteEndObject();
+    }
+
+    internal static void WriteCall(Utf8JsonWriter w, SearchedCall c)
+    {
+        w.WriteStartObject();
+        w.WriteNumber("after", c.After);
+        w.WriteString("operation", c.Operation);
+        w.WriteString("agent", c.Agent);
+        w.WriteNumber("invocation", c.Invocation);
+        w.WriteString("capability", c.Capability.ToString().ToLowerInvariant());
+        w.WriteBoolean("committed", c.Committed);
+        w.WriteBoolean("concurrent", c.Concurrent);
+        w.WriteStartArray("offers");
+        foreach (var kind in c.Offers) w.WriteStringValue(kind);
+        w.WriteEndArray();
+        w.WriteEndObject();
     }
 
     private static void WriteBoundary(Utf8JsonWriter w, Boundary b)
@@ -244,32 +284,10 @@ public sealed partial record Exploration(Experiment Design, string Variant, int 
         foreach (var row in b.Baseline) WriteRow(w, row);
         w.WriteEndArray();
         w.WriteStartArray("extended");
-        foreach (var x in b.Extended)
-        {
-            w.WriteStartObject();
-            w.WriteNumber("after", x.After);
-            w.WriteStartArray("rows");
-            foreach (var row in x.Rows) WriteRow(w, row);
-            w.WriteEndArray();
-            w.WriteEndObject();
-        }
+        foreach (var x in b.Extended) WriteExtension(w, x);
         w.WriteEndArray();
         w.WriteStartArray("calls");
-        foreach (var c in b.Calls)
-        {
-            w.WriteStartObject();
-            w.WriteNumber("after", c.After);
-            w.WriteString("operation", c.Operation);
-            w.WriteString("agent", c.Agent);
-            w.WriteNumber("invocation", c.Invocation);
-            w.WriteString("capability", c.Capability.ToString().ToLowerInvariant());
-            w.WriteBoolean("committed", c.Committed);
-            w.WriteBoolean("concurrent", c.Concurrent);
-            w.WriteStartArray("offers");
-            foreach (var kind in c.Offers) w.WriteStringValue(kind);
-            w.WriteEndArray();
-            w.WriteEndObject();
-        }
+        foreach (var c in b.Calls) WriteCall(w, c);
         w.WriteEndArray();
         w.WriteNumber("eligible", b.Eligible);
         w.WriteNumber("attempted", b.Attempted);
@@ -284,6 +302,7 @@ public sealed partial record Exploration(Experiment Design, string Variant, int 
         w.WriteNumber("varied", b.Varied);
         w.WriteNumber("budget", b.Budget);
         w.WriteNumber("stopped", b.Stopped);
+        w.WriteNumber("size", b.Size);
         w.WriteEndObject();
         w.WriteEndObject();
     }
@@ -530,9 +549,28 @@ public sealed partial class Runner
         List<VariedCall> varied = [];
         List<SearchedCall> calls = [];
         List<Extension> extended = [];
+        bool v3 = experiment.ApiVersion == Experiment.V3;
+        var rows = controls.Select(a => a.Row).ToArray().AsReadOnly();
         bool complete = control == "passed";
-        if (complete) Extend(0, [], controls);
+        // The compact explore.json the search has recorded so far, with its counts at their widest: a v3alpha1 search
+        // stops before a candidate would take it past what a reader reads (#62).
+        long used = 0, limit = SearchLimit.Value ?? Exploration.ByteLimit;
+        if (v3)
+        {
+            var skeleton = new Exploration(experiment, variant, depth, budget, control, [], false, [])
+            {
+                Boundary = BoundaryOf(kinds, rows, [], [], [], new Search([]), 0, 0, 0),
+            };
+            used = PythonJson.Write(skeleton.ToJson(indented: false), PythonJson.Layout.Compact).Length + Digits;
+        }
+        if (complete)
+        {
+            var (every, found, others) = Frontier(0, controls);
+            used += Parts(found, others);
+            Extend([], every, found, others);
+        }
         int pending = 0;
+        bool sized = false;
         while (search.Next() is { } faults)
         {
             if (candidates.Count >= budget || Environment.GetEnvironmentVariable("PERTURB_STOP") == "1"
@@ -552,30 +590,50 @@ public sealed partial class Runner
             List<string> issues = [];
             foreach (var issue in result.Results.Where(r => r.Outcome != "Passed").SelectMany(r => r.Issues))
                 if (!issues.Contains(issue)) issues.Add(issue);
-            bool v3 = experiment.ApiVersion == Experiment.V3;
-            candidates.Add(new Candidate(Array.AsReadOnly(faults), verdict, issues.AsReadOnly(),
+            var candidate = new Candidate(Array.AsReadOnly(faults), verdict, issues.AsReadOnly(),
                 Evidence(verdict, result.Results, faults.Length, blockers), treatments)
             {
                 Exposures = v3 ? Exposures(treated, faults.Length) : [],
                 Exposed = v3 ? Exposed(treated, faults.Length) : 0,
-            });
-            search.Ran(faults, verdict);
-            if (verdict == "passed" && faults.Length < depth)
+            };
+            int number = candidates.Count + 1;
+            bool grows = verdict == "passed" && faults.Length < depth;
+            var (every, found, others) = grows ? Frontier(number, [.. arms.Where(a => a.Row.Arm == "treatment")])
+                : ([], [], []);
+            var later = grows && v3 && experiment.Trials > 1
+                ? new Extension(number, result.Results.Where(r => r.Trial > 1).ToArray().AsReadOnly())
+                : null;
+            if (v3)
             {
-                Extend(candidates.Count, faults, [.. arms.Where(a => a.Row.Arm == "treatment")]);
-                if (v3 && experiment.Trials > 1)
-                    extended.Add(new Extension(candidates.Count,
-                        result.Results.Where(r => r.Trial > 1).ToArray().AsReadOnly()));
+                long added = Exploration.SizeOf(w => Exploration.WriteCandidate(w, candidate, true))
+                    + (verdict == "violation" ? Exploration.SizeOf(w => w.WriteNumberValue(number)) : 0)
+                    + Parts(found, others)
+                    + (later is { } x ? Exploration.SizeOf(w => Exploration.WriteExtension(w, x)) : 0);
+                if (used + added > limit)
+                {
+                    // The candidate ran but is not recorded: it is the first of the sets the search leaves pending.
+                    complete = false;
+                    sized = true;
+                    pending = search.Drain(faults);
+                    break;
+                }
+                used += added;
+            }
+            candidates.Add(candidate);
+            search.Ran(faults, verdict);
+            if (grows)
+            {
+                Extend(faults, every, found, others);
+                if (later is not null) extended.Add(later);
             }
         }
         bool over = candidates.Count >= budget;
-        var rows = controls.Select(a => a.Row).ToArray().AsReadOnly();
         return new Exploration(experiment, variant, depth, budget, control, candidates.AsReadOnly(), complete,
             varied.AsReadOnly())
         {
-            Boundary = experiment.ApiVersion == Experiment.V3
-                ? BoundaryOf(kinds, rows, extended, calls, candidates,
-                    search, varied.Count, over ? pending : 0, over ? 0 : pending)
+            Boundary = v3
+                ? BoundaryOf(kinds, rows, extended, calls, candidates, search, varied.Count, over ? pending : 0,
+                    over || sized ? 0 : pending, sized ? pending : 0)
                 : null,
             Baseline = rows,
         };
@@ -588,26 +646,42 @@ public sealed partial class Runner
             return (result, [.. result.Results.Zip(facts, (row, calls) => new Arm(row, calls))]);
         }
 
-        void Extend(int after, Fault[] prefix, IReadOnlyList<Arm> arms)
+        (List<Site> Every, SearchedCall[] Found, VariedCall[] Others) Frontier(int after, IReadOnlyList<Arm> arms)
         {
             var (every, some) = Sites(arms, target.Operations);
-            varied.AddRange(some.Select(s => new VariedCall(after, s.Site.Operation, s.Site.Agent, s.Site.Invocation,
-                s.Trials)));
-            calls.AddRange(every.Select(s => new SearchedCall(after, s.Operation, s.Agent, s.Invocation, s.Capability,
-                s.Committed, s.Concurrent, Array.AsReadOnly(s.Offers.Order(StringComparer.Ordinal).ToArray()))));
+            return (every,
+                [.. every.Select(s => new SearchedCall(after, s.Operation, s.Agent, s.Invocation, s.Capability,
+                    s.Committed, s.Concurrent, Array.AsReadOnly(s.Offers.Order(StringComparer.Ordinal).ToArray())))],
+                [.. some.Select(s => new VariedCall(after, s.Site.Operation, s.Site.Agent, s.Site.Invocation, s.Trials))]);
+        }
+
+        static long Parts(SearchedCall[] found, VariedCall[] others) =>
+            found.Sum(c => (long)Exploration.SizeOf(w => Exploration.WriteCall(w, c)))
+            + others.Sum(v => (long)Exploration.SizeOf(w => Exploration.WriteVaried(w, v)));
+
+        void Extend(Fault[] prefix, List<Site> every, SearchedCall[] found, VariedCall[] others)
+        {
+            varied.AddRange(others);
+            calls.AddRange(found);
             if (every.Count > 0) search.Add(prefix, every);
         }
     }
 
+    // The most a reader reads of explore.json (Exploration.ByteLimit), unless a test lowers it for its own flow.
+    private static readonly AsyncLocal<int?> SearchLimit = new();
+
+    // Room for the digits of the boundary's thirteen counts, which the size a search tracks takes as zeros.
+    private const int Digits = 13 * 9;
+
     internal static Boundary BoundaryOf(IReadOnlyList<string> kinds, IReadOnlyList<Result> baseline,
         IReadOnlyList<Extension> extended, IReadOnlyList<SearchedCall> calls, IReadOnlyList<Candidate> candidates,
-        Search search, int varied, int budget, int stopped) =>
+        Search search, int varied, int budget, int stopped, int size = 0) =>
         new(kinds.ToArray().AsReadOnly(), baseline.ToArray().AsReadOnly(), extended.ToArray().AsReadOnly(),
             calls.ToArray().AsReadOnly(),
-            candidates.Count + search.Superset + budget + stopped, candidates.Count,
+            candidates.Count + search.Superset + budget + stopped + size, candidates.Count,
             candidates.Count(c => c.Verdict == "passed"), candidates.Count(c => c.Verdict == "violation"),
             candidates.Count(c => c.Verdict == "incomplete"), candidates.Count(c => c.Verdict == "ineffective"),
-            candidates.Count(c => c.Exposed > 0), search.Incompatible, search.Superset, varied, budget, stopped);
+            candidates.Count(c => c.Exposed > 0), search.Incompatible, search.Superset, varied, budget, stopped, size);
 
     // A treatment that changed nothing: Not Exercised only because rules that fired never applied (unexposed-N), and
     // every injection of those rules was ineffective, never unknown (#50).
@@ -650,7 +724,7 @@ public sealed partial class Runner
         return [.. Enumerable.Range(0, size).Select(i => new Exposure(counts[i, 0], counts[i, 1], counts[i, 2]))];
     }
 
-    private static bool Missed(Result row, int size) => row.Issues is ["unhandled"]
+    internal static bool Missed(Result row, int size) => row.Issues is ["unhandled"]
         ? row.Events.Where(e => e.Kind == "inject" && e.Exposure is null or "applied").Select(e => e.Rule).Distinct().Count() < size
         : row.Issues.Any(i => i.StartsWith("miss-", StringComparison.Ordinal)
             || i.StartsWith("unexposed-", StringComparison.Ordinal));

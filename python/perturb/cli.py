@@ -111,13 +111,31 @@ class _OnceTrue(argparse.Action):
         setattr(namespace, self.dest, True)
 
 
+class _Parser(argparse.ArgumentParser):
+    """argparse's parser with the messages the .NET and TypeScript command lines
+    print, on every Python minor the package supports (ADR 0049): Python 3.14
+    added color and 3.15 suggestions, and minors quote the choices differently."""
+
+    def __init__(self, *args: Any, **kwargs: Any) -> None:
+        if sys.version_info >= (3, 14):
+            kwargs.update(color=False, suggest_on_error=False)
+        super().__init__(*args, **kwargs)
+
+    def _check_value(self, action: argparse.Action, value: Any) -> None:
+        if action.choices is not None and value not in action.choices:
+            choices = ", ".join(map(str, action.choices))
+            raise argparse.ArgumentError(
+                action, f"invalid choice: '{value}' (choose from {choices})"
+            )
+
+
 def main() -> int:
     # Text written to a pipe or a file is UTF-8 on every system, as the .NET and
     # TypeScript command lines write it (ADR 0046); a terminal keeps its own.
     for stream in (sys.stdout, sys.stderr):
         if isinstance(stream, io.TextIOWrapper) and not stream.isatty():
             stream.reconfigure(encoding="utf-8", errors=stream.errors)
-    parser = argparse.ArgumentParser(
+    parser = _Parser(
         prog="perturb",
         allow_abbrev=False,
         description="Run Perturb experiments on the built-in simulations and read records.",
@@ -633,11 +651,18 @@ def _findings(found: Exploration) -> list[str]:
         return [f"{head} control {found.control}: the control must pass to explore"]
     count = len(found.candidates)
     numbers = [n for n, c in enumerate(found.candidates, 1) if c.verdict == "violation"]
+    sized = found.boundary is not None and found.boundary.size > 0
     lines = [
         f"{head} explored {count} candidate{'s' * (count != 1)} of up to "
         f"{found.depth} fault{'s' * (found.depth != 1)}: {found.verdict}, "
         f"{len(numbers)} finding{'s' * (len(numbers) != 1)}"
-        + ("" if found.complete else "; the budget or a stop ended the search")
+        + (
+            ""
+            if found.complete
+            else "; the size of explore.json ended the search"
+            if sized
+            else "; the budget or a stop ended the search"
+        )
     ]
     for n, number in enumerate(numbers, 1):
         c = found.candidates[number - 1]
@@ -652,7 +677,9 @@ def _findings(found: Exploration) -> list[str]:
         )
         lines.append(
             f"  omitted {b.superset} superset, {b.budget} over budget, "
-            f"{b.stopped} stopped; not eligible: {b.incompatible} incompatible "
+            f"{b.stopped} stopped"
+            + (f", {b.size} past the size limit" if b.size else "")
+            + f"; not eligible: {b.incompatible} incompatible "
             f"placements, {b.varied} varied calls"
         )
     return lines

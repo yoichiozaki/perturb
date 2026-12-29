@@ -8,7 +8,7 @@ from functools import cache
 from pathlib import Path
 
 import pytest
-from perturb import Experiment, Injected, Session, explore, run
+from perturb import Experiment, Injected, Receipt, Session, explore, run
 from perturb.reporting import (
     compare_searches,
     comparison,
@@ -229,6 +229,73 @@ def test_forgeries(case, tmp_path):
     _refused(lambda: read_record(path), case["name"])
 
 
+CLOCK = VECTORS["clock"]
+
+
+def _clock_host(script):
+    async def answer() -> str:
+        return "ok"
+
+    async def commit() -> Receipt[bool]:
+        return Receipt(True, True)
+
+    async def host(s: Session) -> dict[str, int]:
+        calls = 0
+        for step, argument in script:
+            if step == "sleep":
+                await s.clock.sleep(argument)
+                continue
+            calls += 1
+            try:
+                if step == "call":
+                    await s.call(argument, answer)
+                else:
+                    await s.write(argument, commit)
+            except Injected:
+                pass
+        return {"calls": calls}
+
+    return host
+
+
+@cache
+def _clock(name):
+    case = next(r for r in CLOCK["runs"] if r["name"] == name)
+    plan = Experiment.parse({**CLOCK["definition"], **case["changes"]})
+    result = asyncio.run(
+        run(
+            plan,
+            _clock_host(case["script"]),
+            target=plan.target,
+            operations=CLOCK["operations"],
+        )
+    )
+    return json.loads(json.dumps(result.document()))
+
+
+@pytest.mark.parametrize("case", CLOCK["runs"], ids=lambda c: c["name"])
+def test_the_clock_stops_at_its_limit(case, tmp_path):
+    # A delay that reaches the limit, and a release due at it, are recorded; one
+    # past it aborts the arm at the delay; a response_loss keeps its commit's
+    # time even when time passes afterwards (#61).
+    document = _clock(case["name"])
+    assert (document["verdict"], document["results"]) == (
+        case["verdict"],
+        case["results"],
+    )
+    path = tmp_path / "run.json"
+    path.write_text(json.dumps(document), encoding="utf-8")
+    assert read_record(path).verdict == case["verdict"]
+
+
+@pytest.mark.parametrize("case", CLOCK["forgeries"], ids=lambda c: c["name"])
+def test_clock_forgeries(case, tmp_path):
+    document = _edit(copy.deepcopy(_clock(case["run"])), case["edits"])
+    path = tmp_path / "run.json"
+    path.write_text(json.dumps(document), encoding="utf-8")
+    _refused(lambda: read_record(path), case["name"])
+
+
 def test_the_schemas_describe_outages():
     from jsonschema import Draft202012Validator
     from referencing import Registry, Resource
@@ -262,6 +329,78 @@ def test_the_schemas_describe_outages():
         if records.is_valid(document):
             accepted.add(case["name"])
     assert accepted == CROSS_FIELD
+
+
+def test_the_explore_schema_states_the_row_rules_of_the_run_schema():
+    """#67: a search's rows hold time exactly with domains, and facts and
+    decisions exactly with facts or a profile, as a run's rows do; before,
+    explore.schema.json accepted a search row that run.schema.json refused."""
+    from jsonschema import Draft202012Validator
+    from referencing import Registry, Resource
+
+    names = ("experiment", "run", "explore")
+    schemas = {
+        n: json.loads((ROOT / f"spec/{n}.schema.json").read_bytes()) for n in names
+    }
+    searches = Draft202012Validator(
+        schemas["explore"],
+        registry=Registry().with_resources(
+            (f"{n}.schema.json", Resource.from_contents(schemas[n])) for n in names
+        ),
+    )
+
+    def search(path):
+        # At depth 2 the search extends each candidate that passed to its
+        # later trials, so every kind of row is present.
+        plan = Experiment.load(ROOT / path)
+        workload, operations = builtin(plan.target, "fixed")
+        found = asyncio.run(
+            explore(
+                plan,
+                workload,
+                target=plan.target,
+                operations=operations,
+                variant="fixed",
+                depth=2,
+                budget=4,
+            )
+        )
+        return found.document()
+
+    timed = search("experiments/domains/reconcile.json")
+    factual = search("experiments/stock/hold.json")
+    assert searches.is_valid(timed) and searches.is_valid(factual)
+
+    def rows(document):
+        boundary = document["boundary"]
+        yield from boundary["baseline"]
+        for extension in boundary["extended"]:
+            yield from extension["rows"]
+        for candidate in document["candidates"]:
+            yield from candidate["evidence"]
+
+    def refused(document, change):
+        for n, _ in enumerate(rows(document)):
+            forged = copy.deepcopy(document)
+            change(list(rows(forged))[n])
+            assert not searches.is_valid(forged), n
+
+    refused(timed, lambda row: row["events"][0].pop("time"))
+    refused(timed, lambda row: row.update(facts=[], decisions=[]))
+    refused(factual, lambda row: row["events"][0].update(time=0))
+    refused(factual, lambda row: row.pop("facts"))
+    refused(factual, lambda row: row.pop("decisions"))
+    assert list(factual["boundary"]["extended"]), "no extended rows to check"
+    # The design, as in a run record, states every default the readers require.
+    for change in (
+        lambda d: d["design"].pop("max_calls"),
+        lambda d: d["design"].pop("deadline_ms"),
+        lambda d: d["design"]["faults"][0].pop("chance"),
+        lambda d: d["design"]["faults"][0].pop("limit"),
+    ):
+        forged = copy.deepcopy(timed)
+        change(forged)
+        assert not searches.is_valid(forged)
 
 
 def test_a_delay_advances_virtual_time_without_waiting():

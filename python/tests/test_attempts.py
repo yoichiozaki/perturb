@@ -392,6 +392,51 @@ def test_a_placement_that_changed_nothing_is_ineffective_not_a_pass():
     assert _stale(_stale_search(V3, lambda s: s.expose(1, 1, True))).verdict == "passed"
 
 
+def test_a_committed_check_names_a_write_that_never_commits():
+    # The write posts nothing in any arm, so no event and no fault shows that it
+    # is a write: only the committed check does. A boundary that lists its call
+    # as a plain call is a document no host could produce (#61).
+    async def workload(s):
+        async def refused():
+            return Receipt(0, False)
+
+        try:
+            await s.write("post", refused)
+        except Injected:
+            pass
+        return {"credited": 0}
+
+    plan = Experiment.parse(
+        {
+            "apiVersion": V3,
+            "name": "zero",
+            "target": "zero",
+            "hypothesis": "A refused post credits no attempt.",
+            "trials": 1,
+            "seed": 0,
+            "faults": [{"operation": "post", "kind": "delay", "ms": 1}],
+            "checks": [
+                {"kind": "committed", "operation": "post", "metric": "credited"}
+            ],
+        }
+    )
+    found = asyncio.run(
+        explore(plan, workload, target="zero", operations={"post": "write"}, depth=1)
+    )
+    document = json.loads(json.dumps(found.document()))
+    assert [
+        (c["capability"], c["committed"]) for c in document["boundary"]["calls"]
+    ] == [("write", False)]
+    assert _read_exploration(document).verdict == found.verdict == "passed"
+    document["boundary"]["calls"][0]["capability"] = "call"
+    try:
+        _read_exploration(document)
+    except ValueError as error:
+        assert "capability must be the one its evidence" in str(error)
+    else:
+        raise AssertionError("accepted a write listed as a call")
+
+
 def test_the_schemas_state_which_events_name_their_call():
     from jsonschema import Draft202012Validator
     from referencing import Registry, Resource

@@ -1,5 +1,5 @@
 {
-  "description": "One command-line grammar in the three CLIs (#58, ADR 0046): argparse's rules as Python 3.11 to 3.13 apply them to these arguments. Each suite runs its own command line with args, where {refund} is the absolute path of experiments/refund.json, and checks the exit code. stdout, when given, must occur in what the command printed; error, when given, must occur in its standard error after 'error: '. Every case either refuses before reading anything, prints help or a version, or is a dry run, so none writes a file.",
+  "description": "One command-line grammar in the three CLIs (#58, ADR 0046): argparse's rules as every supported Python minor applies them to these arguments (ADR 0049). Each suite runs its own command line with args, where {refund} is the absolute path of experiments/refund.json, and checks the exit code. stdout, when given, must occur in what the command printed; error, when given, must occur in its standard error after 'error: ', and with parser it must be the last line of standard error, as '<parser>: error: <error>'. Every case either refuses before reading anything, prints help or a version, or is a dry run, so none writes a file.",
   "cases": [
     {"name": "a seed with a plus sign is not an integer", "args": ["run", "{refund}", "--seed", "+5", "--dry-run"], "exit": 2, "error": "argument --seed: invalid integer: '+5'"},
     {"name": "an option with its value after an equals sign", "args": ["run", "{refund}", "--seed=5", "--dry-run"], "exit": 0, "stdout": ", seed 5, "},
@@ -15,7 +15,10 @@
     {"name": "help after valid options", "args": ["run", "{refund}", "--seed", "5", "--help"], "exit": 0, "stdout": "usage: perturb"},
     {"name": "help before an invalid option", "args": ["run", "--help", "--seed", "+5"], "exit": 0, "stdout": "usage: perturb"},
     {"name": "an invalid value before help is an error", "args": ["run", "{refund}", "--seed", "+5", "--help"], "exit": 2, "error": "argument --seed: invalid integer: '+5'"},
-    {"name": "an invalid choice before help is an error", "args": ["run", "{refund}", "--variant", "bogus", "--help"], "exit": 2},
+    {"name": "an invalid choice before help is an error", "args": ["run", "{refund}", "--variant", "bogus", "--help"], "exit": 2, "parser": "perturb run", "error": "argument --variant: invalid choice: 'bogus' (choose from fixed, broken)"},
+    {"name": "a semantic action lists its choices in its own order", "args": ["semantic", "run", "{refund}", "--variant", "brokn"], "exit": 2, "parser": "perturb semantic run", "error": "argument --variant: invalid choice: 'brokn' (choose from broken, fixed)"},
+    {"name": "an unknown command lists the commands without a suggestion", "args": ["rn"], "exit": 2, "parser": "perturb", "error": "argument command: invalid choice: 'rn' (choose from semantic, init, validate, run, replay, report, compare, pool, explore, verify-search, compare-search)"},
+    {"name": "an unknown semantic action lists the actions", "args": ["semantic", "rnu"], "exit": 2, "parser": "perturb semantic", "error": "argument action: invalid choice: 'rnu' (choose from run, explore, verify, verify-search)"},
     {"name": "an unknown option before help is not yet an error", "args": ["run", "{refund}", "--bogus", "--help"], "exit": 0, "stdout": "usage: perturb"},
     {"name": "help on a semantic action", "args": ["semantic", "run", "--help"], "exit": 0, "stdout": "usage: perturb"},
     {"name": "help on pool", "args": ["pool", "--help"], "exit": 0, "stdout": "usage: perturb"},

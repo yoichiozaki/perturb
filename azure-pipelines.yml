@@ -14,9 +14,11 @@ steps:
       version: '22.x'
   - script: python scripts/qualify.py
     displayName: Run every qualification gate
+  # Only the JUnit of runs that must pass, which conformance/compare.py copies there; a broken variant's
+  # junit.xml under artifacts/parity holds the failures it is meant to show.
   - task: PublishTestResults@2
     condition: succeededOrFailed()
     inputs:
       testResultsFormat: JUnit
-      testResultsFiles: 'artifacts/parity/*/junit.xml'
+      testResultsFiles: 'artifacts/parity/passing/*.xml'
       failTaskOnFailedTests: true

@@ -86,9 +86,9 @@ def judge(
             if wire[3][1].subject != 2 or wire[3][1].unit != after.unit:
                 return Decision(None, "unobserved", wire[3][0], i)
         seen = wire[-1][0]
-        if any(f.anchor != (1 if control is None else 2) for _, f in wire) or any(
-            i < seen for i in dispatches + postings + histories + resolutions
-        ):
+        # Where the wire facts bind is the evaluator's to check: it sees the
+        # events (``semantics._decide``).
+        if any(i < seen for i in dispatches + postings + histories + resolutions):
             return Decision(False if control is None else None, "unlinked", seen)
         return Decision(True, "ok", seen, wire[2][0] if control is not None else 0)
 

@@ -40,7 +40,8 @@ serializer:
 ## Decision
 
 - **Grammar.** Each command line reads its arguments as Python 3.11 to 3.13's
-  argparse reads the Python parser's, with abbreviations off:
+  argparse reads the Python parser's, with abbreviations off (ADR 0049 holds
+  the messages to that grammar on every supported Python minor):
   - options before or after the paths, as `--name value` or `--name=value`;
     `--` ends the options;
   - a value is an argument that does not start with `-`, is `-`, is a negative
@@ -89,7 +90,8 @@ serializer:
   relied on C# reading `+5` as a seed, or on `--version` being unknown, now
   gets exit 2 or a version.
 - Each command line prints its own SDK's version: Python and .NET `1.0.0`,
-  TypeScript `0.1.0`.
+  TypeScript `0.1.0`. ADR 0049 later made TypeScript's version the release
+  with `-preview`, `1.0.0-preview`.
 - `stats.json`, `pool.json` and `comparison.json` written by .NET are indented
   and hold `1.0` where they held `1`; a reader that parses JSON sees the same
   values. Earlier files are read as before.

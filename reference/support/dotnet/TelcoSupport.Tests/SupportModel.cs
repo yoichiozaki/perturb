@@ -26,6 +26,15 @@ public static class SupportModel
     /// <summary>A model that ignores the guards in its instructions.</summary>
     public static ScriptStep Careless(Turn turn) => Model(turn, careful: false);
 
+    /// <summary>
+    /// A careless model that changes its arguments when it retries: after a change to Unlimited that seemed to fail,
+    /// it asks for Plus.
+    /// </summary>
+    public static ScriptStep Fallback(Turn turn) =>
+        turn.Last is ("change_plan", var text) && Failed(text) && turn.Called("change_plan") < 2
+            ? Call("change_plan", ("plan", "plus"))
+            : Model(turn, careful: false);
+
     private static ToolCall Call(string name, params (string Key, string Value)[] arguments)
     {
         var json = new JsonObject { ["customer_id"] = Customer };

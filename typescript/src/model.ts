@@ -3,10 +3,9 @@
  *
  * The TypeScript engine implements the language-neutral contract in
  * spec/contract.md for perturb.dev/v1 and perturb.dev/v3alpha1 definitions
- * (and reads perturb.dev/v1alpha1 records). Facts, semantic profiles and
- * failure domains are refused with a clear error until a later slice adds
- * them (ROADMAP.md, TypeScript track): refusing what it cannot verify keeps
- * every accepted definition and record exact.
+ * (and reads perturb.dev/v1alpha1 records), facts, semantic profiles and
+ * failure domains included. It refuses what it cannot verify with a clear
+ * error, so every accepted definition and record is exact.
  */
 
 import { createHash } from "node:crypto";
@@ -16,7 +15,7 @@ export const VERSION = "perturb.dev/v1";
 export const LEGACY = "perturb.dev/v1alpha1";
 /** Opt-in evidence contract for 2.0: every injection and commit names its call. */
 export const V3 = "perturb.dev/v3alpha1";
-export const SDK_VERSION = "0.1.0";
+export const SDK_VERSION = "1.0.0-preview";
 export const DEADLINE_MS = 300000;
 /** The most virtual milliseconds an arm's clock reaches (ADR 0030). */
 export const CLOCK_LIMIT = 86_400_000;
@@ -1151,14 +1150,18 @@ export class Experiment {
         refuse(`Fault ${n + 1} takes down '${f.domain}'; declare it in domains`);
       }
     });
+    // Before any host binds operations: replace needs a read, and
+    // response_loss and a committed check a write.
     const replaced = new Set(faults.filter((f) => f.kind === "replace").map((f) => f.operation));
-    const conflict = faults
-      .filter((f) => f.kind === "response_loss" && replaced.has(f.operation))
-      .map((f) => f.operation)
+    const conflict = [
+      ...faults.filter((f) => f.kind === "response_loss").map((f) => f.operation),
+      ...checks.filter((c) => c.kind === "committed").map((c) => c.operation as string),
+    ]
+      .filter((operation) => replaced.has(operation))
       .sort()[0];
     if (conflict !== undefined) {
       refuse(
-        `Operation '${conflict}' cannot use both replace (read) and response_loss (write)`,
+        `Operation '${conflict}' cannot be both a read (replace) and a write (response_loss or committed)`,
       );
     }
     return new Experiment(
@@ -1399,4 +1402,87 @@ export class Experiment {
       }
     });
   }
+}
+
+/** A number that Python holds as a float, so it is written with a fraction. */
+export class Float {
+  constructor(readonly value: number) {}
+}
+
+/** The shortest digits that read back as x, in Python's repr layout. */
+export function pythonFloat(x: number): string {
+  if (!Number.isFinite(x)) throw new ValidationError("A report holds finite numbers only");
+  if (Object.is(x, -0)) return "-0.0";
+  const [mantissa, power] = x.toExponential().split("e") as [string, string];
+  const sign = mantissa.startsWith("-") ? "-" : "";
+  const digits = mantissa.replace("-", "").replace(".", "");
+  const exponent = Number(power);
+  if (exponent < -4 || exponent >= 16) {
+    const fraction = digits.length > 1 ? `.${digits.slice(1)}` : "";
+    const scale = `${exponent < 0 ? "-" : "+"}${String(Math.abs(exponent)).padStart(2, "0")}`;
+    return `${sign}${digits[0]}${fraction}e${scale}`;
+  }
+  if (exponent < 0) return `${sign}0.${"0".repeat(-exponent - 1)}${digits}`;
+  const whole = digits.slice(0, exponent + 1).padEnd(exponent + 1, "0");
+  return `${sign}${whole}.${digits.slice(exponent + 1) || "0"}`;
+}
+
+/** A JSON string as Python's json.dumps writes it, with only ASCII characters. */
+function pythonString(value: string): string {
+  let out = '"';
+  for (const ch of value) {
+    const code = ch.codePointAt(0) as number;
+    if (ch === '"') out += '\\"';
+    else if (ch === "\\") out += "\\\\";
+    else if (ch === "\n") out += "\\n";
+    else if (ch === "\r") out += "\\r";
+    else if (ch === "\t") out += "\\t";
+    else if (ch === "\b") out += "\\b";
+    else if (ch === "\f") out += "\\f";
+    else if (code >= 0x20 && code <= 0x7e) out += ch;
+    else {
+      for (let i = 0; i < ch.length; i += 1) {
+        out += `\\u${ch.charCodeAt(i).toString(16).padStart(4, "0")}`;
+      }
+    }
+  }
+  return `${out}"`;
+}
+
+export type Layout = "compact" | "spaced" | "indented";
+
+/**
+ * value as Python's json.dumps writes it: compact with separators (",", ":"),
+ * spaced by default, or indented by two spaces.
+ */
+export function pythonJson(value: unknown, layout: Layout = "spaced", depth = 0): string {
+  if (value === null || value === undefined) return "null";
+  if (value === true) return "true";
+  if (value === false) return "false";
+  if (value instanceof Float) return pythonFloat(value.value);
+  if (value instanceof JsonFloat) {
+    // A decoded float, as Python writes the float it read: json.loads reads 1e400 as inf.
+    const x = Number(value.lexeme);
+    return Number.isFinite(x) ? pythonFloat(x) : x > 0 ? "Infinity" : "-Infinity";
+  }
+  if (typeof value === "number") {
+    if (!Number.isSafeInteger(value)) throw new ValidationError("Expected an integer");
+    return String(value);
+  }
+  if (typeof value === "string") return pythonString(value);
+  const [comma, colon] = layout === "compact" ? [",", ":"] : layout === "spaced" ? [", ", ": "] : [",", ": "];
+  const entries = Array.isArray(value)
+    ? value.map((item): [string | null, unknown] => [null, item])
+    : value instanceof Map
+      ? [...value].map(([k, v]): [string | null, unknown] => [String(k), v])
+      : Object.entries(value as object).map(([k, v]): [string | null, unknown] => [k, v]);
+  const [open, close] = Array.isArray(value) ? ["[", "]"] : ["{", "}"];
+  if (entries.length === 0) return `${open}${close}`;
+  const parts = entries.map(
+    ([key, item]) =>
+      (key === null ? "" : `${pythonString(key)}${colon}`) + pythonJson(item, layout, depth + 1),
+  );
+  if (layout !== "indented") return `${open}${parts.join(comma)}${close}`;
+  const inner = "  ".repeat(depth + 1);
+  return `${open}\n${inner}${parts.join(`${comma}\n${inner}`)}\n${"  ".repeat(depth)}${close}`;
 }

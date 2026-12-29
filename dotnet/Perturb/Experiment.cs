@@ -194,11 +194,12 @@ public sealed partial class Experiment
     /// <summary>
     /// The same design with other faults, and optionally another trial count, name or seed: what a search runs, what a
     /// finding reproduces and what <c>run --seed</c> runs. Everything else, its declared facts and sampling included,
-    /// stays.
+    /// stays. A derived design is not bounded by <see cref="ByteLimit"/>: exact faults can take more bytes than the
+    /// definition's, and a finding that <c>run</c> could not read is refused where it is written (#62).
     /// </summary>
     internal Experiment Derive(IReadOnlyList<Fault> faults, IReadOnlySet<string>? customFaults, int? trials = null,
         string? name = null, int? seed = null) =>
-        Parse(JsonSerializer.Serialize(
+        ParseElement(JsonSerializer.SerializeToElement(
             new Document(ApiVersion, name ?? Name, Target, Hypothesis, trials ?? Trials, seed ?? Seed, MaxCalls, DeadlineMs,
                 faults, Checks, Facts.Count == 0 ? null : Facts, Profile, Sampling, Tolerance, Confidence)
             { Domains = DomainMap() },
@@ -293,11 +294,6 @@ public sealed partial class Experiment
             if (Faults[i].Kind != "outage" && Faults[i].Ms is int ms && ms >= DeadlineMs)
                 throw new FormatException($"Fault {i + 1}: the delay must be shorter than deadline_ms.");
         Domains = ReadDomains(root, version, Faults);
-        string? conflict = Faults.Where(f => f.Kind == "replace").Select(f => f.Operation)
-            .Intersect(Faults.Where(f => f.Kind == "response_loss").Select(f => f.Operation), StringComparer.Ordinal)
-            .Order(StringComparer.Ordinal).FirstOrDefault();
-        if (conflict is not null)
-            throw new FormatException($"Operation '{conflict}' cannot use both replace (read) and response_loss (write).");
         Checks = Array.AsReadOnly(Items(root, "checks", 32).Select(c => ReadCheck(c, legacy)).ToArray());
         if (version != V3 && Checks.Any(c => c.Kind == "committed"))
             throw new FormatException(
@@ -310,6 +306,16 @@ public sealed partial class Experiment
         BindFacts(Facts, Checks);
         (Sampling, Tolerance, Confidence) = ReadSampling(root, version);
         Profile = ReadProfile(root, version);
+        // Before any host binds operations: replace needs a read, and response_loss and a committed check a write.
+        string? conflict = Faults.Where(f => f.Kind == "replace").Select(f => f.Operation)
+            .Intersect(
+                Faults.Where(f => f.Kind == "response_loss").Select(f => f.Operation)
+                    .Concat(Checks.Where(c => c.Kind == "committed").Select(c => c.Operation!)),
+                StringComparer.Ordinal)
+            .Order(StringComparer.Ordinal).FirstOrDefault();
+        if (conflict is not null)
+            throw new FormatException(
+                $"Operation '{conflict}' cannot be both a read (replace) and a write (response_loss or committed).");
     }
 
     // The profile a definition names, and what it fixes: the target, the one fault that delivers the case and the

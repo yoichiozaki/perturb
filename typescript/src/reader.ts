@@ -37,6 +37,7 @@ import {
   sameFaults,
   searched,
   sites,
+  treatmentsOf,
   type CandidateVerdict,
 } from "./exploration.js";
 import {
@@ -162,12 +163,19 @@ function attempts(row: Trial, plan: Experiment): [boolean, boolean] {
   let current = 0;
   let pending: number[] = [];
   let owed: [number, number] | null = null;
+  // The time of the commit whose response_loss is owed: the loss ends the
+  // call with its commit, at once.
+  let committedAt: number | null = null;
   let injected = false;
   // Calls whose deferral is recorded as applied while only notes, transitions
   // and their own injections have been recorded since: a deferral is applied
   // only if a mark or an event of another call happened while it held its
-  // call, and it holds the call before the call ends.
+  // call. It holds the call after the call's last injection and before the
+  // call ends, so a mark between the call's injections is no witness, and the
+  // row cannot end before one.
   let quiet = new Set<number>();
+  // The exposure of each call's deferrals: they wait together, once.
+  const holds = new Map<number, string | null>();
   // Outages (ADR 0030): the transitions the record owes next, in order, and
   // after transitions recorded before a call, how many there were.
   const timed = plan.timed;
@@ -201,6 +209,9 @@ function attempts(row: Trial, plan: Experiment): [boolean, boolean] {
   for (const event of row.events) {
     if (owed !== null && (event.kind !== "inject" || event.call !== owed[0])) {
       refuse("A selected response_loss must follow its commit");
+    }
+    if (owed !== null && timed && event.time !== committedAt) {
+      refuse("A response_loss is recorded at the time of its commit");
     }
     if (strike && (event.kind !== "inject" || event.call !== current)) {
       refuse("A call into a domain that is down fails at once");
@@ -258,7 +269,13 @@ function attempts(row: Trial, plan: Experiment): [boolean, boolean] {
         "A deferral recorded as applied needs a mark or another call's event before its call ends",
       );
     }
-    quiet = quiet.has(own) ? new Set([own]) : new Set();
+    // A mark while the current call still owes an injection came before that
+    // call's deferral began to wait.
+    quiet = new Set(
+      [...quiet].filter(
+        (held) => held === own || (event.kind === "mark" && pending.length > 0 && held === current),
+      ),
+    );
     if (event.kind === "mark") {
       queue = schedule.marked(event.name);
       continue;
@@ -311,7 +328,10 @@ function attempts(row: Trial, plan: Experiment): [boolean, boolean] {
       current = 0;
       const lost =
         event.kind === "commit" ? schedule.lost(losses.get(event.call) ?? []) : null;
-      if (lost !== null) owed = [event.call, lost];
+      if (lost !== null) {
+        owed = [event.call, lost];
+        committedAt = event.time;
+      }
     } else {
       const index = integer(event.rule, 1, plan.faults.length) - 1;
       const fault = plan.faults[index] as Fault;
@@ -358,6 +378,10 @@ function attempts(row: Trial, plan: Experiment): [boolean, boolean] {
       }
       if (fault.kind === "defer") {
         deferred.add(source.seq);
+        if (!holds.has(source.seq)) holds.set(source.seq, event.exposure);
+        else if (holds.get(source.seq) !== event.exposure) {
+          refuse("The deferrals of a call wait together, so they record one exposure");
+        }
         if (event.exposure === "applied") quiet.add(source.seq);
       }
       if (event.stop === true) {
@@ -368,6 +392,15 @@ function attempts(row: Trial, plan: Experiment): [boolean, boolean] {
       // A custom handler may wait on the clock inside the operation.
       still = pending.length > 0 && EXPOSURES.has(fault.kind);
     }
+  }
+  if (quiet.size > 0) {
+    refuse(
+      "A deferral recorded as applied needs a mark or another call's event after its call's injections",
+    );
+  }
+  // A delay past the clock's limit stops the arm at once.
+  if (floor !== null && floor > CLOCK_LIMIT && !(row.issues.length === 1 && row.issues[0] === "aborted")) {
+    refuse("A delay past the clock's limit ends its arm as Aborted at the delay");
   }
   return [injected, pending.length > 0 || owed !== null || queue.length > 0 || before > 0];
 }
@@ -745,7 +778,7 @@ function readRun(document: unknown, controls: boolean): Run {
       events.some(
         (e) =>
           (e.kind === "call" && !profiled.operations.has(e.name)) ||
-          (e.kind === "commit" && profiled.operations.get(e.name) !== "write"),
+          ((e.kind === "commit" || e.kind === "unknown") && profiled.operations.get(e.name) !== "write"),
       )
     ) {
       refuse("The row calls an operation outside its profile");
@@ -879,7 +912,19 @@ function choice<T extends string>(value: unknown, choices: readonly T[]): T {
 const VERDICTS: readonly Verdict[] = ["passed", "violation", "incomplete"];
 const CANDIDATE_VERDICTS: readonly CandidateVerdict[] = [...VERDICTS, "ineffective"];
 const CAPABILITIES: readonly Capability[] = ["read", "write", "call"];
-const ISSUE = /^(?:(?:check|missing|miss|unexposed)-[1-9][0-9]*|unhandled|aborted|deadline|infrastructure)$/;
+const ISSUE = /^(?:(check|missing|miss|unexposed)-([1-9][0-9]*)|unhandled|aborted|deadline|infrastructure)$/;
+
+/**
+ * Whether an arm of a candidate with that many checks and rules can show the
+ * issue: check-N and missing-N name a check, miss-N and unexposed-N a rule.
+ */
+function issue(value: unknown, checks: number, rules: number): boolean {
+  const m = typeof value === "string" ? ISSUE.exec(value) : null;
+  if (m === null) return false;
+  if (m[1] === undefined) return true;
+  const bound = m[1] === "check" || m[1] === "missing" ? checks : rules;
+  return (m[2] as string).length <= 2 && Number(m[2]) <= bound;
+}
 
 /** A row with another trial number. */
 function numbered(row: Trial, trial: number): Trial {
@@ -1017,8 +1062,13 @@ function readCandidate(
     refuse("A candidate states one exposure per fault");
   }
   const exposed = integer(obj["exposed"], 0, Math.min(...stated.map((x) => x.applied)));
+  // A treatment that passed or failed had every rule applied, and one that
+  // missed a rule did not (#62).
+  if (treatments.passed + treatments.failed > exposed || exposed + treatments.missed > trials) {
+    refuse("A candidate's exposed treatments must include every one that passed or failed and none that missed");
+  }
   const listed = list(obj["issues"], 128);
-  const issues = listed.filter((i): i is string => typeof i === "string" && ISSUE.test(i));
+  const issues = listed.filter((i): i is string => issue(i, plan.checks.length, faults.length));
   if (new Set(issues).size !== listed.length || (issues.length > 0) === (verdict === "passed")) {
     refuse("A candidate lists the issues of its arms that did not pass");
   }
@@ -1068,6 +1118,21 @@ function readCandidate(
     !shownIssues.every((i) => issues.includes(i))
   ) {
     refuse("A candidate's evidence must show its verdict");
+  }
+  // The issues are listed as the arms showed them, trial by trial, so the
+  // first trial's come first; with one trial the evidence holds every arm and
+  // decides every count (#62).
+  const first = [...new Set(shownIssues)];
+  if (
+    (evidence.length > 0 && (evidence[0] as Trial).trial === 1 && !same(issues.slice(0, first.length), first)) ||
+    (evidence.length > 0 &&
+      trials === 1 &&
+      (!same(issues, first) ||
+        !same(treatments, treatmentsOf(evidence, size, blocked)) ||
+        !same(stated, exposures(evidence, size)) ||
+        exposed !== exposedCount(evidence, size)))
+  ) {
+    refuse("A candidate's counts and issues must be the ones its arms show");
   }
   const kinds = ["applied", "ineffective", "unknown"] as const;
   const declared = stated.flatMap((x) => kinds.map((kind) => x[kind]));
@@ -1196,7 +1261,10 @@ export function readExplorationDocument(document: JsonObject): Exploration {
   }
   const calls = list(boundary["calls"], (budget + 1) * plan.maxCalls).map((c) => readCall(c, kinds, plan));
   const varied: VariedCall[] = [];
-  for (const raw of list(obj["varied"], (budget + 1) * plan.maxCalls)) {
+  // Each frontier's arms (a trial each) make at most max_calls calls apiece,
+  // and only those of the control and the candidates extended over several
+  // trials can vary (#62).
+  for (const raw of list(obj["varied"], (1 + extended.length) * plan.trials * plan.maxCalls)) {
     const entry = fields(raw, "after operation agent invocation trials");
     varied.push(
       new VariedCall(
@@ -1213,9 +1281,10 @@ export function readExplorationDocument(document: JsonObject): Exploration {
     if (!capabilities.has(call.operation)) capabilities.set(call.operation, call.capability);
     if (capabilities.get(call.operation) !== call.capability) refuse("An operation has one capability");
   }
-  // The runtime refuses replace off a read and response_loss off a write, and
-  // only a write commits or leaves its effect unknown, so the faults and the
-  // evidence decide the capability of the operations they name.
+  // The runtime refuses replace off a read and response_loss off a write, a
+  // committed check names a write, and only a write commits or leaves its
+  // effect unknown, so the faults, the checks and the evidence decide the
+  // capability of the operations they name.
   const observed = [
     ...baseline,
     ...candidates.flatMap((c) => c.evidence),
@@ -1226,6 +1295,7 @@ export function readExplorationDocument(document: JsonObject): Exploration {
     observed.flatMap((row) => row.events.filter((e) => e.kind === "commit" || e.kind === "unknown").map((e) => e.name)),
   );
   for (const f of namedFaults) if (f.kind === "response_loss") writes.add(f.operation);
+  for (const c of plan.checks) if (c.kind === "committed") writes.add(c.operation as string);
   const reads = new Set(namedFaults.filter((f) => f.kind === "replace").map((f) => f.operation));
   for (const call of calls) {
     const known = writes.has(call.operation) ? "write" : reads.has(call.operation) ? "read" : call.capability;
@@ -1313,6 +1383,11 @@ export function readExplorationDocument(document: JsonObject): Exploration {
   }
   if (ran !== candidates.length) refuse(`The search proposes no candidate ${ran + 1}`);
   const over = candidates.length >= budget;
+  // A stop and the size of the record end a search alike; the document says
+  // which (#62).
+  const omitted = boundary["omitted"];
+  const stated = isObject(omitted) ? get(omitted, "size") : undefined;
+  const sized = !over && typeof stated === "number" && Number.isSafeInteger(stated) && stated > 0;
   const exploration = new Exploration(
     plan,
     variant,
@@ -1322,7 +1397,18 @@ export function readExplorationDocument(document: JsonObject): Exploration {
     candidates,
     control === "passed" && !pending,
     varied,
-    boundaryOf(kinds, baseline, extended, calls, candidates, search, varied.length, over ? pending : 0, over ? 0 : pending),
+    boundaryOf(
+      kinds,
+      baseline,
+      extended,
+      calls,
+      candidates,
+      search,
+      varied.length,
+      over ? pending : 0,
+      over || sized ? 0 : pending,
+      sized ? pending : 0,
+    ),
   );
   // Compare the documents as canonical text, not as values: 7.0, true and 7
   // are not the integers the contract requires.

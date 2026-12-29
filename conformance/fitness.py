@@ -5,6 +5,7 @@ import json
 import re
 import subprocess
 import sys
+import tomllib
 from graphlib import TopologicalSorter
 from pathlib import Path
 from xml.etree import ElementTree as ET
@@ -647,8 +648,194 @@ def check_numbered_rules():
     ]
 
 
+NUMBERS = (
+    "zero one two three four five six seven eight nine ten eleven twelve thirteen "
+    "fourteen fifteen sixteen seventeen eighteen nineteen twenty"
+).split()
+
+
+def registered_targets() -> dict[str, set[str]]:
+    """The built-in targets of each command line, read from its registry."""
+    python: set[str] = set()
+    tree = ast.parse((ROOT / "python/perturb/scenarios.py").read_text(encoding="utf-8"))
+    for node in ast.walk(tree):
+        if (
+            isinstance(node, ast.AnnAssign)
+            and getattr(node.target, "id", "") == "_TARGETS"
+        ):
+            assert isinstance(node.value, ast.Dict)
+            python |= {k.value for k in node.value.keys if isinstance(k, ast.Constant)}
+        if isinstance(node, ast.For) and getattr(node.target, "id", "") == "_name":
+            assert isinstance(node.iter, ast.Tuple)
+            python |= {e.value for e in node.iter.elts if isinstance(e, ast.Constant)}
+    cs = "".join(
+        p.read_text(encoding="utf-8") for p in sorted((CS).glob("*.cs"))
+    ).replace("\r\n", "\n")
+    dotnet = set(re.findall(r'registry\.Register\("([^"]+)"', cs))
+    profiles = re.search(r"string\[\] Profiles = \[([^\]]*)\]", cs)
+    assert profiles
+    for name in re.findall(r'"([^"]+)"', profiles.group(1)):
+        start = cs.index(f'"{name}" => new(')
+        # A profile whose Resolve case passes no simulation is no target.
+        end = re.search(r'\n\s+(?:"[^"]+" =>|_ =>)', cs[start + 1 :])
+        assert end
+        case = cs[start : start + 1 + end.start()]
+        if not case.rstrip().rstrip(",").endswith("null)"):
+            dotnet.add(name)
+    ts = (ROOT / "typescript/src/targets.ts").read_text(encoding="utf-8")
+    block = re.search(r"const TARGETS = new Map<.*?\n\]\);", ts, re.S)
+    profiled = re.search(r"const PROFILED = \[([^\]]*)\]", ts)
+    assert block and profiled
+    typescript = set(re.findall(r'\[\s*"([^"]+)",', block.group(0)))
+    typescript |= set(re.findall(r'"([^"]+)"', profiled.group(1)))
+    return {"python": python, "dotnet": dotnet, "typescript": typescript}
+
+
+def documented_targets() -> dict[str, tuple[list[str], str | None]]:
+    """Each list of built-in targets that a document states, with the number
+    it states, if any."""
+    security = (ROOT / "SECURITY.md").read_text(encoding="utf-8")
+    stated = re.search(r"registry of (\w+) local targets \(([^)]*)\)", security)
+    contract = (ROOT / "spec/contract.md").read_text(encoding="utf-8")
+    sentence = re.search(r"run only the built-in targets, [^:]*:(.*?`)\.", contract)
+    page = (ROOT / "python/perturb/explore.html").read_text(encoding="utf-8")
+    script = re.search(r"const builtInTargets = new Set\(\[(.*?)\]\)", page, re.S)
+    # A document that no longer states its list lists no target.
+    return {
+        "SECURITY.md": (
+            re.findall(r"`([^`]+)`", stated.group(2)) if stated else [],
+            stated.group(1) if stated else None,
+        ),
+        "spec/contract.md": (
+            re.findall(r"`([^`]+)`", sentence.group(1)) if sentence else [],
+            None,
+        ),
+        "python/perturb/explore.html": (
+            re.findall(r'"([^"]+)"', script.group(1)) if script else [],
+            None,
+        ),
+    }
+
+
+def target_lists(
+    registries: dict[str, set[str]], documents: dict[str, tuple[list[str], str | None]]
+) -> list[str]:
+    """The three command lines hold the same built-in targets, and every
+    document that lists them lists exactly those (#66)."""
+    (first, reference), *others = registries.items()
+    problems = [
+        f"The {name} registry differs from the {first} one: {sorted(targets ^ reference)}"
+        for name, targets in others
+        if targets != reference
+    ]
+    for document, (listed, count) in documents.items():
+        if len(set(listed)) != len(listed):
+            problems.append(f"{document} lists a target twice")
+        if set(listed) != reference:
+            problems.append(
+                f"{document} differs from the registries: {sorted(set(listed) ^ reference)}"
+            )
+        if count is not None and count != NUMBERS[len(reference)]:
+            problems.append(
+                f"{document} says {count} targets; the registries hold {len(reference)}"
+            )
+    return problems
+
+
+def check_target_lists():
+    registries = registered_targets()
+    documents = documented_targets()
+    problems = target_lists(registries, documents)
+    assert not problems, problems
+    # Negative controls: a target missing from one registry or one document,
+    # and a stated count that does not match, are each reported.
+    python = registries["python"]
+    gone = sorted(python)[0]
+    assert target_lists({**registries, "dotnet": python - {gone}}, documents) == [
+        f"The dotnet registry differs from the python one: {[gone]}"
+    ]
+    listed, count = documents["SECURITY.md"]
+    assert target_lists(
+        registries, {"SECURITY.md": ([t for t in listed if t != gone], count)}
+    ) == [f"SECURITY.md differs from the registries: {[gone]}"]
+    assert target_lists(registries, {"SECURITY.md": (listed, "fourteen")}) == [
+        f"SECURITY.md says fourteen targets; the registries hold {len(python)}"
+    ]
+
+
+def declared_versions() -> dict[str, str | None]:
+    """Each place that states the release (#67): the three SDK constants, the
+    three package files and the newest released heading of the change log."""
+
+    def found(path: str, pattern: str) -> str | None:
+        match = re.search(pattern, (ROOT / path).read_text(encoding="utf-8"), re.M)
+        return match.group(1) if match else None
+
+    lock = json.loads((TS / "package-lock.json").read_bytes())
+    return {
+        "python/perturb/model.py": found(
+            "python/perturb/model.py", r'^SDK_VERSION = "([^"]*)"$'
+        ),
+        "python/pyproject.toml": tomllib.loads(
+            (ROOT / "python/pyproject.toml").read_text(encoding="utf-8")
+        )["project"]["version"],
+        "dotnet/Perturb/Experiment.cs": found(
+            "dotnet/Perturb/Experiment.cs", r'SdkVersion = "([^"]*)";'
+        ),
+        "dotnet/Directory.Build.props": found(
+            "dotnet/Directory.Build.props", r"<Version>([^<]*)</Version>"
+        ),
+        "typescript/src/model.ts": found(
+            "typescript/src/model.ts", r'^export const SDK_VERSION = "([^"]*)";$'
+        ),
+        "typescript/package.json": json.loads((TS / "package.json").read_bytes())[
+            "version"
+        ],
+        "typescript/package-lock.json": lock["version"],
+        "typescript/package-lock.json packages": lock["packages"][""]["version"],
+        "CHANGELOG.md": found("CHANGELOG.md", r"^## ([0-9][^ ]*) "),
+    }
+
+
+def versions(declared: dict[str, str | None]) -> list[str]:
+    """Every runtime states one release, the newest heading of the change log;
+    TypeScript marks it -preview until its package is supported (#67)."""
+    release = declared.get("CHANGELOG.md")
+    if release is None or not re.fullmatch(r"[0-9]+\.[0-9]+\.[0-9]+", release):
+        return [f"CHANGELOG.md has no released heading: {release!r}"]
+    return [
+        f"{place} states {stated!r}, not {expected!r}"
+        for place, stated in declared.items()
+        if stated
+        != (
+            expected := release
+            + ("-preview" if place.startswith("typescript/") else "")
+        )
+    ]
+
+
+def check_versions():
+    declared = declared_versions()
+    problems = versions(declared)
+    assert not problems, problems
+    # Negative controls: one constant raised alone, TypeScript without its
+    # suffix, and a change log without a released heading are each reported.
+    release = declared["CHANGELOG.md"]
+    assert versions({**declared, "dotnet/Perturb/Experiment.cs": "9.9.9"}) == [
+        f"dotnet/Perturb/Experiment.cs states '9.9.9', not {release!r}"
+    ]
+    assert versions({**declared, "typescript/package.json": release}) == [
+        f"typescript/package.json states {release!r}, not '{release}-preview'"
+    ]
+    assert versions({**declared, "CHANGELOG.md": None}) == [
+        "CHANGELOG.md has no released heading: None"
+    ]
+
+
 def main():
     check_numbered_rules()
+    check_target_lists()
+    check_versions()
     for adapter in (ROOT / "integrations").iterdir():
         if not adapter.is_dir():
             continue
@@ -681,7 +868,10 @@ def main():
     assert json.loads(BASELINE.read_bytes()) == state, (
         "API surface changed. Review compatibility before updating api.json."
     )
-    print("Layer, import graph, public declaration and numbered rule gates passed")
+    print(
+        "Layer, import graph, public declaration, numbered rule, target list "
+        "and version gates passed"
+    )
 
 
 if __name__ == "__main__":

@@ -33,7 +33,7 @@ import {
   type Session,
 } from "../src/index.js";
 import type { JsonObject } from "../src/model.js";
-import { Exploration as ExplorationClass, type Candidate } from "../src/exploration.js";
+import { Exploration as ExplorationClass, SEARCH_LIMIT, type Candidate } from "../src/exploration.js";
 import { readExplorationDocument } from "../src/reader.js";
 import { compareSearches, pythonJson } from "../src/report.js";
 import { ROOT } from "./support.js";
@@ -550,6 +550,46 @@ test("a placement that changed nothing is ineffective, not a pass", async () => 
   assert.equal(staleCandidate(applied).verdict, "passed");
 });
 
+test("a committed check names a write that never commits", async () => {
+  // The write posts nothing in any arm, so no event and no fault shows that it
+  // is a write: only the committed check does. A boundary that lists its call
+  // as a plain call is a document no host could produce (#61).
+  const plan = Experiment.parse({
+    apiVersion: "perturb.dev/v3alpha1",
+    name: "zero",
+    target: "zero",
+    hypothesis: "A refused post credits no attempt.",
+    trials: 1,
+    seed: 0,
+    faults: [{ operation: "post", kind: "delay", ms: 1 }],
+    checks: [{ kind: "committed", operation: "post", metric: "credited" }],
+  });
+  const found = await explore(
+    plan,
+    async (s: Session) => {
+      await tolerate(() => s.write("post", async () => new Receipt(0, false)));
+      return { credited: 0 };
+    },
+    { target: "zero", operations: { post: "write" }, depth: 1 },
+  );
+  const document = JSON.parse(JSON.stringify(found.document())) as {
+    boundary: { calls: { capability: string; committed: boolean }[] };
+  };
+  assert.deepStrictEqual(
+    document.boundary.calls.map((c) => [c.capability, c.committed]),
+    [["write", false]],
+  );
+  assert.deepStrictEqual(
+    [readExplorationDocument(document as unknown as JsonObject).verdict, found.verdict],
+    ["passed", "passed"],
+  );
+  (document.boundary.calls[0] as { capability: string }).capability = "call";
+  assert.throws(
+    () => readExplorationDocument(document as unknown as JsonObject),
+    /capability must be the one its evidence/,
+  );
+});
+
 test("the budget bounds the runs and leaves the search incomplete", async () => {
   const cut = await search(SAFETY, "broken", { budget: 4 });
   assert.deepStrictEqual([cut.candidates.length, cut.complete], [4, false]);
@@ -922,19 +962,23 @@ interface Vectors {
 const VECTORS = decode(readFileSync(join(ROOT, "conformance/boundary.json"), "utf8")) as unknown as Vectors;
 const SEARCHES = new Map<string, Promise<Exploration>>();
 
+function boundaryRun(name: string): Promise<Exploration> {
+  const settings = VECTORS.searches[name] as JsonObject;
+  const raw = JSON.parse(
+    readFileSync(join(ROOT, (settings["definition"] as string | undefined) ?? VECTORS.definition), "utf8"),
+  ) as { [key: string]: unknown };
+  for (const key of ["trials", "faults"]) if (key in settings) raw[key] = settings[key];
+  const plan = Experiment.parse(raw);
+  return search(plan, settings["variant"] as string, {
+    depth: settings["depth"] as number,
+    budget: settings["budget"] as number,
+  });
+}
+
 function boundarySearch(name: string): Promise<Exploration> {
   let found = SEARCHES.get(name);
   if (found === undefined) {
-    const settings = VECTORS.searches[name] as JsonObject;
-    const raw = JSON.parse(
-      readFileSync(join(ROOT, (settings["definition"] as string | undefined) ?? VECTORS.definition), "utf8"),
-    ) as { [key: string]: unknown };
-    for (const key of ["trials", "faults"]) if (key in settings) raw[key] = settings[key];
-    const plan = Experiment.parse(raw);
-    found = search(plan, settings["variant"] as string, {
-      depth: settings["depth"] as number,
-      budget: settings["budget"] as number,
-    });
+    found = boundaryRun(name);
     SEARCHES.set(name, found);
   }
   return found;
@@ -1029,6 +1073,177 @@ test("a budget-cut search reports what it left unrun", async () => {
   }
 });
 
+test("a search ends before its record outgrows what a reader reads", async () => {
+  const full = await boundarySearch("full");
+  assert.ok(full.boundary !== null);
+  const whole = pythonJson(full.document(), "compact").length;
+  const limit = SEARCH_LIMIT.bytes;
+  const directory = temporary();
+  try {
+    // The search bounds its record from above: its thirteen counts may still
+    // take nine digits each, false and incomplete are a byte longer than true
+    // and violation, and the first entry of each list it filled has no comma.
+    // Every runtime stops at the same candidate.
+    SEARCH_LIMIT.bytes = whole + 13 * 9 + 2 + 3;
+    assert.equal(canonical((await boundaryRun("full")).document()), canonical(full.document()));
+    SEARCH_LIMIT.bytes = whole + 13 * 9 + 2 + 2;
+    const last = await boundaryRun("full");
+    assert.deepStrictEqual([last.candidates.length, last.boundary?.size], [8, 1]);
+    SEARCH_LIMIT.bytes = Math.floor(whole / 2);
+    const cut = await boundaryRun("full");
+    assert.ok(cut.boundary !== null);
+    // The search ran a candidate it could not record: that set and the ones
+    // after it are omitted by size, not by the budget or a stop (#62).
+    const count = cut.candidates.length;
+    assert.ok(count > 0 && count < full.candidates.length);
+    assert.equal(
+      canonical(cut.document()["candidates"]),
+      canonical((full.document()["candidates"] as unknown[]).slice(0, count)),
+    );
+    assert.deepStrictEqual([cut.complete, cut.verdict], [false, "incomplete"]);
+    assert.deepStrictEqual([cut.boundary.budget, cut.boundary.stopped], [0, 0]);
+    assert.equal(cut.boundary.size, full.boundary.attempted - count);
+    assert.equal(cut.boundary.eligible, full.boundary.eligible);
+    reportExploration(cut, directory);
+    assert.ok(readFileSync(join(directory, "explore.json")).length <= Math.floor(whole / 2));
+    const read = readExploration(join(directory, "explore.json"));
+    assert.equal(canonical(read.document()), canonical(cut.document()));
+  } finally {
+    SEARCH_LIMIT.bytes = limit;
+    rmSync(directory, { recursive: true, force: true });
+  }
+});
+
+test("every trial's varied calls are read back", async () => {
+  // Each trial's control makes one call as another agent, so the one frontier
+  // lists three varied calls: more than budget + 1 times the calls an arm may
+  // make, the bound before #62.
+  const plan = Experiment.parse({
+    apiVersion: "perturb.dev/v3alpha1",
+    name: "varied",
+    target: "probe",
+    hypothesis: "Each trial calls as another agent.",
+    trials: 3,
+    seed: 0,
+    max_calls: 1,
+    faults: [{ operation: "tell", kind: "fail" }],
+    checks: [{ kind: "max", metric: "count", limit: 0 }],
+  });
+  const found = await explore(
+    plan,
+    async (s) => {
+      await s.call("tell", async () => undefined, { agent: `a${s.number}` });
+      return { count: 0 };
+    },
+    { target: "probe", operations: { tell: "call" }, budget: 1 },
+  );
+  assert.deepStrictEqual(
+    found.varied.map((v) => [v.agent, v.trials]),
+    [
+      ["a1", 1],
+      ["a2", 1],
+      ["a3", 1],
+    ],
+  );
+  const directory = temporary();
+  try {
+    reportExploration(found, directory);
+    const read = readExploration(join(directory, "explore.json"));
+    assert.equal(canonical(read.document()["varied"]), canonical(found.document()["varied"]));
+  } finally {
+    rmSync(directory, { recursive: true, force: true });
+  }
+});
+
+/**
+ * A definition of 32 permits checks over 24 roles with 64-character names, and
+ * as many failure domains of 16 such operations: the largest definitions a
+ * reader takes.
+ */
+function permits(scope: number, hypothesis: string, domains = 0): Experiment {
+  const roles = Array.from({ length: 24 }, (_, i) => `r${String(i).padStart(2, "0")}`.padEnd(64, "x"));
+  const kinds = ["grant", "consume", "revoke"];
+  return Experiment.parse({
+    apiVersion: "perturb.dev/v3alpha1",
+    name: "permits",
+    target: "probe",
+    hypothesis,
+    trials: 1,
+    seed: 0,
+    faults: [{ operation: "tell", kind: "fail" }],
+    facts: roles.map((role) => ({ role })),
+    checks: Array.from({ length: 32 }, (_, k) => ({
+      kind: "permits",
+      ...Object.fromEntries(
+        kinds.map((kind, j) => [kind, Array.from({ length: 8 }, (_, i) => roles[(k + j * 8 + i) % 24])]),
+      ),
+      scope: ["subject", "value", "revision", "actor", "unit"].slice(0, scope),
+    })),
+    ...(domains > 0
+      ? {
+          domains: Object.fromEntries(
+            Array.from({ length: domains }, (_, i) => [
+              `d${i}`.padEnd(64, "d"),
+              Array.from({ length: 16 }, (_, j) => `o${i}${String(j).padStart(2, "0")}`.padEnd(64, "y")),
+            ]),
+          ),
+        }
+      : {}),
+  });
+}
+
+function tells(plan: Experiment, agent = "agent"): Promise<Exploration> {
+  const operations: Record<string, "call"> = { tell: "call" };
+  for (const domain of plan.domains) for (const operation of domain.operations) operations[operation] = "call";
+  return explore(
+    plan,
+    async (s) => {
+      await s.call("tell", async () => undefined, { agent });
+      return {};
+    },
+    { target: "probe", operations },
+  );
+}
+
+test("a finding past 64 KiB indented is written compact", async () => {
+  const found = await tells(permits(5, "No role uses a permit it was not granted."));
+  const finding = found.findings[0];
+  assert.ok(finding !== undefined);
+  assert.ok(pythonJson(finding.definition(), "indented").length > 65536);
+  const directory = temporary();
+  try {
+    // run reads a definition of at most 64 KiB: the finding is written so that
+    // run reads it back as the design that found the violation (#62).
+    reportExploration(found, directory);
+    const loaded = Experiment.load(join(directory, "finding-1.json"));
+    assert.equal(canonical(loaded.definition()), canonical(finding.definition()));
+  } finally {
+    rmSync(directory, { recursive: true, force: true });
+  }
+});
+
+test("a finding past 64 KiB even compact is refused", async () => {
+  // The definition fits in 65,491 bytes; its finding adds an agent, an
+  // invocation and a name suffix, and takes 65,591 even compact. Every runtime
+  // derives it, and refuses it before any file is written (#62).
+  const plan = permits(2, "h".repeat(256), 8);
+  assert.equal(pythonJson(plan.definition(), "compact").length, 65491);
+  const found = await tells(plan, "a".repeat(64));
+  assert.deepStrictEqual(
+    found.candidates.map((c) => c.verdict),
+    ["violation", "violation"],
+  );
+  const directory = temporary();
+  try {
+    assert.throws(() => reportExploration(found, join(directory, "wide")), {
+      message:
+        "Finding 1 takes 65591 bytes even compact, and run reads a definition of at most 65,536; nothing was written",
+    });
+    assert.deepStrictEqual(readdirSync(directory), []);
+  } finally {
+    rmSync(directory, { recursive: true, force: true });
+  }
+});
 test("a v1 search records no boundary", async () => {
   const plan = Experiment.load(join(ROOT, "experiments/attempts/inflight-v1.json"));
   const found = await search(plan, "fixed", { depth: 1 });

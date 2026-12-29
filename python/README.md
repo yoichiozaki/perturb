@@ -4,7 +4,7 @@
 
 Perturb runs a clean control and a fault-injected treatment for every trial of a declarative JSON experiment. It records each tool call, observed commit, injection and business mark, and checks business invariants from independent evidence such as a ledger. A missed injection or missing metric is never counted as a pass.
 
-The core has no runtime dependencies and works offline with no API key. A .NET SDK with the same contract is published separately as `Perturb`.
+The core has no runtime dependencies and works offline with no API key. The .NET SDK (`Perturb`) and the TypeScript engine (`perturb-agents` for Node.js) implement the same contract. None of the three is on a package registry yet: build them from a clone of the repository.
 
 ```python
 import asyncio

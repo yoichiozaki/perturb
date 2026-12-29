@@ -29,6 +29,7 @@ import {
   ValidationError,
   integer,
   isObject,
+  pythonJson,
   type Capability,
   type Experiment,
   type JsonObject,
@@ -37,6 +38,15 @@ import {
 export const MAX_DEPTH = 16;
 export const MAX_BUDGET = 10000;
 const MAX_KINDS = 64;
+/**
+ * The most a reader reads of a record (RECORD_LIMIT). A v3alpha1 search stops
+ * before a candidate would take its compact explore.json past it (#62); only
+ * tests lower it.
+ */
+export const SEARCH_LIMIT = { bytes: 96 * 1024 * 1024 };
+// Room for the digits of the boundary's thirteen counts, which the size a
+// search tracks takes as zeros.
+const DIGITS = 13 * 9;
 // Signals every boundary can raise; the definition's own effects follow them.
 const SIGNALS: readonly string[] = ["fail", "timeout", "response_loss"];
 /** A search enumerates fault schedules and judges each by its arms; it does not sample a failure rate (ADR 0027). */
@@ -178,8 +188,10 @@ export class Extension {
  * The space a perturb.dev/v3alpha1 search covered and what it left out:
  * eligible fault sets could act at their calls; attempted ran (passed,
  * violation, incomplete and ineffective by verdict); superset
- * contained a finding; budget or stopped were still pending when the budget or
- * a stop ended the search. incompatible counts placements where the effect
+ * contained a finding; budget, stopped or size were still pending when the
+ * budget, a stop or the size of the record ended the search: the next
+ * candidate would have taken explore.json past what a reader reads.
+ * incompatible counts placements where the effect
  * cannot act and varied the calls only some arms made. kinds, baseline,
  * extended and calls are what a reader needs to replay the search.
  */
@@ -201,13 +213,15 @@ export class Boundary {
     readonly varied: number,
     readonly budget: number,
     readonly stopped: number,
+    readonly size = 0,
   ) {}
 }
 
 /**
  * The fault sets explore ran, in order, and what they found. control is the
  * verdict of the definition's control arms, which must pass before any fault
- * runs; complete is false when the budget or a stop ended the search; varied
+ * runs; complete is false when the budget, a stop or the size of the record
+ * ended the search; varied
  * lists the calls only some trials made; boundary is the searched space in
  * perturb.dev/v3alpha1 and null in v1. baseline holds the rows of the
  * definition's control arms, the only arms of the definition that a search
@@ -264,14 +278,7 @@ export class Exploration {
       control: this.control,
       complete: this.complete,
       verdict: this.verdict,
-      candidates: this.candidates.map((c) => ({
-        faults: c.faults.map(exact),
-        verdict: c.verdict,
-        treatments: c.treatments.document(),
-        ...(v3 ? { exposures: c.exposures.map((x) => x.document()), exposed: c.exposed } : {}),
-        issues: [...c.issues],
-        evidence: c.evidence.map((row) => rowDocument(row, v3, facts)),
-      })),
+      candidates: this.candidates.map((c) => candidateDocument(c, v3, facts)),
       findings: this.candidates.flatMap((c, n) => (c.verdict === "violation" ? [n + 1] : [])),
       varied: this.varied.map((v) => v.document()),
     };
@@ -281,11 +288,31 @@ export class Exploration {
   }
 }
 
+function candidateDocument(c: Candidate, v3: boolean, facts: boolean): JsonObject {
+  return {
+    faults: c.faults.map(exact),
+    verdict: c.verdict,
+    treatments: c.treatments.document(),
+    ...(v3 ? { exposures: c.exposures.map((x) => x.document()), exposed: c.exposed } : {}),
+    issues: [...c.issues],
+    evidence: c.evidence.map((row) => rowDocument(row, v3, facts)),
+  };
+}
+
+function extensionDocument(x: Extension, facts: boolean): JsonObject {
+  return { after: x.after, rows: x.rows.map((row) => rowDocument(row, true, facts)) };
+}
+
+/** The bytes part takes in a compact explore.json, with the comma before it; every SDK writes only ASCII. */
+function sizeOf(part: unknown): number {
+  return pythonJson(part, "compact").length + 1;
+}
+
 function boundaryDocument(b: Boundary, facts: boolean): JsonObject {
   return {
     kinds: [...b.kinds],
     baseline: b.baseline.map((row) => rowDocument(row, true, facts)),
-    extended: b.extended.map((x) => ({ after: x.after, rows: x.rows.map((row) => rowDocument(row, true, facts)) })),
+    extended: b.extended.map((x) => extensionDocument(x, facts)),
     calls: b.calls.map((c) => c.document()),
     eligible: b.eligible,
     attempted: b.attempted,
@@ -300,6 +327,7 @@ function boundaryDocument(b: Boundary, facts: boolean): JsonObject {
       varied: b.varied,
       budget: b.budget,
       stopped: b.stopped,
+      size: b.size,
     },
   };
 }
@@ -377,7 +405,7 @@ export function failed(row: Trial, size: number, blockers: ReadonlySet<string>):
   );
 }
 
-function treatmentsOf(rows: readonly Trial[], size: number, blockers: ReadonlySet<string>): Treatments {
+export function treatmentsOf(rows: readonly Trial[], size: number, blockers: ReadonlySet<string>): Treatments {
   const treated = rows.filter((row) => row.arm === "treatment");
   return new Treatments(
     treated.filter((row) => row.outcome === "Passed").length,
@@ -748,6 +776,7 @@ export function boundaryOf(
   varied: number,
   budget: number,
   stopped: number,
+  size = 0,
 ): Boundary {
   const count = (verdict: CandidateVerdict): number => candidates.filter((c) => c.verdict === verdict).length;
   return new Boundary(
@@ -755,7 +784,7 @@ export function boundaryOf(
     baseline,
     extended,
     calls,
-    candidates.length + search.superset + budget + stopped,
+    candidates.length + search.superset + budget + stopped + size,
     candidates.length,
     count("passed"),
     count("violation"),
@@ -767,6 +796,7 @@ export function boundaryOf(
     varied,
     budget,
     stopped,
+    size,
   );
 }
 
@@ -801,7 +831,10 @@ function keys(value: unknown): string[] {
  * candidate that passes is extended, up to depth faults, by the calls every
  * one of its treatments made after its last injection. Calls that only some
  * arms made are recorded in varied instead. At most budget candidates run;
- * supersets of a violation are skipped.
+ * supersets of a violation are skipped. A perturb.dev/v3alpha1 search also
+ * ends before it records a candidate that would take its compact explore.json
+ * past RECORD_LIMIT, which a reader reads at most; that candidate and the sets
+ * after it are omitted by size.
  */
 export async function explore(plan: Experiment, scenario: Scenario, options: ExploreOptions): Promise<Exploration> {
   const depth = bounded("depth", options.depth ?? 2, MAX_DEPTH);
@@ -850,18 +883,43 @@ export async function explore(plan: Experiment, scenario: Scenario, options: Exp
   const calls: SearchedCall[] = [];
   const extended: Extension[] = [];
 
-  const extend = (after: number, prefix: readonly Fault[], from: readonly ArmFacts[]): void => {
+  const frontier = (after: number, from: readonly ArmFacts[]): [Site[], SearchedCall[], VariedCall[]] => {
     const [every, some] = sites(from, operations);
-    varied.push(...some.map(([s, n]) => new VariedCall(after, s.operation, s.agent, s.invocation, n)));
-    calls.push(...every.map((s) => searched(after, s)));
+    return [
+      every,
+      every.map((s) => searched(after, s)),
+      some.map(([s, n]) => new VariedCall(after, s.operation, s.agent, s.invocation, n)),
+    ];
+  };
+  const parts = (found: readonly SearchedCall[], others: readonly VariedCall[]): number =>
+    found.reduce((total, c) => total + sizeOf(c.document()), 0) +
+    others.reduce((total, v) => total + sizeOf(v.document()), 0);
+  const extend = (prefix: readonly Fault[], every: Site[], found: SearchedCall[], others: VariedCall[]): void => {
+    varied.push(...others);
+    calls.push(...found);
     if (every.length > 0) search.add(prefix, every);
   };
 
   const blocked = blockers(plan);
+  const facts = plan.facts.length > 0;
   const candidates: Candidate[] = [];
   let complete = control === "passed";
-  if (complete) extend(0, [], controls);
+  // The compact explore.json the search has recorded so far, with its counts
+  // at their widest: a v3alpha1 search stops before a candidate would take it
+  // past what a reader reads (#62).
+  let used = 0;
+  if (v3) {
+    const empty = boundaryOf(kinds, baseline, [], [], [], new Search([]), 0, 0, 0);
+    const skeleton = new Exploration(plan, variant, depth, budget, control, [], false, [], empty);
+    used = sizeOf(skeleton.document()) - 1 + DIGITS;
+  }
+  if (complete) {
+    const [every, found, others] = frontier(0, controls);
+    used += parts(found, others);
+    extend([], every, found, others);
+  }
   let pending = 0;
+  let sized = false;
   for (let faults = search.next(); faults !== null; faults = search.next()) {
     if (candidates.length >= budget || killed() || stop()) {
       complete = false;
@@ -879,32 +937,67 @@ export async function explore(plan: Experiment, scenario: Scenario, options: Exp
             ? "ineffective"
             : "incomplete";
     const issues = [...new Set(rows.filter((row) => row.outcome !== "Passed").flatMap((row) => row.issues))];
-    candidates.push(
-      new Candidate(
-        faults,
-        verdict,
-        issues,
-        evidenceOf(verdict, rows, faults.length, blocked),
-        treatments,
-        v3 ? exposures(rows, faults.length) : [],
-        v3 ? exposedCount(rows, faults.length) : 0,
-      ),
+    const candidate = new Candidate(
+      faults,
+      verdict,
+      issues,
+      evidenceOf(verdict, rows, faults.length, blocked),
+      treatments,
+      v3 ? exposures(rows, faults.length) : [],
+      v3 ? exposedCount(rows, faults.length) : 0,
     );
-    search.ran(faults, verdict);
-    if (verdict === "passed" && faults.length < depth) {
-      extend(
-        candidates.length,
-        faults,
-        ran.filter(([row]) => row.arm === "treatment"),
-      );
-      if (v3 && plan.trials > 1) {
-        extended.push(new Extension(candidates.length, rows.filter((row) => row.trial > 1)));
+    const number = candidates.length + 1;
+    const grows = verdict === "passed" && faults.length < depth;
+    const [every, found, others] = grows
+      ? frontier(
+          number,
+          ran.filter(([row]) => row.arm === "treatment"),
+        )
+      : [[], [], []];
+    const later =
+      grows && v3 && plan.trials > 1
+        ? new Extension(
+            number,
+            rows.filter((row) => row.trial > 1),
+          )
+        : null;
+    if (v3) {
+      const added =
+        sizeOf(candidateDocument(candidate, true, facts)) +
+        (verdict === "violation" ? sizeOf(number) : 0) +
+        parts(found, others) +
+        (later !== null ? sizeOf(extensionDocument(later, facts)) : 0);
+      if (used + added > SEARCH_LIMIT.bytes) {
+        // The candidate ran but is not recorded: it is the first of the sets
+        // the search leaves pending.
+        complete = false;
+        sized = true;
+        pending = search.drain(faults);
+        break;
       }
+      used += added;
+    }
+    candidates.push(candidate);
+    search.ran(faults, verdict);
+    if (grows) {
+      extend(faults, every, found, others);
+      if (later !== null) extended.push(later);
     }
   }
   const over = candidates.length >= budget;
   const boundary = v3
-    ? boundaryOf(kinds, baseline, extended, calls, candidates, search, varied.length, over ? pending : 0, over ? 0 : pending)
+    ? boundaryOf(
+        kinds,
+        baseline,
+        extended,
+        calls,
+        candidates,
+        search,
+        varied.length,
+        over ? pending : 0,
+        over || sized ? 0 : pending,
+        sized ? pending : 0,
+      )
     : null;
   return new Exploration(plan, variant, depth, budget, control, candidates, complete, varied, boundary, baseline);
 }

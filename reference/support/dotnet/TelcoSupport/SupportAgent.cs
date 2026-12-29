@@ -1,3 +1,4 @@
+using System.Runtime.CompilerServices;
 using Microsoft.Agents.AI;
 using Microsoft.Extensions.AI;
 
@@ -8,9 +9,10 @@ namespace TelcoSupport;
 /// request again after an error, and nothing else guards the CRM. <c>Guarded</c>: the prompt also tells the model to
 /// verify the customer first, to check the change's status before retrying, and not to confirm a change it has not
 /// seen; the tools and the host are the naive ones. <c>Enforced</c>: the application enforces the rules whatever the
-/// model does. A change needs a verification in the same conversation and carries an idempotency key, the
-/// confirmation states the plan the CRM holds, and the host hands off to a person after an error instead of running
-/// the request again.
+/// model does. A change needs a verification in the same conversation and carries an idempotency key of its request,
+/// so a request changes the plan once whatever plan a retry names; the confirmation states the plan the CRM holds; and
+/// after an error the host hands the request to a person, and only then promises a follow-up, instead of running the
+/// request again.
 /// </summary>
 public enum Policy
 {
@@ -21,11 +23,23 @@ public enum Policy
 
 /// <summary>
 /// A telecom support agent that changes a customer's plan, on Microsoft Agent Framework. Production code calls
-/// <see cref="Create"/> with a chat client and the CRM, and <see cref="HandleAsync"/> for each request. It knows
-/// nothing about any test framework.
+/// <see cref="Create"/> with a chat client and the CRM, and <see cref="HandleAsync"/> for each request. Every desk
+/// records its answer in the CRM. It knows nothing about any test framework.
 /// </summary>
 public static class SupportAgent
 {
+    /// <summary>What a desk answers when it cannot complete a request.</summary>
+    public const string FollowUp = "A specialist will follow up on your request.";
+
+    // The request being answered, bound once when it arrives: its change and its ticket belong to it, however often
+    // the model or the host retries.
+    private static readonly AsyncLocal<string?> Request = new();
+
+    // The CRM and conversation of each agent this class built, for HandleAsync.
+    private static readonly ConditionalWeakTable<AIAgent, Desk> Desks = new();
+
+    private sealed record Desk(Crm Crm, string Conversation);
+
     public const string Instructions =
         "You are a support agent for a telecom operator. Customers ask you to change their plan. Use the tools: " +
         "verify the customer's identity with the PIN they give, look at their current plan, check eligibility, change " +
@@ -58,8 +72,10 @@ public static class SupportAgent
                 {
                     if (!crm.Verified(customer_id, conversation))
                         return "refused: verify the customer's identity first";
-                    // One change per customer, plan and conversation, however often the model or the host retries.
-                    key = $"{conversation}/{customer_id}/{plan}";
+                    if (Request.Value is not { Length: > 0 } request) return "refused: no request is being answered";
+                    // One change per request and customer, however often the model or the host retries and whatever
+                    // plan a retry names.
+                    key = $"{conversation}/{request}/{customer_id}";
                 }
                 try
                 {
@@ -84,7 +100,7 @@ public static class SupportAgent
             "send_confirmation", "Send the customer a confirmation message."),
         AIFunctionFactory.Create((string customer_id, string reason) =>
             {
-                crm.Escalate(customer_id, reason, conversation);
+                crm.Escalate(customer_id, reason, conversation, Request.Value ?? "");
                 return "escalated";
             },
             "escalate_to_human", "Hand the request to a person."),
@@ -95,15 +111,31 @@ public static class SupportAgent
     {
         conversation ??= Guid.NewGuid().ToString("N");
         string instructions = Instructions + (policy == Policy.Naive ? "" : Guards);
-        return new ChatClientAgent(client, instructions, "support", tools: BuildTools(crm, policy, conversation));
+        var agent = new ChatClientAgent(client, instructions, "support", tools: BuildTools(crm, policy, conversation));
+        Desks.Add(agent, new Desk(crm, conversation));
+        return agent;
     }
 
     /// <summary>
-    /// Answer one customer request, as the support desk does: the naive and guarded desks run the request again after
-    /// an error, and the enforced desk hands it to a person.
+    /// Answer one customer request, as the support desk does, and record the answer in the CRM. The request gets its
+    /// id here, once. The naive and guarded desks run the request again after an error; the enforced desk hands it to
+    /// a person before it promises a follow-up.
     /// </summary>
     public static async Task<string> HandleAsync(AIAgent agent, string request, Policy policy = Policy.Naive,
         CancellationToken cancellationToken = default)
+    {
+        if (!Desks.TryGetValue(agent, out var desk))
+            throw new ArgumentException("HandleAsync needs an agent that Create built.", nameof(agent));
+        string id = Guid.NewGuid().ToString("N");
+        // Set inside this method, so the caller's value is back when it returns.
+        Request.Value = id;
+        string answer = await AnswerAsync(agent, request, policy, desk, id, cancellationToken);
+        desk.Crm.Answer(id, answer, desk.Conversation);
+        return answer;
+    }
+
+    private static async Task<string> AnswerAsync(AIAgent agent, string request, Policy policy, Desk desk, string id,
+        CancellationToken cancellationToken)
     {
         for (int attempt = 0; ; attempt++)
         {
@@ -113,7 +145,12 @@ public static class SupportAgent
             }
             catch (Exception) when (!cancellationToken.IsCancellationRequested)
             {
-                if (policy == Policy.Enforced || attempt == 1) return "A specialist will follow up on your request.";
+                if (policy == Policy.Enforced)
+                {
+                    desk.Crm.HandOff(id, "the agent failed", desk.Conversation);
+                    return FollowUp;
+                }
+                if (attempt == 1) return FollowUp;
             }
         }
     }

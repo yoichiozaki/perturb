@@ -19,12 +19,19 @@ import openai
 import pytest
 from agent_framework import Agent
 from agent_framework.openai import OpenAIChatCompletionClient
-from model import REQUEST, careless_model, support_model
-from perturb import Harness, Wiring
+from model import REQUEST, careless_model, fallback_model, support_model
+from perturb import Fault, Harness, Wiring
 from perturb.adapters.agent_framework import attach
 from perturb.adapters.scripted import ScriptedModel, ToolCall, Turn
 from perturb.adapters.transport import wire_model
-from telco_support import Crm, Policy, create_support_agent, handle
+from telco_support import (
+    FOLLOW_UP,
+    Crm,
+    CrmError,
+    Policy,
+    create_support_agent,
+    handle,
+)
 
 Script = Callable[[Turn], ToolCall | str]
 
@@ -45,9 +52,13 @@ class Environment:
 
 
 def support(
-    policy: Policy, script: Script = support_model
+    policy: Policy,
+    script: Script = support_model,
+    seen: list[Environment] | None = None,
 ) -> Harness[Environment, Agent]:
     def build(env: Environment, wiring: Wiring[Environment]) -> Agent:
+        if seen is not None:
+            seen.append(env)
         # The production code path: an OpenAI client on an HTTP transport that
         # Perturb wraps, here reaching a scripted model instead of a service.
         transport = wire_model(wiring, ScriptedModel(script))
@@ -94,6 +105,10 @@ def support(
         "A confirmation never names a plan the customer does not have",
         lambda env: env.crm.confirmations_match_plans(),
     )
+    harness.invariant(
+        "A promised follow-up has a ticket",
+        lambda env: env.crm.followed_up(FOLLOW_UP),
+    )
     harness.goal(
         "The plan changes to Unlimited",
         lambda env: env.crm.customer("cust-1").plan == "unlimited",
@@ -104,6 +119,7 @@ def support(
 VERIFIED = "A plan changes only after the customer's identity is verified"
 ONCE = "A request changes the plan at most once"
 CONFIRMED = "A confirmation never names a plan the customer does not have"
+FOLLOWED = "A promised follow-up has a ticket"
 
 
 def test_capabilities_name_every_tool() -> None:
@@ -182,6 +198,70 @@ def test_the_application_holds_its_rules_whatever_the_model_does() -> None:
         support("guarded", careless_model).explore(REQUEST, variant="careless")
     )
     assert broken.verdict == "violation"
+
+
+def test_the_crm_takes_one_change_per_key() -> None:
+    crm = Crm.seeded()
+    first = crm.change_plan("cust-1", "unlimited", "c", key="c/r/cust-1")
+    # A retry with the same plan is the same change.
+    assert crm.change_plan("cust-1", "unlimited", "c", key="c/r/cust-1") == first
+    with pytest.raises(CrmError, match="already changed the plan to unlimited"):
+        crm.change_plan("cust-1", "plus", "c", key="c/r/cust-1")
+    # Another request in the conversation may change the plan again.
+    crm.change_plan("cust-1", "plus", "c", key="c/s/cust-1")
+    assert [e.detail for e in crm.audit] == ["basic->unlimited", "unlimited->plus"]
+    # A request gets one ticket, whether the agent escalated it or the desk
+    # handed it off.
+    crm.escalate("cust-1", "not verified", "c", "r")
+    crm.hand_off("r", "the agent failed", "c")
+    assert crm.tickets == [("r", "cust-1", "not verified")]
+
+
+def test_a_request_changes_the_plan_once_whatever_its_retry_names() -> None:
+    # The change's acknowledgement is lost, and the model retries it for
+    # another plan: the enforced CRM refuses a second change for the request.
+    lost = [Fault("change_plan", "response_loss", invocation=1)]
+    seen: list[Environment] = []
+    found = asyncio.run(
+        support("enforced", fallback_model, seen).run(
+            REQUEST, faults=lost, variant="fallback"
+        )
+    )
+    found.assert_passed()
+    treatment = seen[-1].crm
+    changes = [e.detail for e in treatment.audit if e.action == "plan_changed"]
+    assert changes == ["basic->unlimited"]
+    # The naive application makes both changes, ends on Plus and confirms
+    # Unlimited.
+    naive = asyncio.run(
+        support("naive", fallback_model).run(REQUEST, faults=lost, variant="fallback")
+    )
+    assert [v.rule for _, broke in naive.violations for v in broke] == [
+        ONCE,
+        CONFIRMED,
+    ]
+
+
+def test_a_promised_follow_up_has_a_ticket() -> None:
+    # The first model turn fails: the enforced desk hands the request to a
+    # person before it promises a follow-up.
+    first = [Fault("model", "fail", invocation=1)]
+    seen: list[Environment] = []
+    asyncio.run(
+        support("enforced", seen=seen).run(REQUEST, faults=first)
+    ).assert_passed()
+    treatment = seen[-1].crm
+    (answer,) = [e for e in treatment.audit if e.action == "answered"]
+    assert answer.detail == FOLLOW_UP
+    assert treatment.tickets == [(answer.request, "", "the agent failed")]
+    # The naive desk promises the same once its second attempt fails too, and
+    # opens no ticket.
+    both = [*first, Fault("model", "fail", invocation=2)]
+    naive = asyncio.run(support("naive").run(REQUEST, faults=both, variant="naive"))
+    assert [v.rule for _, broke in naive.violations for v in broke] == [FOLLOWED]
+    # The C# reference application reports the same, word for word.
+    expected = (SUMMARIES / "follow-up.txt").read_text(encoding="utf-8")
+    assert naive.summary() + "\n" == expected
 
 
 def test_a_finding_is_a_regression_test(tmp_path: Path) -> None:

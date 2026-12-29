@@ -11,7 +11,6 @@ shards together run each mutation once.
 """
 
 import argparse
-import json
 import os
 import shutil
 import subprocess
@@ -166,31 +165,44 @@ SHARED = [
 ]
 
 
-def _oracle_tests():
-    """The C# tests check_dotnet selects: 782 written by hand (5 of them
-    A2AWireTests, 5 McpWireTests, 41 HarnessTests, 13 SearchComparisonTests,
-    2 EscapeTests, 13 ClaimTests and 5 ArgumentTests, and 17 StatisticsTests
-    rows of Python floats) or read from the other vector files, such as the 32
-    cases of claims.json, the 41 of arguments.json and the 15 of rule-ids.json,
-    plus A2AWireTests'
-    case per A2A request, McpWireTests' case per MCP request, and ScriptTests'
-    record per case, refusal per forgery and refund golden trace. dotnet test
-    --list-tests shows a theory whose rows xUnit cannot serialize as one test,
-    so count the rows of a trx file instead."""
-    cases = json.loads((ROOT / "conformance/oracle.json").read_bytes())["cases"]
-    a2a = json.loads((ROOT / "conformance/a2a-wire.json").read_bytes())["cases"]
-    mcp = json.loads((ROOT / "conformance/mcp-wire.json").read_bytes())["cases"]
-    return (
-        782
-        + len(a2a)
-        + len(mcp)
-        + len(cases)
-        + sum(len(c["forgeries"]) for c in cases)
-        + 1
+# The C# tests that check_dotnet runs for each mutant of the core.
+ORACLE = "|".join(
+    f"FullyQualifiedName~{name}"
+    for name in (
+        "RefundReconcilesAnActualLostAcknowledgement",
+        "WrongPredicateFailsOnlySupportAndQueueDriftFailsOnlyPair",
+        "GlobalApprovalAndOnePostingCannotDistinguishWrongSubject",
+        "AttemptTests",
+        "PhaseTests",
+        "PortTests",
+        "BoundaryTests",
+        "FactsTests",
+        "SamplingTests",
+        "OutageTests",
+        "ProfileTests",
+        "StatisticsTests",
+        "ScriptTests",
+        "A2AWireTests",
+        "McpWireTests",
+        "Perturb.Tests.HarnessTests",
+        "SearchComparisonTests",
+        "EscapeTests",
+        "LatchedTests",
+        "CancellationTests",
+        "ClaimTests",
+        "ArgumentTests",
     )
+)
 
 
-ORACLE_TESTS = _oracle_tests()
+def _unselected(trx, selection):
+    """The terms of a dotnet test filter (``FullyQualifiedName~X|...``) that
+    selected no test of a TRX file: a renamed class or method would otherwise
+    leave its rules without the tests that catch their mutants."""
+    methods = ET.parse(trx).findall(".//{*}UnitTest/{*}TestMethod")
+    names = [f"{m.get('className')}.{m.get('name')}" for m in methods]
+    terms = [t.removeprefix("FullyQualifiedName~") for t in selection.split("|")]
+    return [t for t in terms if not any(t in name for name in names)]
 
 
 def _failures(trx):
@@ -388,11 +400,10 @@ def check():
             "arms = candidates[n - 1].evidence",
         ),
         ("reporting.py", "_Facts(e.gather, ", "_Facts(False, "),
-        (
-            "reporting.py",
-            'raise ValueError("A candidate\'s exposures must be the ones its arms show")',
-            "pass",
-        ),
+        # Not "A candidate's exposures must be the ones its arms show": only a
+        # candidate that passed every trial is extended, so since #62 it was
+        # exposed in every trial and every fault applied in each; the replay
+        # refuses an arm that shows otherwise. The mutant is equivalent.
         # Fact checks (ADR 0026): an excess fails while the history is open and
         # names the first fact of its group; only a complete seal closes; a
         # revoke withdraws every permit; a use no permit covers is open until
@@ -1088,6 +1099,14 @@ def check():
             "key=lambda path: path.name,",
             'key=lambda path: path.name.encode("utf-16-be"),',
         ),
+        # Python 3.11, 3.13 and later quote the choices (ADR 0049). The color and
+        # suggestions of Python 3.14 and 3.15 have no control here, because this
+        # gate runs Python 3.12; the version jobs fail without them.
+        (
+            "cli.py",
+            'choices = ", ".join(map(str, action.choices))',
+            'choices = ", ".join(map(repr, action.choices))',
+        ),
         # The attach harness reproduces only the rules it states, follows the
         # identity of every environment and agent, names the call of each
         # injection and lowers only ASCII letters in a rule id (#59).
@@ -1119,6 +1138,130 @@ def check():
             "harness.py",
             "            owner = calls.get(event.call, last)",
             "            owner = last",
+        ),
+        # The reader binds a deferral's witness to after its call's injections,
+        # a call's deferrals to one exposure, a response_loss to its commit's
+        # time, a delay past the clock's limit to an abort, a committed check to
+        # a write and the proposal's facts to its calls (#61).
+        (
+            "reporting.py",
+            "    if quiet:\n        raise ValueError(",
+            "    if False:\n        raise ValueError(",
+        ),
+        (
+            "reporting.py",
+            'quiet &= {own, current} if event.kind == "mark" and pending else {own}',
+            "quiet &= {own}",
+        ),
+        (
+            "reporting.py",
+            "if holds.setdefault(source.seq, event.exposure) != event.exposure:",
+            "if False:",
+        ),
+        (
+            "reporting.py",
+            "if owed is not None and timed and event.time != committed_at:",
+            "if False:",
+        ),
+        (
+            "reporting.py",
+            'floor > CLOCK_LIMIT and row.issues != ("aborted",):',
+            "False:",
+        ),
+        (
+            "reporting.py",
+            'e.kind in ("commit", "unknown")\n                and profiled',
+            'e.kind == "commit"\n                and profiled',
+        ),
+        (
+            "reporting.py",
+            '    writes |= {str(c.operation) for c in plan.checks if c.kind == "committed"}\n',
+            "",
+        ),
+        (
+            "model.py",
+            ' | {\n            str(c.operation) for c in checks if c.kind == "committed"\n        }',
+            "",
+        ),
+        (
+            "semantics.py",
+            "f.anchor != delivery for f in facts if f.role in _PROPOSAL_WIRE",
+            "False for f in facts",
+        ),
+        (
+            "semantics.py",
+            "if facts[dispatches[0] - 1].anchor >= owner:",
+            "if False:",
+        ),
+        (
+            "semantic_proposal.py",
+            "        if any(i < seen for i in dispatches + postings",
+            "        if any(f.anchor != (1 if control is None else 2) for _, f in wire)"
+            " or any(i < seen for i in dispatches + postings",
+        ),
+        # A candidate's exposed treatments include every one that passed or
+        # failed and none that missed; an issue names a check or rule the
+        # candidate has; the first trial's issues come first and one trial's
+        # are all of them; each trial can vary each call; a search stops
+        # before its record outgrows what a reader reads, and says so; a
+        # finding is compact when indented would not fit, and refused when
+        # even compact would not (#62).
+        (
+            "reporting.py",
+            "treatments.passed + treatments.failed > exposed\n        or ",
+            "",
+        ),
+        ("reporting.py", "\n        or exposed + treatments.missed > trials", ""),
+        (
+            "reporting.py",
+            "return m[1] is None or (len(m[2]) <= 2 and int(m[2]) <= bound)",
+            "return True",
+        ),
+        (
+            "reporting.py",
+            "(evidence and evidence[0].trial == 1 and issues[: len(first)] != first) or (",
+            "False or (",
+        ),
+        (
+            "reporting.py",
+            "            issues != first\n            or treatments",
+            "            treatments",
+        ),
+        (
+            "reporting.py",
+            "(1 + len(extended)) * plan.trials * plan.max_calls",
+            "(1 + len(extended)) * plan.max_calls",
+        ),
+        (
+            "reporting.py",
+            "sized = not over and type(stated) is int and stated > 0",
+            "sized = False",
+        ),
+        (
+            "exploration.py",
+            "            if used + added > RECORD_LIMIT:",
+            "            if False:",
+        ),
+        (
+            "exploration.py",
+            "used = _size(skeleton.document()) - 1 + _DIGITS",
+            "used = _size(skeleton.document()) - 1",
+        ),
+        (
+            "reporting.py",
+            'if len(indented) + indented.count("\\n") * (len(os.linesep) - 1) <= 65536:',
+            "if True:",
+        ),
+        ("reporting.py", "    if len(compact) > 65536:", "    if False:"),
+        (
+            "cli.py",
+            "sized = found.boundary is not None and found.boundary.size > 0",
+            "sized = False",
+        ),
+        (
+            "cli.py",
+            '+ (f", {b.size} past the size limit" if b.size else "")',
+            '+ ""',
         ),
         *(python for _, python, _ in SHARED),
     ]
@@ -1902,10 +2045,12 @@ CHAT_DOTNET = [
 ]
 
 
-def _check_extensions(name, selected, controls):
-    """Each control, a path under dotnet/ with the text to replace, must fail the
-    tests of Perturb.Extensions.AI.Tests that ``selected`` filters, in a scratch
-    copy."""
+def _check_extensions(
+    name, selected, controls, tests="dotnet/Perturb.Extensions.AI.Tests", base="dotnet"
+):
+    """Each control, a path under ``base`` with the text to replace, must fail the
+    tests of ``tests`` (by default Perturb.Extensions.AI.Tests) that ``selected``
+    filters, in a scratch copy that also holds the reference application."""
 
     @contextmanager
     def worker() -> Iterator[Callable[[Any], str]]:
@@ -1920,6 +2065,12 @@ def _check_extensions(name, selected, controls):
                 ignore=shutil.ignore_patterns("bin", "obj", "TestResults"),
             )
             shutil.copytree(ROOT / "experiments", root / "experiments")
+            for folder in ("reference/support/dotnet", "reference/support/expected"):
+                shutil.copytree(
+                    ROOT / folder,
+                    root / folder,
+                    ignore=shutil.ignore_patterns("bin", "obj", "TestResults"),
+                )
             # Perturb.csproj embeds the Python package's report pages.
             for folder, pattern in (
                 ("conformance", "*.json"),
@@ -1928,8 +2079,8 @@ def _check_extensions(name, selected, controls):
                 (root / folder).mkdir(parents=True)
                 for path in sorted((ROOT / folder).glob(pattern)):
                     shutil.copyfile(path, root / folder / path.name)
-            tests = root / "dotnet/Perturb.Extensions.AI.Tests"
-            subprocess.run(["dotnet", "restore", tests, "--locked-mode"], check=True)
+            project = root / tests
+            subprocess.run(["dotnet", "restore", project, "--locked-mode"], check=True)
 
             def verify():
                 trx = root / "controls.trx"
@@ -1938,7 +2089,7 @@ def _check_extensions(name, selected, controls):
                     [
                         "dotnet",
                         "test",
-                        tests,
+                        project,
                         "--no-restore",
                         "-c",
                         "Release",
@@ -1961,10 +2112,12 @@ def _check_extensions(name, selected, controls):
                 code,
                 _failures(root / "controls.trx"),
             )
+            unselected = _unselected(root / "controls.trx", selected)
+            assert not unselected, unselected
 
             def trial(case):
                 file, old, new = case
-                path = root / "dotnet" / file
+                path = root / base / file
                 content = path.read_text(encoding="utf-8")
                 assert content.count(old) == 1, old
                 path.write_text(content.replace(old, new), encoding="utf-8")
@@ -2011,6 +2164,160 @@ def check_chat_dotnet():
         "C# chat wiring",
         "FullyQualifiedName~Perturb.Extensions.AI.Tests.HarnessTests",
         CHAT_DOTNET,
+    )
+
+
+# Reference application A (#65): a request changes the plan once whatever plan
+# its retry names, a request gets one ticket, and the desk records its answer
+# and hands a failed request to a person before it promises a follow-up.
+# Caught by the reference tests of each language.
+REFERENCE_PYTHON = [
+    (
+        "telco_support/agent.py",
+        'key = f"{conversation}/{request}/{customer_id}"',
+        'key = f"{conversation}/{request}/{customer_id}/{plan}"',
+    ),
+    (
+        "telco_support/agent.py",
+        "    bound = _request.set(request_id)\n",
+        '    bound = _request.set("")\n',
+    ),
+    (
+        "telco_support/agent.py",
+        '                desk.crm.hand_off(request_id, "the agent failed", desk.conversation)\n',
+        "",
+    ),
+    (
+        "telco_support/agent.py",
+        "    desk.crm.answer(request_id, answer, desk.conversation)\n",
+        "",
+    ),
+    (
+        "telco_support/crm.py",
+        "            if planned != plan:\n",
+        "            if False:\n",
+    ),
+    (
+        "telco_support/crm.py",
+        "        if any(t[0] == request for t in self.tickets):\n            return\n",
+        "",
+    ),
+    (
+        "telco_support/crm.py",
+        'if e.action == "answered" and e.detail == promise',
+        'if e.action == "answered" and e.detail != promise',
+    ),
+]
+REFERENCE_DOTNET = [
+    (
+        "TelcoSupport/SupportAgent.cs",
+        'key = $"{conversation}/{request}/{customer_id}";',
+        'key = $"{conversation}/{request}/{customer_id}/{plan}";',
+    ),
+    ("TelcoSupport/SupportAgent.cs", "        Request.Value = id;\n", ""),
+    (
+        "TelcoSupport/SupportAgent.cs",
+        '                    desk.Crm.HandOff(id, "the agent failed", desk.Conversation);\n',
+        "",
+    ),
+    (
+        "TelcoSupport/SupportAgent.cs",
+        "        desk.Crm.Answer(id, answer, desk.Conversation);\n",
+        "",
+    ),
+    (
+        "TelcoSupport/Crm.cs",
+        "            if (made.Plan != plan)\n",
+        "            if (false)\n",
+    ),
+    (
+        "TelcoSupport/Crm.cs",
+        "        if (Tickets.Any(t => t.Request == request)) return;\n",
+        "",
+    ),
+    (
+        "TelcoSupport/Crm.cs",
+        'e.Action == "answered" && e.Detail == promise',
+        'e.Action == "answered" && e.Detail != promise',
+    ),
+]
+REFERENCE_TESTS = "one_change_per_key or whatever_its_retry_names or promised_follow_up"
+
+
+def check_reference_python(python):
+    """Each control of REFERENCE_PYTHON must fail the reference application's
+    tests that REFERENCE_TESTS selects, run by ``python``, an interpreter with
+    the agents' locked stack, on a scratch copy of the application."""
+
+    def caught(result):
+        return result.returncode == 1 and b" failed" in result.stdout
+
+    @contextmanager
+    def worker() -> Iterator[Callable[[Any], str]]:
+        with TemporaryDirectory() as scratch:
+            root = Path(scratch).resolve()
+            for folder in ("python", "expected"):
+                shutil.copytree(
+                    ROOT / "reference/support" / folder,
+                    root / folder,
+                    ignore=shutil.ignore_patterns("__pycache__"),
+                )
+            shutil.copy(ROOT / "conformance/loopback.py", root)
+            paths = [root / "python", root / "python/tests", root, ROOT / "python"]
+            env = {**os.environ, "PYTHONPATH": os.pathsep.join(map(str, paths))}
+
+            def verify(*options):
+                return subprocess.run(
+                    [
+                        python,
+                        "-B",
+                        "-m",
+                        "pytest",
+                        "-q",
+                        *PYTEST,
+                        "--rootdir",
+                        str(root / "python"),
+                        str(root / "python/tests"),
+                        "-k",
+                        REFERENCE_TESTS,
+                        *options,
+                    ],
+                    cwd=root,
+                    env=env,
+                    capture_output=True,
+                    timeout=300,
+                )
+
+            baseline = verify()
+            assert baseline.returncode == 0, baseline.stdout
+
+            def trial(case):
+                file, old, new = case
+                path = root / "python" / file
+                content = path.read_text(encoding="utf-8")
+                assert content.count(old) == 1, old
+                path.write_text(content.replace(old, new), encoding="utf-8")
+                result = _caught(verify, caught)
+                assert caught(result), (old, result.stdout)
+                path.write_text(content, encoding="utf-8")
+                return old
+
+            yield trial
+
+    _mutate("Python reference application", REFERENCE_PYTHON, worker)
+
+
+def check_reference_dotnet():
+    """Each control of REFERENCE_DOTNET must fail the C# reference tests that
+    match REFERENCE_TESTS."""
+    _check_extensions(
+        "C# reference application",
+        "FullyQualifiedName~TheCrmTakesOneChangePerKey"
+        "|FullyQualifiedName~ARequestChangesThePlanOnceWhateverItsRetryNames"
+        "|FullyQualifiedName~APromisedFollowUpHasATicket",
+        REFERENCE_DOTNET,
+        tests="reference/support/dotnet/TelcoSupport.Tests",
+        base="reference/support/dotnet",
     )
 
 
@@ -2166,11 +2473,7 @@ def check_dotnet():
             "new CallFacts(e.Gather == true,",
             "new CallFacts(false,",
         ),
-        (
-            "ExplorationReader.cs",
-            'throw new FormatException("A candidate\'s exposures must be the ones its arms show.");',
-            "{ }",
-        ),
+        # Not the arms' exposures, which are equivalent as in the Python cases.
         # Fact checks (ADR 0026), as in the Python cases.
         (
             "Obligations.cs",
@@ -3166,7 +3469,7 @@ def check_dotnet():
         ),
         (
             "../Perturb.Cli/Program.cs",
-            'if (args[0] != "run" || !options.Contains("--dry-run")) Reports.Claim(directory, "report");',
+            'if (command != "run" || !options.DryRun) Reports.Claim(directory, "report");',
             "",
         ),
         (
@@ -3270,6 +3573,12 @@ def check_dotnet():
             "../Perturb.Cli/Program.cs",
             'if (command == "--version")',
             'if (command == "--versions")',
+        ),
+        # The messages of an invalid choice (ADR 0049).
+        (
+            "../Perturb.Cli/Program.cs",
+            '(choose from {string.Join(", ", Names)})',
+            '(choose from {string.Join(",", Names)})',
         ),
         (
             "../Perturb.Cli/Program.cs",
@@ -3408,13 +3717,147 @@ def check_dotnet():
             "var owner = e.Call is { } call && calls.TryGetValue(call, out var named) ? named : last;",
             "var owner = last;",
         ),
+        # The reader binds a deferral's witness to after its call's injections,
+        # a call's deferrals to one exposure, a response_loss to its commit's
+        # time, a delay past the clock's limit to an abort, a committed check to
+        # a write and the proposal's facts to its calls (#61).
+        (
+            "Run.cs",
+            "        if (quiet.Count != 0)\n            throw",
+            "        if (quiet.Count < 0)\n            throw",
+        ),
+        (
+            "Run.cs",
+            ' && !(e.Kind == "mark" && pending.Count != 0 && held == current)',
+            "",
+        ),
+        (
+            "Run.cs",
+            "if (!holds.TryAdd(source, e.Exposure) && holds[source] != e.Exposure)",
+            "if (!holds.TryAdd(source, e.Exposure) && holds.Count < 0)",
+        ),
+        (
+            "Run.cs",
+            "if (owed != null && timed && e.Time != committedAt)",
+            "if (owed != null && timed && e.Time < committedAt)",
+        ),
+        (
+            "Run.cs",
+            'if (floor > Experiment.ClockLimit && row.Issues is not ["aborted"])',
+            'if (floor < 0 && row.Issues is not ["aborted"])',
+        ),
+        (
+            "Run.cs",
+            'e is { Kind: "commit" or "unknown" } && (!operations',
+            'e is { Kind: "commit" } && (!operations',
+        ),
+        (
+            "ExplorationReader.cs",
+            '        writes.UnionWith(plan.Checks.Where(c => c.Kind == "committed").Select(c => c.Operation!));\n',
+            "",
+        ),
+        (
+            "Experiment.cs",
+            '\n                    .Concat(Checks.Where(c => c.Kind == "committed").Select(c => c.Operation!))',
+            "",
+        ),
+        (
+            "Semantic.cs",
+            "facts.Any(f => ProposalWire.Contains(f.Role) && f.Anchor != delivery)",
+            "facts.Any(f => ProposalWire.Contains(f.Role) && f.Anchor != delivery && delivery < 0)",
+        ),
+        (
+            "Semantic.cs",
+            "if (facts[dispatches[0] - 1].Anchor >= owner)",
+            "if (facts[dispatches[0] - 1].Anchor < 0 && owner > 0)",
+        ),
+        (
+            "SemanticProposal.cs",
+            "            if (dispatches.Concat(postings)",
+            "            if (wire.Any(i => At(i).Anchor != (control is null ? 1 : 2)) || dispatches.Concat(postings)",
+        ),
+        # A candidate's exposed treatments include every one that passed or failed and none that missed, each count
+        # is bounded before they are added, an issue names a check or rule the candidate has, the first trial's issues
+        # come first and one trial's are all of them, each trial can vary each call, a search stops before its record
+        # outgrows what a reader reads, a derived design is not bounded by what run reads, and a finding is compact
+        # when indented would not fit and refused when even compact would not (#62).
+        (
+            "ExplorationReader.cs",
+            "if (t.Passed + t.Failed > c.Exposed || c.Exposed + t.Missed > trials)",
+            "if (c.Exposed + t.Missed > trials)",
+        ),
+        (
+            "ExplorationReader.cs",
+            "if (t.Passed + t.Failed > c.Exposed || c.Exposed + t.Missed > trials)",
+            "if (t.Passed + t.Failed > c.Exposed)",
+        ),
+        (
+            "ExplorationReader.cs",
+            "if (t.Passed is < 0 || t.Passed > trials || t.Failed is < 0 || t.Failed > trials || t.Missed is < 0\n"
+            "            || t.Missed > trials || t.Passed + t.Failed + t.Missed > trials",
+            "if (t.Passed + t.Failed + t.Missed > trials",
+        ),
+        (
+            "ExplorationReader.cs",
+            "return int.Parse(m.Groups[2].Value, System.Globalization.CultureInfo.InvariantCulture) <= bound;",
+            "return bound >= 0;",
+        ),
+        (
+            "ExplorationReader.cs",
+            "(evidence.Count > 0 && evidence[0].Trial == 1 && !c.Issues.Take(first.Length).SequenceEqual(first))",
+            "(first.Length < 0)",
+        ),
+        (
+            "ExplorationReader.cs",
+            "(!c.Issues.SequenceEqual(first)\n                || t != new Treatments(",
+            "(t != new Treatments(",
+        ),
+        (
+            "ExplorationReader.cs",
+            "(long)(1 + extended.Length) * plan.Trials * plan.MaxCalls",
+            "(long)(1 + extended.Length) * plan.MaxCalls",
+        ),
+        (
+            "ExplorationReader.cs",
+            "bool sized = !over && doc.Boundary.Omitted is { Size: > 0 };",
+            "bool sized = over && doc.Boundary.Omitted is { Size: > 0 };",
+        ),
+        (
+            "Exploration.cs",
+            "                if (used + added > limit)",
+            "                if (used < 0)",
+        ),
+        (
+            "Exploration.cs",
+            "PythonJson.Layout.Compact).Length + Digits;",
+            "PythonJson.Layout.Compact).Length + Digits - Digits;",
+        ),
+        (
+            "Experiment.cs",
+            "ParseElement(JsonSerializer.SerializeToElement(\n            new Document(ApiVersion, name ?? Name",
+            "Parse(JsonSerializer.Serialize(\n            new Document(ApiVersion, name ?? Name",
+        ),
+        (
+            "Reports.cs",
+            "if (System.Text.Encoding.UTF8.GetByteCount(indented) <= Experiment.ByteLimit) return indented;",
+            "if (indented.Length > 0) return indented;",
+        ),
+        (
+            "Reports.cs",
+            "        if (bytes > Experiment.ByteLimit)",
+            "        if (bytes < 0)",
+        ),
         *(dotnet for _, _, dotnet in SHARED),
     ]
 
     @contextmanager
     def worker() -> Iterator[Callable[[Any], str]]:
         with TemporaryDirectory() as scratch:
-            root = Path(scratch)
+            # Resolved, as in the Perturb.Extensions.AI check: macOS reaches its
+            # temporary folders through a link, and restore names the referenced
+            # projects by another path than the test project's, so the command line
+            # a test starts could not load the core.
+            root = Path(scratch).resolve()
             shutil.copytree(
                 ROOT / "dotnet",
                 root / "dotnet",
@@ -3488,7 +3931,7 @@ def check_dotnet():
                         "-c",
                         "Release",
                         "--filter",
-                        "FullyQualifiedName~RefundReconcilesAnActualLostAcknowledgement|FullyQualifiedName~WrongPredicateFailsOnlySupportAndQueueDriftFailsOnlyPair|FullyQualifiedName~GlobalApprovalAndOnePostingCannotDistinguishWrongSubject|FullyQualifiedName~AttemptTests|FullyQualifiedName~PhaseTests|FullyQualifiedName~PortTests|FullyQualifiedName~BoundaryTests|FullyQualifiedName~FactsTests|FullyQualifiedName~SamplingTests|FullyQualifiedName~OutageTests|FullyQualifiedName~ProfileTests|FullyQualifiedName~StatisticsTests|FullyQualifiedName~ScriptTests|FullyQualifiedName~A2AWireTests|FullyQualifiedName~McpWireTests|FullyQualifiedName~Perturb.Tests.HarnessTests|FullyQualifiedName~SearchComparisonTests|FullyQualifiedName~EscapeTests|FullyQualifiedName~LatchedTests|FullyQualifiedName~CancellationTests|FullyQualifiedName~ClaimTests|FullyQualifiedName~ArgumentTests",
+                        ORACLE,
                         "--logger",
                         "trx;LogFileName=oracle.trx",
                         "--results-directory",
@@ -3499,14 +3942,18 @@ def check_dotnet():
                 )
                 assert trx.exists(), (process.stdout, process.stderr)
                 results = ET.parse(trx).findall(".//{*}UnitTestResult")
-                assert len(results) == ORACLE_TESTS, (len(results), ORACLE_TESTS)
                 return process.returncode, [r.get("outcome") for r in results]
 
-            code, outcomes = verify(timeout=600)
-            assert (code, outcomes) == (0, ["Passed"] * ORACLE_TESTS), (
+            # The unchanged tree states how many tests the filter selects, and
+            # every term of the filter must select one; each mutant must then
+            # run as many.
+            code, baseline = verify(timeout=600)
+            assert code == 0 and baseline and set(baseline) == {"Passed"}, (
                 code,
                 _failures(root / "oracle.trx"),
             )
+            unselected = _unselected(root / "oracle.trx", ORACLE)
+            assert not unselected, unselected
 
             def trial(case):
                 file, old, new = case
@@ -3515,7 +3962,8 @@ def check_dotnet():
                 assert content.count(old) == 1, old
                 path.write_text(content.replace(old, new), encoding="utf-8")
                 code, outcomes = verify()
-                assert code == 1 and "Failed" in outcomes, (old, code, outcomes)
+                assert len(outcomes) == len(baseline), (old, len(outcomes))
+                assert code == 1 and "Failed" in outcomes, (old, code)
                 path.write_text(content, encoding="utf-8")
                 return old
 
@@ -3560,7 +4008,7 @@ TYPESCRIPT = [
     ),
     ("model.ts", "if (!Number.isSafeInteger(integral))", "if (false)"),
     (
-        "report.ts",
+        "model.ts",
         '${digits.slice(exponent + 1) || "0"}',
         "${digits.slice(exponent + 1)}",
     ),
@@ -3653,8 +4101,8 @@ TYPESCRIPT = [
     ),
     (
         "cli.ts",
-        'if (values.get("--stop-file") === "") {',
-        'if (values.get("--stop-file") === "\\0") {',
+        'if (name === "--stop-file" && BLANK.test(text)) {',
+        'if (name === "--stop-file" && BLANK.test(text + "x")) {',
     ),
     # Facts and the fact checks count and permits (ADR 0026).
     ("obligations.ts", "seen + 1 > c.max", "seen > c.max"),
@@ -3977,8 +4425,8 @@ TYPESCRIPT = [
     ),
     (
         "exploration.ts",
-        "candidates.length + search.superset + budget + stopped,",
-        "candidates.length + search.superset + stopped,",
+        "candidates.length + search.superset + budget + stopped + size,",
+        "candidates.length + search.superset + stopped + size,",
     ),
     (
         "exploration.ts",
@@ -4067,11 +4515,11 @@ TYPESCRIPT = [
         "    fact.committed = commits.has(e.seq);",
         "    fact.committed = commits.has(e.seq) || true;",
     ),
-    (
-        "reader.ts",
-        "    exposedCount(arms, size) !== candidate.exposed\n",
-        "    exposedCount(arms, size) < 0\n",
-    ),
+    # Not the exposed count of an extended candidate's arms: it is equivalent,
+    # as in the Python cases. 252 consistent forgeries of three deep searches'
+    # extended candidates (exposed, applied, passed and missed) are refused
+    # without it, as treatments that disagree with the verdict or exceed the
+    # exposed ones.
     # The fetch adapter, caught by fetch.test.ts through the OpenAI SDK for
     # Node.js and the shared rewrite vectors: the model kinds refuse another
     # request, exploration offers them on a model call, an abort or a stop
@@ -5699,8 +6147,8 @@ TYPESCRIPT = [
     ),
     (
         "cli.ts",
-        "if (extra.length > 0) throw",
-        "if (extra.length > 0 && false) throw",
+        "const all = [...unknown, ...extra]",
+        "const all = [...unknown, ...extra.slice(extra.length)]",
     ),
     (
         "cli.ts",
@@ -5748,17 +6196,23 @@ TYPESCRIPT = [
         "const sides = args.before === null ? [records] : [records, args.before];",
         "const sides = [records];",
     ),
+    # An unknown command is the top-level parser's invalid choice (ADR 0049).
+    (
+        "cli.ts",
+        '      prog = "perturb";\n      throw new UsageError(`argument command:',
+        "      throw new UsageError(`argument command:",
+    ),
     # `--` as argparse reads it: it joins the run of positional arguments it is in,
     # only the first is dropped, and leftovers name the top-level parser.
     (
         "cli.ts",
-        "chunk.push(arg, ...args.slice(i + 1));",
-        "chunks.push([...args.slice(i + 1)]);",
+        "chunk.push([i, arg], ...args.slice(i + 1).map((rest, k): [number, string] => [i + 1 + k, rest]));",
+        "chunks.push(args.slice(i + 1).map((rest, k): [number, string] => [i + 1 + k, rest]));",
     ),
     (
         "cli.ts",
         "chunk.filter((_, n) => n !== separator.at);",
-        'chunk.filter((value, n) => n !== separator.at && value !== "--");',
+        'chunk.filter(([, text], n) => n !== separator.at && text !== "--");',
     ),
     (
         "cli.ts",
@@ -5912,7 +6366,7 @@ TYPESCRIPT = [
         "    return this.events.length * 0;\n",
     ),
     (
-        "report.ts",
+        "model.ts",
         'x > 0 ? "Infinity" : "-Infinity";',
         'x > 0 ? "-Infinity" : "Infinity";',
     ),
@@ -6286,6 +6740,192 @@ TYPESCRIPT = [
         "        null,\n      );\n      reportExploration(found, out);",
     ),
     ("cli.ts", 'if (command === "--version") {', 'if (command === "--versions") {'),
+    # The reader binds a deferral's witness to after its call's injections, a
+    # call's deferrals to one exposure, a response_loss to its commit's time, a
+    # delay past the clock's limit to an abort, a committed check to a write
+    # and the proposal's facts to its calls (#61).
+    ("reader.ts", "  if (quiet.size > 0) {", "  if (quiet.size < 0) {"),
+    (
+        "reader.ts",
+        ' || (event.kind === "mark" && pending.length > 0 && held === current)',
+        "",
+    ),
+    (
+        "reader.ts",
+        "else if (holds.get(source.seq) !== event.exposure) {",
+        "else if (holds.size < 0) {",
+    ),
+    (
+        "reader.ts",
+        "if (owed !== null && timed && event.time !== committedAt) {",
+        "if (owed !== null && timed && (event.time ?? 0) < (committedAt ?? 0)) {",
+    ),
+    (
+        "reader.ts",
+        "if (floor !== null && floor > CLOCK_LIMIT && !(",
+        "if (floor !== null && floor < 0 && !(",
+    ),
+    (
+        "reader.ts",
+        '((e.kind === "commit" || e.kind === "unknown") && profiled',
+        '(e.kind === "commit" && profiled',
+    ),
+    (
+        "reader.ts",
+        '  for (const c of plan.checks) if (c.kind === "committed") writes.add(c.operation as string);\n',
+        "",
+    ),
+    (
+        "model.ts",
+        '      ...checks.filter((c) => c.kind === "committed").map((c) => c.operation as string),\n',
+        "",
+    ),
+    (
+        "semantics.ts",
+        "PROPOSAL_WIRE.includes(f.role) && f.anchor !== delivery)",
+        "PROPOSAL_WIRE.includes(f.role) && f.anchor !== delivery && (delivery ?? 0) < 0)",
+    ),
+    (
+        "semantics.ts",
+        "if ((facts[(dispatches[0] as number) - 1] as Fact).anchor >= owner) {",
+        "if ((facts[(dispatches[0] as number) - 1] as Fact).anchor < 0 && owner > 0) {",
+    ),
+    (
+        "semantic_proposal.ts",
+        "    if ([...dispatches, ...postings",
+        "    if (wire.some(([, f]) => f.anchor !== (control === null ? 1 : 2)) || [...dispatches, ...postings",
+    ),
+    # A candidate's exposed treatments include every one that passed or failed
+    # and none that missed; an issue names a check or rule the candidate has;
+    # the first trial's issues come first and one trial's are all of them; each
+    # trial can vary each call; a search stops before its record outgrows what
+    # a reader reads, and says so; a finding is compact when indented would not
+    # fit, and refused when even compact would not (#62).
+    (
+        "reader.ts",
+        "  if (treatments.passed + treatments.failed > exposed || exposed + treatments.missed > trials) {",
+        "  if (exposed + treatments.missed > trials) {",
+    ),
+    (
+        "reader.ts",
+        "  if (treatments.passed + treatments.failed > exposed || exposed + treatments.missed > trials) {",
+        "  if (treatments.passed + treatments.failed > exposed) {",
+    ),
+    (
+        "reader.ts",
+        "  return (m[2] as string).length <= 2 && Number(m[2]) <= bound;",
+        "  return bound >= 0;",
+    ),
+    (
+        "reader.ts",
+        "!same(issues.slice(0, first.length), first)) ||",
+        "first.length < 0) ||",
+    ),
+    (
+        "reader.ts",
+        "      (!same(issues, first) ||\n        !same(treatments,",
+        "      (!same(treatments,",
+    ),
+    (
+        "reader.ts",
+        "(1 + extended.length) * plan.trials * plan.maxCalls",
+        "(1 + extended.length) * plan.maxCalls",
+    ),
+    (
+        "reader.ts",
+        "const sized = !over && typeof stated",
+        "const sized = over && typeof stated",
+    ),
+    (
+        "exploration.ts",
+        "      if (used + added > SEARCH_LIMIT.bytes) {",
+        "      if (used < 0) {",
+    ),
+    (
+        "exploration.ts",
+        "used = sizeOf(skeleton.document()) - 1 + DIGITS;",
+        "used = sizeOf(skeleton.document()) - 1 + DIGITS - DIGITS;",
+    ),
+    (
+        "report.ts",
+        '  if (indented.length + (indented.split("\\n").length - 1) * (EOL.length - 1) <= 65536) return indented;',
+        "  if (indented.length > 0) return indented;",
+    ),
+    ("report.ts", "  if (compact.length > 65536) {", "  if (compact.length < 0) {"),
+    (
+        "cli.ts",
+        "const sized = found.boundary !== null && found.boundary.size > 0;",
+        "const sized = found.boundary !== null && found.boundary.size < 0;",
+    ),
+    (
+        "cli.ts",
+        '${b.size > 0 ? `, ${b.size} past the size limit` : ""}',
+        "",
+    ),
+    # explore.html, which the three runtimes share, states every check kind,
+    # explains every issue, places no outage, shows timed events and cites a
+    # decision only for the check it decides (#63); its Node suite runs the
+    # template's functions.
+    (
+        "../../python/perturb/explore.html",
+        '    case "committed":\n',
+        '    case "committed-":\n',
+    ),
+    (
+        "../../python/perturb/explore.html",
+        '    case "attested": return',
+        '    case "attested-": return',
+    ),
+    (
+        "../../python/perturb/explore.html",
+        '    case "within": return',
+        '    case "within-": return',
+    ),
+    (
+        "../../python/perturb/explore.html",
+        ", reset by ${check.reset}",
+        "",
+    ),
+    (
+        "../../python/perturb/explore.html",
+        '  if (!row || !row.decisions || !decidedKinds.includes(check.kind)) return "";',
+        '  if (!row || !row.decisions) return "";',
+    ),
+    (
+        "../../python/perturb/explore.html",
+        'const decidedKinds = ["count", "permits", "attested"];',
+        'const decidedKinds = ["count", "permits"];',
+    ),
+    (
+        "../../python/perturb/explore.html",
+        '  if (kind === "unexposed" && fault)',
+        '  if (kind === "unexposed-" && fault)',
+    ),
+    (
+        "../../python/perturb/explore.html",
+        '    if (f.kind === "outage") unplaced.push(',
+        '    if (f.kind === "outage-") unplaced.push(',
+    ),
+    (
+        "../../python/perturb/explore.html",
+        '  if (f.kind !== "outage") return',
+        '  if (f.kind !== "outage-") return',
+    ),
+    (
+        "../../python/perturb/explore.html",
+        ': event.kind === "outage" ? `Outage',
+        ': event.kind === "outage-" ? `Outage',
+    ),
+    (
+        "../../python/perturb/explore.html",
+        "  return event.time != null ?",
+        "  return event.time == null ?",
+    ),
+    (
+        "../../python/perturb/explore.html",
+        '"outage", "stock", "reconcile", "canary",',
+        '"outage", "stock", "canary",',
+    ),
 ]
 
 
@@ -6305,6 +6945,8 @@ def check_typescript():
         "fetch.ts": "dist/test/fetch.test.js",
         "mcp.ts": "dist/test/mcp.test.js",
         "a2a.ts": "dist/test/a2a.test.js",
+        # The shared report template, copied into the package by its build.
+        "../../python/perturb/explore.html": "dist/test/explore-page.test.js",
     }
     # A core mutation runs these suites first and the others only when they all
     # pass: one failing test catches it, and a caught mutation then skips the
@@ -6317,10 +6959,11 @@ def check_typescript():
         "exploration.ts": ("explore", "compare-search"),
         "model.ts": ("definitions", "outage", "vectors"),
         "obligations.ts": ("facts", "profiles"),
-        "reader.ts": ("vectors", "explore", "outage"),
+        "reader.ts": ("vectors", "explore", "outage", "profiles"),
         "report.ts": ("statistics", "targets", "explore", "claims"),
         "semantic_authority.ts": ("envelope",),
         "semantic_policy.ts": ("envelope",),
+        "semantic_proposal.ts": ("profiles",),
         "semantics.ts": ("profiles", "facts"),
         "targets.ts": ("targets",),
     }

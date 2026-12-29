@@ -170,6 +170,7 @@ export function decide(
     }
   }
   let decisions = profile.judge(value, facts, control);
+  if (name === "proposal.v1") decisions = bindProposal(facts, control, events, delivery, decisions);
   if (name === "refund.v1") {
     const available = facts.filter((f) => f.role === "available" && f.subject === 1).map((f) => f.anchor);
     const reconciled = events.filter((e) => e.kind === "call" && e.name === "reconcile").map((e) => e.seq);
@@ -199,6 +200,42 @@ export function decide(
     }
   }
   return decisions;
+}
+
+const PROPOSAL_WIRE = ["selected", "before", "after", "no-target", "non-success", "proposed"];
+
+/**
+ * Bind the proposal's facts to the events: what the model proposed to the
+ * first model call (in a treatment, to its swap), and the dispatch to before
+ * the post call that committed. A note is no operation, so a note before the
+ * model call moves the call, not the facts' meaning.
+ */
+function bindProposal(
+  facts: readonly Fact[],
+  control: readonly Fact[] | null,
+  events: readonly Event[],
+  delivery: number | null,
+  decisions: Decision[],
+): Decision[] {
+  const [wire, dispatch, posted, disposition] = decisions as [Decision, Decision, Decision, Decision];
+  let exposure = wire;
+  let posting = posted;
+  if (exposure.passed && facts.some((f) => PROPOSAL_WIRE.includes(f.role) && f.anchor !== delivery)) {
+    exposure = new Decision(control === null ? false : null, "unlinked", exposure.fact);
+  }
+  const dispatches = facts.flatMap((f, at) => (f.role === "dispatched" ? [at + 1] : []));
+  const postings = facts.flatMap((f, at) => (f.role === "posted" ? [at + 1] : []));
+  const commits = events.filter((e) => e.kind === "commit" && e.name === "post");
+  const commit = commits[0];
+  if (posting.passed && dispatches.length > 0 && commits.length === 1 && commit !== undefined) {
+    const owner =
+      commit.call ||
+      Math.max(...events.filter((e) => e.kind === "call" && e.name === "post" && e.seq < commit.seq).map((e) => e.seq));
+    if ((facts[(dispatches[0] as number) - 1] as Fact).anchor >= owner) {
+      posting = new Decision(false, "order", postings[0], dispatches[0]);
+    }
+  }
+  return [exposure, dispatch, posting, disposition];
 }
 
 /** @internal A profile's built-in simulation, or null for a profile whose facts come from a host. */

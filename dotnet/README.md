@@ -72,7 +72,7 @@ run.AssertPassed();
 search as `perturb explore`, and `Exploration.Parse(bytes)` verifies a `perturb.dev/v3alpha1` `explore.json` by
 replaying its search, as `perturb verify-search` does. `SearchComparison.Compute(before, after)` and
 `Reports.WriteSearchComparison(before, after, directory)` compare two such searches as `perturb compare-search`
-does, failing only on a new finding ([guide](../docs/api.md#compare-two-searches-in-a-pull-request)).
+does, failing only on a new finding ([guide](../docs/guide/explore.md#compare-two-searches-in-a-pull-request)).
 `Experiment.Fingerprint(content)` returns a short SHA-256 label for a prompt or model
 configuration to record in the manifest instead of the content itself.
 

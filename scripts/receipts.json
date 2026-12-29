@@ -1,0 +1,641 @@
+{
+  "description": "Saved runs of .github/workflows/ci.yml and the release receipt each yields (scripts/cloud.py --receipt; scripts/workflows.py checks them). A case's plan is cloud.plan() of the workflow, scripts/scope.py and scripts/qualify.py at the run's commit, or \"current\" for HEAD's: the skipped run predates scope.py. Jobs and logs are gh's, cut to the fields and lines the receipt reads. A case with \"from\" is that case with its own plan or logs: the controls that a receipt holds the plan of HEAD, the version a version job names and the runner image of each system.",
+  "cases": [
+    {
+      "name": "full",
+      "source": "run 52478768203 of 328e242afbaf",
+      "scope": "full",
+      "refused": [],
+      "plan": {
+        "jobs": [
+          "changes",
+          "qualify (macos-latest, adapter-hosts-tests-checks)",
+          "qualify (macos-latest, mutations-dotnet-1-2-typescript-1)",
+          "qualify (macos-latest, mutations-dotnet-3-4-python)",
+          "qualify (macos-latest, adapter-mutations-compare)",
+          "qualify (windows-latest, mutations-typescript-1)",
+          "qualify (ubuntu-latest, mutations-typescript-1)",
+          "qualify (windows-latest, mutations-typescript-2)",
+          "qualify (ubuntu-latest, mutations-typescript-2)",
+          "qualify (windows-latest, adapter-hosts-1)",
+          "qualify (ubuntu-latest, adapter-hosts-1)",
+          "qualify (windows-latest, adapter-hosts-2)",
+          "qualify (ubuntu-latest, adapter-hosts-2)",
+          "qualify (windows-latest, mutations-dotnet-1)",
+          "qualify (ubuntu-latest, mutations-dotnet-1)",
+          "qualify (windows-latest, mutations-dotnet-2)",
+          "qualify (ubuntu-latest, mutations-dotnet-2)",
+          "qualify (windows-latest, mutations-dotnet-3)",
+          "qualify (ubuntu-latest, mutations-dotnet-3)",
+          "qualify (windows-latest, mutations-dotnet-4)",
+          "qualify (ubuntu-latest, mutations-dotnet-4)",
+          "qualify (windows-latest, adapter-mutations)",
+          "qualify (ubuntu-latest, adapter-mutations)",
+          "qualify (windows-latest, compare)",
+          "qualify (ubuntu-latest, compare)",
+          "qualify (windows-latest, checks)",
+          "qualify (ubuntu-latest, checks)",
+          "qualify (windows-latest, adapter-tests)",
+          "qualify (ubuntu-latest, adapter-tests)",
+          "qualify (windows-latest, mutations-python)",
+          "qualify (ubuntu-latest, mutations-python)",
+          "hosts (windows-latest)",
+          "hosts (ubuntu-latest)",
+          "qualified",
+          "python-versions (3.11)",
+          "python-versions (3.13)",
+          "node-versions (24)",
+          "node-versions (26)"
+        ],
+        "logs": {
+          "qualify (macos-latest, adapter-hosts-tests-checks)": null,
+          "qualify (windows-latest, checks)": null,
+          "qualify (ubuntu-latest, checks)": null,
+          "python-versions (3.11)": "3.11",
+          "python-versions (3.13)": "3.13",
+          "node-versions (24)": "24",
+          "node-versions (26)": "26"
+        }
+      },
+      "logs": {
+        "qualify (macos-latest, adapter-hosts-tests-checks)": [
+          "2026-12-29T08:23:56.9647340Z Image: macos-26-arm64",
+          "2026-12-29T08:23:56.9647760Z Version: 20261215.0569.1",
+          "2026-12-29T08:24:02.3408620Z Successfully set up CPython (3.12.10)",
+          "2026-12-29T08:24:06.4614930Z dotnet-install: .NET Core SDK with version '10.0.405' is already installed.",
+          "2026-12-29T08:24:11.8086570Z node: v22.24.0"
+        ],
+        "qualify (windows-latest, checks)": [
+          "2026-12-29T08:13:37.8547876Z Image: windows-2025-vs2026",
+          "2026-12-29T08:13:37.8548454Z Version: 20261213.340.1",
+          "2026-12-29T08:13:47.8635046Z Successfully set up CPython (3.12.10)",
+          "2026-12-29T08:13:58.1904729Z dotnet-install: .NET Core SDK with version '10.0.405' is already installed.",
+          "2026-12-29T08:14:12.9695042Z node: v22.24.0"
+        ],
+        "qualify (ubuntu-latest, checks)": [
+          "2026-12-29T08:14:02.2517687Z Image: ubuntu-26.04",
+          "2026-12-29T08:14:02.2518278Z Version: 20261214.36.1",
+          "2026-12-29T08:14:05.2898038Z Successfully set up CPython (3.12.16)",
+          "2026-12-29T08:14:09.0832650Z dotnet-install: .NET Core SDK with version '10.0.405' is already installed.",
+          "2026-12-29T08:14:17.3402830Z node: v22.24.0"
+        ],
+        "python-versions (3.11)": [
+          "2026-12-29T08:08:40.9692808Z Image: ubuntu-26.04",
+          "2026-12-29T08:08:40.9693346Z Version: 20261214.36.1",
+          "2026-12-29T08:08:42.8523033Z Successfully set up CPython (3.11.18)"
+        ],
+        "python-versions (3.13)": [
+          "2026-12-29T08:08:40.4379586Z Image: ubuntu-26.04",
+          "2026-12-29T08:08:40.4380283Z Version: 20261214.36.1",
+          "2026-12-29T08:08:42.5741898Z Successfully set up CPython (3.13.18)"
+        ],
+        "node-versions (24)": [
+          "2026-12-29T08:08:39.8974233Z Image: ubuntu-26.04",
+          "2026-12-29T08:08:39.8974662Z Version: 20261214.36.1",
+          "2026-12-29T08:08:44.2660591Z node: v24.24.0"
+        ],
+        "node-versions (26)": [
+          "2026-12-29T08:08:39.8804474Z Image: ubuntu-26.04",
+          "2026-12-29T08:08:39.8804877Z Version: 20261214.36.1",
+          "2026-12-29T08:08:42.2623644Z node: v26.15.0"
+        ]
+      },
+      "run": {
+        "attempt": 2,
+        "conclusion": "success",
+        "event": "push",
+        "headSha": "328e242afbaff08847147db464e09e7d84739dcf",
+        "status": "completed",
+        "url": "https://github.com/yoichiozaki/perturb/actions/runs/52478768203",
+        "workflowName": "Perturb qualification",
+        "jobs": [
+          {
+            "name": "qualify (windows-latest, mutations-typescript-1)",
+            "status": "completed",
+            "conclusion": "success"
+          },
+          {
+            "name": "qualify (macos-latest, adapter-hosts-tests-checks)",
+            "status": "completed",
+            "conclusion": "success"
+          },
+          {
+            "name": "qualify (macos-latest, adapter-mutations-compare)",
+            "status": "completed",
+            "conclusion": "success"
+          },
+          {
+            "name": "qualify (macos-latest, mutations-dotnet-1-2-typescript-1)",
+            "status": "completed",
+            "conclusion": "success"
+          },
+          {
+            "name": "qualify (macos-latest, mutations-dotnet-3-4-python)",
+            "status": "completed",
+            "conclusion": "success"
+          },
+          {
+            "name": "qualify (windows-latest, mutations-dotnet-1)",
+            "status": "completed",
+            "conclusion": "success"
+          },
+          {
+            "name": "qualify (windows-latest, mutations-dotnet-4)",
+            "status": "completed",
+            "conclusion": "success"
+          },
+          {"name": "qualify (ubuntu-latest, adapter-hosts-2)", "status": "completed", "conclusion": "success"},
+          {
+            "name": "qualify (ubuntu-latest, mutations-dotnet-1)",
+            "status": "completed",
+            "conclusion": "success"
+          },
+          {
+            "name": "qualify (windows-latest, adapter-hosts-1)",
+            "status": "completed",
+            "conclusion": "success"
+          },
+          {
+            "name": "qualify (windows-latest, mutations-dotnet-3)",
+            "status": "completed",
+            "conclusion": "success"
+          },
+          {
+            "name": "qualify (windows-latest, adapter-hosts-2)",
+            "status": "completed",
+            "conclusion": "success"
+          },
+          {
+            "name": "qualify (ubuntu-latest, mutations-dotnet-2)",
+            "status": "completed",
+            "conclusion": "success"
+          },
+          {
+            "name": "qualify (windows-latest, mutations-dotnet-2)",
+            "status": "completed",
+            "conclusion": "success"
+          },
+          {
+            "name": "qualify (windows-latest, adapter-mutations)",
+            "status": "completed",
+            "conclusion": "success"
+          },
+          {
+            "name": "qualify (ubuntu-latest, mutations-dotnet-4)",
+            "status": "completed",
+            "conclusion": "success"
+          },
+          {"name": "qualify (windows-latest, checks)", "status": "completed", "conclusion": "success"},
+          {"name": "qualify (ubuntu-latest, checks)", "status": "completed", "conclusion": "success"},
+          {
+            "name": "qualify (windows-latest, mutations-python)",
+            "status": "completed",
+            "conclusion": "success"
+          },
+          {"name": "qualify (windows-latest, compare)", "status": "completed", "conclusion": "success"},
+          {"name": "qualify (windows-latest, adapter-tests)", "status": "completed", "conclusion": "success"},
+          {
+            "name": "qualify (ubuntu-latest, mutations-python)",
+            "status": "completed",
+            "conclusion": "success"
+          },
+          {"name": "qualify (ubuntu-latest, compare)", "status": "completed", "conclusion": "success"},
+          {
+            "name": "qualify (ubuntu-latest, adapter-mutations)",
+            "status": "completed",
+            "conclusion": "success"
+          },
+          {"name": "qualify (ubuntu-latest, adapter-tests)", "status": "completed", "conclusion": "success"},
+          {"name": "qualify (ubuntu-latest, adapter-hosts-1)", "status": "completed", "conclusion": "success"},
+          {
+            "name": "qualify (ubuntu-latest, mutations-dotnet-3)",
+            "status": "completed",
+            "conclusion": "success"
+          },
+          {
+            "name": "qualify (windows-latest, mutations-typescript-2)",
+            "status": "completed",
+            "conclusion": "success"
+          },
+          {
+            "name": "qualify (ubuntu-latest, mutations-typescript-2)",
+            "status": "completed",
+            "conclusion": "success"
+          },
+          {"name": "node-versions (26)", "status": "completed", "conclusion": "success"},
+          {"name": "changes", "status": "completed", "conclusion": "success"},
+          {"name": "python-versions (3.13)", "status": "completed", "conclusion": "success"},
+          {"name": "python-versions (3.11)", "status": "completed", "conclusion": "success"},
+          {"name": "node-versions (24)", "status": "completed", "conclusion": "success"},
+          {
+            "name": "qualify (ubuntu-latest, mutations-typescript-1)",
+            "status": "completed",
+            "conclusion": "success"
+          },
+          {"name": "hosts (ubuntu-latest)", "status": "completed", "conclusion": "success"},
+          {"name": "hosts (windows-latest)", "status": "completed", "conclusion": "success"},
+          {"name": "qualified", "status": "completed", "conclusion": "success"}
+        ]
+      }
+    },
+    {
+      "name": "documentation",
+      "source": "run 52354618513 of 7ac5c1473b7b",
+      "scope": "documentation only",
+      "refused": [
+        "the run's scope is documentation only, not full",
+        "28 planned jobs are missing: qualify (macos-latest, adapter-hosts-tests-checks)",
+        "jobs ci.yml does not plan: qualify (macos-latest, checks), python-versions, hosts (${{ matrix.os }})",
+        "jobs that did not pass: python-versions (skipped), hosts (${{ matrix.os }}) (skipped)"
+      ],
+      "plan": {
+        "jobs": [
+          "changes",
+          "qualify (macos-latest, adapter-hosts-tests-checks)",
+          "qualify (macos-latest, mutations-dotnet-1-2)",
+          "qualify (macos-latest, mutations-dotnet-3-4-python)",
+          "qualify (macos-latest, adapter-mutations-compare)",
+          "qualify (windows-latest, adapter-hosts-1)",
+          "qualify (ubuntu-latest, adapter-hosts-1)",
+          "qualify (windows-latest, adapter-hosts-2)",
+          "qualify (ubuntu-latest, adapter-hosts-2)",
+          "qualify (windows-latest, mutations-dotnet-1)",
+          "qualify (ubuntu-latest, mutations-dotnet-1)",
+          "qualify (windows-latest, mutations-dotnet-2)",
+          "qualify (ubuntu-latest, mutations-dotnet-2)",
+          "qualify (windows-latest, mutations-dotnet-3)",
+          "qualify (ubuntu-latest, mutations-dotnet-3)",
+          "qualify (windows-latest, mutations-dotnet-4)",
+          "qualify (ubuntu-latest, mutations-dotnet-4)",
+          "qualify (windows-latest, adapter-mutations)",
+          "qualify (ubuntu-latest, adapter-mutations)",
+          "qualify (windows-latest, compare)",
+          "qualify (ubuntu-latest, compare)",
+          "qualify (windows-latest, checks)",
+          "qualify (ubuntu-latest, checks)",
+          "qualify (windows-latest, adapter-tests)",
+          "qualify (ubuntu-latest, adapter-tests)",
+          "qualify (windows-latest, mutations-python)",
+          "qualify (ubuntu-latest, mutations-python)",
+          "hosts (windows-latest)",
+          "hosts (ubuntu-latest)",
+          "qualified",
+          "python-versions (3.11)",
+          "python-versions (3.13)"
+        ],
+        "logs": {
+          "qualify (macos-latest, adapter-hosts-tests-checks)": null,
+          "qualify (windows-latest, checks)": null,
+          "qualify (ubuntu-latest, checks)": null,
+          "python-versions (3.11)": "3.11",
+          "python-versions (3.13)": "3.13"
+        }
+      },
+      "run": {
+        "attempt": 1,
+        "conclusion": "success",
+        "event": "push",
+        "headSha": "7ac5c1473b7baa79e922e6a7d70d240fb88f1a89",
+        "status": "completed",
+        "url": "https://github.com/yoichiozaki/perturb/actions/runs/52354618513",
+        "workflowName": "Perturb qualification",
+        "jobs": [
+          {"name": "changes", "status": "completed", "conclusion": "success"},
+          {"name": "qualify (windows-latest, checks)", "status": "completed", "conclusion": "success"},
+          {"name": "qualify (macos-latest, checks)", "status": "completed", "conclusion": "success"},
+          {"name": "qualify (ubuntu-latest, checks)", "status": "completed", "conclusion": "success"},
+          {"name": "python-versions", "status": "completed", "conclusion": "skipped"},
+          {"name": "qualified", "status": "completed", "conclusion": "success"},
+          {"name": "hosts (${{ matrix.os }})", "status": "completed", "conclusion": "skipped"}
+        ]
+      }
+    },
+    {
+      "name": "cancelled",
+      "source": "run 52583960184 of 35789fbf9f2d",
+      "scope": "unknown",
+      "refused": [
+        "the run ended cancelled",
+        "the run's scope is unknown, not full",
+        "6 planned jobs are missing: qualify (macos-latest, adapter-hosts-tests-checks)",
+        "jobs ci.yml does not plan: hosts (${{ matrix.os }})",
+        "jobs that did not pass: node-versions (24) (cancelled)"
+      ],
+      "plan": {
+        "jobs": [
+          "changes",
+          "qualify (macos-latest, adapter-hosts-tests-checks)",
+          "qualify (macos-latest, mutations-dotnet-1-2-typescript-1)",
+          "qualify (macos-latest, mutations-dotnet-3-4-python)",
+          "qualify (macos-latest, adapter-mutations-compare)",
+          "qualify (windows-latest, mutations-typescript-1)",
+          "qualify (ubuntu-latest, mutations-typescript-1)",
+          "qualify (windows-latest, mutations-typescript-2)",
+          "qualify (ubuntu-latest, mutations-typescript-2)",
+          "qualify (windows-latest, adapter-hosts-1)",
+          "qualify (ubuntu-latest, adapter-hosts-1)",
+          "qualify (windows-latest, adapter-hosts-2)",
+          "qualify (ubuntu-latest, adapter-hosts-2)",
+          "qualify (windows-latest, mutations-dotnet-1)",
+          "qualify (ubuntu-latest, mutations-dotnet-1)",
+          "qualify (windows-latest, mutations-dotnet-2)",
+          "qualify (ubuntu-latest, mutations-dotnet-2)",
+          "qualify (windows-latest, mutations-dotnet-3)",
+          "qualify (ubuntu-latest, mutations-dotnet-3)",
+          "qualify (windows-latest, mutations-dotnet-4)",
+          "qualify (ubuntu-latest, mutations-dotnet-4)",
+          "qualify (windows-latest, adapter-mutations)",
+          "qualify (ubuntu-latest, adapter-mutations)",
+          "qualify (windows-latest, compare)",
+          "qualify (ubuntu-latest, compare)",
+          "qualify (windows-latest, checks)",
+          "qualify (ubuntu-latest, checks)",
+          "qualify (windows-latest, adapter-tests)",
+          "qualify (ubuntu-latest, adapter-tests)",
+          "qualify (windows-latest, mutations-python)",
+          "qualify (ubuntu-latest, mutations-python)",
+          "hosts (windows-latest)",
+          "hosts (ubuntu-latest)",
+          "qualified",
+          "python-versions (3.11)",
+          "python-versions (3.13)",
+          "node-versions (24)",
+          "node-versions (26)"
+        ],
+        "logs": {
+          "qualify (macos-latest, adapter-hosts-tests-checks)": null,
+          "qualify (windows-latest, checks)": null,
+          "qualify (ubuntu-latest, checks)": null,
+          "python-versions (3.11)": "3.11",
+          "python-versions (3.13)": "3.13",
+          "node-versions (24)": "24",
+          "node-versions (26)": "26"
+        }
+      },
+      "run": {
+        "attempt": 1,
+        "conclusion": "cancelled",
+        "event": "pull_request",
+        "headSha": "35789fbf9f2dfe6676db42ba427fd5afcdd4b235",
+        "status": "completed",
+        "url": "https://github.com/yoichiozaki/perturb/actions/runs/52583960184",
+        "workflowName": "Perturb qualification",
+        "jobs": [
+          {"name": "changes", "status": "completed", "conclusion": "success"},
+          {"name": "node-versions (24)", "status": "completed", "conclusion": "cancelled"},
+          {"name": "node-versions (26)", "status": "completed", "conclusion": "success"},
+          {"name": "python-versions (3.13)", "status": "completed", "conclusion": "success"},
+          {"name": "python-versions (3.11)", "status": "completed", "conclusion": "cancelled"},
+          {
+            "name": "qualify (windows-latest, adapter-hosts-1)",
+            "status": "completed",
+            "conclusion": "cancelled"
+          },
+          {
+            "name": "qualify (windows-latest, mutations-typescript-2)",
+            "status": "completed",
+            "conclusion": "cancelled"
+          },
+          {
+            "name": "qualify (windows-latest, mutations-dotnet-2)",
+            "status": "completed",
+            "conclusion": "cancelled"
+          },
+          {
+            "name": "qualify (windows-latest, mutations-typescript-1)",
+            "status": "completed",
+            "conclusion": "cancelled"
+          },
+          {
+            "name": "qualify (ubuntu-latest, mutations-typescript-2)",
+            "status": "completed",
+            "conclusion": "cancelled"
+          },
+          {
+            "name": "qualify (windows-latest, adapter-hosts-2)",
+            "status": "completed",
+            "conclusion": "cancelled"
+          },
+          {
+            "name": "qualify (ubuntu-latest, mutations-typescript-1)",
+            "status": "completed",
+            "conclusion": "cancelled"
+          },
+          {
+            "name": "qualify (ubuntu-latest, mutations-dotnet-2)",
+            "status": "completed",
+            "conclusion": "cancelled"
+          },
+          {
+            "name": "qualify (windows-latest, mutations-dotnet-1)",
+            "status": "completed",
+            "conclusion": "cancelled"
+          },
+          {"name": "qualify (windows-latest, compare)", "status": "completed", "conclusion": "cancelled"},
+          {
+            "name": "qualify (windows-latest, mutations-dotnet-3)",
+            "status": "completed",
+            "conclusion": "cancelled"
+          },
+          {
+            "name": "qualify (ubuntu-latest, adapter-hosts-2)",
+            "status": "completed",
+            "conclusion": "cancelled"
+          },
+          {
+            "name": "qualify (ubuntu-latest, mutations-dotnet-1)",
+            "status": "completed",
+            "conclusion": "cancelled"
+          },
+          {
+            "name": "qualify (windows-latest, mutations-dotnet-4)",
+            "status": "completed",
+            "conclusion": "cancelled"
+          },
+          {
+            "name": "qualify (ubuntu-latest, mutations-dotnet-3)",
+            "status": "completed",
+            "conclusion": "cancelled"
+          },
+          {
+            "name": "qualify (ubuntu-latest, mutations-dotnet-4)",
+            "status": "completed",
+            "conclusion": "cancelled"
+          },
+          {
+            "name": "qualify (windows-latest, adapter-mutations)",
+            "status": "completed",
+            "conclusion": "cancelled"
+          },
+          {"name": "qualify (ubuntu-latest, compare)", "status": "completed", "conclusion": "cancelled"},
+          {
+            "name": "qualify (windows-latest, adapter-tests)",
+            "status": "completed",
+            "conclusion": "cancelled"
+          },
+          {
+            "name": "qualify (ubuntu-latest, adapter-mutations)",
+            "status": "completed",
+            "conclusion": "cancelled"
+          },
+          {
+            "name": "qualify (ubuntu-latest, adapter-hosts-1)",
+            "status": "completed",
+            "conclusion": "cancelled"
+          },
+          {"name": "qualify (ubuntu-latest, checks)", "status": "completed", "conclusion": "cancelled"},
+          {
+            "name": "qualify (ubuntu-latest, mutations-python)",
+            "status": "completed",
+            "conclusion": "cancelled"
+          },
+          {"name": "qualify (windows-latest, checks)", "status": "completed", "conclusion": "cancelled"},
+          {
+            "name": "qualify (windows-latest, mutations-python)",
+            "status": "completed",
+            "conclusion": "cancelled"
+          },
+          {"name": "qualify (ubuntu-latest, adapter-tests)", "status": "completed", "conclusion": "cancelled"},
+          {"name": "qualified", "status": "completed", "conclusion": "failure"},
+          {"name": "hosts (${{ matrix.os }})", "status": "completed", "conclusion": "cancelled"}
+        ]
+      }
+    },
+    {
+      "name": "cancelled before a job started",
+      "source": "run 52602180894 of ebe38150825d",
+      "scope": "unknown",
+      "refused": [
+        "the run ended cancelled",
+        "the run's scope is unknown, not full",
+        "38 planned jobs are missing: changes,"
+      ],
+      "plan": {
+        "jobs": [
+          "changes",
+          "qualify (macos-latest, adapter-hosts-tests-checks)",
+          "qualify (macos-latest, mutations-dotnet-1-2-typescript-1)",
+          "qualify (macos-latest, mutations-dotnet-3-4-python)",
+          "qualify (macos-latest, adapter-mutations-compare)",
+          "qualify (windows-latest, mutations-typescript-1)",
+          "qualify (ubuntu-latest, mutations-typescript-1)",
+          "qualify (windows-latest, mutations-typescript-2)",
+          "qualify (ubuntu-latest, mutations-typescript-2)",
+          "qualify (windows-latest, adapter-hosts-1)",
+          "qualify (ubuntu-latest, adapter-hosts-1)",
+          "qualify (windows-latest, adapter-hosts-2)",
+          "qualify (ubuntu-latest, adapter-hosts-2)",
+          "qualify (windows-latest, mutations-dotnet-1)",
+          "qualify (ubuntu-latest, mutations-dotnet-1)",
+          "qualify (windows-latest, mutations-dotnet-2)",
+          "qualify (ubuntu-latest, mutations-dotnet-2)",
+          "qualify (windows-latest, mutations-dotnet-3)",
+          "qualify (ubuntu-latest, mutations-dotnet-3)",
+          "qualify (windows-latest, mutations-dotnet-4)",
+          "qualify (ubuntu-latest, mutations-dotnet-4)",
+          "qualify (windows-latest, adapter-mutations)",
+          "qualify (ubuntu-latest, adapter-mutations)",
+          "qualify (windows-latest, compare)",
+          "qualify (ubuntu-latest, compare)",
+          "qualify (windows-latest, checks)",
+          "qualify (ubuntu-latest, checks)",
+          "qualify (windows-latest, adapter-tests)",
+          "qualify (ubuntu-latest, adapter-tests)",
+          "qualify (windows-latest, mutations-python)",
+          "qualify (ubuntu-latest, mutations-python)",
+          "hosts (windows-latest)",
+          "hosts (ubuntu-latest)",
+          "qualified",
+          "python-versions (3.11)",
+          "python-versions (3.13)",
+          "node-versions (24)",
+          "node-versions (26)"
+        ],
+        "logs": {
+          "qualify (macos-latest, adapter-hosts-tests-checks)": null,
+          "qualify (windows-latest, checks)": null,
+          "qualify (ubuntu-latest, checks)": null,
+          "python-versions (3.11)": "3.11",
+          "python-versions (3.13)": "3.13",
+          "node-versions (24)": "24",
+          "node-versions (26)": "26"
+        }
+      },
+      "run": {
+        "attempt": 1,
+        "conclusion": "cancelled",
+        "event": "push",
+        "headSha": "ebe38150825d476c543aa939598e386c06dbcc50",
+        "status": "completed",
+        "url": "https://github.com/yoichiozaki/perturb/actions/runs/52602180894",
+        "workflowName": "Perturb qualification",
+        "jobs": []
+      }
+    },
+    {
+      "name": "skipped",
+      "source": "run 51782025350 of 9d0cd79ee22b",
+      "scope": "unknown",
+      "refused": [
+        "the run ended skipped",
+        "the run's scope is unknown, not full",
+        "planned jobs are missing: changes,",
+        "jobs ci.yml does not plan: python-versions, qualify",
+        "jobs that did not pass: python-versions (skipped), qualify (skipped)"
+      ],
+      "plan": "current",
+      "run": {
+        "attempt": 1,
+        "conclusion": "skipped",
+        "event": "push",
+        "headSha": "9d0cd79ee22b3973591391d9c5e3c877106b019c",
+        "status": "completed",
+        "url": "https://github.com/yoichiozaki/perturb/actions/runs/51782025350",
+        "workflowName": "Perturb qualification",
+        "jobs": [
+          {"name": "python-versions", "status": "completed", "conclusion": "skipped"},
+          {"name": "qualify", "status": "completed", "conclusion": "skipped"}
+        ]
+      }
+    },
+    {
+      "name": "full, against today's plan",
+      "source": "the full run, against ci.yml at HEAD, which plans the version jobs of later minors",
+      "from": "full",
+      "scope": "unknown",
+      "refused": [
+        "the run's scope is unknown, not full",
+        "planned jobs are missing: python-versions (3.14), python-versions (3.15)"
+      ],
+      "plan": "current"
+    },
+    {
+      "name": "a version job on another minor",
+      "source": "the full run, its python-versions (3.13) log edited to set up 3.12",
+      "from": "full",
+      "scope": "full",
+      "refused": ["python-versions (3.13) set up CPython 3.12.10"],
+      "logs": {
+        "python-versions (3.13)": [
+          "2026-12-29T08:08:40.4379586Z Image: ubuntu-26.04",
+          "2026-12-29T08:08:40.4380283Z Version: 20261214.36.1",
+          "2026-12-29T08:08:42.5741898Z Successfully set up CPython (3.12.10)"
+        ]
+      }
+    },
+    {
+      "name": "a log without its runner",
+      "source": "the full run, the image lines cut from the log of the Windows checks job",
+      "from": "full",
+      "scope": "full",
+      "refused": ["the log of qualify (windows-latest, checks) states no runner image"],
+      "logs": {
+        "qualify (windows-latest, checks)": [
+          "2026-12-29T08:13:47.8635046Z Successfully set up CPython (3.12.10)",
+          "2026-12-29T08:13:58.1904729Z dotnet-install: .NET Core SDK with version '10.0.405' is already installed.",
+          "2026-12-29T08:14:12.9695042Z node: v22.24.0"
+        ]
+      }
+    }
+  ]
+}
