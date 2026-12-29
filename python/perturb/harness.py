@@ -45,7 +45,7 @@ from .engine import run as _run
 from .exploration import MAX_BUDGET, MAX_DEPTH, Exploration, _bounded, _ordered
 from .exploration import explore as _explore
 from .model import Capability, Check, Experiment, Fault, label
-from .reporting import _publish, report, report_exploration
+from .reporting import _publish, claim, report, report_exploration
 
 E = TypeVar("E")
 A = TypeVar("A")
@@ -698,7 +698,11 @@ class Search:
             lines.append(
                 "No candidate ran: the control made no call that Perturb could fault."
             )
-        varied = {v for s in self.stages for v in s.exploration.varied}
+        varied = {
+            (v.operation, v.agent, v.invocation)
+            for s in self.stages
+            for v in s.exploration.varied
+        }
         if varied:
             lines.append(
                 f"{len(varied)} call{'s' if len(varied) != 1 else ''} that only "
@@ -747,14 +751,17 @@ class Search:
 
     def write(self, directory: str | Path) -> Path:
         """Write one finding-N.json per finding and, for each stage, explore.json
-        and explore.html in ``stage-N``. Finding files of an earlier search are
-        removed."""
+        and explore.html in ``stage-N``. Finding files and stage folders of an
+        earlier search are removed; a stage folder that holds anything else is
+        left alone. Every folder is claimed before anything is written."""
         path = Path(directory)
         for evidence in ("run.json", "pool.json", "explore.json"):
             if (path / evidence).exists():
                 raise ValueError(
                     f"{path} holds {evidence}; write the search to another folder"
                 )
+        for n in range(1, len(self.stages) + 1):
+            claim(path / f"stage-{n}", "exploration")
         for n, stage in enumerate(self.stages, 1):
             report_exploration(stage.exploration, path / f"stage-{n}")
         outputs = {
@@ -769,6 +776,25 @@ class Search:
             if re.fullmatch(r"finding-[0-9]+\.json", p.name) and p.name not in outputs
         ]
         _publish(path, outputs, remove=stale)
+        for folder in path.glob("stage-*"):
+            number = re.fullmatch(r"stage-([1-9][0-9]*)", folder.name)
+            if (
+                number is None
+                or int(number[1]) <= len(self.stages)
+                or not folder.is_dir()
+            ):
+                continue
+            files = list(folder.iterdir())
+            if files and all(
+                f.is_file()
+                and re.fullmatch(
+                    r"explore\.json|explore\.html|finding-[0-9]+\.json", f.name
+                )
+                for f in files
+            ):
+                for f in files:
+                    f.unlink()
+                folder.rmdir()
         self._written = path
         return path
 

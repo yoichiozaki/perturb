@@ -1,0 +1,77 @@
+name: Copilot auto-merge
+# A pull request the Copilot coding agent opens from a copilot/ branch of this
+# repository merges by squash: when the agent's session finishes, the pull request
+# leaves draft and gets auto-merge, and the main ruleset holds the merge until the
+# qualified and build checks pass. Nothing here checks out or runs the pull
+# request's code.
+on:
+  pull_request:
+    types: [opened, reopened, ready_for_review, synchronize]
+  workflow_run:
+    workflows: [Copilot cloud agent]
+    types: [completed]
+  schedule:
+    - cron: '*/10 * * * *'
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: copilot-auto-merge
+  cancel-in-progress: false
+jobs:
+  enable:
+    if: >-
+      github.event_name == 'pull_request' &&
+      startsWith(github.head_ref, 'copilot/') &&
+      github.event.pull_request.head.repo.full_name == github.repository &&
+      !github.event.pull_request.draft
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: write
+      pull-requests: write
+    steps:
+      - name: Enable auto-merge
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PR: ${{ github.event.pull_request.html_url }}
+        run: gh pr merge --auto --squash "$PR"
+  finished:
+    # The agent leaves its pull request in draft when its session ends; the last
+    # copilot_work_* event on the timeline says whether a session is still running.
+    # A pull request that changes no file (a plan or a question) stays in draft.
+    if: github.event_name != 'pull_request'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: write
+      issues: read
+      pull-requests: write
+    steps:
+      - name: Ready and auto-merge finished pull requests
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          gh pr list --repo "$REPO" --state open --limit 100 \
+            --json number,headRefName,isDraft,autoMergeRequest,isCrossRepository,changedFiles \
+            --jq '.[] | select((.headRefName | startswith("copilot/")) and (.isCrossRepository | not)
+                               and .changedFiles > 0)
+                       | "\(.number) \(.isDraft) \(.autoMergeRequest != null)"' |
+          while read -r number draft auto; do
+            last=$(gh api --paginate "repos/$REPO/issues/$number/timeline" \
+              --jq '.[] | select(.event | startswith("copilot_work")) | .event' | tail -n 1)
+            if [ "$last" != "copilot_work_finished" ]; then
+              echo "#$number: the agent's session is ${last:-not started}"
+              continue
+            fi
+            if [ "$draft" = "true" ]; then
+              gh pr ready "$number" --repo "$REPO"
+            fi
+            if [ "$auto" = "false" ]; then
+              gh pr merge "$number" --repo "$REPO" --auto --squash ||
+                echo "#$number: auto-merge was not enabled"
+            fi
+            echo "#$number: ready, auto-merge on"
+          done

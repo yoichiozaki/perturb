@@ -87,6 +87,7 @@ export { Decision, Fact, type FactSlots } from "./obligations.js";
 export { RECORD_LIMIT, readDocument, readExploration, readRecord } from "./reader.js";
 export {
   MAX_POOL,
+  claim,
   comparison,
   compareSearches,
   explain,
@@ -104,6 +105,7 @@ export {
   type Pool,
   type PoolOptions,
   type LostCall,
+  type Output,
   type SearchChange,
   type SearchComparison,
   type SearchSide,

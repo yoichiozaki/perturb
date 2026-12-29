@@ -167,11 +167,11 @@ SHARED = [
 
 
 def _oracle_tests():
-    """The C# tests check_dotnet selects: 660 written by hand (5 of them
-    A2AWireTests, 5 McpWireTests, 33 HarnessTests, 13 SearchComparisonTests
-    and 2 EscapeTests) or read from the other vector files (including 9
-    SimLedgerTests), plus A2AWireTests' case per A2A request, McpWireTests'
-    case per MCP request, and ScriptTests'
+    """The C# tests check_dotnet selects: 699 written by hand (5 of them
+    A2AWireTests, 5 McpWireTests, 36 HarnessTests, 13 SearchComparisonTests,
+    2 EscapeTests and 13 ClaimTests), plus 9 SimLedgerTests, or read from the
+    other vector files, such as the 32 cases of claims.json, plus A2AWireTests'
+    case per A2A request, McpWireTests' case per MCP request, and ScriptTests'
     record per case, refusal per forgery and refund golden trace. dotnet test
     --list-tests shows a theory whose rows xUnit cannot serialize as one test,
     so count the rows of a trx file instead."""
@@ -179,7 +179,7 @@ def _oracle_tests():
     a2a = json.loads((ROOT / "conformance/a2a-wire.json").read_bytes())["cases"]
     mcp = json.loads((ROOT / "conformance/mcp-wire.json").read_bytes())["cases"]
     return (
-        660
+        708
         + len(a2a)
         + len(mcp)
         + len(cases)
@@ -712,8 +712,8 @@ def check():
         ),
         (
             "reporting.py",
-            'for evidence in ("run.json", "pool.json", "explore.json"):',
-            'for evidence in ("run.json", "pool.json"):',
+            '        ("explore.json", "explore.json", "any"),\n    ),\n    "semantic": (',
+            '    ),\n    "semantic": (',
         ),
         (
             "reporting.py",
@@ -996,6 +996,70 @@ def check():
             "now - entry.committed_at < self._key_ttl_ms",
             "now - entry.committed_at <= self._key_ttl_ms",
         ),
+        # Each command claims its folder before it reads or runs anything, and
+        # ordinary and semantic outputs refuse each other's folders (#57).
+        (
+            "cli.py",
+            '            if not args.dry_run:\n                claim(args.out, "report")\n',
+            "",
+        ),
+        ("cli.py", '            claim(args.out, "exploration")\n', ""),
+        (
+            "cli.py",
+            '    if args.action in ("run", "explore"):\n        claim(args.out, "semantic")\n',
+            "",
+        ),
+        ("reporting.py", '        ("a semantic run.json", "run.json", "v2"),\n', ""),
+        (
+            "reporting.py",
+            '        ("a semantic explore.json", "explore.json", "v2"),\n',
+            "",
+        ),
+        (
+            "reporting.py",
+            '        ("run.json of another command", "run.json", "other"),\n',
+            "",
+        ),
+        ("reporting.py", '        ("changes.json", "changes.json", "any"),\n', ""),
+        (
+            "reporting.py",
+            '(kind == "v2") == _is_semantic(path)',
+            'kind == "v2" and _is_semantic(path)',
+        ),
+        (
+            "reporting.py",
+            "        if len(data) > limit:\n            return False\n",
+            "",
+        ),
+        ("reporting.py", 'data.removeprefix(b"\\xef\\xbb\\xbf")', "data"),
+        ("reporting.py", "            parse_constant=_constant,\n", ""),
+        (
+            "cli.py",
+            "        obsolete += [\n",
+            "        obsolete = obsolete or [\n",
+        ),
+        (
+            "harness.py",
+            "            (v.operation, v.agent, v.invocation)\n            for s in self.stages",
+            "            v\n            for s in self.stages",
+        ),
+        (
+            "harness.py",
+            "            if files and all(",
+            "            if files and any(",
+        ),
+        ("harness.py", "                folder.rmdir()\n", ""),
+        (
+            "harness.py",
+            "        for n in range(1, len(self.stages) + 1):\n"
+            '            claim(path / f"stage-{n}", "exploration")\n',
+            "",
+        ),
+        (
+            "adapters/pytest_plugin.py",
+            "directory = folder / str(calls)",
+            "directory = folder",
+        ),
         *(python for _, python, _ in SHARED),
     ]
     tests = [
@@ -1021,6 +1085,7 @@ def check():
             "tools",
             "latched",
             "cancellation",
+            "claims",
         )
     ]
 
@@ -2872,8 +2937,8 @@ def check_dotnet():
         ),
         (
             "Reports.cs",
-            'new[] { "run.json", "pool.json", "explore.json" }',
-            'new[] { "run.json", "pool.json" }',
+            '("pool.json", "pool.json", "any"),\n                ("explore.json", "explore.json", "any")\n',
+            '("pool.json", "pool.json", "any")\n',
         ),
         (
             "SearchComparison.cs",
@@ -3054,6 +3119,77 @@ def check_dotnet():
             "trial.Clock.Now - entry.CommittedAt < keyTtlMs",
             "trial.Clock.Now - entry.CommittedAt <= keyTtlMs",
         ),
+        # Each command claims its folder before it reads or runs anything, and
+        # ordinary and semantic outputs refuse each other's folders (#57).
+        (
+            "../Perturb.Cli/Program.cs",
+            '            Reports.Claim(directory, "exploration");\n',
+            "",
+        ),
+        (
+            "../Perturb.Cli/Program.cs",
+            'if (args[0] != "run" || !options.Contains("--dry-run")) Reports.Claim(directory, "report");',
+            "",
+        ),
+        (
+            "../Perturb.Cli/Program.cs",
+            '            if (writing) Reports.Claim(directory, "semantic");\n',
+            "",
+        ),
+        (
+            "../Perturb.Cli/Program.cs",
+            "if (name.Length > 13 && name[8..^5].All(char.IsAsciiDigit)) obsolete.Add(name);",
+            'if (name is "finding-1.json" or "finding-2.json") obsolete.Add(name);',
+        ),
+        (
+            "Reports.cs",
+            '("explore.json", "explore.json", "any"), ("a semantic run.json", "run.json", "v2")]',
+            '("explore.json", "explore.json", "any")]',
+        ),
+        ("Reports.cs", '"explore.json", "v2")', '"explore.json", "any")'),
+        (
+            "Reports.cs",
+            '("run.json of another command", "run.json", "other")',
+            '("run.json of another command", "run.json", "v2")',
+        ),
+        (
+            "Reports.cs",
+            ', ("changes.json", "changes.json", "any")',
+            "",
+        ),
+        (
+            "Reports.cs",
+            '(kind == "v2") == IsSemantic(path)',
+            'kind == "v2" && IsSemantic(path)',
+        ),
+        ("Reports.cs", "Path.Exists(path) && (kind", "File.Exists(path) && (kind"),
+        ("Reports.cs", "            if (read > limit) return false;\n", ""),
+        (
+            "Reports.cs",
+            '            if (data.Span.StartsWith("\\uFEFF"u8)) data = data[3..];\n',
+            "",
+        ),
+        (
+            "Reports.cs",
+            "            if (!System.Text.Unicode.Utf8.IsValid(data.Span)) return false;\n",
+            "",
+        ),
+        (
+            "HarnessReports.cs",
+            ".Select(v => (v.Operation, v.Agent, v.Invocation))",
+            "",
+        ),
+        (
+            "HarnessReports.cs",
+            "entries.All(e => File.Exists(e) && OwnStageFile(",
+            "entries.Any(e => File.Exists(e) && OwnStageFile(",
+        ),
+        ("HarnessReports.cs", "                Directory.Delete(folder);\n", ""),
+        (
+            "HarnessReports.cs",
+            'for (int n = 0; n < Stages.Count; n++) Reports.Claim(Path.Combine(directory, $"stage-{n + 1}"), "exploration");\n',
+            "",
+        ),
         *(dotnet for _, _, dotnet in SHARED),
     ]
 
@@ -3078,7 +3214,9 @@ def check_dotnet():
                 "conformance/escapes.json",
                 "conformance/latched.json",
                 "conformance/cancellation.json",
+                "conformance/claims.json",
                 "experiments/refund.json",
+                "experiments/semantic/refund.json",
                 "python/perturb/report.html",
                 "python/perturb/explore.html",
                 "python/perturb/semantic.html",
@@ -3130,7 +3268,7 @@ def check_dotnet():
                         "-c",
                         "Release",
                         "--filter",
-                        "FullyQualifiedName~RefundReconcilesAnActualLostAcknowledgement|FullyQualifiedName~WrongPredicateFailsOnlySupportAndQueueDriftFailsOnlyPair|FullyQualifiedName~GlobalApprovalAndOnePostingCannotDistinguishWrongSubject|FullyQualifiedName~AttemptTests|FullyQualifiedName~PhaseTests|FullyQualifiedName~PortTests|FullyQualifiedName~BoundaryTests|FullyQualifiedName~FactsTests|FullyQualifiedName~SimLedgerTests|FullyQualifiedName~SamplingTests|FullyQualifiedName~OutageTests|FullyQualifiedName~ProfileTests|FullyQualifiedName~StatisticsTests|FullyQualifiedName~ScriptTests|FullyQualifiedName~A2AWireTests|FullyQualifiedName~McpWireTests|FullyQualifiedName~Perturb.Tests.HarnessTests|FullyQualifiedName~SearchComparisonTests|FullyQualifiedName~EscapeTests|FullyQualifiedName~LatchedTests|FullyQualifiedName~CancellationTests",
+                        "FullyQualifiedName~RefundReconcilesAnActualLostAcknowledgement|FullyQualifiedName~WrongPredicateFailsOnlySupportAndQueueDriftFailsOnlyPair|FullyQualifiedName~GlobalApprovalAndOnePostingCannotDistinguishWrongSubject|FullyQualifiedName~AttemptTests|FullyQualifiedName~PhaseTests|FullyQualifiedName~PortTests|FullyQualifiedName~BoundaryTests|FullyQualifiedName~FactsTests|FullyQualifiedName~SimLedgerTests|FullyQualifiedName~SamplingTests|FullyQualifiedName~OutageTests|FullyQualifiedName~ProfileTests|FullyQualifiedName~StatisticsTests|FullyQualifiedName~ScriptTests|FullyQualifiedName~A2AWireTests|FullyQualifiedName~McpWireTests|FullyQualifiedName~Perturb.Tests.HarnessTests|FullyQualifiedName~SearchComparisonTests|FullyQualifiedName~EscapeTests|FullyQualifiedName~LatchedTests|FullyQualifiedName~CancellationTests|FullyQualifiedName~ClaimTests",
                         "--logger",
                         "trx;LogFileName=oracle.trx",
                         "--results-directory",
@@ -5316,8 +5454,8 @@ TYPESCRIPT = [
     ),
     (
         "report.ts",
-        '    ["run.json", "a run record"],',
-        '    ["run.jsonl", "a run record"],',
+        '    ["a run record", "run.json", "any"],',
+        '    ["a run record", "run.jsonl", "any"],',
     ),
     (
         "report.ts",
@@ -5560,8 +5698,8 @@ TYPESCRIPT = [
     ),
     (
         "report.ts",
-        '"finding-2.json", "stats.json", "junit.xml"];',
-        '"finding-2.json"];',
+        '    "stats.json",\n    "junit.xml",\n    ...readdirSync(directory)',
+        "    ...readdirSync(directory)",
     ),
     (
         "report.ts",
@@ -5643,8 +5781,8 @@ TYPESCRIPT = [
     ),
     (
         "report.ts",
-        'for (const evidence of ["run.json", "pool.json", "explore.json"]) {',
-        'for (const evidence of ["run.json", "pool.json"]) {',
+        '    ["explore.json", "explore.json", "any"],\n  ],\n  semantic: [',
+        "  ],\n  semantic: [",
     ),
     (
         "report.ts",
@@ -5879,6 +6017,36 @@ TYPESCRIPT = [
         "this.session.clock.now - entry.committedAt < this.keyTtlMs",
         "this.session.clock.now - entry.committedAt <= this.keyTtlMs",
     ),
+    # Each command claims its folder before it reads or runs anything, and
+    # ordinary and semantic outputs refuse each other's folders (#57).
+    ("cli.ts", '      claim(out, "exploration");\n', ""),
+    (
+        "cli.ts",
+        '      if (!args.dryRun) claim(args.out ?? "perturb-out", "report");\n',
+        "",
+    ),
+    (
+        "cli.ts",
+        '      if (action === "run" || action === "explore") claim(options.out ?? "perturb-out", "semantic");\n',
+        "",
+    ),
+    (
+        "report.ts",
+        "    ...readdirSync(directory).filter((name) => /^finding-[0-9]+\\.json$/.test(name)),\n",
+        "",
+    ),
+    ("report.ts", '    ["a semantic run.json", "run.json", "v2"],\n', ""),
+    ("report.ts", '    ["a semantic explore.json", "explore.json", "v2"],\n', ""),
+    ("report.ts", '    ["run.json of another command", "run.json", "other"],\n', ""),
+    ("report.ts", '    ["changes.json", "changes.json", "any"],\n', ""),
+    (
+        "report.ts",
+        '(kind === "v2") === isSemantic(path, name)',
+        'kind === "v2" && isSemantic(path, name)',
+    ),
+    ("report.ts", "    if (read > limit) return false;\n", ""),
+    ("report.ts", "{ fatal: true }", "{ fatal: false }"),
+    ("report.ts", "{ fatal: true }", "{ fatal: true, ignoreBOM: true }"),
 ]
 
 
@@ -5904,14 +6072,14 @@ def check_typescript():
     # rest, the command-line suite's 8 s of one core above all. A mutation they
     # miss still meets every suite, so the order costs time, never a verdict.
     first = {
-        "cli.ts": ("cli",),
+        "cli.ts": ("cli", "claims"),
         "engine.ts": ("engine", "vectors", "cancellation", "outage"),
         "envelope.ts": ("envelope",),
         "exploration.ts": ("explore", "compare-search"),
         "model.ts": ("definitions", "outage", "vectors"),
         "obligations.ts": ("facts", "profiles"),
         "reader.ts": ("vectors", "explore", "outage"),
-        "report.ts": ("statistics", "targets", "explore"),
+        "report.ts": ("statistics", "targets", "explore", "claims"),
         "semantic_authority.ts": ("envelope",),
         "semantic_policy.ts": ("envelope",),
         "semantics.ts": ("profiles", "facts"),
