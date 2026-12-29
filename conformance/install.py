@@ -27,6 +27,7 @@ SHIPPED = (
     "index.d.ts",
     "report.html",
     "explore.html",
+    "semantic.html",
     "refund.json",
 )
 CONSUMER = """<Project Sdk="Microsoft.NET.Sdk">
@@ -308,29 +309,27 @@ def main():
             pooled = json.loads((root / "pooled/pool.json").read_bytes())
             change = json.loads((root / "pooled/comparison.json").read_bytes())
             assert (pooled["verdict"], change["verdict"]) == ("violation", "regressed")
-            # TypeScript has not ported the semantic commands of the v2 envelope.
-            if runtime != "typescript":
-                check(
-                    cli,
-                    "semantic",
-                    "explore",
-                    ROOT / "experiments/semantic/pairs.json",
-                    "--variant",
-                    "broken",
-                    "--out",
-                    "drift",
-                    code=1,
-                    cwd=root,
-                )
-                check(
-                    cli,
-                    "semantic",
-                    "verify-search",
-                    "drift/explore.json",
-                    code=1,
-                    cwd=root,
-                )
-                assert b"route-drift" in (root / "drift/report.html").read_bytes()
+            check(
+                cli,
+                "semantic",
+                "explore",
+                ROOT / "experiments/semantic/pairs.json",
+                "--variant",
+                "broken",
+                "--out",
+                "drift",
+                code=1,
+                cwd=root,
+            )
+            check(
+                cli,
+                "semantic",
+                "verify-search",
+                "drift/explore.json",
+                code=1,
+                cwd=root,
+            )
+            assert b"route-drift" in (root / "drift/report.html").read_bytes()
             elapsed = time.monotonic() - start
             print(runtime, "clean install to comparison (s)", round(elapsed, 2))
             assert elapsed < 300

@@ -5,14 +5,14 @@ ones: the same experiment definitions, the same records and the same verdicts,
 with no Python, .NET, server or account behind it ([ADR 0038](../docs/adr/0038-typescript-engine.md)).
 It is an ES module for Node.js 22 or later and has no runtime dependency.
 
-This is slices 1 to 6 of the [TypeScript track](../ROADMAP.md#typescript--a-third-native-engine):
+This is slices 1 to 7 of the [TypeScript track](../ROADMAP.md#typescript--a-third-native-engine):
 the experiment model, the engine, the record reader, a `perturb` command line
 with the built-in simulations and reports, facts, failure domains, semantic
 profiles, the adapter port, exploration, model faults over `fetch`, MCP
-tool calls and A2A messages over `fetch`, pools and comparisons, and a
-package that installs offline. It is
-not published to npm. A feature of a later slice is refused with an error that
-says so, never ignored.
+tool calls and A2A messages over `fetch`, pools and comparisons, a
+package that installs offline, and the `perturb.dev/v2` semantic envelope
+with its `semantic` commands. Every command and record of the Python and
+.NET SDKs is supported. It is not published to npm.
 
 ## Install from a clone
 
@@ -572,6 +572,41 @@ A definition that declares `sampling` refuses them: its independent trials
 are judged by its own tolerance. Python's command line writes the same
 `comparison.json` and `pool.json` bytes.
 
+## Semantic cases
+
+A `perturb.dev/v2` design names one case of a semantic profile (`refund.v1`,
+`policy.v1`, `authority.v1` or `proposal.v1`). `semantic run` runs it on the
+profile's simulation, and the facts each arm reports decide the profile's
+checks; `semantic explore` runs the transformations a `policy.v1` catalog
+names, within `--budget`, and writes a `finding-N.json` design for each case
+that violates it:
+
+```powershell
+node typescript/dist/src/cli.js semantic run experiments/semantic/refund.json --variant broken --out out/semantic
+node typescript/dist/src/cli.js semantic verify out/semantic/run.json
+node typescript/dist/src/cli.js semantic explore experiments/semantic/pairs.json --variant broken --out out/search
+node typescript/dist/src/cli.js semantic verify-search out/search/explore.json
+```
+
+```text
+semantic broken violation
+refund.v1 stale violation
+1 control Passed
+1 treatment Failed check-2
+  2 agrees: truth fact=4 reference=2
+```
+
+`verify` and `verify-search` recompute every decision and issue from the
+recorded facts and events and print the same lines, for a record that any of
+the three runtimes wrote. In code, `runSemantic(new SemanticPlan("refund.v1",
+"stale"), { scenario })` runs a host's own agent: it reports each fact to the
+tape it is given, at most 64 an arm, and a fact the profile refuses ends the
+arm as an Infrastructure Error even if the agent catches the error.
+`exploreSemantic` searches a catalog, and `SemanticRun.parse` and
+`SemanticSearch.parse` read the records back. The run writes `run.json` and
+`report.html`, the search `explore.json`, its findings and `report.html`,
+byte for byte as the Python and .NET command lines write them.
+
 ## What it covers
 
 Supported: `perturb.dev/v1alpha1`, `perturb.dev/v1` and `perturb.dev/v3alpha1`
@@ -585,14 +620,12 @@ virtual clock; semantic profiles; the `committed`, `agrees`, `changed`, `max`, `
 MCP tool calls over Streamable HTTP (`perturb-agents/mcp`); A2A messages
 over JSON-RPC (`perturb-agents/a2a`);
 exploration and its boundary; pools, comparisons and their paired test; the
-`init`, `validate`, `run`, `replay`, `report`, `compare`, `pool`, `explore`
-and `verify-search` commands.
+`perturb.dev/v2` semantic envelope, its records and its search; the
+`semantic`, `init`, `validate`, `run`, `replay`, `report`, `compare`, `pool`,
+`explore` and `verify-search` commands.
 
-Not yet: the `semantic` commands. The
-`perturb.dev/v2` semantic envelope is not ported: each of its cases runs as a
-profile definition. The
-[roadmap](../ROADMAP.md#typescript--a-third-native-engine) lists them by
-slice.
+The [roadmap](../ROADMAP.md#typescript--a-third-native-engine) lists what each
+slice added.
 
 ## Development
 
@@ -611,6 +644,8 @@ the runs and forgeries of `sampling.json` with the `outage` target, and
 `facts.json`: its operators, admissions, invalid definitions, and the runs
 and forgeries of the `stock` target, and every vector of `outage.json` with
 the `reconcile` target, `profiles.json` with its 65 shared cases,
+`semantic-refund.json`, `semantic-policy.json`, `semantic-authority.json`
+and `semantic-rejections.json` for the semantic envelope,
 `boundary.json` and `explore-varied.json` for exploration, and the rewrite
 vectors (`truncate.json`, `content-filter.json`, `malformed-arguments.json`,
 `prompt-filter.json`), `proposal-swap.json` and `explore-model.json` for the
@@ -624,12 +659,12 @@ imports them.
 `python conformance/generate.py --sweep N` runs all three engines on N sampled
 cases. `conformance/fitness.py` checks this package's dependencies and import
 layers, and compares its compiled declarations with `conformance/api.json`.
-`conformance/compare.py` runs every built-in definition, exploration, pool and
-comparison that this engine supports in the three command lines, replays each
+`conformance/compare.py` runs every built-in definition, exploration, pool,
+comparison and semantic case in the three command lines, replays each
 runtime's records and searches on another and requires the Python and
 TypeScript files to be the same bytes apart from a run's manifest, and
 `python conformance/mutations.py --part typescript` checks that the suite
-catches 466 wrong rules, an adapter's on its own suite. The CI runs the first
+catches 517 wrong rules, an adapter's on its own suite. The CI runs the first
 in its `compare` job and the second as two jobs, `mutations-typescript-1` and
 `-2`. Its `checks` job packs the package with `npm pack`, and
 `python conformance/install.py --runtime typescript` installs that tarball

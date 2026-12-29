@@ -167,7 +167,7 @@ SHARED = [
 
 
 def _oracle_tests():
-    """The C# tests check_dotnet selects: 581 written by hand (5 of them
+    """The C# tests check_dotnet selects: 583 written by hand (5 of them
     A2AWireTests, 5 McpWireTests and 27 HarnessTests) or read from the other
     vector files, plus A2AWireTests' case per A2A request, McpWireTests' case per
     MCP request, and ScriptTests' record per case, refusal per forgery and refund
@@ -177,7 +177,7 @@ def _oracle_tests():
     a2a = json.loads((ROOT / "conformance/a2a-wire.json").read_bytes())["cases"]
     mcp = json.loads((ROOT / "conformance/mcp-wire.json").read_bytes())["cases"]
     return (
-        581
+        583
         + len(a2a)
         + len(mcp)
         + len(cases)
@@ -4541,6 +4541,204 @@ TYPESCRIPT = [
         'error.message.startsWith("unrecognized arguments:") ? "perturb"',
         'error.message.startsWith("unrecognized arguments:") && false ? "perturb"',
     ),
+    # The perturb.dev/v2 envelope (slice 7): a plan's bounds, the record's
+    # slots, terminal rows, budgets and recomputed issues, the tape of an arm,
+    # the search's catalog and candidates, and the semantic commands.
+    (
+        "envelope.ts",
+        "if (!profileSpec(label(profile)).cases.includes(named)) {",
+        "if (!profileSpec(label(profile)).cases.length) {",
+    ),
+    ("envelope.ts", "    integer(trials, 1, 4);\n", "    integer(trials, 1, 5);\n"),
+    (
+        "envelope.ts",
+        "if (data.length > 65536) refuse(",
+        "if (data.length > 65537) refuse(",
+    ),
+    (
+        "envelope.ts",
+        'if (obj["apiVersion"] !== SEMANTIC) refuse("Expected a v2 semantic design");',
+        'if (obj["apiVersion"] === "") refuse("Expected a v2 semantic design");',
+    ),
+    (
+        "envelope.ts",
+        'Number(arm === "treatment")) * 64 + i;',
+        'Number(arm === "control")) * 64 + i;',
+    ),
+    (
+        "envelope.ts",
+        "slot(row.trial, row.arm, index + 1)) {",
+        "slot(row.trial, row.arm, index)) {",
+    ),
+    (
+        "envelope.ts",
+        '(row.issues.length === 1 && row.issues[0] === "unhandled")',
+        "false",
+    ),
+    ("envelope.ts", '    row.outcome === "Aborted" ||\n', ""),
+    ("envelope.ts", "    this.arm.guard();\n    try {", "    try {"),
+    (
+        "envelope.ts",
+        "fact.anchor !== 0 || this.items.length >= 64",
+        "this.items.length >= 64",
+    ),
+    ("envelope.ts", "this.items.length >= 64)", "this.items.length > 64)"),
+    ("envelope.ts", "      this.check(fact);\n", "      void this.check;\n"),
+    ("envelope.ts", "fact.anchored(this.arm.recorded())", "fact.anchored(0)"),
+    ("envelope.ts", "throw this.arm.fail(error);", "throw error;"),
+    ("envelope.ts", "(simulate === null || (variant", "((variant"),
+    ("envelope.ts", "if (kinds.size !== wanted.length || wanted", "if (wanted"),
+    (
+        "envelope.ts",
+        'const wanted = plan.profile === "proposal.v1" ? ["swap_subject"] : [];',
+        "const wanted: string[] = [];",
+    ),
+    (
+        "envelope.ts",
+        'const control = obs.treatment ? tapeOf(obs.trial, "control") : null;',
+        "const control = null;",
+    ),
+    (
+        "envelope.ts",
+        "(terminal(r) ? [] : tapeOf(r.trial, r.arm))",
+        "tapeOf(r.trial, r.arm)",
+    ),
+    (
+        "envelope.ts",
+        'if (row.arm === "treatment" && !row.events.some((e) => e.rule !== 0)) expected.push("miss-1");',
+        "",
+    ),
+    (
+        "envelope.ts",
+        '`${d.passed === false ? "check" : "missing"}-${j + 1}`',
+        '`${d.passed === null ? "check" : "missing"}-${j + 1}`',
+    ),
+    (
+        "envelope.ts",
+        'if (tape.length > 0) refuse("Terminal rows must discard incomplete projections");',
+        "",
+    ),
+    (
+        "envelope.ts",
+        'if (!same(verified.document(), obj)) refuse("Semantic derivation differs from evidence");',
+        "",
+    ),
+    ("envelope.ts", "    data.length > size ||", "    data.length > size * 2 ||"),
+    (
+        "envelope.ts",
+        "count(data, 0x7b) > braces ||",
+        "count(data, 0x7b) > braces * 2 ||",
+    ),
+    (
+        "envelope.ts",
+        "count(data, 0x5b) > brackets ||",
+        "count(data, 0x5b) > brackets * 2 ||",
+    ),
+    ("envelope.ts", "count(data, 0x2c) > commas\n", "count(data, 0x2c) > commas * 2\n"),
+    (
+        "envelope.ts",
+        "raw.length > 2 || records.length > 2",
+        "raw.length > 3 || records.length > 2",
+    ),
+    (
+        "envelope.ts",
+        "if (declared.length !== plans.length || declared.some((p, n) => !p.equals(plans[n] as SemanticPlan))) {",
+        "if (declared.length !== plans.length) {",
+    ),
+    (
+        "envelope.ts",
+        'pythonJson(r, "compact")',
+        'JSON.stringify(r) ?? pythonJson(r, "compact")',
+    ),
+    ("envelope.ts", '|| runs.length > due) refuse("Invalid', ') refuse("Invalid'),
+    (
+        "envelope.ts",
+        "        (i > 0 && ended(runs[i - 1] as SemanticRun)),\n",
+        "        (i > 0 && ended(runs[i - 1] as SemanticRun) && false),\n",
+    ),
+    (
+        "envelope.ts",
+        "if (runs.length < due && !(runs.length > 0",
+        "if (runs.length < 0 && !(runs.length > 0",
+    ),
+    (
+        "envelope.ts",
+        "observed: this.runs.filter(observed).length,",
+        "observed: this.runs.length,",
+    ),
+    (
+        "envelope.ts",
+        'reason: stopped ? "stopped" : "budget",',
+        'reason: stopped ? "budget" : "stopped",',
+    ),
+    ("envelope.ts", "    if (ended(result)) break;\n", ""),
+    (
+        "envelope.ts",
+        "for (const plan of plans.slice(0, budget)) {",
+        "for (const plan of plans) {",
+    ),
+    (
+        "engine.ts",
+        "    return this.events.length;\n",
+        "    return this.events.length * 0;\n",
+    ),
+    (
+        "report.ts",
+        'x > 0 ? "Infinity" : "-Infinity";',
+        'x > 0 ? "-Infinity" : "Infinity";',
+    ),
+    (
+        "report.ts",
+        '"finding-2.json", "stats.json", "junit.xml"];',
+        '"finding-2.json"];',
+    ),
+    (
+        "report.ts",
+        'page.replaceAll("__SUMMARY__", () => escaped)',
+        'page.replaceAll("__SUMMARY__", () => escaped.slice(0, 0))',
+    ),
+    (
+        "cli.ts",
+        "prog = `perturb semantic ${action}`;",
+        "prog = `perturb semantic`;",
+    ),
+    (
+        "cli.ts",
+        'command.startsWith("semantic ") ? "broken, fixed" : "fixed, broken"',
+        'command.startsWith("semantic ") ? "fixed, broken" : "fixed, broken"',
+    ),
+    (
+        "cli.ts",
+        "if (!SEMANTIC_ACTIONS.includes(action)) {",
+        "if (!SEMANTIC_ACTIONS.includes(action) && false) {",
+    ),
+    (
+        "cli.ts",
+        'action === "verify" ? SEMANTIC_LIMIT :',
+        'action === "verify" ? 65536 :',
+    ),
+    (
+        "cli.ts",
+        'action === "verify-search" ? 2 * SEMANTIC_LIMIT + 65536 : 65536',
+        'action === "verify-search" ? SEMANTIC_LIMIT : 65536',
+    ),
+    (
+        "cli.ts",
+        "options.budget === null ? 2 : Number(options.budget)",
+        "options.budget === null ? 1 : Number(options.budget)",
+    ),
+    ("cli.ts", "if (d.passed !== true) {", "if (d.passed === false) {"),
+    ("cli.ts", "if (PAIR_ROLES.includes(f.role)) {", "if (PAIR_ROLES.length > 0) {"),
+    (
+        "cli.ts",
+        '${row.issues.join(" ")}`.trimEnd());',
+        '${row.issues.join(" ")}`);',
+    ),
+    (
+        "cli.ts",
+        "outputs.set(`finding-${i + 1}.json`",
+        "outputs.set(`finding-${i}.json`",
+    ),
 ]
 
 
@@ -4582,7 +4780,12 @@ def check_typescript():
             for folder in ("conformance", "experiments"):
                 shutil.copytree(ROOT / folder, root / folder)
             (root / "python/perturb").mkdir(parents=True)
-            for template in ("report.html", "explore.html", "refund.json"):
+            for template in (
+                "report.html",
+                "explore.html",
+                "semantic.html",
+                "refund.json",
+            ):
                 shutil.copy(ROOT / "python/perturb" / template, root / "python/perturb")
 
             def verify(tests="dist/test/*.test.js"):

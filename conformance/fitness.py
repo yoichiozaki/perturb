@@ -307,6 +307,10 @@ TS_LAYERS = {
     | {"semantic_refund", "semantic_policy", "semantic_authority", "semantic_proposal"},
     "targets": {"model", "engine", "obligations", "semantics"},
     "report": {"model", "engine", "obligations", "exploration"},
+    # The perturb.dev/v2 envelope: a semantic case compiled onto the native
+    # scheduler, its record and the search over a catalog, as Python's
+    # semantics.py and semantic_search.py sit above its engine and reader.
+    "envelope": {"model", "engine", "obligations", "reader", "report", "semantics"},
     # The adapters for fetch, for MCP over HTTP and for A2A, subpaths of the
     # package, as Python's transports are modules of perturb.adapters: each
     # drives the engine through its port, and none imports another. fetch also
@@ -318,6 +322,7 @@ TS_LAYERS = {
     "cli": {
         "model",
         "engine",
+        "envelope",
         "obligations",
         "exploration",
         "reader",
@@ -327,6 +332,7 @@ TS_LAYERS = {
     "index": {
         "model",
         "engine",
+        "envelope",
         "obligations",
         "exploration",
         "reader",
@@ -499,6 +505,7 @@ def ts_surface(names: list[str]) -> dict[str, list[str]]:
         "reader",
         "report",
         "targets",
+        "envelope",
     ):
         path = built / f"{stem}.d.ts"
         assert path.is_file(), f"Build the TypeScript engine first: {path} is missing"

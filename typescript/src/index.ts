@@ -34,6 +34,16 @@ export {
   type Verdict,
 } from "./engine.js";
 export {
+  SemanticPlan,
+  SemanticRun,
+  SemanticSearch,
+  exploreSemantic,
+  runSemantic,
+  type SemanticOptions,
+  type SemanticScenario,
+  type SemanticSearchOptions,
+} from "./envelope.js";
+export {
   Boundary,
   Candidate,
   Exploration,

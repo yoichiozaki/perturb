@@ -596,3 +596,39 @@ python conformance/install.py --runtime typescript
 ```
 
 **Next acceptance test.** The `semantic` commands and the `perturb.dev/v2` envelope in TypeScript: `conformance/compare.py` runs its semantic checks in three command lines with Python's bytes from TypeScript, and `install.py` stops skipping `semantic` for the npm package.
+## Slice 7: the semantic envelope
+
+**Decisions.**
+- `src/envelope.ts` ports Python's `semantics.py` envelope and `semantic_search.py` rule for rule: `SemanticPlan`, `SemanticRun`, `runSemantic`, `SemanticSearch` and `exploreSemantic`, and the `semantic run`, `explore`, `verify` and `verify-search` commands ([ADR 0038](../adr/0038-typescript-engine.md#slice-7-the-semantic-envelope)). Validation runs in Python's order, so the first refusal is Python's message.
+- The tape anchors each fact after the events recorded so far, through an internal `Session.recorded()`, and latches the arm as an Infrastructure Error when a fact is refused, even if the agent catches the error. It catches every error where Python catches `ValueError`, because a TypeScript validator can only throw `ValidationError` or a defect, and either one must end the arm.
+- The search reader budgets each run by the compact ASCII JSON Python writes it as and reads the decoded value directly. TypeScript's strict decoder refuses `Infinity`, which Python's `json.loads` accepts; reading the value avoids a second decode without changing what is accepted.
+- `pythonJson` writes a decoded float as Python's `json.dumps` writes it: `1.5`, `100000.0`, `-0.0`, `Infinity`. No record a writer makes holds a float; a forged one is refused with "Semantic derivation differs from evidence", as in Python.
+- `compare.py`'s semantic check runs in three command lines: every record is verified by both other readers, all three records must be equal, every rejection exits 2 in each, and each finding is reproduced by another runtime (Python's by .NET, .NET's by TypeScript, TypeScript's by Python).
+
+**Real SDK paths and fixtures that ran.** No protocol boundary changed. The envelope ran with its built-in variants; the shared vectors `semantic-refund.json`, `semantic-policy.json`, `semantic-authority.json` and `semantic-rejections.json` ran in the TypeScript suite, and `conformance/compare.py` ran the three command lines.
+
+**Measured.** On the i7-12700K workstation, Node.js 22.23.2: the TypeScript suite has 1,445 tests (19 in the envelope suite, about 2.4 s alone); `compare.py`'s semantic check over three command lines took 124 s; `install.py --runtime typescript` took 2.1 s.
+
+**Findings.**
+- Seven `run` and `explore` cases printed the same lines, exited with the same codes and wrote the same bytes in Python and TypeScript, and the fourteen cross-verifications agreed before `compare.py` was changed.
+- The .NET mutation gate's hand-counted oracle tests were stale: commit `f095536` added two theory rows to the Newcombe test, and every .NET shard of CI run 52448421594 failed its baseline with `(878, 876)`. The count now includes them.
+- The TypeScript mutation worker copied the report templates without `semantic.html`; it now copies it.
+
+**Negative controls.** Fifty-one TypeScript controls (466 to 516) remove or invert one rule each, in the envelope, the tape, the readers' budgets, the search's evidence rules, `Session.recorded`, the float text, the report's obsolete files and escaping, and the command's action, limits, budget and printed lines. Forty-seven were caught at first. Two did not compile under the strict configuration, an unread member and a dangling operator, and were reworded; both are caught. Two survived: `verify` and `verify-search` read past the limit of a design and of a record, and the tests padded a document with whitespace after it, so a shorter read still parsed. The tests now pad before the document, which Python reads whole too (exit 1 for both), and both controls are caught.
+
+**Open risks.**
+- TypeScript's decoder refuses `NaN`, `Infinity` and integers beyond 2^53 − 1, which Python reads; no writer makes them, and the reader refuses such a record either way, with another message.
+- The three-way semantic comparison takes about 2 minutes; it runs in the CI's `compare` job, not in `--quick`.
+- Publishing waits for the owner to reserve `perturb-agents` and set up provenance.
+
+**Commands.**
+
+```powershell
+npm run --prefix typescript build
+node --test --test-reporter=dot typescript/dist/test/envelope.test.js typescript/dist/test/cli.test.js
+python -c "import sys; sys.path.insert(0, 'conformance'); import compare; compare.verify_semantic_profiles()"
+python conformance/install.py --runtime typescript
+python conformance/mutations.py --part typescript
+```
+
+**Next acceptance test.** A Node.js agent host in `integrations/agents` that runs the reference experiments through `perturb-agents/fetch` against the scripted model: the broken variant fails, the fixed one passes, and its records equal the Python and .NET hosts'.

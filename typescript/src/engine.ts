@@ -1045,6 +1045,11 @@ export class Session {
     return error;
   }
 
+  /** @internal The number of events the arm has recorded: a v2 tape anchors a fact after them. */
+  recorded(): number {
+    return this.events.length;
+  }
+
   /** @internal The defect latched in this arm, if any. */
   latched(): { error: unknown } | null {
     return this.failure;

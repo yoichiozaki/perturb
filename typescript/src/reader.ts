@@ -581,7 +581,8 @@ function canonical(value: unknown): string {
   return JSON.stringify(value) ?? "undefined";
 }
 
-function same(a: unknown, b: unknown): boolean {
+/** @internal Equal JSON values of the same types, as Python compares json.dumps(sort_keys=True). */
+export function same(a: unknown, b: unknown): boolean {
   return canonical(a) === canonical(b);
 }
 

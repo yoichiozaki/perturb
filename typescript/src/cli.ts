@@ -1,17 +1,24 @@
 #!/usr/bin/env node
 /**
- * The perturb command line of the TypeScript SDK: init, validate, run,
- * replay, report, compare, pool, explore and verify-search, with the output
- * and exit codes of the Python and .NET command lines (0 passed, 1 a check
- * was violated, 2 invalid input, 3 evidence incomplete). The semantic
- * commands, which the TypeScript SDK does not support yet, are refused.
+ * The perturb command line of the TypeScript SDK: semantic, init, validate,
+ * run, replay, report, compare, pool, explore and verify-search, with the
+ * output and exit codes of the Python and .NET command lines (0 passed, 1 a
+ * check was violated, 2 invalid input, 3 evidence incomplete).
  */
 
-import { existsSync, mkdirSync, readFileSync, readdirSync, statSync, writeFileSync } from "node:fs";
+import { closeSync, existsSync, mkdirSync, openSync, readFileSync, readSync, readdirSync, statSync, writeFileSync } from "node:fs";
 import { EOL } from "node:os";
 import { parse as parsePath, sep } from "node:path";
 
 import { assurance, assuranceText, required, run, type Run } from "./engine.js";
+import {
+  SEMANTIC_LIMIT,
+  SemanticPlan,
+  SemanticRun,
+  SemanticSearch,
+  exploreSemantic,
+  runSemantic,
+} from "./envelope.js";
 import { explore, type Candidate, type Exploration } from "./exploration.js";
 import {
   Experiment,
@@ -22,7 +29,6 @@ import {
   decode,
   integer,
   ordered,
-  unsupported,
   utf8,
   SLOTS,
   type Domain,
@@ -41,15 +47,20 @@ import {
   report,
   reportExploration,
   reportPool,
+  reportSemantic,
   statistics,
   statisticsJson,
 } from "./report.js";
 import { builtin } from "./targets.js";
 
-const USAGE = `usage: perturb {init,validate,run,replay,report,compare,pool,explore,verify-search} ...
+const USAGE = `usage: perturb {semantic,init,validate,run,replay,report,compare,pool,explore,verify-search} ...
 
 Run Perturb experiments on the built-in simulations and read records.
 
+  semantic {run,explore,verify,verify-search} PATH
+                         run or verify bounded v2 evidence
+      run, explore: [--variant {broken,fixed}] [--out DIR] [--stop-file PATH]
+      explore: [--budget N]
   init                   write experiments/refund.json to start from
   validate PATH          check definitions in a file or directory
   run PATH               run a definition against a built-in simulation
@@ -74,8 +85,8 @@ Run Perturb experiments on the built-in simulations and read records.
 
 Exit codes: 0 passed, 1 a check was violated, 2 invalid input, 3 evidence incomplete.`;
 
-const LATER = new Set(["semantic"]);
 const COMMANDS = [
+  "semantic",
   "init",
   "validate",
   "run",
@@ -123,6 +134,10 @@ function parse(command: string, args: readonly string[]): Options {
     pool: ["--before", "--out", "--bound", "--confidence"],
     run: ["--variant", "--dry-run", "--stop-file", "--manifest", "--seed", "--out"],
     explore: ["--variant", "--depth", "--budget", "--out"],
+    "semantic run": ["--variant", "--out", "--stop-file"],
+    "semantic explore": ["--variant", "--out", "--stop-file", "--budget"],
+    "semantic verify": [],
+    "semantic verify-search": [],
   };
   const known = allowed[command] ?? [];
   const values = new Map<string, string>();
@@ -208,7 +223,9 @@ function parse(command: string, args: readonly string[]): Options {
   }
   const variant = values.get("--variant") ?? "fixed";
   if (variant !== "fixed" && variant !== "broken") {
-    throw new UsageError(`argument --variant: invalid choice: '${variant}' (choose from fixed, broken)`);
+    // Each parser lists its choices in the order it declares them.
+    const choices = command.startsWith("semantic ") ? "broken, fixed" : "fixed, broken";
+    throw new UsageError(`argument --variant: invalid choice: '${variant}' (choose from ${choices})`);
   }
   for (const name of ["--seed", "--depth", "--budget", "--bound", "--confidence"]) {
     const text = values.get(name);
@@ -458,20 +475,126 @@ function findings(found: Exploration): string[] {
   return lines;
 }
 
+const SEMANTIC_ACTIONS = ["run", "explore", "verify", "verify-search"];
+/** The roles whose facts a policy pair prints. */
+const PAIR_ROLES = ["meal", "lodging", "abstain", "route", "delivered"];
+
+/** At most limit bytes of a file, as Python's stream.read(limit): the reader refuses what is too long. */
+function head(path: string, limit: number): Uint8Array {
+  const fd = openSync(path, "r");
+  try {
+    const data = new Uint8Array(limit);
+    let size = 0;
+    while (size < limit) {
+      const n = readSync(fd, data, size, limit - size, null);
+      if (n === 0) break;
+      size += n;
+    }
+    return data.subarray(0, size);
+  } finally {
+    closeSync(fd);
+  }
+}
+
+/** What a semantic run or search printed: its verdict, then each case's rows, facts and decisions. */
+function semanticLines(result: SemanticRun | SemanticSearch): string[] {
+  const lines = [`semantic ${result.variant} ${result.verdict}`];
+  let runs: readonly SemanticRun[] = [];
+  if (result instanceof SemanticSearch) {
+    const doc = result.document();
+    lines.push(
+      ["eligible", "attempted", "observed", "passed", "violated", "unknown"].map((k) => `${k}=${doc[k]}`).join(" "),
+    );
+    runs = result.runs;
+  } else {
+    runs = [result];
+  }
+  for (const record of runs) {
+    const plan = record.design;
+    lines.push(`${plan.profile} ${plan.case} ${record.verdict}`);
+    const names = plan.checks();
+    const pair = names.includes("pair");
+    if (pair) {
+      lines.push(plan.case === "preserve" ? "  reorder: meal to meal, same route" : "  conflicting revision: meal to abstain");
+    }
+    record.results.forEach((row, n) => {
+      lines.push(`${row.trial} ${row.arm} ${row.outcome} ${row.issues.join(" ")}`.trimEnd());
+      if (pair) {
+        record.facts[n]?.forEach((f, i) => {
+          if (PAIR_ROLES.includes(f.role)) {
+            lines.push(
+              `  fact=${i + 1} ${f.role} value=${f.value} unit=${f.unit} source=${f.source} revision=${f.revision}`,
+            );
+          }
+        });
+      }
+      record.decisions[n]?.forEach((d, i) => {
+        if (d.passed !== true) {
+          lines.push(`  ${i + 1} ${names[i]}: ${d.reason} fact=${d.fact} reference=${d.reference}`);
+        }
+      });
+    });
+  }
+  return lines;
+}
+
 async function main(argv: readonly string[]): Promise<number> {
   const [command, ...rest] = argv;
   if (command === undefined || command === "-h" || command === "--help") {
     say(command === undefined ? process.stderr : process.stdout, USAGE);
     return command === undefined ? 2 : 0;
   }
+  // The parser whose usage error argparse would report.
+  let prog = `perturb ${command}`;
   try {
-    if (LATER.has(command)) unsupported(`The ${command} command`);
     if (!COMMANDS.includes(command)) {
       throw new UsageError(`invalid choice: '${command}'`);
     }
     if (rest.includes("-h") || rest.includes("--help")) {
       say(process.stdout, USAGE);
       return 0;
+    }
+    if (command === "semantic") {
+      const [action, ...tail] = rest;
+      if (action === undefined) throw new UsageError("the following arguments are required: action");
+      if (!SEMANTIC_ACTIONS.includes(action)) {
+        throw new UsageError(
+          `argument action: invalid choice: '${action}' (choose from ${SEMANTIC_ACTIONS.join(", ")})`,
+        );
+      }
+      prog = `perturb semantic ${action}`;
+      const options = parse(`semantic ${action}`, tail);
+      const limit =
+        action === "verify" ? SEMANTIC_LIMIT : action === "verify-search" ? 2 * SEMANTIC_LIMIT + 65536 : 65536;
+      const data = head(options.path, limit + 1);
+      let result: SemanticRun | SemanticSearch;
+      if (action === "verify") {
+        result = SemanticRun.parse(data);
+      } else if (action === "verify-search") {
+        result = SemanticSearch.parse(data);
+      } else if (action === "explore") {
+        const budget = options.budget === null ? 2 : Number(options.budget);
+        result = await cooperatively(
+          (stop) => exploreSemantic(data, { variant: options.variant, budget, stop }),
+          options.stopFile,
+        );
+      } else {
+        const plan = SemanticPlan.parse(data);
+        result = await cooperatively((stop) => runSemantic(plan, { variant: options.variant, stop }), options.stopFile);
+      }
+      const summary = semanticLines(result).join("\n");
+      if (action === "run" || action === "explore") {
+        const outputs = new Map<string, string>();
+        if (result instanceof SemanticSearch) {
+          result.findings.forEach((finding, i) => {
+            outputs.set(`finding-${i + 1}.json`, pythonJson(finding.document(), "compact"));
+          });
+        }
+        outputs.set(result instanceof SemanticSearch ? "explore.json" : "run.json", pythonJson(result.document(), "compact"));
+        reportSemantic(options.out ?? "perturb-out", outputs, summary);
+      }
+      print(summary);
+      return exitCode(result);
     }
     const args = parse(command, rest);
     if (command === "init") {
@@ -603,7 +726,7 @@ async function main(argv: readonly string[]): Promise<number> {
   } catch (error) {
     if (error instanceof UsageError) {
       // argparse reports arguments left over after every parser from the top-level one.
-      const parser = error.message.startsWith("unrecognized arguments:") ? "perturb" : `perturb ${command}`;
+      const parser = error.message.startsWith("unrecognized arguments:") ? "perturb" : prog;
       say(process.stderr, `${USAGE}\n${parser}: error: ${error.message}`);
       return 2;
     }

@@ -57,14 +57,6 @@ function refuse(message: string): never {
   throw new ValidationError(message);
 }
 
-/** A feature of the contract this SDK does not implement yet. */
-export function unsupported(feature: string): never {
-  refuse(
-    `${feature} is not supported by the TypeScript SDK yet; use the Python or ` +
-      ".NET SDK (ROADMAP.md, TypeScript track)",
-  );
-}
-
 const LABEL = /^[A-Za-z][A-Za-z0-9_.-]{0,63}$/;
 
 export function label(value: unknown): string {

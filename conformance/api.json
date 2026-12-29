@@ -1251,6 +1251,24 @@
     "SearchedCall": [
       "export declare class SearchedCall { readonly after: number; readonly operation: string; readonly agent: string; readonly invocation: number; readonly capability: Capability; readonly committed: boolean; readonly concurrent: boolean; readonly offers: readonly string[]; constructor(after: number, operation: string, agent: string, invocation: number, capability: Capability, committed: boolean, concurrent: boolean, offers: readonly string[]); document(): JsonObject; }"
     ],
+    "SemanticOptions": [
+      "export interface SemanticOptions { readonly variant?: string; readonly scenario?: SemanticScenario; readonly interventions?: ReadonlyMap<string, Intervention> | Readonly<Record<string, Intervention>>; readonly stop?: () => boolean; readonly signal?: AbortSignal; }"
+    ],
+    "SemanticPlan": [
+      "export declare class SemanticPlan { readonly profile: string; readonly trials: number; readonly seed: number; readonly deadlineMs: number; readonly case: string; constructor(profile: string, value: string, trials?: number, seed?: number, deadlineMs?: number); document(): JsonObject; static parse(data: Uint8Array): SemanticPlan; }"
+    ],
+    "SemanticRun": [
+      "export declare class SemanticRun { readonly design: SemanticPlan; readonly variant: string; readonly results: readonly Trial[]; readonly facts: readonly (readonly Fact[])[]; readonly decisions: readonly (readonly Decision[])[]; constructor(design: SemanticPlan, variant: string, results: readonly Trial[], facts: readonly (readonly Fact[])[], decisions: readonly (readonly Decision[])[]); get verdict(): Verdict; document(): JsonObject; static parse(data: Uint8Array): SemanticRun; }"
+    ],
+    "SemanticScenario": [
+      "export type SemanticScenario = (session: Session, tape: Tape) => Promise<void>;"
+    ],
+    "SemanticSearch": [
+      "export declare class SemanticSearch { readonly plans: readonly SemanticPlan[]; readonly variant: string; readonly budget: number; readonly runs: readonly SemanticRun[]; constructor(plans: readonly SemanticPlan[], variant: string, budget: number, runs: readonly SemanticRun[]); get verdict(): Verdict; document(): JsonObject; get findings(): SemanticPlan[]; static parse(data: Uint8Array): SemanticSearch; }"
+    ],
+    "SemanticSearchOptions": [
+      "export interface SemanticSearchOptions { readonly variant?: string; readonly budget?: number; readonly stop?: () => boolean; readonly signal?: AbortSignal; }"
+    ],
     "Session": [
       "export declare class Session { constructor(plan: Experiment, registered: ReadonlyMap<string, Capability>, trial: number, enabled: boolean, stopRequested: () => boolean, interventions: ReadonlyMap<string, Intervention>); get signal(): AbortSignal; get treatment(): boolean; get attempt(): number | null; get number(): number; get seed(): number; get clock(): Clock; get operations(): ReadonlyMap<string, Capability>; spawn<T>(work: () => Promise<T>): Promise<T>; gather<T>(...works: Array<() => Promise<T>>): Promise<T[]>; stop(): never; expose(attempt: number, rule: number, applied: boolean): void; mark(name: string, options?: OperationOptions): void; note(name: string, options?: OperationOptions): void; observe(fact: Fact): void; read<T>(name: string, action: () => Promise<T>, options?: ReadOptions<T>): Promise<T | string>; call<T>(name: string, action: () => Promise<T>, options?: OperationOptions): Promise<T>; write<T>(name: string, action: () => Promise<Receipt<T>>, options?: OperationOptions): Promise<T>; instrument<A extends unknown[], T>(name: string, fn: (...args: A) => Promise<T>, options?: OperationOptions): (...args: A) => Promise<T>; }"
     ],
@@ -1329,6 +1347,9 @@
     "explore": [
       "export declare function explore(plan: Experiment, scenario: Scenario, options: ExploreOptions): Promise<Exploration>;"
     ],
+    "exploreSemantic": [
+      "export declare function exploreSemantic(data: Uint8Array, options?: SemanticSearchOptions): Promise<SemanticSearch>;"
+    ],
     "fetch.FaultFetchOptions": [
       "export interface FaultFetchOptions { readonly operation?: string; readonly agent?: string; readonly errorNote?: string; readonly proposal?: ProposalSwap; }"
     ],
@@ -1406,6 +1427,9 @@
     ],
     "run": [
       "export declare function run(plan: Experiment, scenario: Scenario, options: RunOptions): Promise<Run>;"
+    ],
+    "runSemantic": [
+      "export declare function runSemantic(plan: SemanticPlan, options?: SemanticOptions): Promise<SemanticRun>;"
     ],
     "statistics": [
       "export declare function statistics(run: Run): Statistics;"

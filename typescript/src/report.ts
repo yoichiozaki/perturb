@@ -21,7 +21,7 @@ import {
   type Verdict,
 } from "./engine.js";
 import { orderedDefinition, type Exploration } from "./exploration.js";
-import { ValidationError, type Check, type Experiment, type Fault } from "./model.js";
+import { JsonFloat, ValidationError, type Check, type Experiment, type Fault } from "./model.js";
 import { DECIDED } from "./obligations.js";
 
 /** The most records a pool holds, as in the other runtimes. */
@@ -96,6 +96,11 @@ export function pythonJson(value: unknown, layout: Layout = "spaced", depth = 0)
   if (value === true) return "true";
   if (value === false) return "false";
   if (value instanceof Float) return pythonFloat(value.value);
+  if (value instanceof JsonFloat) {
+    // A decoded float, as Python writes the float it read: json.loads reads 1e400 as inf.
+    const x = Number(value.lexeme);
+    return Number.isFinite(x) ? pythonFloat(x) : x > 0 ? "Infinity" : "-Infinity";
+  }
   if (typeof value === "number") {
     if (!Number.isSafeInteger(value)) throw new ValidationError("Expected an integer");
     return String(value);
@@ -827,6 +832,31 @@ function template(name: string): string {
     throw new ValidationError("Report template is incomplete; reinstall Perturb");
   }
   return text;
+}
+
+/**
+ * @internal Write a perturb.dev/v2 run or search: its findings and record,
+ * then report.html with the summary the command prints. A run's or search's
+ * outputs that this one lacks are removed, so a reused folder never mixes
+ * the two.
+ */
+export function reportSemantic(directory: string, outputs: Map<string, string>, summary: string): void {
+  const page = readFileSync(new URL("./semantic.html", import.meta.url), "utf8").replace(/\r\n?/g, "\n");
+  // As Python's html.escape: & first, then the characters markup and attributes treat specially.
+  const escaped = summary
+    .replaceAll("&", "&amp;")
+    .replaceAll("<", "&lt;")
+    .replaceAll(">", "&gt;")
+    .replaceAll('"', "&quot;")
+    .replaceAll("'", "&#x27;");
+  outputs.set("report.html", page.replaceAll("__SUMMARY__", () => escaped));
+  mkdirSync(directory, { recursive: true });
+  const obsolete = ["run.json", "explore.json", "finding-1.json", "finding-2.json", "stats.json", "junit.xml"];
+  publish(
+    directory,
+    outputs,
+    obsolete.filter((name) => !outputs.has(name)).map((name) => join(directory, name)),
+  );
 }
 
 /**

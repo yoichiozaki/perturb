@@ -243,7 +243,8 @@ that names the TypeScript track of the roadmap.
   at.
 - **Not ported.** The `perturb.dev/v2` envelope (`SemanticPlan`, `SemanticRun`
   and the `semantic` command), which ADR 0028 plans to retire at the release
-  candidate: every one of its cases runs as a profile definition.
+  candidate: every one of its cases runs as a profile definition. Slice 7
+  ported it.
 - **Three command lines.** `verify_profiles` runs the runs of `profiles.json`,
   their replays and dry runs, the 65 shared cases and the forgeries in the
   three command lines; its exploration, pools and comparisons stay between
@@ -500,14 +501,52 @@ that names the TypeScript track of the roadmap.
   and the .NET tool do; the four entry points import from the consumer;
   `index.d.ts` is present; and the README's example, saved as
   `first-agent.ts` and run by Node.js (22.18 or later strips its types),
-  prints what the README shows. The `semantic` commands are skipped for
-  TypeScript only. `pool --before` now runs for the wheel and the tool too.
+  prints what the README shows. The `semantic` commands were skipped for
+  TypeScript until slice 7. `pool --before` now runs for the wheel and the tool too.
   `install.py --runtime typescript` runs this part alone.
 - **Negative controls.** With a runtime dependency added to `package.json`
   the offline install fails with `ENOTCACHED`; with one byte added to
   `typescript/LICENSE` the license check fails; with one refund count changed
   in the README's printed output the example check fails. Each passed again
   once restored.
+
+## Slice 7: the semantic envelope
+
+- **Module.** `src/envelope.ts` ports Python's `semantics.py` envelope and
+  `semantic_search.py`: `SemanticPlan`, `SemanticRun`, `runSemantic`,
+  `SemanticSearch` and `exploreSemantic`, exported from the package. A plan
+  compiles to the native scheduler as one rule and the profile's evaluator
+  checks, as in Python; the profile's spec, fault and evaluator, which slice
+  3c kept private, are now `@internal` exports of `semantics.ts`. The layer
+  rule puts the envelope above the engine, the reader, the report writer and
+  the profiles, and below the command line and the index.
+- **Tape.** An arm's tape anchors each fact after the events recorded so far
+  (`Session.recorded()`, internal), holds at most 64, refuses an anchored
+  fact or one the profile's validator refuses, and latches the arm as an
+  Infrastructure Error even if the host catches the error, as Python's
+  collecting `Tape` does. A row that ended early keeps no facts; a tape that
+  was never kept for a row that needs one is a defect, as Python's lookup
+  raises, never an empty projection.
+- **Reader.** `SemanticRun.parse` checks the byte budget (4 MiB, 18,000
+  braces, 64 brackets, 100,000 commas), reads the rows as a v1 record of the
+  compiled definition, places each fact in its slot, recomputes every
+  decision and issue, and compares the record it would write with the input,
+  types included. `SemanticSearch.parse` holds each run to a record's budget
+  measured on the compact ASCII JSON Python writes it as, then reads the
+  decoded run directly: Python decodes that text again, and the value is the
+  same. A run of 1.4 MB in UTF-8 is 4.2 MB once each `é` is an escape, and
+  all three readers refuse it. `pythonJson` now writes a decoded float as
+  Python writes the float it read, `1e400` as `Infinity`.
+- **Commands.** `semantic run`, `explore`, `verify` and `verify-search` read
+  the file up to one byte past the action's limit (64 KiB, 4 MiB, or 8 MiB
+  and 64 KiB for a search), so the reader states why a longer one is
+  refused, print Python's lines, write the record, the findings and
+  `report.html` from `semantic.html` with the summary HTML-escaped, and
+  remove another kind of run's files from the folder. Usage errors name the
+  parser argparse would (`perturb semantic run: error: ...`). The package
+  ships `semantic.html`, and `install.py` runs `semantic explore` and
+  `verify-search` from the installed TypeScript package as from the wheel and
+  the tool.
 
 ## Consequences
 
@@ -774,6 +813,19 @@ that names the TypeScript track of the roadmap.
   read, and all four were caught.
 - The packaged install takes about 2 s for TypeScript on the workstation:
   no download, no install script and no runtime dependency.
+- Slice 7 adds 21 tests (1,445): a port of `test_evidence.py` with every
+  shared semantic vector and rejection, round trips, the tape's anchors,
+  refusals, stops and deadlines, the structural budgets and Python's float
+  text, and three command line tests in the place of the one that required
+  the refusal. `conformance/compare.py`'s semantic check runs in
+  the three command lines in about 2 minutes on the workstation.
+- Fifty-one TypeScript controls join the 466 (517). Forty-seven were caught
+  at first and two did not compile under the strict configuration and were
+  reworded. Two were gaps: the command line's read limits of a record and a
+  search were tested with whitespace after the document, so a shorter read
+  still parsed. The tests now pad before it, as Python reads it too. The
+  model's `unsupported` refusal, unused once every command was ported, is
+  removed.
 
 ## Limits
 
@@ -787,9 +839,6 @@ that names the TypeScript track of the roadmap.
   Python and TypeScript refuse it. C# renumbers a Responses `output_index`
   only below 2^31.
 
-- `conformance/compare.py` covers TypeScript only for the commands its
-  engine supports; the `semantic` commands of the `perturb.dev/v2` envelope
-  run in Python and C# alone.
 - Host work that ignores `session.signal` keeps running after an arm is
   abandoned; the record is still correct, but the process holds the work until
   it settles.

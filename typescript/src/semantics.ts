@@ -13,9 +13,11 @@ import * as policy from "./semantic_policy.js";
 import * as proposal from "./semantic_proposal.js";
 import * as refund from "./semantic_refund.js";
 
-type Simulation = (session: Session, tape: Tape, value: string, fixed: boolean) => Promise<void>;
+/** @internal */
+export type Simulation = (session: Session, tape: Tape, value: string, fixed: boolean) => Promise<void>;
 
-interface Spec {
+/** @internal */
+export interface Spec {
   readonly cases: readonly string[];
   /** The operation whose first call the case is delivered at. */
   readonly operation: string;
@@ -88,27 +90,28 @@ const SPECS: ReadonlyMap<string, Spec> = new Map<string, Spec>([
   ],
 ]);
 
-function spec(name: string): Spec {
+/** @internal A registered profile: its cases, operations, checks, validator and simulation. */
+export function spec(name: string): Spec {
   const found = SPECS.get(name);
   if (found === undefined) throw new ValidationError("Unknown semantic profile");
   return found;
 }
 
 /**
- * The one rule that delivers a case: a replaced label on the profile's first
- * read, or the swapped subject of the first proposal.
+ * @internal The one rule that delivers a case: a replaced label on the
+ * profile's first read, or the swapped subject of the first proposal.
  */
-function fault(name: string, value: string): Fault {
+export function fault(name: string, value: string): Fault {
   if (name === "proposal.v1") return new Fault("model", "swap_subject", null, null, 1);
   return new Fault(spec(name).operation, "replace", null, null, 1, 10000, 1, 256, 1, null, value);
 }
 
 /**
- * A profile's SDK evaluator: the decisions of one arm, after the facts are
- * checked against the events that bind them. A violation is a host defect,
- * not a decision.
+ * @internal A profile's SDK evaluator: the decisions of one arm, after the
+ * facts are checked against the events that bind them. A violation is a host
+ * defect, not a decision.
  */
-function decide(
+export function decide(
   name: string,
   value: string,
   facts: readonly Fact[],

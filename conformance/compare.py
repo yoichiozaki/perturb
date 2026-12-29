@@ -19,9 +19,9 @@ PY = [sys.executable, "-m", "perturb.cli"]
 CS = ["dotnet", str(Path("dotnet/Perturb.Cli/bin/Release/net10.0/Perturb.Cli.dll"))]
 # The TypeScript command line, built by qualify.py's TypeScript gates (ADR 0038).
 TS = [shutil.which("node") or "node", str(Path("typescript/dist/src/cli.js"))]
-# Every definition runs in TWO; THREE adds TypeScript for the commands its
-# engine supports so far: every run, replay, report, comparison, pool,
-# exploration and search verification, but not the semantic commands.
+# Every definition runs in TWO; THREE adds TypeScript, whose engine supports
+# every command: every run, replay, report, comparison, pool, exploration,
+# search verification and, since slice 7, the semantic commands.
 TWO = (("python", PY), ("dotnet", CS))
 THREE = (*TWO, ("typescript", TS))
 PLAN = json.loads(Path("spec/experiment.schema.json").read_bytes())
@@ -704,7 +704,7 @@ def verify_semantic_profiles():
             else ("explore.json", "verify-search")
         )
         records = []
-        for lang, cli, reader in [("python", PY, CS), ("dotnet", CS, PY)]:
+        for lang, cli in THREE:
             folder = root / lang
             expected = exits[verdict]
             lines = invoke(
@@ -723,19 +723,23 @@ def verify_semantic_profiles():
             doc = json.loads(record.read_bytes())
             validate(doc)
             assert doc["verdict"] == verdict
-            assert (
-                invoke(reader, "semantic", verify, record, expected=expected) == lines
-            )
+            # Each record is verified by both other runtimes' readers.
+            for other, reader in THREE:
+                if other != lang:
+                    assert (
+                        invoke(reader, "semantic", verify, record, expected=expected)
+                        == lines
+                    ), (other, lang, design, variant)
             files = {p.name: p.read_bytes() for p in folder.iterdir()}
             assert all(b"PRIVATE_SENTINEL" not in content for content in files.values())
             assert b"__SUMMARY__" not in files["report.html"]
             records.append((doc, lines, files))
-        assert records[0] == records[1], (design, variant)
+        assert all(r == records[0] for r in records[1:]), (design, variant)
         return records[0][0]
 
     def reject(doc, action="verify"):
         source.write_bytes(doc if isinstance(doc, bytes) else json.dumps(doc).encode())
-        for cli in (PY, CS):
+        for _, cli in THREE:
             invoke(cli, "semantic", action, source, expected=2)
 
     refund = json.loads(Path("experiments/semantic/refund.json").read_bytes())
@@ -789,7 +793,8 @@ def verify_semantic_profiles():
     catalog = json.loads(Path("experiments/semantic/pairs.json").read_bytes())
     search = pair(catalog, "broken", "violation", "explore")
     for i, run in enumerate(search["runs"], 1):
-        for cli, other in [(PY, "dotnet"), (CS, "python")]:
+        # Each runtime reproduces the finding another runtime wrote.
+        for cli, other in [(PY, "dotnet"), (CS, "typescript"), (TS, "python")]:
             folder = root / "reproduced"
             invoke(
                 cli,
