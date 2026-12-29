@@ -174,14 +174,15 @@ jobs:
           if wrong:
               sys.exit(f"jobs did not end as a {'full' if full == 'true' else 'documentation'} run needs: {wrong}")
           print(f"qualified: {'full' if full == 'true' else 'documentation'} run, every job as required")
-  # Documentation cannot change what these runs check.
+  # Documentation cannot change what these runs check. With the qualify job's Python 3.12, these are the minors
+  # that python/pyproject.toml's classifiers name; scripts/workflows.py requires the two to agree.
   python-versions:
     if: vars.PERTURB_HOSTED_CI == 'true' && needs.changes.outputs.full == 'true'
     needs: changes
     strategy:
       fail-fast: false
       matrix:
-        python: ['3.11', '3.13']
+        python: ['3.11', '3.13', '3.14', '3.15']
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:

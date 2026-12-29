@@ -47,8 +47,26 @@ def test_one_grammar(
         assert case["stdout"].replace("{version}", SDK_VERSION) in out, out
     if "error" in case:
         assert f"error: {case['error']}" in err, err
+    if "parser" in case:
+        assert err.splitlines()[-1] == f"{case['parser']}: error: {case['error']}", err
     # Each case refuses, prints or dry-runs: nothing is written.
     assert list(tmp_path.iterdir()) == []
+
+
+@pytest.mark.parametrize("args", [["--help"], ["run", "--help"], ["rn"]])
+def test_no_color_when_the_environment_asks_for_it(
+    args: list[str],
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """Python 3.14's argparse colors help and errors when PYTHON_COLORS or
+    FORCE_COLOR is set; the .NET and TypeScript command lines never do."""
+    monkeypatch.setenv("PYTHON_COLORS", "1")
+    monkeypatch.setenv("FORCE_COLOR", "1")
+    monkeypatch.delenv("NO_COLOR", raising=False)
+    _, out, err = _main(args, monkeypatch, capsys)
+    assert "\x1b[" not in out + err, (out, err)
+    assert "usage: perturb" in out + err
 
 
 def test_validate_reads_files_in_code_point_order(

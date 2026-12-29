@@ -5,6 +5,7 @@ import json
 import re
 import subprocess
 import sys
+import tomllib
 from graphlib import TopologicalSorter
 from pathlib import Path
 from xml.etree import ElementTree as ET
@@ -762,9 +763,79 @@ def check_target_lists():
     ]
 
 
+def declared_versions() -> dict[str, str | None]:
+    """Each place that states the release (#67): the three SDK constants, the
+    three package files and the newest released heading of the change log."""
+
+    def found(path: str, pattern: str) -> str | None:
+        match = re.search(pattern, (ROOT / path).read_text(encoding="utf-8"), re.M)
+        return match.group(1) if match else None
+
+    lock = json.loads((TS / "package-lock.json").read_bytes())
+    return {
+        "python/perturb/model.py": found(
+            "python/perturb/model.py", r'^SDK_VERSION = "([^"]*)"$'
+        ),
+        "python/pyproject.toml": tomllib.loads(
+            (ROOT / "python/pyproject.toml").read_text(encoding="utf-8")
+        )["project"]["version"],
+        "dotnet/Perturb/Experiment.cs": found(
+            "dotnet/Perturb/Experiment.cs", r'SdkVersion = "([^"]*)";'
+        ),
+        "dotnet/Directory.Build.props": found(
+            "dotnet/Directory.Build.props", r"<Version>([^<]*)</Version>"
+        ),
+        "typescript/src/model.ts": found(
+            "typescript/src/model.ts", r'^export const SDK_VERSION = "([^"]*)";$'
+        ),
+        "typescript/package.json": json.loads((TS / "package.json").read_bytes())[
+            "version"
+        ],
+        "typescript/package-lock.json": lock["version"],
+        "typescript/package-lock.json packages": lock["packages"][""]["version"],
+        "CHANGELOG.md": found("CHANGELOG.md", r"^## ([0-9][^ ]*) "),
+    }
+
+
+def versions(declared: dict[str, str | None]) -> list[str]:
+    """Every runtime states one release, the newest heading of the change log;
+    TypeScript marks it -preview until its package is supported (#67)."""
+    release = declared.get("CHANGELOG.md")
+    if release is None or not re.fullmatch(r"[0-9]+\.[0-9]+\.[0-9]+", release):
+        return [f"CHANGELOG.md has no released heading: {release!r}"]
+    return [
+        f"{place} states {stated!r}, not {expected!r}"
+        for place, stated in declared.items()
+        if stated
+        != (
+            expected := release
+            + ("-preview" if place.startswith("typescript/") else "")
+        )
+    ]
+
+
+def check_versions():
+    declared = declared_versions()
+    problems = versions(declared)
+    assert not problems, problems
+    # Negative controls: one constant raised alone, TypeScript without its
+    # suffix, and a change log without a released heading are each reported.
+    release = declared["CHANGELOG.md"]
+    assert versions({**declared, "dotnet/Perturb/Experiment.cs": "9.9.9"}) == [
+        f"dotnet/Perturb/Experiment.cs states '9.9.9', not {release!r}"
+    ]
+    assert versions({**declared, "typescript/package.json": release}) == [
+        f"typescript/package.json states {release!r}, not '{release}-preview'"
+    ]
+    assert versions({**declared, "CHANGELOG.md": None}) == [
+        "CHANGELOG.md has no released heading: None"
+    ]
+
+
 def main():
     check_numbered_rules()
     check_target_lists()
+    check_versions()
     for adapter in (ROOT / "integrations").iterdir():
         if not adapter.is_dir():
             continue
@@ -798,7 +869,8 @@ def main():
         "API surface changed. Review compatibility before updating api.json."
     )
     print(
-        "Layer, import graph, public declaration, numbered rule and target list gates passed"
+        "Layer, import graph, public declaration, numbered rule, target list "
+        "and version gates passed"
     )
 
 

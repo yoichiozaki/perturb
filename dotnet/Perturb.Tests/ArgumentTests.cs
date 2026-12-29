@@ -63,6 +63,9 @@ public sealed class ArgumentTests : IDisposable
                 output, StringComparison.Ordinal);
         if (item["error"] is { } message)
             Assert.Contains($"error: {message.GetValue<string>()}", error, StringComparison.Ordinal);
+        if (item["parser"] is { } parser)
+            Assert.Equal($"{parser.GetValue<string>()}: error: {item["error"]!.GetValue<string>()}",
+                error.TrimEnd('\r', '\n').Split('\n')[^1].TrimEnd('\r'));
     }
 
     [Fact]

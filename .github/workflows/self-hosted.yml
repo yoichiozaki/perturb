@@ -52,17 +52,17 @@ jobs:
             dist/*.nupkg
             dist/*.tgz
   python-versions:
-    # The supported floor and the newest release, on the Linux machine's uv-managed interpreters.
+    # The supported minors other than the 3.12 of the qualify job, on the Linux machine's uv-managed interpreters.
     runs-on: [self-hosted, Linux, perturb]
     timeout-minutes: 20
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - name: Core gates on Python 3.11 and 3.13
+      - name: Core gates on Python 3.11, 3.13, 3.14 and 3.15
         run: |
           export PATH="$HOME/.local/bin:$PATH"
-          for version in 3.11 3.13; do
+          for version in 3.11 3.13 3.14 3.15; do
             venv="$RUNNER_TEMP/py$version"
             uv venv --quiet --python "$version" "$venv"
             uv pip install --quiet --python "$venv/bin/python" --require-hashes -r python/dev.lock

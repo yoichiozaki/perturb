@@ -19,8 +19,8 @@ with its `semantic` commands. Every command and record of the Python and
 ```powershell
 npm ci --prefix typescript --ignore-scripts
 npm run --prefix typescript build
-npm pack ./typescript --ignore-scripts                  # writes perturb-agents-0.1.0.tgz
-npm install --offline <path>/perturb-agents-0.1.0.tgz   # from your own project
+npm pack ./typescript --ignore-scripts                          # writes perturb-agents-1.0.0-preview.tgz
+npm install --offline <path>/perturb-agents-1.0.0-preview.tgz   # from your own project
 npx perturb init
 ```
 
