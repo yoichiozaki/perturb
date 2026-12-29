@@ -1115,18 +1115,30 @@ CI: push run [52523242117](https://github.com/yoichiozaki/perturb/actions/runs/5
 
 Next test: [#52](https://github.com/yoichiozaki/perturb/issues/52). A scenario that swallows the `ValueError` of `read` (or `write`, `call`, `mark`, `note`, or an operation after its session ended) with an invalid agent label ends the arm as Infrastructure Error in the three engines; a valid label still runs.
 
+### Refused labels and late work latch (#52)
+
+Problem: an operation, mark or note whose agent or name is not a label raised an error that nothing latched. A framework's agent name often holds a space (`Refund Agent`), and a tool-calling framework turns the error into a tool error, so the call never ran, the record did not show it, and both arms passed in `v1` and `v3alpha1` and in all three runtimes. Work on an arm that had ended, such as a note from a managed task that the runtime cancelled when an unhandled fault ended the scenario, failed the same way.
+
+Decision ([ADR 0041](adr/0041-refused-labels-and-late-work-latch.md)): both are host defects that latch. Python's `_dispatch`, C#'s `DispatchAsync` and TypeScript's `dispatch` check the agent first through a latching helper (`_label`, `Labelled`, `labelled`), mark and note check their name and agent through it, and the ended branch of Python's `_guard`, TypeScript's `guard` and C#'s `EnsureActive`, with the `completed` check in `DispatchAsync`, latches its error. C# keeps that early check because its cancellation check would otherwise throw first; in Python and TypeScript the guard at admission already latches, and an early check there survived its mutation control, so it was removed. Adapters that check an agent when they are built still raise at once.
+
+Evidence:
+- [`conformance/latched.json`](../conformance/latched.json) holds fourteen cases that `test_latched.py`, `LatchedTests` and `latched.test.ts` run: a read, write, call, mark and note with an invalid agent (and a mark and note with an invalid name), each entry point again from a managed task after the arm ended, and a valid agent and a valid mark that must still run. With the old engines, twelve cases fail in each runtime and the two valid ones pass.
+- Thirteen mutation controls (four Python, five C#, four TypeScript) were each run by hand and caught. The C# oracle filter adds `LatchedTests`, its scratch copy adds the vector file, and the count is 635.
+
+Next test: [#54](https://github.com/yoichiozaki/perturb/issues/54). With `trials: 2` and an agent whose SDK error escapes under the definition's fault, `explore` runs the definition's controls only, so the search still gets its candidates; a `boundary.json` forgery whose baseline holds a treatment is refused, and a failing control still stops the search.
+
 ### Progress on the 2.0 issues
 
-Done and pushed, each with tests that failed first in every affected runtime, negative controls, mutation controls and documents: [#47](https://github.com/yoichiozaki/perturb/issues/47) in `502e463`, [#49](https://github.com/yoichiozaki/perturb/issues/49) in `5fc112e`, [#50](https://github.com/yoichiozaki/perturb/issues/50) in `ec6091a` (closed by its commit), [#53](https://github.com/yoichiozaki/perturb/issues/53) in `93b339e`, and [#51](https://github.com/yoichiozaki/perturb/issues/51) in the commit that adds its section.
+Done and pushed, each with tests that failed first in every affected runtime, negative controls, mutation controls and documents: [#47](https://github.com/yoichiozaki/perturb/issues/47) in `502e463`, [#49](https://github.com/yoichiozaki/perturb/issues/49) in `5fc112e`, [#50](https://github.com/yoichiozaki/perturb/issues/50) in `ec6091a` (closed by its commit), [#53](https://github.com/yoichiozaki/perturb/issues/53) in `93b339e`, [#51](https://github.com/yoichiozaki/perturb/issues/51) in `64d46e0`, and [#52](https://github.com/yoichiozaki/perturb/issues/52) in the commit that adds its section.
 
 Waiting on CI before the issues close:
 - #46 and #47: push run [52507703430](https://github.com/yoichiozaki/perturb/actions/runs/52507703430) passed every job that ran. Its macOS jobs were cancelled because no hosted runner was acquired, and the rerun was cancelled by the next push without starting a job, so the next green push run, which holds their code, closes both.
 - #49 and #50: push run [52515891574](https://github.com/yoichiozaki/perturb/actions/runs/52515891574) of `ec6091a` failed `conformance/compare.py` on every system. `verify_facts` still asserted that `experiments/stock/hold.json` with the fixed agent is incomplete; with #50 it passes (45 passed, 10 ineffective). The assertion now expects `passed`, `ineffective` candidates and `verify-search` exit 0, and `verify_facts` passed alone. #50 was reopened until a push run passes. Every other job of that run passed, and its Website run passed.
 - #53: close it when a push run that holds `93b339e` passes. Run 52523242117 holds it; its `mutations-dotnet` shards failed for the missing scratch files above, fixed with #51.
 
-Remaining, in this order: milestone 1.18 continues with [#52](https://github.com/yoichiozaki/perturb/issues/52), #54, #48, #56, #55 and #57 to #70; then #71 to #96 (milestones 1.19 to 1.24). Each still needs the three runtimes, shared vectors where a record or command line shows the behavior, and a green hosted CI.
+Remaining, in this order: milestone 1.18 continues with [#54](https://github.com/yoichiozaki/perturb/issues/54), #48, #56, #55 and #57 to #70; then #71 to #96 (milestones 1.19 to 1.24). Each still needs the three runtimes, shared vectors where a record or command line shows the behavior, and a green hosted CI.
 
-Next: #52, a refused operation, mark or note latches (see the next test above).
+Next: #54, the exploration baseline runs controls only (see the next test above).
 
 ## Qualification speed
 

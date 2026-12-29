@@ -884,6 +884,15 @@ class Session:
         self._signals.append(signal)
         return signal
 
+    def _label(self, value: object) -> str:
+        """A label the record can hold. Refusing one is a host defect: a
+        framework that turned the error into a tool error would keep the call
+        out of the record, and the arm could pass."""
+        try:
+            return label(value)
+        except ValueError as error:
+            raise self._fail(error) from None
+
     def _escaped(self, error: BaseException) -> bool:
         """Whether an exception that left the scenario is an unhandled fault: a
         signal this arm raised, or a group whose leaves all are (R-OUT-6). A
@@ -893,9 +902,14 @@ class Session:
             return all(self._escaped(e) for e in error.exceptions)
         return any(error is signal for signal in self._signals)
 
+    def _ended(self) -> BaseException:
+        """Work on an arm that has ended is a host defect: the call never
+        runs, so a framework that swallowed the error could let the arm pass."""
+        return self._fail(RuntimeError("Session ended; join all work before returning"))
+
     def _guard(self) -> None:
         if self._closed:
-            raise RuntimeError("Session ended; join all work before returning")
+            raise self._ended()
         if self._aborted or _killed() or self._stop():
             self._halt()
             raise ExperimentStopped
@@ -1056,14 +1070,14 @@ class Session:
     def mark(self, name: str, *, agent: str = "agent") -> None:
         """Record a state that rules (``after``) and checks can refer to."""
         self._guard()
-        self._emit("mark", label(name), label(agent))
+        self._emit("mark", self._label(name), self._label(agent))
         self._transitions(self._schedule.marked(name))
 
     def note(self, name: str, *, agent: str = "agent") -> None:
         """Record a diagnostic observation. Rules and checks ignore notes, and
         ``within`` windows do not count them, so observing never changes a verdict."""
         self._guard()
-        self._emit("note", label(name), label(agent))
+        self._emit("note", self._label(name), self._label(agent))
 
     def observe(self, fact: Fact) -> None:
         """Report a fact of the system of record, such as a posted hold or a
@@ -1122,6 +1136,7 @@ class Session:
     ) -> T | str:
         """Run one operation. ``offers`` names the custom fault kinds that the
         calling adapter can apply to it, for exploration to try there."""
+        self._label(agent)
         registered = self._operations.get(name)
         if registered != capability:
             if registered is None:

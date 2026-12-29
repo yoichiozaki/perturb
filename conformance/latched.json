@@ -1,0 +1,29 @@
+{
+  "description": "A host defect that the scenario swallows still decides its arm (R-OUT-7, #52). Each case's scenario runs `probe` and catches whatever it raises; then it reads `get`, which fails in the treatment, and catches that signal too, so without the latch both arms would pass. `probe` is one entry point: a read of `look`, a write of `post` that commits, a call of `ask`, a mark or a note, with `agent` as its agent (default `agent`) and, for a mark or a note, `label` as its name (default `probe`). With `ended`, the scenario instead re-raises the treatment's signal after starting a managed task that waits until the arm cancels it and only then runs `probe`, on a session that has ended. `rows` lists the outcome of each arm in order; `verdict` is the run's.",
+  "definition": {
+    "apiVersion": "perturb.dev/v1",
+    "name": "latched",
+    "target": "probe",
+    "hypothesis": "A defect that a framework swallows cannot let an unobserved arm pass.",
+    "trials": 1,
+    "seed": 7,
+    "faults": [{"operation": "get", "kind": "fail"}],
+    "checks": [{"kind": "min", "metric": "ok", "limit": 1}]
+  },
+  "cases": [
+    {"name": "a read with an invalid agent", "probe": "read", "agent": "Refund Agent", "rows": ["Infrastructure Error"], "verdict": "incomplete"},
+    {"name": "a write with an invalid agent", "probe": "write", "agent": "Refund Agent", "rows": ["Infrastructure Error"], "verdict": "incomplete"},
+    {"name": "a call with an invalid agent", "probe": "call", "agent": "Refund Agent", "rows": ["Infrastructure Error"], "verdict": "incomplete"},
+    {"name": "a mark with an invalid name", "probe": "mark", "label": "Refund Posted", "rows": ["Infrastructure Error"], "verdict": "incomplete"},
+    {"name": "a mark with an invalid agent", "probe": "mark", "agent": "Refund Agent", "rows": ["Infrastructure Error"], "verdict": "incomplete"},
+    {"name": "a note with an invalid name", "probe": "note", "label": "Refund Posted", "rows": ["Infrastructure Error"], "verdict": "incomplete"},
+    {"name": "a note with an invalid agent", "probe": "note", "agent": "Refund Agent", "rows": ["Infrastructure Error"], "verdict": "incomplete"},
+    {"name": "a read after the session ended", "probe": "read", "ended": true, "rows": ["Passed", "Infrastructure Error"], "verdict": "incomplete"},
+    {"name": "a write after the session ended", "probe": "write", "ended": true, "rows": ["Passed", "Infrastructure Error"], "verdict": "incomplete"},
+    {"name": "a call after the session ended", "probe": "call", "ended": true, "rows": ["Passed", "Infrastructure Error"], "verdict": "incomplete"},
+    {"name": "a mark after the session ended", "probe": "mark", "ended": true, "rows": ["Passed", "Infrastructure Error"], "verdict": "incomplete"},
+    {"name": "a note after the session ended", "probe": "note", "ended": true, "rows": ["Passed", "Infrastructure Error"], "verdict": "incomplete"},
+    {"name": "a read with a valid agent runs", "probe": "read", "agent": "refund-agent", "rows": ["Passed", "Passed"], "verdict": "passed"},
+    {"name": "a mark with a valid name runs", "probe": "mark", "label": "refund-posted", "agent": "refund-agent", "rows": ["Passed", "Passed"], "verdict": "passed"}
+  ]
+}

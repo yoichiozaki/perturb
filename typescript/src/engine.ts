@@ -1104,9 +1104,30 @@ export class Session {
     return this.calls;
   }
 
+  /**
+   * A label the record can hold. Refusing one is a host defect: a framework
+   * that turned the error into a tool error would keep the call out of the
+   * record, and the arm could pass.
+   */
+  private labelled(value: unknown): string {
+    try {
+      return label(value);
+    } catch (error) {
+      throw this.fail(error);
+    }
+  }
+
+  /**
+   * Work on an arm that has ended is a host defect: the call never runs, so a
+   * framework that swallowed the error could let the arm pass.
+   */
+  private ended(): Error {
+    return this.fail(new Error("Session ended; join all work before returning"));
+  }
+
   /** @internal */
   guard(): void {
-    if (this.closed) throw new Error("Session ended; join all work before returning");
+    if (this.closed) throw this.ended();
     if (this.aborted || killed() || this.stopRequested()) {
       this.halt();
       throw new ExperimentStopped();
@@ -1277,7 +1298,7 @@ export class Session {
   /** Record a state that rules (after) and checks can refer to. */
   mark(name: string, options: OperationOptions = {}): void {
     this.guard();
-    this.emit("mark", label(name), label(options.agent ?? "agent"));
+    this.emit("mark", this.labelled(name), this.labelled(options.agent ?? "agent"));
     this.transitions(this.schedule.marked(name));
   }
 
@@ -1287,7 +1308,7 @@ export class Session {
    */
   note(name: string, options: OperationOptions = {}): void {
     this.guard();
-    this.emit("note", label(name), label(options.agent ?? "agent"));
+    this.emit("note", this.labelled(name), this.labelled(options.agent ?? "agent"));
   }
 
   /**
@@ -1365,6 +1386,7 @@ export class Session {
     replacement: ((value: string) => T) | null,
     offers: ReadonlySet<string> = new Set(),
   ): Promise<T | string> {
+    this.labelled(agent);
     const registered = this.registered.get(name);
     if (registered !== capability) {
       throw this.fail(

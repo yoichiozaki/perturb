@@ -425,8 +425,8 @@ public sealed class Trial
         lock (events)
         {
             EnsureActive();
-            Experiment.ValidateLabel(name);
-            Experiment.ValidateLabel(agent);
+            Labelled(name);
+            Labelled(agent);
             Record("mark", name, agent);
             Transitions(schedule.Marked(name));
         }
@@ -517,8 +517,8 @@ public sealed class Trial
         lock (events)
         {
             EnsureActive();
-            Experiment.ValidateLabel(name);
-            Experiment.ValidateLabel(agent);
+            Labelled(name);
+            Labelled(agent);
             Record("note", name, agent);
         }
     }
@@ -659,6 +659,14 @@ public sealed class Trial
         return error;
     }
 
+    // A label the record can hold. Refusing one is a host defect: a framework that turned the exception into a tool
+    // error would keep the call out of the record, and the arm could pass.
+    private string Labelled(string value)
+    {
+        try { return Experiment.ValidateLabel(value); }
+        catch (Exception error) when (error is FormatException or ArgumentNullException) { throw Fail(error); }
+    }
+
     private InjectedFault Signal(string kind)
     {
         var signal = new InjectedFault(kind);
@@ -720,6 +728,7 @@ public sealed class Trial
         string agent, Func<string, T>? replace = null, IReadOnlySet<string>? offers = null,
         CancellationToken requestToken = default)
     {
+        Labelled(agent);
         if (executing.Value != 0)
             throw Fail(new InvalidOperationException($"Operation '{operation}' was called inside another operation."));
         if (!target.Operations.TryGetValue(operation, out var registered))
@@ -728,9 +737,8 @@ public sealed class Trial
         if (registered != kind)
             throw Fail(new InvalidOperationException(
                 $"Operation '{operation}' is registered as {registered}; call {Method(registered)} for it, not {Method(kind)}."));
-        Experiment.ValidateLabel(agent);
         lock (events)
-            if (completed) throw new InvalidOperationException("Trial has ended.");
+            if (completed) throw Fail(new InvalidOperationException("Trial has ended."));
         using var linked = requestToken.CanBeCanceled
             ? CancellationTokenSource.CreateLinkedTokenSource(cancellation, requestToken)
             : null;
@@ -971,7 +979,7 @@ public sealed class Trial
     internal void EnsureActive()
     {
         token.ThrowIfCancellationRequested();
-        if (completed) throw new InvalidOperationException("Trial has ended.");
+        if (completed) throw Fail(new InvalidOperationException("Trial has ended."));
         if (stopped || Environment.GetEnvironmentVariable("PERTURB_STOP") == "1" || stop?.Invoke() == true) Stop();
     }
 

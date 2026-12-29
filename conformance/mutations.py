@@ -167,18 +167,18 @@ SHARED = [
 
 
 def _oracle_tests():
-    """The C# tests check_dotnet selects: 621 written by hand (5 of them
+    """The C# tests check_dotnet selects: 635 written by hand (5 of them
     A2AWireTests, 5 McpWireTests, 33 HarnessTests, 13 SearchComparisonTests
-    and 2 EscapeTests) or read from the other
-    vector files, plus A2AWireTests' case per A2A request, McpWireTests' case per
-    MCP request, and ScriptTests' record per case, refusal per forgery and refund
-    golden trace. dotnet test --list-tests shows a theory whose rows xUnit cannot
-    serialize as one test, so count the rows of a trx file instead."""
+    and 2 EscapeTests) or read from the other vector files, plus A2AWireTests'
+    case per A2A request, McpWireTests' case per MCP request, and ScriptTests'
+    record per case, refusal per forgery and refund golden trace. dotnet test
+    --list-tests shows a theory whose rows xUnit cannot serialize as one test,
+    so count the rows of a trx file instead."""
     cases = json.loads((ROOT / "conformance/oracle.json").read_bytes())["cases"]
     a2a = json.loads((ROOT / "conformance/a2a-wire.json").read_bytes())["cases"]
     mcp = json.loads((ROOT / "conformance/mcp-wire.json").read_bytes())["cases"]
     return (
-        621
+        635
         + len(a2a)
         + len(mcp)
         + len(cases)
@@ -907,6 +907,27 @@ def check():
             "    except Exception:\n        return None\n",
             "    except Exception:\n        return False\n",
         ),
+        # A refused label or work on an ended session latches (#52).
+        (
+            "engine.py",
+            "        self._label(agent)\n        registered = self._operations.get(name)",
+            "        registered = self._operations.get(name)",
+        ),
+        (
+            "engine.py",
+            'self._emit("mark", self._label(name), self._label(agent))',
+            'self._emit("mark", label(name), label(agent))',
+        ),
+        (
+            "engine.py",
+            'self._emit("note", self._label(name), self._label(agent))',
+            'self._emit("note", label(name), label(agent))',
+        ),
+        (
+            "engine.py",
+            'return self._fail(RuntimeError("Session ended; join all work before returning"))',
+            'return RuntimeError("Session ended; join all work before returning")',
+        ),
         *(python for _, python, _ in SHARED),
     ]
     tests = [
@@ -929,6 +950,7 @@ def check():
             "compare_search",
             "escapes",
             "tools",
+            "latched",
         )
     ]
 
@@ -2813,6 +2835,31 @@ def check_dotnet():
                 ),
             )
         ),
+        # A refused label or work on an ended trial latches (#52), as in check's Python half.
+        (
+            "Trial.cs",
+            "        Labelled(agent);\n        if (executing.Value != 0)",
+            "        if (executing.Value != 0)",
+        ),
+        *(
+            (
+                "Trial.cs",
+                f'Labelled(name);\n            Labelled(agent);\n            Record("{kind}"',
+                f"Experiment.ValidateLabel(name);\n            Experiment.ValidateLabel(agent);\n"
+                f'            Record("{kind}"',
+            )
+            for kind in ("mark", "note")
+        ),
+        (
+            "Trial.cs",
+            'if (completed) throw Fail(new InvalidOperationException("Trial has ended."));\n        if (stopped',
+            'if (completed) throw new InvalidOperationException("Trial has ended.");\n        if (stopped',
+        ),
+        (
+            "Trial.cs",
+            'if (completed) throw Fail(new InvalidOperationException("Trial has ended."));\n        using var',
+            'if (completed) throw new InvalidOperationException("Trial has ended.");\n        using var',
+        ),
         *(dotnet for _, _, dotnet in SHARED),
     ]
 
@@ -2835,6 +2882,7 @@ def check_dotnet():
                 "conformance/a2a-wire.json",
                 "conformance/mcp-wire.json",
                 "conformance/escapes.json",
+                "conformance/latched.json",
                 "experiments/refund.json",
                 "python/perturb/report.html",
                 "python/perturb/explore.html",
@@ -2885,7 +2933,7 @@ def check_dotnet():
                         "-c",
                         "Release",
                         "--filter",
-                        "FullyQualifiedName~RefundReconcilesAnActualLostAcknowledgement|FullyQualifiedName~WrongPredicateFailsOnlySupportAndQueueDriftFailsOnlyPair|FullyQualifiedName~GlobalApprovalAndOnePostingCannotDistinguishWrongSubject|FullyQualifiedName~AttemptTests|FullyQualifiedName~PhaseTests|FullyQualifiedName~PortTests|FullyQualifiedName~BoundaryTests|FullyQualifiedName~FactsTests|FullyQualifiedName~SamplingTests|FullyQualifiedName~OutageTests|FullyQualifiedName~ProfileTests|FullyQualifiedName~StatisticsTests|FullyQualifiedName~ScriptTests|FullyQualifiedName~A2AWireTests|FullyQualifiedName~McpWireTests|FullyQualifiedName~Perturb.Tests.HarnessTests|FullyQualifiedName~SearchComparisonTests|FullyQualifiedName~EscapeTests",
+                        "FullyQualifiedName~RefundReconcilesAnActualLostAcknowledgement|FullyQualifiedName~WrongPredicateFailsOnlySupportAndQueueDriftFailsOnlyPair|FullyQualifiedName~GlobalApprovalAndOnePostingCannotDistinguishWrongSubject|FullyQualifiedName~AttemptTests|FullyQualifiedName~PhaseTests|FullyQualifiedName~PortTests|FullyQualifiedName~BoundaryTests|FullyQualifiedName~FactsTests|FullyQualifiedName~SamplingTests|FullyQualifiedName~OutageTests|FullyQualifiedName~ProfileTests|FullyQualifiedName~StatisticsTests|FullyQualifiedName~ScriptTests|FullyQualifiedName~A2AWireTests|FullyQualifiedName~McpWireTests|FullyQualifiedName~Perturb.Tests.HarnessTests|FullyQualifiedName~SearchComparisonTests|FullyQualifiedName~EscapeTests|FullyQualifiedName~LatchedTests",
                         "--logger",
                         "trx;LogFileName=oracle.trx",
                         "--results-directory",
@@ -5488,6 +5536,25 @@ TYPESCRIPT = [
                 "      if (error instanceof ExperimentStopped) throw error;\n      return false;\n",
             ),
         )
+    ),
+    # A refused label or work on an ended session latches (#52), as in check's Python half.
+    (
+        "engine.ts",
+        "    this.labelled(agent);\n    const registered = this.registered.get(name);",
+        "    label(agent);\n    const registered = this.registered.get(name);",
+    ),
+    *(
+        (
+            "engine.ts",
+            f'this.emit("{kind}", this.labelled(name), this.labelled(options.agent ?? "agent"));',
+            f'this.emit("{kind}", label(name), label(options.agent ?? "agent"));',
+        )
+        for kind in ("mark", "note")
+    ),
+    (
+        "engine.ts",
+        'return this.fail(new Error("Session ended; join all work before returning"));',
+        'return new Error("Session ended; join all work before returning");',
     ),
 ]
 
