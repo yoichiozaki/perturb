@@ -1023,13 +1023,25 @@ Fixed while merging ([#97](https://github.com/yoichiozaki/perturb/issues/97)), e
 
 One claim was disproved: .NET `HttpHeaders` reports `Content-Encoding` under its canonical name, so the handler's lookup is not case-sensitive. The C# oracle test count rose from 590 to 592.
 
-Qualification: `python scripts/qualify.py --quick` passed after each commit (about 92 s). CI of `2ee4ab5`: push run [52492591061](https://github.com/yoichiozaki/perturb/actions/runs/52492591061) passed 34 of 35 jobs; its macOS `adapter-hosts-tests-checks` job waited more than an hour for a runner. The run of `deb51b4` waits behind it.
+Qualification: `python scripts/qualify.py --quick` passed after each commit (about 92 s). CI of `2ee4ab5`: push run [52492591061](https://github.com/yoichiozaki/perturb/actions/runs/52492591061) passed 34 of 35 jobs; its macOS `adapter-hosts-tests-checks` job waited more than an hour for a runner. CI of `deb51b4`: push run [52501401030](https://github.com/yoichiozaki/perturb/actions/runs/52501401030) failed the second TypeScript mutation shard on every system. The control added in `deb51b4` replaced `facts` and `decisions` with `[]`, so the package, which compiles with `noUnusedLocals`, refused to build the mutant; the control now keeps both read (`facts.slice(0, 0)`), and the other twelve TypeScript controls added since `328e242` were type-checked as mutants.
 
 No live model ran, and no money or message moved.
 
 Open risks: 1.18 is long (24 issues); the classifier, the crash rule, the gate and `ineffective` change what users read as a result, so they go first. Three runtimes triple each change; the fuzz gates of [#94](https://github.com/yoichiozaki/perturb/issues/94) are what keeps them equal.
 
-Next test: [#47](https://github.com/yoichiozaki/perturb/issues/47). One unhandled `fail` escapes bare, through `asyncio.TaskGroup`, `AggregateException` and `AggregateError`: every row reads `Failed ["unhandled"]` with verdict `violation`. A group holding one signal and one `KeyError` stays an Infrastructure Error.
+### The escaped-fault classifier (#47)
+
+Problem: each runtime classified an exception that left the scenario by its type. A signal wrapped by `asyncio.TaskGroup`, `Task.WhenAll(...).Wait()` or `Promise.any` was an Infrastructure Error, and the attach harness noted it as the agent's own error, so a crashing agent showed no finding; a signal kept from an earlier run, or one the host constructed, was a finding.
+
+Decision:
+- A session records the signals it raises by identity. An escaped exception is unhandled only if it is one of them, or a group (`BaseExceptionGroup`, `AggregateException`, `AggregateError`) whose leaves, recursively, all are; an empty or mixed group is the host's error (R-OUT-6, extended without a new rule number, since `conformance/fitness.py` binds the numbers to the oracle).
+- A cancellation the scenario raises, when no caller cancelled, is an error of the arm in Python as it already was in .NET and TypeScript (R-OUT-7). Two Python tests that expected it to cancel the run now expect an Infrastructure Error.
+- When the scenario fails with unjoined work, the row keeps the scenario's exception. Python adds the join error as a note (`Perturb: ...`), .NET as `Data["Perturb"]`; TypeScript keeps the exception only, since JavaScript errors have no place for one.
+- The harness rethrows any escaped exception the session classifies as unhandled, and the summary names a group of signals "injected fault".
+
+Evidence: [`conformance/escapes.json`](../conformance/escapes.json) has ten cases (the constructed signal is skipped in .NET, whose `InjectedFault` has no public constructor), run by `python/tests/test_escapes.py`, `dotnet/Perturb.Tests/EscapeTests.cs` and `typescript/test/escapes.test.ts`, each with a search and a join case; the Python and .NET harness suites gain an agent whose framework wraps the signal. Against the old engines 7 Python, 5 C# and 5 TypeScript tests fail. Sixteen mutation controls (six per Python and C#, four TypeScript) were each run by hand and caught; the C# oracle count is 604.
+
+Next test: [#49](https://github.com/yoichiozaki/perturb/issues/49). An attached agent whose request handler raises its own exception after a fault (`raise AgentCrashed() from error`) is a finding: the harness requires the mark `answered`, so `explore` reports a violation of "The request gets an answer", while `answers=False` restores today's pass; a failing control names the broken rule or the exception.
 
 ## Qualification speed
 

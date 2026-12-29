@@ -13,6 +13,7 @@ import { describe, test } from "node:test";
 import {
   Fact,
   Injected,
+  Receipt,
   SemanticPlan,
   SemanticRun,
   SemanticSearch,
@@ -181,10 +182,18 @@ describe("semantic evidence", () => {
   });
 
   test("an unhandled injection ends its arm without a projection", async () => {
-    const result = await runSemantic(new SemanticPlan("refund.v1", "stale"), {
+    // The intervention fails the treatment's model call with the arm's own
+    // signal, which this host does not catch (R-OUT-6).
+    const result = await runSemantic(new SemanticPlan("proposal.v1", "swap"), {
+      interventions: { swap_subject: async () => "fail" },
       scenario: async (session, tape) => {
-        await simulate(session, tape, "stale", true);
-        if (session.treatment) throw new Injected("timeout");
+        await session.call("model", async () => 1);
+        tape.add(new Fact("proposed", { subject: 1, value: 1, unit: 1 }));
+        tape.add(new Fact("dispatched", { subject: 1, value: 1 }));
+        await session.write("post", async () => new Receipt(true, true));
+        tape.add(new Fact("posted", { subject: 1, value: 1 }));
+        tape.add(new Fact("history"));
+        tape.add(new Fact("resolved", { subject: 1, value: 1 }));
       },
     });
     assert.deepEqual(
@@ -196,6 +205,25 @@ describe("semantic evidence", () => {
     );
     assert.deepEqual([result.facts[1], result.decisions[1]], [[], []]);
     assert.equal(result.verdict, "violation");
+    roundTrip(result);
+  });
+
+  test("a signal the arm did not raise is the host's error, without a projection", async () => {
+    const result = await runSemantic(new SemanticPlan("refund.v1", "stale"), {
+      scenario: async (session, tape) => {
+        await simulate(session, tape, "stale", true);
+        if (session.treatment) throw new Injected("timeout");
+      },
+    });
+    assert.deepEqual(
+      result.results.map((r) => [r.outcome, r.issues]),
+      [
+        ["Passed", []],
+        ["Infrastructure Error", ["infrastructure"]],
+      ],
+    );
+    assert.deepEqual([result.facts[1], result.decisions[1]], [[], []]);
+    assert.equal(result.verdict, "incomplete");
     roundTrip(result);
   });
 

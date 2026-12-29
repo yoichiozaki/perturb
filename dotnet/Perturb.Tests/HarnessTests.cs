@@ -107,6 +107,29 @@ public sealed class HarnessTests
             CancellationToken cancellationToken) => CallAsync(name, arguments, cancellationToken);
     }
 
+    /// <summary>An agent whose framework hands its caller the task's AggregateException, not the signal itself.</summary>
+    public sealed class Grouped : Clerk
+    {
+        internal Grouped(IReadOnlyDictionary<string, ToolFunction> tools, bool retries, Func<Task>? think = null)
+            : base(tools, retries, think)
+        {
+        }
+
+        protected override async Task QuietlyAsync(string name, Dictionary<string, object?> arguments,
+            CancellationToken cancellationToken)
+        {
+            var call = CallAsync(name, arguments, cancellationToken);
+            try
+            {
+                await call;
+            }
+            catch (InjectedFault) when (call.Exception is { } aggregate)
+            {
+                throw aggregate;
+            }
+        }
+    }
+
     private static Task Send(Clerk clerk, string prompt, CancellationToken cancellationToken) =>
         clerk.RunAsync(prompt, cancellationToken);
 
@@ -114,7 +137,7 @@ public sealed class HarnessTests
         new Dictionary<string, Func<Shop, object?>> { ["charge"] = env => env.Charges.Count };
 
     private static Harness<Shop, Clerk> Build(bool retries = true, bool seam = false, bool brittle = false,
-        IReadOnlyCollection<string>? calls = null, string name = "shop", bool goal = true)
+        IReadOnlyCollection<string>? calls = null, string name = "shop", bool goal = true, bool grouped = false)
     {
         Clerk Agent(Shop env, Wiring<Shop> wiring)
         {
@@ -132,7 +155,8 @@ public sealed class HarnessTests
                 }
             }
             var tools = Toolbox(env, wiring);
-            return brittle ? new Brittle(tools, retries, think) : new Clerk(tools, retries, think);
+            return brittle ? new Brittle(tools, retries, think)
+                : grouped ? new Grouped(tools, retries, think) : new Clerk(tools, retries, think);
         }
 
         var harness = Harness.Attach<Shop, Clerk>(Agent, () => new Shop(), Send, new HarnessOptions<Shop>
@@ -351,6 +375,16 @@ public sealed class HarnessTests
     {
         var result = await Build(retries: false, brittle: true).RunAsync("o-1", [new Fault("lookup", "fail")]);
         Assert.Contains("    issues: unhandled\n    error: injected fault", result.Summary());
+    }
+
+    [Fact]
+    public async Task AFaultThatEscapesThroughAnAggregateIsUnhandled()
+    {
+        var result = await Build(retries: false, grouped: true).RunAsync("o-1", [new Fault("lookup", "fail")]);
+        Assert.Contains("    issues: unhandled\n    error: injected fault", result.Summary());
+        var found = await Build(retries: false, grouped: true).ExploreAsync("o-1");
+        Assert.Equal(["A fault on lookup escaped the agent", "A fault on notify escaped the agent"],
+            found.Groups.Select(g => g.Title));
     }
 
     [Fact]

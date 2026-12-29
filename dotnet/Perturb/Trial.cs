@@ -363,6 +363,8 @@ public sealed class Trial
     private readonly Dictionary<(int Attempt, int Rule), int> open = [];
     private readonly List<Task> children = [];
     private readonly List<Task> memberTasks = [];
+    // Every signal this arm raised, by identity: only these may escape as an unhandled fault (R-OUT-6).
+    private readonly HashSet<Exception> signals = new(ReferenceEqualityComparer.Instance);
     private readonly SemaphoreSlim gate = new(1, 1);
     private readonly AsyncLocal<int> executing = new();
     private readonly AsyncLocal<Membership?> member = new();
@@ -650,6 +652,28 @@ public sealed class Trial
         return error;
     }
 
+    private InjectedFault Signal(string kind)
+    {
+        var signal = new InjectedFault(kind);
+        lock (signals) signals.Add(signal);
+        return signal;
+    }
+
+    /// <summary>
+    /// Whether an exception that left the scenario is an unhandled fault: a signal this arm raised, or an aggregate
+    /// whose leaves all are (R-OUT-6). <c>Task.WhenAll(...).Result</c> wraps the signal in an aggregate; a signal the
+    /// arm did not raise is the host's own error.
+    /// </summary>
+    internal bool Escaped(Exception error)
+    {
+        if (error is AggregateException aggregate)
+        {
+            var leaves = aggregate.Flatten().InnerExceptions;
+            return leaves.Count > 0 && leaves.All(Escaped);
+        }
+        lock (signals) return signals.Contains(error);
+    }
+
     private static string Method(OperationKind kind) => $"{kind}Async";
 
     public Task<string> ReadAsync(string operation, Func<CancellationToken, Task<string>> read, string agent = "agent") =>
@@ -744,7 +768,7 @@ public sealed class Trial
             {
                 var (eligible, call, attempt, struck) = Enter(operation, agent, membership is { Group.Size: > 1 }, offers);
                 executing.Value = attempt;
-                if (struck) throw new InjectedFault("outage");
+                if (struck) throw Signal("outage");
                 foreach (var index in eligible)
                 {
                     var fault = experiment.Faults[index];
@@ -780,7 +804,7 @@ public sealed class Trial
                         case "timeout" or "fail":
                             await HoldAsync().ConfigureAwait(false);
                             effective.ThrowIfCancellationRequested();
-                            throw new InjectedFault(fault.Kind);
+                            throw Signal(fault.Kind);
                         default:
                             var context = new FaultContext(fault, Number, index + 1, schedule.Calls, agent)
                             {
@@ -802,7 +826,7 @@ public sealed class Trial
                                 Exposed(injection, "applied");
                                 await HoldAsync().ConfigureAwait(false);
                                 effective.ThrowIfCancellationRequested();
-                                throw new InjectedFault(fault.Kind);
+                                throw Signal(fault.Kind);
                             }
                             if (effect != FaultEffect.Continue)
                                 throw Fail(new InvalidOperationException(
@@ -836,7 +860,7 @@ public sealed class Trial
                         if (schedule.Lost(eligible) is int index)
                         {
                             Apply(index, agent, attempt);
-                            throw new InjectedFault("response_loss");
+                            throw Signal("response_loss");
                         }
                     }
                 }
@@ -971,7 +995,7 @@ public sealed class Trial
                     if (unjoinedMember)
                         throw new InvalidOperationException("Await GatherAsync before returning.");
                     bool failed = pendingChildren.Any(t =>
-                        t.IsCanceled || (t.IsFaulted && t.Exception!.InnerExceptions.Any(e => e is not InjectedFault)));
+                        t.IsCanceled || (t.IsFaulted && t.Exception!.InnerExceptions.Any(e => !Escaped(e))));
                     if (unjoinedChild || failed)
                         throw new InvalidOperationException("Await successful trial children before returning.");
                 }

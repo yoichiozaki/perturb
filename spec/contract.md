@@ -73,8 +73,8 @@ Outcomes:
 - **R-OUT-3.** `max` passes when its metric is at most its limit, `min` when it is at least its limit.
 - **R-OUT-4.** A check of a missing metric is `missing-N` and makes the arm Inconclusive unless a check failed.
 - **R-OUT-5.** Issues list `check-N` and `missing-N` in check order, then, in a treatment, `miss-N` or `unexposed-N` in rule order; the outcome is Failed, else Inconclusive, else Not Exercised, else Passed.
-- **R-OUT-6.** An injected signal that the scenario does not handle ends the arm Failed with `["unhandled"]` and no metrics.
-- **R-OUT-7.** A host defect latches: even when the scenario catches it, the arm ends Infrastructure Error with `["infrastructure"]`. An abort ends the arm Aborted with `["aborted"]` and takes precedence over a defect. Both end the run.
+- **R-OUT-6.** An injected signal that the scenario does not handle ends the arm Failed with `["unhandled"]` and no metrics. So does an aggregate (a Python exception group, a .NET `AggregateException`, a JavaScript `AggregateError`) whose leaves all are signals of this arm. A signal this arm did not raise, or an aggregate that also holds another exception, is a host defect.
+- **R-OUT-7.** A host defect latches: even when the scenario catches it, the arm ends Infrastructure Error with `["infrastructure"]`. An abort ends the arm Aborted with `["aborted"]` and takes precedence over a defect. Both end the run. A cancellation that the scenario raises itself, rather than the caller's, is a host defect; and when the scenario fails and its work is also unjoined, the row keeps the scenario's own exception.
 - **R-OUT-8.** A trial runs its control first and its treatment only after a Passed control.
 - **R-OUT-9.** The run is `passed` when every planned arm passed and every treatment has injection evidence, `violation` when any arm, control or treatment, is Failed, and `incomplete` otherwise.
 

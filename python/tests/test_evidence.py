@@ -74,8 +74,13 @@ def test_cooperative_stop_and_cancellation_do_not_publish_a_pass():
     async def cancelled(session, tape):
         raise asyncio.CancelledError
 
-    with pytest.raises(asyncio.CancelledError):
-        asyncio.run(run_semantic(plan, scenario=cancelled))
+    # A cancellation the scenario raises is an error of the arm (R-OUT-7).
+    errored = asyncio.run(run_semantic(plan, scenario=cancelled))
+    assert errored.results[0].issues == ("infrastructure",)
+    assert (
+        SemanticRun.parse(json.dumps(errored.document()).encode()).verdict
+        == "incomplete"
+    )
 
     async def delayed(session, tape):
         tape.add(Fact("request", 1))

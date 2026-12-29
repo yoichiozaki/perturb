@@ -235,7 +235,7 @@ public sealed partial class Runner
         // Only the caller's cancellation cancels the run; any other cancellation is an ordinary error of the arm.
         catch (OperationCanceledException) when (token.IsCancellationRequested) { throw; }
         catch (ExperimentStoppedException) { result = Error("Aborted", "aborted"); }
-        catch (InjectedFault error) { result = Error("Failed", "unhandled") with { Error = error }; }
+        catch (Exception error) when (trial.Escaped(error)) { result = Error("Failed", "unhandled") with { Error = error }; }
         catch (Exception error)
         {
             result = trial.Stopped ? Error("Aborted", "aborted")
@@ -258,20 +258,21 @@ public sealed partial class Runner
         var scenario = create();
         try
         {
-            bool unhandled = false;
+            IReadOnlyDictionary<string, int> measurements;
             try
             {
-                return await scenario.ExecuteAsync(trial, trial.Cancellation).ConfigureAwait(false);
+                measurements = await scenario.ExecuteAsync(trial, trial.Cancellation).ConfigureAwait(false);
             }
-            catch (InjectedFault)
+            catch (Exception error)
             {
-                unhandled = true;
+                // Join the managed work, but keep the scenario's own exception: a join error in its place would hide
+                // the cause. An abort still wins.
+                try { await trial.CompleteAsync(trial.Escaped(error)).ConfigureAwait(false); }
+                catch (InvalidOperationException join) { error.Data["Perturb"] = join.Message; }
                 throw;
             }
-            finally
-            {
-                await trial.CompleteAsync(unhandled).ConfigureAwait(false);
-            }
+            await trial.CompleteAsync().ConfigureAwait(false);
+            return measurements;
         }
         finally
         {

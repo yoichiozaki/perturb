@@ -167,9 +167,9 @@ SHARED = [
 
 
 def _oracle_tests():
-    """The C# tests check_dotnet selects: 592 written by hand (5 of them
-    A2AWireTests, 5 McpWireTests, 27 HarnessTests and 7 SearchComparisonTests)
-    or read from the other
+    """The C# tests check_dotnet selects: 604 written by hand (5 of them
+    A2AWireTests, 5 McpWireTests, 28 HarnessTests, 7 SearchComparisonTests
+    and 2 EscapeTests) or read from the other
     vector files, plus A2AWireTests' case per A2A request, McpWireTests' case per
     MCP request, and ScriptTests' record per case, refusal per forgery and refund
     golden trace. dotnet test --list-tests shows a theory whose rows xUnit cannot
@@ -178,7 +178,7 @@ def _oracle_tests():
     a2a = json.loads((ROOT / "conformance/a2a-wire.json").read_bytes())["cases"]
     mcp = json.loads((ROOT / "conformance/mcp-wire.json").read_bytes())["cases"]
     return (
-        592
+        604
         + len(a2a)
         + len(mcp)
         + len(cases)
@@ -734,6 +734,40 @@ def check():
             "                r.issues,\n                r.facts,\n                r.decisions,\n",
             "                r.issues,\n",
         ),
+        # Only a signal this arm raised, alone or as every leaf of a group, is
+        # an unhandled fault; the scenario's own exception survives the join,
+        # and its cancellation is an error of the arm (R-OUT-6, R-OUT-7, #47).
+        (
+            "engine.py",
+            "return any(error is signal for signal in self._signals)",
+            "return isinstance(error, Injected)",
+        ),
+        (
+            "engine.py",
+            "        if isinstance(error, BaseExceptionGroup):\n"
+            "            return all(self._escaped(e) for e in error.exceptions)\n",
+            "",
+        ),
+        (
+            "engine.py",
+            "return all(self._escaped(e) for e in error.exceptions)",
+            "return any(self._escaped(e) for e in error.exceptions)",
+        ),
+        (
+            "engine.py",
+            'error.add_note(f"Perturb: {join}")',
+            "raise join from error",
+        ),
+        (
+            "engine.py",
+            "except asyncio.CancelledError as cancelled:",
+            "except asyncio.InvalidStateError as cancelled:",
+        ),
+        (
+            "harness.py",
+            "if session._escaped(error):",
+            "if isinstance(error, Injected):",
+        ),
         *(python for _, python, _ in SHARED),
     ]
     tests = [
@@ -754,6 +788,7 @@ def check():
             "oracle",
             "harness",
             "compare_search",
+            "escapes",
         )
     ]
 
@@ -2356,6 +2391,39 @@ def check_dotnet():
             'observation.Arm == "never" ? true',
         ),
         ("Harness.cs", "_ when !Counted => throw", "_ when false => throw"),
+        # Only a signal this arm raised, alone or as every leaf of an aggregate,
+        # is an unhandled fault, and the scenario's own exception survives the
+        # join (R-OUT-6, R-OUT-7, #47), as in check's Python half.
+        (
+            "Trial.cs",
+            "lock (signals) return signals.Contains(error);",
+            "return error is InjectedFault;",
+        ),
+        (
+            "Trial.cs",
+            "return leaves.Count > 0 && leaves.All(Escaped);",
+            "return leaves.Count > 0 && leaves.Any(Escaped);",
+        ),
+        (
+            "Trial.cs",
+            "return leaves.Count > 0 && leaves.All(Escaped);",
+            "return leaves.Count > 1 && leaves.All(Escaped);",
+        ),
+        (
+            "Runner.cs",
+            'catch (InvalidOperationException join) { error.Data["Perturb"] = join.Message; }',
+            "catch (InvalidOperationException join) { throw new InvalidOperationException(join.Message); }",
+        ),
+        (
+            "Harness.cs",
+            "catch (Exception error) when (trial.Escaped(error))",
+            "catch (Exception error) when (error is InjectedFault)",
+        ),
+        (
+            "HarnessReports.cs",
+            "&& leaves.All(e => e is InjectedFault) =>",
+            "&& leaves.All(e => e is HarnessException) =>",
+        ),
         (
             "Adapters/ScriptedModel.cs",
             "? value.GetValue<string>() : text;",
@@ -2428,6 +2496,7 @@ def check_dotnet():
                 "conformance/refund.golden.json",
                 "conformance/a2a-wire.json",
                 "conformance/mcp-wire.json",
+                "conformance/escapes.json",
                 "experiments/refund.json",
                 "python/perturb/report.html",
                 "python/perturb/explore.html",
@@ -2476,7 +2545,7 @@ def check_dotnet():
                         "-c",
                         "Release",
                         "--filter",
-                        "FullyQualifiedName~RefundReconcilesAnActualLostAcknowledgement|FullyQualifiedName~WrongPredicateFailsOnlySupportAndQueueDriftFailsOnlyPair|FullyQualifiedName~GlobalApprovalAndOnePostingCannotDistinguishWrongSubject|FullyQualifiedName~AttemptTests|FullyQualifiedName~PhaseTests|FullyQualifiedName~PortTests|FullyQualifiedName~BoundaryTests|FullyQualifiedName~FactsTests|FullyQualifiedName~SamplingTests|FullyQualifiedName~OutageTests|FullyQualifiedName~ProfileTests|FullyQualifiedName~StatisticsTests|FullyQualifiedName~ScriptTests|FullyQualifiedName~A2AWireTests|FullyQualifiedName~McpWireTests|FullyQualifiedName~Perturb.Tests.HarnessTests|FullyQualifiedName~SearchComparisonTests",
+                        "FullyQualifiedName~RefundReconcilesAnActualLostAcknowledgement|FullyQualifiedName~WrongPredicateFailsOnlySupportAndQueueDriftFailsOnlyPair|FullyQualifiedName~GlobalApprovalAndOnePostingCannotDistinguishWrongSubject|FullyQualifiedName~AttemptTests|FullyQualifiedName~PhaseTests|FullyQualifiedName~PortTests|FullyQualifiedName~BoundaryTests|FullyQualifiedName~FactsTests|FullyQualifiedName~SamplingTests|FullyQualifiedName~OutageTests|FullyQualifiedName~ProfileTests|FullyQualifiedName~StatisticsTests|FullyQualifiedName~ScriptTests|FullyQualifiedName~A2AWireTests|FullyQualifiedName~McpWireTests|FullyQualifiedName~Perturb.Tests.HarnessTests|FullyQualifiedName~SearchComparisonTests|FullyQualifiedName~EscapeTests",
                         "--logger",
                         "trx;LogFileName=oracle.trx",
                         "--results-directory",
@@ -2598,7 +2667,7 @@ TYPESCRIPT = [
     (
         "report.ts",
         "JSON.stringify([events, metrics, row.issues, facts, decisions])",
-        "JSON.stringify([events, metrics, row.issues, [], []])",
+        "JSON.stringify([events, metrics, row.issues, facts.slice(0, 0), decisions.slice(0, 0)])",
     ),
     (
         "cli.ts",
@@ -4941,6 +5010,29 @@ TYPESCRIPT = [
         "report.ts",
         'const DERIVED = ["comparison.json", "pool.json", "changes.json", "changes.xml"];',
         'const DERIVED = ["comparison.json", "pool.json", "changes.xml"];',
+    ),
+    # Only a signal this arm raised, alone or as every leaf of an AggregateError,
+    # is an unhandled fault, and the scenario's own exception survives the join
+    # (R-OUT-6, R-OUT-7, #47).
+    (
+        "engine.ts",
+        "return error instanceof Injected && this.signals.has(error);",
+        "return error instanceof Injected && this.signals.size >= 0;",
+    ),
+    (
+        "engine.ts",
+        "return leaves.length > 0 && leaves.every((e) => this.escaped(e));",
+        "return leaves.length > 0 && leaves.some((e) => this.escaped(e));",
+    ),
+    (
+        "engine.ts",
+        "return leaves.length > 0 && leaves.every((e) => this.escaped(e));",
+        "return leaves.length > 1 && leaves.every((e) => this.escaped(e));",
+    ),
+    (
+        "engine.ts",
+        "      if (join instanceof ExperimentStopped) throw join;\n",
+        "      throw join;\n",
     ),
 ]
 

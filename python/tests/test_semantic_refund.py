@@ -166,5 +166,9 @@ def test_semantic_recovery_preserves_stop_deadline_and_cancellation():
         ("Passed", ()),
         ("Aborted", ("deadline",)),
     ]
-    with pytest.raises(asyncio.CancelledError):
-        execute(lambda: Cancelled(True), "cancel")
+    # A cancellation the scenario raises is an error of the arm (R-OUT-7).
+    errored = execute(lambda: Cancelled(True), "cancel")
+    assert [(r.outcome, r.issues) for r in errored.results] == [
+        ("Passed", ()),
+        ("Infrastructure Error", ("infrastructure",)),
+    ]

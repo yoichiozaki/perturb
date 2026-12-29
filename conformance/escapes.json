@@ -1,0 +1,25 @@
+{
+  "description": "How an exception that leaves the scenario decides its arm (R-OUT-6, R-OUT-7). Each case's scenario reads `get`; in the treatment the read fails with this arm's signal, which the scenario catches and replaces by `raise`. `signal` is that signal; `stale` a signal raised in an earlier run; `constructed` a signal the host constructs itself; `error` an ordinary host exception; `cancel` the runtime's cancellation, raised by the scenario and not by the caller; `{\"group\": [...]}` a Python exception group, a .NET AggregateException or a JavaScript AggregateError of its members. `skip` names a runtime that cannot express the case and why.",
+  "definition": {
+    "apiVersion": "perturb.dev/v1",
+    "name": "escapes",
+    "target": "probe",
+    "hypothesis": "An unhandled fault is a finding however the agent's framework wraps it.",
+    "trials": 2,
+    "seed": 7,
+    "faults": [{"operation": "get", "kind": "fail"}],
+    "checks": [{"kind": "min", "metric": "ok", "limit": 1}]
+  },
+  "cases": [
+    {"name": "bare signal", "raise": "signal", "outcome": "Failed", "issues": ["unhandled"], "rows": 4, "verdict": "violation"},
+    {"name": "group of the signal", "raise": {"group": ["signal"]}, "outcome": "Failed", "issues": ["unhandled"], "rows": 4, "verdict": "violation"},
+    {"name": "nested group", "raise": {"group": [{"group": ["signal"]}, "signal"]}, "outcome": "Failed", "issues": ["unhandled"], "rows": 4, "verdict": "violation"},
+    {"name": "group with a host error", "raise": {"group": ["signal", "error"]}, "outcome": "Infrastructure Error", "issues": ["infrastructure"], "rows": 2, "verdict": "incomplete"},
+    {"name": "nested group with a host error", "raise": {"group": [{"group": ["error"]}, "signal"]}, "outcome": "Infrastructure Error", "issues": ["infrastructure"], "rows": 2, "verdict": "incomplete"},
+    {"name": "host error", "raise": "error", "outcome": "Infrastructure Error", "issues": ["infrastructure"], "rows": 2, "verdict": "incomplete"},
+    {"name": "signal of an earlier run", "raise": "stale", "outcome": "Infrastructure Error", "issues": ["infrastructure"], "rows": 2, "verdict": "incomplete"},
+    {"name": "group of a signal of an earlier run", "raise": {"group": ["stale"]}, "outcome": "Infrastructure Error", "issues": ["infrastructure"], "rows": 2, "verdict": "incomplete"},
+    {"name": "signal the host constructed", "raise": "constructed", "outcome": "Infrastructure Error", "issues": ["infrastructure"], "rows": 2, "verdict": "incomplete", "skip": {"dotnet": "InjectedFault has no public constructor"}},
+    {"name": "cancellation raised by the scenario", "raise": "cancel", "outcome": "Infrastructure Error", "issues": ["infrastructure"], "rows": 2, "verdict": "incomplete"}
+  ]
+}

@@ -739,6 +739,9 @@ class Session:
         )
         self._children: list[asyncio.Task[object]] = []
         self._members: list[asyncio.Task[object]] = []
+        # Every signal this arm raised, by identity: only these may escape as
+        # an unhandled fault (R-OUT-6).
+        self._signals: list[Injected] = []
         # Facts about each call, by the seq of its call event, for exploration.
         self._facts: dict[int, _Facts] = {}
         # Facts the host reported about its system of record (ADR 0026).
@@ -858,6 +861,20 @@ class Session:
             self._failure = error
         return error
 
+    def _signal(self, kind: str) -> Injected:
+        signal = Injected(kind)
+        self._signals.append(signal)
+        return signal
+
+    def _escaped(self, error: BaseException) -> bool:
+        """Whether an exception that left the scenario is an unhandled fault: a
+        signal this arm raised, or a group whose leaves all are (R-OUT-6). A
+        task group or an SDK's client session wraps the signal in a group; a
+        signal the arm did not raise is the host's own error."""
+        if isinstance(error, BaseExceptionGroup):
+            return all(self._escaped(e) for e in error.exceptions)
+        return any(error is signal for signal in self._signals)
+
     def _guard(self) -> None:
         if self._closed:
             raise RuntimeError("Session ended; join all work before returning")
@@ -902,8 +919,7 @@ class Session:
                 if pending_children or any(
                     task.cancelled()
                     or (
-                        (exc := task.exception()) is not None
-                        and not isinstance(exc, Injected)
+                        (exc := task.exception()) is not None and not self._escaped(exc)
                     )
                     for task in self._children
                 ):
@@ -1186,7 +1202,7 @@ class Session:
                 self._schedule.hits[down] += 1
                 self._emit("inject", "outage", agent, down + 1, call, True, "applied")
                 self._transitions(self._schedule.struck(down))
-                raise Injected("outage")
+                raise self._signal("outage")
             # A deferral waits after every injection of the call, right before
             # the call ends: its action, its replacement or its injected failure.
             deferrals: list[int] = []
@@ -1226,7 +1242,7 @@ class Session:
                     if effect == "fail":
                         self._exposed(injection, "applied")
                         await self._defer(member, held, deferrals)
-                        raise Injected(f.kind)
+                        raise self._signal(f.kind)
                     if effect != "continue":
                         raise self._fail(
                             ValueError(
@@ -1253,7 +1269,7 @@ class Session:
                         raise
                 else:
                     await self._defer(member, held, deferrals)
-                    raise Injected(f.kind)
+                    raise self._signal(f.kind)
                 self._guard()
             if deferrals:
                 await self._defer(member, held, deferrals)
@@ -1292,7 +1308,7 @@ class Session:
                             True,
                             "applied",
                         )
-                        raise Injected("response_loss")
+                        raise self._signal("response_loss")
             return result
         finally:
             self._executing.reset(token)
@@ -1551,15 +1567,17 @@ async def _execute(
     scenario: Scenario, session: Session
 ) -> tuple[Mapping[str, int], tuple[Event, ...]]:
     """The scenario and the joining of its managed work, under one deadline."""
-    unhandled = False
     try:
         observed = await scenario(session)
-    except Injected:
-        unhandled = True
+    except BaseException as error:
+        # Join the managed work, but keep the scenario's own exception: a join
+        # error in its place would hide the cause. An abort still wins.
+        try:
+            await session._finish(unhandled=session._escaped(error))
+        except RuntimeError as join:
+            error.add_note(f"Perturb: {join}")
         raise
-    finally:
-        events = await session._finish(unhandled=unhandled)
-    return observed, events
+    return observed, await session._finish()
 
 
 async def run(
@@ -1670,7 +1688,15 @@ async def _run(
                     await session._expire(task)
                     outcome, issues = "Aborted", ("deadline",)
                 else:
-                    observed, events = task.result()
+                    try:
+                        observed, events = task.result()
+                    except asyncio.CancelledError as cancelled:
+                        # The caller's cancellation propagates above; one raised
+                        # inside the scenario is an error of the arm (R-OUT-7).
+                        raise RuntimeError(
+                            "The scenario raised a cancellation that no caller "
+                            "requested"
+                        ) from cancelled
                     if len(observed) > MAX_METRICS:
                         raise ValueError(
                             f"A scenario returns at most {MAX_METRICS} metrics"
@@ -1694,17 +1720,19 @@ async def _run(
                     decided = decide(plan, reported, control, events)
             except ExperimentStopped:
                 outcome, issues, metrics = "Aborted", ("aborted",), {}
-            except Injected as exc:
-                outcome, issues, metrics, error = "Failed", ("unhandled",), {}, exc
             except Exception as exc:
-                # Trust boundary: an arbitrary plugin exception can contain customer
-                # data, so the record keeps only the outcome; the row keeps the error.
-                outcome, issues, metrics, error = (
-                    "Infrastructure Error",
-                    ("infrastructure",),
-                    {},
-                    exc,
-                )
+                if session._escaped(exc):
+                    outcome, issues, metrics, error = "Failed", ("unhandled",), {}, exc
+                else:
+                    # Trust boundary: an arbitrary plugin exception can contain
+                    # customer data, so the record keeps only the outcome; the
+                    # row keeps the error.
+                    outcome, issues, metrics, error = (
+                        "Infrastructure Error",
+                        ("infrastructure",),
+                        {},
+                        exc,
+                    )
             finally:
                 events = session._close()
             if session._failure is not None and outcome != "Aborted":

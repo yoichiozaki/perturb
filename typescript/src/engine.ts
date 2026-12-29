@@ -890,6 +890,8 @@ export class Session {
   private readonly lock = new Lock();
   private readonly children: Tracked[] = [];
   private readonly members: Tracked[] = [];
+  /** Every signal this arm raised, by identity: only these may escape as an unhandled fault (R-OUT-6). */
+  private readonly signals = new Set<Injected>();
   /** Members of a gather whose bodies may already run but are not yet in members. */
   private starting = 0;
   private readonly groups: Group[] = [];
@@ -1055,6 +1057,25 @@ export class Session {
     return error;
   }
 
+  private raise(kind: string): Injected {
+    const signal = new Injected(kind);
+    this.signals.add(signal);
+    return signal;
+  }
+
+  /**
+   * @internal Whether an exception that left the scenario is an unhandled
+   * fault: a signal this arm raised, or an `AggregateError` whose leaves all
+   * are (R-OUT-6). A signal the arm did not raise is the host's own error.
+   */
+  escaped(error: unknown): boolean {
+    if (error instanceof AggregateError) {
+      const leaves: unknown[] = Array.isArray(error.errors) ? error.errors : [];
+      return leaves.length > 0 && leaves.every((e) => this.escaped(e));
+    }
+    return error instanceof Injected && this.signals.has(error);
+  }
+
   /** @internal The number of events the arm has recorded: a v2 tape anchors a fact after them. */
   recorded(): number {
     return this.events.length;
@@ -1115,7 +1136,7 @@ export class Session {
         }
         if (
           pendingChildren.length > 0 ||
-          this.children.some((c) => c.failed && !(c.error instanceof Injected))
+          this.children.some((c) => c.failed && !this.escaped(c.error))
         ) {
           throw new Error("Await successful session children before returning");
         }
@@ -1425,7 +1446,7 @@ export class Session {
         this.schedule.hits[down] = (this.schedule.hits[down] ?? 0) + 1;
         this.emit("inject", "outage", agent, down + 1, call, true, "applied");
         this.transitions(this.schedule.struck(down));
-        throw new Injected("outage");
+        throw this.raise("outage");
       }
       // A deferral waits after every injection of the call, right before the
       // call ends: its action, its replacement or its injected failure.
@@ -1462,7 +1483,7 @@ export class Session {
           if (effect === "fail") {
             this.exposed(injection, "applied");
             await this.defer(member, held, deferrals);
-            throw new Injected(f.kind);
+            throw this.raise(f.kind);
           }
           if (effect !== "continue") {
             throw this.fail(
@@ -1490,7 +1511,7 @@ export class Session {
           }
         } else {
           await this.defer(member, held, deferrals);
-          throw new Injected(f.kind);
+          throw this.raise(f.kind);
         }
         this.guard();
       }
@@ -1519,7 +1540,7 @@ export class Session {
           if (lost !== null) {
             this.schedule.hits[lost] = (this.schedule.hits[lost] ?? 0) + 1;
             this.emit("inject", "response_loss", agent, lost + 1, call, true, "applied");
-            throw new Injected("response_loss");
+            throw this.raise("response_loss");
           }
         }
       }
@@ -1745,18 +1766,20 @@ export function evaluate(
 
 /** The scenario and the joining of its managed work, under one deadline. */
 async function execute(scenario: Scenario, session: Session): Promise<[unknown, readonly Event[]]> {
-  let unhandled = false;
   let observed: unknown;
-  let events: readonly Event[];
   try {
     observed = await scenario(session);
   } catch (error) {
-    if (error instanceof Injected) unhandled = true;
+    // Join the managed work, but keep the scenario's own exception: a join
+    // error in its place would hide the cause. An abort still wins.
+    try {
+      await session.finish(session.escaped(error));
+    } catch (join) {
+      if (join instanceof ExperimentStopped) throw join;
+    }
     throw error;
-  } finally {
-    events = await session.finish(unhandled);
   }
-  return [observed, events];
+  return [observed, await session.finish()];
 }
 
 function entries(observed: unknown): [unknown, unknown][] {
@@ -1904,7 +1927,7 @@ export async function runArms(
         if (failure instanceof ExperimentStopped) {
           outcome = "Aborted";
           issues = ["aborted"];
-        } else if (failure instanceof Injected) {
+        } else if (session.escaped(failure)) {
           outcome = "Failed";
           issues = ["unhandled"];
           error = failure;

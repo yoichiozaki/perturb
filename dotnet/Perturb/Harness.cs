@@ -736,9 +736,9 @@ public sealed class Harness<TEnv, TAgent> where TEnv : notnull where TAgent : no
                 {
                     await harness.send(built, prompt, cancellationToken).ConfigureAwait(false);
                 }
-                catch (InjectedFault)
+                catch (Exception error) when (trial.Escaped(error))
                 {
-                    // A fault the agent did not handle fails the arm as unhandled.
+                    // A fault the agent did not handle fails the arm as unhandled, however a framework wrapped it.
                     throw;
                 }
                 catch (ExperimentStoppedException)

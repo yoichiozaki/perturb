@@ -1093,10 +1093,11 @@ class Harness(Generic[E, A]):
                     self._instrument(agent, wiring)
                 try:
                     await self._send(agent, prompt)
-                except Injected:
-                    # A fault the agent did not handle fails the arm as unhandled.
-                    raise
-                except Exception:
+                except Exception as error:
+                    # A fault the agent did not handle fails the arm as
+                    # unhandled, however a framework wrapped it.
+                    if session._escaped(error):
+                        raise
                     # The agent's own failure, such as a model error it gave up
                     # on, is its behavior: the rules judge what it left behind.
                     session.note(_NOTE, agent=self.name)
@@ -1212,9 +1213,15 @@ def _error(error: BaseException) -> str:
     # in both SDKs.
     if isinstance(error, HarnessError):
         return str(error)
-    if isinstance(error, Injected):
+    if _signals(error):
         return "injected fault"
     return type(error).__name__
+
+
+def _signals(error: BaseException) -> bool:
+    if isinstance(error, BaseExceptionGroup):
+        return all(_signals(e) for e in error.exceptions)
+    return isinstance(error, Injected)
 
 
 def _violations(

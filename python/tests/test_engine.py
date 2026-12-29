@@ -167,12 +167,20 @@ def test_joined_tasks_and_parallel_runs_are_independent():
     ]
 
 
-def test_cancellation_propagates_and_kill_switch_stops(monkeypatch):
+def test_a_cancellation_inside_the_scenario_is_an_arm_error_and_kill_switch_stops(
+    monkeypatch,
+):
     async def cancelled(s):
         raise asyncio.CancelledError
 
-    with pytest.raises(asyncio.CancelledError):
-        execute(cancelled)
+    # Only the caller's cancellation cancels the run (see
+    # test_caller_cancellation_cancels_managed_children); one the scenario
+    # raises, such as a leaked cancel scope, is an error of the arm (R-OUT-7).
+    result = execute(cancelled)
+    assert [(r.outcome, r.issues) for r in result.results] == [
+        ("Infrastructure Error", ("infrastructure",))
+    ]
+    assert isinstance(result.results[0].error.__cause__, asyncio.CancelledError)
     monkeypatch.setenv("PERTURB_STOP", "1")
     assert execute(cancelled).results[0].outcome == "Aborted"
 

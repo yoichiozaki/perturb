@@ -87,6 +87,8 @@ public sealed class HarnessResult
                 {
                     HarnessException => $"    error: {error.Message}",
                     InjectedFault => "    error: injected fault",
+                    AggregateException a when a.Flatten().InnerExceptions is { Count: > 0 } leaves
+                        && leaves.All(e => e is InjectedFault) => "    error: injected fault",
                     _ => $"    error: {error.GetType().Name}",
                 });
         }

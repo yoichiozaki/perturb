@@ -270,6 +270,25 @@ def test_an_escaped_fault_has_one_name_in_the_summary():
     assert "    issues: unhandled\n    error: injected fault" in result.summary()
 
 
+class Grouped(Clerk):
+    async def _quietly(self, name, **arguments):
+        # A task group hands the agent's caller an exception group, not the
+        # signal itself.
+        async with asyncio.TaskGroup() as group:
+            group.create_task(self.tools[name](**arguments))
+
+
+def test_a_fault_that_escapes_through_a_task_group_is_unhandled():
+    harness = shop(retries=False, agent=Grouped)
+    result = asyncio.run(harness.run("o-1", faults=[Fault("lookup", "fail")]))
+    assert "    issues: unhandled\n    error: injected fault" in result.summary()
+    found = asyncio.run(shop(retries=False, agent=Grouped).explore("o-1"))
+    assert [g.title for g in found.groups] == [
+        "A fault on lookup escaped the agent",
+        "A fault on notify escaped the agent",
+    ]
+
+
 def test_an_agent_that_does_nothing_fails_its_goal():
     def idle(env, wiring):
         wire_tools(wiring, toolbox(env))
