@@ -5755,6 +5755,24 @@ def check_typescript():
         "mcp.ts": "dist/test/mcp.test.js",
         "a2a.ts": "dist/test/a2a.test.js",
     }
+    # A core mutation runs these suites first and the others only when they all
+    # pass: one failing test catches it, and a caught mutation then skips the
+    # rest, the command-line suite's 8 s of one core above all. A mutation they
+    # miss still meets every suite, so the order costs time, never a verdict.
+    first = {
+        "cli.ts": ("cli",),
+        "engine.ts": ("engine", "vectors", "cancellation", "outage"),
+        "envelope.ts": ("envelope",),
+        "exploration.ts": ("explore", "compare-search"),
+        "model.ts": ("definitions", "outage", "vectors"),
+        "obligations.ts": ("facts", "profiles"),
+        "reader.ts": ("vectors", "explore", "outage"),
+        "report.ts": ("statistics", "targets", "explore"),
+        "semantic_authority.ts": ("envelope",),
+        "semantic_policy.ts": ("envelope",),
+        "semantics.ts": ("profiles", "facts"),
+        "targets.ts": ("targets",),
+    }
 
     @contextmanager
     def worker() -> Iterator[Callable[[Any], str]]:
@@ -5784,28 +5802,46 @@ def check_typescript():
             ):
                 shutil.copy(ROOT / "python/perturb" / template, root / "python/perturb")
 
-            def verify(tests="dist/test/*.test.js"):
-                build = subprocess.run(
+            def build():
+                result = subprocess.run(
                     [npm, "run", "build"], cwd=package, capture_output=True, timeout=300
                 )
-                assert build.returncode == 0, (build.stdout, build.stderr)
+                assert result.returncode == 0, (result.stdout, result.stderr)
+
+            def test(files):
                 return subprocess.run(
                     [
                         shutil.which("node") or "node",
                         "--test",
                         "--test-timeout=60000",
                         "--test-reporter=tap",
-                        tests,
+                        *files,
                     ],
                     cwd=package,
                     capture_output=True,
                     timeout=600,
                 )
 
-            baseline = verify()
+            build()
+            every = sorted(
+                f"dist/test/{suite.name}"
+                for suite in (package / "dist/test").glob("*.test.js")
+            )
+            baseline = test(every)
             assert baseline.returncode == 0, baseline.stdout[-4000:]
             # A missing suite would fail and pass for a caught mutation.
-            assert all((package / suite).is_file() for suite in suites.values())
+            assert set(suites.values()) <= set(every)
+            assert {
+                f"dist/test/{name}.test.js"
+                for names in first.values()
+                for name in names
+            } <= set(every)
+
+            def waves(file):
+                if file in suites:
+                    return [[suites[file]]]
+                head = [f"dist/test/{name}.test.js" for name in first.get(file, ())]
+                return [head, [suite for suite in every if suite not in head]]
 
             def trial(case):
                 file, old, new = case
@@ -5813,8 +5849,18 @@ def check_typescript():
                 content = path.read_text(encoding="utf-8")
                 assert content.count(old) == 1, old
                 path.write_text(content.replace(old, new), encoding="utf-8")
-                result = verify(suites.get(file, "dist/test/*.test.js"))
+                build()
+                # The first wave that fails decides; a clean one passes the
+                # mutation on to the next, and the last must not be clean.
+                clean = 0
+                for wave in filter(None, waves(file)):
+                    result = test(wave)
+                    if result.returncode != 0:
+                        break
+                    clean += 1
                 assert caught(result), (old, result.stdout[-4000:])
+                if clean:
+                    say("TypeScript: its first suites missed a mutation of", file)
                 path.write_text(content, encoding="utf-8")
                 return old
 

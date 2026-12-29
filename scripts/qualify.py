@@ -75,7 +75,8 @@ WHEEL = [PY, "-m", "build", "--wheel", "--no-isolation", "--outdir", "dist", "py
 # The agent hosts run in HOST_SHARDS jobs; after every job, ci.yml's hosts job
 # checks their records together on each system (--gather).
 HOST_SHARDS = 2
-# The TypeScript mutation controls, about 4 s each on a Windows runner, in two jobs.
+# The TypeScript mutation controls in two jobs; conformance/mutations.py runs a core
+# mutation's likeliest suites first and the others only if they all pass.
 TYPESCRIPT_SHARDS = 2
 JOBS = {
     **{
