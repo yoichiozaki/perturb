@@ -167,7 +167,7 @@ SHARED = [
 
 
 def _oracle_tests():
-    """The C# tests check_dotnet selects: 651 written by hand (5 of them
+    """The C# tests check_dotnet selects: 656 written by hand (5 of them
     A2AWireTests, 5 McpWireTests, 33 HarnessTests, 13 SearchComparisonTests
     and 2 EscapeTests) or read from the other vector files, plus A2AWireTests'
     case per A2A request, McpWireTests' case per MCP request, and ScriptTests'
@@ -178,7 +178,7 @@ def _oracle_tests():
     a2a = json.loads((ROOT / "conformance/a2a-wire.json").read_bytes())["cases"]
     mcp = json.loads((ROOT / "conformance/mcp-wire.json").read_bytes())["cases"]
     return (
-        651
+        656
         + len(a2a)
         + len(mcp)
         + len(cases)
@@ -1867,6 +1867,12 @@ def check_chat_dotnet():
 
 def check_dotnet():
     cases = [
+        ("Experiment.cs", "Facts: facts,", "Facts: null,"),
+        ("Experiment.cs", "Profile: profile,", "Profile: null,"),
+        ("Experiment.cs", "Sampling: sampling,", "Sampling: null,"),
+        ("Experiment.cs", "Tolerance: tolerance,", "Tolerance: null,"),
+        ("Experiment.cs", "Confidence: confidence)", "Confidence: null)"),
+        ("Experiment.cs", "{ Domains = domains },", "{ Domains = null },"),
         (
             "SemanticPolicy.cs",
             "claim.Subject, claim.Role, claim.Value",
@@ -3083,7 +3089,7 @@ def check_dotnet():
                         "-c",
                         "Release",
                         "--filter",
-                        "FullyQualifiedName~RefundReconcilesAnActualLostAcknowledgement|FullyQualifiedName~WrongPredicateFailsOnlySupportAndQueueDriftFailsOnlyPair|FullyQualifiedName~GlobalApprovalAndOnePostingCannotDistinguishWrongSubject|FullyQualifiedName~AttemptTests|FullyQualifiedName~PhaseTests|FullyQualifiedName~PortTests|FullyQualifiedName~BoundaryTests|FullyQualifiedName~FactsTests|FullyQualifiedName~SamplingTests|FullyQualifiedName~OutageTests|FullyQualifiedName~ProfileTests|FullyQualifiedName~StatisticsTests|FullyQualifiedName~ScriptTests|FullyQualifiedName~A2AWireTests|FullyQualifiedName~McpWireTests|FullyQualifiedName~Perturb.Tests.HarnessTests|FullyQualifiedName~SearchComparisonTests|FullyQualifiedName~EscapeTests|FullyQualifiedName~LatchedTests|FullyQualifiedName~CancellationTests",
+                        "FullyQualifiedName~RefundReconcilesAnActualLostAcknowledgement|FullyQualifiedName~WrongPredicateFailsOnlySupportAndQueueDriftFailsOnlyPair|FullyQualifiedName~GlobalApprovalAndOnePostingCannotDistinguishWrongSubject|FullyQualifiedName~ExperimentCreateTests|FullyQualifiedName~AttemptTests|FullyQualifiedName~PhaseTests|FullyQualifiedName~PortTests|FullyQualifiedName~BoundaryTests|FullyQualifiedName~FactsTests|FullyQualifiedName~SamplingTests|FullyQualifiedName~OutageTests|FullyQualifiedName~ProfileTests|FullyQualifiedName~StatisticsTests|FullyQualifiedName~ScriptTests|FullyQualifiedName~A2AWireTests|FullyQualifiedName~McpWireTests|FullyQualifiedName~Perturb.Tests.HarnessTests|FullyQualifiedName~SearchComparisonTests|FullyQualifiedName~EscapeTests|FullyQualifiedName~LatchedTests|FullyQualifiedName~CancellationTests",
                         "--logger",
                         "trx;LogFileName=oracle.trx",
                         "--results-directory",
