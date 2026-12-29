@@ -628,11 +628,19 @@ def verify_explorations():
         model["candidates"][n - 1]["faults"][-1]["kind"] for n in model["findings"]
     ] == ["content_filter", "cut", "prompt_filter", "truncate"] * 3
     # Both SDKs' adapter tests rewrite these responses alike; every case says
-    # what it shows, and a null result is a defect: these cases, by name.
-    defects = {"other-endpoint", "unreadable-body"}
+    # what it shows, and a null result is a defect: these cases, by name. A body
+    # that no API writes ends the arm as Infrastructure Error in every rewrite; a
+    # choice or item the rewrite must find refuses only where it looks for one.
+    defects = {"other-endpoint", "unreadable-body", "array-index"}
+    shapes = {
+        "object-index",
+        "item-type-array",
+        "item-type-array-stream",
+        "item-type-array-added",
+    }
     for name, refused in (
-        ("truncate", defects | {"object-index"}),
-        ("content-filter", defects | {"object-index"}),
+        ("truncate", defects | shapes),
+        ("content-filter", defects | shapes),
         ("malformed-arguments", defects),
     ):
         rewrites = json.loads(Path(f"conformance/{name}.json").read_bytes())
