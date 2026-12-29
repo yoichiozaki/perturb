@@ -54,7 +54,9 @@ from .exploration import (
     _Search,
     _Site,
     _sites,
+    _treatments,
 )
+from .exploration import RECORD_LIMIT as _SEARCHED
 from .model import (
     _PROFILES,
     BUILT_INS,
@@ -577,7 +579,8 @@ def _within_structure(data: bytes) -> None:
         raise ValueError("Record has more entries than a valid record can have")
 
 
-RECORD_LIMIT = 96 * 1024 * 1024
+# The most a reader reads of a record, which also bounds a search (#62).
+RECORD_LIMIT = _SEARCHED
 
 
 def _bounded_read(path: Path, what: str) -> bytes:
@@ -959,6 +962,21 @@ def _read_extension(
     return Extension(after, later)
 
 
+_ISSUE = re.compile(
+    r"(check|missing|miss|unexposed)-([1-9][0-9]*)|unhandled|aborted|deadline|infrastructure"
+)
+
+
+def _issue(issue: str, checks: int, rules: int) -> bool:
+    """Whether an arm of a candidate with that many checks and rules can show
+    the issue: check-N and missing-N name a check, miss-N and unexposed-N a
+    rule."""
+    if (m := _ISSUE.fullmatch(issue)) is None:
+        return False
+    bound = checks if m[1] in ("check", "missing") else rules
+    return m[1] is None or (len(m[2]) <= 2 and int(m[2]) <= bound)
+
+
 def _read_candidate(
     raw: object,
     design: dict[str, object],
@@ -999,15 +1017,21 @@ def _read_candidate(
     ):
         raise ValueError("A candidate states one exposure per fault")
     exposed = integer(obj["exposed"], 0, min(x.applied for x in exposures))
+    # A treatment that passed or failed had every rule applied, and one that
+    # missed a rule did not (#62).
+    if (
+        treatments.passed + treatments.failed > exposed
+        or exposed + treatments.missed > trials
+    ):
+        raise ValueError(
+            "A candidate's exposed treatments must include every one that passed "
+            "or failed and none that missed"
+        )
     listed = _list(obj["issues"], 128)
     issues = tuple(
         i
         for i in listed
-        if isinstance(i, str)
-        and re.fullmatch(
-            r"(?:check|missing|miss|unexposed)-[1-9][0-9]*|unhandled|aborted|deadline|infrastructure",
-            i,
-        )
+        if isinstance(i, str) and _issue(i, len(plan.checks), len(faults))
     )
     if len(set(issues)) != len(listed) or bool(issues) == (verdict == "passed"):
         raise ValueError("A candidate lists the issues of its arms that did not pass")
@@ -1067,6 +1091,23 @@ def _read_candidate(
         or not set(shown) <= set(issues)
     ):
         raise ValueError("A candidate's evidence must show its verdict")
+    # The issues are listed as the arms showed them, trial by trial, so the
+    # first trial's come first; with one trial the evidence holds every arm and
+    # decides every count (#62).
+    first = tuple(dict.fromkeys(shown))
+    if (evidence and evidence[0].trial == 1 and issues[: len(first)] != first) or (
+        evidence
+        and trials == 1
+        and (
+            issues != first
+            or treatments != _treatments(evidence, size, blockers)
+            or tuple(exposures) != _exposures(evidence, size)
+            or exposed != _exposed(evidence, size)
+        )
+    ):
+        raise ValueError(
+            "A candidate's counts and issues must be the ones its arms show"
+        )
     effects = ("applied", "ineffective", "unknown")
     stated = [getattr(x, kind) for x in exposures for kind in effects]
     for row in treated:
@@ -1211,7 +1252,10 @@ def _read_exploration(document: dict[str, object]) -> Exploration:
         for c in _list(boundary["calls"], (budget + 1) * plan.max_calls)
     )
     varied = []
-    for raw in _list(obj["varied"], (budget + 1) * plan.max_calls):
+    # Each frontier's arms (a trial each) make at most max_calls calls apiece,
+    # and only those of the control and the candidates extended over several
+    # trials can vary (#62).
+    for raw in _list(obj["varied"], (1 + len(extended)) * plan.trials * plan.max_calls):
         entry = _fields(raw, "after operation agent invocation trials")
         varied.append(
             VariedCall(
@@ -1355,6 +1399,11 @@ def _read_exploration(document: dict[str, object]) -> Exploration:
     if ran != len(candidates):
         raise ValueError(f"The search proposes no candidate {ran + 1}")
     over = len(candidates) >= budget
+    # A stop and the size of the record end a search alike; the document says
+    # which (#62).
+    omitted = boundary["omitted"]
+    stated = omitted.get("size") if isinstance(omitted, dict) else None
+    sized = not over and type(stated) is int and stated > 0
     exploration = Exploration(
         plan,
         variant,
@@ -1373,7 +1422,8 @@ def _read_exploration(document: dict[str, object]) -> Exploration:
             search,
             len(varied),
             pending if over else 0,
-            0 if over else pending,
+            0 if over or sized else pending,
+            pending if sized else 0,
         ),
     )
     # Compare the serialized documents, not their values: 7.0, true and 7 are
@@ -2444,24 +2494,49 @@ def report_pool(
     return summary
 
 
+def _finding(plan: Experiment, number: int) -> str:
+    """finding-N.json as ``run`` reads it: indented when the file, with the
+    platform's line ends, holds at most the 64 KiB a definition may take, else
+    compact. A finding that does not fit even compact is refused (#62)."""
+    definition = _ordered(plan.definition())
+    indented = json.dumps(definition, indent=2)
+    if len(indented) + indented.count("\n") * (len(os.linesep) - 1) <= 65536:
+        return indented
+    compact = json.dumps(definition, separators=(",", ":"))
+    if len(compact) > 65536:
+        raise ValueError(
+            f"Finding {number} takes {len(compact)} bytes even compact, and run "
+            "reads a definition of at most 65,536; nothing was written"
+        )
+    return compact
+
+
 def report_exploration(exploration: Exploration, directory: Path) -> None:
     """Write explore.json, a standalone explore.html and finding-N.json, one
     minimal definition that reproduces each finding. Each file is replaced whole
     and finding files of an earlier exploration are removed. A folder that holds
-    a run record, a pool or a semantic search is refused rather than mixed."""
+    a run record, a pool or a semantic search is refused rather than mixed, and
+    a finding that ``run`` could not read is refused before anything is
+    written. A perturb.dev/v3alpha1 explore.json is compact (#62)."""
     claim(directory, "exploration")
     template = files("perturb").joinpath("explore.html").read_text(encoding="utf-8")
     if template.count("__PERTURB_DATA__") != 1:
         raise ValueError("Report template is incomplete; reinstall Perturb")
-    directory.mkdir(parents=True, exist_ok=True)
-    document = exploration.document()
     outputs = {
-        f"finding-{n}.json": json.dumps(_ordered(plan.definition()), indent=2)
+        f"finding-{n}.json": _finding(plan, n)
         for n, plan in enumerate(exploration.findings, 1)
     }
-    embedded = json.dumps(document, separators=(",", ":")).replace("<", r"\u003c")
-    outputs["explore.html"] = template.replace("__PERTURB_DATA__", embedded)
-    outputs["explore.json"] = json.dumps(document, indent=2)
+    directory.mkdir(parents=True, exist_ok=True)
+    document = exploration.document()
+    compact = json.dumps(document, separators=(",", ":"))
+    outputs["explore.html"] = template.replace(
+        "__PERTURB_DATA__", compact.replace("<", r"\u003c")
+    )
+    outputs["explore.json"] = (
+        compact
+        if exploration.design.api_version == V3
+        else json.dumps(document, indent=2)
+    )
     stale_findings = [
         stale
         for stale in directory.glob("finding-*.json")

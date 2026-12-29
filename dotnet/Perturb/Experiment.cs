@@ -212,11 +212,12 @@ public sealed partial class Experiment
     /// <summary>
     /// The same design with other faults, and optionally another trial count, name or seed: what a search runs, what a
     /// finding reproduces and what <c>run --seed</c> runs. Everything else, its declared facts and sampling included,
-    /// stays.
+    /// stays. A derived design is not bounded by <see cref="ByteLimit"/>: exact faults can take more bytes than the
+    /// definition's, and a finding that <c>run</c> could not read is refused where it is written (#62).
     /// </summary>
     internal Experiment Derive(IReadOnlyList<Fault> faults, IReadOnlySet<string>? customFaults, int? trials = null,
         string? name = null, int? seed = null) =>
-        Parse(JsonSerializer.Serialize(
+        ParseElement(JsonSerializer.SerializeToElement(
             new Document(ApiVersion, name ?? Name, Target, Hypothesis, trials ?? Trials, seed ?? Seed, MaxCalls, DeadlineMs,
                 faults, Checks, Facts.Count == 0 ? null : Facts, Profile, Sampling, Tolerance, Confidence)
             { Domains = DomainMap() },

@@ -656,26 +656,33 @@ npm run --prefix typescript build
 npm test --prefix typescript
 ```
 
-The tests run the shared conformance vectors: the reference interpreter's
-cases and forgeries (`conformance/oracle.json`, or the file that
-`PERTURB_ORACLE` names), `attempts.json`, `fault-pairs.json`,
-`commit-binding.json`, the frozen record corpus, `assurance.json`,
-`phases.json`, the definitions of `sampling.json` and `relations.json`, and
-the runs and forgeries of `sampling.json` with the `outage` target, and
-`facts.json`: its operators, admissions, invalid definitions, and the runs
-and forgeries of the `stock` target, and every vector of `outage.json` with
-the `reconcile` target, `profiles.json` with its 65 shared cases,
-`semantic-refund.json`, `semantic-policy.json`, `semantic-authority.json`
-and `semantic-rejections.json` for the semantic envelope,
-`boundary.json` and `explore-varied.json` for exploration, and the rewrite
-vectors (`truncate.json`, `content-filter.json`, `malformed-arguments.json`,
-`prompt-filter.json`), `proposal-swap.json` and `explore-model.json` for the
-fetch adapter, through
-the OpenAI SDK for Node.js, `mcp-wire.json` and `mcp-tools.json` for the
-MCP adapter, through the official MCP TypeScript SDK, and `a2a-wire.json` for
-the A2A adapter, through the A2A JavaScript SDK's client and server. These
-three SDKs are the package's only other development dependencies; no source
-imports them.
+The tests run the shared conformance vectors:
+
+- the reference interpreter's cases and forgeries (`conformance/oracle.json`,
+  or the file that `PERTURB_ORACLE` names), `attempts.json`,
+  `fault-pairs.json`, `commit-binding.json`, the frozen record corpus,
+  `assurance.json`, `phases.json`, the definitions of `sampling.json` and
+  `relations.json`, and the runs and forgeries of `sampling.json` with the
+  `outage` target;
+- `facts.json`: its operators, admissions, invalid definitions, and the runs
+  and forgeries of the `stock` target;
+- every vector of `outage.json` with the `reconcile` target;
+- `profiles.json` with its 65 shared cases, and `semantic-refund.json`,
+  `semantic-policy.json`, `semantic-authority.json` and
+  `semantic-rejections.json` for the semantic envelope;
+- `boundary.json` and `explore-varied.json` for exploration;
+- the rewrite vectors (`truncate.json`, `content-filter.json`,
+  `malformed-arguments.json`, `prompt-filter.json`), `proposal-swap.json` and
+  `explore-model.json` for the fetch adapter, through the OpenAI SDK for
+  Node.js;
+- `mcp-wire.json` and `mcp-tools.json` for the MCP adapter, through the
+  official MCP TypeScript SDK;
+- `a2a-wire.json` for the A2A adapter, through the A2A JavaScript SDK's client
+  and server.
+
+These three SDKs are the package's only other development dependencies; no
+source imports them.
+
 `python scripts/qualify.py --quick` runs them with the other SDKs' tests, and
 `python conformance/generate.py --sweep N` runs all three engines on N sampled
 cases. `conformance/fitness.py` checks this package's dependencies and import
@@ -685,7 +692,8 @@ comparison and semantic case in the three command lines, replays each
 runtime's records and searches on another and requires the Python and
 TypeScript files to be the same bytes apart from a run's manifest, and
 `python conformance/mutations.py --part typescript` checks that the suite
-catches 517 wrong rules, an adapter's on its own suite. The CI runs the first
+catches every wrong rule that file lists for it (`TYPESCRIPT`), an adapter's
+on its own suite. The CI runs the first
 in its `compare` job and the second as two jobs, `mutations-typescript-1` and
 `-2`. Its `checks` job packs the package with `npm pack`, and
 `python conformance/install.py --runtime typescript` installs that tarball

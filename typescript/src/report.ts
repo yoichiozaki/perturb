@@ -33,7 +33,20 @@ import {
   type Verdict,
 } from "./engine.js";
 import { exact, orderedDefinition, type Candidate, type Exploration } from "./exploration.js";
-import { JsonFloat, ValidationError, type Check, type Experiment, type Fault, type JsonObject } from "./model.js";
+import {
+  Float,
+  pythonFloat,
+  pythonJson,
+  V3,
+  ValidationError,
+  type Check,
+  type Experiment,
+  type Fault,
+  type JsonObject,
+  type Layout,
+} from "./model.js";
+
+export { pythonFloat, pythonJson };
 import { DECIDED } from "./obligations.js";
 
 /** The most records a pool holds, as in the other runtimes. */
@@ -50,89 +63,6 @@ export interface Statistics {
   readonly distinct: number;
   readonly failure_rate: number | null;
   readonly wilson95: readonly [number, number] | null;
-}
-
-/** A number that Python holds as a float, so it is written with a fraction. */
-class Float {
-  constructor(readonly value: number) {}
-}
-
-/** The shortest digits that read back as x, in Python's repr layout. */
-export function pythonFloat(x: number): string {
-  if (!Number.isFinite(x)) throw new ValidationError("A report holds finite numbers only");
-  if (Object.is(x, -0)) return "-0.0";
-  const [mantissa, power] = x.toExponential().split("e") as [string, string];
-  const sign = mantissa.startsWith("-") ? "-" : "";
-  const digits = mantissa.replace("-", "").replace(".", "");
-  const exponent = Number(power);
-  if (exponent < -4 || exponent >= 16) {
-    const fraction = digits.length > 1 ? `.${digits.slice(1)}` : "";
-    const scale = `${exponent < 0 ? "-" : "+"}${String(Math.abs(exponent)).padStart(2, "0")}`;
-    return `${sign}${digits[0]}${fraction}e${scale}`;
-  }
-  if (exponent < 0) return `${sign}0.${"0".repeat(-exponent - 1)}${digits}`;
-  const whole = digits.slice(0, exponent + 1).padEnd(exponent + 1, "0");
-  return `${sign}${whole}.${digits.slice(exponent + 1) || "0"}`;
-}
-
-/** A JSON string as Python's json.dumps writes it, with only ASCII characters. */
-function pythonString(value: string): string {
-  let out = '"';
-  for (const ch of value) {
-    const code = ch.codePointAt(0) as number;
-    if (ch === '"') out += '\\"';
-    else if (ch === "\\") out += "\\\\";
-    else if (ch === "\n") out += "\\n";
-    else if (ch === "\r") out += "\\r";
-    else if (ch === "\t") out += "\\t";
-    else if (ch === "\b") out += "\\b";
-    else if (ch === "\f") out += "\\f";
-    else if (code >= 0x20 && code <= 0x7e) out += ch;
-    else {
-      for (let i = 0; i < ch.length; i += 1) {
-        out += `\\u${ch.charCodeAt(i).toString(16).padStart(4, "0")}`;
-      }
-    }
-  }
-  return `${out}"`;
-}
-
-type Layout = "compact" | "spaced" | "indented";
-
-/**
- * value as Python's json.dumps writes it: compact with separators (",", ":"),
- * spaced by default, or indented by two spaces.
- */
-export function pythonJson(value: unknown, layout: Layout = "spaced", depth = 0): string {
-  if (value === null || value === undefined) return "null";
-  if (value === true) return "true";
-  if (value === false) return "false";
-  if (value instanceof Float) return pythonFloat(value.value);
-  if (value instanceof JsonFloat) {
-    // A decoded float, as Python writes the float it read: json.loads reads 1e400 as inf.
-    const x = Number(value.lexeme);
-    return Number.isFinite(x) ? pythonFloat(x) : x > 0 ? "Infinity" : "-Infinity";
-  }
-  if (typeof value === "number") {
-    if (!Number.isSafeInteger(value)) throw new ValidationError("Expected an integer");
-    return String(value);
-  }
-  if (typeof value === "string") return pythonString(value);
-  const [comma, colon] = layout === "compact" ? [",", ":"] : layout === "spaced" ? [", ", ": "] : [",", ": "];
-  const entries = Array.isArray(value)
-    ? value.map((item): [string | null, unknown] => [null, item])
-    : value instanceof Map
-      ? [...value].map(([k, v]): [string | null, unknown] => [String(k), v])
-      : Object.entries(value as object).map(([k, v]): [string | null, unknown] => [k, v]);
-  const [open, close] = Array.isArray(value) ? ["[", "]"] : ["{", "}"];
-  if (entries.length === 0) return `${open}${close}`;
-  const parts = entries.map(
-    ([key, item]) =>
-      (key === null ? "" : `${pythonString(key)}${colon}`) + pythonJson(item, layout, depth + 1),
-  );
-  if (layout !== "indented") return `${open}${parts.join(comma)}${close}`;
-  const inner = "  ".repeat(depth + 1);
-  return `${open}\n${inner}${parts.join(`${comma}\n${inner}`)}\n${"  ".repeat(depth)}${close}`;
 }
 
 const Z95 = 1.959963984540054;
@@ -1033,25 +963,41 @@ export function reportPool(
 }
 
 /**
+ * finding-N.json as run reads it: indented when the file, with the platform's
+ * line ends, holds at most the 64 KiB a definition may take, else compact. A
+ * finding that does not fit even compact is refused (#62).
+ */
+function findingJson(plan: Experiment, number: number): string {
+  const definition = orderedDefinition(plan.definition());
+  const indented = pythonJson(definition, "indented");
+  if (indented.length + (indented.split("\n").length - 1) * (EOL.length - 1) <= 65536) return indented;
+  const compact = pythonJson(definition, "compact");
+  if (compact.length > 65536) {
+    throw new ValidationError(
+      `Finding ${number} takes ${compact.length} bytes even compact, and run reads a definition of at most 65,536; ` +
+        "nothing was written",
+    );
+  }
+  return compact;
+}
+
+/**
  * Write explore.json, a standalone explore.html and finding-N.json, one
  * minimal definition that reproduces each finding. Each file is replaced whole
  * and finding files of an earlier exploration are removed. A folder that holds
- * a run record, a pool or a semantic search is refused rather than mixed.
+ * a run record, a pool or a semantic search is refused rather than mixed, and
+ * a finding that run could not read is refused before anything is written. A
+ * perturb.dev/v3alpha1 explore.json is compact (#62).
  */
 export function reportExploration(exploration: Exploration, directory: string): void {
   claim(directory, "exploration");
   const page = template("explore.html");
+  const outputs = new Map(exploration.findings.map((plan, n) => [`finding-${n + 1}.json`, findingJson(plan, n + 1)]));
   mkdirSync(directory, { recursive: true });
   const document = exploration.document();
-  const outputs = new Map(
-    exploration.findings.map((plan, n) => [
-      `finding-${n + 1}.json`,
-      pythonJson(orderedDefinition(plan.definition()), "indented"),
-    ]),
-  );
-  const embedded = pythonJson(document, "compact").replaceAll("<", "\\u003c");
-  outputs.set("explore.html", page.replace(PLACEHOLDER, () => embedded));
-  outputs.set("explore.json", pythonJson(document, "indented"));
+  const compact = pythonJson(document, "compact");
+  outputs.set("explore.html", page.replace(PLACEHOLDER, () => compact.replaceAll("<", "\\u003c")));
+  outputs.set("explore.json", exploration.design.apiVersion === V3 ? compact : pythonJson(document, "indented"));
   const stale = readdirSync(directory)
     .filter((name) => /^finding-[0-9]+\.json$/.test(name) && !outputs.has(name))
     .map((name) => join(directory, name));

@@ -9,6 +9,7 @@ import { spawnSync } from "node:child_process";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { EOL, tmpdir } from "node:os";
 import { join, sep } from "node:path";
+import { pathToFileURL } from "node:url";
 import { after, describe, test } from "node:test";
 
 import { readRecord } from "../src/index.js";
@@ -601,6 +602,32 @@ describe("the perturb command line", () => {
     }
   });
 
+  test("explore says when the size of explore.json ended the search", () => {
+    // A preload lowers the size limit of this process's search, which 96 MiB
+    // of record would otherwise take (#62).
+    const preload = join(SCRATCH, "limit.mjs");
+    const module = pathToFileURL(join(ROOT, "typescript", "dist", "src", "exploration.js")).href;
+    writeFileSync(preload, `import { SEARCH_LIMIT } from ${JSON.stringify(module)};\nSEARCH_LIMIT.bytes = 7000;\n`);
+    const definition = join("experiments", "attempts", "inflight.json");
+    const args = ["explore", definition, "--depth", "1", "--out", join(SCRATCH, "sized")];
+    const result = spawnSync(process.execPath, ["--import", pathToFileURL(preload).href, CLI, ...args], {
+      cwd: ROOT,
+      encoding: "utf8",
+    });
+    const lines = result.stdout.split(EOL).filter(Boolean);
+    assert.equal(result.status, 3, result.stderr);
+    assert.match(lines[0] as string, /; the size of explore\.json ended the search$/);
+    assert.match(
+      lines.find((line) => line.startsWith("  omitted ")) ?? "",
+      /^ {2}omitted 0 superset, 0 over budget, 0 stopped, [1-9][0-9]* past the size limit; /,
+    );
+    assert.ok(readFileSync(join(SCRATCH, "sized", "explore.json")).length <= 7000);
+    // Negative control: without the preload the same search ends complete.
+    const whole = perturb(...args.slice(0, -1), join(SCRATCH, "whole"));
+    assert.equal(whole.code, 1);
+    assert.ok(!(whole.lines[0] as string).includes("ended the search"));
+    assert.ok(!whole.lines.some((line) => line.includes("past the size limit")));
+  });
   test("validate reads a folder of definitions", () => {
     const { code, lines } = perturb("validate", "experiments");
     assert.equal(code, 0);

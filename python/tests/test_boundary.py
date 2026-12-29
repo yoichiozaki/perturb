@@ -7,7 +7,9 @@ from functools import cache
 from pathlib import Path
 
 import pytest
-from perturb import Experiment, explore
+from perturb import Check, Experiment, Fault, exploration, explore
+from perturb.cli import _findings
+from perturb.model import V3
 from perturb.reporting import read_exploration, report_exploration
 from perturb.scenarios import builtin
 
@@ -116,3 +118,166 @@ def test_a_v1_search_records_no_boundary():
     baseline = _search("full").document()["boundary"]["baseline"]
     stated = {e["name"] for row in baseline for e in row["events"] if e.get("gather")}
     assert stated == {"refund"}
+
+
+def _read_back(path):
+    """The exploration a reader reads from the file, or the assertion that it
+    refused a record its own search wrote."""
+    try:
+        return read_exploration(path)
+    except ValueError as error:
+        raise AssertionError(f"refused its own record: {error}") from None
+
+
+def test_a_search_ends_before_its_record_outgrows_what_a_reader_reads(
+    tmp_path, monkeypatch
+):
+    full = _search("full")
+    whole = len(json.dumps(full.document(), separators=(",", ":")))
+    # The search bounds its record from above: its thirteen counts may still
+    # take nine digits each, false and incomplete are a byte longer than true
+    # and violation, and the first entry of each list it filled has no comma.
+    # Every runtime stops at the same candidate.
+    monkeypatch.setattr(exploration, "RECORD_LIMIT", whole + 13 * 9 + 2 + 3)
+    assert _search.__wrapped__("full").document() == full.document()
+    monkeypatch.setattr(exploration, "RECORD_LIMIT", whole + 13 * 9 + 2 + 2)
+    last = _search.__wrapped__("full")
+    assert last.boundary is not None
+    assert (len(last.candidates), last.boundary.size) == (8, 1)
+    monkeypatch.setattr(exploration, "RECORD_LIMIT", whole // 2)
+    cut = _search.__wrapped__("full")
+    assert cut.boundary is not None and full.boundary is not None
+    # The search ran a candidate it could not record: that set and the ones
+    # after it are omitted by size, not by the budget or a stop (#62).
+    count = len(cut.candidates)
+    assert 0 < count < len(full.candidates)
+    assert cut.candidates == full.candidates[:count]
+    assert (cut.complete, cut.verdict) == (False, "incomplete")
+    assert (cut.boundary.budget, cut.boundary.stopped) == (0, 0)
+    assert cut.boundary.size == full.boundary.attempted - count
+    assert cut.boundary.eligible == full.boundary.eligible
+    report_exploration(cut, tmp_path)
+    written = (tmp_path / "explore.json").read_bytes()
+    assert len(written) <= whole // 2
+    assert _read_back(tmp_path / "explore.json").boundary == cut.boundary
+    summary = _findings(cut)
+    assert "the size of explore.json ended the search" in summary[0]
+    assert f", {cut.boundary.size} past the size limit;" in summary[-1]
+    assert "past the size limit" not in _findings(full)[-1]
+
+
+def test_every_trial_s_varied_calls_are_read_back(tmp_path):
+    # Each trial's control makes one call as another agent, so the one
+    # frontier lists three varied calls: more than budget + 1 times the
+    # calls an arm may make, the bound before #62.
+    async def scenario(s):
+        await s.call("tell", lambda: asyncio.sleep(0), agent=f"a{s.number}")
+        return {"count": 0}
+
+    plan = Experiment(
+        "varied",
+        "probe",
+        "Each trial calls as another agent.",
+        (Fault("tell", "fail"),),
+        (Check("max", "count", 0),),
+        trials=3,
+        max_calls=1,
+        api_version=V3,
+    )
+    found = asyncio.run(
+        explore(plan, scenario, target="probe", operations={"tell": "call"}, budget=1)
+    )
+    assert [(v.agent, v.trials) for v in found.varied] == [
+        ("a1", 1),
+        ("a2", 1),
+        ("a3", 1),
+    ]
+    report_exploration(found, tmp_path)
+    assert _read_back(tmp_path / "explore.json").varied == found.varied
+
+
+def _permits(scope, hypothesis, domains=0):
+    """A definition of 32 permits checks over 24 roles with 64-character names,
+    and as many failure domains of 16 such operations: the largest definitions
+    a reader takes."""
+    roles = [f"r{i:02d}".ljust(64, "x") for i in range(24)]
+    return Experiment.parse(
+        {
+            "apiVersion": "perturb.dev/v3alpha1",
+            "name": "permits",
+            "target": "probe",
+            "hypothesis": hypothesis,
+            "trials": 1,
+            "seed": 0,
+            "faults": [{"operation": "tell", "kind": "fail"}],
+            "facts": [{"role": r} for r in roles],
+            "checks": [
+                {
+                    "kind": "permits",
+                    **{
+                        kind: [roles[(k + j * 8 + i) % 24] for i in range(8)]
+                        for j, kind in enumerate(("grant", "consume", "revoke"))
+                    },
+                    "scope": ["subject", "value", "revision", "actor", "unit"][:scope],
+                }
+                for k in range(32)
+            ],
+            **(
+                {
+                    "domains": {
+                        f"d{i}".ljust(64, "d"): [
+                            f"o{i}{j:02d}".ljust(64, "y") for j in range(16)
+                        ]
+                        for i in range(domains)
+                    }
+                }
+                if domains
+                else {}
+            ),
+        }
+    )
+
+
+def _tells(plan, agent="agent"):
+    async def scenario(s):
+        await s.call("tell", lambda: asyncio.sleep(0), agent=agent)
+        return {}
+
+    operations = {
+        "tell": "call",
+        **{o: "call" for d in plan.domains for o in d.operations},
+    }
+    return asyncio.run(explore(plan, scenario, target="probe", operations=operations))
+
+
+def test_a_finding_past_64_kib_indented_is_written_compact(tmp_path):
+    found = _tells(_permits(5, "No role uses a permit it was not granted."))
+    assert found.findings
+    finding = found.findings[0]
+    assert len(json.dumps(finding.definition(), indent=2)) > 65536
+    # run reads a definition of at most 64 KiB: the finding is written so that
+    # run reads it back as the design that found the violation (#62).
+    report_exploration(found, tmp_path)
+    assert len((tmp_path / "finding-1.json").read_bytes()) <= 65536
+    assert Experiment.load(tmp_path / "finding-1.json") == finding
+
+
+def test_a_finding_past_64_kib_even_compact_is_refused(tmp_path):
+    # The definition fits in 65,491 bytes; its finding adds an agent, an
+    # invocation and a name suffix, and takes 65,591 even compact. Every
+    # runtime derives it, and refuses it before any file is written (#62).
+    plan = _permits(2, "h" * 256, domains=8)
+    compact = json.dumps(plan.definition(), separators=(",", ":"))
+    assert len(compact) == 65491
+    found = _tells(plan, agent="a" * 64)
+    assert [c.verdict for c in found.candidates] == ["violation", "violation"]
+    try:
+        report_exploration(found, tmp_path / "wide")
+    except ValueError as error:
+        assert str(error) == (
+            "Finding 1 takes 65591 bytes even compact, and run reads a definition "
+            "of at most 65,536; nothing was written"
+        )
+    else:
+        raise AssertionError("wrote a finding run cannot read")
+    assert not (tmp_path / "wide").exists()

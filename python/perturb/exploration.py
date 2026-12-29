@@ -11,6 +11,7 @@ where it is stable and the calls it makes only sometimes are listed instead.
 
 from __future__ import annotations
 
+import json
 from collections import deque
 from collections.abc import Callable, Iterator, Mapping, Sequence
 from dataclasses import asdict, dataclass, field, replace
@@ -36,6 +37,12 @@ CandidateVerdict = Literal["passed", "violation", "incomplete", "ineffective"]
 MAX_DEPTH = 16
 MAX_BUDGET = 10000
 MAX_KINDS = 64
+# The most a reader reads of a record. A v3alpha1 search stops before a
+# candidate would take its compact explore.json past it (#62).
+RECORD_LIMIT = 96 * 1024 * 1024
+# Room for the digits of the boundary's thirteen counts, which the size a
+# search tracks takes as zeros.
+_DIGITS = 13 * 9
 # Signals every boundary can raise; the definition's own effects follow them.
 _SIGNALS = ("fail", "timeout", "response_loss")
 # A search enumerates fault schedules and judges each by its arms; it does not
@@ -154,9 +161,11 @@ class Boundary:
     ``eligible`` fault sets could act at their calls: ``attempted`` ran
     (``passed``, ``violation``, ``incomplete`` and ``ineffective`` by verdict;
     ``exposed`` had a treatment in which every rule applied), ``superset``
-    contained a finding, and ``budget`` or ``stopped`` were still pending when
-    the budget or a stop ended the search. Pending sets are those the search had
-    discovered; the candidates it did not run could have extended it.
+    contained a finding, and ``budget``, ``stopped`` or ``size`` were still
+    pending when the budget, a stop or the size of the record ended the search:
+    the next candidate would have taken explore.json past what a reader reads.
+    Pending sets are those the search had discovered; the candidates it did not
+    run could have extended it.
     ``incompatible`` counts placements on a matching call where the effect
     cannot act (``defer`` outside a gather, ``replace`` off a read,
     ``response_loss`` on a write that did not commit, a kind the adapter did not
@@ -184,6 +193,7 @@ class Boundary:
     varied: int
     budget: int
     stopped: int
+    size: int = 0
 
 
 @dataclass(frozen=True)
@@ -191,8 +201,9 @@ class Exploration:
     """The fault sets ``explore`` ran, in order, and what they found.
 
     ``control`` is the verdict of the definition's control arms, which must pass
-    before any fault runs. ``complete`` is false when the budget or a stop ended
-    the search before every candidate up to ``depth`` faults ran. ``varied``
+    before any fault runs. ``complete`` is false when the budget, a stop or the
+    size of the record ended the search before every candidate up to ``depth``
+    faults ran. ``varied``
     lists the calls the search did not explore because only some trials made
     them. ``boundary`` is the searched space in perturb.dev/v3alpha1 and None
     in v1. ``baseline`` holds the rows of the definition's control arms, the
@@ -239,6 +250,7 @@ class Exploration:
 
     def document(self) -> dict[str, object]:
         """The ``explore.json`` object."""
+        v3, facts = self.design.api_version == V3, bool(self.design.facts)
         return {
             "apiVersion": self.design.api_version,
             "name": self.design.name,
@@ -249,37 +261,13 @@ class Exploration:
             "control": self.control,
             "complete": self.complete,
             "verdict": self.verdict,
-            "candidates": [
-                {
-                    "faults": [_exact(f) for f in c.faults],
-                    "verdict": c.verdict,
-                    "treatments": asdict(c.treatments),
-                    **(
-                        {
-                            "exposures": [asdict(x) for x in c.exposures],
-                            "exposed": c.exposed,
-                        }
-                        if self.design.api_version == V3
-                        else {}
-                    ),
-                    "issues": list(c.issues),
-                    "evidence": [
-                        _row(
-                            row,
-                            self.design.api_version == V3,
-                            bool(self.design.facts),
-                        )
-                        for row in c.evidence
-                    ],
-                }
-                for c in self.candidates
-            ],
+            "candidates": [_candidate(c, v3, facts) for c in self.candidates],
             "findings": [
                 n for n, c in enumerate(self.candidates, 1) if c.verdict == "violation"
             ],
             "varied": [asdict(v) for v in self.varied],
             **(
-                {"boundary": _boundary(self.boundary, bool(self.design.facts))}
+                {"boundary": _boundary(self.boundary, facts)}
                 if self.boundary is not None
                 else {}
             ),
@@ -289,15 +277,44 @@ class Exploration:
         }
 
 
+def _candidate(c: Candidate, v3: bool, facts: bool) -> dict[str, object]:
+    return {
+        "faults": [_exact(f) for f in c.faults],
+        "verdict": c.verdict,
+        "treatments": asdict(c.treatments),
+        **(
+            {
+                "exposures": [asdict(x) for x in c.exposures],
+                "exposed": c.exposed,
+            }
+            if v3
+            else {}
+        ),
+        "issues": list(c.issues),
+        "evidence": [_row(row, v3, facts) for row in c.evidence],
+    }
+
+
+def _call(c: SearchedCall) -> dict[str, object]:
+    return {**asdict(c), "offers": list(c.offers)}
+
+
+def _extension(x: Extension, facts: bool) -> dict[str, object]:
+    return {"after": x.after, "rows": [_row(row, True, facts) for row in x.rows]}
+
+
+def _size(part: object) -> int:
+    """The bytes part takes in a compact explore.json, with the comma before
+    it: Python's json.dumps writes only ASCII, as every SDK's file does."""
+    return len(json.dumps(part, separators=(",", ":"))) + 1
+
+
 def _boundary(b: Boundary, facts: bool = False) -> dict[str, object]:
     return {
         "kinds": list(b.kinds),
         "baseline": [_row(row, True, facts) for row in b.baseline],
-        "extended": [
-            {"after": x.after, "rows": [_row(row, True, facts) for row in x.rows]}
-            for x in b.extended
-        ],
-        "calls": [{**asdict(c), "offers": list(c.offers)} for c in b.calls],
+        "extended": [_extension(x, facts) for x in b.extended],
+        "calls": [_call(c) for c in b.calls],
         "eligible": b.eligible,
         "attempted": b.attempted,
         "passed": b.passed,
@@ -311,6 +328,7 @@ def _boundary(b: Boundary, facts: bool = False) -> dict[str, object]:
             "varied": b.varied,
             "budget": b.budget,
             "stopped": b.stopped,
+            "size": b.size,
         },
     }
 
@@ -696,7 +714,10 @@ async def explore(
     and response_loss only on writes that committed. A candidate that passes is extended, up to ``depth`` faults,
     by the calls every one of its treatments made after its last injection. Calls
     that only some arms made are recorded in ``varied`` instead. At most
-    ``budget`` candidates run; supersets of a violation are skipped.
+    ``budget`` candidates run; supersets of a violation are skipped. A
+    perturb.dev/v3alpha1 search also ends before it records a candidate that
+    would take its compact explore.json past ``RECORD_LIMIT``, which a reader
+    reads at most; that candidate and the sets after it are omitted by size.
     """
     depth = _bounded("depth", depth, MAX_DEPTH)
     budget = _bounded("budget", budget, MAX_BUDGET)
@@ -745,13 +766,13 @@ async def explore(
     varied: list[VariedCall] = []
     calls: list[SearchedCall] = []
     extended: list[Extension] = []
+    v3, facts = plan.api_version == V3, bool(plan.facts)
 
-    def extend(after: int, prefix: tuple[Fault, ...], arms: Sequence[_Arm]) -> None:
+    def frontier(
+        after: int, arms: Sequence[_Arm]
+    ) -> tuple[list[_Site], list[SearchedCall], list[VariedCall]]:
         every, some = _sites(arms, operations)
-        varied.extend(
-            VariedCall(after, s.operation, s.agent, s.invocation, n) for s, n in some
-        )
-        calls.extend(
+        found = [
             SearchedCall(
                 after,
                 s.operation,
@@ -763,16 +784,46 @@ async def explore(
                 tuple(sorted(s.offers)),
             )
             for s in every
+        ]
+        others = [
+            VariedCall(after, s.operation, s.agent, s.invocation, n) for s, n in some
+        ]
+        return every, found, others
+
+    def parts(found: list[SearchedCall], others: list[VariedCall]) -> int:
+        return sum(_size(_call(c)) for c in found) + sum(
+            _size(asdict(v)) for v in others
         )
+
+    def extend(
+        prefix: tuple[Fault, ...],
+        every: list[_Site],
+        found: list[SearchedCall],
+        others: list[VariedCall],
+    ) -> None:
+        varied.extend(others)
+        calls.extend(found)
         if every:
             search.add(prefix, every)
 
     blockers = _blockers(plan)
     candidates: list[Candidate] = []
     complete = control == "passed"
+    # The compact explore.json the search has recorded so far, with its counts
+    # at their widest: a v3alpha1 search stops before a candidate would take it
+    # past what a reader reads (#62).
+    used = 0
+    if v3:
+        empty = _boundary_of(kinds, baseline, (), (), (), _Search(()), 0, 0, 0)
+        skeleton = Exploration(
+            plan, variant, depth, budget, control, (), False, (), empty
+        )
+        used = _size(skeleton.document()) - 1 + _DIGITS
     if complete:
-        extend(0, (), controls)
-    pending = 0
+        every, found, others = frontier(0, controls)
+        used += parts(found, others)
+        extend((), every, found, others)
+    pending, sized = 0, False
     while (faults := search.next()) is not None:
         if len(candidates) >= budget or _killed() or stop():
             complete = False
@@ -794,26 +845,50 @@ async def explore(
                 i for row in rows if row.outcome != "Passed" for i in row.issues
             )
         )
-        candidates.append(
-            Candidate(
-                faults,
-                verdict,
-                issues,
-                _evidence(verdict, rows, len(faults), blockers),
-                treatments,
-                _exposures(rows, len(faults)) if plan.api_version == V3 else (),
-                _exposed(rows, len(faults)) if plan.api_version == V3 else 0,
-            )
+        candidate = Candidate(
+            faults,
+            verdict,
+            issues,
+            _evidence(verdict, rows, len(faults), blockers),
+            treatments,
+            _exposures(rows, len(faults)) if v3 else (),
+            _exposed(rows, len(faults)) if v3 else 0,
         )
+        number = len(candidates) + 1
+        grows = verdict == "passed" and len(faults) < depth
+        every, found, others = (
+            frontier(number, [arm for arm in arms if arm[0].arm == "treatment"])
+            if grows
+            else ([], [], [])
+        )
+        later = (
+            Extension(number, tuple(row for row in rows if row.trial > 1))
+            if grows and v3 and plan.trials > 1
+            else None
+        )
+        if v3:
+            added = (
+                _size(_candidate(candidate, True, facts))
+                + (_size(number) if verdict == "violation" else 0)
+                + parts(found, others)
+                + (_size(_extension(later, facts)) if later else 0)
+            )
+            if used + added > RECORD_LIMIT:
+                # The candidate ran but is not recorded: it is the first of
+                # the sets the search leaves pending.
+                complete, sized = False, True
+                pending = search.drain(faults)
+                break
+            used += added
+        candidates.append(candidate)
         search.ran(faults, verdict)
-        if verdict == "passed" and len(faults) < depth:
-            treated = [arm for arm in arms if arm[0].arm == "treatment"]
-            extend(len(candidates), faults, treated)
-            if plan.api_version == V3 and plan.trials > 1:
-                later = tuple(row for row in rows if row.trial > 1)
-                extended.append(Extension(len(candidates), later))
+        if grows:
+            extend(faults, every, found, others)
+            if later is not None:
+                extended.append(later)
     boundary = None
-    if plan.api_version == V3:
+    if v3:
+        over = len(candidates) >= budget
         boundary = _boundary_of(
             kinds,
             baseline,
@@ -822,8 +897,9 @@ async def explore(
             tuple(candidates),
             search,
             len(varied),
-            pending if len(candidates) >= budget else 0,
-            0 if len(candidates) >= budget else pending,
+            pending if over else 0,
+            0 if over or sized else pending,
+            pending if sized else 0,
         )
     return Exploration(
         plan,
@@ -849,6 +925,7 @@ def _boundary_of(
     varied: int,
     budget: int,
     stopped: int,
+    size: int = 0,
 ) -> Boundary:
     verdicts = [c.verdict for c in candidates]
     return Boundary(
@@ -856,7 +933,7 @@ def _boundary_of(
         baseline,
         extended,
         calls,
-        len(candidates) + search.superset + budget + stopped,
+        len(candidates) + search.superset + budget + stopped + size,
         len(candidates),
         verdicts.count("passed"),
         verdicts.count("violation"),
@@ -868,4 +945,5 @@ def _boundary_of(
         varied,
         budget,
         stopped,
+        size,
     )

@@ -633,11 +633,18 @@ def _findings(found: Exploration) -> list[str]:
         return [f"{head} control {found.control}: the control must pass to explore"]
     count = len(found.candidates)
     numbers = [n for n, c in enumerate(found.candidates, 1) if c.verdict == "violation"]
+    sized = found.boundary is not None and found.boundary.size > 0
     lines = [
         f"{head} explored {count} candidate{'s' * (count != 1)} of up to "
         f"{found.depth} fault{'s' * (found.depth != 1)}: {found.verdict}, "
         f"{len(numbers)} finding{'s' * (len(numbers) != 1)}"
-        + ("" if found.complete else "; the budget or a stop ended the search")
+        + (
+            ""
+            if found.complete
+            else "; the size of explore.json ended the search"
+            if sized
+            else "; the budget or a stop ended the search"
+        )
     ]
     for n, number in enumerate(numbers, 1):
         c = found.candidates[number - 1]
@@ -652,7 +659,9 @@ def _findings(found: Exploration) -> list[str]:
         )
         lines.append(
             f"  omitted {b.superset} superset, {b.budget} over budget, "
-            f"{b.stopped} stopped; not eligible: {b.incompatible} incompatible "
+            f"{b.stopped} stopped"
+            + (f", {b.size} past the size limit" if b.size else "")
+            + f"; not eligible: {b.incompatible} incompatible "
             f"placements, {b.varied} varied calls"
         )
     return lines

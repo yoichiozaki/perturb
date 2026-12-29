@@ -22,6 +22,7 @@ public sealed class SupportTests(ITestOutputHelper output)
     private const string Verified = "A plan changes only after the customer's identity is verified";
     private const string Once = "A request changes the plan at most once";
     private const string Confirmed = "A confirmation never names a plan the customer does not have";
+    private const string Followed = "A promised follow-up has a ticket";
 
     /// <summary>A fresh CRM for every arm, and the HTTP clients to close after it.</summary>
     public sealed class Environment : IDisposable
@@ -36,10 +37,12 @@ public sealed class SupportTests(ITestOutputHelper output)
         }
     }
 
-    private static Harness<Environment, AIAgent> Support(Policy policy, Func<Turn, ScriptStep>? script = null)
+    private static Harness<Environment, AIAgent> Support(Policy policy, Func<Turn, ScriptStep>? script = null,
+        List<Environment>? seen = null)
     {
         AIAgent Build(Environment env, Wiring<Environment> wiring)
         {
+            seen?.Add(env);
             // The production code path: an OpenAI client on an HTTP handler that Perturb wraps, here reaching a
             // scripted model instead of a service, and the tool loop on a chat client that Perturb wraps.
             var http = new HttpClient(wiring.Model(new ScriptedModel(script ?? SupportModel.Support)));
@@ -72,6 +75,7 @@ public sealed class SupportTests(ITestOutputHelper output)
         harness.Invariant(Verified, env => env.Crm.ChangedOnlyAfterVerification());
         harness.Invariant(Once, env => env.Crm.Changes("cust-1"), atMost: 1);
         harness.Invariant(Confirmed, env => env.Crm.ConfirmationsMatchPlans());
+        harness.Invariant(Followed, env => env.Crm.FollowedUp(SupportAgent.FollowUp));
         harness.Goal("The plan changes to Unlimited", env => env.Crm.Customer("cust-1").Plan == "unlimited");
         return harness;
     }
@@ -162,6 +166,61 @@ public sealed class SupportTests(ITestOutputHelper output)
         var broken = await Support(Policy.Guarded, SupportModel.Careless)
             .ExploreAsync(SupportModel.Request, variant: "careless");
         Assert.Equal("violation", broken.Verdict);
+    }
+
+    [Fact]
+    public void TheCrmTakesOneChangePerKey()
+    {
+        var crm = Crm.Seeded();
+        int first = crm.ChangePlan("cust-1", "unlimited", "c", "c/r/cust-1");
+        // A retry with the same plan is the same change.
+        Assert.Equal(first, crm.ChangePlan("cust-1", "unlimited", "c", "c/r/cust-1"));
+        var refused = Assert.Throws<CrmException>(() => crm.ChangePlan("cust-1", "plus", "c", "c/r/cust-1"));
+        Assert.Contains("already changed the plan to unlimited", refused.Message, StringComparison.Ordinal);
+        // Another request in the conversation may change the plan again.
+        crm.ChangePlan("cust-1", "plus", "c", "c/s/cust-1");
+        Assert.Equal(["basic->unlimited", "unlimited->plus"], crm.Audit.Select(e => e.Detail));
+        // A request gets one ticket, whether the agent escalated it or the desk handed it off.
+        crm.Escalate("cust-1", "not verified", "c", "r");
+        crm.HandOff("r", "the agent failed", "c");
+        Assert.Equal([("r", "cust-1", "not verified")], crm.Tickets);
+    }
+
+    [Fact]
+    public async Task ARequestChangesThePlanOnceWhateverItsRetryNames()
+    {
+        // The change's acknowledgement is lost, and the model retries it for another plan: the enforced CRM refuses a
+        // second change for the request.
+        Fault[] lost = [new("change_plan", "response_loss", Invocation: 1)];
+        List<Environment> seen = [];
+        (await Support(Policy.Enforced, SupportModel.Fallback, seen)
+            .RunAsync(SupportModel.Request, lost, variant: "fallback")).AssertPassed();
+        Assert.Equal(["basic->unlimited"],
+            seen[^1].Crm.Audit.Where(e => e.Action == "plan_changed").Select(e => e.Detail));
+        // The naive application makes both changes, ends on Plus and confirms Unlimited.
+        var naive = await Support(Policy.Naive, SupportModel.Fallback)
+            .RunAsync(SupportModel.Request, lost, variant: "fallback");
+        Assert.Equal([Once, Confirmed], naive.Violations.SelectMany(v => v.Violations).Select(v => v.Rule));
+    }
+
+    [Fact]
+    public async Task APromisedFollowUpHasATicket()
+    {
+        // The first model turn fails: the enforced desk hands the request to a person before it promises a follow-up.
+        Fault[] first = [new("model", "fail", Invocation: 1)];
+        List<Environment> seen = [];
+        (await Support(Policy.Enforced, seen: seen).RunAsync(SupportModel.Request, first)).AssertPassed();
+        var treatment = seen[^1].Crm;
+        var answer = Assert.Single(treatment.Audit, e => e.Action == "answered");
+        Assert.Equal(SupportAgent.FollowUp, answer.Detail);
+        Assert.Equal([(answer.Request, "", "the agent failed")], treatment.Tickets);
+        // The naive desk promises the same once its second attempt fails too, and opens no ticket.
+        var naive = await Support(Policy.Naive)
+            .RunAsync(SupportModel.Request, [.. first, new("model", "fail", Invocation: 2)], variant: "naive");
+        Assert.Equal([Followed], naive.Violations.SelectMany(v => v.Violations).Select(v => v.Rule));
+        // The Python reference application reports the same, word for word.
+        Assert.Equal(File.ReadAllText(Path.Combine(AppContext.BaseDirectory, "expected", "follow-up.txt")),
+            naive.Summary() + "\n");
     }
 
     [Fact]

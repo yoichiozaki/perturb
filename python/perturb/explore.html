@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <!-- CSP hashes cover the literal contents of the two executable scripts and style, with LF line endings. -->
-<meta http-equiv="Content-Security-Policy" content="default-src 'none'; base-uri 'none'; form-action 'none'; script-src 'sha256-sFb337aMZWuXnQCEek4c/nhZdYHvZafjKHGC+geaiig=' 'sha256-K0iZx1PttQzeqrtk+76J8Ctbh2gpWHg0OgxjqN4CGK4='; style-src 'sha256-JRTCeOyHY+VTM351EVfmQNdCvodYOHEmUJ9ZAwpsmoU='">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; base-uri 'none'; form-action 'none'; script-src 'sha256-sFb337aMZWuXnQCEek4c/nhZdYHvZafjKHGC+geaiig=' 'sha256-+K49k6NhJF77Ks21C3GLgOTkOaXMXH6g7T+Bi97w+8E='; style-src 'sha256-JRTCeOyHY+VTM351EVfmQNdCvodYOHEmUJ9ZAwpsmoU='">
 <title>Exploration report · Perturb</title>
 <!--
 The visual design follows the Fluent 2 design system (https://fluent2.microsoft.design/).
@@ -435,7 +435,8 @@ button:disabled {
     <p class="note">
       The evidence is the first trial that shows the candidate's verdict (for a pass, its first trial), its control
       beside its treatment. Highlighted values differ from control. Trace numbers show order within one arm, not
-      elapsed time. Only commit events confirm writes.
+      elapsed time. A time (“at 1,000 ms”) is the arm’s virtual clock in a definition that declares failure domains,
+      not a latency. Only commit events confirm writes.
     </p>
   </section>
   <section id="list" aria-labelledby="list-heading">
@@ -488,8 +489,11 @@ const number = new Intl.NumberFormat("en");
 // Candidate numbers are 1-based, as in explore.json; findingOf maps one to its finding-N.json.
 const findingOf = new Map(data.findings.map((candidate, i) => [candidate, i + 1]));
 const signals = ["fail", "timeout", "response_loss", "defer"];
-const builtInTargets = new Set(["refund", "rag", "finance", "team", "cart", "grounded-policy", "inflight", "inflight-retry"]);
+const builtInTargets = new Set(["refund", "rag", "finance", "team", "cart", "grounded-policy", "inflight", "inflight-retry",
+  "outage", "stock", "reconcile", "canary", "refund.v1", "policy.v1", "authority.v1"]);
 const builtInKinds = new Set(["fail", "timeout", "delay", "replace", "response_loss", "defer"]);
+// The checks a decision answers, one per check in check order: fact checks, or a profile's attested checks.
+const decidedKinds = ["count", "permits", "attested"];
 
 function el(tag, text, className) {
   const node = document.createElement(tag);
@@ -520,6 +524,13 @@ function effectLabel(f) {
 
 function faultText(f) {
   return `${effectLabel(f)} · ${f.operation} call ${f.invocation} by ${f.agent}`;
+}
+
+// A rule as the definition states it: an outage takes down a domain, every other rule acts on calls of an operation.
+function ruleText(f) {
+  if (f.kind !== "outage") return `${effectLabel(f)} on ${f.operation}${f.agent ? ` by ${f.agent}` : ""}`;
+  return `outage of ${f.domain}` + (f.ms != null ? ` for ${number.format(f.ms)} ms` : "")
+    + (f.after ? ` after ${f.after}` : "") + (f.until ? ` until ${f.until}` : "");
 }
 
 const siteKey = f => [f.operation, f.agent, f.invocation].join("\u0000");
@@ -558,6 +569,7 @@ function shows(c, filter = $("show").value) {
 }
 
 function describe(check, metrics) {
+  const value = key => metrics && Object.hasOwn(metrics, key) ? `=${metrics[key]}` : "";
   switch (check.kind) {
     case "max":
     case "min": {
@@ -565,16 +577,18 @@ function describe(check, metrics) {
       return `${check.kind} ${check.metric} ${check.limit}${seen}`;
     }
     case "agrees":
-    case "changed": {
-      const value = key => metrics && Object.hasOwn(metrics, key) ? `=${metrics[key]}` : "";
+    case "changed":
       return `${check.kind} ${check.metric}${value(check.metric)}, reference ${check.reference}${value(check.reference)}`;
-    }
     case "evaluator": return `evaluator ${check.name}`;
+    case "attested": return `${design.profile ? design.profile.name : "attested"} ${check.name}`;
     case "require": return `require ${check.event}`;
-    case "before": return `${check.prior} before ${check.event}`;
+    case "before": return `${check.prior} before ${check.event}${check.reset ? `, reset by ${check.reset}` : ""}`;
+    case "within": return `${check.then} within ${check.steps} steps of ${check.event}`;
+    case "committed":
+      return `committed: ${check.metric}${value(check.metric)} is the ${check.operation} call that committed, or 0 if none did`;
     case "count":
     case "permits": return obligation(check);
-    default: return `${check.then} within ${check.steps} steps of ${check.event}`;
+    default: return Object.entries(check).map(([key, field]) => `${key} ${field}`).join(" ");
   }
 }
 
@@ -591,8 +605,8 @@ function obligation(check) {
 }
 
 function decided(check, index, row) {
-  if (!row || !row.decisions) return "";
-  const order = design.checks.slice(0, index).filter(c => c.kind === "count" || c.kind === "permits").length;
+  if (!row || !row.decisions || !decidedKinds.includes(check.kind)) return "";
+  const order = design.checks.slice(0, index).filter(c => decidedKinds.includes(c.kind)).length;
   const d = row.decisions[order];
   if (!d) return "";
   const fact = n => n > 0 && row.facts[n - 1] ? `fact ${n} (${row.facts[n - 1].role})` : "";
@@ -606,7 +620,8 @@ function explain(code, c, metrics, row) {
   const fault = c.faults[index];
   if (kind === "check" && check) return `Violation: ${code} (${describe(check, metrics)}${decided(check, index, row)})`;
   if (kind === "missing" && check) return `Evidence missing: ${code} (${describe(check, metrics)}${decided(check, index, row)})`;
-  if (kind === "miss" && fault) return `Rule missed: ${code} (${effectLabel(fault)} on ${fault.operation} never fired)`;
+  if (kind === "miss" && fault) return `Rule missed: ${code} (${ruleText(fault)} never fired)`;
+  if (kind === "unexposed" && fault) return `Rule unexposed: ${code} (${ruleText(fault)} fired, but none of its injections applied)`;
   const words = {
     unhandled: "Unhandled: an injected signal escaped the agent",
     aborted: "Aborted: the arm was stopped",
@@ -641,9 +656,10 @@ function renderVerdict() {
   }
   if (!data.complete) {
     const b = data.boundary;
-    const left = b ? b.omitted.budget + b.omitted.stopped : 0;
+    const left = b ? b.omitted.budget + b.omitted.stopped + b.omitted.size : 0;
+    const cause = b && b.omitted.budget ? "budget" : b && b.omitted.size ? "size of explore.json" : "stop";
     box.append(message(b
-      ? `The ${b.omitted.budget ? "budget" : "stop"} ended the search after ${number.format(candidates.length)} candidates with ${number.format(left)} eligible fault ${left === 1 ? "set" : "sets"} it had found still unrun, and the candidates it did not run could have led to more; any of them may break a check.`
+      ? `The ${cause} ended the search after ${number.format(candidates.length)} candidates with ${number.format(left)} eligible fault ${left === 1 ? "set" : "sets"} it had found still unrun, and the candidates it did not run could have led to more; any of them may break a check.`
       : `The budget or a stop ended the search after ${number.format(candidates.length)} candidates; fault sets it did not reach may break a check.`, "warning"));
   }
   if (incomplete) {
@@ -683,6 +699,23 @@ function headed(labels, title, className) {
   return table;
 }
 
+// The effects the search placed, and the definition's rules it placed nowhere: it places faults on calls, so an outage,
+// which takes down a domain, is never a candidate (ADR 0030).
+function searched() {
+  const plain = f => signals.includes(f.kind) && f.ms == null && f.value == null;
+  const placed = [`${signals.join(", ")}: every call they can affect (defer inside gathers)`];
+  const declared = new Set(design.faults.filter(f => !plain(f)).map(f => f.kind));
+  const offered = [...new Set(candidates.flatMap(c => c.faults.map(f => f.kind))
+    .filter(k => !signals.includes(k) && !declared.has(k)))].sort();
+  if (offered.length) placed.push(`${offered.join(", ")}: offered by adapters where supported`);
+  const unplaced = [];
+  for (const f of design.faults) {
+    if (f.kind === "outage") unplaced.push(`${ruleText(f)}: no candidate takes a domain down`);
+    else if (!plain(f)) placed.push(`${effectLabel(f)}: every call of ${f.operation}${f.agent ? ` by ${f.agent}` : ""}`);
+  }
+  return {placed, unplaced};
+}
+
 function renderOverview() {
   const search = el("article", null, "card");
   search.append(el("h3", "Search"));
@@ -707,16 +740,9 @@ function renderOverview() {
   const scope = el("article", null, "card");
   scope.append(el("h3", "What it searched"));
   const facts = el("dl", null, "facts");
+  const {placed, unplaced} = searched();
   const effects = el("ol");
-  effects.append(el("li", `${signals.join(", ")}: every call they can affect (defer inside gathers)`));
-  const declared = new Set(design.faults.filter(f => !(signals.includes(f.kind) && f.ms == null && f.value == null)).map(f => f.kind));
-  const offered = [...new Set(candidates.flatMap(c => c.faults.map(f => f.kind))
-    .filter(k => !signals.includes(k) && !declared.has(k)))].sort();
-  if (offered.length) effects.append(el("li", `${offered.join(", ")}: offered by adapters where supported`));
-  for (const f of design.faults) {
-    if (signals.includes(f.kind) && f.ms == null && f.value == null) continue;
-    effects.append(el("li", `${effectLabel(f)}: every call of ${f.operation}${f.agent ? ` by ${f.agent}` : ""}`));
-  }
+  for (const text of placed) effects.append(el("li", text));
   const checks = el("ol");
   design.checks.forEach((check, i) => checks.append(el("li", `check-${i + 1}: ${describe(check)}`)));
   const pairs = [
@@ -725,13 +751,18 @@ function renderOverview() {
     ["Trials", `${design.trials} per candidate, seed ${design.seed}`],
     ["Control", data.control],
   ];
+  if (unplaced.length) {
+    const rules = el("ol");
+    for (const text of unplaced) rules.append(el("li", text));
+    pairs.splice(1, 0, ["Not searched", rules]);
+  }
   if (data.boundary) {
     const b = data.boundary;
     const o = b.omitted;
     pairs.push(["Boundary", `Ran ${number.format(b.attempted)} of ${number.format(b.eligible)} eligible fault sets, ` +
       `of which ${number.format(b.ineffective)} ${b.ineffective === 1 ? "placement" : "placements"} changed nothing; ` +
       `${number.format(o.superset)} skipped as supersets of a finding, ${number.format(o.budget)} left by the budget, ` +
-      `${number.format(o.stopped)} by a stop. Every fault applied in ${number.format(b.exposed)} of the candidates run. ` +
+      `${number.format(o.stopped)} by a stop${o.size ? `, ${number.format(o.size)} by the size of explore.json` : ""}. Every fault applied in ${number.format(b.exposed)} of the candidates run. ` +
       `Not eligible: ${number.format(o.incompatible)} placements where the effect cannot act, ` +
       `${number.format(o.varied)} ${o.varied === 1 ? "call" : "calls"} only some trials made.`]);
   }
@@ -832,6 +863,18 @@ function issues(row, c) {
   return cell;
 }
 
+function eventLabel(event) {
+  return event.kind === "mark" ? "State" : event.kind === "inject" ? `Inject #${event.rule}`
+    : event.kind === "commit" ? "Commit" : event.kind === "unknown" ? "Unknown effect"
+    : event.kind === "outage" ? `Outage #${event.rule}` : event.kind === "release" ? `Release #${event.rule}`
+    : event.kind === "note" ? "Note" : "Call";
+}
+
+// The arm's virtual clock, which a definition with failure domains records on every event (ADR 0030).
+function moment(event) {
+  return event.time != null ? ` · at ${number.format(event.time)} ms` : "";
+}
+
 function trace(row, arm) {
   const part = el("section");
   part.append(el("h4", `${arm[0].toUpperCase()}${arm.slice(1)} · ${row?.events.length ?? 0} events`));
@@ -848,23 +891,27 @@ function trace(row, arm) {
     if (event.kind === "inject") injected = true;
     if (filter === "after" && !injected) continue;
     if (filter === "actor" && !changed) continue;
-    if (filter === "boundary" && !["commit", "unknown", "inject"].includes(event.kind)) continue;
+    if (filter === "boundary" && !["commit", "unknown", "inject", "outage", "release"].includes(event.kind)) continue;
     if (filter === "mark" && event.kind !== "mark") continue;
-    const kind = event.kind === "mark" ? "State" : event.kind === "inject" ? `Inject #${event.rule}`
-      : event.kind === "commit" ? "Commit" : event.kind === "unknown" ? "Unknown effect"
-      : event.kind === "note" ? "Note" : "Call";
+    const kind = eventLabel(event);
     const milestone = event.kind === "mark" && ["recovered", "propagated", "handoff"].includes(event.name);
     const item = el("li", null, milestone ? "milestone" : event.kind === "note" ? "diagnostic" : event.kind);
     const actor = changed ? `${previous} → ${event.agent}` : event.agent;
     const meta = el("small", `${event.seq} · `);
     meta.append(el("strong", kind), ` · ${actor}`, event.call ? ` · call ${event.call}` : "",
-      event.exposure && event.exposure !== "applied" ? ` · ${event.exposure}` : "");
+      event.exposure && event.exposure !== "applied" ? ` · ${event.exposure}` : "", moment(event));
     item.append(meta, el("code", event.name));
     list.append(item);
   }
   const empty = filter === "after" ? "No recorded injection" : "No matching events";
   part.append(list.childElementCount ? list : el("p", empty, "note"));
   return part;
+}
+
+// The CLIs run only built-in targets with built-in kinds and checks; SDK runs reproduce with their own host.
+function runnable(c) {
+  return builtInTargets.has(data.target) && ["broken", "fixed"].includes(data.variant)
+    && c.faults.every(f => builtInKinds.has(f.kind)) && design.checks.every(ch => ch.kind !== "evaluator");
 }
 
 function candidateCard(i) {
@@ -889,10 +936,7 @@ function candidateCard(i) {
   }
   if (n) {
     const line = el("p");
-    // The CLIs run only built-in targets with built-in kinds and checks; SDK runs reproduce with their own host.
-    const cliRunnable = builtInTargets.has(data.target) && ["broken", "fixed"].includes(data.variant)
-      && c.faults.every(f => builtInKinds.has(f.kind)) && design.checks.every(ch => ch.kind !== "evaluator");
-    if (cliRunnable) {
+    if (runnable(c)) {
       line.append("Reproduce: ", el("code", `perturb run finding-${n}.json --variant ${data.variant}`));
     } else {
       line.append("Reproduce: run ", el("code", `finding-${n}.json`), ` with the ${data.target} host.`);
@@ -960,7 +1004,9 @@ function renderList() {
     for (const f of c.faults) faults.append(el("div", faultText(f)));
     row.insertCell().append(verdictBadge(i));
     row.insertCell().textContent = tally(c);
-    row.insertCell().textContent = c.issues.length ? c.issues.join(", ") : "None";
+    const listed = row.insertCell();
+    listed.textContent = c.issues.length ? c.issues.join(", ") : "None";
+    if (c.issues.length) listed.title = c.issues.map(code => explain(code, c)).join("\n");
   });
   $("count").textContent = `${shown} of ${candidates.length} candidates`;
 }
