@@ -19,6 +19,7 @@ interface Case {
   readonly exit: number;
   readonly stdout?: string;
   readonly error?: string;
+  readonly parser?: string;
 }
 
 const VECTORS = JSON.parse(readFileSync(join(ROOT, "conformance", "arguments.json"), "utf8")) as {
@@ -54,6 +55,9 @@ describe("one grammar for the three command lines", () => {
         assert.ok(result.stdout.includes(item.stdout.replaceAll("{version}", SDK_VERSION)), result.stdout);
       }
       if (item.error !== undefined) assert.ok(result.stderr.includes(`error: ${item.error}`), result.stderr);
+      if (item.parser !== undefined) {
+        assert.equal(result.stderr.trimEnd().split("\n").at(-1)?.trimEnd(), `${item.parser}: error: ${item.error}`);
+      }
       // Each case refuses, prints or dry-runs: nothing is written.
       assert.deepEqual(readdirSync(cwd), []);
     });

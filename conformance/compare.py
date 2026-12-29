@@ -15,6 +15,9 @@ from perturb.reporting import read_record
 from referencing import Registry, Resource
 
 OUT = Path("artifacts/parity")
+# The JUnit files of the runs that must pass, which azure-pipelines.yml publishes
+# with failTaskOnFailedTests; a broken variant's file holds intended failures.
+PASSING = OUT / "passing"
 PY = [sys.executable, "-m", "perturb.cli"]
 CS = ["dotnet", str(Path("dotnet/Perturb.Cli/bin/Release/net10.0/Perturb.Cli.dll"))]
 # The TypeScript command line, built by qualify.py's TypeScript gates (ADR 0038).
@@ -106,6 +109,15 @@ def compare(path, variant, expected, clis=TWO):
         assert "__PERTURB_DATA__" not in (output / "report.html").read_text(
             encoding="utf-8"
         )
+        if expected == 0:
+            # Only a run that passed may reach the published test results.
+            assert not suite.findall("testcase/failure") + suite.findall(
+                "testcase/error"
+            ), (path, variant)
+            PASSING.mkdir(parents=True, exist_ok=True)
+            shutil.copyfile(
+                output / "junit.xml", PASSING / f"{lang}-{path.stem}-{variant}.xml"
+            )
         for other, reader in clis:
             if other != lang:
                 invoke(reader, "replay", record, expected=expected)
@@ -2092,6 +2104,8 @@ def verify_output_claims():
 
 
 def main():
+    # A file left by an earlier run would be published as this run's result.
+    shutil.rmtree(PASSING, ignore_errors=True)
     Draft202012Validator.check_schema(PLAN)
     Draft202012Validator.check_schema(SCHEMA)
     golden = json.loads(Path("conformance/refund.golden.json").read_bytes())
@@ -2219,6 +2233,9 @@ def main():
         if case in ("prewrite", "compound"):
             assert all(r["metrics"] == {"refunds": 1, "retries": 1} for r in rows[1::2])
         print(case, status)
+    published = sorted(PASSING.glob("*.xml"))
+    assert published, PASSING
+    print(f"JUnit to publish: {len(published)} files of runs that passed")
 
 
 if __name__ == "__main__":

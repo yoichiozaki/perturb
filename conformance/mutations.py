@@ -11,7 +11,6 @@ shards together run each mutation once.
 """
 
 import argparse
-import json
 import os
 import shutil
 import subprocess
@@ -166,31 +165,44 @@ SHARED = [
 ]
 
 
-def _oracle_tests():
-    """The C# tests check_dotnet selects: 805 written by hand (5 of them
-    A2AWireTests, 5 McpWireTests, 41 HarnessTests, 13 SearchComparisonTests,
-    2 EscapeTests, 13 ClaimTests and 5 ArgumentTests, and 17 StatisticsTests
-    rows of Python floats) or read from the other vector files, such as the 32
-    cases of claims.json, the 41 of arguments.json and the 15 of rule-ids.json,
-    plus A2AWireTests'
-    case per A2A request, McpWireTests' case per MCP request, and ScriptTests'
-    record per case, refusal per forgery and refund golden trace. dotnet test
-    --list-tests shows a theory whose rows xUnit cannot serialize as one test,
-    so count the rows of a trx file instead."""
-    cases = json.loads((ROOT / "conformance/oracle.json").read_bytes())["cases"]
-    a2a = json.loads((ROOT / "conformance/a2a-wire.json").read_bytes())["cases"]
-    mcp = json.loads((ROOT / "conformance/mcp-wire.json").read_bytes())["cases"]
-    return (
-        805
-        + len(a2a)
-        + len(mcp)
-        + len(cases)
-        + sum(len(c["forgeries"]) for c in cases)
-        + 1
+# The C# tests that check_dotnet runs for each mutant of the core.
+ORACLE = "|".join(
+    f"FullyQualifiedName~{name}"
+    for name in (
+        "RefundReconcilesAnActualLostAcknowledgement",
+        "WrongPredicateFailsOnlySupportAndQueueDriftFailsOnlyPair",
+        "GlobalApprovalAndOnePostingCannotDistinguishWrongSubject",
+        "AttemptTests",
+        "PhaseTests",
+        "PortTests",
+        "BoundaryTests",
+        "FactsTests",
+        "SamplingTests",
+        "OutageTests",
+        "ProfileTests",
+        "StatisticsTests",
+        "ScriptTests",
+        "A2AWireTests",
+        "McpWireTests",
+        "Perturb.Tests.HarnessTests",
+        "SearchComparisonTests",
+        "EscapeTests",
+        "LatchedTests",
+        "CancellationTests",
+        "ClaimTests",
+        "ArgumentTests",
     )
+)
 
 
-ORACLE_TESTS = _oracle_tests()
+def _unselected(trx, selection):
+    """The terms of a dotnet test filter (``FullyQualifiedName~X|...``) that
+    selected no test of a TRX file: a renamed class or method would otherwise
+    leave its rules without the tests that catch their mutants."""
+    methods = ET.parse(trx).findall(".//{*}UnitTest/{*}TestMethod")
+    names = [f"{m.get('className')}.{m.get('name')}" for m in methods]
+    terms = [t.removeprefix("FullyQualifiedName~") for t in selection.split("|")]
+    return [t for t in terms if not any(t in name for name in names)]
 
 
 def _failures(trx):
@@ -1072,6 +1084,14 @@ def check():
             "cli.py",
             "key=lambda path: path.name,",
             'key=lambda path: path.name.encode("utf-16-be"),',
+        ),
+        # Python 3.11, 3.13 and later quote the choices (ADR 0049). The color and
+        # suggestions of Python 3.14 and 3.15 have no control here, because this
+        # gate runs Python 3.12; the version jobs fail without them.
+        (
+            "cli.py",
+            'choices = ", ".join(map(str, action.choices))',
+            'choices = ", ".join(map(repr, action.choices))',
         ),
         # The attach harness reproduces only the rules it states, follows the
         # identity of every environment and agent, names the call of each
@@ -2078,6 +2098,8 @@ def _check_extensions(
                 code,
                 _failures(root / "controls.trx"),
             )
+            unselected = _unselected(root / "controls.trx", selected)
+            assert not unselected, unselected
 
             def trial(case):
                 file, old, new = case
@@ -3538,6 +3560,12 @@ def check_dotnet():
             'if (command == "--version")',
             'if (command == "--versions")',
         ),
+        # The messages of an invalid choice (ADR 0049).
+        (
+            "../Perturb.Cli/Program.cs",
+            '(choose from {string.Join(", ", Names)})',
+            '(choose from {string.Join(",", Names)})',
+        ),
         (
             "../Perturb.Cli/Program.cs",
             'Directory.GetFiles(source, "*.json")',
@@ -3889,7 +3917,7 @@ def check_dotnet():
                         "-c",
                         "Release",
                         "--filter",
-                        "FullyQualifiedName~RefundReconcilesAnActualLostAcknowledgement|FullyQualifiedName~WrongPredicateFailsOnlySupportAndQueueDriftFailsOnlyPair|FullyQualifiedName~GlobalApprovalAndOnePostingCannotDistinguishWrongSubject|FullyQualifiedName~AttemptTests|FullyQualifiedName~PhaseTests|FullyQualifiedName~PortTests|FullyQualifiedName~BoundaryTests|FullyQualifiedName~FactsTests|FullyQualifiedName~SamplingTests|FullyQualifiedName~OutageTests|FullyQualifiedName~ProfileTests|FullyQualifiedName~StatisticsTests|FullyQualifiedName~ScriptTests|FullyQualifiedName~A2AWireTests|FullyQualifiedName~McpWireTests|FullyQualifiedName~Perturb.Tests.HarnessTests|FullyQualifiedName~SearchComparisonTests|FullyQualifiedName~EscapeTests|FullyQualifiedName~LatchedTests|FullyQualifiedName~CancellationTests|FullyQualifiedName~ClaimTests|FullyQualifiedName~ArgumentTests",
+                        ORACLE,
                         "--logger",
                         "trx;LogFileName=oracle.trx",
                         "--results-directory",
@@ -3900,14 +3928,18 @@ def check_dotnet():
                 )
                 assert trx.exists(), (process.stdout, process.stderr)
                 results = ET.parse(trx).findall(".//{*}UnitTestResult")
-                assert len(results) == ORACLE_TESTS, (len(results), ORACLE_TESTS)
                 return process.returncode, [r.get("outcome") for r in results]
 
-            code, outcomes = verify(timeout=600)
-            assert (code, outcomes) == (0, ["Passed"] * ORACLE_TESTS), (
+            # The unchanged tree states how many tests the filter selects, and
+            # every term of the filter must select one; each mutant must then
+            # run as many.
+            code, baseline = verify(timeout=600)
+            assert code == 0 and baseline and set(baseline) == {"Passed"}, (
                 code,
                 _failures(root / "oracle.trx"),
             )
+            unselected = _unselected(root / "oracle.trx", ORACLE)
+            assert not unselected, unselected
 
             def trial(case):
                 file, old, new = case
@@ -3916,7 +3948,8 @@ def check_dotnet():
                 assert content.count(old) == 1, old
                 path.write_text(content.replace(old, new), encoding="utf-8")
                 code, outcomes = verify()
-                assert code == 1 and "Failed" in outcomes, (old, code, outcomes)
+                assert len(outcomes) == len(baseline), (old, len(outcomes))
+                assert code == 1 and "Failed" in outcomes, (old, code)
                 path.write_text(content, encoding="utf-8")
                 return old
 
@@ -4468,11 +4501,11 @@ TYPESCRIPT = [
         "    fact.committed = commits.has(e.seq);",
         "    fact.committed = commits.has(e.seq) || true;",
     ),
-    (
-        "reader.ts",
-        "    exposedCount(arms, size) !== candidate.exposed\n",
-        "    exposedCount(arms, size) < 0\n",
-    ),
+    # Not the exposed count of an extended candidate's arms: it is equivalent,
+    # as in the Python cases. 252 consistent forgeries of three deep searches'
+    # extended candidates (exposed, applied, passed and missed) are refused
+    # without it, as treatments that disagree with the verdict or exceed the
+    # exposed ones.
     # The fetch adapter, caught by fetch.test.ts through the OpenAI SDK for
     # Node.js and the shared rewrite vectors: the model kinds refuse another
     # request, exploration offers them on a model call, an abort or a stop
@@ -6149,6 +6182,12 @@ TYPESCRIPT = [
         "const sides = args.before === null ? [records] : [records, args.before];",
         "const sides = [records];",
     ),
+    # An unknown command is the top-level parser's invalid choice (ADR 0049).
+    (
+        "cli.ts",
+        '      prog = "perturb";\n      throw new UsageError(`argument command:',
+        "      throw new UsageError(`argument command:",
+    ),
     # `--` as argparse reads it: it joins the run of positional arguments it is in,
     # only the first is dropped, and leftovers name the top-level parser.
     (
@@ -6159,7 +6198,7 @@ TYPESCRIPT = [
     (
         "cli.ts",
         "chunk.filter((_, n) => n !== separator.at);",
-        'chunk.filter((value, n) => n !== separator.at && value !== "--");',
+        'chunk.filter(([, text], n) => n !== separator.at && text !== "--");',
     ),
     (
         "cli.ts",
