@@ -26,6 +26,7 @@ from .obligations import KINDS
 from .reporting import (
     MAX_POOL,
     _publish,
+    claim,
     comparison,
     exit_code,
     explain,
@@ -266,6 +267,7 @@ def main() -> int:
         if args.command == "semantic":
             return _semantic(args)
         if args.command == "explore":
+            claim(args.out, "exploration")
             plan = Experiment.load(args.path)
             workload, ops = builtin(plan.target, args.variant)
             found = _cooperatively(
@@ -291,6 +293,7 @@ def main() -> int:
                 print(line)
             return EXIT[found.verdict]
         if args.command == "compare-search":
+            claim(args.out, "comparison")
             changes = report_search_comparison(
                 read_exploration(args.before), read_exploration(args.path), args.out
             )
@@ -308,6 +311,7 @@ def main() -> int:
             confidence = 9500 if args.confidence is None else args.confidence
             if args.bound is not None:
                 _assurance(args.bound, confidence, 0, 0, 0, 0, "passed")
+            claim(args.out, "pool")
             after = [read_record(path) for path in args.paths]
             earlier = [read_record(path) for path in args.before or ()]
             summary = report_pool(
@@ -358,6 +362,8 @@ def main() -> int:
         before = None
         if args.command == "run":
             manifest = check_manifest(dict(_pair(item) for item in args.manifest))
+            if not args.dry_run:
+                claim(args.out, "report")
             plan = Experiment.load(args.path)
             if args.seed is not None:
                 plan = replace(plan, seed=integer(args.seed, 0, 1000000))
@@ -380,6 +386,8 @@ def main() -> int:
                 args.stop_file,
             )
         else:
+            if args.command != "replay":
+                claim(args.out, "report")
             result = read_record(args.path)
             if args.command == "replay":
                 for row in result.results:
@@ -490,6 +498,8 @@ def _cooperatively(
 
 
 def _semantic(args: argparse.Namespace) -> int:
+    if args.action in ("run", "explore"):
+        claim(args.out, "semantic")
     limit = {"verify": LIMIT, "verify-search": 2 * LIMIT + 65536}.get(
         args.action, 65536
     )
@@ -573,20 +583,20 @@ def _semantic(args: argparse.Namespace) -> int:
             files("perturb").joinpath("semantic.html").read_text(encoding="utf-8")
         )
         outputs["report.html"] = template.replace("__SUMMARY__", html.escape(summary))
+        claim(args.out, "semantic")
         args.out.mkdir(parents=True, exist_ok=True)
-        obsolete = (
-            "run.json",
-            "explore.json",
-            "finding-1.json",
-            "finding-2.json",
-            "stats.json",
-            "junit.xml",
-        )
-        _publish(
-            args.out,
-            outputs,
-            remove=[args.out / k for k in obsolete if k not in outputs],
-        )
+        obsolete = [
+            args.out / k
+            for k in ("run.json", "explore.json", "stats.json", "junit.xml")
+            if k not in outputs
+        ]
+        obsolete += [
+            stale
+            for stale in args.out.glob("finding-*.json")
+            if re.fullmatch(r"finding-[0-9]+\.json", stale.name)
+            and stale.name not in outputs
+        ]
+        _publish(args.out, outputs, remove=obsolete)
     print(summary)
     return EXIT[result.verdict]
 

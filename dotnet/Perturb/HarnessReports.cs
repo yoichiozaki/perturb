@@ -1,3 +1,4 @@
+using System.Globalization;
 using System.Text.Json;
 
 namespace Perturb;
@@ -274,7 +275,8 @@ public sealed class Search
                 "never fired, a missing measure or an infrastructure error); they are not passes.");
         if (candidates.Length == 0)
             lines.Add("No candidate ran: the control made no call that Perturb could fault.");
-        int varied = Stages.SelectMany(s => s.Exploration.Varied).Distinct().Count();
+        int varied = Stages.SelectMany(s => s.Exploration.Varied).Select(v => (v.Operation, v.Agent, v.Invocation))
+            .Distinct().Count();
         if (varied > 0)
             lines.Add($"{varied} call{(varied != 1 ? "s" : "")} that only some trials made were not explored.");
         if (!goals) lines.Add("No goal was stated, so an agent that does nothing would pass too.");
@@ -316,7 +318,8 @@ public sealed class Search
 
     /// <summary>
     /// Write one finding-N.json per finding and, for each stage, explore.json and explore.html in <c>stage-N</c>.
-    /// Finding files of an earlier search are removed.
+    /// Finding files and stage folders of an earlier search are removed; a stage folder that holds anything else is
+    /// left alone. Every folder is claimed before anything is written.
     /// </summary>
     public string Write(string directory)
     {
@@ -325,6 +328,7 @@ public sealed class Search
             if (File.Exists(Path.Combine(directory, evidence)))
                 throw new ArgumentException($"{directory} holds {evidence}; write the search to another folder.",
                     nameof(directory));
+        for (int n = 0; n < Stages.Count; n++) Reports.Claim(Path.Combine(directory, $"stage-{n + 1}"), "exploration");
         for (int n = 0; n < Stages.Count; n++)
             Reports.WriteExploration(Stages[n].Exploration, Path.Combine(directory, $"stage-{n + 1}"));
         var outputs = Findings.Select(f => ($"finding-{f.Number}.json", Reports.Indented(f.Definition.Definition())))
@@ -335,9 +339,26 @@ public sealed class Search
             return file.Length > 13 && file[8..^5].All(char.IsAsciiDigit) && !outputs.Any(o => o.Item1 == file);
         }).ToList();
         Reports.Publish(directory, outputs, stale);
+        foreach (var folder in Directory.GetDirectories(directory, "stage-*"))
+        {
+            string number = Path.GetFileName(folder)[6..];
+            if (number.Length == 0 || number[0] == '0' || !number.All(char.IsAsciiDigit)
+                || (number.Length < 10 && int.Parse(number, CultureInfo.InvariantCulture) <= Stages.Count))
+                continue;
+            var entries = Directory.GetFileSystemEntries(folder);
+            if (entries.Length > 0 && entries.All(e => File.Exists(e) && OwnStageFile(Path.GetFileName(e))))
+            {
+                foreach (var entry in entries) File.Delete(entry);
+                Directory.Delete(folder);
+            }
+        }
         written = directory;
         return directory;
     }
+
+    private static bool OwnStageFile(string name) => name is "explore.json" or "explore.html"
+        || (name.StartsWith("finding-", StringComparison.Ordinal) && name.EndsWith(".json", StringComparison.Ordinal)
+            && name.Length > 13 && name[8..^5].All(char.IsAsciiDigit));
 }
 
 internal static class Narrative

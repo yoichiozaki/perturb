@@ -1,3 +1,4 @@
+using System.Reflection;
 using System.Text.Json.Nodes;
 using Xunit;
 
@@ -346,6 +347,72 @@ public sealed class HarnessTests
         var found = await Build(retries: false, seam: true).ExploreAsync("o-1", budget: alone + 2);
         Assert.Equal([alone, 2], found.Stages.Select(s => s.Exploration.Candidates.Count));
         Assert.Equal("incomplete", found.Verdict);
+    }
+
+    [Fact]
+    public async Task ALaterSearchRemovesTheStageFoldersItLacks()
+    {
+        var two = await Build(retries: false, seam: true).ExploreAsync("o-1");
+        var one = await Build(retries: false, seam: true).ExploreAsync("o-1", budget: 3);
+        Assert.Equal((2, 1), (two.Stages.Count, one.Stages.Count));
+        string folder = Folder();
+        try
+        {
+            two.Write(folder);
+            Assert.True(File.Exists(Path.Combine(folder, "stage-2", "explore.json")));
+            // A stage folder that holds anything else is not this writer's to remove.
+            string kept = Path.Combine(folder, "stage-3");
+            Directory.CreateDirectory(kept);
+            File.Copy(Path.Combine(folder, "stage-2", "explore.json"), Path.Combine(kept, "explore.json"));
+            File.WriteAllText(Path.Combine(kept, "notes.txt"), "mine");
+            one.Write(folder);
+            Assert.Equal(["stage-1", "stage-3"],
+                Directory.GetDirectories(folder).Select(Path.GetFileName).Order(StringComparer.Ordinal));
+            Assert.Equal(["explore.json", "notes.txt"],
+                Directory.GetFiles(kept).Select(Path.GetFileName).Order(StringComparer.Ordinal));
+        }
+        finally
+        {
+            Directory.Delete(folder, recursive: true);
+        }
+    }
+
+    [Fact]
+    public async Task ASearchClaimsEveryStageFolderBeforeWriting()
+    {
+        var two = await Build(retries: false, seam: true).ExploreAsync("o-1");
+        string folder = Folder();
+        try
+        {
+            Directory.CreateDirectory(Path.Combine(folder, "stage-2"));
+            File.WriteAllText(Path.Combine(folder, "stage-2", "run.json"), "{}");
+            var error = Assert.Throws<ArgumentException>(() => two.Write(folder));
+            Assert.Contains("stage-2 holds run.json", error.Message);
+            Assert.False(Directory.Exists(Path.Combine(folder, "stage-1")));
+        }
+        finally
+        {
+            Directory.Delete(folder, recursive: true);
+        }
+    }
+
+    [Fact]
+    public async Task AVariedCallIsCountedOnceAcrossStages()
+    {
+        var found = await Build(retries: false, seam: true).ExploreAsync("o-1");
+        IReadOnlyList<VariedCall>[] calls =
+        [
+            [new VariedCall(0, "notify", "shop", 1, 1)],
+            [new VariedCall(0, "notify", "shop", 1, 2), new VariedCall(3, "notify", "shop", 1, 1)],
+        ];
+        var stages = found.Stages.Select((s, i) => s with { Exploration = s.Exploration with { Varied = calls[i] } })
+            .ToList();
+        // Only the harness builds a search, so the test builds one from changed stages through its constructor.
+        const BindingFlags Hidden = BindingFlags.NonPublic | BindingFlags.Instance;
+        object? Field(string name) => typeof(Search).GetField(name, Hidden)!.GetValue(found);
+        var search = (Search)typeof(Search).GetConstructors(Hidden).Single()
+            .Invoke([Field("name"), Field("rules"), stages, null]);
+        Assert.Contains("1 call that only some trials made were not explored.", search.Summary());
     }
 
     [Fact]

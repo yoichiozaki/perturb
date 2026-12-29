@@ -2311,6 +2311,86 @@ def _publish(
         raise
 
 
+Output = Literal["report", "exploration", "pool", "comparison", "semantic"]
+
+# The largest perturb.dev/v2 run.json and explore.json a semantic command writes.
+_SEMANTIC_LIMITS = {
+    "run.json": 4 * 1024 * 1024,
+    "explore.json": 2 * 4 * 1024 * 1024 + 65536,
+}
+
+
+def _constant(name: str) -> object:
+    raise ValueError(f"{name} is not JSON")
+
+
+def _is_semantic(path: Path) -> bool:
+    """Whether ``path`` is a perturb.dev/v2 document within its size limit; a
+    file that cannot be read or parsed as a JSON object is not."""
+    limit = _SEMANTIC_LIMITS[path.name]
+    try:
+        with path.open("rb") as stream:
+            data = stream.read(limit + 1)
+        if len(data) > limit:
+            return False
+        document = json.loads(
+            data.removeprefix(b"\xef\xbb\xbf").decode("utf-8"),
+            parse_constant=_constant,
+        )
+    except (OSError, ValueError, RecursionError):
+        return False
+    return isinstance(document, dict) and document.get("apiVersion") == "perturb.dev/v2"
+
+
+def claim(directory: Path, output: Output) -> None:
+    """Refuse ``directory`` when it holds another command's evidence that
+    writing ``output`` there would mix with or remove. Each writer calls this
+    first, and each command line calls it before it runs or reads anything, so
+    a refused folder costs no work. ``output`` is ``"report"``,
+    ``"exploration"``, ``"pool"``, ``"comparison"`` or ``"semantic"``, a
+    perturb.dev/v2 run or search, which refuses the other outputs and is
+    refused by them in turn."""
+    if output not in _CLAIMS:
+        raise ValueError(f"Unknown output {output!r}")
+    for what, name, kind in _CLAIMS[output]:
+        path = directory / name
+        if path.exists() and (kind == "any" or (kind == "v2") == _is_semantic(path)):
+            noun = "semantic result" if output == "semantic" else output
+            raise ValueError(
+                f"{directory} holds {what}; write the {noun} to another folder"
+            )
+
+
+# What each output refuses: a file of any kind, only a perturb.dev/v2 one, or
+# only one of another command.
+_CLAIMS: dict[str, tuple[tuple[str, str, Literal["any", "v2", "other"]], ...]] = {
+    "report": (
+        ("explore.json", "explore.json", "any"),
+        ("a semantic run.json", "run.json", "v2"),
+    ),
+    "exploration": (
+        ("run.json", "run.json", "any"),
+        ("pool.json", "pool.json", "any"),
+        ("a semantic explore.json", "explore.json", "v2"),
+    ),
+    "pool": (
+        ("a run record", "run.json", "any"),
+        ("an exploration", "explore.json", "any"),
+    ),
+    "comparison": (
+        ("run.json", "run.json", "any"),
+        ("pool.json", "pool.json", "any"),
+        ("explore.json", "explore.json", "any"),
+    ),
+    "semantic": (
+        ("run.json of another command", "run.json", "other"),
+        ("explore.json of another command", "explore.json", "other"),
+        ("pool.json", "pool.json", "any"),
+        ("changes.json", "changes.json", "any"),
+    ),
+}
+
+
 def report_pool(
     after: Sequence[Run],
     directory: Path,
@@ -2324,14 +2404,7 @@ def report_pool(
     ``bound`` and ``confidence`` add the assurance, as in :func:`pool`."""
     summary = pool(after, bound=bound, confidence=confidence)
     change = comparison(before, after) if before is not None else None
-    for evidence, label_name in (
-        ("run.json", "a run record"),
-        ("explore.json", "an exploration"),
-    ):
-        if (directory / evidence).exists():
-            raise ValueError(
-                f"{directory} holds {label_name}; write the pool to another folder"
-            )
+    claim(directory, "pool")
     directory.mkdir(parents=True, exist_ok=True)
     outputs = {"pool.json": json.dumps(summary, indent=2)}
     if change is not None:
@@ -2344,12 +2417,8 @@ def report_exploration(exploration: Exploration, directory: Path) -> None:
     """Write explore.json, a standalone explore.html and finding-N.json, one
     minimal definition that reproduces each finding. Each file is replaced whole
     and finding files of an earlier exploration are removed. A folder that holds
-    a run record or a pool is refused rather than mixed."""
-    for evidence in ("run.json", "pool.json"):
-        if (directory / evidence).exists():
-            raise ValueError(
-                f"{directory} holds {evidence}; write the exploration to another folder"
-            )
+    a run record, a pool or a semantic search is refused rather than mixed."""
+    claim(directory, "exploration")
     template = files("perturb").joinpath("explore.html").read_text(encoding="utf-8")
     if template.count("__PERTURB_DATA__") != 1:
         raise ValueError("Report template is incomplete; reinstall Perturb")
@@ -2379,11 +2448,7 @@ def report_search_comparison(
     holds a run record, a pool or an exploration is refused rather than
     mixed."""
     change = compare_searches(before, after)
-    for evidence in ("run.json", "pool.json", "explore.json"):
-        if (directory / evidence).exists():
-            raise ValueError(
-                f"{directory} holds {evidence}; write the comparison to another folder"
-            )
+    claim(directory, "comparison")
     directory.mkdir(parents=True, exist_ok=True)
     _publish(
         directory,
@@ -2398,12 +2463,10 @@ def report_search_comparison(
 def report(after: Run, directory: Path, before: Run | None = None) -> None:
     """Write report.html, junit.xml, run.json, stats.json and, with ``before``,
     comparison.json. Each file is replaced whole; a stale comparison or pool is
-    removed. A folder that holds an exploration is refused rather than mixed."""
+    removed. A folder that holds an exploration or a semantic run is refused
+    rather than mixed."""
     change = comparison(before, after) if before else None
-    if (directory / "explore.json").exists():
-        raise ValueError(
-            f"{directory} holds explore.json; write the report to another folder"
-        )
+    claim(directory, "report")
     directory.mkdir(parents=True, exist_ok=True)
     template = files("perturb").joinpath("report.html").read_text(encoding="utf-8")
     document = after.document()

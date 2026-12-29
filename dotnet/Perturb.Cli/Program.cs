@@ -186,6 +186,7 @@ namespace Perturb.Cli
                 }
             }
             bool Stop() => stopRequested?.Invoke() == true || (stopFile != null && Path.Exists(stopFile));
+            if (writing) Reports.Claim(directory, "semantic");
             var data = Read(args[2], action switch
             {
                 "verify" => SemanticRun.ByteLimit,
@@ -247,8 +248,16 @@ namespace Perturb.Cli
             {
                 using var reader = new StreamReader(typeof(Semantic).Assembly.GetManifestResourceStream("semantic.html")!);
                 outputs.Add(("report.html", reader.ReadToEnd().Replace("__SUMMARY__", System.Net.WebUtility.HtmlEncode(summary)).ReplaceLineEndings()));
-                string[] obsolete = ["run.json", "explore.json", "finding-1.json", "finding-2.json", "stats.json", "junit.xml"];
-                Reports.Publish(directory, outputs, obsolete.Except(outputs.Select(o => o.Name)).Select(n => Path.Combine(directory, n)).ToArray());
+                Reports.Claim(directory, "semantic");
+                List<string> obsolete = ["run.json", "explore.json", "stats.json", "junit.xml"];
+                if (Directory.Exists(directory))
+                    foreach (var stale in Directory.GetFiles(directory, "finding-*.json"))
+                    {
+                        string name = Path.GetFileName(stale);
+                        if (name.Length > 13 && name[8..^5].All(char.IsAsciiDigit)) obsolete.Add(name);
+                    }
+                Reports.Publish(directory, outputs, obsolete.Except(outputs.Select(o => o.Name))
+                    .Select(n => Path.Combine(directory, n)).ToArray());
             }
             Console.WriteLine(summary);
             return verdict switch { "passed" => 0, "violation" => 1, _ => 3 };
@@ -289,6 +298,7 @@ namespace Perturb.Cli
             }
             Run? before = null;
             Run after;
+            if (args[0] != "run" || !options.Contains("--dry-run")) Reports.Claim(directory, "report");
             if (args[0] == "run")
             {
                 var runner = new Runner(ScenarioRegistry.BuiltIns(),
@@ -348,6 +358,7 @@ namespace Perturb.Cli
                     default: throw new UsageException();
                 }
             }
+            Reports.Claim(directory, "exploration");
             var runner = new Runner(ScenarioRegistry.BuiltIns(), stop: () => stopRequested?.Invoke() == true);
             var exploration = await runner.ExploreAsync(LoadExperiment(args[1], runner), variant, depth, budget, token);
             Reports.WriteExploration(exploration, directory);
@@ -398,6 +409,7 @@ namespace Perturb.Cli
             if (args.Length == 5 && args[3] == "--out" && !args[4].StartsWith("--", StringComparison.Ordinal))
                 directory = args[4];
             else if (args.Length != 3) throw new UsageException();
+            Reports.Claim(directory, "comparison");
             var comparison = Reports.WriteSearchComparison(Exploration.Parse(Read(earlier, Exploration.ByteLimit)),
                 Exploration.Parse(Read(later, Exploration.ByteLimit)), directory);
             foreach (var line in comparison.Lines()) Console.WriteLine(line);
@@ -439,6 +451,7 @@ namespace Perturb.Cli
             if (confidence is not null && bound is null)
                 throw new ArgumentException("--confidence needs --bound.", nameof(args));
             if (bound is { } b) _ = Assurance.Evaluate(b, confidence ?? 9500, 0, 0, 0, 0, "passed");
+            Reports.Claim(directory, "pool");
             var runs = after.Select(LoadRun).ToArray();
             var earlier = options.Contains("--before") ? before.Select(LoadRun).ToArray() : null;
             var pool = bound is { } limit

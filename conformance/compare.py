@@ -1943,6 +1943,59 @@ def verify_domain_order():
     )
 
 
+def verify_output_claims():
+    """The test of #57. Each command line claims its folder before it reads its
+    input: a folder that holds another command's evidence makes every command
+    exit 2 with the same message and stay as it was, though the input is
+    missing."""
+    v1, v2 = '{"apiVersion":"perturb.dev/v1"}', '{"apiVersion":"perturb.dev/v2"}'
+    cases = [
+        ("explore.json", "{}", ["run", "-"], "holds explore.json; write the report"),
+        (
+            "run.json",
+            v2,
+            ["report", "-"],
+            "holds a semantic run.json; write the report",
+        ),
+        ("run.json", v1, ["explore", "-"], "holds run.json; write the exploration"),
+        ("run.json", v1, ["pool", "-"], "holds a run record; write the pool"),
+        (
+            "pool.json",
+            "{}",
+            ["compare-search", "-", "-"],
+            "holds pool.json; write the comparison",
+        ),
+        (
+            "explore.json",
+            v1,
+            ["semantic", "explore", "-"],
+            "holds explore.json of another command; write the semantic result",
+        ),
+    ]
+    with TemporaryDirectory() as directory:
+        missing = Path(directory) / "missing.json"
+        for held, content, command, message in cases:
+            for name, cli in THREE:
+                folder = Path(directory) / name / held / command[0]
+                folder.mkdir(parents=True, exist_ok=True)
+                (folder / held).write_text(content, encoding="utf-8")
+                args = [str(missing) if a == "-" else a for a in command]
+                result = subprocess.run(
+                    [*cli, *args, "--out", folder], capture_output=True, timeout=60
+                )
+                error = result.stderr.decode("utf-8").strip().removesuffix(".")
+                assert result.returncode == 2, (name, command, result)
+                assert error == f"perturb: {folder} {message} to another folder", (
+                    name,
+                    error,
+                )
+                assert [p.name for p in folder.iterdir()] == [held], (name, command)
+    print(
+        f"Output folders: the three CLIs refuse {len(cases)} folders of another "
+        "command alike, before they read their input"
+    )
+
+
 def main():
     Draft202012Validator.check_schema(PLAN)
     Draft202012Validator.check_schema(SCHEMA)
@@ -1997,6 +2050,7 @@ def main():
     verify_tolerance()
     verify_outage()
     verify_domain_order()
+    verify_output_claims()
     verify_profiles()
     verify_cli_text()
     verify_semantic_refund()
