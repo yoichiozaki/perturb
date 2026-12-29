@@ -1,0 +1,26 @@
+name: Copilot auto-merge
+# A pull request the Copilot coding agent opens merges by squash once it is ready
+# for review and the ruleset's required checks (qualified, build) pass. Nothing
+# here checks out or runs the pull request's code.
+on:
+  pull_request:
+    types: [opened, reopened, ready_for_review, synchronize]
+permissions:
+  contents: read
+jobs:
+  enable:
+    if: >-
+      startsWith(github.head_ref, 'copilot/') &&
+      github.event.pull_request.head.repo.full_name == github.repository &&
+      !github.event.pull_request.draft
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: write
+      pull-requests: write
+    steps:
+      - name: Enable auto-merge
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PR: ${{ github.event.pull_request.html_url }}
+        run: gh pr merge --auto --squash "$PR"
