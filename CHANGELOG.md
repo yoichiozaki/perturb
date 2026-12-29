@@ -47,6 +47,7 @@
 ### Planned
 
 - The [2.0.0 roadmap](ROADMAP.md#200--proof-not-agreement): ten themes from three independent architecture reviews ([synthesis](docs/reviews/2.0.0-roadmap.md)), tracked in [#31](https://github.com/yoichiozaki/perturb/issues/31). New evidence will use `perturb.dev/v3alpha1`; `perturb.dev/v2` keeps its published meaning.
+- Milestones 1.18 to 1.24 before the release candidate, and two new release gates, from a second three-model review of the whole repository ([synthesis](docs/reviews/2.0.0-review.md)); each of its 58 bugs, 49 problems and 36 features is an issue ([#47](https://github.com/yoichiozaki/perturb/issues/47)–[#96](https://github.com/yoichiozaki/perturb/issues/96)) or was fixed while merging it ([#97](https://github.com/yoichiozaki/perturb/issues/97)).
 
 ### Added
 

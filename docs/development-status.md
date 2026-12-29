@@ -1001,6 +1001,36 @@ Limits: the attach harness writes `v1` stage searches, which the gate refuses. F
 
 Next test: `v3alpha1` stage searches in the attach harness, so that `compare-search` gates reference application A between its naive and guarded policies.
 
+CI of `328e242`: push run [52478768203](https://github.com/yoichiozaki/perturb/actions/runs/52478768203) passed every job (38), and Website run [52478768113](https://github.com/yoichiozaki/perturb/actions/runs/52478768113) published the comparison page.
+
+## Second review for 2.0
+
+Problem: the first 2.0 roadmap predates the TypeScript engine, the attach harness and the gate. Three models (Claude Opus 5.6, Gemini 4 Carbon, GPT-6.3 Astra, each with 1M context) reviewed the whole repository at `328e242` read-only and reported 58 bugs, 49 problems and 36 features, most bugs with a reproduction ([synthesis](reviews/2.0.0-review.md)).
+
+Decision:
+- Every item became an issue, [#47](https://github.com/yoichiozaki/perturb/issues/47)–[#96](https://github.com/yoichiozaki/perturb/issues/96), linked from the epic [#31](https://github.com/yoichiozaki/perturb/issues/31); the theme issues #33 and #37–#41 name the new issues that complete them, and #41 is split between agent and owner work.
+- The roadmap gains milestones 1.18 to 1.24 before rc.1, after Opus's structure, and two release gates: a fixed variant's search compared with itself passes, and a fix never shows masked findings as new.
+- Virtual time for concurrent tasks moves into 2.0 ([#81](https://github.com/yoichiozaki/perturb/issues/81)); `distill` derives decisions from operation names only ([#86](https://github.com/yoichiozaki/perturb/issues/86)); a new chance draw was not adopted.
+
+Fixed while merging ([#97](https://github.com/yoichiozaki/perturb/issues/97)), each with a test that failed first in every affected runtime, a negative control and mutation controls:
+- `2ee4ab5`: stop-file semantics in three command lines ([#46](https://github.com/yoichiozaki/perturb/issues/46)).
+- `f0a6be3`: the `qualified` job waits for every job and fails closed.
+- `10ff6de`: a TypeScript gather reserves its members before starting them.
+- `ff1c4af`: more than 64 custom kinds is refused before a search; `validate` labels every custom kind.
+- `12f31b2`: .NET rewrites drop the old `Transfer-Encoding`; `faultFetch` reads only its own status table.
+- `e950566`: `run` executes the parsed form of a definition built in code.
+- `deb51b4`: `distinct` includes facts and decisions; `report.html` follows the sampling rule of `stats.json`, checked by a DOM test of the template's own function.
+
+One claim was disproved: .NET `HttpHeaders` reports `Content-Encoding` under its canonical name, so the handler's lookup is not case-sensitive. The C# oracle test count rose from 590 to 592.
+
+Qualification: `python scripts/qualify.py --quick` passed after each commit (about 92 s). CI of `2ee4ab5`: push run [52492591061](https://github.com/yoichiozaki/perturb/actions/runs/52492591061) passed 34 of 35 jobs; its macOS `adapter-hosts-tests-checks` job waited more than an hour for a runner. The run of `deb51b4` waits behind it.
+
+No live model ran, and no money or message moved.
+
+Open risks: 1.18 is long (24 issues); the classifier, the crash rule, the gate and `ineffective` change what users read as a result, so they go first. Three runtimes triple each change; the fuzz gates of [#94](https://github.com/yoichiozaki/perturb/issues/94) are what keeps them equal.
+
+Next test: [#47](https://github.com/yoichiozaki/perturb/issues/47). One unhandled `fail` escapes bare, through `asyncio.TaskGroup`, `AggregateException` and `AggregateError`: every row reads `Failed ["unhandled"]` with verdict `violation`. A group holding one signal and one `KeyError` stays an Infrastructure Error.
+
 ## Qualification speed
 
 Problem: one CI job per system ran every gate in sequence. On the last run before this change (commit `9f3b14d`), the Windows job took 68 minutes, Linux 49 and macOS 54. On Windows the mutation gate took 1,975 s, the adapters gate 1,369 s (136 runs of it the adapters' mutation controls, one after another), `compare.py` 361 s and the oracle sweep 124 s. Within the mutation gate the Python and C# halves already ran side by side, but each ran its mutations one at a time, and the C# half (182 mutations at about 11 s each) was the long pole.
@@ -1190,7 +1220,7 @@ CI of `edd0046`: push run [52463987451](https://github.com/yoichiozaki/perturb/a
 
 ## Resume here
 
-1. Read [AGENTS.md](../AGENTS.md), the [known limitations](known-limitations.md), the [1.0.0 reviews](reviews/1.0.0.md) and the review logs for [1.1](reviews/1.1.0.md), [1.2](reviews/1.2.0.md), [1.3](reviews/1.3.0.md), [1.4](reviews/1.4.0.md), [1.5](reviews/1.5.0.md), [1.6](reviews/1.6.0.md), [1.7](reviews/1.7.0.md), [1.8](reviews/1.8.0.md), [1.9](reviews/1.9.0.md), [1.10](reviews/1.10.0.md), [1.11](reviews/1.11.0.md), [1.12](reviews/1.12.0.md), [1.14](reviews/1.14.0.md), [1.15](reviews/1.15.0.md) and [1.16](reviews/1.16.0.md), the [adoption review log](reviews/adoption.md), the [TypeScript review log](reviews/typescript.md), and the [2.0 roadmap review](reviews/2.0.0-roadmap.md).
+1. Read [AGENTS.md](../AGENTS.md), the [known limitations](known-limitations.md), the [1.0.0 reviews](reviews/1.0.0.md) and the review logs for [1.1](reviews/1.1.0.md), [1.2](reviews/1.2.0.md), [1.3](reviews/1.3.0.md), [1.4](reviews/1.4.0.md), [1.5](reviews/1.5.0.md), [1.6](reviews/1.6.0.md), [1.7](reviews/1.7.0.md), [1.8](reviews/1.8.0.md), [1.9](reviews/1.9.0.md), [1.10](reviews/1.10.0.md), [1.11](reviews/1.11.0.md), [1.12](reviews/1.12.0.md), [1.14](reviews/1.14.0.md), [1.15](reviews/1.15.0.md) and [1.16](reviews/1.16.0.md), the [adoption review log](reviews/adoption.md), the [TypeScript review log](reviews/typescript.md), the [2.0 roadmap review](reviews/2.0.0-roadmap.md) and the [second 2.0 review](reviews/2.0.0-review.md).
 2. Run `python scripts/qualify.py --quick` from a virtual environment before a commit, and the full gate on the hosted CI with `python scripts/cloud.py` (or a pull request); every job must pass before a change merges. Run the full gate locally only on a dedicated machine. If your pip configuration delays new releases (for example `uploaded-prior-to`), set `PIP_CONFIG_FILE` to the null device for the run: the locks pin exact artifacts by hash. `--quick` needs Node.js 22 or later with npm on `PATH`.
 3. For a [live batch](integrations.md#live-batches), commit first, then use `integrations/agents/live.py` with fresh output per host and deployment. Review the records before adding them to `integrations/agents/results` and regenerate the tables with `integrations/agents/table.py --write README.md docs/integrations.md`.
 4. Pick the next roadmap item and write its exit test first.
