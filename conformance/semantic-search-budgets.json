@@ -1,0 +1,6 @@
+{
+  "run_limit": 4194304,
+  "search_limit": 8454144,
+  "raw_padding": 4194304,
+  "non_ascii_count": 700000
+}

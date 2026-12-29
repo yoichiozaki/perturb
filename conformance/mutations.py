@@ -167,7 +167,7 @@ SHARED = [
 
 
 def _oracle_tests():
-    """The C# tests check_dotnet selects: 651 written by hand (5 of them
+    """The C# tests check_dotnet selects: 652 written by hand (5 of them
     A2AWireTests, 5 McpWireTests, 33 HarnessTests, 13 SearchComparisonTests
     and 2 EscapeTests) or read from the other vector files, plus A2AWireTests'
     case per A2A request, McpWireTests' case per MCP request, and ScriptTests'
@@ -178,7 +178,7 @@ def _oracle_tests():
     a2a = json.loads((ROOT / "conformance/a2a-wire.json").read_bytes())["cases"]
     mcp = json.loads((ROOT / "conformance/mcp-wire.json").read_bytes())["cases"]
     return (
-        651
+        652
         + len(a2a)
         + len(mcp)
         + len(cases)
@@ -291,6 +291,11 @@ def _caught(verify, caught):
 
 def check():
     cases = [
+        (
+            "semantic_search.py",
+            'json.dumps(r, separators=(",", ":")).encode()',
+            "json.dumps(r).encode()",
+        ),
         ("engine.py", "if result.committed:", "if not result.committed:"),
         ("engine.py", "metrics[c.metric] <= c.limit", "metrics[c.metric] < c.limit"),
         ("scenarios.py", "key = order if fixed else", "key = order if True else"),
@@ -981,6 +986,7 @@ def check():
             "refund",
             "semantic_policy",
             "semantic_authority",
+            "evidence",
             "attempts",
             "phases",
             "port",
@@ -1867,6 +1873,11 @@ def check_chat_dotnet():
 
 def check_dotnet():
     cases = [
+        (
+            "SemanticSearch.cs",
+            "SemanticRun.Parse(CompactRun(r))",
+            "SemanticRun.Parse(Encoding.UTF8.GetBytes(r.GetRawText()))",
+        ),
         (
             "SemanticPolicy.cs",
             "claim.Subject, claim.Role, claim.Value",
@@ -3038,6 +3049,7 @@ def check_dotnet():
                 "python/perturb/semantic.html",
                 "conformance/semantic-authority.json",
                 "conformance/semantic-policy.json",
+                "conformance/semantic-search-budgets.json",
                 "conformance/attempts.json",
                 "conformance/fault-pairs.json",
                 "conformance/phases.json",
@@ -3083,7 +3095,7 @@ def check_dotnet():
                         "-c",
                         "Release",
                         "--filter",
-                        "FullyQualifiedName~RefundReconcilesAnActualLostAcknowledgement|FullyQualifiedName~WrongPredicateFailsOnlySupportAndQueueDriftFailsOnlyPair|FullyQualifiedName~GlobalApprovalAndOnePostingCannotDistinguishWrongSubject|FullyQualifiedName~AttemptTests|FullyQualifiedName~PhaseTests|FullyQualifiedName~PortTests|FullyQualifiedName~BoundaryTests|FullyQualifiedName~FactsTests|FullyQualifiedName~SamplingTests|FullyQualifiedName~OutageTests|FullyQualifiedName~ProfileTests|FullyQualifiedName~StatisticsTests|FullyQualifiedName~ScriptTests|FullyQualifiedName~A2AWireTests|FullyQualifiedName~McpWireTests|FullyQualifiedName~Perturb.Tests.HarnessTests|FullyQualifiedName~SearchComparisonTests|FullyQualifiedName~EscapeTests|FullyQualifiedName~LatchedTests|FullyQualifiedName~CancellationTests",
+                        "FullyQualifiedName~RefundReconcilesAnActualLostAcknowledgement|FullyQualifiedName~WrongPredicateFailsOnlySupportAndQueueDriftFailsOnlyPair|FullyQualifiedName~SearchRunBudgetIgnoresWhitespaceButNotOuterBytes|FullyQualifiedName~GlobalApprovalAndOnePostingCannotDistinguishWrongSubject|FullyQualifiedName~AttemptTests|FullyQualifiedName~PhaseTests|FullyQualifiedName~PortTests|FullyQualifiedName~BoundaryTests|FullyQualifiedName~FactsTests|FullyQualifiedName~SamplingTests|FullyQualifiedName~OutageTests|FullyQualifiedName~ProfileTests|FullyQualifiedName~StatisticsTests|FullyQualifiedName~ScriptTests|FullyQualifiedName~A2AWireTests|FullyQualifiedName~McpWireTests|FullyQualifiedName~Perturb.Tests.HarnessTests|FullyQualifiedName~SearchComparisonTests|FullyQualifiedName~EscapeTests|FullyQualifiedName~LatchedTests|FullyQualifiedName~CancellationTests",
                         "--logger",
                         "trx;LogFileName=oracle.trx",
                         "--results-directory",

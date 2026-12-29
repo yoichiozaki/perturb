@@ -1,4 +1,5 @@
 using System.Text;
+using System.Text.Encodings.Web;
 using System.Text.Json;
 using System.Text.Json.Serialization;
 
@@ -99,7 +100,7 @@ public sealed class SemanticSearch
                 first.Trials, first.Seed, first.DeadlineMs);
             if (!catalog.Expand().SequenceEqual(doc.Plans)) throw new FormatException("Inconsistent case catalog.");
         }
-        var runs = doc.Runs.Select(r => SemanticRun.Parse(Encoding.UTF8.GetBytes(r.GetRawText()))).ToArray();
+        var runs = doc.Runs.Select(r => SemanticRun.Parse(CompactRun(r))).ToArray();
         for (int i = 0; i < runs.Length; i++)
             if (runs[i].Design != doc.Plans[i] || runs[i].Variant != doc.Variant || (i != 0 && Ended(runs[i - 1])))
                 throw new FormatException("Search evidence belongs to another case.");
@@ -109,5 +110,18 @@ public sealed class SemanticSearch
         if (!JsonElement.DeepEquals(JsonElement.Parse(data), JsonElement.Parse(result.ToJson())))
             throw new FormatException("Invalid semantic search report.");
         return result;
+    }
+
+    private static byte[] CompactRun(JsonElement run)
+    {
+        using var buffer = new MemoryStream();
+        using (var writer = new Utf8JsonWriter(buffer, new JsonWriterOptions { Encoder = JavaScriptEncoder.UnsafeRelaxedJsonEscaping }))
+            run.WriteTo(writer);
+        var text = Encoding.UTF8.GetString(buffer.ToArray());
+        var ascii = new StringBuilder(text.Length);
+        foreach (char c in text)
+            if (c > '~') ascii.Append("\\u").Append(((int)c).ToString("x4", System.Globalization.CultureInfo.InvariantCulture));
+            else ascii.Append(c);
+        return Encoding.UTF8.GetBytes(ascii.ToString());
     }
 }

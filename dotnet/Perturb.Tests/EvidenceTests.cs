@@ -106,4 +106,37 @@ public sealed class EvidenceTests
         Assert.Throws<FormatException>(() => SemanticSearch.Parse(Encoding.UTF8.GetBytes(
             search.ToJson().Replace("\"observed\":2", "\"observed\":1"))));
     }
+
+    [Fact]
+    public async Task SearchRunBudgetIgnoresWhitespaceButNotOuterBytes()
+    {
+        var limits = JsonNode.Parse(File.ReadAllText(Path.Combine(
+            FactsTests.Root.FullName, "conformance", "semantic-search-budgets.json")))!;
+        int runLimit = limits["run_limit"]!.GetValue<int>();
+        int searchLimit = limits["search_limit"]!.GetValue<int>();
+        var catalog = Encoding.UTF8.GetBytes("""
+            {"apiVersion":"perturb.dev/v2","profile":"policy.v1","cases":["preserve"],"trials":1,"seed":4,"deadline_ms":300000}
+            """);
+        var search = await SemanticSearch.ExploreAsync(catalog);
+        var json = search.ToJson();
+        var padded = json.Replace("\"runs\":[{", "\"runs\":[{" + new string(' ', limits["raw_padding"]!.GetValue<int>()));
+        Assert.NotEqual(json, padded);
+        Assert.Equal(json, SemanticSearch.Parse(Encoding.UTF8.GetBytes(padded)).ToJson());
+        var doc = JsonNode.Parse(json)!;
+        var run = doc["runs"]![0]!;
+        run["variant"] = "";
+        var length = Encoding.UTF8.GetByteCount(run.ToJsonString());
+        run["variant"] = new string('a', runLimit - length);
+        var atLimit = Assert.ThrowsAny<Exception>(() => SemanticSearch.Parse(Encoding.UTF8.GetBytes(doc.ToJsonString())));
+        Assert.DoesNotContain("record exceeds structural budget", atLimit.Message);
+        run["variant"] = new string('a', runLimit - length + 1);
+        Assert.Contains("record exceeds structural budget", Assert.Throws<FormatException>(
+            () => SemanticSearch.Parse(Encoding.UTF8.GetBytes(doc.ToJsonString()))).Message);
+        run["variant"] = new string('é', limits["non_ascii_count"]!.GetValue<int>());
+        Assert.Contains("record exceeds structural budget", Assert.Throws<FormatException>(
+            () => SemanticSearch.Parse(Encoding.UTF8.GetBytes(doc.ToJsonString()))).Message);
+        var tooLarge = json + new string(' ', searchLimit);
+        Assert.Contains("search exceeds structural budget", Assert.Throws<FormatException>(
+            () => SemanticSearch.Parse(Encoding.UTF8.GetBytes(tooLarge))).Message);
+    }
 }

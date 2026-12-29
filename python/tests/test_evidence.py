@@ -141,3 +141,29 @@ def test_search_partial_empty_stop_and_no_cross_pair_splicing():
                     json.dumps({**json.loads(CATALOG), "cases": cases}).encode()
                 )
             )
+
+
+def test_search_nested_compact_and_outer_byte_budgets():
+    limits = json.loads(
+        (ROOT / "conformance/semantic-search-budgets.json").read_bytes()
+    )
+    search = asyncio.run(explore_semantic(CATALOG, budget=1)).document()
+    text = json.dumps(search, separators=(",", ":")).encode()
+    padded = text.replace(b'"runs":[{', b'"runs":[{' + b" " * limits["raw_padding"], 1)
+    assert padded != text
+    assert SemanticSearch.parse(padded).document() == search
+    run = search["runs"][0]
+    run["variant"] = ""
+    size = len(json.dumps(run, separators=(",", ":")).encode())
+    run["variant"] = "a" * (limits["run_limit"] - size)
+    with pytest.raises(ValueError) as at_limit:
+        SemanticSearch.parse(json.dumps(search, separators=(",", ":")).encode())
+    assert "record exceeds structural budget" not in str(at_limit.value)
+    run["variant"] += "a"
+    with pytest.raises(ValueError, match="Semantic record exceeds structural budget"):
+        SemanticSearch.parse(json.dumps(search, separators=(",", ":")).encode())
+    run["variant"] = "é" * limits["non_ascii_count"]
+    with pytest.raises(ValueError, match="Semantic record exceeds structural budget"):
+        SemanticSearch.parse(json.dumps(search, ensure_ascii=False).encode())
+    with pytest.raises(ValueError, match="Semantic search exceeds structural budget"):
+        SemanticSearch.parse(text + b" " * limits["search_limit"])

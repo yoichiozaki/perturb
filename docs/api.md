@@ -117,6 +117,8 @@ For an SDK host, supply `scenario(session, tape)` in Python or `scenario: async 
 - [Swap a valid proposal before SDK parsing](semantic-proposal.md) in an explicitly registered host. Both CLIs verify the resulting records; neither runs that host for you.
 - [Search declared transformations](semantic-policy.md#reproduce): `perturb semantic explore experiments\semantic\pairs.json --variant broken --out pairs`, then `perturb semantic verify-search pairs\explore.json` or `perturb semantic run pairs\finding-1.json --variant fixed --out corrected`. SDK equivalents are `explore_semantic` / `SemanticSearch.ExploreAsync` and `SemanticSearch.parse` / `SemanticSearch.Parse`.
 
+Search readers check the original file against the outer size and structural limits, then check each embedded run against the 4 MiB run budget using compact ASCII JSON. Whitespace inside a run therefore does not consume its nested budget. Standalone run readers still check the original bytes.
+
 ## Python
 
 Install the wheel with the extras you need: `perturb-agents[agent-framework]` adds Microsoft Agent Framework, and `perturb-agents[http]` adds `httpx2` for the HTTP adapter. The core has no runtime dependencies. The public API is in `perturb`; adapters are in `perturb.adapters`, and record files are handled by `perturb.reporting`.
