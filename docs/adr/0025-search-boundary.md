@@ -62,9 +62,9 @@ evidence if the reader can derive them.
   controls for the first frontier, an extended candidate's treatments for the
   others. A call is concurrent in an arm when its event states `gather`, and
   committed when a `commit` names it; the listed sites, their flags and the
-  frontier's `varied` calls must be the rebuilt ones. An operation that a
-  `replace` fault names
-  is a read, and one that a `response_loss` fault names, or that commits or
+  frontier's `varied` calls must be the rebuilt ones.
+
+  An operation that a `replace` fault names is a read, and one that a `response_loss` fault names, or that commits or
   leaves an unknown effect anywhere in the evidence, is a write, because the
   runtime refuses anything else; its calls must state that capability. The
   search is then replayed with the same skeleton the producer uses: the k-th

@@ -1,13 +1,63 @@
 """Check the generated project site without making network requests."""
 
 import json
+import re
 import sys
+import tomllib
 from html.parser import HTMLParser
 from pathlib import Path
 from urllib.parse import unquote, urljoin, urlsplit
 
 BASE = "https://yoichiozaki.github.io/perturb/"
 ROOT = Path(__file__).resolve().parents[1]
+LIMIT = 1500
+FENCE = re.compile(r"^\s*(```|~~~)")
+BLOCK = re.compile(r"^\s*(#{1,6} |\||[-*+] |\d+\. |>)")
+LINK = re.compile(r"!?\[([^\]]*)\]\([^)]*\)")
+
+
+def paragraphs(text: str):
+    """Yield the first line and the text of each paragraph outside code
+    fences. A blank line ends one; a heading, a table row, a list item and a
+    quote start one; a link counts as its text."""
+    first, current, fenced = 0, [], False
+    for number, line in enumerate(text.split("\n"), 1):
+        fence = FENCE.match(line)
+        if fence:
+            fenced = not fenced
+        if fence or fenced or not line.strip() or BLOCK.match(line):
+            if current:
+                yield first, LINK.sub(r"\1", " ".join(current))
+            current = []
+            if fence or fenced or not line.strip():
+                continue
+        if not current:
+            first = number
+        current.append(line.strip())
+    if current:
+        yield first, LINK.sub(r"\1", " ".join(current))
+
+
+def sources() -> list[Path]:
+    """The Markdown files the site publishes: docs/ and the mounted files."""
+    config = tomllib.loads((ROOT / "hugo.toml").read_text(encoding="utf-8"))
+    mounted = [
+        ROOT / m["source"]
+        for m in config["module"]["mounts"]
+        if m["source"].endswith(".md")
+    ]
+    return sorted([*(ROOT / "docs").rglob("*.md"), *mounted])
+
+
+def long_paragraphs() -> list[str]:
+    """A paragraph longer than LIMIT characters is a wall of text (#66)."""
+    return [
+        f"Paragraph of {len(text)} characters (limit {LIMIT}): "
+        f"{file.relative_to(ROOT).as_posix()}:{line}"
+        for file in sources()
+        for line, text in paragraphs(file.read_text(encoding="utf-8"))
+        if len(text) > LIMIT
+    ]
 
 
 class Page(HTMLParser):
@@ -33,7 +83,7 @@ def check(output: Path) -> None:
         )
         for file in output.rglob("index.html")
     }
-    errors = set()
+    errors = set(long_paragraphs())
     index = json.loads((output / "index.json").read_text(encoding="utf-8"))
     searchable = {urljoin(BASE, row["url"]) for row in index}
     docs = set(pages) - {BASE}

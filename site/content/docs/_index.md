@@ -67,5 +67,5 @@ All three CLIs read the same [experiment definition](../../../experiments/refund
 
 - [Connect your workflow](../../../docs/api.md) and check an independent state probe.
 - [Choose an integration](../../../docs/integrations.md) and check which paths were exercised offline or live.
-- [Explore faults](../../../docs/api.md#explore-faults) and replay a counterexample.
+- [Explore faults](../../../docs/guide/explore.md) and replay a counterexample.
 - [Understand the limits](../../../docs/known-limitations.md). Three deterministic trials are not a production failure rate.
