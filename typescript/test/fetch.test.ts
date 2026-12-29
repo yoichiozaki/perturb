@@ -155,12 +155,17 @@ for (const file of REWRITES) {
       };
       const faults = [{ operation: "model", kind: file["kind"] }];
       const status = (item["status"] as number | undefined) ?? 200;
+      // A string body is the text sent, compared after parsing it alike.
+      const expected = (value: unknown): unknown => decode(item["type"] as string, encode(item["type"] as string, value));
       const [control, treated] = rows(await execute(plan(faults), scenario));
-      assert.deepStrictEqual([control.outcome, seen.get("control")], ["Passed", [status, item["body"]]]);
+      assert.deepStrictEqual([control.outcome, seen.get("control")], ["Passed", [status, expected(item["body"])]]);
       if (item["rewritten"] === null) {
         assert.equal(treated.outcome, "Infrastructure Error");
       } else {
-        assert.deepStrictEqual([treated.outcome, seen.get("treatment")], ["Passed", [status, item["rewritten"]]]);
+        assert.deepStrictEqual(
+          [treated.outcome, seen.get("treatment")],
+          ["Passed", [status, expected(item["rewritten"])]],
+        );
       }
       // v3alpha1 records whether the rewrite changed the response; one that
       // changed nothing cannot pass, though v1 above passes it.
@@ -175,7 +180,7 @@ for (const file of REWRITES) {
         injections.map((e) => e.exposure),
         [item["exposure"]],
       );
-      assert.deepStrictEqual(seen.get("treatment"), [status, item["rewritten"]]);
+      assert.deepStrictEqual(seen.get("treatment"), [status, expected(item["rewritten"])]);
       assert.deepStrictEqual(
         [recorded.outcome, recorded.issues],
         item["exposure"] === "applied" ? ["Passed", []] : ["Not Exercised", ["unexposed-1"]],

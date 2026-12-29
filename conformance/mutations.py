@@ -327,8 +327,8 @@ def check():
         ),
         (
             "engine.py",
-            'e.kind not in ("note", "outage", "release") for e in self._events[start:]',
-            "True for e in [None]",
+            'e.kind not in ("note", "outage", "release")\n                for e in self._events[start:]',
+            "True\n                for e in [None]",
         ),
         ("reporting.py", 'and event.exposure != "applied"', "and False"),
         (
@@ -1646,13 +1646,71 @@ HTTP_DOTNET = [
         'foreach (var holder in call.Whole) holder["arguments"] = after;',
         'foreach (var holder in call.Whole.Take(1)) holder["arguments"] = after;',
     ),
-    # The rewrite refuses an object where a choice's index belongs, as Python
-    # cannot key it, and drops a custom tool call and a legacy function call;
-    # the rewrite vectors catch them.
+    # The rewrite reads a body as Python's json.loads does (#55): an object or an
+    # array where Python hashes a value ends the arm, an item's type included; a
+    # repeated property keeps its last value; a lone surrogate survives reading
+    # and writing; an index compares by value; nothing may follow the body. The
+    # handler decodes as httpx does: deflate is the zlib format before raw
+    # deflate, a coding it does not know stays, and a body that does not decode,
+    # Brotli's InvalidOperationException included, reaches the client. It drops
+    # a custom tool call and a legacy function call. The rewrite vectors and the
+    # rewrite theories catch them. Without a control: RewriteAsync's filter of
+    # every exception, as Rewrite turns each one that reading throws into a
+    # FormatException and Canonical reads what Rewrite read.
     (
         "Adapters/ModelResponses.cs",
-        'Index(JsonObject choice) => choice["index"] is JsonObject or JsonArray\n',
-        'Index(JsonObject choice) => choice["index"] is JsonObject or JsonArray && choice.Count < 0\n',
+        'JsonObject or JsonArray => throw new FormatException("an object or array stands where the API writes a value"),',
+        'JsonObject or JsonArray => "node " + node.ToJsonString(),',
+    ),
+    (
+        "Adapters/ModelResponses.cs",
+        "        Key(type);\n        return Text(type)",
+        "        return Text(type)",
+    ),
+    (
+        "Adapters/ModelResponses.cs",
+        "members[name] = Value(ref reader);",
+        "members.TryAdd(name, Value(ref reader));",
+    ),
+    (
+        "Adapters/ModelResponses.cs",
+        "return JsonValue.Create(Unescaped(ref reader));",
+        "return JsonValue.Create(reader.GetString());",
+    ),
+    (
+        "Adapters/ModelResponses.cs",
+        "if (c is < ' ' or > '~')",
+        "if (c is < ' ')",
+    ),
+    (
+        "Adapters/ModelResponses.cs",
+        "_ => Number(node.ToJsonString()),",
+        '_ => "number " + node.ToJsonString(),',
+    ),
+    (
+        "Adapters/ModelResponses.cs",
+        "        // The reader refuses anything after the value.\n        reader.Read();\n",
+        "",
+    ),
+    (
+        "Adapters/FaultHttpHandler.cs",
+        "return Decode(body, input => new ZLibStream(",
+        "return Decode(body, input => new DeflateStream(",
+    ),
+    (
+        "Adapters/FaultHttpHandler.cs",
+        "        catch (InvalidDataException)\n        {\n            return Decode(",
+        "        catch (InvalidDataException) when (body.Length < 0)\n        {\n            return Decode(",
+    ),
+    (
+        "Adapters/FaultHttpHandler.cs",
+        "                _ => null,\n            };\n            if (decode is null) continue;",
+        '                _ => throw new FormatException("unsupported coding"),\n            };\n            if (decode is null) continue;',
+    ),
+    (
+        "Adapters/FaultHttpHandler.cs",
+        "catch (Exception e) when (e is InvalidDataException or InvalidOperationException)",
+        "catch (Exception e) when (e is InvalidDataException)",
     ),
     (
         "Adapters/ModelResponses.cs",
@@ -3357,7 +3415,11 @@ TYPESCRIPT = [
         "  const pairs = inOrder(entries);",
         "  const pairs = Object.entries(entries);",
     ),
-    ("model.ts", "  return inOrder(value).map(", "  return Object.entries(value).map("),
+    (
+        "model.ts",
+        "  const declared = inOrder(value).map(",
+        "  const declared = Object.entries(value).map(",
+    ),
     ("reader.ts", "of inOrder(entries)) {", "of Object.entries(entries)) {"),
     ("reader.ts", "of inOrder(metrics)) {", "of Object.entries(metrics)) {"),
     ("model.ts", "  WRITTEN.set(obj, [...new Set(pairs.map(([key]) => key))]);\n", ""),
@@ -3675,6 +3737,23 @@ TYPESCRIPT = [
         "fetch.ts",
         '  if (typeof value === "object" && value !== null && !SOURCE.isRawJSON(value)) {',
         "  if (Array.isArray(value)) {",
+    ),
+    # A number compares by value, as Python's dict compares 1.0 and 1, and an
+    # item's type is hashed before the call test, JSON or streamed (#55).
+    (
+        "fetch.ts",
+        '    return Number.isInteger(number) ? ["int", BigInt(number).toString()] : ["float", String(number)];',
+        '    return ["float", String(number)];',
+    ),
+    (
+        "fetch.ts",
+        '!CALLS.has(hashable(get(object(item), "type")))',
+        '!CALLS.has(get(object(item), "type"))',
+    ),
+    (
+        "fetch.ts",
+        'if (isObject(item) && CALLS.has(hashable(get(item, "type")))) {',
+        'if (isObject(item) && CALLS.has(get(item, "type"))) {',
     ),
     (
         "fetch.ts",
@@ -5018,7 +5097,7 @@ TYPESCRIPT = [
     ),
     ("a2a.ts", "      call.sent = true;", "      call.sent = false;"),
     ("a2a.ts", "fixture(fault, { ...message })", "fixture(fault, {})"),
-    ("a2a.ts", "offers: OFFERS };", "offers: new Set([...OFFERS].slice(1)) };"),
+    ("a2a.ts", "      offers: OFFERS,", "      offers: new Set([...OFFERS].slice(1)),"),
     # The request the adapter carries keeps the caller's scope, and an inner
     # scope keeps the request.
     (

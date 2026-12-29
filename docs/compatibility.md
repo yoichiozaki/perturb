@@ -223,6 +223,17 @@ Public API changes, none released: C# `SearchSide` gains `Depth` and `Budget` af
 
 The canonical definition lists `domains` in the ordinal order of their names, whatever order a definition gives them ([#56](https://github.com/yoichiozaki/perturb/issues/56)). A `perturb.dev/v3alpha1` record or `explore.json` of a definition whose domains were not in that order now lists them sorted, and `Experiment.domains` (`Domains` in C#) holds them in that order. Every reader already accepted either order, so records written before this change still verify. `compare` and `pool` in Python and TypeScript, and `compare-search` in TypeScript, now accept two records whose definitions differ only in the order of their domains, as C# did; another member list or another order of the faults is still refused. The public API does not change.
 
+### Model bodies read alike in .NET (unreleased)
+
+`FaultHttpHandler` reads a model body for `truncate`, `content_filter` and `malformed_arguments` as `FaultTransport` and `faultFetch` read it ([#55](https://github.com/yoichiozaki/perturb/issues/55), [ADR 0013](adr/0013-model-response-faults.md#amendment-one-reading-of-the-body-55)). Only .NET changes, and only in these cases:
+
+- A body that repeats a property, or holds a lone surrogate outside the text it cuts, is rewritten; the client used to see an `ArgumentException` or an `InvalidOperationException`, and an arm that swallowed it passed.
+- `1.0` and `1` are one index, and an object or array index, or an output item whose `type` is an object or array, ends the arm as Infrastructure Error.
+- A zlib `deflate` body and a body with a coding the handler does not know are read; both used to end the arm.
+- A body that does not decode reaches the client as an `HttpRequestException` whose `HttpRequestError` is `InvalidResponse`, with the error note, and leaves the effect `unknown`, so a `v3alpha1` treatment is Not Exercised and a `v1` arm whose agent swallows it passes. It used to end the arm as Infrastructure Error.
+
+A rewritten body escapes every character outside printable ASCII as `\uXXXX`, as Python's `json.dumps` does, and no longer escapes `<`, `>`, `&`, `'`, `` ` `` and `+` as System.Text.Json's default encoder did; any JSON parser reads the same values. The public API does not change.
+
 ### Cancelled requests and joined children (unreleased)
 
 A request cancelled on its own while its call still owes an injection now ends its arm as Infrastructure Error ([ADR 0043](adr/0043-cancelled-requests-and-joined-children.md), [#48](https://github.com/yoichiozaki/perturb/issues/48)): a selected rule not yet recorded, such as a `fail` after a `delay` that the cancellation cut, a custom handler that had not answered, or a terminal fault that a deferral held. Such an arm used to pass or end Not Exercised without the fault its definition selected. A cancelled `delay` that is its call's last rule owes nothing and changes no verdict. A cancelled deferral now records `applied` when other calls went first while it held the call. Records and their schemas do not change.

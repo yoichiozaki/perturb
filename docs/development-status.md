@@ -1167,18 +1167,45 @@ Evidence:
 - Three mutation controls, one per runtime (the sort), were run by hand and caught. The C# oracle count is 651 (956 trx rows).
 
 Next test: [#55](https://github.com/yoichiozaki/perturb/issues/55). A model response that repeats a property, a lone surrogate the rewrite does not read, an index written `1.0`, an array index and an output item whose `type` is an array, under `truncate`, `content_filter` and `malformed_arguments`, end the arm as Infrastructure Error in .NET as in Python and TypeScript, and .NET decodes zlib `deflate` bodies.
+### Model bodies read alike in .NET (#55)
+
+Problem: the .NET `FaultHttpHandler` read a model body for a rewrite with `JsonNode`, while `FaultTransport` and `faultFetch` read it as Python's `json.loads` does. A repeated property threw an `ArgumentException` that no filter named, so the client saw it and, in `v1`, an agent that swallowed it passed although the fault never acted. A lone surrogate outside the text threw in `Canonical`. `1.0` and `1` were two indexes and an array index was accepted. An output item whose `type` is an array was kept. A zlib `deflate` body ended the arm.
+
+Decision (amending ADR 0013): `ModelResponses` reads JSON with its own `Utf8JsonReader` tree builder. A repeated property keeps its last value in its first place, strings are unescaped by hand so a lone surrogate survives, and numbers keep their text. It writes JSON as `json.dumps` does, escaping everything outside printable ASCII. Indexes are keyed as Python's dict keys them, with `1`, `1.0` and `true` as one key. An object or array where Python hashes a value throws, an output item's `type` included, in the JSON and the streamed path.
+
+Decoding moves into the read of the real body, as in httpx and fetch:
+- zlib `deflate` is read before raw deflate, and a coding the handler does not know stays as it is.
+- A body that does not decode reaches the client as an `HttpRequestException` (`InvalidResponse`), with the error note, and leaves the effect `unknown`.
+- `RewriteAsync` turns every other exception of the rewrite into a defect.
+
+Python's reference behavior was measured first:
+- A streamed inner transport serving corrupt gzip gives `DecodingError` in both arms, the `model_error` note and exposure `unknown`, so `v3alpha1` is Not Exercised and `v1` passes.
+- `x-unknown` and `gzip, x-unknown` are rewritten, and the rewrite is applied.
+- Node's fetch rejects corrupt gzip with `TypeError: terminated` (`Z_DATA_ERROR`). It leaves an unknown coding as it is, but decodes nothing in `gzip, x-unknown`; ADR 0013 records that limit, as the adapter cannot tell.
+
+Evidence:
+- `truncate.json` and `content-filter.json` add ten cases each and `malformed-arguments.json` seven, for JSON and streams; a null `rewritten` ends as Infrastructure Error although the scenario swallows the exception. Among them is `item-type-array-added`, an array type in `response.output_item.added` only, which isolates the streamed hash.
+- The three harnesses compare a raw-text body after parsing it alike.
+- Results: Python 130, TypeScript `fetch` 242 and .NET adapters 265 pass.
+- With HEAD's `FaultHttpHandler.cs` and `ModelResponses.cs`, 32 .NET rewrite tests fail: 26 vector cases, zlib, the two unknown codings and the three bodies that do not decode. The cases that cut the JSON short, add a value after it or break its UTF-8 pass on both and guard the new reader.
+- Fourteen mutation controls were run by hand and caught, eleven C# and three TypeScript. The filter of every exception in `RewriteAsync` has no control: `Rewrite` wraps whatever reading throws, and `Canonical` reads what `Rewrite` read.
+- Wave3: the #48 commit left `Wave3ProbesDirectStopCancellationSyncSendSseUtf8GzipAndDeepJson` expecting Not Exercised. The quick gate does not run that suite, so `adapter-tests` failed in run [52545342985](https://github.com/yoichiozaki/perturb/actions/runs/52545342985); the test now expects Infrastructure Error.
+- Stale controls: the same run failed the Python and TypeScript mutation gates on three controls whose text #48 and #56 had changed (`engine.py`'s deferral exposure, `model.ts`'s domain order, `a2a.ts`'s offers). Each now matches its code and was caught by hand. A scan of the 1,039 controls that name a file found no other stale text.
+
+Next test: [#57](https://github.com/yoichiozaki/perturb/issues/57). `run` and `explore` into a folder that holds another command's results exit 2 before any arm runs. A semantic command refuses an ordinary folder and the reverse, and a sentinel file survives. Two harness searches into one folder leave no stale `stage-2`. A pytest test calling `perturb_report` twice keeps both reports.
 ### Progress on the 2.0 issues
 
-Done and pushed, each with tests that failed first in every affected runtime, negative controls, mutation controls and documents: [#47](https://github.com/yoichiozaki/perturb/issues/47) in `502e463`, [#49](https://github.com/yoichiozaki/perturb/issues/49) in `5fc112e`, [#50](https://github.com/yoichiozaki/perturb/issues/50) in `ec6091a` (closed by its commit), [#53](https://github.com/yoichiozaki/perturb/issues/53) in `93b339e`, [#51](https://github.com/yoichiozaki/perturb/issues/51) in `64d46e0`, [#52](https://github.com/yoichiozaki/perturb/issues/52) in `a7b1a1b`, [#54](https://github.com/yoichiozaki/perturb/issues/54) in `57bedcc`, [#48](https://github.com/yoichiozaki/perturb/issues/48) in `ba7f9bb`, and [#56](https://github.com/yoichiozaki/perturb/issues/56) in the commit that adds its section.
+Done and pushed, each with tests that failed first in every affected runtime, negative controls, mutation controls and documents: [#47](https://github.com/yoichiozaki/perturb/issues/47) in `502e463`, [#49](https://github.com/yoichiozaki/perturb/issues/49) in `5fc112e`, [#50](https://github.com/yoichiozaki/perturb/issues/50) in `ec6091a` (closed by its commit), [#53](https://github.com/yoichiozaki/perturb/issues/53) in `93b339e`, [#51](https://github.com/yoichiozaki/perturb/issues/51) in `64d46e0`, [#52](https://github.com/yoichiozaki/perturb/issues/52) in `a7b1a1b`, [#54](https://github.com/yoichiozaki/perturb/issues/54) in `57bedcc`, [#48](https://github.com/yoichiozaki/perturb/issues/48) in `ba7f9bb`, [#56](https://github.com/yoichiozaki/perturb/issues/56) in `768c022`, and [#55](https://github.com/yoichiozaki/perturb/issues/55) in the commit that adds its section.
 
 Waiting on CI before the issues close:
 - #46 and #47: push run [52507703430](https://github.com/yoichiozaki/perturb/actions/runs/52507703430) passed every job that ran. Its macOS jobs were cancelled because no hosted runner was acquired, and the rerun was cancelled by the next push without starting a job, so the next green push run, which holds their code, closes both.
 - #49 and #50: push run [52515891574](https://github.com/yoichiozaki/perturb/actions/runs/52515891574) of `ec6091a` failed `conformance/compare.py` on every system. `verify_facts` still asserted that `experiments/stock/hold.json` with the fixed agent is incomplete; with #50 it passes (45 passed, 10 ineffective). The assertion now expects `passed`, `ineffective` candidates and `verify-search` exit 0, and `verify_facts` passed alone. #50 was reopened until a push run passes. Every other job of that run passed, and its Website run passed.
 - #53: close it when a push run that holds `93b339e` passes. Run 52523242117 holds it; its `mutations-dotnet` shards failed for the missing scratch files above, fixed with #51.
+- #48, #56 and the TypeScript first waves: push run [52545342985](https://github.com/yoichiozaki/perturb/actions/runs/52545342985) of `04dbc7b` failed `adapter-tests` on the stale Wave3 expectation and the Python and TypeScript mutation gates on three stale controls, all fixed with #55. Its C# mutation shards and `compare` passed on Windows and Linux; two macOS groups were cancelled.
 
-Remaining, in this order: milestone 1.18 continues with [#55](https://github.com/yoichiozaki/perturb/issues/55) and #57 to #70; then #71 to #96 (milestones 1.19 to 1.24). Each still needs the three runtimes, shared vectors where a record or command line shows the behavior, and a green hosted CI.
+Remaining, in this order: milestone 1.18 continues with #57 to #70; then #71 to #96 (milestones 1.19 to 1.24). Each still needs the three runtimes, shared vectors where a record or command line shows the behavior, and a green hosted CI.
 
-Next: #55.
+Next: #57.
 
 ## Qualification speed
 

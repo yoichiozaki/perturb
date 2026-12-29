@@ -253,6 +253,77 @@ public sealed class AdapterTests
     private static void SameJson(JsonNode? expected, JsonNode? actual) =>
         Assert.True(JsonNode.DeepEquals(expected, actual), actual?.ToJsonString());
 
+    // A body as Python's json.loads compares it, read here apart from the adapter: JSON with each repeated property's
+    // last value, members in any order, numbers by value and strings unit by unit, a lone surrogate included; events by
+    // their fields and their data so read; other text as it is. A case's string body or data is that text.
+    private static string Normal(string media, string content)
+    {
+        if (media == "application/json") return Canonical(content);
+        if (media != Stream) return content;
+        List<string> events = [];
+        foreach (var block in content.ReplaceLineEndings("\n").Split("\n\n"))
+        {
+            if (block.Trim().Length == 0) continue;
+            var fields = new SortedDictionary<string, string>(StringComparer.Ordinal);
+            List<string> data = [];
+            foreach (var line in block.Split('\n'))
+            {
+                var colon = line.IndexOf(':', StringComparison.Ordinal);
+                var field = colon < 0 ? line : line[..colon];
+                var value = colon < 0 ? "" : line[(colon + 1)..];
+                if (value.StartsWith(' ')) value = value[1..];
+                if (field == "data") data.Add(value);
+                else fields[field] = value;
+            }
+            var joined = string.Join('\n', data);
+            try { fields["data"] = Canonical(joined); }
+            catch (JsonException) { fields["data"] = "text " + joined; }
+            events.Add(string.Join('\n', fields.Select(f => f.Key + "=" + f.Value)));
+        }
+        return string.Join("\n\n", events);
+    }
+
+    private static string Canonical(string json)
+    {
+        var reader = new Utf8JsonReader(Encoding.UTF8.GetBytes(json));
+        reader.Read();
+        var text = Canonical(ref reader);
+        reader.Read();
+        return text;
+    }
+
+    private static string Canonical(ref Utf8JsonReader reader)
+    {
+        static string Chars(ref Utf8JsonReader reader)
+        {
+            var raw = Encoding.UTF8.GetString(reader.ValueSpan);
+            return reader.ValueIsEscaped ? System.Text.RegularExpressions.Regex.Unescape(raw) : raw;
+        }
+        static string Units(string text) => "\"" + string.Concat(text.Select(c => ((int)c).ToString("x4"))) + "\"";
+        switch (reader.TokenType)
+        {
+            case JsonTokenType.StartObject:
+                var members = new SortedDictionary<string, string>(StringComparer.Ordinal);
+                while (reader.Read() && reader.TokenType == JsonTokenType.PropertyName)
+                {
+                    var name = Chars(ref reader);
+                    reader.Read();
+                    members[name] = Canonical(ref reader);
+                }
+                return "{" + string.Join(",", members.Select(m => Units(m.Key) + ":" + m.Value)) + "}";
+            case JsonTokenType.StartArray:
+                List<string> items = [];
+                while (reader.Read() && reader.TokenType != JsonTokenType.EndArray) items.Add(Canonical(ref reader));
+                return "[" + string.Join(",", items) + "]";
+            case JsonTokenType.String:
+                return Units(Chars(ref reader));
+            case JsonTokenType.Number:
+                return reader.GetDouble().ToString("R", System.Globalization.CultureInfo.InvariantCulture);
+            default:
+                return Encoding.UTF8.GetString(reader.ValueSpan);
+        }
+    }
+
     [Theory]
     [MemberData(nameof(RewriteCases))]
     public async Task RewritingFaultsChangeEachResponseAsTheConformanceFilesSay(string kind, string name)
@@ -260,7 +331,8 @@ public sealed class AdapterTests
         var @case = Case(name, kind);
         var media = (string)@case["type"]!;
         var status = (int?)@case["status"] ?? 200;
-        var seen = new Dictionary<string, (int Status, JsonNode? Body)>();
+        var seen = new Dictionary<string, (int Status, string Body)>();
+        string Expected(string key) => Normal(media, Encode(media, @case[key]));
         Task<Run> Rewrite(string version) => Execute(Plan(version, new Fault("model", kind)),
             new() { ["model"] = OperationKind.Call }, async (trial, ct) =>
             {
@@ -269,31 +341,30 @@ public sealed class AdapterTests
                 {
                     using var response = await client.PostAsync(new Uri("https://offline.invalid" + (string)@case["path"]!),
                         new StringContent("{}"), ct);
-                    seen[trial.Arm] = ((int)response.StatusCode, Decode(media, await response.Content.ReadAsStringAsync(ct)));
+                    seen[trial.Arm] = ((int)response.StatusCode, Normal(media, await response.Content.ReadAsStringAsync(ct)));
                 }
-                // A framework may swallow the defect; the arm still ends as Infrastructure Error.
-                catch (InvalidOperationException) { }
+                // A framework may swallow whatever the client sees; a body the fault cannot rewrite still ends the arm
+                // as Infrastructure Error (#55).
+                catch (Exception) { }
                 return new Dictionary<string, int> { ["done"] = 1 };
             });
         var run = await Rewrite(Experiment.Version);
         Assert.Equal("Passed", run.Results[0].Outcome);
-        Assert.Equal(status, seen["control"].Status);
-        SameJson(@case["body"], seen["control"].Body);
+        Assert.Equal((status, Expected("body")), seen["control"]);
         if (@case["rewritten"] is null)
         {
             Assert.Equal("Infrastructure Error", run.Results[1].Outcome);
             return;
         }
         Assert.Equal("Passed", run.Results[1].Outcome);
-        Assert.Equal(status, seen["treatment"].Status);
-        SameJson(@case["rewritten"], seen["treatment"].Body);
+        Assert.Equal((status, Expected("rewritten")), seen["treatment"]);
         // v3alpha1 records whether the rewrite changed the response; one that changed nothing cannot pass, though v1
         // above passes it.
         seen.Clear();
         var treated = (await Rewrite(Experiment.V3)).Results[1];
         var exposure = (string)@case["exposure"]!;
         Assert.Equal(exposure, Assert.Single(treated.Events, e => e.Kind == "inject").Exposure);
-        SameJson(@case["rewritten"], seen["treatment"].Body);
+        Assert.Equal((status, Expected("rewritten")), seen["treatment"]);
         Assert.Equal(exposure == "applied" ? "Passed" : "Not Exercised", treated.Outcome);
         Assert.Equal(exposure == "applied" ? [] : ["unexposed-1"], treated.Issues);
     }
@@ -327,6 +398,140 @@ public sealed class AdapterTests
         // The real response passes untouched; the rewritten one has its own length and no encoding.
         Assert.Equal((1, 1), headers["control"]);
         Assert.Equal((0, 0), headers["treatment"]);
+    }
+
+    // deflate is the zlib format (RFC 9110, section 8.4.1.2), and some servers send raw deflate; httpx reads both, and
+    // so does the handler before it rewrites. Like httpx, it leaves a coding it does not know as it is (#55).
+    [Theory]
+    [InlineData("gzip")]
+    [InlineData("zlib")]
+    [InlineData("raw")]
+    [InlineData("unknown")]
+    [InlineData("gzip, unknown")]
+    public async Task RewritingFaultsReadEachEncodingOfTheRealBody(string format)
+    {
+        var json = Encoding.UTF8.GetBytes("""{"choices":[{"message":{"role":"assistant","content":"abcd"},"finish_reason":"stop"}]}""");
+        byte[] Compressed(Func<Stream, Stream> encoder)
+        {
+            using var ms = new MemoryStream();
+            using (var stream = encoder(ms)) stream.Write(json);
+            return ms.ToArray();
+        }
+        byte[] compressed = format switch
+        {
+            "gzip" or "gzip, unknown" => Compressed(s =>
+                new System.IO.Compression.GZipStream(s, System.IO.Compression.CompressionMode.Compress, true)),
+            "zlib" => Compressed(s =>
+                new System.IO.Compression.ZLibStream(s, System.IO.Compression.CompressionMode.Compress, true)),
+            "raw" => Compressed(s =>
+                new System.IO.Compression.DeflateStream(s, System.IO.Compression.CompressionMode.Compress, true)),
+            _ => json,
+        };
+        string? rewritten = null;
+        var run = await Execute(Plan(new Fault("model", "truncate")), new() { ["model"] = OperationKind.Call },
+            async (trial, ct) =>
+            {
+                using var client = new HttpClient(new FaultHttpHandler(trial, new FixedHandler(_ =>
+                {
+                    var content = new ByteArrayContent(compressed);
+                    content.Headers.ContentType = new System.Net.Http.Headers.MediaTypeHeaderValue("application/json");
+                    foreach (var coding in format switch
+                    {
+                        "gzip" => ["gzip"],
+                        "unknown" => ["x-unknown"],
+                        "gzip, unknown" => ["gzip", "x-unknown"],
+                        _ => new[] { "deflate" },
+                    })
+                        content.Headers.ContentEncoding.Add(coding);
+                    return new HttpResponseMessage(HttpStatusCode.OK) { Content = content };
+                })));
+                using var response = await client.PostAsync("https://offline.invalid/v1/chat/completions",
+                    new StringContent("{}"), ct);
+                if (trial.Arm == "treatment") rewritten = await response.Content.ReadAsStringAsync(ct);
+                return new Dictionary<string, int> { ["done"] = 1 };
+            });
+        Assert.Equal("passed", run.Verdict);
+        Assert.Equal(
+            Canonical("""{"choices":[{"message":{"role":"assistant","content":"ab"},"finish_reason":"length"}]}"""),
+            Canonical(rewritten!));
+    }
+
+    // A body that json.loads refuses ends the arm in Python and TypeScript whatever reading it raises, and so in .NET,
+    // though the host swallows whatever the client sees (#55).
+    [Theory]
+    [InlineData("cut")]
+    [InlineData("trailing")]
+    [InlineData("utf-8")]
+    public async Task RewritingFaultsEndTheArmOnABodyThatJsonLoadsRefuses(string flaw)
+    {
+        const string whole = """{"choices":[{"message":{"role":"assistant","content":"abcd"},"finish_reason":"stop"}]}""";
+        byte[] body = flaw switch
+        {
+            "cut" => Encoding.UTF8.GetBytes(whole[..^3]),
+            "trailing" => Encoding.UTF8.GetBytes(whole + " {}"),
+            _ => [.. Encoding.UTF8.GetBytes(whole[..^4]), 0xFF, .. Encoding.UTF8.GetBytes("}]}")],
+        };
+        var run = await Execute(Plan(new Fault("model", "truncate")), new() { ["model"] = OperationKind.Call },
+            async (trial, ct) =>
+            {
+                using var client = new HttpClient(new FaultHttpHandler(trial, new FixedHandler(_ =>
+                {
+                    var content = new ByteArrayContent(body);
+                    content.Headers.ContentType = new System.Net.Http.Headers.MediaTypeHeaderValue("application/json");
+                    return new HttpResponseMessage(HttpStatusCode.OK) { Content = content };
+                })));
+                try
+                {
+                    using var response = await client.PostAsync("https://offline.invalid/v1/chat/completions",
+                        new StringContent("{}"), ct);
+                }
+                catch (Exception) { }
+                return new Dictionary<string, int> { ["done"] = 1 };
+            });
+        Assert.Equal(["Passed", "Infrastructure Error"], run.Results.Select(r => r.Outcome));
+        Assert.StartsWith("Fault kind 'truncate' cannot rewrite this response:", run.Results[1].Error!.Message);
+    }
+
+    // A body that does not decode is the provider's failure, as one that does not arrive is: httpx raises its
+    // DecodingError and fetch its TypeError to the client, the error is noted and nobody knows what the rewrite would
+    // have done. BrotliStream throws InvalidOperationException, not InvalidDataException (#55).
+    [Theory]
+    [InlineData("gzip")]
+    [InlineData("deflate")]
+    [InlineData("br")]
+    public async Task RewritingFaultsLeaveABodyThatDoesNotDecodeToTheClient(string coding)
+    {
+        var errors = new Dictionary<string, Exception>();
+        Task<Run> Serve(string version) => Execute(Plan(version, new Fault("model", "truncate")),
+            new() { ["model"] = OperationKind.Call }, async (trial, ct) =>
+            {
+                using var client = new HttpClient(new FaultHttpHandler(trial, new FixedHandler(_ =>
+                {
+                    var content = new ByteArrayContent([0xFF, 0xFF, 0xFF, 0xFF]);
+                    content.Headers.ContentType = new System.Net.Http.Headers.MediaTypeHeaderValue("application/json");
+                    content.Headers.ContentEncoding.Add(coding);
+                    return new HttpResponseMessage(HttpStatusCode.OK) { Content = content };
+                }), errorNote: "model_error"));
+                try
+                {
+                    using var response = await client.PostAsync("https://offline.invalid/v1/chat/completions",
+                        new StringContent("{}"), ct);
+                }
+                catch (Exception e)
+                {
+                    errors[trial.Arm] = e;
+                }
+                return new Dictionary<string, int> { ["done"] = 1 };
+            });
+        var run = await Serve(Experiment.Version);
+        Assert.Equal(["Passed", "Passed"], run.Results.Select(r => r.Outcome));
+        var error = Assert.IsType<HttpRequestException>(Assert.Single(errors).Value);
+        Assert.Equal(HttpRequestError.InvalidResponse, error.HttpRequestError);
+        Assert.Equal(["call", "inject", "note"], run.Results[1].Events.Select(e => e.Kind));
+        var treated = (await Serve(Experiment.V3)).Results[1];
+        Assert.Equal("unknown", Assert.Single(treated.Events, e => e.Kind == "inject").Exposure);
+        Assert.Equal("Not Exercised", treated.Outcome);
+        Assert.Equal(["unexposed-1"], treated.Issues);
     }
 
     // What swap_subject makes of each answer, JSON or streamed; the Python adapter tests read the same file. Its deepest
@@ -1609,7 +1814,8 @@ public sealed class AdapterTests
         Assert.True(rethrewOutsideLoop);
         Assert.Equal("Aborted", stopRun.Results[0].Outcome);
 
-        // 2. Per-request cancellation stops delay+fail instead of returning synthetic HTTP 500.
+        // 2. Per-request cancellation stops delay+fail instead of returning synthetic HTTP 500, and the fail the call still
+        // owed ends the arm as Infrastructure Error, as conformance/cancellation.json says (#48).
         var cancelRun = await Execute(
             Experiment.Create("cancel", "adapters", "Per-request cancellation wins.",
                 [new Fault("model", "delay", Ms: 5000), new Fault("model", "fail")],
@@ -1632,8 +1838,9 @@ public sealed class AdapterTests
                     return new Dictionary<string, int> { ["done"] = 1 };
                 }
             });
-        Assert.Equal("Not Exercised", cancelRun.Results[1].Outcome);
-        Assert.Equal(1, cancelRun.Results[1].Metrics["done"]);
+        Assert.Equal("Infrastructure Error", cancelRun.Results[1].Outcome);
+        Assert.Equal(["call model", "inject delay"],
+            cancelRun.Results[1].Events.Select(e => e.Kind + " " + e.Name));
 
         // 3. Synchronous HttpClient.Send fails closed on FaultHttpHandler, McpWireHandler, and A2AWireHandler.
         foreach (string which in new[] { "http", "mcp", "a2a" })

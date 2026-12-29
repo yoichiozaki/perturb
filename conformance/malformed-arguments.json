@@ -1,5 +1,5 @@
 {
-  "about": "What the malformed_arguments fault of FaultTransport and FaultHttpHandler makes of a real model response. Both adapter test suites serve each body, apply the fault, and compare the result with 'rewritten' after parsing: JSON for application/json, server-sent events for text/event-stream, text otherwise. A null 'rewritten' means the arm ends as Infrastructure Error.",
+  "about": "What the malformed_arguments fault of FaultTransport, FaultHttpHandler and faultFetch makes of a real model response. The adapter test suites of Python, .NET and TypeScript serve each body, apply the fault, and compare the result with 'rewritten' after parsing both: JSON for application/json, server-sent events for text/event-stream, text otherwise. A body, event data or 'rewritten' given as a string is sent or compared as that text, so that a case can hold what a parsed value cannot: a repeated property, a number written 1.0, or a lone surrogate. Parsing reads JSON as Python's json.loads does: a repeated property counts with its last value, numbers by value, and a lone surrogate is kept (#55). A null 'rewritten' means the arm ends as Infrastructure Error, even when the host swallows the exception.",
   "kind": "malformed_arguments",
   "cases": [
     {
@@ -915,6 +915,387 @@
       "type": "text/html",
       "body": "<html>gateway</html>",
       "rewritten": null
+    },
+    {
+      "name": "repeated-property",
+      "about": "A repeated property counts with its last value in the place of its first: the last list of choices holds the call whose arguments are halved.",
+      "path": "/v1/chat/completions",
+      "type": "application/json",
+      "body": "{\"id\": \"c\", \"object\": \"chat.completion\", \"created\": 0, \"model\": \"m\", \"choices\": [{\"index\": 0, \"finish_reason\": \"stop\", \"message\": {\"role\": \"assistant\", \"content\": \"first answer\"}}], \"choices\": [{\"index\": 0, \"finish_reason\": \"tool_calls\", \"message\": {\"role\": \"assistant\", \"content\": null, \"tool_calls\": [{\"id\": \"call_1\", \"type\": \"function\", \"function\": {\"name\": \"lookup\", \"arguments\": \"{\\\"order\\\": 7}\"}}]}}]}",
+      "rewritten": {
+        "id": "c",
+        "object": "chat.completion",
+        "created": 0,
+        "model": "m",
+        "choices": [
+          {
+            "index": 0,
+            "finish_reason": "tool_calls",
+            "message": {
+              "role": "assistant",
+              "content": null,
+              "tool_calls": [
+                {
+                  "id": "call_1",
+                  "type": "function",
+                  "function": {
+                    "name": "lookup",
+                    "arguments": "{\"orde"
+                  }
+                }
+              ]
+            }
+          }
+        ]
+      },
+      "exposure": "applied"
+    },
+    {
+      "name": "repeated-property-stream",
+      "about": "In a stream too, a chunk's repeated property counts with its last value.",
+      "path": "/v1/chat/completions",
+      "type": "text/event-stream",
+      "body": [
+        {
+          "data": "{\"id\": \"c\", \"object\": \"chat.completion.chunk\", \"created\": 0, \"model\": \"m\", \"choices\": [{\"index\": 0, \"delta\": {\"role\": \"assistant\", \"content\": \"first\"}, \"finish_reason\": null}], \"choices\": [{\"index\": 0, \"delta\": {\"role\": \"assistant\", \"tool_calls\": [{\"index\": 0, \"id\": \"call_1\", \"type\": \"function\", \"function\": {\"name\": \"lookup\", \"arguments\": \"{\\\"order\\\": 7}\"}}]}, \"finish_reason\": null}]}"
+        },
+        {
+          "data": {
+            "id": "c",
+            "object": "chat.completion.chunk",
+            "created": 0,
+            "model": "m",
+            "choices": [
+              {
+                "index": 0,
+                "delta": {},
+                "finish_reason": "tool_calls"
+              }
+            ]
+          }
+        },
+        {
+          "data": "[DONE]"
+        }
+      ],
+      "rewritten": [
+        {
+          "data": {
+            "id": "c",
+            "object": "chat.completion.chunk",
+            "created": 0,
+            "model": "m",
+            "choices": [
+              {
+                "index": 0,
+                "delta": {
+                  "role": "assistant",
+                  "tool_calls": [
+                    {
+                      "index": 0,
+                      "id": "call_1",
+                      "type": "function",
+                      "function": {
+                        "name": "lookup",
+                        "arguments": "{\"orde"
+                      }
+                    }
+                  ]
+                },
+                "finish_reason": null
+              }
+            ]
+          }
+        },
+        {
+          "data": {
+            "id": "c",
+            "object": "chat.completion.chunk",
+            "created": 0,
+            "model": "m",
+            "choices": [
+              {
+                "index": 0,
+                "delta": {},
+                "finish_reason": "tool_calls"
+              }
+            ]
+          }
+        },
+        {
+          "data": "[DONE]"
+        }
+      ],
+      "exposure": "applied"
+    },
+    {
+      "name": "surrogate-elsewhere",
+      "about": "A lone surrogate in a field the rewrite does not read passes through, as Python and JavaScript read and write it.",
+      "path": "/v1/chat/completions",
+      "type": "application/json",
+      "body": "{\"id\": \"\\ud800\", \"object\": \"chat.completion\", \"created\": 0, \"model\": \"m\", \"choices\": [{\"index\": 0, \"finish_reason\": \"tool_calls\", \"message\": {\"role\": \"assistant\", \"content\": null, \"tool_calls\": [{\"id\": \"call_1\", \"type\": \"function\", \"function\": {\"name\": \"lookup\", \"arguments\": \"{\\\"order\\\": 7}\"}}]}}]}",
+      "rewritten": "{\"id\": \"\\ud800\", \"object\": \"chat.completion\", \"created\": 0, \"model\": \"m\", \"choices\": [{\"index\": 0, \"finish_reason\": \"tool_calls\", \"message\": {\"role\": \"assistant\", \"content\": null, \"tool_calls\": [{\"id\": \"call_1\", \"type\": \"function\", \"function\": {\"name\": \"lookup\", \"arguments\": \"{\\\"orde\"}}]}}]}",
+      "exposure": "applied"
+    },
+    {
+      "name": "surrogate-elsewhere-stream",
+      "about": "A lone surrogate in a chunk's id passes through.",
+      "path": "/v1/chat/completions",
+      "type": "text/event-stream",
+      "body": [
+        {
+          "data": "{\"id\": \"\\udc00\", \"object\": \"chat.completion.chunk\", \"created\": 0, \"model\": \"m\", \"choices\": [{\"index\": 0, \"delta\": {\"role\": \"assistant\", \"tool_calls\": [{\"index\": 0, \"id\": \"call_1\", \"type\": \"function\", \"function\": {\"name\": \"lookup\", \"arguments\": \"{\\\"order\\\": 7}\"}}]}, \"finish_reason\": null}]}"
+        },
+        {
+          "data": {
+            "id": "c",
+            "object": "chat.completion.chunk",
+            "created": 0,
+            "model": "m",
+            "choices": [
+              {
+                "index": 0,
+                "delta": {},
+                "finish_reason": "tool_calls"
+              }
+            ]
+          }
+        },
+        {
+          "data": "[DONE]"
+        }
+      ],
+      "rewritten": [
+        {
+          "data": "{\"id\": \"\\udc00\", \"object\": \"chat.completion.chunk\", \"created\": 0, \"model\": \"m\", \"choices\": [{\"index\": 0, \"delta\": {\"role\": \"assistant\", \"tool_calls\": [{\"index\": 0, \"id\": \"call_1\", \"type\": \"function\", \"function\": {\"name\": \"lookup\", \"arguments\": \"{\\\"orde\"}}]}, \"finish_reason\": null}]}"
+        },
+        {
+          "data": {
+            "id": "c",
+            "object": "chat.completion.chunk",
+            "created": 0,
+            "model": "m",
+            "choices": [
+              {
+                "index": 0,
+                "delta": {},
+                "finish_reason": "tool_calls"
+              }
+            ]
+          }
+        },
+        {
+          "data": "[DONE]"
+        }
+      ],
+      "exposure": "applied"
+    },
+    {
+      "name": "index-1.0",
+      "about": "Tool call indexes compare by value: 1 and 1.0 are one call, whose argument deltas are halved together.",
+      "path": "/v1/chat/completions",
+      "type": "text/event-stream",
+      "body": [
+        {
+          "data": "{\"id\": \"c\", \"object\": \"chat.completion.chunk\", \"created\": 0, \"model\": \"m\", \"choices\": [{\"index\": 0, \"delta\": {\"role\": \"assistant\", \"tool_calls\": [{\"index\": 1, \"id\": \"call_1\", \"type\": \"function\", \"function\": {\"name\": \"lookup\", \"arguments\": \"{\\\"order\\\"\"}}]}, \"finish_reason\": null}]}"
+        },
+        {
+          "data": "{\"id\": \"c\", \"object\": \"chat.completion.chunk\", \"created\": 0, \"model\": \"m\", \"choices\": [{\"index\": 0, \"delta\": {\"tool_calls\": [{\"index\": 1.0, \"function\": {\"arguments\": \": 7}\"}}]}, \"finish_reason\": null}]}"
+        },
+        {
+          "data": {
+            "id": "c",
+            "object": "chat.completion.chunk",
+            "created": 0,
+            "model": "m",
+            "choices": [
+              {
+                "index": 0,
+                "delta": {},
+                "finish_reason": "tool_calls"
+              }
+            ]
+          }
+        },
+        {
+          "data": "[DONE]"
+        }
+      ],
+      "rewritten": [
+        {
+          "data": {
+            "id": "c",
+            "object": "chat.completion.chunk",
+            "created": 0,
+            "model": "m",
+            "choices": [
+              {
+                "index": 0,
+                "delta": {
+                  "role": "assistant",
+                  "tool_calls": [
+                    {
+                      "index": 1,
+                      "id": "call_1",
+                      "type": "function",
+                      "function": {
+                        "name": "lookup",
+                        "arguments": "{\"orde"
+                      }
+                    }
+                  ]
+                },
+                "finish_reason": null
+              }
+            ]
+          }
+        },
+        {
+          "data": {
+            "id": "c",
+            "object": "chat.completion.chunk",
+            "created": 0,
+            "model": "m",
+            "choices": [
+              {
+                "index": 0,
+                "delta": {
+                  "tool_calls": [
+                    {
+                      "index": 1.0,
+                      "function": {
+                        "arguments": ""
+                      }
+                    }
+                  ]
+                },
+                "finish_reason": null
+              }
+            ]
+          }
+        },
+        {
+          "data": {
+            "id": "c",
+            "object": "chat.completion.chunk",
+            "created": 0,
+            "model": "m",
+            "choices": [
+              {
+                "index": 0,
+                "delta": {},
+                "finish_reason": "tool_calls"
+              }
+            ]
+          }
+        },
+        {
+          "data": "[DONE]"
+        }
+      ],
+      "exposure": "applied"
+    },
+    {
+      "name": "array-index",
+      "about": "An array where the API writes a tool call index cannot be a dict key in Python: the body is not the API's result.",
+      "path": "/v1/chat/completions",
+      "type": "text/event-stream",
+      "body": [
+        {
+          "data": {
+            "id": "c",
+            "object": "chat.completion.chunk",
+            "created": 0,
+            "model": "m",
+            "choices": [
+              {
+                "index": 0,
+                "delta": {
+                  "role": "assistant",
+                  "tool_calls": [
+                    {
+                      "index": [
+                        0
+                      ],
+                      "id": "call_1",
+                      "type": "function",
+                      "function": {
+                        "name": "lookup",
+                        "arguments": "{\"order\": 7}"
+                      }
+                    }
+                  ]
+                },
+                "finish_reason": null
+              }
+            ]
+          }
+        },
+        {
+          "data": {
+            "id": "c",
+            "object": "chat.completion.chunk",
+            "created": 0,
+            "model": "m",
+            "choices": [
+              {
+                "index": 0,
+                "delta": {},
+                "finish_reason": "tool_calls"
+              }
+            ]
+          }
+        },
+        {
+          "data": "[DONE]"
+        }
+      ],
+      "rewritten": null
+    },
+    {
+      "name": "item-type-array",
+      "about": "An item whose type is an array is not a function call and is kept; the function call's arguments are halved.",
+      "path": "/v1/responses",
+      "type": "application/json",
+      "body": {
+        "id": "r",
+        "object": "response",
+        "status": "completed",
+        "output": [
+          {
+            "type": [],
+            "id": "x"
+          },
+          {
+            "type": "function_call",
+            "id": "f",
+            "call_id": "call_1",
+            "name": "lookup",
+            "arguments": "{\"order\": 7}",
+            "status": "completed"
+          }
+        ]
+      },
+      "rewritten": {
+        "id": "r",
+        "object": "response",
+        "status": "completed",
+        "output": [
+          {
+            "type": [],
+            "id": "x"
+          },
+          {
+            "type": "function_call",
+            "id": "f",
+            "call_id": "call_1",
+            "name": "lookup",
+            "arguments": "{\"orde",
+            "status": "completed"
+          }
+        ]
+      },
+      "exposure": "applied"
     }
   ]
 }

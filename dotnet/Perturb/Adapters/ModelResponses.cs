@@ -1,4 +1,6 @@
 using System.Collections.Frozen;
+using System.Globalization;
+using System.Numerics;
 using System.Text;
 using System.Text.Json;
 using System.Text.Json.Nodes;
@@ -125,7 +127,7 @@ internal static class ModelResponses
                 {
                     var fixture = Fixture(StrictUtf8.GetString(body));
                     proposal.Apply(Proposals(fixture, api));
-                    return Encoding.UTF8.GetBytes(fixture.ToJsonString());
+                    return Encoding.UTF8.GetBytes(Write(fixture));
                 }
                 if (media == "text/event-stream")
                 {
@@ -139,7 +141,7 @@ internal static class ModelResponses
             }
             if (media == "application/json")
             {
-                var document = Object(JsonNode.Parse(body));
+                var document = Object(Read(Json(body)));
                 var rewritten = (api == Chat, stop) switch
                 {
                     (true, { } s) => Completion(document, s),
@@ -147,7 +149,7 @@ internal static class ModelResponses
                     (false, { } s) => Response(document, s),
                     (false, null) => MalformedResponse(document),
                 };
-                return Encoding.UTF8.GetBytes(rewritten.ToJsonString());
+                return Encoding.UTF8.GetBytes(Write(rewritten));
             }
             if (media == "text/event-stream")
             {
@@ -176,11 +178,223 @@ internal static class ModelResponses
     /// </summary>
     internal static byte[] Canonical(string? mediaType, byte[] body) =>
         (mediaType ?? "").Trim().ToLowerInvariant() == "application/json"
-            ? Encoding.UTF8.GetBytes(Object(JsonNode.Parse(body)).ToJsonString())
+            ? Encoding.UTF8.GetBytes(Write(Object(Read(Json(body)))))
             : Encoding.UTF8.GetBytes(string.Concat(Split(StrictUtf8.GetString(body)).Select(text => new Block(text) + "\n\n")));
 
     private static JsonObject Object(JsonNode? node) =>
         node as JsonObject ?? throw new FormatException("the body is not a JSON object");
+
+    // A JSON body as text: UTF-8, without the byte order mark that Python's json.loads and JavaScript's TextDecoder
+    // drop.
+    private static string Json(byte[] body)
+    {
+        var text = StrictUtf8.GetString(body);
+        return text.StartsWith('\uFEFF') ? text[1..] : text;
+    }
+
+    // A model body as Python's json.loads and JavaScript's JSON.parse read it (#55): each repeated property's last value
+    // in the place of its first, every string and name as written, a lone surrogate included, and every number with
+    // its text. A node that System.Text.Json parses keeps every repetition and throws when enumerated, and its strings
+    // throw on a lone surrogate.
+    internal static JsonNode? Read(string json)
+    {
+        var reader = new Utf8JsonReader(Encoding.UTF8.GetBytes(json));
+        reader.Read();
+        var value = Value(ref reader);
+        // The reader refuses anything after the value.
+        reader.Read();
+        return value;
+    }
+
+    private static JsonNode? Value(ref Utf8JsonReader reader)
+    {
+        switch (reader.TokenType)
+        {
+            case JsonTokenType.StartObject:
+                var members = new JsonObject();
+                while (reader.Read() && reader.TokenType == JsonTokenType.PropertyName)
+                {
+                    var name = Unescaped(ref reader);
+                    reader.Read();
+                    members[name] = Value(ref reader);
+                }
+                return members;
+            case JsonTokenType.StartArray:
+                var items = new JsonArray();
+                while (reader.Read() && reader.TokenType != JsonTokenType.EndArray) items.Add(Value(ref reader));
+                return items;
+            case JsonTokenType.String:
+                return JsonValue.Create(Unescaped(ref reader));
+            case JsonTokenType.Number:
+                return JsonValue.Create(JsonElement.Parse(reader.ValueSpan));
+            case JsonTokenType.True or JsonTokenType.False:
+                return JsonValue.Create(reader.TokenType == JsonTokenType.True);
+            case JsonTokenType.Null:
+                return null;
+            default:
+                throw new FormatException("Expected a JSON value.");
+        }
+    }
+
+    // A string or name as written, its escapes resolved one UTF-16 unit each; the reader has checked them.
+    private static string Unescaped(ref Utf8JsonReader reader)
+    {
+        var raw = Encoding.UTF8.GetString(reader.ValueSpan);
+        if (!reader.ValueIsEscaped) return raw;
+        var text = new StringBuilder(raw.Length);
+        for (var i = 0; i < raw.Length; i++)
+        {
+            if (raw[i] != '\\')
+            {
+                text.Append(raw[i]);
+                continue;
+            }
+            switch (raw[++i])
+            {
+                case 'b': text.Append('\b'); break;
+                case 'f': text.Append('\f'); break;
+                case 'n': text.Append('\n'); break;
+                case 'r': text.Append('\r'); break;
+                case 't': text.Append('\t'); break;
+                case 'u':
+                    text.Append((char)ushort.Parse(raw.AsSpan(i + 1, 4), NumberStyles.AllowHexSpecifier,
+                        CultureInfo.InvariantCulture));
+                    i += 4;
+                    break;
+                default: text.Append(raw[i]); break;
+            }
+        }
+        return text.ToString();
+    }
+
+    // JSON text as Python's json.dumps writes it, every character outside printable ASCII escaped, so that a lone
+    // surrogate, which System.Text.Json cannot write, is written as Python and JavaScript write it. Numbers keep their
+    // text.
+    internal static string Write(JsonNode? node)
+    {
+        var text = new StringBuilder();
+        Write(node, text);
+        return text.ToString();
+    }
+
+    private static void Write(JsonNode? node, StringBuilder text)
+    {
+        switch (node)
+        {
+            case null:
+                text.Append("null");
+                break;
+            case JsonObject members:
+                text.Append('{');
+                var first = true;
+                foreach (var (name, value) in members)
+                {
+                    if (!first) text.Append(',');
+                    first = false;
+                    Quote(name, text);
+                    text.Append(':');
+                    Write(value, text);
+                }
+                text.Append('}');
+                break;
+            case JsonArray items:
+                text.Append('[');
+                for (var i = 0; i < items.Count; i++)
+                {
+                    if (i > 0) text.Append(',');
+                    Write(items[i], text);
+                }
+                text.Append(']');
+                break;
+            case JsonValue value when value.GetValueKind() == JsonValueKind.String:
+                Quote(value.GetValue<string>(), text);
+                break;
+            default:
+                text.Append(node.ToJsonString());
+                break;
+        }
+    }
+
+    private static void Quote(string value, StringBuilder text)
+    {
+        text.Append('"');
+        foreach (var c in value)
+            switch (c)
+            {
+                case '"': text.Append("\\\""); break;
+                case '\\': text.Append("\\\\"); break;
+                case '\n': text.Append("\\n"); break;
+                case '\r': text.Append("\\r"); break;
+                case '\t': text.Append("\\t"); break;
+                case '\b': text.Append("\\b"); break;
+                case '\f': text.Append("\\f"); break;
+                default:
+                    if (c is < ' ' or > '~')
+                        text.Append("\\u").Append(((int)c).ToString("x4", CultureInfo.InvariantCulture));
+                    else text.Append(c);
+                    break;
+            }
+        text.Append('"');
+    }
+
+    // A value as Python compares it as a dict key or set member: numbers by value, so 1, 1.0 and true are one key, and
+    // null is its own. An object or an array is no value the API writes there, and Python cannot hash it, so the body
+    // is not the API's result.
+    private static string Key(JsonNode? node) => node switch
+    {
+        null => "null",
+        JsonObject or JsonArray => throw new FormatException("an object or array stands where the API writes a value"),
+        _ => node.GetValueKind() switch
+        {
+            JsonValueKind.True => "int 1",
+            JsonValueKind.False => "int 0",
+            JsonValueKind.String => "str " + node.GetValue<string>(),
+            _ => Number(node.ToJsonString()),
+        },
+    };
+
+    // The key of a tuple of values, as Python hashes one: each of them must be hashable.
+    private static string Keys(params JsonNode?[] values) =>
+        string.Concat(values.Select(Key).Select(key => key.Length.ToString(CultureInfo.InvariantCulture) + ":" + key));
+
+    private static string Number(string text)
+    {
+        if (Integer(text) is { } exact) return "int " + exact.ToString(CultureInfo.InvariantCulture);
+        var value = double.Parse(text, NumberStyles.Float, CultureInfo.InvariantCulture);
+        return double.IsInteger(value)
+            ? "int " + new BigInteger(value).ToString(CultureInfo.InvariantCulture)
+            : "float " + value.ToString("R", CultureInfo.InvariantCulture);
+    }
+
+    private static BigInteger? Integer(string text) => text.AsSpan().IndexOfAny('.', 'e', 'E') < 0
+        ? BigInteger.Parse(text, NumberStyles.AllowLeadingSign, CultureInfo.InvariantCulture)
+        : null;
+
+    // An integer as Python's isinstance(value, int) sees it, booleans included, exactly.
+    private static BigInteger? Integral(JsonNode? node) => node is JsonValue value
+        ? value.GetValueKind() switch
+        {
+            JsonValueKind.True => BigInteger.One,
+            JsonValueKind.False => BigInteger.Zero,
+            JsonValueKind.Number => Integer(value.ToJsonString()),
+            _ => null,
+        }
+        : null;
+
+    // An integer written back exactly, as Python writes its integers.
+    private static JsonNode Written(BigInteger value) =>
+        JsonValue.Create(JsonElement.Parse(value.ToString(CultureInfo.InvariantCulture)))!;
+
+    // Python's holder.get("index", 0): the index, null when it is null, and 0 when it is absent.
+    private static JsonNode? IndexOf(JsonObject holder) =>
+        holder.TryGetPropertyValue("index", out var index) ? index : JsonValue.Create(0);
+
+    // Whether a Responses item asks the client to run a tool, its type hashed as Python's set test hashes it.
+    private static bool IsCall(JsonNode? type)
+    {
+        Key(type);
+        return Text(type) is { } kind && Calls.Contains(kind);
+    }
 
     private static int CodePoints(string text)
     {
@@ -227,8 +441,7 @@ internal static class ModelResponses
     private static JsonObject Response(JsonObject document, Stop stop)
     {
         if (document["output"] is not JsonArray output) throw new FormatException("a Responses result has output");
-        var items = output.Select(Object).Where(item => Text(item["type"]) is not { } type || !Calls.Contains(type))
-            .ToList();
+        var items = output.Select(Object).Where(item => !IsCall(item["type"])).ToList();
         var budget = stop.Keep(items.Where(IsMessage).SelectMany(Parts).Select(part => Text(part["text"])!));
         foreach (var item in items.Where(IsMessage))
         {
@@ -271,9 +484,9 @@ internal static class ModelResponses
                 .Select(line => line[5..]).Select(value => value.StartsWith(' ') ? value[1..] : value));
             try
             {
-                Data = JsonNode.Parse(data) as JsonObject;
+                Data = ModelResponses.Read(data) as JsonObject;
             }
-            catch (JsonException)
+            catch (Exception e) when (e is JsonException or FormatException)
             {
                 Data = null;
             }
@@ -305,7 +518,7 @@ internal static class ModelResponses
                 if (line.StartsWith("data:", StringComparison.Ordinal))
                 {
                     if (!lines.Any(kept => kept.StartsWith("data:", StringComparison.Ordinal)))
-                        lines.Add("data: " + Data.ToJsonString());
+                        lines.Add("data: " + Write(Data));
                 }
                 else if (line.StartsWith("event:", StringComparison.Ordinal) && line[6..].Trim() == Type)
                     lines.Add("event: " + Text(Data["type"]));
@@ -577,34 +790,31 @@ internal static class ModelResponses
 
     private static JsonObject Delta(JsonObject choice) => choice["delta"] as JsonObject ?? new JsonObject();
 
-    // A choice's index as written, so that 0 and an absent index are one choice, as in Python. An object or an array
-    // is no index the API writes, and Python cannot key a choice by it: the body is not the API's result.
-    private static string Index(JsonObject choice) => choice["index"] is JsonObject or JsonArray
-        ? throw new FormatException("a choice index is a number")
-        : choice["index"]?.ToJsonString() ?? "0";
-
     // Chat Completions chunks: the kept part of each choice's deltas, then the stop.
     private static void Chunks(List<Block> blocks, Stop stop)
     {
         if (!blocks.Any(b => b.Data?["choices"] is JsonArray))
             throw new FormatException("a Chat Completions stream has choices");
+        // A choice is keyed by its index as Python keys it: 0 when absent, and 1, 1.0 and true one choice.
         Dictionary<string, List<string>> texts = [];
         foreach (var choice in blocks.SelectMany(Choices))
             if (Text(Delta(choice)["content"]) is { } content)
             {
-                var index = Index(choice);
+                var index = Key(IndexOf(choice));
                 if (!texts.TryGetValue(index, out var parts)) texts[index] = parts = [];
                 parts.Add(content);
             }
         var budget = texts.ToDictionary(pair => pair.Key, pair => stop.Keep(pair.Value));
-        // The choices that have not stated a finish reason, in the order they appeared.
+        // The choices that have not stated a finish reason, in the order they appeared, each with its index as first
+        // written.
         List<(string Key, JsonNode? Index)> open = [];
         JsonObject? last = null;
         foreach (var block in blocks)
             foreach (var choice in Choices(block))
             {
-                var index = Index(choice);
-                if (!open.Exists(o => o.Key == index)) open.Add((index, choice["index"]));
+                var written = IndexOf(choice);
+                var index = Key(written);
+                if (!open.Exists(o => o.Key == index)) open.Add((index, written));
                 var delta = Delta(choice);
                 if (Text(delta["content"]) is { } content)
                 {
@@ -627,12 +837,12 @@ internal static class ModelResponses
             if (key is not ("choices" or "usage")) final[key] = value?.DeepClone();
         final["choices"] = new JsonArray(open.Select(o => (JsonNode)new JsonObject
         {
-            ["index"] = o.Index?.DeepClone() ?? 0,
+            ["index"] = o.Index?.DeepClone(),
             ["delta"] = new JsonObject(),
             ["finish_reason"] = stop.Finish,
         }).ToArray());
         var done = blocks.FindIndex(b => b.Data is null && b.ToString().Contains("[DONE]", StringComparison.Ordinal));
-        blocks.Insert(done < 0 ? blocks.Count : done, new Block("data: " + final.ToJsonString()));
+        blocks.Insert(done < 0 ? blocks.Count : done, new Block("data: " + Write(final)));
     }
 
     // Responses events: no function calls, the kept part of the text, then incomplete.
@@ -640,46 +850,46 @@ internal static class ModelResponses
     {
         if (!blocks.Any(b => b.Type?.StartsWith("response.", StringComparison.Ordinal) == true))
             throw new FormatException("a Responses stream has response events");
-        HashSet<int> dropped = [];
+        // The output index of each tool call, an integer as Python's isinstance(index, int) sees it, booleans included.
+        HashSet<BigInteger> dropped = [];
         foreach (var block in blocks)
             if (block.Data is { } data && block.Type == "response.output_item.added" &&
-                data["item"] is JsonObject item && Text(item["type"]) is { } type && Calls.Contains(type))
-                dropped.Add(data["output_index"] is JsonValue index && index.TryGetValue<int>(out var i)
-                    ? i
-                    : throw new FormatException("a function call event has no output index"));
+                data["item"] is JsonObject item && IsCall(item["type"]))
+                dropped.Add(Integral(data["output_index"]) ??
+                    throw new FormatException("a function call event has no output index"));
+        var calls = dropped.Select(index => Key(Written(index))).ToHashSet(StringComparer.Ordinal);
         var budget = stop.Keep(blocks.Where(b => b.Type == "response.output_text.delta")
             .Select(b => Text(b.Data!["delta"])).OfType<string>());
-        Dictionary<(int?, string?), string> kept = [];
+        Dictionary<string, string> kept = [];
         foreach (var block in blocks)
         {
             if (block.Data is not { } data) continue;
-            int? index = data["output_index"] is JsonValue value && value.TryGetValue<int>(out var number)
-                ? number
-                : null;
-            if (index is { } at)
+            // Python tests every event's output index against the calls, so it must be hashable, and 1.0 is the call
+            // at 1.
+            var index = data["output_index"];
+            if (calls.Contains(Key(index)))
             {
-                if (dropped.Contains(at))
-                {
-                    block.Kept = false;
-                    continue;
-                }
-                data["output_index"] = at - dropped.Count(d => d < at);
+                block.Kept = false;
+                continue;
             }
-            var key = (index, data["content_index"]?.ToJsonString());
+            if (Integral(index) is { } at) data["output_index"] = Written(at - dropped.Count(d => d < at));
+            // The original index and the content index, hashed only where Python keys by them.
+            string At() => Keys(index, data["content_index"]);
             switch (block.Type)
             {
                 case "response.output_text.delta" when Text(data["delta"]) is { } delta:
                     var part = Prefix(delta, budget);
                     budget -= CodePoints(part);
                     data["delta"] = part;
-                    kept[key] = kept.GetValueOrDefault(key, "") + part;
+                    var slot = At();
+                    kept[slot] = kept.GetValueOrDefault(slot, "") + part;
                     break;
                 case "response.output_text.done":
-                    data["text"] = kept.GetValueOrDefault(key, "");
+                    data["text"] = kept.GetValueOrDefault(At(), "");
                     break;
                 case "response.content_part.done":
                     if (data["part"] is JsonObject done && Text(done["type"]) == "output_text")
-                        done["text"] = kept.GetValueOrDefault(key, "");
+                        done["text"] = kept.GetValueOrDefault(At(), "");
                     break;
                 case "response.output_item.done":
                     if (data["item"] is JsonObject message && IsMessage(message) && message["content"] is JsonArray parts)
@@ -688,7 +898,7 @@ internal static class ModelResponses
                         for (var position = 0; position < parts.Count; position++)
                             if (parts[position] is JsonObject text && Text(text["type"]) == "output_text")
                             {
-                                var rest = kept.GetValueOrDefault((index, position.ToString(System.Globalization.CultureInfo.InvariantCulture)), "");
+                                var rest = kept.GetValueOrDefault(Keys(index, JsonValue.Create(position)), "");
                                 shortened |= rest != Text(text["text"]);
                                 text["text"] = rest;
                             }
@@ -706,14 +916,14 @@ internal static class ModelResponses
     // The first half of a tool call's arguments, by code points.
     private static string Broken(string arguments) => Prefix(arguments, Half([arguments]));
 
-    // The functions of a Chat Completions message or delta with string arguments, keyed by tool call index; the
-    // legacy function call has the key "function_call".
-    private static List<(string Key, JsonObject Function)> Functions(JsonObject holder)
+    // The functions of a Chat Completions message or delta with string arguments, each with its tool call index as
+    // Python reads it; the legacy function call has the index null. Only a stream keys by it.
+    private static List<(JsonNode? Index, JsonObject Function)> Functions(JsonObject holder)
     {
-        List<(string, JsonNode?)> found = holder["tool_calls"] is JsonArray calls
-            ? calls.OfType<JsonObject>().Select(c => (c["index"]?.ToJsonString() ?? "0", c["function"])).ToList()
+        List<(JsonNode?, JsonNode?)> found = holder["tool_calls"] is JsonArray calls
+            ? calls.OfType<JsonObject>().Select(c => (IndexOf(c), c["function"])).ToList()
             : [];
-        found.Add(("function_call", holder["function_call"]));
+        found.Add((null, holder["function_call"]));
         return found.Where(f => f.Item2 is JsonObject function && Text(function["arguments"]) is not null)
             .Select(f => (f.Item1, (JsonObject)f.Item2!)).ToList();
     }
@@ -763,7 +973,7 @@ internal static class ModelResponses
         if (!blocks.Any(b => b.Data?["choices"] is JsonArray))
             throw new FormatException("a Chat Completions stream has choices");
         var fragments = blocks.SelectMany(Choices)
-            .SelectMany(choice => Functions(Delta(choice)).Select(f => (Key: Index(choice) + "/" + f.Key, f.Function)))
+            .SelectMany(choice => Functions(Delta(choice)).Select(f => (Key: Keys(IndexOf(choice), f.Index), f.Function)))
             .ToList();
         var budget = fragments.GroupBy(f => f.Key)
             .ToDictionary(g => g.Key, g => Half(g.Select(f => Text(f.Function["arguments"])!)));
@@ -783,12 +993,12 @@ internal static class ModelResponses
             throw new FormatException("a Responses stream has response events");
         var deltas = blocks.Where(b => b.Type == "response.function_call_arguments.delta" &&
             Text(b.Data!["delta"]) is not null).Select(b => b.Data!).ToList();
-        static string Key(JsonObject data) => data["output_index"]?.ToJsonString() ?? "null";
-        var budget = deltas.GroupBy(Key).ToDictionary(g => g.Key, g => Half(g.Select(d => Text(d["delta"])!)));
+        static string At(JsonObject data) => Key(data["output_index"]);
+        var budget = deltas.GroupBy(At).ToDictionary(g => g.Key, g => Half(g.Select(d => Text(d["delta"])!)));
         foreach (var data in deltas)
         {
-            var kept = Prefix(Text(data["delta"])!, budget[Key(data)]);
-            budget[Key(data)] -= CodePoints(kept);
+            var kept = Prefix(Text(data["delta"])!, budget[At(data)]);
+            budget[At(data)] -= CodePoints(kept);
             data["delta"] = kept;
         }
         foreach (var block in blocks)

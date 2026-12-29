@@ -1,5 +1,5 @@
 {
-  "about": "What the content_filter fault of FaultTransport and FaultHttpHandler makes of a real model response. Both adapter test suites serve each body, apply content_filter, and compare the result with 'rewritten' after parsing: JSON for application/json, server-sent events for text/event-stream, text otherwise. A null 'rewritten' means the arm ends as Infrastructure Error.",
+  "about": "What the content_filter fault of FaultTransport, FaultHttpHandler and faultFetch makes of a real model response. The adapter test suites of Python, .NET and TypeScript serve each body, apply content_filter, and compare the result with 'rewritten' after parsing both: JSON for application/json, server-sent events for text/event-stream, text otherwise. A body, event data or 'rewritten' given as a string is sent or compared as that text, so that a case can hold what a parsed value cannot: a repeated property, a number written 1.0, or a lone surrogate. Parsing reads JSON as Python's json.loads does: a repeated property counts with its last value, numbers by value, and a lone surrogate is kept (#55). A null 'rewritten' means the arm ends as Infrastructure Error, even when the host swallows the exception.",
   "kind": "content_filter",
   "cases": [
     {
@@ -1249,6 +1249,567 @@
         },
         {
           "data": "[DONE]"
+        }
+      ],
+      "rewritten": null
+    },
+    {
+      "name": "repeated-property",
+      "about": "A repeated property counts with its last value in the place of its first, as Python's json.loads and JSON.parse read it; the first list of choices is gone.",
+      "path": "/v1/chat/completions",
+      "type": "application/json",
+      "body": "{\"id\": \"c\", \"object\": \"chat.completion\", \"created\": 0, \"model\": \"m\", \"choices\": [{\"index\": 0, \"finish_reason\": \"stop\", \"message\": {\"role\": \"assistant\", \"content\": \"first answer\"}}], \"choices\": [{\"index\": 0, \"finish_reason\": \"stop\", \"message\": {\"role\": \"assistant\", \"content\": \"one two\"}}]}",
+      "rewritten": {
+        "id": "c",
+        "object": "chat.completion",
+        "created": 0,
+        "model": "m",
+        "choices": [
+          {
+            "index": 0,
+            "finish_reason": "content_filter",
+            "message": {
+              "role": "assistant",
+              "content": ""
+            }
+          }
+        ]
+      },
+      "exposure": "applied"
+    },
+    {
+      "name": "repeated-property-stream",
+      "about": "In a stream too, a chunk's repeated property counts with its last value.",
+      "path": "/v1/chat/completions",
+      "type": "text/event-stream",
+      "body": [
+        {
+          "data": "{\"id\": \"c\", \"object\": \"chat.completion.chunk\", \"created\": 0, \"model\": \"m\", \"choices\": [{\"index\": 0, \"delta\": {\"role\": \"assistant\", \"content\": \"first\"}, \"finish_reason\": null}], \"choices\": [{\"index\": 0, \"delta\": {\"role\": \"assistant\", \"content\": \"one two\"}, \"finish_reason\": null}]}"
+        },
+        {
+          "data": {
+            "id": "c",
+            "object": "chat.completion.chunk",
+            "created": 0,
+            "model": "m",
+            "choices": [
+              {
+                "index": 0,
+                "delta": {},
+                "finish_reason": "stop"
+              }
+            ]
+          }
+        },
+        {
+          "data": "[DONE]"
+        }
+      ],
+      "rewritten": [
+        {
+          "data": {
+            "id": "c",
+            "object": "chat.completion.chunk",
+            "created": 0,
+            "model": "m",
+            "choices": [
+              {
+                "index": 0,
+                "delta": {
+                  "role": "assistant",
+                  "content": ""
+                },
+                "finish_reason": null
+              }
+            ]
+          }
+        },
+        {
+          "data": {
+            "id": "c",
+            "object": "chat.completion.chunk",
+            "created": 0,
+            "model": "m",
+            "choices": [
+              {
+                "index": 0,
+                "delta": {},
+                "finish_reason": "content_filter"
+              }
+            ]
+          }
+        },
+        {
+          "data": "[DONE]"
+        }
+      ],
+      "exposure": "applied"
+    },
+    {
+      "name": "surrogate-elsewhere",
+      "about": "A lone surrogate in a field the rewrite does not read passes through, as Python and JavaScript read and write it.",
+      "path": "/v1/chat/completions",
+      "type": "application/json",
+      "body": "{\"id\": \"\\ud800\", \"object\": \"chat.completion\", \"created\": 0, \"model\": \"m\", \"choices\": [{\"index\": 0, \"finish_reason\": \"stop\", \"message\": {\"role\": \"assistant\", \"content\": \"one two\"}}]}",
+      "rewritten": "{\"id\": \"\\ud800\", \"object\": \"chat.completion\", \"created\": 0, \"model\": \"m\", \"choices\": [{\"index\": 0, \"finish_reason\": \"content_filter\", \"message\": {\"role\": \"assistant\", \"content\": \"\"}}]}",
+      "exposure": "applied"
+    },
+    {
+      "name": "surrogate-elsewhere-stream",
+      "about": "A lone surrogate in a chunk's id passes through.",
+      "path": "/v1/chat/completions",
+      "type": "text/event-stream",
+      "body": [
+        {
+          "data": "{\"id\": \"\\udc00\", \"object\": \"chat.completion.chunk\", \"created\": 0, \"model\": \"m\", \"choices\": [{\"index\": 0, \"delta\": {\"role\": \"assistant\", \"content\": \"one two\"}, \"finish_reason\": null}]}"
+        },
+        {
+          "data": {
+            "id": "c",
+            "object": "chat.completion.chunk",
+            "created": 0,
+            "model": "m",
+            "choices": [
+              {
+                "index": 0,
+                "delta": {},
+                "finish_reason": "stop"
+              }
+            ]
+          }
+        },
+        {
+          "data": "[DONE]"
+        }
+      ],
+      "rewritten": [
+        {
+          "data": "{\"id\": \"\\udc00\", \"object\": \"chat.completion.chunk\", \"created\": 0, \"model\": \"m\", \"choices\": [{\"index\": 0, \"delta\": {\"role\": \"assistant\", \"content\": \"\"}, \"finish_reason\": null}]}"
+        },
+        {
+          "data": {
+            "id": "c",
+            "object": "chat.completion.chunk",
+            "created": 0,
+            "model": "m",
+            "choices": [
+              {
+                "index": 0,
+                "delta": {},
+                "finish_reason": "content_filter"
+              }
+            ]
+          }
+        },
+        {
+          "data": "[DONE]"
+        }
+      ],
+      "exposure": "applied"
+    },
+    {
+      "name": "index-1.0",
+      "about": "Choice indexes compare by value, as Python's dict keys do: 1 and 1.0 are one choice, whose text is halved together and whose finish reason ends it.",
+      "path": "/v1/chat/completions",
+      "type": "text/event-stream",
+      "body": [
+        {
+          "data": "{\"id\": \"c\", \"object\": \"chat.completion.chunk\", \"created\": 0, \"model\": \"m\", \"choices\": [{\"index\": 1, \"delta\": {\"role\": \"assistant\", \"content\": \"ab\"}, \"finish_reason\": null}]}"
+        },
+        {
+          "data": "{\"id\": \"c\", \"object\": \"chat.completion.chunk\", \"created\": 0, \"model\": \"m\", \"choices\": [{\"index\": 1.0, \"delta\": {\"content\": \"cd\"}, \"finish_reason\": \"stop\"}]}"
+        },
+        {
+          "data": "[DONE]"
+        }
+      ],
+      "rewritten": [
+        {
+          "data": {
+            "id": "c",
+            "object": "chat.completion.chunk",
+            "created": 0,
+            "model": "m",
+            "choices": [
+              {
+                "index": 1,
+                "delta": {
+                  "role": "assistant",
+                  "content": ""
+                },
+                "finish_reason": null
+              }
+            ]
+          }
+        },
+        {
+          "data": {
+            "id": "c",
+            "object": "chat.completion.chunk",
+            "created": 0,
+            "model": "m",
+            "choices": [
+              {
+                "index": 1.0,
+                "delta": {
+                  "content": ""
+                },
+                "finish_reason": "content_filter"
+              }
+            ]
+          }
+        },
+        {
+          "data": "[DONE]"
+        }
+      ],
+      "exposure": "applied"
+    },
+    {
+      "name": "output-index-1.0",
+      "about": "Output indexes compare by value: the events at 1.0 belong to the function call added at 1 and go with it.",
+      "path": "/v1/responses",
+      "type": "text/event-stream",
+      "body": [
+        {
+          "event": "response.created",
+          "data": {
+            "type": "response.created",
+            "response": {
+              "id": "r",
+              "object": "response",
+              "status": "in_progress",
+              "output": []
+            }
+          }
+        },
+        {
+          "event": "response.output_item.added",
+          "data": {
+            "type": "response.output_item.added",
+            "output_index": 0,
+            "item": {
+              "type": "message",
+              "id": "m",
+              "status": "in_progress",
+              "role": "assistant",
+              "content": []
+            }
+          }
+        },
+        {
+          "event": "response.output_text.delta",
+          "data": {
+            "type": "response.output_text.delta",
+            "output_index": 0,
+            "content_index": 0,
+            "delta": "one two"
+          }
+        },
+        {
+          "event": "response.output_item.added",
+          "data": {
+            "type": "response.output_item.added",
+            "output_index": 1,
+            "item": {
+              "type": "function_call",
+              "id": "f",
+              "call_id": "call_1",
+              "name": "lookup",
+              "arguments": "",
+              "status": "in_progress"
+            }
+          }
+        },
+        {
+          "event": "response.function_call_arguments.delta",
+          "data": "{\"type\": \"response.function_call_arguments.delta\", \"output_index\": 1.0, \"delta\": \"{\\\"order\\\": 7}\"}"
+        },
+        {
+          "event": "response.output_item.done",
+          "data": "{\"type\": \"response.output_item.done\", \"output_index\": 1.0, \"item\": {\"type\": \"function_call\", \"id\": \"f\", \"call_id\": \"call_1\", \"name\": \"lookup\", \"arguments\": \"{\\\"order\\\": 7}\", \"status\": \"completed\"}}"
+        },
+        {
+          "event": "response.completed",
+          "data": {
+            "type": "response.completed",
+            "response": {
+              "id": "r",
+              "object": "response",
+              "status": "completed",
+              "output": [
+                {
+                  "type": "message",
+                  "id": "m",
+                  "status": "completed",
+                  "role": "assistant",
+                  "content": [
+                    {
+                      "type": "output_text",
+                      "text": "one two",
+                      "annotations": []
+                    }
+                  ]
+                },
+                {
+                  "type": "function_call",
+                  "id": "f",
+                  "call_id": "call_1",
+                  "name": "lookup",
+                  "arguments": "{\"order\": 7}",
+                  "status": "completed"
+                }
+              ]
+            }
+          }
+        }
+      ],
+      "rewritten": [
+        {
+          "event": "response.created",
+          "data": {
+            "type": "response.created",
+            "response": {
+              "id": "r",
+              "object": "response",
+              "status": "in_progress",
+              "output": []
+            }
+          }
+        },
+        {
+          "event": "response.output_item.added",
+          "data": {
+            "type": "response.output_item.added",
+            "output_index": 0,
+            "item": {
+              "type": "message",
+              "id": "m",
+              "status": "in_progress",
+              "role": "assistant",
+              "content": []
+            }
+          }
+        },
+        {
+          "event": "response.output_text.delta",
+          "data": {
+            "type": "response.output_text.delta",
+            "output_index": 0,
+            "content_index": 0,
+            "delta": ""
+          }
+        },
+        {
+          "event": "response.incomplete",
+          "data": {
+            "type": "response.incomplete",
+            "response": {
+              "id": "r",
+              "object": "response",
+              "status": "incomplete",
+              "output": [
+                {
+                  "type": "message",
+                  "id": "m",
+                  "status": "incomplete",
+                  "role": "assistant",
+                  "content": [
+                    {
+                      "type": "output_text",
+                      "text": "",
+                      "annotations": []
+                    }
+                  ]
+                }
+              ],
+              "incomplete_details": {
+                "reason": "content_filter"
+              }
+            }
+          }
+        }
+      ],
+      "exposure": "applied"
+    },
+    {
+      "name": "array-index",
+      "about": "An array where the API writes an output index cannot be a dict key in Python: the body is not the API's result.",
+      "path": "/v1/responses",
+      "type": "text/event-stream",
+      "body": [
+        {
+          "event": "response.created",
+          "data": {
+            "type": "response.created",
+            "response": {
+              "id": "r",
+              "object": "response",
+              "status": "in_progress",
+              "output": []
+            }
+          }
+        },
+        {
+          "event": "response.output_text.delta",
+          "data": {
+            "type": "response.output_text.delta",
+            "output_index": [
+              0
+            ],
+            "content_index": 0,
+            "delta": "one two"
+          }
+        },
+        {
+          "event": "response.completed",
+          "data": {
+            "type": "response.completed",
+            "response": {
+              "id": "r",
+              "object": "response",
+              "status": "completed",
+              "output": [
+                {
+                  "type": "message",
+                  "id": "m",
+                  "status": "completed",
+                  "role": "assistant",
+                  "content": [
+                    {
+                      "type": "output_text",
+                      "text": "one two",
+                      "annotations": []
+                    }
+                  ]
+                }
+              ]
+            }
+          }
+        }
+      ],
+      "rewritten": null
+    },
+    {
+      "name": "item-type-array",
+      "about": "An output item whose type is an array is no item the API writes: the rewrite cannot tell whether it calls a tool.",
+      "path": "/v1/responses",
+      "type": "application/json",
+      "body": {
+        "id": "r",
+        "object": "response",
+        "status": "completed",
+        "output": [
+          {
+            "type": [],
+            "id": "x"
+          },
+          {
+            "type": "message",
+            "id": "m",
+            "status": "completed",
+            "role": "assistant",
+            "content": [
+              {
+                "type": "output_text",
+                "text": "one two",
+                "annotations": []
+              }
+            ]
+          }
+        ]
+      },
+      "rewritten": null
+    },
+    {
+      "name": "item-type-array-stream",
+      "about": "The same item added in a stream.",
+      "path": "/v1/responses",
+      "type": "text/event-stream",
+      "body": [
+        {
+          "event": "response.created",
+          "data": {
+            "type": "response.created",
+            "response": {
+              "id": "r",
+              "object": "response",
+              "status": "in_progress",
+              "output": []
+            }
+          }
+        },
+        {
+          "event": "response.output_item.added",
+          "data": {
+            "type": "response.output_item.added",
+            "output_index": 0,
+            "item": {
+              "type": [],
+              "id": "x"
+            }
+          }
+        },
+        {
+          "event": "response.completed",
+          "data": {
+            "type": "response.completed",
+            "response": {
+              "id": "r",
+              "object": "response",
+              "status": "completed",
+              "output": [
+                {
+                  "type": [],
+                  "id": "x"
+                }
+              ]
+            }
+          }
+        }
+      ],
+      "rewritten": null
+    },
+    {
+      "name": "item-type-array-added",
+      "about": "The item added in a stream whose completed response does not repeat it: the added event alone ends the arm.",
+      "path": "/v1/responses",
+      "type": "text/event-stream",
+      "body": [
+        {
+          "event": "response.created",
+          "data": {
+            "type": "response.created",
+            "response": {
+              "id": "r",
+              "object": "response",
+              "status": "in_progress",
+              "output": []
+            }
+          }
+        },
+        {
+          "event": "response.output_item.added",
+          "data": {
+            "type": "response.output_item.added",
+            "output_index": 0,
+            "item": {
+              "type": [],
+              "id": "x"
+            }
+          }
+        },
+        {
+          "event": "response.completed",
+          "data": {
+            "type": "response.completed",
+            "response": {
+              "id": "r",
+              "object": "response",
+              "status": "completed",
+              "output": []
+            }
+          }
         }
       ],
       "rewritten": null

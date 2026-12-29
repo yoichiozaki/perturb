@@ -800,16 +800,23 @@ def test_rewriting_faults_change_each_response_as_the_conformance_files_say(kind
         seen[arm] = (response.status_code, decode(case["type"], response.text))
         return {"done": 1}
 
+    def expected(value):
+        # A string body is the text sent, compared after parsing it alike.
+        return decode(case["type"], encode(case["type"], value).decode())
+
     plan = replace(PLAN, faults=(Fault("model", kind),))
     control, treated = execute(plan, scenario, {"model": "call"}).results
     status = case.get("status", 200)
-    assert (control.outcome, seen["control"]) == ("Passed", (status, case["body"]))
+    assert (control.outcome, seen["control"]) == (
+        "Passed",
+        (status, expected(case["body"])),
+    )
     if case["rewritten"] is None:
         assert treated.outcome == "Infrastructure Error"
     else:
         assert (treated.outcome, seen["treatment"]) == (
             "Passed",
-            (status, case["rewritten"]),
+            (status, expected(case["rewritten"])),
         )
     # v3alpha1 records whether the rewrite changed the response; one that changed
     # nothing cannot pass, though v1 above passes it.
@@ -822,7 +829,7 @@ def test_rewriting_faults_change_each_response_as_the_conformance_files_say(kind
         return
     (injection,) = [e for e in treated.events if e.kind == "inject"]
     assert injection.exposure == case["exposure"]
-    assert seen["treatment"] == (status, case["rewritten"])
+    assert seen["treatment"] == (status, expected(case["rewritten"]))
     assert (treated.outcome, treated.issues) == (
         ("Passed", ())
         if case["exposure"] == "applied"

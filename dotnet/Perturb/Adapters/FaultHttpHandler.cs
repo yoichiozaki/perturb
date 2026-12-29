@@ -276,7 +276,8 @@ public sealed class FaultHttpHandler : DelegatingHandler
         byte[] body;
         try
         {
-            body = await real.ReadAsByteArrayAsync(cancellationToken).ConfigureAwait(false);
+            body = Decompress(await real.ReadAsByteArrayAsync(cancellationToken).ConfigureAwait(false),
+                real.Headers.ContentEncoding);
         }
         catch (Exception ex)
         {
@@ -288,7 +289,6 @@ public sealed class FaultHttpHandler : DelegatingHandler
         bool changed;
         try
         {
-            body = Decompress(body, real.Headers.ContentEncoding);
             rewritten = ModelResponses.Rewrite(flight.Effect!, flight.Api, real.Headers.ContentType?.MediaType, body,
                 flight.Proposal);
             changed = !rewritten.AsSpan().SequenceEqual(ModelResponses.Canonical(real.Headers.ContentType?.MediaType, body));
@@ -299,7 +299,9 @@ public sealed class FaultHttpHandler : DelegatingHandler
             if (error is OperationCanceledException or ExperimentStoppedException) throw;
             throw port.Defect(new InvalidOperationException("Invalid proposal fixture."));
         }
-        catch (Exception e) when (e is FormatException or InvalidDataException)
+        // A body that is not the API's result ends the arm, whatever reading it throws, as in Python and TypeScript;
+        // the client never sees the exception (#55).
+        catch (Exception e) when (!Port.Interrupted(e, cancellationToken))
         {
             response.Dispose();
             throw port.Defect(new InvalidOperationException(
@@ -317,27 +319,58 @@ public sealed class FaultHttpHandler : DelegatingHandler
         return (response, changed);
     }
 
+    // The body as httpx reads it, and fetch where it knows every coding: each coding it knows undone, the last first,
+    // and one it does not know left as it is. A body that does not decode is the provider's failure, as one that does
+    // not arrive is, so the client sees it and the effect stays unknown (#55).
     private static byte[] Decompress(byte[] body, ICollection<string> encodings)
     {
         if (encodings.Count == 0) return body;
         byte[] current = body;
         foreach (var encoding in encodings.Reverse())
         {
-            string kind = encoding.Trim().ToLowerInvariant();
-            if (kind is "" or "identity") continue;
-            using var input = new MemoryStream(current);
-            using Stream decoder = kind switch
+            Func<byte[], byte[]>? decode = encoding.Trim().ToLowerInvariant() switch
             {
-                "gzip" or "x-gzip" => new GZipStream(input, CompressionMode.Decompress),
-                "deflate" => new DeflateStream(input, CompressionMode.Decompress),
-                "br" => new BrotliStream(input, CompressionMode.Decompress),
-                _ => throw new FormatException($"unsupported Content-Encoding '{encoding}'")
+                "gzip" or "x-gzip" => coded => Decode(coded, input => new GZipStream(input, CompressionMode.Decompress)),
+                // RFC 9110 section 8.4.1.2: deflate is the zlib format; some servers send raw deflate, which httpx
+                // also reads when the zlib format fails.
+                "deflate" => Inflate,
+                "br" => coded => Decode(coded, input => new BrotliStream(input, CompressionMode.Decompress)),
+                _ => null,
             };
-            using var output = new MemoryStream();
-            decoder.CopyTo(output);
-            current = output.ToArray();
+            if (decode is null) continue;
+            try
+            {
+                current = decode(current);
+            }
+            // BrotliStream throws InvalidOperationException on data that is not Brotli.
+            catch (Exception e) when (e is InvalidDataException or InvalidOperationException)
+            {
+                throw new HttpRequestException(HttpRequestError.InvalidResponse,
+                    $"Perturb could not decode the response body as '{encoding.Trim()}'.", e);
+            }
         }
         return current;
+    }
+
+    private static byte[] Inflate(byte[] body)
+    {
+        try
+        {
+            return Decode(body, input => new ZLibStream(input, CompressionMode.Decompress));
+        }
+        catch (InvalidDataException)
+        {
+            return Decode(body, input => new DeflateStream(input, CompressionMode.Decompress));
+        }
+    }
+
+    private static byte[] Decode(byte[] body, Func<Stream, Stream> decoder)
+    {
+        using var input = new MemoryStream(body);
+        using var stream = decoder(input);
+        using var output = new MemoryStream();
+        stream.CopyTo(output);
+        return output.ToArray();
     }
 
     // The real response, whose body stops halfway with a dropped connection.
