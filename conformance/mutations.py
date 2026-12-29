@@ -6652,6 +6652,70 @@ TYPESCRIPT = [
         '${b.size > 0 ? `, ${b.size} past the size limit` : ""}',
         "",
     ),
+    # explore.html, which the three runtimes share, states every check kind,
+    # explains every issue, places no outage, shows timed events and cites a
+    # decision only for the check it decides (#63); its Node suite runs the
+    # template's functions.
+    (
+        "../../python/perturb/explore.html",
+        '    case "committed":\n',
+        '    case "committed-":\n',
+    ),
+    (
+        "../../python/perturb/explore.html",
+        '    case "attested": return',
+        '    case "attested-": return',
+    ),
+    (
+        "../../python/perturb/explore.html",
+        '    case "within": return',
+        '    case "within-": return',
+    ),
+    (
+        "../../python/perturb/explore.html",
+        ", reset by ${check.reset}",
+        "",
+    ),
+    (
+        "../../python/perturb/explore.html",
+        '  if (!row || !row.decisions || !decidedKinds.includes(check.kind)) return "";',
+        '  if (!row || !row.decisions) return "";',
+    ),
+    (
+        "../../python/perturb/explore.html",
+        'const decidedKinds = ["count", "permits", "attested"];',
+        'const decidedKinds = ["count", "permits"];',
+    ),
+    (
+        "../../python/perturb/explore.html",
+        '  if (kind === "unexposed" && fault)',
+        '  if (kind === "unexposed-" && fault)',
+    ),
+    (
+        "../../python/perturb/explore.html",
+        '    if (f.kind === "outage") unplaced.push(',
+        '    if (f.kind === "outage-") unplaced.push(',
+    ),
+    (
+        "../../python/perturb/explore.html",
+        '  if (f.kind !== "outage") return',
+        '  if (f.kind !== "outage-") return',
+    ),
+    (
+        "../../python/perturb/explore.html",
+        ': event.kind === "outage" ? `Outage',
+        ': event.kind === "outage-" ? `Outage',
+    ),
+    (
+        "../../python/perturb/explore.html",
+        "  return event.time != null ?",
+        "  return event.time == null ?",
+    ),
+    (
+        "../../python/perturb/explore.html",
+        '"outage", "stock", "reconcile", "canary",',
+        '"outage", "stock", "canary",',
+    ),
 ]
 
 
@@ -6671,6 +6735,8 @@ def check_typescript():
         "fetch.ts": "dist/test/fetch.test.js",
         "mcp.ts": "dist/test/mcp.test.js",
         "a2a.ts": "dist/test/a2a.test.js",
+        # The shared report template, copied into the package by its build.
+        "../../python/perturb/explore.html": "dist/test/explore-page.test.js",
     }
     # A core mutation runs these suites first and the others only when they all
     # pass: one failing test catches it, and a caught mutation then skips the

@@ -1309,9 +1309,40 @@ CI repair in the same milestone (`1c8eadd`):
 
 Next test: [#63](https://github.com/yoichiozaki/perturb/issues/63).
 
+### The explore report states what the search did (#63)
+
+Problem, reproduced with HEAD's template:
+- On the broken search of `experiments/attempts/inflight.json`, `explain("check-4", ...)` read "undefined within undefined steps of undefined", because `describe` had no case for `committed` (nor for `attested`).
+- `unexposed-1` was printed as its bare code.
+- On `experiments/domains/reconcile.json`, the overview listed the outage as "every call of undefined", although `_effects` (and its C# and TypeScript counterparts) never place an outage.
+- `outage` and `release` events were labelled "Call", and no event showed its `time`.
+- `decided` gave any check the decision at the index of the fact checks before it, so a violated `max` check at index 0 got the first `count` check's decision. A profile's second `attested` check got the first one's.
+- The `v3alpha1` built-in targets had no `perturb run` reproduce line.
+
+Decision:
+- The template that Python reads, .NET embeds and TypeScript copies now describes `attested` (profile name and check), `before` (with its reset), `within` and `committed` explicitly. Any unknown kind prints its own fields.
+- `unexposed-N` and `miss-N` are explained with the rule's text. An outage rule reads "outage of D for N ms after X until Y".
+- A new `searched()` splits the definition's rules into the ones a search places and the ones it does not. Outages go under "Not searched" with "no candidate takes a domain down".
+- Events are labelled Outage and Release, and every timed event shows "at N ms".
+- Decisions belong to `count`, `permits` and `attested` checks, in check order, and other checks get none.
+- `runnable()` knows the 15 built-in targets.
+- No record, schema or contract changes, so there is no ADR. The CSP digest of the main script is updated.
+
+Evidence:
+- `typescript/test/explore-page.test.ts` runs the page's functions with `vm.runInNewContext` on real searches. Four tests:
+  - every check kind and a profile's attested decisions (`experiments/profiles/refund-stale.json`);
+  - inflight's committed and unexposed issues;
+  - reconcile's unplaced outage and timed events;
+  - a `max` + `count` probe, whose `max` explanation carries no decision.
+  All four fail on HEAD's template.
+- Twelve mutation controls on `../../python/perturb/explore.html`, one per rule, run that suite. Each was run by hand and caught. The template is one file for the three runtimes, so its controls live in the suite that executes it.
+- `test_report_scripts_permitted_and_init_in_sync` checks the CSP digest.
+
+Next test: [#65](https://github.com/yoichiozaki/perturb/issues/65) ([#64](https://github.com/yoichiozaki/perturb/issues/64) is delegated).
+
 ### Progress on the 2.0 issues
 
-Done and pushed, each with tests that failed first in every affected runtime, negative controls, mutation controls and documents: [#47](https://github.com/yoichiozaki/perturb/issues/47) in `502e463`, [#49](https://github.com/yoichiozaki/perturb/issues/49) in `5fc112e`, [#50](https://github.com/yoichiozaki/perturb/issues/50) in `ec6091a` (closed by its commit), [#53](https://github.com/yoichiozaki/perturb/issues/53) in `93b339e`, [#51](https://github.com/yoichiozaki/perturb/issues/51) in `64d46e0`, [#52](https://github.com/yoichiozaki/perturb/issues/52) in `a7b1a1b`, [#54](https://github.com/yoichiozaki/perturb/issues/54) in `57bedcc`, [#48](https://github.com/yoichiozaki/perturb/issues/48) in `ba7f9bb`, [#56](https://github.com/yoichiozaki/perturb/issues/56) in `768c022`, [#55](https://github.com/yoichiozaki/perturb/issues/55) in `fd438d7`, [#57](https://github.com/yoichiozaki/perturb/issues/57) in `057560e`, [#58](https://github.com/yoichiozaki/perturb/issues/58) in `66f485d`, [#59](https://github.com/yoichiozaki/perturb/issues/59) in `5d91009`, [#61](https://github.com/yoichiozaki/perturb/issues/61) in `3383737`, and [#62](https://github.com/yoichiozaki/perturb/issues/62) in the commit that adds its section.
+Done and pushed, each with tests that failed first in every affected runtime, negative controls, mutation controls and documents: [#47](https://github.com/yoichiozaki/perturb/issues/47) in `502e463`, [#49](https://github.com/yoichiozaki/perturb/issues/49) in `5fc112e`, [#50](https://github.com/yoichiozaki/perturb/issues/50) in `ec6091a` (closed by its commit), [#53](https://github.com/yoichiozaki/perturb/issues/53) in `93b339e`, [#51](https://github.com/yoichiozaki/perturb/issues/51) in `64d46e0`, [#52](https://github.com/yoichiozaki/perturb/issues/52) in `a7b1a1b`, [#54](https://github.com/yoichiozaki/perturb/issues/54) in `57bedcc`, [#48](https://github.com/yoichiozaki/perturb/issues/48) in `ba7f9bb`, [#56](https://github.com/yoichiozaki/perturb/issues/56) in `768c022`, [#55](https://github.com/yoichiozaki/perturb/issues/55) in `fd438d7`, [#57](https://github.com/yoichiozaki/perturb/issues/57) in `057560e`, [#58](https://github.com/yoichiozaki/perturb/issues/58) in `66f485d`, [#59](https://github.com/yoichiozaki/perturb/issues/59) in `5d91009`, [#61](https://github.com/yoichiozaki/perturb/issues/61) in `3383737`, [#62](https://github.com/yoichiozaki/perturb/issues/62) in `ebe3815`, and [#63](https://github.com/yoichiozaki/perturb/issues/63) in the commit that adds its section.
 
 Waiting on CI before the issues close:
 - #46 and #47: push run [52507703430](https://github.com/yoichiozaki/perturb/actions/runs/52507703430) passed every job that ran. Its macOS jobs were cancelled because no hosted runner was acquired, and the rerun was cancelled by the next push without starting a job, so the next green push run, which holds their code, closes both.
@@ -1323,9 +1354,9 @@ Waiting on CI before the issues close:
 - #57 and #58: push run [52563343894](https://github.com/yoichiozaki/perturb/actions/runs/52563343894) of `057560e` failed `compare` on Linux and macOS at the stale `truncate` expectation, fixed with #59; run 52573303103 of `66f485d` waits behind it, so the next green push run closes them.
 - #59 and #61: push run [52589324323](https://github.com/yoichiozaki/perturb/actions/runs/52589324323) of `3383737` failed the TypeScript and C# mutation gates on three stale controls of #58's command-line code, and the macOS C# mutation shard on the unresolved scratch path; both fixed in `1c8eadd`.
 
-Remaining, in this order: milestone 1.18 continues with #63 to #69 (without the delegated #64); then #71 to #96 (milestones 1.19 to 1.24, without the delegated #92). Each still needs the three runtimes, shared vectors where a record or command line shows the behavior, and a green hosted CI.
+Remaining, in this order: milestone 1.18 continues with #65 to #69; then #71 to #96 (milestones 1.19 to 1.24, without the delegated #92). Each still needs the three runtimes, shared vectors where a record or command line shows the behavior, and a green hosted CI.
 
-Next: #63.
+Next: #65.
 
 ## Qualification speed
 
