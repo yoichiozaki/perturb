@@ -4,6 +4,8 @@ Choose the fault boundary and the evidence of recovery separately. A network pro
 
 **Evidence as of 2026-12-25:** This review compares public project documentation, repository descriptions and research papers. The links identify the primary sources checked. No products, benchmarks, integrations or experiments were run. Counts are author-reported, not reproduced. The suggested checks and limits below are analysis, not product guarantees. A missing capability in a cited source does not establish its absence from the product.
 
+For how to build each part of Perturb with mocks, HTTP stubs, resilience policies and fake clocks, what makes that hard, and agent chaos projects published since this review, see [Build or adopt](../build-or-adopt.md).
+
 ## Direct precedents for agent chaos
 
 The projects named AgentChaos are distinct. Identify them by author or repository, and distinguish **robustness** (did the task survive?) from **diagnosis** (can someone identify the fault?).

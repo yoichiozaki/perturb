@@ -167,8 +167,9 @@ SHARED = [
 
 
 def _oracle_tests():
-    """The C# tests check_dotnet selects: 583 written by hand (5 of them
-    A2AWireTests, 5 McpWireTests and 27 HarnessTests) or read from the other
+    """The C# tests check_dotnet selects: 590 written by hand (5 of them
+    A2AWireTests, 5 McpWireTests, 27 HarnessTests and 7 SearchComparisonTests)
+    or read from the other
     vector files, plus A2AWireTests' case per A2A request, McpWireTests' case per
     MCP request, and ScriptTests' record per case, refusal per forgery and refund
     golden trace. dotnet test --list-tests shows a theory whose rows xUnit cannot
@@ -177,7 +178,7 @@ def _oracle_tests():
     a2a = json.loads((ROOT / "conformance/a2a-wire.json").read_bytes())["cases"]
     mcp = json.loads((ROOT / "conformance/mcp-wire.json").read_bytes())["cases"]
     return (
-        583
+        590
         + len(a2a)
         + len(mcp)
         + len(cases)
@@ -667,6 +668,52 @@ def check():
             "if type(value) is not bool:",
             "if type(value) not in (bool, int):",
         ),
+        # Comparing two searches (ADR 0039): a known finding is not new, an
+        # unrun one is not fixed, a failed control and a cut search say so, a
+        # finding is its whole fault set, other definitions and folders are
+        # refused, a new finding fails in JUnit, and other output removes a
+        # stale comparison.
+        (
+            "reporting.py",
+            '(persisting if status == "violation" else new).append(',
+            "(new).append(",
+        ),
+        (
+            "reporting.py",
+            'if status == "passed":\n            fixed.append(',
+            'if status != "violation":\n            fixed.append(',
+        ),
+        (
+            "reporting.py",
+            'if new or after.control == "violation"',
+            "if new",
+        ),
+        (
+            "reporting.py",
+            'reasons.append("the budget or a stop ended the later search")',
+            'reasons.append("the later search ran no candidate")',
+        ),
+        (
+            "reporting.py",
+            "(f.operation, f.kind, f.agent, f.invocation, f.ms, f.value) for f in faults",
+            "(f.operation, f.agent, f.invocation, f.ms, f.value) for f in faults",
+        ),
+        ("reporting.py", "if design(before) != design(after):", "if False:"),
+        (
+            "reporting.py",
+            'for evidence in ("run.json", "pool.json", "explore.json"):',
+            'for evidence in ("run.json", "pool.json"):',
+        ),
+        (
+            "reporting.py",
+            '("failure", "new", text)',
+            '("error", "new", text)',
+        ),
+        (
+            "reporting.py",
+            '_DERIVED = ("comparison.json", "pool.json", "changes.json", "changes.xml")',
+            '_DERIVED = ("comparison.json", "pool.json", "changes.xml")',
+        ),
         *(python for _, python, _ in SHARED),
     ]
     tests = [
@@ -686,6 +733,7 @@ def check():
             "statistics",
             "oracle",
             "harness",
+            "compare_search",
         )
     ]
 
@@ -2278,6 +2326,52 @@ def check_dotnet():
             "? value.GetValue<string>() : text;",
             "? text : text;",
         ),
+        # Comparing two searches (ADR 0039), as in check's Python half.
+        (
+            "SearchComparison.cs",
+            '(status == "violation" ? persisting : fresh).Add(',
+            "fresh.Add(",
+        ),
+        (
+            "SearchComparison.cs",
+            'if (status == "passed") repaired.Add(',
+            'if (status != "violation") repaired.Add(',
+        ),
+        (
+            "SearchComparison.cs",
+            'fresh.Count > 0 || after.Control == "violation" ? "violation"',
+            'fresh.Count > 0 ? "violation"',
+        ),
+        (
+            "SearchComparison.cs",
+            'if (!after.Complete) reasons.Add("the budget or a stop ended the later search");',
+            'if (!after.Complete) reasons.Add("the later search ran no candidate");',
+        ),
+        (
+            "SearchComparison.cs",
+            '$"{f.Operation}\\u0000{f.Kind}\\u0000{f.Agent}',
+            '$"{f.Operation}\\u0000{f.Agent}',
+        ),
+        (
+            "SearchComparison.cs",
+            "after.Design.Definition(redact: true)))",
+            "before.Design.Definition(redact: true)))",
+        ),
+        (
+            "Reports.cs",
+            'new[] { "run.json", "pool.json", "explore.json" }',
+            'new[] { "run.json", "pool.json" }',
+        ),
+        (
+            "SearchComparison.cs",
+            '("failure", "new", $"before:',
+            '("error", "new", $"before:',
+        ),
+        (
+            "Reports.cs",
+            'Derived = ["comparison.json", "pool.json", "changes.json", "changes.xml"]',
+            'Derived = ["comparison.json", "pool.json", "changes.xml"]',
+        ),
         *(dotnet for _, _, dotnet in SHARED),
     ]
 
@@ -2327,6 +2421,7 @@ def check_dotnet():
                 "experiments/attempts/inflight-missing.json",
                 "experiments/attempts/inflight-retry.json",
                 "experiments/attempts/inflight-retry-v1.json",
+                "experiments/explore/refund-gate.json",
             ):
                 (root / resource).parent.mkdir(parents=True, exist_ok=True)
                 shutil.copyfile(ROOT / resource, root / resource)
@@ -2346,7 +2441,7 @@ def check_dotnet():
                         "-c",
                         "Release",
                         "--filter",
-                        "FullyQualifiedName~RefundReconcilesAnActualLostAcknowledgement|FullyQualifiedName~WrongPredicateFailsOnlySupportAndQueueDriftFailsOnlyPair|FullyQualifiedName~GlobalApprovalAndOnePostingCannotDistinguishWrongSubject|FullyQualifiedName~AttemptTests|FullyQualifiedName~PhaseTests|FullyQualifiedName~PortTests|FullyQualifiedName~BoundaryTests|FullyQualifiedName~FactsTests|FullyQualifiedName~SamplingTests|FullyQualifiedName~OutageTests|FullyQualifiedName~ProfileTests|FullyQualifiedName~StatisticsTests|FullyQualifiedName~ScriptTests|FullyQualifiedName~A2AWireTests|FullyQualifiedName~McpWireTests|FullyQualifiedName~Perturb.Tests.HarnessTests",
+                        "FullyQualifiedName~RefundReconcilesAnActualLostAcknowledgement|FullyQualifiedName~WrongPredicateFailsOnlySupportAndQueueDriftFailsOnlyPair|FullyQualifiedName~GlobalApprovalAndOnePostingCannotDistinguishWrongSubject|FullyQualifiedName~AttemptTests|FullyQualifiedName~PhaseTests|FullyQualifiedName~PortTests|FullyQualifiedName~BoundaryTests|FullyQualifiedName~FactsTests|FullyQualifiedName~SamplingTests|FullyQualifiedName~OutageTests|FullyQualifiedName~ProfileTests|FullyQualifiedName~StatisticsTests|FullyQualifiedName~ScriptTests|FullyQualifiedName~A2AWireTests|FullyQualifiedName~McpWireTests|FullyQualifiedName~Perturb.Tests.HarnessTests|FullyQualifiedName~SearchComparisonTests",
                         "--logger",
                         "trx;LogFileName=oracle.trx",
                         "--results-directory",
@@ -4450,8 +4545,8 @@ TYPESCRIPT = [
     ),
     (
         "report.ts",
-        'for (const derived of ["comparison.json", "pool.json"])',
-        'for (const derived of ["pool.json"])',
+        'const DERIVED = ["comparison.json", "pool.json", "changes.json", "changes.xml"];',
+        'const DERIVED = ["pool.json", "changes.json", "changes.xml"];',
     ),
     (
         "report.ts",
@@ -4475,8 +4570,8 @@ TYPESCRIPT = [
     ),
     (
         "cli.ts",
-        'command === "compare" ? ["before", "path"] : ["path"];',
-        'command === "compare" ? ["path"] : ["path"];',
+        'command === "compare" || command === "compare-search" ? ["before", "path"] : ["path"];',
+        'command === "compare" || command === "compare-search" ? ["path"] : ["path"];',
     ),
     (
         "cli.ts",
@@ -4738,6 +4833,52 @@ TYPESCRIPT = [
         "cli.ts",
         "outputs.set(`finding-${i + 1}.json`",
         "outputs.set(`finding-${i}.json`",
+    ),
+    # Comparing two searches (ADR 0039), as in check's Python half.
+    (
+        "report.ts",
+        '(status === "violation" ? persisting : fresh).push(',
+        "fresh.push(",
+    ),
+    (
+        "report.ts",
+        'if (status === "passed") fixed.push(',
+        'if (status !== "violation") fixed.push(',
+    ),
+    (
+        "report.ts",
+        'fresh.length > 0 || after.control === "violation" ? "violation"',
+        'fresh.length > 0 ? "violation"',
+    ),
+    (
+        "report.ts",
+        'if (!after.complete) reasons.push("the budget or a stop ended the later search");',
+        'if (!after.complete) reasons.push("the later search ran no candidate");',
+    ),
+    (
+        "report.ts",
+        "JSON.stringify([f.operation, f.kind, f.agent, f.invocation, f.ms, f.value])",
+        "JSON.stringify([f.operation, f.agent, f.invocation, f.ms, f.value])",
+    ),
+    (
+        "report.ts",
+        "if (design(before) !== design(after)) {",
+        "if (design(before) !== design(before)) {",
+    ),
+    (
+        "report.ts",
+        'for (const evidence of ["run.json", "pool.json", "explore.json"]) {',
+        'for (const evidence of ["run.json", "pool.json"]) {',
+    ),
+    (
+        "report.ts",
+        '["failure", "new", `before:',
+        '["error", "new", `before:',
+    ),
+    (
+        "report.ts",
+        'const DERIVED = ["comparison.json", "pool.json", "changes.json", "changes.xml"];',
+        'const DERIVED = ["comparison.json", "pool.json", "changes.xml"];',
     ),
 ]
 

@@ -35,6 +35,8 @@ from .reporting import (
     report,
     report_exploration,
     report_pool,
+    report_search_comparison,
+    search_lines,
     statistics,
 )
 from .scenarios import builtin
@@ -240,6 +242,17 @@ def main() -> int:
         allow_abbrev=False,
         help="verify a perturb.dev/v3alpha1 explore.json and print the space it searched",
     ).add_argument("path", type=Path)
+    comparing = commands.add_parser(
+        "compare-search",
+        allow_abbrev=False,
+        help="compare the findings of two explorations of one definition; "
+        "exit 1 on a new finding",
+    )
+    comparing.add_argument("before", type=Path)
+    comparing.add_argument("path", type=Path)
+    comparing.add_argument(
+        "--out", action=_Once, type=Path, default=Path("perturb-changes")
+    )
     args = parser.parse_args()
     try:
         if args.command == "semantic":
@@ -269,6 +282,14 @@ def main() -> int:
             for line in _findings(found):
                 print(line)
             return EXIT[found.verdict]
+        if args.command == "compare-search":
+            changes = report_search_comparison(
+                read_exploration(args.before), read_exploration(args.path), args.out
+            )
+            for line in search_lines(changes):
+                print(line)
+            print(args.out / "changes.json")
+            return EXIT[changes["verdict"]]
         if args.command == "pool":
             if not 1 <= len(args.paths) <= MAX_POOL:
                 raise ValueError(f"Pool 1 to {MAX_POOL} records")

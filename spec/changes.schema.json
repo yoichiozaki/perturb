@@ -1,0 +1,64 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Perturb search comparison (changes.json)",
+  "description": "What changed between two verified perturb.dev/v3alpha1 explorations of one executable definition (ADR 0039). Findings are matched by their exact fault sets. A finding of the later search is new unless the same fault set violated a check in the earlier one; a finding of the earlier search is fixed when the later one ran its fault set and passed, and unresolved otherwise.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["name", "target", "before", "after", "verdict", "new", "persisting", "fixed", "unresolved", "reasons"],
+  "properties": {
+    "name": {"$ref": "#/$defs/label"},
+    "target": {"$ref": "#/$defs/label"},
+    "before": {"$ref": "#/$defs/side"},
+    "after": {"$ref": "#/$defs/side"},
+    "verdict": {"$ref": "#/$defs/verdict", "description": "violation for a new finding or a later control that failed; incomplete when the reasons say the later search cannot vouch for what it did not find; else passed. A persisting finding does not fail the comparison."},
+    "new": {"type": "array", "maxItems": 10000, "items": {"$ref": "#/$defs/change", "description": "A finding of the later search; finding numbers its finding-N.json there and after is violation."}},
+    "persisting": {"type": "array", "maxItems": 10000, "items": {"$ref": "#/$defs/change", "description": "A finding of the later search that the earlier one also found; before and after are violation."}},
+    "fixed": {"type": "array", "maxItems": 10000, "items": {"$ref": "#/$defs/change", "description": "A finding of the earlier search, numbered there, whose fault set the later search ran and passed."}},
+    "unresolved": {"type": "array", "maxItems": 10000, "items": {"$ref": "#/$defs/change", "description": "A finding of the earlier search, numbered there, whose fault set the later search left incomplete or did not run."}},
+    "reasons": {"type": "array", "maxItems": 4, "items": {"type": "string"}, "description": "Why the later search cannot vouch for what it did not find: its control did not pass, it ran no candidate, the budget or a stop ended it, or a candidate did not finish."}
+  },
+  "$defs": {
+    "label": {"type": "string", "pattern": "^[A-Za-z][A-Za-z0-9_.-]{0,63}(?!\\n)$"},
+    "verdict": {"enum": ["passed", "violation", "incomplete"]},
+    "status": {"enum": ["passed", "violation", "incomplete", "not run"], "description": "The verdict of the candidate with this fault set, or not run."},
+    "side": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["variant", "control", "complete", "verdict", "candidates", "findings"],
+      "properties": {
+        "variant": {"$ref": "#/$defs/label"},
+        "control": {"$ref": "#/$defs/verdict"},
+        "complete": {"type": "boolean"},
+        "verdict": {"$ref": "#/$defs/verdict"},
+        "candidates": {"type": "integer", "minimum": 0, "maximum": 10000},
+        "findings": {"type": "integer", "minimum": 0, "maximum": 10000}
+      }
+    },
+    "fault": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["operation", "kind", "agent", "invocation"],
+      "description": "An exact fault, as explore.json writes it.",
+      "properties": {
+        "operation": {"$ref": "#/$defs/label"},
+        "kind": {"$ref": "#/$defs/label"},
+        "agent": {"$ref": "#/$defs/label"},
+        "invocation": {"type": "integer", "minimum": 1, "maximum": 256},
+        "ms": {"type": "integer", "minimum": 1, "maximum": 60000},
+        "value": {"$ref": "#/$defs/label"}
+      }
+    },
+    "change": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["finding", "faults", "issues", "before", "after"],
+      "properties": {
+        "finding": {"type": "integer", "minimum": 1, "maximum": 10000},
+        "faults": {"type": "array", "minItems": 1, "maxItems": 16, "items": {"$ref": "#/$defs/fault"}},
+        "issues": {"type": "array", "items": {"type": "string"}},
+        "before": {"$ref": "#/$defs/status"},
+        "after": {"$ref": "#/$defs/status"}
+      }
+    }
+  }
+}

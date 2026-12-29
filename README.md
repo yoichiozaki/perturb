@@ -78,7 +78,10 @@ Perturb complements these tools, and it does not claim to be the first to inject
 - a commit probe that gates `response_loss`, so "the write happened but its reply was lost" is a real state, not an assumption;
 - a control arm for every treatment, so a fault is never blamed for a failure the agent already had;
 - checks on independent evidence, with a missed injection or missing evidence reported separately from a pass;
-- native Python and C# SDKs whose records CI compares for equality.
+- a search that tries every effect at every call, writes each finding as a regression test, and gates a pull request only on a finding that is new;
+- native Python and C# SDKs and a TypeScript preview, whose records CI compares for equality.
+
+Each of these can be built from a mock library, an HTTP stub or a resilience policy. [Build or adopt](docs/build-or-adopt.md) shows how, what makes it hard to get right, with a [test](samples/diy/test_diy.py) for each pitfall, and when your own version is enough.
 
 ## Five-minute experiment, no API key
 
@@ -335,6 +338,6 @@ Read the [known limitations](docs/known-limitations.md) before relying on a resu
 ## Project map
 
 - Product and design: [vision](docs/vision.md), [research](docs/research/landscape.md), [domain model](docs/architecture/domain.md), [decisions](docs/adr), [reviews](docs/reviews).
-- Contract: [specification](spec/contract.md), [experiment schema](spec/experiment.schema.json), [record schema](spec/run.schema.json), [exploration schema](spec/explore.schema.json).
+- Contract: [specification](spec/contract.md), [experiment schema](spec/experiment.schema.json), [record schema](spec/run.schema.json), [exploration schema](spec/explore.schema.json), [search comparison schema](spec/changes.schema.json).
 - Code: [Python](python), [.NET](dotnet), [TypeScript (preview)](typescript), [adapters and reference agents](integrations), [samples](samples), [conformance tests](conformance), [benchmarks](benchmarks).
-- Using it: [SDK guide](docs/api.md), [integrations](docs/integrations.md), [interpreting results](docs/measurement.md), [compatibility](docs/compatibility.md), [releasing](docs/releasing.md), [security](SECURITY.md), [contributing](CONTRIBUTING.md), [roadmap](ROADMAP.md), [change log](CHANGELOG.md).
+- Using it: [build or adopt](docs/build-or-adopt.md), [SDK guide](docs/api.md), [integrations](docs/integrations.md), [interpreting results](docs/measurement.md), [compatibility](docs/compatibility.md), [releasing](docs/releasing.md), [security](SECURITY.md), [contributing](CONTRIBUTING.md), [roadmap](ROADMAP.md), [change log](CHANGELOG.md).

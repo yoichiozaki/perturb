@@ -286,6 +286,18 @@ and a `finding-N.json` per finding, the same bytes as the Python command line.
 A search enumerates schedules, so it refuses a definition with `independent`
 sampling or a profile.
 
+`compare-search BEFORE AFTER --out DIR` compares two verified searches of one
+definition and fails only on a finding that is new
+([ADR 0039](../docs/adr/0039-search-comparison.md)); in code,
+`compareSearches`, `reportSearchComparison` and `searchLines`. It writes
+`changes.json` and a JUnit `changes.xml`, the same bytes as the Python
+command line:
+
+```text
+refund-gate fixed to broken: violation; 1 new, 0 persisting, 0 fixed, 0 unresolved
+  new finding-1: response_loss on issue_refund #1 by agent (before: passed): check-1
+```
+
 ## Writing an adapter: the port
 
 An adapter outside this package takes a `Port` and offers the custom fault
@@ -622,7 +634,7 @@ over JSON-RPC (`perturb-agents/a2a`);
 exploration and its boundary; pools, comparisons and their paired test; the
 `perturb.dev/v2` semantic envelope, its records and its search; the
 `semantic`, `init`, `validate`, `run`, `replay`, `report`, `compare`, `pool`,
-`explore` and `verify-search` commands.
+`explore`, `verify-search` and `compare-search` commands.
 
 The [roadmap](../ROADMAP.md#typescript--a-third-native-engine) lists what each
 slice added.

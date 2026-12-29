@@ -78,6 +78,21 @@
       {{ highlight (strings.TrimSpace (readFile "experiments/refund.json")) "json" "" }}
     </div>
   </section>
+  <section class="wrap contrast" aria-labelledby="build-or-adopt">
+    <div>
+      <p class="label"><i></i> Build or adopt</p>
+      <h2 id="build-or-adopt">You could mock it. Here is what the mock misses.</h2>
+      <p>Each pitfall is a passing test against a refund desk that does not import Perturb. Your own mocks are enough for one write and one test; past that, Perturb gives you the rest.</p>
+      <a class="accent" href="{{ "docs/build-or-adopt/" | relURL }}">Compare it with mocks, stubs and policies →</a>
+    </div>
+    <dl>
+      <div><dt>A timeout mock raises before the write, so the double refund passes.</dt><dd>Perturb loses the reply only after the ledger changed.</dd></div>
+      <div><dt>A mock the agent never reached lets the test pass.</dt><dd>A fault that never fired is Not Exercised, never passed.</dd></div>
+      <div><dt>A fault test can hide an agent that is broken anyway.</dt><dd>Every trial runs its control first.</dd></div>
+      <div><dt>Someone has to list every fault by hand.</dt><dd>Exploration tries every effect at every call and writes each finding as a test.</dd></div>
+      <div><dt>Known failures block every pull request.</dt><dd>compare-search fails only on a finding that is new.</dd></div>
+    </dl>
+  </section>
   <section class="wrap resources">
     <h2>Go further</h2>
     <a href="{{ "docs/api/" | relURL }}"><span>Instrument your agent</span>Connect real tools and independent probes.<b>→</b></a>

@@ -1,9 +1,10 @@
 #!/usr/bin/env node
 /**
  * The perturb command line of the TypeScript SDK: semantic, init, validate,
- * run, replay, report, compare, pool, explore and verify-search, with the
- * output and exit codes of the Python and .NET command lines (0 passed, 1 a
- * check was violated, 2 invalid input, 3 evidence incomplete).
+ * run, replay, report, compare, pool, explore, verify-search and
+ * compare-search, with the output and exit codes of the Python and .NET
+ * command lines (0 passed, 1 a check was violated, 2 invalid input, 3 evidence
+ * incomplete).
  */
 
 import { closeSync, existsSync, mkdirSync, openSync, readFileSync, readSync, readdirSync, statSync, writeFileSync } from "node:fs";
@@ -47,13 +48,15 @@ import {
   report,
   reportExploration,
   reportPool,
+  reportSearchComparison,
   reportSemantic,
+  searchLines,
   statistics,
   statisticsJson,
 } from "./report.js";
 import { builtin } from "./targets.js";
 
-const USAGE = `usage: perturb {semantic,init,validate,run,replay,report,compare,pool,explore,verify-search} ...
+const USAGE = `usage: perturb {semantic,init,validate,run,replay,report,compare,pool,explore,verify-search,compare-search} ...
 
 Run Perturb experiments on the built-in simulations and read records.
 
@@ -82,6 +85,9 @@ Run Perturb experiments on the built-in simulations and read records.
                          that violate it
   verify-search PATH     verify a perturb.dev/v3alpha1 explore.json and print
                          the space it searched
+  compare-search BEFORE PATH [--out DIR]
+                         compare the findings of two explorations of one
+                         definition; exit 1 on a new finding
 
 Exit codes: 0 passed, 1 a check was violated, 2 invalid input, 3 evidence incomplete.`;
 
@@ -96,6 +102,7 @@ const COMMANDS = [
   "pool",
   "explore",
   "verify-search",
+  "compare-search",
 ];
 
 interface Options {
@@ -131,6 +138,7 @@ function parse(command: string, args: readonly string[]): Options {
     "verify-search": [],
     report: ["--out"],
     compare: ["--out"],
+    "compare-search": ["--out"],
     pool: ["--before", "--out", "--bound", "--confidence"],
     run: ["--variant", "--dry-run", "--stop-file", "--manifest", "--seed", "--out"],
     explore: ["--variant", "--depth", "--budget", "--out"],
@@ -212,7 +220,8 @@ function parse(command: string, args: readonly string[]): Options {
     if (extra.length > 0) throw new UsageError(`unrecognized arguments: ${extra.flat().join(" ")}`);
     positional = records;
   } else {
-    const names = command === "init" ? [] : command === "compare" ? ["before", "path"] : ["path"];
+    const names =
+      command === "init" ? [] : command === "compare" || command === "compare-search" ? ["before", "path"] : ["path"];
     positional = groups.flatMap(strip);
     if (positional.length < names.length) {
       throw new UsageError(`the following arguments are required: ${names.slice(positional.length).join(", ")}`);
@@ -652,6 +661,17 @@ async function main(argv: readonly string[]): Promise<number> {
       const found = readExploration(args.path);
       for (const line of findings(found)) print(line);
       return exitCode(found);
+    }
+    if (command === "compare-search") {
+      const out = args.out ?? "perturb-changes";
+      const changes = reportSearchComparison(
+        readExploration(args.positional[0] as string),
+        readExploration(args.path),
+        out,
+      );
+      for (const line of searchLines(changes)) print(line);
+      print(child(out, "changes.json"));
+      return exitCode(changes);
     }
     if (command === "validate") {
       const paths = definitions(args.path);

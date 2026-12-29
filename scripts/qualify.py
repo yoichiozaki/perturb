@@ -207,6 +207,8 @@ def gates(job=None, quick=False, gather=False):
         r"adapters[\\/]agent_framework\.py$",
     ]
     yield [PY, "-m", "pytest", "-q", "-p", "no:cacheprovider", "python/tests"]
+    # The difficulties of hand-written fault tests that docs/build-or-adopt.md cites.
+    yield [PY, "-m", "pytest", "-q", "-p", "no:cacheprovider", "samples/diy"]
     for project in PROJECTS:
         yield ["dotnet", "restore", f"dotnet/{project}", "--locked-mode"]
     yield ["dotnet", "test", "dotnet/Perturb.Tests", "-c", "Release", "--no-restore"]

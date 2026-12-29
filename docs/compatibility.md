@@ -186,6 +186,10 @@ The proposal fixture is read more strictly, in both SDKs, and the JSON path chan
 
 Before this change, Python read a JSON answer nested 65 to about 990 levels deep that .NET refused. An answer with a number beyond the largest double, such as `1e400`, went the other way: .NET passed it through, and Python failed. The other HTTP kinds do not change.
 
+### Search comparison (unreleased)
+
+No definition, record or `explore.json` shape changes. `compare-search` is a new command that writes two new files, `changes.json` ([schema](../spec/changes.schema.json)) and `changes.xml` ([ADR 0039](adr/0039-search-comparison.md)). Public API changes are additive: Python `perturb.reporting` gains `compare_searches`, `report_search_comparison` and `search_lines` and the `SearchSide`, `SearchChange` and `SearchComparison` dictionaries; C# gains the records `SearchSide`, `SearchChange` and `SearchComparison` and `Reports.WriteSearchComparison`; TypeScript gains `compareSearches`, `reportSearchComparison`, `searchLines` and their types. One behavior changes: writing a run, a pool or an exploration into a folder now also removes a `changes.json` and `changes.xml` there, as it already removed `comparison.json` and `pool.json`, so a reused output folder never mixes a comparison with other evidence.
+
 ## Migrating from 0.1.0
 
 1. Old definitions run unchanged. A `v1alpha1` definition executes under v1 with the default 300,000 ms deadline and produces a v1 record. `perturb validate` marks it as legacy.

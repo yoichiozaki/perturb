@@ -54,3 +54,60 @@ python scripts/qualify.py            # in a fresh clone
 **Qualification.** In a fresh clone of `251d611`, this slice with the first design of the parallel CI jobs, `python scripts/qualify.py` passed every gate in 2,429 s on Windows (.NET SDK 10.0.405, Python 3.13.17), about 48 minutes before; the mutation gate rejected 117 of 117 Python mutations and 182 of 182 C# ones, and the adapters' controls 108 of 108 Python, 24 of 24 C# HTTP and 4 of 4 C# chat wiring mutations. At `de736d3` the ten CI jobs ran every gate on Windows and Linux ([run 52236424569](https://github.com/yoichiozaki/perturb/actions/runs/52236424569)).
 
 **Next acceptance test.** Reference application B (purchase approval) in both languages: the naive approver overspends after a lost approval reply, the guarded one after a stale budget read, and the enforced one passes, with identical summaries.
+
+## Item 3, first part: build or adopt, and a gate for new findings
+
+**Decisions.**
+- [Build or adopt](../build-or-adopt.md) says, for each capability, how a team would build it with mocks, HTTP stubs, resilience policies, proxies and fake clocks; what makes that hard, with the tool's own documentation linked; what Perturb does; and when the tools alone are enough. It names seven agent chaos projects published in 2026 and seven questions to judge any of them by, Perturb included.
+- Every pitfall about mocks is a passing test in [`samples/diy`](../../samples/diy/test_diy.py), run on a refund desk that imports nothing from Perturb, so the page cannot drift from what the code shows. `scripts/qualify.py` runs it in `checks` and `--quick`.
+- [ADR 0039](../adr/0039-search-comparison.md): `compare-search` compares two verified `v3alpha1` searches of one definition and fails only on a new exact fault set. A known finding persists without failing, an earlier one is fixed only when its fault set ran and passed, and anything else is unresolved. It writes `changes.json` and a JUnit `changes.xml`, natively in all three runtimes.
+- A `v1` search is refused, because its findings cannot be rederived and a baseline that can be edited is an allow-list for regressions.
+
+**Measured.** [`refund-gate`](../../experiments/explore/refund-gate.json):
+
+| Comparison | Verdict | Exit code |
+|---|---|---|
+| fixed to broken | `violation`, 1 new | 1 |
+| broken to fixed | `passed`, 1 fixed | 0 |
+| broken to broken | `passed`, 1 persisting | 0 |
+| broken to a search cut at budget 2 | `incomplete`, 1 unresolved | 3 |
+
+The three command lines print the same lines and write the same bytes. `samples/diy` runs in 0.24 s.
+
+**Found.**
+- Switching every writer to one list of derived files made two older TypeScript mutation controls point at text that no longer existed. The rescan of all 878 targets caught them, and they now point at the new text.
+- The first Python draft exported the list of derived files as a public constant, which TypeScript and C# keep private. It is private now, and the API snapshot only adds the comparison's members.
+- Restoring a mutated file with Python's `write_text` on Windows turned its line endings into CRLF. The files were normalized back to LF before staging.
+
+**Review.** A code review of the staged change found no difference between the three implementations, their command lines, stale-file lists, tests or conformance check, and one error in the documentation. The guide, the known limitations and ADR 0039 said that a call added before the failing one makes the old finding unresolved. An invocation counts one agent's calls of one operation from the start of the run, so the old fault set then names the added call and runs. It reads as fixed when that call recovers, beside the same failure as new, and the gate still fails on the new one. Only a removed call leaves it unresolved. The documents now say so, and advise reading fixed and unresolved findings next to new ones.
+
+**Negative controls.** 27 new mutation controls, 9 per runtime, each applied and run against the new tests on the workstation, all caught. They cover:
+- a known finding counted as new;
+- an unrun finding counted as fixed;
+- a violated control that does not fail;
+- a cut search reported as empty;
+- a fault set without its kind;
+- another definition accepted;
+- an output folder holding `explore.json`;
+- a new finding as a JUnit error;
+- a stale `changes.json` kept.
+
+The C# oracle test count rises to 590.
+
+**Open risks.**
+- Fault sets are exact. A call added before the failing one shifts the failure, so the old fault set can read as fixed beside a new finding, and a removed call leaves it unresolved.
+- The attach harness writes `v1` stage searches, which the gate refuses.
+- There is no HTML view of a comparison.
+- The page's claims about other tools rest on their documentation as of 2026-12-29; only `unittest.mock` ran here.
+
+**Commands.**
+
+```sh
+python -m pytest -q samples/diy python/tests/test_compare_search.py      # with PYTHONPATH=python
+dotnet test dotnet/Perturb.Tests -c Release --filter "FullyQualifiedName~SearchComparisonTests"
+node --test typescript/dist/test/compare-search.test.js                     # after npm run build
+python conformance/compare.py                                                # in CI: verify_search_comparison
+python scripts/qualify.py --quick
+```
+
+**Next acceptance test.** `v3alpha1` stage searches in the attach harness, so that `compare-search` gates reference application A from its naive to its guarded policy.

@@ -300,7 +300,8 @@ export function orderedDefinition(definition: JsonObject): JsonObject {
   return doc;
 }
 
-function exact(fault: Fault): JsonObject {
+/** A fault as an exploration writes it: the call it targets and its effect. */
+export function exact(fault: Fault): JsonObject {
   const doc: JsonObject = {
     operation: fault.operation,
     kind: fault.kind,

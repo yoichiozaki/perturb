@@ -44,6 +44,7 @@ from .exploration import (
     _blockers,
     _boundary_of,
     _effects,
+    _exact,
     _exposed,
     _exposures,
     _failed,
@@ -1714,6 +1715,242 @@ def comparison(
     return result
 
 
+class SearchSide(TypedDict):
+    """One exploration of a :class:`SearchComparison`, in brief."""
+
+    variant: str
+    control: Verdict
+    complete: bool
+    verdict: Verdict
+    candidates: int
+    findings: int
+
+
+class SearchChange(TypedDict):
+    """A fault set that violated a check in one exploration, and how the other
+    one judged it: ``violation``, ``passed``, ``incomplete`` or ``not run``.
+    ``finding`` numbers it among the findings (``finding-N.json``) of the later
+    exploration for a new or persisting finding, else of the earlier one;
+    ``issues`` are that candidate's."""
+
+    finding: int
+    faults: list[dict[str, object]]
+    issues: list[str]
+    before: str
+    after: str
+
+
+class SearchComparison(TypedDict):
+    """What changed between two searches of one definition (ADR 0039)."""
+
+    name: str
+    target: str
+    before: SearchSide
+    after: SearchSide
+    verdict: Verdict
+    new: list[SearchChange]
+    persisting: list[SearchChange]
+    fixed: list[SearchChange]
+    unresolved: list[SearchChange]
+    reasons: list[str]
+
+
+def _side(e: Exploration) -> SearchSide:
+    return {
+        "variant": e.variant,
+        "control": e.control,
+        "complete": e.complete,
+        "verdict": e.verdict,
+        "candidates": len(e.candidates),
+        "findings": sum(c.verdict == "violation" for c in e.candidates),
+    }
+
+
+def _fault_set(faults: Sequence[Fault]) -> frozenset[tuple[object, ...]]:
+    return frozenset(
+        (f.operation, f.kind, f.agent, f.invocation, f.ms, f.value) for f in faults
+    )
+
+
+def compare_searches(before: Exploration, after: Exploration) -> SearchComparison:
+    """The findings of ``after`` against those of ``before``, two explorations
+    of the same executable definition, matched by their exact fault sets.
+
+    A finding of ``after`` is ``persisting`` when the same fault set violated a
+    check in ``before`` and ``new`` otherwise, whether ``before`` passed it,
+    left it incomplete or never ran it. A finding of ``before`` is ``fixed``
+    when ``after`` ran its fault set and passed, and ``unresolved`` when
+    ``after`` left it incomplete or did not run it: a call the agent no longer
+    makes, or a superset of a later finding. The verdict is ``violation`` for a
+    new finding or a later control that failed, ``incomplete`` when the later
+    search cannot vouch for what it did not find (its control did not pass, it
+    ran no candidate, the budget or a stop ended it, or a candidate did not
+    finish), and ``passed`` otherwise. A persisting finding is known, so it
+    does not fail the comparison; ``after``'s own verdict still does.
+    """
+
+    def design(e: Exploration) -> dict[str, object]:
+        return _ordered(replace(e.design, hypothesis="redacted").definition())
+
+    if design(before) != design(after):
+        raise ValueError(
+            "Compare searches of the same executable experiment definition"
+        )
+
+    def verdicts(e: Exploration) -> dict[frozenset[tuple[object, ...]], str]:
+        seen: dict[frozenset[tuple[object, ...]], str] = {}
+        for c in e.candidates:
+            seen.setdefault(_fault_set(c.faults), c.verdict)
+        return seen
+
+    def change(n: int, c: Candidate, earlier: str, later: str) -> SearchChange:
+        return {
+            "finding": n,
+            "faults": [_exact(f) for f in c.faults],
+            "issues": list(c.issues),
+            "before": earlier,
+            "after": later,
+        }
+
+    known, now = verdicts(before), verdicts(after)
+    new: list[SearchChange] = []
+    persisting: list[SearchChange] = []
+    fixed: list[SearchChange] = []
+    unresolved: list[SearchChange] = []
+    later = (c for c in after.candidates if c.verdict == "violation")
+    for n, c in enumerate(later, 1):
+        status = known.get(_fault_set(c.faults), "not run")
+        (persisting if status == "violation" else new).append(
+            change(n, c, status, "violation")
+        )
+    earlier = (c for c in before.candidates if c.verdict == "violation")
+    for n, c in enumerate(earlier, 1):
+        status = now.get(_fault_set(c.faults), "not run")
+        if status == "passed":
+            fixed.append(change(n, c, "violation", status))
+        elif status != "violation":
+            unresolved.append(change(n, c, "violation", status))
+    reasons: list[str] = []
+    if after.control != "passed":
+        reasons.append(
+            f"the later control is {after.control}: the control must pass to explore"
+        )
+    else:
+        if not after.candidates:
+            reasons.append("the later search ran no candidate")
+        if not after.complete:
+            reasons.append("the budget or a stop ended the later search")
+        stalled = sum(c.verdict == "incomplete" for c in after.candidates)
+        if stalled:
+            reasons.append(
+                f"{stalled} later candidate{'s' * (stalled != 1)} did not finish "
+                "with evidence"
+            )
+    verdict: Verdict = (
+        "violation"
+        if new or after.control == "violation"
+        else "incomplete"
+        if reasons
+        else "passed"
+    )
+    return {
+        "name": after.design.name,
+        "target": after.design.target,
+        "before": _side(before),
+        "after": _side(after),
+        "verdict": verdict,
+        "new": new,
+        "persisting": persisting,
+        "fixed": fixed,
+        "unresolved": unresolved,
+        "reasons": reasons,
+    }
+
+
+def _trigger(faults: Sequence[dict[str, object]]) -> str:
+    """Exact faults as the command lines print them."""
+    return " then ".join(
+        f"{f['kind']}"
+        + (f" {f['ms']} ms" if "ms" in f else f" {f['value']}" if "value" in f else "")
+        + f" on {f['operation']} #{f['invocation']} by {f['agent']}"
+        for f in faults
+    )
+
+
+def search_lines(change: SearchComparison) -> list[str]:
+    """A search comparison in a few lines, as the command lines print it."""
+    lines = [
+        f"{change['name']} {change['before']['variant']} to "
+        f"{change['after']['variant']}: {change['verdict']}; "
+        f"{len(change['new'])} new, {len(change['persisting'])} persisting, "
+        f"{len(change['fixed'])} fixed, {len(change['unresolved'])} unresolved"
+    ]
+    for c in change["new"]:
+        lines.append(
+            f"  new finding-{c['finding']}: {_trigger(c['faults'])} "
+            f"(before: {c['before']}): {' '.join(c['issues'])}"
+        )
+    for c in change["persisting"]:
+        lines.append(
+            f"  persisting finding-{c['finding']}: {_trigger(c['faults'])}: "
+            f"{' '.join(c['issues'])}"
+        )
+    for c in change["fixed"]:
+        lines.append(
+            f"  fixed: {_trigger(c['faults'])} (finding-{c['finding']} before)"
+        )
+    for c in change["unresolved"]:
+        lines.append(f"  unresolved: {_trigger(c['faults'])} (after: {c['after']})")
+    lines += [f"  {reason}" for reason in change["reasons"]]
+    return lines
+
+
+def _search_junit(change: SearchComparison) -> str:
+    """One testcase for the later search and one per finding: a new finding
+    fails, a persisting or unresolved one is skipped, a fixed one passes."""
+    target = change["target"]
+    cases: list[tuple[str, tuple[str, str, str] | None]] = []
+    reasons = "; ".join(change["reasons"])
+    if change["after"]["control"] == "violation":
+        cases.append(("search", ("failure", "violation", reasons)))
+    elif reasons:
+        cases.append(("search", ("error", "incomplete", reasons)))
+    else:
+        cases.append(("search", None))
+    for c in change["new"]:
+        text = f"before: {c['before']}; {' '.join(c['issues'])}"
+        cases.append((_trigger(c["faults"]), ("failure", "new", text)))
+    for c in change["persisting"]:
+        cases.append(
+            (_trigger(c["faults"]), ("skipped", "persisting", " ".join(c["issues"])))
+        )
+    for c in change["fixed"]:
+        cases.append((_trigger(c["faults"]), None))
+    for c in change["unresolved"]:
+        cases.append(
+            (_trigger(c["faults"]), ("skipped", "unresolved", f"after: {c['after']}"))
+        )
+    tags = [outcome[0] for _, outcome in cases if outcome is not None]
+    suite = ET.Element(
+        "testsuite",
+        {
+            "name": change["name"],
+            "tests": str(len(cases)),
+            "failures": str(tags.count("failure")),
+            "errors": str(tags.count("error")),
+            "skipped": str(tags.count("skipped")),
+        },
+    )
+    for name, outcome in cases:
+        case = ET.SubElement(suite, "testcase", classname=target, name=name)
+        if outcome is not None:
+            tag, message, text = outcome
+            ET.SubElement(case, tag, message=message).text = text
+    return "<?xml version='1.0' encoding='utf-8'?>\n" + ET.tostring(
+        suite, encoding="unicode"
+    )
+
+
 def _obligation(c: Check, number: int, row: Trial, design: Experiment) -> str:
     """A fact check or an attested check, and what the row's facts decided
     for it (ADR 0026, ADR 0028)."""
@@ -1826,6 +2063,11 @@ def exit_code(run: Run | Exploration) -> int:
     return {"passed": 0, "violation": 1, "incomplete": 3}[run.verdict]
 
 
+# Files a writer removes when its own set lacks them, so a folder reused for
+# another kind of output keeps no stale comparison.
+_DERIVED = ("comparison.json", "pool.json", "changes.json", "changes.xml")
+
+
 def _publish(
     directory: Path,
     outputs: dict[str, str],
@@ -1843,7 +2085,7 @@ def _publish(
             temporary = directory / f".{name}.{token}.tmp"
             temporary.write_text(content, encoding="utf-8")
             staged.append((temporary, directory / name))
-        for derived in ("comparison.json", "pool.json"):
+        for derived in _DERIVED:
             if derived not in outputs:
                 (directory / derived).unlink(missing_ok=True)
         for temporary, final in staged:
@@ -1914,6 +2156,30 @@ def report_exploration(exploration: Exploration, directory: Path) -> None:
         and stale.name not in outputs
     ]
     _publish(directory, outputs, remove=stale_findings)
+
+
+def report_search_comparison(
+    before: Exploration, after: Exploration, directory: Path
+) -> SearchComparison:
+    """Write changes.json, the :func:`compare_searches` document, and
+    changes.xml, a JUnit report in which a new finding fails. A folder that
+    holds a run record, a pool or an exploration is refused rather than
+    mixed."""
+    change = compare_searches(before, after)
+    for evidence in ("run.json", "pool.json", "explore.json"):
+        if (directory / evidence).exists():
+            raise ValueError(
+                f"{directory} holds {evidence}; write the comparison to another folder"
+            )
+    directory.mkdir(parents=True, exist_ok=True)
+    _publish(
+        directory,
+        {
+            "changes.json": json.dumps(change, indent=2),
+            "changes.xml": _search_junit(change),
+        },
+    )
+    return change
 
 
 def report(after: Run, directory: Path, before: Run | None = None) -> None:

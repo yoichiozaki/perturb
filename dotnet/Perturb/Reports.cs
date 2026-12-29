@@ -106,6 +106,31 @@ public static class Reports
         Publish(directory, outputs, staleFindings);
     }
 
+    /// <summary>
+    /// Writes changes.json, the <see cref="SearchComparison"/> of <paramref name="after"/> against
+    /// <paramref name="before"/>, and changes.xml, a JUnit report in which a new finding fails. A directory that holds a
+    /// run record, a pool or an exploration is refused rather than mixed.
+    /// </summary>
+    /// <exception cref="ArgumentException">
+    /// The explorations come from different executable definitions, or the directory holds run.json, pool.json or
+    /// explore.json.
+    /// </exception>
+    public static SearchComparison WriteSearchComparison(Exploration before, Exploration after, string directory)
+    {
+        ArgumentException.ThrowIfNullOrEmpty(directory);
+        var comparison = SearchComparison.Compute(before, after);
+        foreach (var evidence in new[] { "run.json", "pool.json", "explore.json" })
+            if (File.Exists(Path.Combine(directory, evidence)))
+                throw new ArgumentException($"{directory} holds {evidence}; write the comparison to another folder.",
+                    nameof(directory));
+        Publish(directory, [("changes.json", comparison.ToJson()), ("changes.xml", comparison.JUnit())]);
+        return comparison;
+    }
+
+    // Files a writer removes when its own set lacks them, so a folder reused for another kind of output keeps no stale
+    // comparison.
+    private static readonly string[] Derived = ["comparison.json", "pool.json", "changes.json", "changes.xml"];
+
     private static string Template(string name)
     {
         using var stream = typeof(Reports).Assembly.GetManifestResourceStream(name)
@@ -140,7 +165,7 @@ public static class Reports
                 File.WriteAllText(temporary, content);
                 staged.Add((temporary, Path.Combine(directory, name)));
             }
-            foreach (var derived in new[] { "comparison.json", "pool.json" })
+            foreach (var derived in Derived)
                 if (!outputs.Any(o => o.Name == derived)) File.Delete(Path.Combine(directory, derived));
             foreach (var (temporary, final) in staged) File.Move(temporary, final, overwrite: true);
             if (remove is not null)

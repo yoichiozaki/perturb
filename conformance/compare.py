@@ -1131,6 +1131,89 @@ def verify_search_boundary():
     )
 
 
+def verify_search_comparison():
+    """The three CLIs compare two explorations alike, each reading explorations
+    other CLIs wrote: the same lines, changes.json and changes.xml. A new finding
+    exits 1, a fixed or a known one 0 and a cut later search 3; explorations of
+    different definitions, v1 explorations and a folder that holds an
+    exploration are refused (ADR 0039)."""
+    gate = Path("experiments/explore/refund-gate.json")
+    validate = Draft202012Validator(
+        json.loads(Path("spec/changes.schema.json").read_bytes())
+    ).validate
+    _, broken = explore_all(gate, "broken")
+    _, fixed = explore_all(gate, "fixed")
+    _, cut = explore_all(gate, "broken", "--budget", "2")
+    seeded = OUT / "compare-search" / "refund-gate-seeded.json"
+    seeded.parent.mkdir(parents=True, exist_ok=True)
+    definition = json.loads(gate.read_bytes())
+    definition["seed"] = 43
+    seeded.write_text(json.dumps(definition, indent=2), encoding="utf-8")
+    _, other = explore_all(seeded, "fixed")
+    cases = (
+        ("regressed", fixed, broken, 1, (1, 0, 0, 0)),
+        ("repaired", broken, fixed, 0, (0, 0, 1, 0)),
+        ("known", broken, broken, 0, (0, 1, 0, 0)),
+        ("cut", broken, cut, 3, (0, 0, 0, 1)),
+    )
+    for label_, before, after, expected, counts in cases:
+        outputs = []
+        for i, (name, cli) in enumerate(THREE):
+            output = OUT / "compare-search" / name / label_
+            lines = invoke(
+                cli,
+                "compare-search",
+                before[(i + 1) % len(THREE)] / "explore.json",
+                after[(i + 2) % len(THREE)] / "explore.json",
+                "--out",
+                output,
+                expected=expected,
+            )
+            assert Path(lines[-1]) == output / "changes.json", lines
+            document = json.loads((output / "changes.json").read_bytes())
+            validate(document)
+            assert document["verdict"] == VERDICT[expected], document
+            found = tuple(
+                len(document[k]) for k in ("new", "persisting", "fixed", "unresolved")
+            )
+            assert found == counts, (label_, found)
+            suite = ET.parse(output / "changes.xml").getroot()
+            assert len(suite.findall("testcase/failure")) == counts[0]
+            files = {p.name: p.read_bytes() for p in output.glob("*.*")}
+            outputs.append((lines[:-1], files))
+        assert outputs[0] == outputs[1] == outputs[2], (label_, outputs)
+    v1 = OUT / "explore" / "python" / "explore-refund" / "broken" / "explore.json"
+    with TemporaryDirectory() as directory:
+        for _, cli in THREE:
+            for before, after in (
+                (fixed[0] / "explore.json", other[1] / "explore.json"),
+                (v1, v1),
+            ):
+                invoke(
+                    cli,
+                    "compare-search",
+                    before,
+                    after,
+                    "--out",
+                    Path(directory) / "refused",
+                    expected=2,
+                )
+            invoke(
+                cli,
+                "compare-search",
+                broken[1] / "explore.json",
+                fixed[2] / "explore.json",
+                "--out",
+                fixed[0],
+                expected=2,
+            )
+    print(
+        "Compared explorations in the three CLIs, each reading another's: a new "
+        "finding exits 1, a fixed or known one 0, a cut later search 3; all three "
+        "refuse other definitions, v1 explorations and an exploration's folder"
+    )
+
+
 def verify_facts():
     """The stock exit test of #35, a domain written as a definition alone. The
     three CLIs record the same facts and decisions and print the same replay,
@@ -1711,6 +1794,7 @@ def main():
     verify_explorations()
     verify_attempt_exploration()
     verify_search_boundary()
+    verify_search_comparison()
     verify_facts()
     verify_tolerance()
     verify_outage()

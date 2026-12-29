@@ -33,6 +33,8 @@ namespace Perturb.Cli
             perturb pool <run.json>... [--before <run.json>...] [--out directory] [--bound BP [--confidence BP]]
             perturb explore <file> [--variant broken|fixed] [--depth N] [--budget N] [--out directory]
             perturb verify-search <explore.json>   verify a v3alpha1 exploration and print the space it searched
+            perturb compare-search <before/explore.json> <after/explore.json> [--out directory]
+                               compare the findings of two v3alpha1 explorations; exit 1 on a new finding
             perturb semantic run|explore <file> [--variant broken|fixed] [--out directory] [--stop-file PATH]
             perturb semantic verify|verify-search <record>   recompute v2 evidence; semantic explore accepts --budget 1|2
 
@@ -45,6 +47,7 @@ namespace Perturb.Cli
             --confidence confidence for --bound in basis points (5000 to 9999, default 9500)
             --depth      explore at most N faults per candidate (1 to 16, default 2)
             --budget     run at most N candidates (1 to 10000, default 256); explore writes to perturb-explore
+            compare-search writes changes.json and the JUnit report changes.xml to perturb-changes by default
 
             Exit codes: 0 passed, 1 a check was violated, 2 invalid input, 3 evidence incomplete.
             """;
@@ -124,6 +127,7 @@ namespace Perturb.Cli
                     foreach (var line in Findings(found)) Console.WriteLine(line);
                     return found.ExitCode;
                 }
+                if (args is ["compare-search", ..]) return CompareSearch(args);
                 if (args is ["pool", ..]) return PoolRecords(args);
                 if (args is ["semantic", ..]) return await SemanticAsync(args, token, stopRequested);
                 if (args is ["explore", ..]) return await ExploreAsync(args, token, stopRequested);
@@ -383,6 +387,22 @@ namespace Perturb.Cli
 
         private static string FaultText(Fault f) =>
             $"{f.Kind}{(f.Ms is { } ms ? $" {ms} ms" : f.Value is { } value ? $" {value}" : "")} on {f.Operation} #{f.Invocation} by {f.Agent}";
+
+        private static int CompareSearch(string[] args)
+        {
+            if (args is not ["compare-search", var earlier, var later, ..]
+                || earlier.StartsWith("--", StringComparison.Ordinal) || later.StartsWith("--", StringComparison.Ordinal))
+                throw new UsageException();
+            string directory = "perturb-changes";
+            if (args.Length == 5 && args[3] == "--out" && !args[4].StartsWith("--", StringComparison.Ordinal))
+                directory = args[4];
+            else if (args.Length != 3) throw new UsageException();
+            var comparison = Reports.WriteSearchComparison(Exploration.Parse(Read(earlier, Exploration.ByteLimit)),
+                Exploration.Parse(Read(later, Exploration.ByteLimit)), directory);
+            foreach (var line in comparison.Lines()) Console.WriteLine(line);
+            Console.WriteLine(Path.Combine(directory, "changes.json"));
+            return comparison.ExitCode;
+        }
 
         private static int PoolRecords(string[] args)
         {

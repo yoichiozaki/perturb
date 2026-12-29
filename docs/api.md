@@ -871,6 +871,74 @@ What it cannot check: the registered `kinds` and the kinds each call's adapter o
 
 Check safety rules, such as "at most one refund", rather than liveness rules such as "a refund happens", which fail under every fault that rightly ends in a handoff. An agent whose model varies is explored only at the calls every trial made ([ADR 0010](adr/0010-exploring-agents-that-vary.md)). Give such an agent several `trials` and inspect `varied`. Always run the original definition separately: a search does not judge the original treatments or generate two effects at the same site. See [the search boundary](architecture/domain.md#search-is-not-a-proof-of-completeness).
 
+### Compare two searches in a pull request
+
+`explore` fails while any finding remains, so a team that has known findings cannot gate every pull request on it. `compare-search` fails only on what the change introduced ([ADR 0039](adr/0039-search-comparison.md)): it compares a baseline search with the pull request's search of the same `perturb.dev/v3alpha1` definition.
+
+```powershell
+perturb explore experiments\explore\refund-gate.json --variant fixed --out base
+perturb explore experiments\explore\refund-gate.json --variant broken --out after
+perturb compare-search base\explore.json after\explore.json --out changes
+```
+
+```text
+refund-gate fixed to broken: violation; 1 new, 0 persisting, 0 fixed, 0 unresolved
+  new finding-1: response_loss on issue_refund #1 by agent (before: passed): check-1
+changes\changes.json
+```
+
+Each finding of the later search is `new` unless the same fault set violated before, in which case it is `persisting`. A finding of the baseline is `fixed` when the same fault set passes later and `unresolved` when it did not run or did not finish; an unresolved finding is reported, never counted as fixed. A fault set is exact: the operation, kind, agent, invocation, and `ms` or `value` of each fault. The exit code is 1 for a new finding or a violated later control, 3 when the later search is incomplete (its control did not pass, it ran nothing, a budget or stop cut it, or a candidate did not finish with evidence), and 0 otherwise. A persisting finding does not fail the gate; the baseline's own search still reports it.
+
+`changes.json` ([schema](../spec/changes.schema.json)) lists both sides and every change; `changes.xml` is a JUnit suite with one testcase per change, so a new finding shows as a failed test and a persisting or unresolved one as a skipped test. Both inputs are verified as `verify-search` verifies them, and the designs must be equal apart from the hypothesis, so a baseline edited by hand or taken from another definition is refused (exit 2). A `v1` search is refused, as are the stage searches that the attach harness writes, which are `v1`. The output folder must not hold `run.json`, `pool.json` or `explore.json`.
+
+```python
+from perturb.reporting import read_exploration, report_search_comparison, search_lines
+
+change = report_search_comparison(
+    read_exploration(Path("base/explore.json")),
+    read_exploration(Path("after/explore.json")),
+    Path("changes"),
+)
+print("\n".join(search_lines(change)), change["verdict"])
+```
+
+```csharp
+var change = Reports.WriteSearchComparison(
+    Exploration.Parse(File.ReadAllBytes("base/explore.json")),
+    Exploration.Parse(File.ReadAllBytes("after/explore.json")),
+    "changes");
+Console.WriteLine($"{string.Join('\n', change.Lines())} {change.ExitCode}");
+```
+
+```typescript
+import { readExploration, reportSearchComparison, searchLines } from "perturb-agents";
+
+const change = reportSearchComparison(
+  readExploration("base/explore.json"),
+  readExploration("after/explore.json"),
+  "changes",
+);
+console.log(searchLines(change).join("\n"), change.verdict);
+```
+
+`compare_searches` / `SearchComparison.Compute` / `compareSearches` compute the same comparison without writing. In CI, keep the baseline where a reviewer can see it change, for example a committed `explore.json` that a pull request updates on purpose, and publish `changes.xml` with your test reporter:
+
+```yaml
+- name: Explore the agent
+  run: perturb explore experiments/explore/refund-gate.json --variant fixed --out after
+  continue-on-error: true
+- name: Gate on new findings only
+  run: perturb compare-search baseline/explore.json after/explore.json --out changes
+- name: Publish the comparison
+  if: always()
+  uses: actions/upload-artifact@v4
+  with:
+    name: perturb-changes
+    path: changes
+```
+
+`explore` exits 1 while a known finding remains, which is why its step may continue; `compare-search` is the gate. Fault sets are exact, and an invocation counts one agent's calls of one operation from the start of the run. So a change that adds such a call before the failing one moves the failure to the next invocation: the old fault set now names the added call and is reported as fixed if that call recovers, and the same failure on the shifted call as new, so the gate still fails. A change that removes such a call leaves the old fault set unrun, which is unresolved. Read fixed and unresolved findings next to the new ones.
+
 ## Add a custom fault
 
 1. Bind the fault to an exact operation, with the weakest capability that works.

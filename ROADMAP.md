@@ -105,7 +105,7 @@ A team should reach its first useful finding on an agent it already runs without
 
 1. **The vertical slice (done).** `attach` / `Harness.Attach`, invariants and goals, capability reports, a staged search with grouped findings, `reproduce`, the Agent Framework wiring in both languages, a scripted model, and reference application A ([`reference/support`](reference/support)), a support agent with naive, guarded and enforced policies whose summaries match byte for byte across the languages.
 2. **Reference application B: purchase approval.** Spending limits, an approver as a second agent, and a budget that a lost reply or a stale read can overspend.
-3. **Reports where developers look.** A command that explores an attached agent, JUnit output, a GitHub Actions example that fails a pull request on a new finding, and the HTML report for a search.
+3. **Reports where developers look (gate done).** A pull-request gate is done in all three runtimes: `perturb compare-search` compares two verified `v3alpha1` searches of one definition, fails only on a new finding and writes `changes.json` and a JUnit `changes.xml`, with a GitHub Actions example ([ADR 0039](docs/adr/0039-search-comparison.md), [guide](docs/api.md#compare-two-searches-in-a-pull-request)). Left: a command that explores an attached agent, `v3alpha1` stage searches in the harness so that the gate covers it, and an HTML report for a harness search and for a comparison.
 4. **Brownfield measurement.** Attach an agent written without Perturb in mind and measure the lines added, the time to the first finding and what ordinary tests missed.
 5. **Reference applications C and D.** A retrieval-augmented support agent and a multi-agent workflow, through the MCP and A2A seams.
 

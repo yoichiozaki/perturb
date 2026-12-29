@@ -424,6 +424,7 @@
     "Perturb.Receipt`1[T]: System.ValueType System.IEquatable`1[Perturb.Receipt`1[T]]",
     "Perturb.Reports.Perturb.Pool WritePool(System.Collections.Generic.IReadOnlyList`1[Perturb.Run], System.String, System.Collections.Generic.IReadOnlyList`1[Perturb.Run]) after,directory,before=",
     "Perturb.Reports.Perturb.Pool WritePool(System.Collections.Generic.IReadOnlyList`1[Perturb.Run], System.String, System.Collections.Generic.IReadOnlyList`1[Perturb.Run], Int32, Int32) after,directory,before,bound,confidence=9500",
+    "Perturb.Reports.Perturb.SearchComparison WriteSearchComparison(Perturb.Exploration, Perturb.Exploration, System.String) before,after,directory",
     "Perturb.Reports.System.String Explain(Perturb.Result, Perturb.Run) row,run",
     "Perturb.Reports.Void Write(Perturb.Run, System.String, Perturb.Run) after,directory,before=",
     "Perturb.Reports.Void WriteExploration(Perturb.Exploration, System.String) exploration,directory",
@@ -503,6 +504,38 @@
     "Perturb.Search.System.String get_Verdict()",
     "Perturb.Search.Void AssertPassed()",
     "Perturb.Search: System.Object ",
+    "Perturb.SearchChange.Int32 Finding read:True write:True",
+    "Perturb.SearchChange.System.Collections.Generic.IReadOnlyList`1[Perturb.Fault] Faults read:True write:True",
+    "Perturb.SearchChange.System.Collections.Generic.IReadOnlyList`1[System.String] Issues read:True write:True",
+    "Perturb.SearchChange.System.String After read:True write:True",
+    "Perturb.SearchChange.System.String Before read:True write:True",
+    "Perturb.SearchChange.Void .ctor(Int32, System.Collections.Generic.IReadOnlyList`1[Perturb.Fault], System.Collections.Generic.IReadOnlyList`1[System.String], System.String, System.String) Finding,Faults,Issues,Before,After",
+    "Perturb.SearchChange: System.Object System.IEquatable`1[Perturb.SearchChange]",
+    "Perturb.SearchComparison.Int32 ExitCode read:True write:",
+    "Perturb.SearchComparison.Int32 get_ExitCode()",
+    "Perturb.SearchComparison.Perturb.SearchComparison Compute(Perturb.Exploration, Perturb.Exploration) before,after",
+    "Perturb.SearchComparison.Perturb.SearchSide After read:True write:True",
+    "Perturb.SearchComparison.Perturb.SearchSide Before read:True write:True",
+    "Perturb.SearchComparison.System.Collections.Generic.IReadOnlyList`1[Perturb.SearchChange] Fixed read:True write:True",
+    "Perturb.SearchComparison.System.Collections.Generic.IReadOnlyList`1[Perturb.SearchChange] New read:True write:True",
+    "Perturb.SearchComparison.System.Collections.Generic.IReadOnlyList`1[Perturb.SearchChange] Persisting read:True write:True",
+    "Perturb.SearchComparison.System.Collections.Generic.IReadOnlyList`1[Perturb.SearchChange] Unresolved read:True write:True",
+    "Perturb.SearchComparison.System.Collections.Generic.IReadOnlyList`1[System.String] Lines()",
+    "Perturb.SearchComparison.System.Collections.Generic.IReadOnlyList`1[System.String] Reasons read:True write:True",
+    "Perturb.SearchComparison.System.String Name read:True write:True",
+    "Perturb.SearchComparison.System.String Target read:True write:True",
+    "Perturb.SearchComparison.System.String ToJson()",
+    "Perturb.SearchComparison.System.String Verdict read:True write:True",
+    "Perturb.SearchComparison.Void .ctor(System.String, System.String, Perturb.SearchSide, Perturb.SearchSide, System.String, System.Collections.Generic.IReadOnlyList`1[Perturb.SearchChange], System.Collections.Generic.IReadOnlyList`1[Perturb.SearchChange], System.Collections.Generic.IReadOnlyList`1[Perturb.SearchChange], System.Collections.Generic.IReadOnlyList`1[Perturb.SearchChange], System.Collections.Generic.IReadOnlyList`1[System.String]) Name,Target,Before,After,Verdict,New,Persisting,Fixed,Unresolved,Reasons",
+    "Perturb.SearchComparison: System.Object System.IEquatable`1[Perturb.SearchComparison]",
+    "Perturb.SearchSide.Boolean Complete read:True write:True",
+    "Perturb.SearchSide.Int32 Candidates read:True write:True",
+    "Perturb.SearchSide.Int32 Findings read:True write:True",
+    "Perturb.SearchSide.System.String Control read:True write:True",
+    "Perturb.SearchSide.System.String Variant read:True write:True",
+    "Perturb.SearchSide.System.String Verdict read:True write:True",
+    "Perturb.SearchSide.Void .ctor(System.String, System.String, Boolean, System.String, Int32, Int32) Variant,Control,Complete,Verdict,Candidates,Findings",
+    "Perturb.SearchSide: System.Object System.IEquatable`1[Perturb.SearchSide]",
     "Perturb.SearchedCall.Boolean Committed read:True write:True",
     "Perturb.SearchedCall.Boolean Concurrent read:True write:True",
     "Perturb.SearchedCall.Int32 After read:True write:True",
@@ -1059,6 +1092,7 @@
     "phased": "def phased(phase: Phase, handler: Intervention) -> Intervention",
     "reporting.MAX_POOL": "constant",
     "reporting.RECORD_LIMIT": "constant",
+    "reporting.compare_searches": "def compare_searches(before: Exploration, after: Exploration) -> SearchComparison",
     "reporting.comparison": "def comparison(before: Run | Sequence[Run], after: Run | Sequence[Run]) -> dict[str, object]",
     "reporting.exit_code": "def exit_code(run: Run | Exploration) -> int",
     "reporting.explain": "def explain(row: Trial, design: Experiment) -> str",
@@ -1068,6 +1102,8 @@
     "reporting.report": "def report(after: Run, directory: Path, before: Run | None=None) -> None",
     "reporting.report_exploration": "def report_exploration(exploration: Exploration, directory: Path) -> None",
     "reporting.report_pool": "def report_pool(after: Sequence[Run], directory: Path, before: Sequence[Run] | None=None, *, bound: int | None=None, confidence: int=9500) -> Pool",
+    "reporting.report_search_comparison": "def report_search_comparison(before: Exploration, after: Exploration, directory: Path) -> SearchComparison",
+    "reporting.search_lines": "def search_lines(change: SearchComparison) -> list[str]",
     "reporting.statistics": "def statistics(run: Run) -> Statistics",
     "run": "async def run(plan: Experiment, scenario: Scenario, *, target: str, operations: Mapping[str, Capability], variant: str='custom', stop: Callable[[], bool]=lambda: False, evaluators: Mapping[str, Evaluator] | None=None, interventions: Mapping[str, Intervention] | None=None, manifest: Mapping[str, str] | None=None) -> Run",
     "run_semantic": "async def run_semantic(plan: SemanticPlan, *, variant: str='fixed', scenario: ScenarioFn | None=None, interventions: Mapping[str, Intervention] | None=None, stop: Callable[[], bool]=lambda: False) -> SemanticRun",
@@ -1248,6 +1284,15 @@
     "Scenario": [
       "export type Scenario = (session: Session) => Promise<MetricsLike> | MetricsLike;"
     ],
+    "SearchChange": [
+      "export interface SearchChange { readonly finding: number; readonly faults: readonly JsonObject[]; readonly issues: readonly string[]; readonly before: string; readonly after: string; }"
+    ],
+    "SearchComparison": [
+      "export interface SearchComparison { readonly name: string; readonly target: string; readonly before: SearchSide; readonly after: SearchSide; readonly verdict: Verdict; readonly new: readonly SearchChange[]; readonly persisting: readonly SearchChange[]; readonly fixed: readonly SearchChange[]; readonly unresolved: readonly SearchChange[]; readonly reasons: readonly string[]; }"
+    ],
+    "SearchSide": [
+      "export interface SearchSide { readonly variant: string; readonly control: Verdict; readonly complete: boolean; readonly verdict: Verdict; readonly candidates: number; readonly findings: number; }"
+    ],
     "SearchedCall": [
       "export declare class SearchedCall { readonly after: number; readonly operation: string; readonly agent: string; readonly invocation: number; readonly capability: Capability; readonly committed: boolean; readonly concurrent: boolean; readonly offers: readonly string[]; constructor(after: number, operation: string, agent: string, invocation: number, capability: Capability, committed: boolean, concurrent: boolean, offers: readonly string[]); document(): JsonObject; }"
     ],
@@ -1328,6 +1373,9 @@
     ],
     "checkManifest": [
       "export declare function checkManifest(entries: Readonly<Record<string, string>>): Record<string, string>;"
+    ],
+    "compareSearches": [
+      "export declare function compareSearches(before: Exploration, after: Exploration): SearchComparison;"
     ],
     "comparison": [
       "export declare function comparison(before: Run | readonly Run[], after: Run | readonly Run[]): Comparison;"
@@ -1425,11 +1473,17 @@
     "reportPool": [
       "export declare function reportPool(after: readonly Run[], directory: string, before?: readonly Run[] | null, options?: PoolOptions): Pool;"
     ],
+    "reportSearchComparison": [
+      "export declare function reportSearchComparison(before: Exploration, after: Exploration, directory: string): SearchComparison;"
+    ],
     "run": [
       "export declare function run(plan: Experiment, scenario: Scenario, options: RunOptions): Promise<Run>;"
     ],
     "runSemantic": [
       "export declare function runSemantic(plan: SemanticPlan, options?: SemanticOptions): Promise<SemanticRun>;"
+    ],
+    "searchLines": [
+      "export declare function searchLines(change: SearchComparison): string[];"
     ],
     "statistics": [
       "export declare function statistics(run: Run): Statistics;"

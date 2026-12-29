@@ -20,8 +20,8 @@ import {
   type Trial,
   type Verdict,
 } from "./engine.js";
-import { orderedDefinition, type Exploration } from "./exploration.js";
-import { JsonFloat, ValidationError, type Check, type Experiment, type Fault } from "./model.js";
+import { exact, orderedDefinition, type Candidate, type Exploration } from "./exploration.js";
+import { JsonFloat, ValidationError, type Check, type Experiment, type Fault, type JsonObject } from "./model.js";
 import { DECIDED } from "./obligations.js";
 
 /** The most records a pool holds, as in the other runtimes. */
@@ -729,6 +729,12 @@ export function exitCode(result: { readonly verdict: Verdict }): number {
   return { passed: 0, violation: 1, incomplete: 3 }[result.verdict];
 }
 
+/**
+ * Files a writer removes when its own set lacks them, so a folder reused for
+ * another kind of output keeps no stale comparison.
+ */
+const DERIVED = ["comparison.json", "pool.json", "changes.json", "changes.xml"];
+
 const PLACEHOLDER = "__PERTURB_DATA__";
 
 function attribute(value: string): string {
@@ -814,7 +820,7 @@ function publish(directory: string, outputs: ReadonlyMap<string, string>, remove
       writeFileSync(temporary, content.replaceAll("\n", EOL), "utf8");
       staged.push([temporary, join(directory, name)]);
     }
-    for (const derived of ["comparison.json", "pool.json"]) {
+    for (const derived of DERIVED) {
       if (!outputs.has(derived)) rmSync(join(directory, derived), { force: true });
     }
     for (const [temporary, final] of staged) renameSync(temporary, final);
@@ -949,4 +955,237 @@ export function reportExploration(exploration: Exploration, directory: string): 
     .filter((name) => /^finding-[0-9]+\.json$/.test(name) && !outputs.has(name))
     .map((name) => join(directory, name));
   publish(directory, outputs, stale);
+}
+
+/** One exploration of a SearchComparison, in brief. */
+export interface SearchSide {
+  readonly variant: string;
+  readonly control: Verdict;
+  readonly complete: boolean;
+  readonly verdict: Verdict;
+  readonly candidates: number;
+  readonly findings: number;
+}
+
+/**
+ * A fault set that violated a check in one exploration, and how the other one
+ * judged it: violation, passed, incomplete or "not run". finding numbers it
+ * among the findings (finding-N.json) of the later exploration for a new or
+ * persisting finding, else of the earlier one; issues are that candidate's.
+ */
+export interface SearchChange {
+  readonly finding: number;
+  readonly faults: readonly JsonObject[];
+  readonly issues: readonly string[];
+  readonly before: string;
+  readonly after: string;
+}
+
+/** What changed between two searches of one definition (ADR 0039). */
+export interface SearchComparison {
+  readonly name: string;
+  readonly target: string;
+  readonly before: SearchSide;
+  readonly after: SearchSide;
+  readonly verdict: Verdict;
+  readonly new: readonly SearchChange[];
+  readonly persisting: readonly SearchChange[];
+  readonly fixed: readonly SearchChange[];
+  readonly unresolved: readonly SearchChange[];
+  readonly reasons: readonly string[];
+}
+
+function side(e: Exploration): SearchSide {
+  return {
+    variant: e.variant,
+    control: e.control,
+    complete: e.complete,
+    verdict: e.verdict,
+    candidates: e.candidates.length,
+    findings: e.candidates.filter((c) => c.verdict === "violation").length,
+  };
+}
+
+function faultSet(faults: readonly Fault[]): string {
+  const keys = faults.map((f) => JSON.stringify([f.operation, f.kind, f.agent, f.invocation, f.ms, f.value]));
+  return JSON.stringify([...new Set(keys)].sort());
+}
+
+/**
+ * The findings of after against those of before, two explorations of the
+ * same executable definition, matched by their exact fault sets. A finding of
+ * after is persisting when the same fault set violated a check in before and
+ * new otherwise; a finding of before is fixed when after ran its fault set and
+ * passed, and unresolved when after left it incomplete or did not run it. The
+ * verdict is violation for a new finding or a later control that failed,
+ * incomplete when the later search cannot vouch for what it did not find, and
+ * passed otherwise.
+ */
+export function compareSearches(before: Exploration, after: Exploration): SearchComparison {
+  const design = (e: Exploration): string =>
+    pythonJson(orderedDefinition(e.design.withHypothesis("redacted").definition()), "compact");
+  if (design(before) !== design(after)) {
+    throw new ValidationError("Compare searches of the same executable experiment definition");
+  }
+  const verdicts = (e: Exploration): Map<string, string> => {
+    const seen = new Map<string, string>();
+    for (const c of e.candidates) {
+      const key = faultSet(c.faults);
+      if (!seen.has(key)) seen.set(key, c.verdict);
+    }
+    return seen;
+  };
+  const change = (n: number, c: Candidate, earlier: string, later: string): SearchChange => ({
+    finding: n,
+    faults: c.faults.map(exact),
+    issues: [...c.issues],
+    before: earlier,
+    after: later,
+  });
+  const known = verdicts(before);
+  const now = verdicts(after);
+  const fresh: SearchChange[] = [];
+  const persisting: SearchChange[] = [];
+  const fixed: SearchChange[] = [];
+  const unresolved: SearchChange[] = [];
+  after.candidates
+    .filter((c) => c.verdict === "violation")
+    .forEach((c, i) => {
+      const status = known.get(faultSet(c.faults)) ?? "not run";
+      (status === "violation" ? persisting : fresh).push(change(i + 1, c, status, "violation"));
+    });
+  before.candidates
+    .filter((c) => c.verdict === "violation")
+    .forEach((c, i) => {
+      const status = now.get(faultSet(c.faults)) ?? "not run";
+      if (status === "passed") fixed.push(change(i + 1, c, "violation", status));
+      else if (status !== "violation") unresolved.push(change(i + 1, c, "violation", status));
+    });
+  const reasons: string[] = [];
+  if (after.control !== "passed") {
+    reasons.push(`the later control is ${after.control}: the control must pass to explore`);
+  } else {
+    if (after.candidates.length === 0) reasons.push("the later search ran no candidate");
+    if (!after.complete) reasons.push("the budget or a stop ended the later search");
+    const stalled = after.candidates.filter((c) => c.verdict === "incomplete").length;
+    if (stalled > 0) {
+      reasons.push(`${stalled} later candidate${stalled !== 1 ? "s" : ""} did not finish with evidence`);
+    }
+  }
+  const verdict: Verdict =
+    fresh.length > 0 || after.control === "violation" ? "violation" : reasons.length > 0 ? "incomplete" : "passed";
+  return {
+    name: after.design.name,
+    target: after.design.target,
+    before: side(before),
+    after: side(after),
+    verdict,
+    new: fresh,
+    persisting,
+    fixed,
+    unresolved,
+    reasons,
+  };
+}
+
+/** Exact faults as the command lines print them. */
+function trigger(faults: readonly JsonObject[]): string {
+  return faults
+    .map(
+      (f) =>
+        String(f["kind"]) +
+        ("ms" in f ? ` ${String(f["ms"])} ms` : "value" in f ? ` ${String(f["value"])}` : "") +
+        ` on ${String(f["operation"])} #${String(f["invocation"])} by ${String(f["agent"])}`,
+    )
+    .join(" then ");
+}
+
+/** A search comparison in a few lines, as the command lines print it. */
+export function searchLines(change: SearchComparison): string[] {
+  const lines = [
+    `${change.name} ${change.before.variant} to ${change.after.variant}: ${change.verdict}; ` +
+      `${change.new.length} new, ${change.persisting.length} persisting, ` +
+      `${change.fixed.length} fixed, ${change.unresolved.length} unresolved`,
+  ];
+  for (const c of change.new) {
+    lines.push(`  new finding-${c.finding}: ${trigger(c.faults)} (before: ${c.before}): ${c.issues.join(" ")}`);
+  }
+  for (const c of change.persisting) {
+    lines.push(`  persisting finding-${c.finding}: ${trigger(c.faults)}: ${c.issues.join(" ")}`);
+  }
+  for (const c of change.fixed) lines.push(`  fixed: ${trigger(c.faults)} (finding-${c.finding} before)`);
+  for (const c of change.unresolved) lines.push(`  unresolved: ${trigger(c.faults)} (after: ${c.after})`);
+  for (const reason of change.reasons) lines.push(`  ${reason}`);
+  return lines;
+}
+
+/**
+ * One testcase for the later search and one per finding: a new finding fails,
+ * a persisting or unresolved one is skipped, a fixed one passes.
+ */
+function searchJunit(change: SearchComparison): string {
+  const cases: [string, [string, string, string] | null][] = [];
+  const reasons = change.reasons.join("; ");
+  if (change.after.control === "violation") cases.push(["search", ["failure", "violation", reasons]]);
+  else if (reasons) cases.push(["search", ["error", "incomplete", reasons]]);
+  else cases.push(["search", null]);
+  for (const c of change.new) {
+    cases.push([trigger(c.faults), ["failure", "new", `before: ${c.before}; ${c.issues.join(" ")}`]]);
+  }
+  for (const c of change.persisting) cases.push([trigger(c.faults), ["skipped", "persisting", c.issues.join(" ")]]);
+  for (const c of change.fixed) cases.push([trigger(c.faults), null]);
+  for (const c of change.unresolved) cases.push([trigger(c.faults), ["skipped", "unresolved", `after: ${c.after}`]]);
+  const tags = cases.flatMap(([, outcome]) => (outcome === null ? [] : [outcome[0]]));
+  const count = (tag: string): string => String(tags.filter((t) => t === tag).length);
+  let body = "";
+  for (const [name, outcome] of cases) {
+    const inner = outcome === null ? "" : element(outcome[0], [["message", outcome[1]]], outcome[2]);
+    body += element(
+      "testcase",
+      [
+        ["classname", change.target],
+        ["name", name],
+      ],
+      "",
+      inner,
+    );
+  }
+  return (
+    "<?xml version='1.0' encoding='utf-8'?>\n" +
+    element(
+      "testsuite",
+      [
+        ["name", change.name],
+        ["tests", String(cases.length)],
+        ["failures", count("failure")],
+        ["errors", count("error")],
+        ["skipped", count("skipped")],
+      ],
+      "",
+      body,
+    )
+  );
+}
+
+/**
+ * Write changes.json, the compareSearches document, and changes.xml, a JUnit
+ * report in which a new finding fails. A folder that holds a run record, a
+ * pool or an exploration is refused rather than mixed.
+ */
+export function reportSearchComparison(before: Exploration, after: Exploration, directory: string): SearchComparison {
+  const change = compareSearches(before, after);
+  for (const evidence of ["run.json", "pool.json", "explore.json"]) {
+    if (existsSync(join(directory, evidence))) {
+      throw new ValidationError(`${directory} holds ${evidence}; write the comparison to another folder`);
+    }
+  }
+  mkdirSync(directory, { recursive: true });
+  publish(
+    directory,
+    new Map([
+      ["changes.json", pythonJson(change, "indented")],
+      ["changes.xml", searchJunit(change)],
+    ]),
+  );
+  return change;
 }

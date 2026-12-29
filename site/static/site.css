@@ -73,6 +73,14 @@ b.fixed {background: #143f40; color: #83f1d6}
 .resources a:hover {text-decoration: none; border-color: var(--blue)}
 .resources span, .resources b {display: block; color: var(--ink); font-size: 1.22rem; font-weight: 650; letter-spacing: -.02em; margin-bottom: 10px}
 .resources b {color: var(--blue); margin: 16px 0 0}
+.contrast {display: grid; grid-template-columns: 1fr 1.25fr; gap: 5%; align-items: start; padding-bottom: 88px}
+.contrast > * {min-width: 0}
+.contrast h2 {font-size: clamp(2rem, 3.5vw, 3rem); letter-spacing: -.05em; line-height: 1.2}
+.contrast p:not(.label) {max-width: 47ch; font-size: clamp(1.02rem, 1.4vw, 1.16rem); line-height: 1.62; color: var(--muted); margin: 24px 0 30px}
+.contrast dl {display: grid; gap: 14px; margin: 0}
+.contrast dl div {padding: 20px 24px; background: var(--paper); border: 1px solid var(--rule); border-radius: 14px}
+.contrast dt {color: var(--muted); font-size: .95rem; margin-bottom: 6px}
+.contrast dd {margin: 0; font-weight: 600; letter-spacing: -.01em}
 footer {border-top: 1px solid var(--rule); font-size: .88rem; color: var(--muted)}
 footer .wrap {padding: 30px 0; flex-wrap: wrap}
 footer span {margin-right: auto}
@@ -126,6 +134,8 @@ article pre {margin: 1.4rem 0}
   .hero h1 {font-size: clamp(2.45rem, 9.3vw, 4.6rem)}
   .lead, .example p:not(.label) {max-width: none}
   .resources {grid-template-columns: 1fr; max-width: 650px}
+  .contrast {grid-template-columns: 1fr; gap: 8px; max-width: 650px}
+  .contrast p:not(.label) {max-width: none}
   .mast .wide {display: none}
 }
 @media (max-width: 850px) {

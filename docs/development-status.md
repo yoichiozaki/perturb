@@ -966,6 +966,41 @@ Limits: the harness wires the model and function tools only; MCP and A2A seams a
 
 Next test: reference application B (purchase approval) in both languages. The naive approver overspends after a lost approval reply, the guarded one after a stale budget read, and the enforced one passes, with identical summaries.
 
+### Build or adopt, and a gate for new findings
+
+Problem: a team can build each part of Perturb from a mock library, an HTTP stub, a resilience policy or a fake clock, and the project did not say what that costs or when it is enough. Checking this also found a gap: `explore` fails while any finding remains, so a team with known findings could not gate a pull request on it. Adoption item 3 asked for that gate.
+
+Decision:
+- [Build or adopt](build-or-adopt.md) compares, for each capability, the do-it-yourself tools in Python, .NET and JavaScript, their difficulty, what Perturb does, the gain and when the tools alone are enough. Every claim about another tool links its own documentation, verified on 2026-12-29 by a research pass over primary sources. Seven agent chaos projects published in 2026 are named, with seven questions to judge any of them by. The README, the landing page, the sidebar and the research survey link to it.
+- [`samples/diy`](../samples/diy) holds each difficulty as a passing test on a refund desk that does not import Perturb (6 tests, 0.24 s). Examples: a timeout mock raises before the write, so the double refund passes; an unused mock lets the test pass; a fault test passes a desk that is broken without any fault; and exploration finds a failed lookup that nobody listed. `scripts/qualify.py` runs it after `python/tests`.
+- `compare-search` ([ADR 0039](adr/0039-search-comparison.md)) compares two verified `v3alpha1` searches of one definition and fails only on a new exact fault set; it writes `changes.json` and a JUnit `changes.xml`. It is implemented natively in Python, C# and TypeScript.
+
+Measured on the workstation:
+- [`refund-gate`](../experiments/explore/refund-gate.json) gives 17 candidates and no finding for fixed, and 11 candidates and 1 finding for broken. The comparisons give fixed to broken `violation` (1 new, exit 1), broken to fixed `passed` (1 fixed), broken to broken `passed` (1 persisting), and broken to a search cut at budget 2 `incomplete` (1 unresolved, exit 3).
+- The three command lines printed the same lines and wrote the same `changes.json` and `changes.xml` bytes for each case, and each read the others' searches.
+- The guide's Python, C# and TypeScript snippets printed the same lines.
+
+Negative controls: 27 new mutation controls, 9 per runtime, all caught by the new tests alone, each applied and run by hand on the workstation. They cover:
+- a known finding counted as new;
+- an unrun finding counted as fixed;
+- a violated control that does not fail;
+- a cut search reported as empty;
+- a fault set without its kind;
+- another definition accepted;
+- an output folder holding `explore.json`;
+- a new finding as a JUnit error;
+- a stale `changes.json` kept.
+
+The C# oracle test count rises from 583 to 590. Two existing TypeScript controls pointed at text this change rewrote and now point at the new text.
+
+Tests: 8 Python, 7 C# and 7 TypeScript comparison tests. `conformance/compare.py` gains `verify_search_comparison`: four cases and three refusals in three command lines, with schema validation; it runs in CI. The API snapshot only adds members.
+
+Review: a code review of the staged change found no difference between the three implementations and one documentation error, now fixed: a call added before the failing one makes the old fault set name the added call, so it reads as fixed beside a new finding, not as unresolved ([review log](reviews/adoption.md#item-3-first-part-build-or-adopt-and-a-gate-for-new-findings)).
+
+Limits: the attach harness writes `v1` stage searches, which the gate refuses. Fault sets are exact: a call added before the failing one shifts the failure, so the old fault set can read as fixed beside a new finding, and a removed call leaves it unresolved. There is no HTML view of a comparison.
+
+Next test: `v3alpha1` stage searches in the attach harness, so that `compare-search` gates reference application A between its naive and guarded policies.
+
 ## Qualification speed
 
 Problem: one CI job per system ran every gate in sequence. On the last run before this change (commit `9f3b14d`), the Windows job took 68 minutes, Linux 49 and macOS 54. On Windows the mutation gate took 1,975 s, the adapters gate 1,369 s (136 runs of it the adapters' mutation controls, one after another), `compare.py` 361 s and the oracle sweep 124 s. Within the mutation gate the Python and C# halves already ran side by side, but each ran its mutations one at a time, and the C# half (182 mutations at about 11 s each) was the long pole.
@@ -1150,6 +1185,8 @@ Next test: a Node.js agent host in `integrations/agents` that runs the reference
 CI of `00e71e1`: push run [52453801196](https://github.com/yoichiozaki/perturb/actions/runs/52453801196) passed every job (38), and the Website workflow passed. The .NET mutation shards passed their baselines with the corrected oracle count. The three-way semantic check ran in the `compare` jobs (6.0 minutes on Ubuntu, 12.1 on Windows), and the 517 TypeScript controls in their shards (13.2 and 14.5 minutes on Ubuntu, up to 26.9 on Windows). No runner took macOS `adapter-mutations-compare` for 20 minutes, so GitHub cancelled it before any step; `cloud.py` reran it, and the second attempt passed in 23.3 minutes.
 
 The documentation site now publishes `typescript/README.md` as its TypeScript engine page, linked from the sidebar, and Get started gains a TypeScript route that packs the package and installs it offline. Hugo 0.173.1 builds 81 pages, and `site/check.py` verifies 79 pages, their links and anchors, the source paths and the search index. On the workstation the route's commands ran: the broken refund exited 1, the fixed one 0, and `compare` wrote its report.
+
+CI of `edd0046`: push run [52463987451](https://github.com/yoichiozaki/perturb/actions/runs/52463987451) passed every job (38) in 50 minutes, and Website run [52463987449](https://github.com/yoichiozaki/perturb/actions/runs/52463987449) published the TypeScript page.
 
 ## Resume here
 
