@@ -167,10 +167,12 @@ SHARED = [
 
 
 def _oracle_tests():
-    """The C# tests check_dotnet selects: 704 written by hand (5 of them
-    A2AWireTests, 5 McpWireTests, 36 HarnessTests, 13 SearchComparisonTests,
-    2 EscapeTests, 13 ClaimTests and 5 ExperimentCreateTests) or read from
-    the other vector files, such as the 32 cases of claims.json, plus A2AWireTests'
+    """The C# tests check_dotnet selects: 787 written by hand (5 of them
+    A2AWireTests, 5 McpWireTests, 41 HarnessTests, 13 SearchComparisonTests,
+    2 EscapeTests, 13 ClaimTests, 5 ArgumentTests and 5 ExperimentCreateTests, and 17 StatisticsTests
+    rows of Python floats) or read from the other vector files, such as the 32
+    cases of claims.json, the 41 of arguments.json and the 15 of rule-ids.json,
+    plus A2AWireTests'
     case per A2A request, McpWireTests' case per MCP request, and ScriptTests'
     record per case, refusal per forgery and refund golden trace. dotnet test
     --list-tests shows a theory whose rows xUnit cannot serialize as one test,
@@ -179,7 +181,7 @@ def _oracle_tests():
     a2a = json.loads((ROOT / "conformance/a2a-wire.json").read_bytes())["cases"]
     mcp = json.loads((ROOT / "conformance/mcp-wire.json").read_bytes())["cases"]
     return (
-        704
+        787
         + len(a2a)
         + len(mcp)
         + len(cases)
@@ -1038,6 +1040,72 @@ def check():
             "directory = folder / str(calls)",
             "directory = folder",
         ),
+        # One command-line grammar and the same bytes in the three command
+        # lines (#58, ADR 0046).
+        ("cli.py", 'if not text.strip(" \\t\\n\\v\\f\\r"):', "if not text:"),
+        (
+            "cli.py",
+            '            stream.reconfigure(encoding="utf-8", errors=stream.errors)\n',
+            "            pass\n",
+        ),
+        (
+            "cli.py",
+            '    parser.add_argument("--version", action="version", version=f"perturb {SDK_VERSION}")\n',
+            "",
+        ),
+        (
+            "cli.py",
+            "                    budget=args.budget,\n"
+            "                    stop=stop,\n"
+            "                ),\n"
+            "                args.stop_file,\n",
+            "                    budget=args.budget,\n"
+            "                    stop=stop,\n"
+            "                ),\n"
+            "                None,\n",
+        ),
+        (
+            "cli.py",
+            '(path for path in args.path.glob("*.json") if path.is_file())',
+            'args.path.glob("*.json")',
+        ),
+        (
+            "cli.py",
+            "key=lambda path: path.name,",
+            'key=lambda path: path.name.encode("utf-16-be"),',
+        ),
+        # The attach harness reproduces only the rules it states, follows the
+        # identity of every environment and agent, names the call of each
+        # injection and lowers only ASCII letters in a rule id (#59).
+        (
+            "harness.py",
+            '    words = [w.lower() for w in re.findall(r"[A-Za-z0-9]+", text)]',
+            '    words = re.findall(r"[a-z0-9]+", text.lower())',
+        ),
+        (
+            "harness.py",
+            "drift = None if historical else self._drift(plan.checks)",
+            "drift = None",
+        ),
+        ("harness.py", "            if judged == stated:", "            if judged:"),
+        (
+            "harness.py",
+            "if check == _ANSWER_CHECK or _owner(check) in ids:",
+            "if True:",
+        ),
+        ("harness.py", "        if answers > 1:", "        if False:"),
+        ("harness.py", "        if answers != self.answers:", "        if False:"),
+        ("harness.py", "        if check in rule.checks():", "        if True:"),
+        (
+            "harness.py",
+            "        except TypeError:\n            raise HarnessError(",
+            "        except TypeError:\n            return\n            raise HarnessError(",
+        ),
+        (
+            "harness.py",
+            "            owner = calls.get(event.call, last)",
+            "            owner = last",
+        ),
         *(python for _, python, _ in SHARED),
     ]
     tests = [
@@ -1063,6 +1131,7 @@ def check():
             "latched",
             "cancellation",
             "claims",
+            "arguments",
         )
     ]
 
@@ -3151,6 +3220,186 @@ def check_dotnet():
             'for (int n = 0; n < Stages.Count; n++) Reports.Claim(Path.Combine(directory, $"stage-{n + 1}"), "exploration");\n',
             "",
         ),
+        # One command-line grammar and the same bytes in the three command
+        # lines (#58, ADR 0046).
+        (
+            "../Perturb.Cli/Arguments.cs",
+            '@"\\A(?:-[0-9]+|-[0-9]*\\.[0-9]+)\\z"',
+            '@"\\A-[0-9]+\\z"',
+        ),
+        ("../Perturb.Cli/Arguments.cs", " || arg.Contains(' ')", ""),
+        (
+            "../Perturb.Cli/Arguments.cs",
+            '                if (arg is "-h" or "--help") throw new HelpException();\n',
+            "",
+        ),
+        (
+            "../Perturb.Cli/Arguments.cs",
+            "                    unknown.Add((i, arg));\n                    continue;\n",
+            '                    throw new UsageException($"unrecognized arguments: {arg}");\n',
+        ),
+        (
+            "../Perturb.Cli/Arguments.cs",
+            "!Whole().IsMatch(text))",
+            "!Whole().IsMatch(text.TrimStart('+')))",
+        ),
+        (
+            "../Perturb.Cli/Arguments.cs",
+            '@"\\A[ \\t\\n\\v\\f\\r]*\\z"',
+            '@"\\A\\z"',
+        ),
+        (
+            "../Perturb.Cli/Arguments.cs",
+            "if (a != b) return a < b ? -1 : 1;",
+            "if (x[i] != y[j]) return x[i] < y[j] ? -1 : 1;",
+        ),
+        (
+            "../Perturb.Cli/Arguments.cs",
+            '"--budget", "--out", "--stop-file"],',
+            '"--budget", "--out"],',
+        ),
+        (
+            "../Perturb.Cli/Program.cs",
+            'if (command == "--version")',
+            'if (command == "--versions")',
+        ),
+        (
+            "../Perturb.Cli/Program.cs",
+            'Directory.GetFiles(source, "*.json")',
+            'Directory.GetFileSystemEntries(source, "*.json")',
+        ),
+        (
+            "../Perturb.Cli/Program.cs",
+            "?? 256;\n            string? stopFile = options.StopFile is { } given ? Path.GetFullPath(given) : null;",
+            "?? 256;\n            string? stopFile = null;",
+        ),
+        (
+            "../Perturb.Cli/Program.cs",
+            "if (Console.IsOutputRedirected)\n",
+            "if (Console.IsOutputRedirected && args.Length < 0)\n",
+        ),
+        (
+            "../Perturb.Cli/Program.cs",
+            "=> PythonJson.Write(json, PythonJson.Layout.Spaced);",
+            "=> json;",
+        ),
+        ("PythonJson.cs", "if (power is < -4 or >= 16)", "if (power is < -5 or >= 17)"),
+        (
+            "PythonJson.cs",
+            "if (c is >= ' ' and <= '~') text.Append(c);",
+            "if (c is >= ' ' and <= '\\u00ff') text.Append(c);",
+        ),
+        ("PythonJson.cs", '((int)c).ToString("x4",', '((int)c).ToString("X4",'),
+        ("PythonJson.cs", ': raw == "-0" ? "0" : raw);', ": raw);"),
+        ("PythonJson.cs", "IndexOfAny('.', 'e', 'E')", "IndexOfAny('e', 'E')"),
+        (
+            "PythonJson.cs",
+            ".Append(' ', 2 * (depth + 1));",
+            ".Append(' ', 4 * (depth + 1));",
+        ),
+        (
+            "PythonJson.cs",
+            'text.Append(layout == Layout.Spaced ? ", " : ",");',
+            'text.Append(",");',
+        ),
+        (
+            "PythonJson.cs",
+            'text.Append(layout == Layout.Compact ? ":" : ": ");',
+            'text.Append(":");',
+        ),
+        (
+            "Run.cs",
+            '"design", "verdict", "assurance", "manifest"];',
+            '"design", "manifest", "verdict", "assurance"];',
+        ),
+        (
+            "Run.cs",
+            '"name", "target", "hypothesis", "faults",',
+            '"apiVersion", "name", "target", "hypothesis", "faults",',
+        ),
+        (
+            "Statistics.cs",
+            "new JsonSerializerOptions { Converters = { new PythonJson.FloatConverter() } }.Generated();",
+            "new JsonSerializerOptions().Generated();",
+        ),
+        (
+            "Reports.cs",
+            "return \"<?xml version='1.0' encoding='utf-8'?>\\n\"",
+            'return "<?xml version=\\"1.0\\" encoding=\\"utf-8\\"?>\\n"',
+        ),
+        (
+            "Reports.cs",
+            'return $"<{tag}{attrs} />";',
+            'return $"<{tag}{attrs}></{tag}>";',
+        ),
+        ("Reports.cs", 'before?.ToJson() ?? "null"', 'before?.ToJson() ?? "{}"'),
+        (
+            "Reports.cs",
+            '("stats.json", Lines(PythonJson.Write(Statistics.Compute(after).ToJson(), PythonJson.Layout.Indented)))',
+            '("stats.json", Lines(Statistics.Compute(after).ToJson()))',
+        ),
+        (
+            "Reports.cs",
+            '("pool.json", Lines(PythonJson.Write(pool.ToJson(), PythonJson.Layout.Indented)))',
+            '("pool.json", Lines(pool.ToJson()))',
+        ),
+        # The attach harness reproduces only the rules it states, reads a
+        # finding as the command line does, refuses an environment or agent
+        # whose identity it cannot follow, names the call of each injection and
+        # lowers only ASCII letters in a rule id (#59).
+        (
+            "Harness.cs",
+            "foreach (Match word in Words().Matches(text))",
+            "foreach (Match word in Words().Matches(text.ToLowerInvariant()))",
+        ),
+        (
+            "Harness.cs",
+            "if (!historical && Drift(plan.Checks) is { } drift)",
+            "if (historical && Drift(plan.Checks) is { } drift)",
+        ),
+        (
+            "Harness.cs",
+            "if (judged.SequenceEqual(stated)) continue;",
+            "if (judged.Count > 0) continue;",
+        ),
+        (
+            "Harness.cs",
+            "if (check == AnswerCheck || Narrative.Owner(check) is { } owner && ids.Contains(owner)) continue;",
+            "if (check == AnswerCheck || Narrative.Owner(check) is not null) continue;",
+        ),
+        ("Harness.cs", "if (answers > 1) return", "if (answers > 2) return"),
+        (
+            "Harness.cs",
+            "if ((answers == 1) != options.Answers)",
+            "if ((answers == 1) && !options.Answers)",
+        ),
+        (
+            "Harness.cs",
+            "Experiment.Parse(await ReadAsync(path!, cancellationToken).ConfigureAwait(false),",
+            "Experiment.Parse(await File.ReadAllTextAsync(path!, cancellationToken).ConfigureAwait(false),",
+        ),
+        (
+            "Harness.cs",
+            "if (value.GetType().IsValueType)",
+            "if (value.GetType().IsPrimitive)",
+        ),
+        (
+            "Harness.cs",
+            "        if (value is null)\n"
+            '            throw new HarnessException($"The {what} factory returned null; return a new {what} for each arm");\n'
+            "        if (value.GetType().IsValueType)",
+            "        if (value!.GetType().IsValueType)",
+        ),
+        (
+            "HarnessReports.cs",
+            "var violation = rule.Checks().Contains(check)",
+            "var violation = rule.Checks().Count > 0",
+        ),
+        (
+            "HarnessReports.cs",
+            "var owner = e.Call is { } call && calls.TryGetValue(call, out var named) ? named : last;",
+            "var owner = last;",
+        ),
         *(dotnet for _, _, dotnet in SHARED),
     ]
 
@@ -3176,7 +3425,10 @@ def check_dotnet():
                 "conformance/latched.json",
                 "conformance/cancellation.json",
                 "conformance/claims.json",
+                "conformance/arguments.json",
+                "conformance/rule-ids.json",
                 "experiments/refund.json",
+                "experiments/explore/refund.json",
                 "experiments/semantic/refund.json",
                 "python/perturb/report.html",
                 "python/perturb/explore.html",
@@ -3228,7 +3480,7 @@ def check_dotnet():
                         "-c",
                         "Release",
                         "--filter",
-                        "FullyQualifiedName~RefundReconcilesAnActualLostAcknowledgement|FullyQualifiedName~WrongPredicateFailsOnlySupportAndQueueDriftFailsOnlyPair|FullyQualifiedName~GlobalApprovalAndOnePostingCannotDistinguishWrongSubject|FullyQualifiedName~ExperimentCreateTests|FullyQualifiedName~AttemptTests|FullyQualifiedName~PhaseTests|FullyQualifiedName~PortTests|FullyQualifiedName~BoundaryTests|FullyQualifiedName~FactsTests|FullyQualifiedName~SamplingTests|FullyQualifiedName~OutageTests|FullyQualifiedName~ProfileTests|FullyQualifiedName~StatisticsTests|FullyQualifiedName~ScriptTests|FullyQualifiedName~A2AWireTests|FullyQualifiedName~McpWireTests|FullyQualifiedName~Perturb.Tests.HarnessTests|FullyQualifiedName~SearchComparisonTests|FullyQualifiedName~EscapeTests|FullyQualifiedName~LatchedTests|FullyQualifiedName~CancellationTests|FullyQualifiedName~ClaimTests",
+                        "FullyQualifiedName~RefundReconcilesAnActualLostAcknowledgement|FullyQualifiedName~WrongPredicateFailsOnlySupportAndQueueDriftFailsOnlyPair|FullyQualifiedName~GlobalApprovalAndOnePostingCannotDistinguishWrongSubject|FullyQualifiedName~ExperimentCreateTests|FullyQualifiedName~AttemptTests|FullyQualifiedName~PhaseTests|FullyQualifiedName~PortTests|FullyQualifiedName~BoundaryTests|FullyQualifiedName~FactsTests|FullyQualifiedName~SamplingTests|FullyQualifiedName~OutageTests|FullyQualifiedName~ProfileTests|FullyQualifiedName~StatisticsTests|FullyQualifiedName~ScriptTests|FullyQualifiedName~A2AWireTests|FullyQualifiedName~McpWireTests|FullyQualifiedName~Perturb.Tests.HarnessTests|FullyQualifiedName~SearchComparisonTests|FullyQualifiedName~EscapeTests|FullyQualifiedName~LatchedTests|FullyQualifiedName~CancellationTests|FullyQualifiedName~ClaimTests|FullyQualifiedName~ArgumentTests",
                         "--logger",
                         "trx;LogFileName=oracle.trx",
                         "--results-directory",
@@ -5989,6 +6241,43 @@ TYPESCRIPT = [
     ("report.ts", "    if (read > limit) return false;\n", ""),
     ("report.ts", "{ fatal: true }", "{ fatal: false }"),
     ("report.ts", "{ fatal: true }", "{ fatal: true, ignoreBOM: true }"),
+    # One command-line grammar and the same bytes in the three command lines
+    # (#58, ADR 0046).
+    (
+        "cli.ts",
+        "const NEGATIVE = /^-[0-9]+$|^-[0-9]*\\.[0-9]+$/;",
+        "const NEGATIVE = /^-[0-9]+$/;",
+    ),
+    ("cli.ts", ' || arg.includes(" ")', ' || arg.includes("\\0")'),
+    (
+        "cli.ts",
+        'if (arg === "-h" || arg === "--help") throw new Help();',
+        'if (arg === "-h") throw new Help();',
+    ),
+    (
+        "cli.ts",
+        "      unknown.push([i, arg]);\n      continue;\n",
+        "      throw new UsageError(`unrecognized arguments: ${arg}`);\n",
+    ),
+    ("cli.ts", "!/^-?[0-9]+$/.test(text)", "!/^[-+]?[0-9]+$/.test(text)"),
+    ("cli.ts", "const BLANK = /^[ \\t\\n\\v\\f\\r]*$/;", "const BLANK = /^$/;"),
+    (
+        "cli.ts",
+        'explore: ["--variant", "--depth", "--budget", "--out", "--stop-file"],',
+        'explore: ["--variant", "--depth", "--budget", "--out"],',
+    ),
+    (
+        "cli.ts",
+        "const [x, y] = [[...a], [...b]];",
+        'const [x, y] = [a.split(""), b.split("")];',
+    ),
+    ("cli.ts", "?.isFile() === true;", " !== undefined;"),
+    (
+        "cli.ts",
+        "        args.stopFile,\n      );\n      reportExploration(found, out);",
+        "        null,\n      );\n      reportExploration(found, out);",
+    ),
+    ("cli.ts", 'if (command === "--version") {', 'if (command === "--versions") {'),
 ]
 
 
@@ -6014,7 +6303,7 @@ def check_typescript():
     # rest, the command-line suite's 8 s of one core above all. A mutation they
     # miss still meets every suite, so the order costs time, never a verdict.
     first = {
-        "cli.ts": ("cli", "claims"),
+        "cli.ts": ("arguments", "cli", "claims"),
         "engine.ts": ("engine", "vectors", "cancellation", "outage"),
         "envelope.ts": ("envelope",),
         "exploration.ts": ("explore", "compare-search"),

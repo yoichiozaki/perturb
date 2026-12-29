@@ -1,8 +1,15 @@
 using System.Globalization;
+using System.Text;
 using System.Text.Json;
 using Perturb;
 using Perturb.Cli;
 
+// Text written to a pipe or a file is UTF-8 on every system, as the Python and TypeScript command lines write it
+// (ADR 0046); a terminal keeps its own encoding.
+if (Console.IsOutputRedirected)
+    Console.SetOut(new StreamWriter(Console.OpenStandardOutput(), new UTF8Encoding(false)) { AutoFlush = true });
+if (Console.IsErrorRedirected)
+    Console.SetError(new StreamWriter(Console.OpenStandardError(), new UTF8Encoding(false)) { AutoFlush = true });
 using var cancellation = new CancellationTokenSource();
 int presses = 0;
 Console.CancelKeyPress += (_, e) =>
@@ -20,128 +27,151 @@ namespace Perturb.Cli
 {
     public static class Commands
     {
+        // The usage of the Python command line's parsers, as the TypeScript command line prints it (ADR 0046).
         private const string Usage = """
-            Run Perturb experiments on the built-in simulations and read records.
+            usage: perturb [-h] [--version] {semantic,init,validate,run,replay,report,compare,pool,explore,verify-search,compare-search} ...
 
-            perturb init                       write experiments/refund.json to start from
-            perturb validate <file-or-directory>
-            perturb run <file> [--variant broken|fixed] [--dry-run] [--stop-file PATH]
-                               [--manifest KEY=VALUE]... [--seed N] [--out directory]
-            perturb replay <run.json>          verify a record and print its trace without re-running
-            perturb report <run.json> [--out directory]
-            perturb compare <before.json> <after.json> [--out directory]
-            perturb pool <run.json>... [--before <run.json>...] [--out directory] [--bound BP [--confidence BP]]
-            perturb explore <file> [--variant broken|fixed] [--depth N] [--budget N] [--out directory]
-            perturb verify-search <explore.json>   verify a v3alpha1 exploration and print the space it searched
-            perturb compare-search <before/explore.json> <after/explore.json> [--out directory]
-                               compare the findings of two v3alpha1 explorations; exit 1 on a new finding
-            perturb semantic run|explore <file> [--variant broken|fixed] [--out directory] [--stop-file PATH]
-            perturb semantic verify|verify-search <record>   recompute v2 evidence; semantic explore accepts --budget 1|2
+            Run Perturb experiments on the built-in simulations and read records. Options
+            go before or after the paths, as --name value or --name=value; -h or --help
+            after any command prints this text, and --version prints the version.
 
-            --dry-run    validate and print the resolved injection plan without running
-            --stop-file  stop at the next operation once this file exists (the record ends with an Aborted arm)
-            --manifest   provenance label such as model=gpt-5.4-nano; never a secret
-            --seed       use seed N (0 to 1000000) instead of the definition's, for example to pool several runs
-            --before     records of the earlier variant to compare the pool with (pool writes to perturb-pool)
-            --bound      state whether the pool rules out this failure rate in basis points (10 to 9999); exit by that verdict
-            --confidence confidence for --bound in basis points (5000 to 9999, default 9500)
-            --depth      explore at most N faults per candidate (1 to 16, default 2)
-            --budget     run at most N candidates (1 to 10000, default 256); explore writes to perturb-explore
-            compare-search writes changes.json and the JUnit report changes.xml to perturb-changes by default
+              semantic {run,explore,verify,verify-search} PATH
+                                     run or verify bounded v2 evidence
+                  run, explore: [--variant {broken,fixed}] [--out DIR] [--stop-file PATH]
+                  explore: [--budget N]
+              init                   write experiments/refund.json to start from
+              validate PATH          check definitions in a file or directory
+              run PATH               run a definition against a built-in simulation
+                  [--variant {fixed,broken}] [--dry-run] [--stop-file PATH]
+                  [--manifest KEY=VALUE] [--seed N] [--out DIR]
+              replay PATH            verify a record and print its trace without re-running
+              report PATH [--out DIR]
+                                     write HTML, JUnit and statistics for a record
+              compare BEFORE PATH [--out DIR]
+                                     compare two records of the same definition
+              pool RECORD [RECORD ...] [--before RECORD [RECORD ...]] [--out DIR]
+                  [--bound BP] [--confidence BP]
+                                     pool records of one definition, optionally against a
+                                     before pool; with --bound, exit by whether the pool
+                                     rules out that failure rate (10 to 9999 basis points,
+                                     at a confidence of 5000 to 9999, default 9500)
+              explore PATH           search the faults a definition allows for minimal sets
+                  [--variant {fixed,broken}] [--depth N] [--budget N] [--out DIR]
+                  [--stop-file PATH] that violate it
+              verify-search PATH     verify a perturb.dev/v3alpha1 explore.json and print
+                                     the space it searched
+              compare-search BEFORE PATH [--out DIR]
+                                     compare the findings of two explorations of one
+                                     definition; exit 1 on a new finding
 
             Exit codes: 0 passed, 1 a check was violated, 2 invalid input, 3 evidence incomplete.
             """;
+
+        private static readonly string[] Names =
+            ["semantic", "init", "validate", "run", "replay", "report", "compare", "pool", "explore", "verify-search",
+                "compare-search"];
 
         /// <param name="stopRequested">Checked before each operation, as the CLI's first Ctrl+C.</param>
         public static async Task<int> ExecuteAsync(string[] args, CancellationToken token = default,
             Func<bool>? stopRequested = null)
         {
+            ArgumentNullException.ThrowIfNull(args);
+            // The parser whose usage error argparse would report.
+            string prog = args.Length == 0 ? "perturb" : $"perturb {args[0]}";
             try
             {
-                if (args is ["--help" or "-h"])
+                if (args.Length == 0)
                 {
-                    Console.WriteLine(Usage);
+                    prog = "perturb";
+                    throw new UsageException("the following arguments are required: command");
+                }
+                string command = args[0];
+                if (command is "-h" or "--help") throw new HelpException();
+                if (command == "--version")
+                {
+                    Console.WriteLine($"perturb {Experiment.SdkVersion}");
                     return 0;
                 }
-                if (args is ["init"])
+                if (!Names.Contains(command, StringComparer.Ordinal))
                 {
-                    var path = Path.Combine("experiments", "refund.json");
-                    Directory.CreateDirectory("experiments");
-                    using var resource = Resource("refund.json");
-                    using var output = File.Open(path, FileMode.CreateNew, FileAccess.Write);
-                    resource.CopyTo(output);
-                    Console.WriteLine($"Created {path}");
-                    return 0;
+                    prog = "perturb";
+                    throw new UsageException($"argument command: invalid choice: '{command}' (choose from {string.Join(", ", Names)})");
                 }
-                if (args is ["validate", var source])
+                if (command == "semantic")
                 {
-                    var runner = new Runner(ScenarioRegistry.BuiltIns());
-                    var files = Directory.Exists(source)
-                        ? Directory.GetFiles(source, "*.json").Order(StringComparer.Ordinal).ToArray()
-                        : [source];
-                    if (files.Length == 0) throw new FormatException("Provide at least one experiment JSON file.");
-                    foreach (var file in files)
-                    {
-                        var bytes = Read(file, Experiment.ByteLimit);
-                        runner.Validate(Experiment.Parse(bytes));
-                        using var document = JsonDocument.Parse(bytes);
-                        bool legacy = document.RootElement.GetProperty("apiVersion").GetString() == Experiment.LegacyVersion;
-                        Console.WriteLine($"Valid: {file}{(legacy ? $" (legacy {Experiment.LegacyVersion}; runs use the current contract)" : "")}");
-                    }
-                    return 0;
+                    if (args.Length > 1 && args[1] is "-h" or "--help") throw new HelpException();
+                    if (args.Length == 1) throw new UsageException("the following arguments are required: action");
+                    if (args[1] is not ("run" or "explore" or "verify" or "verify-search"))
+                        throw new UsageException(
+                            $"argument action: invalid choice: '{args[1]}' (choose from run, explore, verify, verify-search)");
+                    prog = $"perturb semantic {args[1]}";
+                    return await SemanticAsync(args[1], Arguments.Parse($"semantic {args[1]}", args[2..]), token,
+                        stopRequested);
                 }
-                if (args is ["replay", var record])
+                var options = Arguments.Parse(command, args[1..]);
+                switch (command)
                 {
-                    var run = LoadRun(record);
-                    foreach (var row in run.Results)
-                    {
-                        Console.WriteLine($"{row.Trial} {row.Arm} {row.Outcome} {string.Join(' ', row.Issues)}".TrimEnd());
-                        foreach (var e in row.Events)
-                            Console.WriteLine($"{e.Seq} {e.Agent} {e.Kind} {e.Name} {e.Rule}"
-                                + (e.Call is int call ? $" call {call}" : "") + (e.Stop == true ? " stop" : "")
-                                + (e.Exposure is { } exposure && exposure != "applied" ? $" {exposure}" : "")
-                                + (e.Gather == true ? " gather" : "") + (e.Time is int time ? $" at {time}" : ""));
-                        for (int n = 0; n < row.Facts.Count; n++)
+                    case "init":
                         {
-                            var f = row.Facts[n];
-                            var slots = new[] { ("subject", f.Subject), ("value", f.Value), ("revision", f.Revision),
-                                ("actor", f.Actor), ("unit", f.Unit), ("source", f.Source) }
-                                .Where(s => s.Item2 != 0).Select(s => $" {s.Item1} {s.Item2}");
-                            Console.WriteLine($"fact {n + 1} {f.Role}{string.Concat(slots)}"
-                                + (f.Complete ? "" : " incomplete") + $" anchor {f.Anchor}");
+                            var path = Path.Combine("experiments", "refund.json");
+                            Directory.CreateDirectory("experiments");
+                            using var resource = Resource("refund.json");
+                            using var output = File.Open(path, FileMode.CreateNew, FileAccess.Write);
+                            resource.CopyTo(output);
+                            Console.WriteLine($"Created {path}");
+                            return 0;
                         }
-                        // A row without a decision, such as an aborted one, has none.
-                        var numbers = run.Plan().Checks.Select((c, i) => (c, i))
-                            .Where(x => x.c.Kind is "count" or "permits" or "attested").Select(x => x.i + 1).ToList();
-                        foreach (var (n, d) in numbers.Zip(row.Decisions))
-                            Console.WriteLine($"decision check-{n} "
-                                + (d.Passed is null ? "unknown" : d.Passed.Value ? "passed" : "failed") + $" {d.Reason}"
-                                + (d.Fact != 0 ? $" fact {d.Fact}" : "") + (d.Reference != 0 ? $" reference {d.Reference}" : ""));
-                    }
-                    if (run.Assurance is { } assurance) Console.WriteLine(assurance.Text());
-                    return run.ExitCode;
+                    case "validate":
+                        {
+                            var runner = new Runner(ScenarioRegistry.BuiltIns());
+                            string source = options.Path;
+                            // The files whose names end in .json, in the order of the names' code points, as Python
+                            // compares them.
+                            var files = Directory.Exists(source)
+                                ? Directory.GetFiles(source, "*.json").OrderBy(file => Path.GetFileName(file), CodePoints.Instance).ToArray()
+                                : [source];
+                            if (files.Length == 0) throw new FormatException("Provide at least one experiment JSON file.");
+                            foreach (var file in files)
+                            {
+                                var bytes = Read(file, Experiment.ByteLimit);
+                                runner.Validate(Experiment.Parse(bytes));
+                                using var document = JsonDocument.Parse(bytes);
+                                bool legacy = document.RootElement.GetProperty("apiVersion").GetString() == Experiment.LegacyVersion;
+                                Console.WriteLine($"Valid: {file}{(legacy ? $" (legacy {Experiment.LegacyVersion}; runs use the current contract)" : "")}");
+                            }
+                            return 0;
+                        }
+                    case "replay":
+                        return Replay(LoadRun(options.Path));
+                    case "verify-search":
+                        {
+                            var found = Exploration.Parse(Read(options.Path, Exploration.ByteLimit));
+                            foreach (var line in Findings(found)) Console.WriteLine(line);
+                            return found.ExitCode;
+                        }
+                    case "compare-search": return CompareSearch(options);
+                    case "pool": return PoolRecords(options);
+                    case "explore": return await ExploreAsync(options, token, stopRequested);
+                    default: return await GenerateAsync(command, options, token, stopRequested);
                 }
-                if (args is ["verify-search", var searched])
-                {
-                    var found = Exploration.Parse(Read(searched, Exploration.ByteLimit));
-                    foreach (var line in Findings(found)) Console.WriteLine(line);
-                    return found.ExitCode;
-                }
-                if (args is ["compare-search", ..]) return CompareSearch(args);
-                if (args is ["pool", ..]) return PoolRecords(args);
-                if (args is ["semantic", ..]) return await SemanticAsync(args, token, stopRequested);
-                if (args is ["explore", ..]) return await ExploreAsync(args, token, stopRequested);
-                return await GenerateAsync(args, token, stopRequested);
+            }
+            catch (HelpException)
+            {
+                Console.WriteLine(Usage);
+                return 0;
+            }
+            catch (UsageException ex)
+            {
+                // argparse reports arguments left over after every parser from the top-level one.
+                string parser = ex.Message.StartsWith("unrecognized arguments:", StringComparison.Ordinal) ? "perturb" : prog;
+                Console.Error.WriteLine(Usage);
+                Console.Error.WriteLine($"{parser}: error: {ex.Message}");
+                return 2;
             }
             catch (OperationCanceledException)
             {
                 Console.Error.WriteLine("perturb: cancelled; no record written");
                 return 3;
-            }
-            catch (UsageException)
-            {
-                Console.Error.WriteLine(Usage);
-                return 2;
             }
             catch (ArgumentException ex)
             {
@@ -161,33 +191,47 @@ namespace Perturb.Cli
             }
         }
 
-        private static async Task<int> SemanticAsync(string[] args, CancellationToken token, Func<bool>? stopRequested)
+        private static int Replay(Run run)
         {
-            if (args is not ["semantic", "run" or "explore" or "verify" or "verify-search", _, ..]) throw new UsageException();
-            string action = args[1], directory = "perturb-out", variant = "fixed";
-            bool writing = action is "run" or "explore";
-            int budget = 2;
-            string? stopFile = null;
-            HashSet<string> seen = [];
-            for (int i = 3; i < args.Length; i += 2)
+            foreach (var row in run.Results)
             {
-                if (!writing || !seen.Add(args[i]) || i + 1 == args.Length || args[i + 1].StartsWith("--", StringComparison.Ordinal))
-                    throw new UsageException();
-                string value = args[i + 1];
-                switch (args[i])
+                Console.WriteLine($"{row.Trial} {row.Arm} {row.Outcome} {string.Join(' ', row.Issues)}".TrimEnd());
+                foreach (var e in row.Events)
+                    Console.WriteLine($"{e.Seq} {e.Agent} {e.Kind} {e.Name} {e.Rule}"
+                        + (e.Call is int call ? $" call {call}" : "") + (e.Stop == true ? " stop" : "")
+                        + (e.Exposure is { } exposure && exposure != "applied" ? $" {exposure}" : "")
+                        + (e.Gather == true ? " gather" : "") + (e.Time is int time ? $" at {time}" : ""));
+                for (int n = 0; n < row.Facts.Count; n++)
                 {
-                    case "--out": directory = value; break;
-                    case "--stop-file" when value.Length > 0: stopFile = Path.GetFullPath(value); break;
-                    case "--variant" when value is "broken" or "fixed": variant = value; break;
-                    case "--budget" when action == "explore" && value.All(char.IsAsciiDigit) &&
-                        int.TryParse(value, NumberStyles.None, CultureInfo.InvariantCulture, out budget):
-                        break;
-                    default: throw new UsageException();
+                    var f = row.Facts[n];
+                    var slots = new[] { ("subject", f.Subject), ("value", f.Value), ("revision", f.Revision),
+                        ("actor", f.Actor), ("unit", f.Unit), ("source", f.Source) }
+                        .Where(s => s.Item2 != 0).Select(s => $" {s.Item1} {s.Item2}");
+                    Console.WriteLine($"fact {n + 1} {f.Role}{string.Concat(slots)}"
+                        + (f.Complete ? "" : " incomplete") + $" anchor {f.Anchor}");
                 }
+                // A row without a decision, such as an aborted one, has none.
+                var numbers = run.Plan().Checks.Select((c, i) => (c, i))
+                    .Where(x => x.c.Kind is "count" or "permits" or "attested").Select(x => x.i + 1).ToList();
+                foreach (var (n, d) in numbers.Zip(row.Decisions))
+                    Console.WriteLine($"decision check-{n} "
+                        + (d.Passed is null ? "unknown" : d.Passed.Value ? "passed" : "failed") + $" {d.Reason}"
+                        + (d.Fact != 0 ? $" fact {d.Fact}" : "") + (d.Reference != 0 ? $" reference {d.Reference}" : ""));
             }
+            if (run.Assurance is { } assurance) Console.WriteLine(assurance.Text());
+            return run.ExitCode;
+        }
+
+        private static async Task<int> SemanticAsync(string action, Options options, CancellationToken token,
+            Func<bool>? stopRequested)
+        {
+            string directory = options.Out ?? "perturb-out", variant = options.Variant;
+            bool writing = action is "run" or "explore";
+            int budget = options.Integer("--budget") ?? 2;
+            string? stopFile = options.StopFile is { } given ? Path.GetFullPath(given) : null;
             bool Stop() => stopRequested?.Invoke() == true || (stopFile != null && Path.Exists(stopFile));
             if (writing) Reports.Claim(directory, "semantic");
-            var data = Read(args[2], action switch
+            var data = Read(options.Path, action switch
             {
                 "verify" => SemanticRun.ByteLimit,
                 "verify-search" => SemanticSearch.ByteLimit,
@@ -263,51 +307,31 @@ namespace Perturb.Cli
             return verdict switch { "passed" => 0, "violation" => 1, _ => 3 };
         }
 
-        private static async Task<int> GenerateAsync(string[] args, CancellationToken token, Func<bool>? stopRequested)
+        private static async Task<int> GenerateAsync(string command, Options options, CancellationToken token,
+            Func<bool>? stopRequested)
         {
-            if (args is not ["run" or "report" or "compare", _, ..]) throw new UsageException();
-            int firstOption = args[0] == "compare" ? 3 : 2;
-            if (args.Length < firstOption) throw new UsageException();
-            string directory = "perturb-out", variant = "fixed";
-            string? stopFile = null;
-            int? seed = null;
-            HashSet<string> options = [];
+            string directory = options.Out ?? "perturb-out", variant = options.Variant;
+            string? stopFile = options.StopFile is { } given ? Path.GetFullPath(given) : null;
+            int? seed = options.Integer("--seed");
             Dictionary<string, string> manifest = new(StringComparer.Ordinal);
-            for (int i = firstOption; i < args.Length; ++i)
+            foreach (var item in options.Manifest)
             {
-                string option = args[i];
-                if (!options.Add(option) && option != "--manifest") throw new UsageException();
-                if (option == "--dry-run" && args[0] == "run") continue;
-                if (++i >= args.Length || args[i].StartsWith("--", StringComparison.Ordinal)) throw new UsageException();
-                switch (option)
-                {
-                    case "--out": directory = args[i]; break;
-                    case "--variant" when args[0] == "run" && args[i] is "broken" or "fixed": variant = args[i]; break;
-                    case "--stop-file" when args[0] == "run" && args[i].Length > 0: stopFile = Path.GetFullPath(args[i]); break;
-                    case "--seed" when args[0] == "run"
-                        && int.TryParse(args[i], NumberStyles.AllowLeadingSign, CultureInfo.InvariantCulture, out int value):
-                        seed = value;
-                        break;
-                    case "--manifest" when args[0] == "run":
-                        int split = args[i].IndexOf('=');
-                        if (split < 0) throw new ArgumentException("Use --manifest KEY=VALUE.", nameof(manifest));
-                        manifest[args[i][..split]] = args[i][(split + 1)..];
-                        break;
-                    default: throw new UsageException();
-                }
+                int split = item.IndexOf('=', StringComparison.Ordinal);
+                if (split < 0) throw new ArgumentException("Use --manifest KEY=VALUE.", nameof(options));
+                manifest[item[..split]] = item[(split + 1)..];
             }
             Run? before = null;
             Run after;
-            if (args[0] != "run" || !options.Contains("--dry-run")) Reports.Claim(directory, "report");
-            if (args[0] == "run")
+            if (command != "run" || !options.DryRun) Reports.Claim(directory, "report");
+            if (command == "run")
             {
                 var runner = new Runner(ScenarioRegistry.BuiltIns(),
                     stop: () => stopRequested?.Invoke() == true || (stopFile is not null && Path.Exists(stopFile)));
-                var experiment = LoadExperiment(args[1], runner);
+                var experiment = LoadExperiment(options.Path, runner);
                 if (seed is { } chosen)
                     experiment = experiment.Derive(experiment.Faults, null, seed: chosen);
                 _ = Runner.Provenance(manifest);
-                if (options.Contains("--dry-run"))
+                if (options.DryRun)
                 {
                     foreach (var line in Plan(experiment)) Console.WriteLine(line);
                     return 0;
@@ -316,17 +340,17 @@ namespace Perturb.Cli
             }
             else
             {
-                after = LoadRun(args[firstOption - 1]);
-                if (args[0] == "compare")
+                after = LoadRun(options.Path);
+                if (command == "compare")
                 {
-                    before = LoadRun(args[1]);
+                    before = LoadRun(options.Positional[0]);
                     var change = Comparison.Compute(before, after);
-                    Console.WriteLine($"Before: {Statistics.Compute(before).ToJson()}");
-                    Console.WriteLine($"Change: {change.ToJson()}");
+                    Console.WriteLine($"Before: {Spaced(Statistics.Compute(before).ToJson())}");
+                    Console.WriteLine($"Change: {Spaced(change.ToJson())}");
                 }
             }
             Reports.Write(after, directory, before);
-            Console.WriteLine($"{after.Name} {after.Variant} {(after.Passed ? "Passed" : "Not passed")} {Statistics.Compute(after).ToJson()}");
+            Console.WriteLine($"{after.Name} {after.Variant} {(after.Passed ? "Passed" : "Not passed")} {Spaced(Statistics.Compute(after).ToJson())}");
             foreach (var row in after.Results.Where(r => r.Outcome != "Passed"))
                 Console.WriteLine($"  {Reports.Explain(row, after)}");
             if (after.Assurance is { } assurance) Console.WriteLine(assurance.Text());
@@ -334,33 +358,15 @@ namespace Perturb.Cli
             return after.ExitCode;
         }
 
-        private static async Task<int> ExploreAsync(string[] args, CancellationToken token, Func<bool>? stopRequested)
+        private static async Task<int> ExploreAsync(Options options, CancellationToken token, Func<bool>? stopRequested)
         {
-            if (args is not ["explore", _, ..]) throw new UsageException();
-            string directory = "perturb-explore", variant = "fixed";
-            int depth = 2, budget = 256;
-            HashSet<string> options = [];
-            for (int i = 2; i < args.Length; ++i)
-            {
-                string option = args[i];
-                if (!options.Add(option) || ++i >= args.Length || args[i].StartsWith("--", StringComparison.Ordinal))
-                    throw new UsageException();
-                switch (option)
-                {
-                    case "--out": directory = args[i]; break;
-                    case "--variant" when args[i] is "broken" or "fixed": variant = args[i]; break;
-                    case "--depth" when int.TryParse(args[i], NumberStyles.AllowLeadingSign, CultureInfo.InvariantCulture, out int d):
-                        depth = d;
-                        break;
-                    case "--budget" when int.TryParse(args[i], NumberStyles.AllowLeadingSign, CultureInfo.InvariantCulture, out int b):
-                        budget = b;
-                        break;
-                    default: throw new UsageException();
-                }
-            }
+            string directory = options.Out ?? "perturb-explore", variant = options.Variant;
+            int depth = options.Integer("--depth") ?? 2, budget = options.Integer("--budget") ?? 256;
+            string? stopFile = options.StopFile is { } given ? Path.GetFullPath(given) : null;
             Reports.Claim(directory, "exploration");
-            var runner = new Runner(ScenarioRegistry.BuiltIns(), stop: () => stopRequested?.Invoke() == true);
-            var exploration = await runner.ExploreAsync(LoadExperiment(args[1], runner), variant, depth, budget, token);
+            var runner = new Runner(ScenarioRegistry.BuiltIns(),
+                stop: () => stopRequested?.Invoke() == true || (stopFile is not null && Path.Exists(stopFile)));
+            var exploration = await runner.ExploreAsync(LoadExperiment(options.Path, runner), variant, depth, budget, token);
             Reports.WriteExploration(exploration, directory);
             foreach (var line in Findings(exploration)) Console.WriteLine(line);
             Console.WriteLine(Path.Combine(directory, "explore.html"));
@@ -400,69 +406,44 @@ namespace Perturb.Cli
         private static string FaultText(Fault f) =>
             $"{f.Kind}{(f.Ms is { } ms ? $" {ms} ms" : f.Value is { } value ? $" {value}" : "")} on {f.Operation} #{f.Invocation} by {f.Agent}";
 
-        private static int CompareSearch(string[] args)
+        // The line Python's print of json.dumps writes, so that the three command lines print the same (ADR 0046).
+        private static string Spaced(string json) => PythonJson.Write(json, PythonJson.Layout.Spaced);
+
+        private static int CompareSearch(Options options)
         {
-            if (args is not ["compare-search", var earlier, var later, ..]
-                || earlier.StartsWith("--", StringComparison.Ordinal) || later.StartsWith("--", StringComparison.Ordinal))
-                throw new UsageException();
-            string directory = "perturb-changes";
-            if (args.Length == 5 && args[3] == "--out" && !args[4].StartsWith("--", StringComparison.Ordinal))
-                directory = args[4];
-            else if (args.Length != 3) throw new UsageException();
+            string directory = options.Out ?? "perturb-changes";
             Reports.Claim(directory, "comparison");
-            var comparison = Reports.WriteSearchComparison(Exploration.Parse(Read(earlier, Exploration.ByteLimit)),
-                Exploration.Parse(Read(later, Exploration.ByteLimit)), directory);
+            var comparison = Reports.WriteSearchComparison(
+                Exploration.Parse(Read(options.Positional[0], Exploration.ByteLimit)),
+                Exploration.Parse(Read(options.Path, Exploration.ByteLimit)), directory);
             foreach (var line in comparison.Lines()) Console.WriteLine(line);
             Console.WriteLine(Path.Combine(directory, "changes.json"));
             return comparison.ExitCode;
         }
 
-        private static int PoolRecords(string[] args)
+        private static int PoolRecords(Options options)
         {
-            List<string> after = [], before = [];
-            List<string> target = after;
-            string directory = "perturb-pool";
-            int? bound = null, confidence = null;
-            HashSet<string> options = [];
-            for (int i = 1; i < args.Length; ++i)
-            {
-                string value = args[i];
-                if (!value.StartsWith("--", StringComparison.Ordinal)) target.Add(value);
-                else if (!options.Add(value)) throw new UsageException();
-                else if (value == "--before") target = before;
-                else if (value == "--out" && i + 1 < args.Length && !args[i + 1].StartsWith("--", StringComparison.Ordinal))
-                {
-                    directory = args[++i];
-                    target = after;
-                }
-                else if (value is "--bound" or "--confidence" && i + 1 < args.Length
-                    && int.TryParse(args[i + 1], NumberStyles.AllowLeadingSign, CultureInfo.InvariantCulture, out int points))
-                {
-                    if (value == "--bound") bound = points;
-                    else confidence = points;
-                    ++i;
-                    target = after;
-                }
-                else throw new UsageException();
-            }
-            if (after.Count == 0 || options.Contains("--before") && before.Count == 0) throw new UsageException();
+            var after = options.Positional;
+            var before = options.Before ?? [];
+            string directory = options.Out ?? "perturb-pool";
+            int? bound = options.Integer("--bound"), confidence = options.Integer("--confidence");
             if (after.Count > Pool.MaxRuns || before.Count > Pool.MaxRuns)
-                throw new ArgumentException($"Pool 1 to {Pool.MaxRuns} records.", nameof(args));
+                throw new ArgumentException($"Pool 1 to {Pool.MaxRuns} records.", nameof(options));
             if (confidence is not null && bound is null)
-                throw new ArgumentException("--confidence needs --bound.", nameof(args));
+                throw new ArgumentException("--confidence needs --bound.", nameof(options));
             if (bound is { } b) _ = Assurance.Evaluate(b, confidence ?? 9500, 0, 0, 0, 0, "passed");
             Reports.Claim(directory, "pool");
             var runs = after.Select(LoadRun).ToArray();
-            var earlier = options.Contains("--before") ? before.Select(LoadRun).ToArray() : null;
+            var earlier = options.Before is null ? null : before.Select(LoadRun).ToArray();
             var pool = bound is { } limit
                 ? Reports.WritePool(runs, directory, earlier, limit, confidence ?? 9500)
                 : Reports.WritePool(runs, directory, earlier);
             if (earlier is not null)
             {
-                Console.WriteLine($"Before: {Pool.Compute(earlier).Statistics.ToJson()}");
-                Console.WriteLine($"Change: {Comparison.Compute(earlier, runs).ToJson()}");
+                Console.WriteLine($"Before: {Spaced(Pool.Compute(earlier).Statistics.ToJson())}");
+                Console.WriteLine($"Change: {Spaced(Comparison.Compute(earlier, runs).ToJson())}");
             }
-            Console.WriteLine($"{runs[0].Name} {runs[0].Variant} pool of {pool.Runs} runs {pool.Verdict} {pool.Statistics.ToJson()}");
+            Console.WriteLine($"{runs[0].Name} {runs[0].Variant} pool of {pool.Runs} runs {pool.Verdict} {Spaced(pool.Statistics.ToJson())}");
             if (pool.Assurance is { } assurance) Console.WriteLine(assurance.Text());
             Console.WriteLine(Path.Combine(directory, "pool.json"));
             return pool.Assurance?.ExitCode ?? pool.ExitCode;
@@ -574,6 +555,5 @@ namespace Perturb.Cli
             return bytes;
         }
 
-        private sealed class UsageException : Exception;
     }
 }

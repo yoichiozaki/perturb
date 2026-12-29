@@ -144,7 +144,24 @@ public sealed record Run(string ApiVersion, string Name, string Target, string V
         MaxDepth = 16
     }.Generated();
 
-    public string ToJson() => JsonSerializer.Serialize(this, Json.Contract<Run>());
+    /// <summary>
+    /// The record as run.json holds it: compact JSON with the fields in the order and the numbers in the form the Python
+    /// SDK writes, so that the three command lines write the same bytes (ADR 0046).
+    /// </summary>
+    public string ToJson() => PythonJson.Write(JsonSerializer.Serialize(this, Json.Contract<Run>()),
+        PythonJson.Layout.Compact, Order);
+
+    private static readonly string[] RecordFields =
+        ["apiVersion", "name", "target", "variant", "results", "design", "verdict", "assurance", "manifest"];
+
+    // The order of Python's definition(): its fields, then apiVersion, then the declarations that came later.
+    private static readonly string[] DesignFields =
+    [
+        "name", "target", "hypothesis", "faults", "checks", "facts", "trials", "seed", "max_calls", "deadline_ms",
+        "apiVersion", "profile", "sampling", "tolerance", "confidence", "domains"
+    ];
+
+    internal static string[]? Order(string path) => path switch { "" => RecordFields, "design" => DesignFields, _ => null };
 
     /// <summary>The CLI exit code: 0 passed, 1 an arm is Failed, 3 the run did not pass for another reason.</summary>
     [JsonIgnore]

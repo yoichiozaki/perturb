@@ -1,6 +1,7 @@
 import argparse
 import asyncio
 import html
+import io
 import json
 import re
 import signal
@@ -15,6 +16,7 @@ from .engine import _assurance, _assurance_text, _required, run
 from .exploration import Exploration, explore
 from .model import (
     LEGACY,
+    SDK_VERSION,
     SLOTS,
     Experiment,
     Fault,
@@ -57,8 +59,9 @@ def _strict_int(text: str) -> int:
 
 def _stop_path(text: str) -> Path:
     # Path("") is the current folder, which always exists, so an empty
-    # argument would stop the run before its first operation.
-    if not text:
+    # argument would stop the run before its first operation; Windows drops
+    # trailing spaces, so a path of white space names the current folder too.
+    if not text.strip(" \t\n\v\f\r"):
         raise argparse.ArgumentTypeError("an empty path names no file")
     return Path(text)
 
@@ -109,6 +112,11 @@ class _OnceTrue(argparse.Action):
 
 
 def main() -> int:
+    # Text written to a pipe or a file is UTF-8 on every system, as the .NET and
+    # TypeScript command lines write it (ADR 0046); a terminal keeps its own.
+    for stream in (sys.stdout, sys.stderr):
+        if isinstance(stream, io.TextIOWrapper) and not stream.isatty():
+            stream.reconfigure(encoding="utf-8", errors=stream.errors)
     parser = argparse.ArgumentParser(
         prog="perturb",
         allow_abbrev=False,
@@ -116,6 +124,7 @@ def main() -> int:
         epilog="Exit codes: 0 passed, 1 a check was violated, "
         "2 invalid input, 3 evidence incomplete.",
     )
+    parser.add_argument("--version", action="version", version=f"perturb {SDK_VERSION}")
     commands = parser.add_subparsers(dest="command", required=True)
     semantic = commands.add_parser(
         "semantic", allow_abbrev=False, help="run or verify bounded v2 evidence"
@@ -246,6 +255,14 @@ def main() -> int:
     exploring.add_argument(
         "--out", action=_Once, type=Path, default=Path("perturb-explore")
     )
+    exploring.add_argument(
+        "--stop-file",
+        action=_Once,
+        type=_stop_path,
+        metavar="PATH",
+        help="stop at the next candidate's next operation once this file exists "
+        "(the search ends incomplete)",
+    )
     commands.add_parser(
         "verify-search",
         allow_abbrev=False,
@@ -280,7 +297,8 @@ def main() -> int:
                     depth=args.depth,
                     budget=args.budget,
                     stop=stop,
-                )
+                ),
+                args.stop_file,
             )
             report_exploration(found, args.out)
             for line in _findings(found):
@@ -345,8 +363,15 @@ def main() -> int:
             print(f"Created {path}")
             return 0
         if args.command == "validate":
+            # Ordinal order of the names, as in the other command lines; a
+            # folder named *.json is not a definition.
             paths = (
-                sorted(args.path.glob("*.json")) if args.path.is_dir() else [args.path]
+                sorted(
+                    (path for path in args.path.glob("*.json") if path.is_file()),
+                    key=lambda path: path.name,
+                )
+                if args.path.is_dir()
+                else [args.path]
             )
             if not paths:
                 raise ValueError("Provide at least one experiment JSON file")
