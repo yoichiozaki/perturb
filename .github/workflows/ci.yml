@@ -147,22 +147,33 @@ jobs:
           pattern: perturb-${{ matrix.os }}-adapter-hosts-*
           merge-multiple: true
       - run: python scripts/qualify.py --gather
-  # One status to require: the scope was read, every job on every system passed, and the host shards' records
-  # were checked together whenever the shards ran.
+  # One status to require: the scope was read, every job on every system passed, the host shards' records were
+  # checked together whenever the shards ran, and the Python and Node.js version jobs passed on a full run. A
+  # documentation run must skip exactly the jobs a full run adds. scripts/workflows.py runs this decision on
+  # synthetic results: a failed or missing scope, any failed, cancelled or missing job, and an unknown scope fail.
   qualified:
     if: always() && vars.PERTURB_HOSTED_CI == 'true'
-    needs: [changes, qualify, hosts]
+    needs: [changes, qualify, hosts, python-versions, node-versions]
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
-      - run: |
-          test "$SCOPE" = success && test "$RESULT" = success
-          if [ "$FULL" = true ]; then test "$HOSTS" = success; else test "$HOSTS" = skipped; fi
+      - shell: python3 {0}
         env:
-          SCOPE: ${{ needs.changes.result }}
-          RESULT: ${{ needs.qualify.result }}
-          FULL: ${{ needs.changes.outputs.full }}
-          HOSTS: ${{ needs.hosts.result }}
+          NEEDS: ${{ toJSON(needs) }}
+        run: |
+          import json, os, sys
+          needs = json.loads(os.environ["NEEDS"])
+          scope = needs.get("changes") or {}
+          full = (scope.get("outputs") or {}).get("full")
+          if scope.get("result") != "success" or full not in ("true", "false"):
+              sys.exit(f"the scope was not read: {scope.get('result')}, full={full!r}")
+          added = "success" if full == "true" else "skipped"
+          wanted = {"qualify": "success", "hosts": added, "python-versions": added, "node-versions": added}
+          wrong = {job: (needs.get(job) or {}).get("result") for job, result in wanted.items()
+                   if (needs.get(job) or {}).get("result") != result}
+          if wrong:
+              sys.exit(f"jobs did not end as a {'full' if full == 'true' else 'documentation'} run needs: {wrong}")
+          print(f"qualified: {'full' if full == 'true' else 'documentation'} run, every job as required")
   # Documentation cannot change what these runs check.
   python-versions:
     if: vars.PERTURB_HOSTED_CI == 'true' && needs.changes.outputs.full == 'true'

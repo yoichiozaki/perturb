@@ -9,6 +9,10 @@ job on macOS and gather the host shards themselves. The jobs that build the
 TypeScript engine must set up the pinned Node.js.
 """
 
+import contextlib
+import io
+import json
+import os
 import sys
 from pathlib import Path
 
@@ -158,11 +162,59 @@ def gathered(jobs):
         return f"the {GATHER} job does not run on the systems that need it"
     if downloads != ["perturb-${{ matrix.os }}-adapter-hosts-*"]:
         return f"the {GATHER} job does not read its system's shards: {downloads}"
-    if GATHER not in (jobs.get("qualified") or {}).get("needs", []) or not any(
-        f"needs.{GATHER}.result" in str(step.get("env", {}))
-        for step in jobs["qualified"].get("steps") or []
+    return None
+
+
+def required(jobs):
+    """What is wrong with the one status to require: it must wait for every other
+    job, and its decision must fail closed. The decision runs here on synthetic
+    results of those jobs, as GitHub passes them in toJSON(needs)."""
+    status = jobs.get("qualified") or {}
+    others = sorted(j for j in jobs if j != "qualified")
+    if sorted(status.get("needs") or []) != others:
+        return f"qualified needs {status.get('needs')}, not every job {others}"
+    steps = status.get("steps") or []
+    if len(steps) != 1 or steps[0].get("shell") != "python3 {0}":
+        return "qualified does not decide in one Python step"
+    code = compile(steps[0]["run"], "qualified", "exec")
+    added = [j for j in others if j not in ("changes", "qualify")]
+
+    def decide(read, full, results):
+        needs = {"changes": {"result": read, "outputs": {"full": full}}}
+        needs.update({j: {"result": r, "outputs": {}} for j, r in results.items()})
+        os.environ["NEEDS"] = json.dumps(needs)
+        try:
+            exec(code, {"__name__": "__main__"})
+        except SystemExit as stop:
+            return stop.code in (None, 0)
+        finally:
+            del os.environ["NEEDS"]
+        return True
+
+    full = {"qualify": "success", **dict.fromkeys(added, "success")}
+    docs = {"qualify": "success", **dict.fromkeys(added, "skipped")}
+    cases = [("success", "true", full, True), ("success", "false", docs, True)]
+    for read, value in (
+        ("failure", ""),
+        ("cancelled", ""),
+        ("success", ""),
+        ("success", "yes"),
     ):
-        return f"qualified does not require the {GATHER} job's result"
+        cases.append((read, value, docs, False))
+    for job in ["qualify", *added]:
+        for result in ("failure", "cancelled", "skipped", None):
+            cases.append(("success", "true", {**full, job: result}, False))
+        cases.append(
+            ("success", "true", {k: v for k, v in full.items() if k != job}, False)
+        )
+    for job in added:
+        cases.append(("success", "false", {**docs, job: "success"}, False))
+    with contextlib.redirect_stdout(io.StringIO()):
+        for read, value, results, expected in cases:
+            if decide(read, value, results) != expected:
+                return (
+                    f"qualified decides {not expected} for {read}, {value!r}, {results}"
+                )
     return None
 
 
@@ -216,7 +268,7 @@ def main() -> int:
             if problem:
                 print(f"ci.yml: {problem}", file=sys.stderr)
                 return 1
-            problem = gathered(jobs)
+            problem = gathered(jobs) or required(jobs)
             if problem:
                 print(f"ci.yml: {problem}", file=sys.stderr)
                 return 1
