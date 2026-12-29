@@ -1340,9 +1340,44 @@ Evidence:
 
 Next test: [#65](https://github.com/yoichiozaki/perturb/issues/65) ([#64](https://github.com/yoichiozaki/perturb/issues/64) is delegated).
 
+### Reference application A: one change per request, and a handoff that exists (#65)
+
+Problem, reproduced before the change:
+- **Two changes for one request.** Under `enforced`, the idempotency key of a change was conversation, customer and plan. A model that retried a change for Plus, after the acknowledgement of the change to Unlimited was lost, made a second change. The naive application with the same model breaks "at most once" and the confirmation rule.
+- **A promise without a ticket.** When the first model turn failed, the enforced host promised a follow-up and created neither a ticket nor an audit entry. No rule saw it: invariants read the CRM, whose audit was empty, and the goal judges only controls.
+
+Decision:
+- **Request id.** `handle` and `HandleAsync` bind a request id once, at entry: a `ContextVar` in Python, an `AsyncLocal` in C#.
+- **Desk state.** Each agent's CRM and conversation live in a weak table keyed by the agent: `WeakKeyDictionary` in Python, `ConditionalWeakTable` in C#. The public signatures are unchanged.
+- **One change per request.** The enforced key is conversation/request/customer. The CRM keeps each key's plan: the same plan returns the change, and another plan is refused with "This request already changed the plan to unlimited (change N)".
+- **Answers are recorded.** Every desk records its answer in the CRM (`answered`, with the request).
+- **Handoff before the promise.** The enforced desk calls `hand_off` before it promises. Tickets name their request, and a request gets one ticket.
+- **New invariant.** "A promised follow-up has a ticket" (`followed_up(FOLLOW_UP)`, `FollowedUp(FollowUp)`).
+- **Unchanged searches.** The searches of the three policies find what they found: naive and guarded reach the desk's promise only with two failed model turns, which the tool-combining stage does not try, and enforced now hands off.
+
+Evidence:
+- Three tests in each language, with the full reference suites passing (10 Python, 10 C#):
+  - a CRM test: same plan, other plan, another request, escalation then handoff;
+  - the lost acknowledgement with a Plus retry;
+  - the failed model turns.
+- The naive run's summary matches `reference/support/expected/follow-up.txt` in both.
+- `check_reference_python` and `check_reference_dotnet`, run by the adapters gate's mutation part, hold seven controls each. Each one undoes a rule:
+  - the plan back in the key;
+  - no request bound;
+  - no handoff;
+  - no recorded answer;
+  - no conflict;
+  - no ticket dedupe;
+  - an inverted promise match.
+
+  Run by hand: 7 of 7 caught in each language. `_check_extensions` now takes a test project and a base folder, and copies the reference application into its scratch tree.
+- `mypy --strict` and both C# format checks pass. The SDKs, records and contract do not change, so there is no ADR or compatibility note.
+
+Next test: [#66](https://github.com/yoichiozaki/perturb/issues/66).
+
 ### Progress on the 2.0 issues
 
-Done and pushed, each with tests that failed first in every affected runtime, negative controls, mutation controls and documents: [#47](https://github.com/yoichiozaki/perturb/issues/47) in `502e463`, [#49](https://github.com/yoichiozaki/perturb/issues/49) in `5fc112e`, [#50](https://github.com/yoichiozaki/perturb/issues/50) in `ec6091a` (closed by its commit), [#53](https://github.com/yoichiozaki/perturb/issues/53) in `93b339e`, [#51](https://github.com/yoichiozaki/perturb/issues/51) in `64d46e0`, [#52](https://github.com/yoichiozaki/perturb/issues/52) in `a7b1a1b`, [#54](https://github.com/yoichiozaki/perturb/issues/54) in `57bedcc`, [#48](https://github.com/yoichiozaki/perturb/issues/48) in `ba7f9bb`, [#56](https://github.com/yoichiozaki/perturb/issues/56) in `768c022`, [#55](https://github.com/yoichiozaki/perturb/issues/55) in `fd438d7`, [#57](https://github.com/yoichiozaki/perturb/issues/57) in `057560e`, [#58](https://github.com/yoichiozaki/perturb/issues/58) in `66f485d`, [#59](https://github.com/yoichiozaki/perturb/issues/59) in `5d91009`, [#61](https://github.com/yoichiozaki/perturb/issues/61) in `3383737`, [#62](https://github.com/yoichiozaki/perturb/issues/62) in `ebe3815`, and [#63](https://github.com/yoichiozaki/perturb/issues/63) in the commit that adds its section.
+Done and pushed, each with tests that failed first in every affected runtime, negative controls, mutation controls and documents: [#47](https://github.com/yoichiozaki/perturb/issues/47) in `502e463`, [#49](https://github.com/yoichiozaki/perturb/issues/49) in `5fc112e`, [#50](https://github.com/yoichiozaki/perturb/issues/50) in `ec6091a` (closed by its commit), [#53](https://github.com/yoichiozaki/perturb/issues/53) in `93b339e`, [#51](https://github.com/yoichiozaki/perturb/issues/51) in `64d46e0`, [#52](https://github.com/yoichiozaki/perturb/issues/52) in `a7b1a1b`, [#54](https://github.com/yoichiozaki/perturb/issues/54) in `57bedcc`, [#48](https://github.com/yoichiozaki/perturb/issues/48) in `ba7f9bb`, [#56](https://github.com/yoichiozaki/perturb/issues/56) in `768c022`, [#55](https://github.com/yoichiozaki/perturb/issues/55) in `fd438d7`, [#57](https://github.com/yoichiozaki/perturb/issues/57) in `057560e`, [#58](https://github.com/yoichiozaki/perturb/issues/58) in `66f485d`, [#59](https://github.com/yoichiozaki/perturb/issues/59) in `5d91009`, [#61](https://github.com/yoichiozaki/perturb/issues/61) in `3383737`, [#62](https://github.com/yoichiozaki/perturb/issues/62) in `ebe3815`, [#63](https://github.com/yoichiozaki/perturb/issues/63) in `a7bf7a3`, and [#65](https://github.com/yoichiozaki/perturb/issues/65) in the commit that adds its section.
 
 Waiting on CI before the issues close:
 - #46 and #47: push run [52507703430](https://github.com/yoichiozaki/perturb/actions/runs/52507703430) passed every job that ran. Its macOS jobs were cancelled because no hosted runner was acquired, and the rerun was cancelled by the next push without starting a job, so the next green push run, which holds their code, closes both.
@@ -1354,9 +1389,9 @@ Waiting on CI before the issues close:
 - #57 and #58: push run [52563343894](https://github.com/yoichiozaki/perturb/actions/runs/52563343894) of `057560e` failed `compare` on Linux and macOS at the stale `truncate` expectation, fixed with #59; run 52573303103 of `66f485d` waits behind it, so the next green push run closes them.
 - #59 and #61: push run [52589324323](https://github.com/yoichiozaki/perturb/actions/runs/52589324323) of `3383737` failed the TypeScript and C# mutation gates on three stale controls of #58's command-line code, and the macOS C# mutation shard on the unresolved scratch path; both fixed in `1c8eadd`.
 
-Remaining, in this order: milestone 1.18 continues with #65 to #69; then #71 to #96 (milestones 1.19 to 1.24, without the delegated #92). Each still needs the three runtimes, shared vectors where a record or command line shows the behavior, and a green hosted CI.
+Remaining, in this order: milestone 1.18 continues with #66 to #69; then #71 to #96 (milestones 1.19 to 1.24, without the delegated #92). Each still needs the three runtimes, shared vectors where a record or command line shows the behavior, and a green hosted CI.
 
-Next: #65.
+Next: #66.
 
 ## Qualification speed
 

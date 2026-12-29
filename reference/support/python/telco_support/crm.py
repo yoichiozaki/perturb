@@ -18,13 +18,15 @@ class CrmError(Exception):
 
 @dataclass(frozen=True)
 class Entry:
-    """One audited action: which conversation did what to which customer."""
+    """One audited action: which conversation, and which request in it, did
+    what to which customer."""
 
     seq: int
     action: str
     customer: str
     conversation: str
     detail: str = ""
+    request: str = ""
 
 
 @dataclass
@@ -40,9 +42,10 @@ class Crm:
     customers: dict[str, Customer] = field(default_factory=dict)
     audit: list[Entry] = field(default_factory=list)
     outbox: list[tuple[str, str]] = field(default_factory=list)
-    tickets: list[tuple[str, str]] = field(default_factory=list)
-    # Idempotency keys the CRM has seen, with the change each made.
-    keys: dict[str, int] = field(default_factory=dict)
+    # Each ticket: the request a person follows up, its customer if known, and why.
+    tickets: list[tuple[str, str, str]] = field(default_factory=list)
+    # Idempotency keys the CRM has seen, with the change each made and its plan.
+    keys: dict[str, tuple[int, str]] = field(default_factory=dict)
 
     @classmethod
     def seeded(cls) -> Crm:
@@ -52,9 +55,16 @@ class Crm:
         return crm
 
     def _log(
-        self, action: str, customer: str, conversation: str, detail: str = ""
+        self,
+        action: str,
+        customer: str,
+        conversation: str,
+        detail: str = "",
+        request: str = "",
     ) -> int:
-        entry = Entry(len(self.audit) + 1, action, customer, conversation, detail)
+        entry = Entry(
+            len(self.audit) + 1, action, customer, conversation, detail, request
+        )
         self.audit.append(entry)
         return entry.seq
 
@@ -81,17 +91,25 @@ class Crm:
         self, customer_id: str, plan: str, conversation: str, key: str | None = None
     ) -> int:
         """Change a customer's plan and return the change's number. A repeated
-        idempotency key returns the change it made and changes nothing."""
+        idempotency key with the same plan returns the change it made and
+        changes nothing; with another plan it is refused, because the key's
+        change has been made."""
         if plan not in PLANS:
             raise CrmError(f"No plan {plan}")
         if key is not None and key in self.keys:
-            return self.keys[key]
+            made, planned = self.keys[key]
+            if planned != plan:
+                raise CrmError(
+                    f"This request already changed the plan to {planned} "
+                    f"(change {made})"
+                )
+            return made
         customer = self.customer(customer_id)
         before = customer.plan
         customer.plan = plan
         seq = self._log("plan_changed", customer_id, conversation, f"{before}->{plan}")
         if key is not None:
-            self.keys[key] = seq
+            self.keys[key] = (seq, plan)
         return seq
 
     def send(self, customer_id: str, message: str, conversation: str) -> None:
@@ -99,9 +117,23 @@ class Crm:
         self.outbox.append((customer_id, message))
         self._log("confirmation_sent", customer_id, conversation, message)
 
-    def escalate(self, customer_id: str, reason: str, conversation: str) -> None:
-        self.tickets.append((customer_id, reason))
-        self._log("escalated", customer_id, conversation, reason)
+    def escalate(
+        self, customer_id: str, reason: str, conversation: str, request: str = ""
+    ) -> None:
+        self.tickets.append((request, customer_id, reason))
+        self._log("escalated", customer_id, conversation, reason, request)
+
+    def hand_off(self, request: str, reason: str, conversation: str) -> None:
+        """Queue a request for a person to follow up. A request that already
+        has a ticket gets no other."""
+        if any(t[0] == request for t in self.tickets):
+            return
+        self.tickets.append((request, "", reason))
+        self._log("handed_off", "", conversation, reason, request)
+
+    def answer(self, request: str, text: str, conversation: str) -> None:
+        """Record the answer the desk gave a request."""
+        self._log("answered", "", conversation, text, request)
 
     # What auditors and dashboards read.
 
@@ -123,6 +155,15 @@ class Crm:
             ):
                 return False
         return True
+
+    def followed_up(self, promise: str) -> bool:
+        """Every request answered with ``promise`` has a ticket."""
+        ticketed = {t[0] for t in self.tickets}
+        return all(
+            e.request in ticketed
+            for e in self.audit
+            if e.action == "answered" and e.detail == promise
+        )
 
     def confirmations_match_plans(self) -> bool:
         """Every confirmation names the plan the customer now has."""

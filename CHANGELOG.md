@@ -4,6 +4,22 @@
 
 ### Fixed
 
+- Reference application A could change a plan twice for one request and promise a follow-up that no ticket backed ([#65](https://github.com/yoichiozaki/perturb/issues/65)).
+  - **Two changes for one request.** Under `enforced`, the idempotency key of a change included the plan. After a lost acknowledgement, a model that retried the change for Plus made a second change, which the CRM audited, although the request asked for one.
+  - **A promise without a ticket.** When the first model turn failed, the enforced host answered "A specialist will follow up on your request." but opened no ticket. The three invariants held on the empty audit, and the goal judges only controls.
+
+  The fix:
+  - The request handler (`handle`, `HandleAsync`) now gives each request an id once, when it arrives, and records its answer in the CRM. Under `enforced`, the key is the conversation, request and customer.
+  - The CRM returns the same change for a retry that names the same plan, and refuses one that names another plan.
+  - The enforced desk hands a failed request to a person before it promises a follow-up. A request gets one ticket, whether the agent escalated it or the desk handed it off.
+  - The tests state a fourth invariant: "A promised follow-up has a ticket".
+
+  New tests in both languages:
+  - a CRM test;
+  - a lost acknowledgement followed by a retry for Plus: two changes and a wrong confirmation under `naive`, one change under `enforced`;
+  - failed model turns: the naive desk promises without a ticket after two, and the enforced desk opens one ticket after one.
+
+  The naive run's summary is shared, byte for byte, in [`reference/support/expected/follow-up.txt`](reference/support/expected/follow-up.txt). The three exploration summaries are unchanged. Seven mutation controls in each language (`REFERENCE_PYTHON` and `REFERENCE_DOTNET`, run by the adapters gate's mutation part) are caught. The SDKs do not change.
 - `explore.html` misdescribed checks and events, and listed placements that no search makes ([#63](https://github.com/yoichiozaki/perturb/issues/63)). On the search of [`experiments/attempts/inflight.json`](experiments/attempts/inflight.json), the `committed` check read "undefined within undefined steps of undefined", as did an `attested` check. A `before` check dropped its reset, and an `unexposed-N` issue appeared as its bare code. On [`experiments/domains/reconcile.json`](experiments/domains/reconcile.json), the overview listed the outage rule as searched on "every call of undefined", although no search places an outage. `outage` and `release` events were labelled "Call" and lost their virtual time. A violated `max` check was given the first fact check's decision, and the second `attested` check was given the first one's. The `v3alpha1` built-in targets (`outage`, `stock`, `reconcile`, `canary`, `refund.v1`, `policy.v1` and `authority.v1`) got no `perturb run` line. The report, which the three runtimes share, now:
   - describes every check kind by its own fields;
   - explains `unexposed-N` and `miss-N` with the rule's text;

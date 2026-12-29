@@ -2012,10 +2012,12 @@ CHAT_DOTNET = [
 ]
 
 
-def _check_extensions(name, selected, controls):
-    """Each control, a path under dotnet/ with the text to replace, must fail the
-    tests of Perturb.Extensions.AI.Tests that ``selected`` filters, in a scratch
-    copy."""
+def _check_extensions(
+    name, selected, controls, tests="dotnet/Perturb.Extensions.AI.Tests", base="dotnet"
+):
+    """Each control, a path under ``base`` with the text to replace, must fail the
+    tests of ``tests`` (by default Perturb.Extensions.AI.Tests) that ``selected``
+    filters, in a scratch copy that also holds the reference application."""
 
     @contextmanager
     def worker() -> Iterator[Callable[[Any], str]]:
@@ -2030,6 +2032,12 @@ def _check_extensions(name, selected, controls):
                 ignore=shutil.ignore_patterns("bin", "obj", "TestResults"),
             )
             shutil.copytree(ROOT / "experiments", root / "experiments")
+            for folder in ("reference/support/dotnet", "reference/support/expected"):
+                shutil.copytree(
+                    ROOT / folder,
+                    root / folder,
+                    ignore=shutil.ignore_patterns("bin", "obj", "TestResults"),
+                )
             # Perturb.csproj embeds the Python package's report pages.
             for folder, pattern in (
                 ("conformance", "*.json"),
@@ -2038,8 +2046,8 @@ def _check_extensions(name, selected, controls):
                 (root / folder).mkdir(parents=True)
                 for path in sorted((ROOT / folder).glob(pattern)):
                     shutil.copyfile(path, root / folder / path.name)
-            tests = root / "dotnet/Perturb.Extensions.AI.Tests"
-            subprocess.run(["dotnet", "restore", tests, "--locked-mode"], check=True)
+            project = root / tests
+            subprocess.run(["dotnet", "restore", project, "--locked-mode"], check=True)
 
             def verify():
                 trx = root / "controls.trx"
@@ -2048,7 +2056,7 @@ def _check_extensions(name, selected, controls):
                     [
                         "dotnet",
                         "test",
-                        tests,
+                        project,
                         "--no-restore",
                         "-c",
                         "Release",
@@ -2074,7 +2082,7 @@ def _check_extensions(name, selected, controls):
 
             def trial(case):
                 file, old, new = case
-                path = root / "dotnet" / file
+                path = root / base / file
                 content = path.read_text(encoding="utf-8")
                 assert content.count(old) == 1, old
                 path.write_text(content.replace(old, new), encoding="utf-8")
@@ -2121,6 +2129,160 @@ def check_chat_dotnet():
         "C# chat wiring",
         "FullyQualifiedName~Perturb.Extensions.AI.Tests.HarnessTests",
         CHAT_DOTNET,
+    )
+
+
+# Reference application A (#65): a request changes the plan once whatever plan
+# its retry names, a request gets one ticket, and the desk records its answer
+# and hands a failed request to a person before it promises a follow-up.
+# Caught by the reference tests of each language.
+REFERENCE_PYTHON = [
+    (
+        "telco_support/agent.py",
+        'key = f"{conversation}/{request}/{customer_id}"',
+        'key = f"{conversation}/{request}/{customer_id}/{plan}"',
+    ),
+    (
+        "telco_support/agent.py",
+        "    bound = _request.set(request_id)\n",
+        '    bound = _request.set("")\n',
+    ),
+    (
+        "telco_support/agent.py",
+        '                desk.crm.hand_off(request_id, "the agent failed", desk.conversation)\n',
+        "",
+    ),
+    (
+        "telco_support/agent.py",
+        "    desk.crm.answer(request_id, answer, desk.conversation)\n",
+        "",
+    ),
+    (
+        "telco_support/crm.py",
+        "            if planned != plan:\n",
+        "            if False:\n",
+    ),
+    (
+        "telco_support/crm.py",
+        "        if any(t[0] == request for t in self.tickets):\n            return\n",
+        "",
+    ),
+    (
+        "telco_support/crm.py",
+        'if e.action == "answered" and e.detail == promise',
+        'if e.action == "answered" and e.detail != promise',
+    ),
+]
+REFERENCE_DOTNET = [
+    (
+        "TelcoSupport/SupportAgent.cs",
+        'key = $"{conversation}/{request}/{customer_id}";',
+        'key = $"{conversation}/{request}/{customer_id}/{plan}";',
+    ),
+    ("TelcoSupport/SupportAgent.cs", "        Request.Value = id;\n", ""),
+    (
+        "TelcoSupport/SupportAgent.cs",
+        '                    desk.Crm.HandOff(id, "the agent failed", desk.Conversation);\n',
+        "",
+    ),
+    (
+        "TelcoSupport/SupportAgent.cs",
+        "        desk.Crm.Answer(id, answer, desk.Conversation);\n",
+        "",
+    ),
+    (
+        "TelcoSupport/Crm.cs",
+        "            if (made.Plan != plan)\n",
+        "            if (false)\n",
+    ),
+    (
+        "TelcoSupport/Crm.cs",
+        "        if (Tickets.Any(t => t.Request == request)) return;\n",
+        "",
+    ),
+    (
+        "TelcoSupport/Crm.cs",
+        'e.Action == "answered" && e.Detail == promise',
+        'e.Action == "answered" && e.Detail != promise',
+    ),
+]
+REFERENCE_TESTS = "one_change_per_key or whatever_its_retry_names or promised_follow_up"
+
+
+def check_reference_python(python):
+    """Each control of REFERENCE_PYTHON must fail the reference application's
+    tests that REFERENCE_TESTS selects, run by ``python``, an interpreter with
+    the agents' locked stack, on a scratch copy of the application."""
+
+    def caught(result):
+        return result.returncode == 1 and b" failed" in result.stdout
+
+    @contextmanager
+    def worker() -> Iterator[Callable[[Any], str]]:
+        with TemporaryDirectory() as scratch:
+            root = Path(scratch).resolve()
+            for folder in ("python", "expected"):
+                shutil.copytree(
+                    ROOT / "reference/support" / folder,
+                    root / folder,
+                    ignore=shutil.ignore_patterns("__pycache__"),
+                )
+            shutil.copy(ROOT / "conformance/loopback.py", root)
+            paths = [root / "python", root / "python/tests", root, ROOT / "python"]
+            env = {**os.environ, "PYTHONPATH": os.pathsep.join(map(str, paths))}
+
+            def verify(*options):
+                return subprocess.run(
+                    [
+                        python,
+                        "-B",
+                        "-m",
+                        "pytest",
+                        "-q",
+                        *PYTEST,
+                        "--rootdir",
+                        str(root / "python"),
+                        str(root / "python/tests"),
+                        "-k",
+                        REFERENCE_TESTS,
+                        *options,
+                    ],
+                    cwd=root,
+                    env=env,
+                    capture_output=True,
+                    timeout=300,
+                )
+
+            baseline = verify()
+            assert baseline.returncode == 0, baseline.stdout
+
+            def trial(case):
+                file, old, new = case
+                path = root / "python" / file
+                content = path.read_text(encoding="utf-8")
+                assert content.count(old) == 1, old
+                path.write_text(content.replace(old, new), encoding="utf-8")
+                result = _caught(verify, caught)
+                assert caught(result), (old, result.stdout)
+                path.write_text(content, encoding="utf-8")
+                return old
+
+            yield trial
+
+    _mutate("Python reference application", REFERENCE_PYTHON, worker)
+
+
+def check_reference_dotnet():
+    """Each control of REFERENCE_DOTNET must fail the C# reference tests that
+    match REFERENCE_TESTS."""
+    _check_extensions(
+        "C# reference application",
+        "FullyQualifiedName~TheCrmTakesOneChangePerKey"
+        "|FullyQualifiedName~ARequestChangesThePlanOnceWhateverItsRetryNames"
+        "|FullyQualifiedName~APromisedFollowUpHasATicket",
+        REFERENCE_DOTNET,
+        tests="reference/support/dotnet/TelcoSupport.Tests",
+        base="reference/support/dotnet",
     )
 
 
