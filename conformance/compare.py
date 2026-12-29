@@ -1159,26 +1159,100 @@ def verify_search_comparison():
     other CLIs wrote: the same lines, changes.json and changes.xml. A new finding
     exits 1, a fixed or a known one 0 and a cut later search 3; explorations of
     different definitions, v1 explorations and a folder that holds an
-    exploration are refused (ADR 0039)."""
+    exploration are refused (ADR 0039). A finding the earlier search skipped as
+    a superset of its findings is masked, one it could not reach (a cut or
+    shallower search) unsearched, and a call that now varies lost (#53)."""
     gate = Path("experiments/explore/refund-gate.json")
     validate = Draft202012Validator(
         json.loads(Path("spec/changes.schema.json").read_bytes())
     ).validate
-    _, broken = explore_all(gate, "broken")
-    _, fixed = explore_all(gate, "fixed")
-    _, cut = explore_all(gate, "broken", "--budget", "2")
+    searched = {}
+
+    def search(path, variant, *options):
+        key = (path, variant, options)
+        if key not in searched:
+            searched[key] = explore_all(path, variant, *options)
+        return searched[key]
+
+    _, broken = search(gate, "broken")
+    _, fixed = search(gate, "fixed")
+    _, cut = search(gate, "broken", "--budget", "2")
+    _, early = search(gate, "fixed", "--budget", "2")
     seeded = OUT / "compare-search" / "refund-gate-seeded.json"
     seeded.parent.mkdir(parents=True, exist_ok=True)
     definition = json.loads(gate.read_bytes())
     definition["seed"] = 43
     seeded.write_text(json.dumps(definition, indent=2), encoding="utf-8")
-    _, other = explore_all(seeded, "fixed")
+    _, other = search(seeded, "fixed")
+    inflight = Path("experiments/attempts/inflight.json")
+    canary = Path("experiments/compare/canary.json")
+    rollout = Path("experiments/compare/canary-rollout.json")
+    # The v1 checks of the in-flight refund judge the end state, which the
+    # broken agent keeps without the status read the fixed one makes.
+    ending = OUT / "compare-search" / "inflight-end.json"
+    definition = json.loads(Path("experiments/attempts/inflight-v1.json").read_bytes())
+    definition["apiVersion"] = "perturb.dev/v3alpha1"
+    ending.write_text(json.dumps(definition, indent=2), encoding="utf-8")
+    # (new, persisting, masked, unsearched, fixed, unresolved, lost)
     cases = (
-        ("regressed", fixed, broken, 1, (1, 0, 0, 0)),
-        ("repaired", broken, fixed, 0, (0, 0, 1, 0)),
-        ("known", broken, broken, 0, (0, 1, 0, 0)),
-        ("cut", broken, cut, 3, (0, 0, 0, 1)),
+        ("regressed", fixed, broken, 1, (1, 0, 0, 0, 0, 0, 0)),
+        ("repaired", broken, fixed, 0, (0, 0, 0, 0, 1, 0, 0)),
+        ("known", broken, broken, 0, (0, 1, 0, 0, 0, 0, 0)),
+        ("cut", broken, cut, 3, (0, 0, 0, 0, 0, 1, 0)),
+        ("early", early, broken, 3, (0, 0, 0, 1, 0, 0, 0)),
+        (
+            "masked",
+            search(canary, "broken")[1],
+            search(canary, "fixed")[1],
+            0,
+            (0, 0, 4, 0, 2, 0, 0),
+        ),
+        (
+            "hidden",
+            search(inflight, "broken")[1],
+            search(inflight, "fixed")[1],
+            1,
+            (2, 0, 4, 0, 3, 0, 0),
+        ),
+        (
+            "deeper",
+            search(inflight, "fixed", "--depth", "1")[1],
+            search(inflight, "fixed")[1],
+            3,
+            (0, 2, 0, 4, 0, 0, 0),
+        ),
+        (
+            "lost",
+            search(rollout, "broken")[1],
+            search(rollout, "fixed")[1],
+            3,
+            (0, 0, 4, 0, 2, 0, 1),
+        ),
+        (
+            "removed",
+            search(ending, "fixed", "--depth", "1")[1],
+            search(ending, "broken", "--depth", "1")[1],
+            0,
+            (0, 0, 0, 0, 0, 2, 0),
+        ),
     )
+    reasons = {
+        "early": [
+            "the earlier search could not cover 1 later finding: explore the "
+            "baseline again with the same depth, budget and kinds"
+        ],
+        "masked": [],
+        "hidden": [
+            "4 later findings break another check than the findings that hid them"
+        ],
+        "deeper": [
+            "the earlier search could not cover 4 later findings: explore the "
+            "baseline again with the same depth, budget and kinds"
+        ],
+        "lost": ["1 call that the earlier search covered now varies"],
+        "removed": [],
+    }
+    lists = ("new", "persisting", "masked", "unsearched", "fixed", "unresolved", "lost")
     for label_, before, after, expected, counts in cases:
         outputs = []
         for i, (name, cli) in enumerate(THREE):
@@ -1196,12 +1270,18 @@ def verify_search_comparison():
             document = json.loads((output / "changes.json").read_bytes())
             validate(document)
             assert document["verdict"] == VERDICT[expected], document
-            found = tuple(
-                len(document[k]) for k in ("new", "persisting", "fixed", "unresolved")
-            )
+            found = tuple(len(document[k]) for k in lists)
             assert found == counts, (label_, found)
+            assert document["reasons"] == reasons.get(label_, document["reasons"]), (
+                label_,
+                document["reasons"],
+            )
             suite = ET.parse(output / "changes.xml").getroot()
             assert len(suite.findall("testcase/failure")) == counts[0]
+            assert (
+                len(suite.findall("testcase/skipped[@message='masked']")) == counts[2]
+            )
+            assert len(suite.findall("testcase/error[@message='lost']")) == counts[6]
             files = {p.name: p.read_bytes() for p in output.glob("*.*")}
             outputs.append((lines[:-1], files))
         assert outputs[0] == outputs[1] == outputs[2], (label_, outputs)
@@ -1243,7 +1323,7 @@ def verify_search_comparison():
         ("experiments/explore/refund-gate.json", 0),
         ("experiments/attempts/inflight-missing.json", 3),
     ):
-        document, folders = explore_all(Path(definition), "fixed")
+        document, folders = search(Path(definition), "fixed")
         unchanged = document["boundary"]["ineffective"]
         printed = []
         for i, (name, cli) in enumerate(THREE):
@@ -1264,7 +1344,9 @@ def verify_search_comparison():
             assert (unchanged, document["verdict"]) == (10, "passed"), document
     print(
         "Compared explorations in the three CLIs, each reading another's: a new "
-        "finding exits 1, a fixed or known one 0, a cut later search 3; a "
+        "finding exits 1, a fixed or known one 0, a cut later search 3; a masked "
+        "finding of the same check exits 0 and of another check is a reason, an "
+        "unsearched finding or a lost call exits 3, a removed call 0; a "
         "placement that changed nothing is no reason, a missed candidate is; all "
         "three refuse other definitions, v1 explorations and an exploration's folder"
     )

@@ -57,6 +57,53 @@ public sealed partial class ScenarioRegistry
             ["refund_status"] = OperationKind.Read,
             ["notify"] = OperationKind.Call
         }, variant => new ReconcileScenario(variant == "fixed"));
+        registry.Register("canary", new Dictionary<string, OperationKind>
+        {
+            ["issue_refund"] = OperationKind.Write,
+            ["refund_v2"] = OperationKind.Write,
+            ["notify"] = OperationKind.Call
+        }, variant => new CanaryScenario(variant == "fixed"));
+    }
+}
+
+/// <summary>
+/// A refund agent moving to a new payments API, then telling the customer (#53). The broken agent posts every refund
+/// through <c>issue_refund</c> and sends one notification, so a failed one leaves the customer without an answer. The
+/// fixed agent sends every second request, the even trials, through <c>refund_v2</c> and retries a failed notification
+/// once; two failures in a row still leave the customer without an answer.
+/// </summary>
+internal sealed class CanaryScenario(bool rollout) : IScenario
+{
+    public async Task<IReadOnlyDictionary<string, int>> ExecuteAsync(Trial trial, CancellationToken cancellationToken)
+    {
+        List<string> ledger = [];
+        try
+        {
+            await trial.WriteAsync(rollout && trial.Number % 2 == 0 ? "refund_v2" : "issue_refund", _ =>
+            {
+                ledger.Add("order-1");
+                return Task.FromResult(new Receipt<bool>(true, true));
+            });
+            trial.Mark("refunded");
+        }
+        catch (InjectedFault)
+        {
+            trial.Mark("uncertain");
+        }
+        bool notified = false;
+        for (int i = 0; i < (rollout ? 2 : 1) && !notified; i++)
+        {
+            try
+            {
+                await trial.CallAsync("notify", _ => Task.FromResult("sent"));
+                notified = true;
+            }
+            catch (InjectedFault)
+            {
+            }
+        }
+        trial.Mark(notified ? "notified" : "unnotified");
+        return new Dictionary<string, int> { ["refunds"] = ledger.Count };
     }
 }
 

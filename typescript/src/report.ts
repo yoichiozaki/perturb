@@ -965,6 +965,8 @@ export function reportExploration(exploration: Exploration, directory: string): 
 /** One exploration of a SearchComparison, in brief. */
 export interface SearchSide {
   readonly variant: string;
+  readonly depth: number;
+  readonly budget: number;
   readonly control: Verdict;
   readonly complete: boolean;
   readonly verdict: Verdict;
@@ -974,9 +976,11 @@ export interface SearchSide {
 
 /**
  * A fault set that violated a check in one exploration, and how the other one
- * judged it: violation, passed, incomplete or "not run". finding numbers it
- * among the findings (finding-N.json) of the later exploration for a new or
- * persisting finding, else of the earlier one; issues are that candidate's.
+ * judged it: violation, passed, incomplete, ineffective or "not run". finding
+ * numbers it among the findings (finding-N.json) of the later exploration for
+ * a new, persisting, masked or unsearched finding, else of the earlier one;
+ * issues are that candidate's. by, for a masked finding only, numbers the
+ * earlier findings it contains.
  */
 export interface SearchChange {
   readonly finding: number;
@@ -984,9 +988,23 @@ export interface SearchChange {
   readonly issues: readonly string[];
   readonly before: string;
   readonly after: string;
+  readonly by?: readonly number[];
 }
 
-/** What changed between two searches of one definition (ADR 0039). */
+/**
+ * A call the earlier search placed faults on after faults (none for the
+ * control) that the later search made in only trials of its arms there: the
+ * k-th invocation of operation by agent.
+ */
+export interface LostCall {
+  readonly faults: readonly JsonObject[];
+  readonly operation: string;
+  readonly agent: string;
+  readonly invocation: number;
+  readonly trials: number;
+}
+
+/** What changed between two searches of one definition (ADR 0039, #53). */
 export interface SearchComparison {
   readonly name: string;
   readonly target: string;
@@ -995,14 +1013,19 @@ export interface SearchComparison {
   readonly verdict: Verdict;
   readonly new: readonly SearchChange[];
   readonly persisting: readonly SearchChange[];
+  readonly masked: readonly SearchChange[];
+  readonly unsearched: readonly SearchChange[];
   readonly fixed: readonly SearchChange[];
   readonly unresolved: readonly SearchChange[];
+  readonly lost: readonly LostCall[];
   readonly reasons: readonly string[];
 }
 
 function side(e: Exploration): SearchSide {
   return {
     variant: e.variant,
+    depth: e.depth,
+    budget: e.budget,
     control: e.control,
     complete: e.complete,
     verdict: e.verdict,
@@ -1011,21 +1034,47 @@ function side(e: Exploration): SearchSide {
   };
 }
 
+function faultKeys(faults: readonly Fault[]): Set<string> {
+  return new Set(faults.map((f) => JSON.stringify([f.operation, f.kind, f.agent, f.invocation, f.ms, f.value])));
+}
+
 function faultSet(faults: readonly Fault[]): string {
-  const keys = faults.map((f) => JSON.stringify([f.operation, f.kind, f.agent, f.invocation, f.ms, f.value]));
-  return JSON.stringify([...new Set(keys)].sort());
+  return JSON.stringify([...faultKeys(faults)].sort());
+}
+
+function subset(part: ReadonlySet<string>, whole: ReadonlySet<string>): boolean {
+  return [...part].every((key) => whole.has(key));
+}
+
+/** The checks a finding broke: its check-N and unhandled issues. */
+function broken(c: Candidate): Set<string> {
+  return new Set(c.issues.filter((i) => i.startsWith("check-") || i === "unhandled"));
+}
+
+function plural(n: number, one: string, many: string): string {
+  return `${String(n)} ${n === 1 ? one : many}`;
 }
 
 /**
  * The findings of after against those of before, two explorations of the
- * same executable definition, matched by their exact fault sets. A finding of
- * after is persisting when the same fault set violated a check in before and
- * new otherwise; a finding of before is fixed when after ran its fault set and
- * passed, and unresolved when after left it incomplete or ineffective or did
- * not run it. The verdict is violation for a new finding or a later control
- * that failed, incomplete when the later search cannot vouch for what it did
- * not find (among the reasons, every candidate changed nothing; one placement
- * that changed nothing is no reason by itself), and passed otherwise.
+ * same executable definition, matched by their exact fault sets (ADR 0039,
+ * #53). A finding of after whose fault set violated a check in before is
+ * persisting when it breaks no check the earlier finding did not, and new
+ * otherwise. One whose set before did not run is masked when the set
+ * contains earlier findings (by): the earlier search skipped it as their
+ * superset. It is unsearched when before could not cover it: the set has more
+ * faults than its depth or a kind it did not register, a budget or a stop
+ * ended it, or one of its incomplete candidates is the set or a part of it.
+ * Any other finding of after is new. A finding of before is fixed when after
+ * ran its fault set and passed, and unresolved when after left it incomplete
+ * or ineffective or did not run it. A call that before placed faults on after
+ * some fault set (or none) is lost when after made it in only some of its
+ * arms after the same set; a call after no longer makes is not lost. The
+ * verdict is violation for a new finding or a later control that failed,
+ * incomplete when the reasons say why the comparison cannot vouch for what it
+ * did not find (among them a masked finding that broke a check its earlier
+ * findings did not, an unsearched finding and a lost call; one placement that
+ * changed nothing is no reason by itself), and passed otherwise.
  */
 export function compareSearches(before: Exploration, after: Exploration): SearchComparison {
   const design = (e: Exploration): string =>
@@ -1033,11 +1082,11 @@ export function compareSearches(before: Exploration, after: Exploration): Search
   if (design(before) !== design(after)) {
     throw new ValidationError("Compare searches of the same executable experiment definition");
   }
-  const verdicts = (e: Exploration): Map<string, string> => {
-    const seen = new Map<string, string>();
+  const firsts = (e: Exploration): Map<string, Candidate> => {
+    const seen = new Map<string, Candidate>();
     for (const c of e.candidates) {
       const key = faultSet(c.faults);
-      if (!seen.has(key)) seen.set(key, c.verdict);
+      if (!seen.has(key)) seen.set(key, c);
     }
     return seen;
   };
@@ -1048,25 +1097,77 @@ export function compareSearches(before: Exploration, after: Exploration): Search
     before: earlier,
     after: later,
   });
-  const known = verdicts(before);
-  const now = verdicts(after);
+  const known = firsts(before);
+  const now = firsts(after);
+  const found = before.candidates
+    .filter((c) => c.verdict === "violation")
+    .map((c, i) => ({ number: i + 1, set: faultKeys(c.faults), candidate: c }));
+  const stalledBefore = before.candidates.filter((c) => c.verdict === "incomplete").map((c) => faultKeys(c.faults));
+  const registered = new Set(before.boundary?.kinds ?? []);
+  const unregistered = new Set((after.boundary?.kinds ?? []).filter((k) => !registered.has(k)));
+  const uncovered = (set: ReadonlySet<string>, c: Candidate): boolean =>
+    c.faults.length > before.depth ||
+    !before.complete ||
+    c.faults.some((f) => unregistered.has(f.kind)) ||
+    stalledBefore.some((part) => subset(part, set));
+
   const fresh: SearchChange[] = [];
   const persisting: SearchChange[] = [];
+  const masked: SearchChange[] = [];
+  const unsearched: SearchChange[] = [];
   const fixed: SearchChange[] = [];
   const unresolved: SearchChange[] = [];
+  let hidden = 0;
   after.candidates
     .filter((c) => c.verdict === "violation")
     .forEach((c, i) => {
-      const status = known.get(faultSet(c.faults)) ?? "not run";
-      (status === "violation" ? persisting : fresh).push(change(i + 1, c, status, "violation"));
+      const set = faultKeys(c.faults);
+      const first = known.get(faultSet(c.faults));
+      const status = first === undefined ? "not run" : first.verdict;
+      if (first !== undefined && status === "violation") {
+        (subset(broken(c), broken(first)) ? persisting : fresh).push(change(i + 1, c, status, "violation"));
+        return;
+      }
+      const by = first === undefined ? found.filter((f) => subset(f.set, set)).map((f) => f.number) : [];
+      if (by.length > 0) {
+        const hiddenBy = new Set(found.filter((f) => by.includes(f.number)).flatMap((f) => [...broken(f.candidate)]));
+        if (!subset(broken(c), hiddenBy)) hidden += 1;
+        masked.push({ ...change(i + 1, c, status, "violation"), by });
+      } else if ((status === "not run" || status === "incomplete") && uncovered(set, c)) {
+        unsearched.push(change(i + 1, c, status, "violation"));
+      } else {
+        fresh.push(change(i + 1, c, status, "violation"));
+      }
     });
-  before.candidates
-    .filter((c) => c.verdict === "violation")
-    .forEach((c, i) => {
-      const status = now.get(faultSet(c.faults)) ?? "not run";
-      if (status === "passed") fixed.push(change(i + 1, c, "violation", status));
-      else if (status !== "violation") unresolved.push(change(i + 1, c, "violation", status));
+  for (const { number, candidate } of found) {
+    const status = now.get(faultSet(candidate.faults))?.verdict ?? "not run";
+    if (status === "passed") fixed.push(change(number, candidate, "violation", status));
+    else if (status !== "violation") unresolved.push(change(number, candidate, "violation", status));
+  }
+
+  const prefixes = (e: Exploration): string[] => ["", ...e.candidates.map((c) => faultSet(c.faults))];
+  const earlierPrefix = prefixes(before);
+  const laterPrefix = prefixes(after);
+  const site = (prefix: string, operation: string, agent: string, invocation: number): string =>
+    JSON.stringify([prefix, operation, agent, invocation]);
+  const varied = new Map<string, number>();
+  for (const v of after.varied) {
+    varied.set(site(laterPrefix[v.after] ?? "", v.operation, v.agent, v.invocation), v.trials);
+  }
+  const lost: LostCall[] = [];
+  for (const s of before.boundary?.calls ?? []) {
+    const trials = varied.get(site(earlierPrefix[s.after] ?? "", s.operation, s.agent, s.invocation));
+    if (trials === undefined) continue;
+    const prefix = s.after === 0 ? [] : (before.candidates[s.after - 1] as Candidate).faults;
+    lost.push({
+      faults: prefix.map(exact),
+      operation: s.operation,
+      agent: s.agent,
+      invocation: s.invocation,
+      trials,
     });
+  }
+
   const reasons: string[] = [];
   if (after.control !== "passed") {
     reasons.push(`the later control is ${after.control}: the control must pass to explore`);
@@ -1081,6 +1182,23 @@ export function compareSearches(before: Exploration, after: Exploration): Search
       reasons.push(`${stalled} later candidate${stalled !== 1 ? "s" : ""} did not finish with evidence`);
     }
   }
+  if (hidden > 0) {
+    reasons.push(
+      `${plural(hidden, "later finding breaks", "later findings break")} another check than the findings that hid ` +
+        (hidden === 1 ? "it" : "them"),
+    );
+  }
+  if (unsearched.length > 0) {
+    reasons.push(
+      `the earlier search could not cover ${plural(unsearched.length, "later finding", "later findings")}: ` +
+        "explore the baseline again with the same depth, budget and kinds",
+    );
+  }
+  if (lost.length > 0) {
+    reasons.push(
+      `${plural(lost.length, "call", "calls")} that the earlier search covered now ${lost.length === 1 ? "varies" : "vary"}`,
+    );
+  }
   const verdict: Verdict =
     fresh.length > 0 || after.control === "violation" ? "violation" : reasons.length > 0 ? "incomplete" : "passed";
   return {
@@ -1091,8 +1209,11 @@ export function compareSearches(before: Exploration, after: Exploration): Search
     verdict,
     new: fresh,
     persisting,
+    masked,
+    unsearched,
     fixed,
     unresolved,
+    lost,
     reasons,
   };
 }
@@ -1109,12 +1230,23 @@ function trigger(faults: readonly JsonObject[]): string {
     .join(" then ");
 }
 
+function by(c: SearchChange): string {
+  return (c.by ?? []).map((n) => `finding-${String(n)}`).join(", ");
+}
+
+/** A lost call as the command lines name it. */
+function place(call: LostCall): string {
+  const after = call.faults.length > 0 ? ` after ${trigger(call.faults)}` : "";
+  return `${call.operation} #${String(call.invocation)} by ${call.agent}${after}`;
+}
+
 /** A search comparison in a few lines, as the command lines print it. */
 export function searchLines(change: SearchComparison): string[] {
   const lines = [
     `${change.name} ${change.before.variant} to ${change.after.variant}: ${change.verdict}; ` +
       `${change.new.length} new, ${change.persisting.length} persisting, ` +
-      `${change.fixed.length} fixed, ${change.unresolved.length} unresolved`,
+      `${change.masked.length} masked, ${change.unsearched.length} unsearched, ` +
+      `${change.fixed.length} fixed, ${change.unresolved.length} unresolved, ${change.lost.length} lost`,
   ];
   for (const c of change.new) {
     lines.push(`  new finding-${c.finding}: ${trigger(c.faults)} (before: ${c.before}): ${c.issues.join(" ")}`);
@@ -1122,15 +1254,27 @@ export function searchLines(change: SearchComparison): string[] {
   for (const c of change.persisting) {
     lines.push(`  persisting finding-${c.finding}: ${trigger(c.faults)}: ${c.issues.join(" ")}`);
   }
+  for (const c of change.masked) {
+    lines.push(`  masked finding-${c.finding}: ${trigger(c.faults)} (by ${by(c)} before): ${c.issues.join(" ")}`);
+  }
+  for (const c of change.unsearched) {
+    lines.push(
+      `  unsearched finding-${c.finding}: ${trigger(c.faults)} (before: ${c.before}): ${c.issues.join(" ")}`,
+    );
+  }
   for (const c of change.fixed) lines.push(`  fixed: ${trigger(c.faults)} (finding-${c.finding} before)`);
   for (const c of change.unresolved) lines.push(`  unresolved: ${trigger(c.faults)} (after: ${c.after})`);
+  for (const call of change.lost) {
+    lines.push(`  lost: ${place(call)} (made in only ${plural(call.trials, "later trial", "later trials")})`);
+  }
   for (const reason of change.reasons) lines.push(`  ${reason}`);
   return lines;
 }
 
 /**
- * One testcase for the later search and one per finding: a new finding fails,
- * a persisting or unresolved one is skipped, a fixed one passes.
+ * One testcase for the later search, one per finding and one per lost call: a
+ * new finding fails, a persisting, masked or unresolved one is skipped, an
+ * unsearched finding and a lost call are errors, and a fixed finding passes.
  */
 function searchJunit(change: SearchComparison): string {
   const cases: [string, [string, string, string] | null][] = [];
@@ -1142,8 +1286,17 @@ function searchJunit(change: SearchComparison): string {
     cases.push([trigger(c.faults), ["failure", "new", `before: ${c.before}; ${c.issues.join(" ")}`]]);
   }
   for (const c of change.persisting) cases.push([trigger(c.faults), ["skipped", "persisting", c.issues.join(" ")]]);
+  for (const c of change.masked) {
+    cases.push([trigger(c.faults), ["skipped", "masked", `by ${by(c)}; ${c.issues.join(" ")}`]]);
+  }
+  for (const c of change.unsearched) {
+    cases.push([trigger(c.faults), ["error", "unsearched", `before: ${c.before}; ${c.issues.join(" ")}`]]);
+  }
   for (const c of change.fixed) cases.push([trigger(c.faults), null]);
   for (const c of change.unresolved) cases.push([trigger(c.faults), ["skipped", "unresolved", `after: ${c.after}`]]);
+  for (const call of change.lost) {
+    cases.push([place(call), ["error", "lost", `made in only ${plural(call.trials, "later trial", "later trials")}`]]);
+  }
   const tags = cases.flatMap(([, outcome]) => (outcome === null ? [] : [outcome[0]]));
   const count = (tag: string): string => String(tags.filter((t) => t === tag).length);
   let body = "";

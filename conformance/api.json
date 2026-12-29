@@ -366,6 +366,13 @@
     "Perturb.IScenario:  System.IAsyncDisposable",
     "Perturb.InjectedFault.System.String Kind read:True write:",
     "Perturb.InjectedFault: System.Exception System.Runtime.Serialization.ISerializable",
+    "Perturb.LostCall.Int32 Invocation read:True write:True",
+    "Perturb.LostCall.Int32 Trials read:True write:True",
+    "Perturb.LostCall.System.Collections.Generic.IReadOnlyList`1[Perturb.Fault] Faults read:True write:True",
+    "Perturb.LostCall.System.String Agent read:True write:True",
+    "Perturb.LostCall.System.String Operation read:True write:True",
+    "Perturb.LostCall.Void .ctor(System.Collections.Generic.IReadOnlyList`1[Perturb.Fault], System.String, System.String, Int32, Int32) Faults,Operation,Agent,Invocation,Trials",
+    "Perturb.LostCall: System.Object System.IEquatable`1[Perturb.LostCall]",
     "Perturb.Observation.Int32 Trial read:True write:True",
     "Perturb.Observation.System.Collections.Generic.IReadOnlyDictionary`2[System.String,System.Int32] Metrics read:True write:True",
     "Perturb.Observation.System.Collections.Generic.IReadOnlyList`1[Perturb.Fact] Facts read:True write:True",
@@ -509,35 +516,41 @@
     "Perturb.Search: System.Object ",
     "Perturb.SearchChange.Int32 Finding read:True write:True",
     "Perturb.SearchChange.System.Collections.Generic.IReadOnlyList`1[Perturb.Fault] Faults read:True write:True",
+    "Perturb.SearchChange.System.Collections.Generic.IReadOnlyList`1[System.Int32] By read:True write:True",
     "Perturb.SearchChange.System.Collections.Generic.IReadOnlyList`1[System.String] Issues read:True write:True",
     "Perturb.SearchChange.System.String After read:True write:True",
     "Perturb.SearchChange.System.String Before read:True write:True",
-    "Perturb.SearchChange.Void .ctor(Int32, System.Collections.Generic.IReadOnlyList`1[Perturb.Fault], System.Collections.Generic.IReadOnlyList`1[System.String], System.String, System.String) Finding,Faults,Issues,Before,After",
+    "Perturb.SearchChange.Void .ctor(Int32, System.Collections.Generic.IReadOnlyList`1[Perturb.Fault], System.Collections.Generic.IReadOnlyList`1[System.String], System.String, System.String, System.Collections.Generic.IReadOnlyList`1[System.Int32]) Finding,Faults,Issues,Before,After,By=",
     "Perturb.SearchChange: System.Object System.IEquatable`1[Perturb.SearchChange]",
     "Perturb.SearchComparison.Int32 ExitCode read:True write:",
     "Perturb.SearchComparison.Int32 get_ExitCode()",
     "Perturb.SearchComparison.Perturb.SearchComparison Compute(Perturb.Exploration, Perturb.Exploration) before,after",
     "Perturb.SearchComparison.Perturb.SearchSide After read:True write:True",
     "Perturb.SearchComparison.Perturb.SearchSide Before read:True write:True",
+    "Perturb.SearchComparison.System.Collections.Generic.IReadOnlyList`1[Perturb.LostCall] Lost read:True write:True",
     "Perturb.SearchComparison.System.Collections.Generic.IReadOnlyList`1[Perturb.SearchChange] Fixed read:True write:True",
+    "Perturb.SearchComparison.System.Collections.Generic.IReadOnlyList`1[Perturb.SearchChange] Masked read:True write:True",
     "Perturb.SearchComparison.System.Collections.Generic.IReadOnlyList`1[Perturb.SearchChange] New read:True write:True",
     "Perturb.SearchComparison.System.Collections.Generic.IReadOnlyList`1[Perturb.SearchChange] Persisting read:True write:True",
     "Perturb.SearchComparison.System.Collections.Generic.IReadOnlyList`1[Perturb.SearchChange] Unresolved read:True write:True",
+    "Perturb.SearchComparison.System.Collections.Generic.IReadOnlyList`1[Perturb.SearchChange] Unsearched read:True write:True",
     "Perturb.SearchComparison.System.Collections.Generic.IReadOnlyList`1[System.String] Lines()",
     "Perturb.SearchComparison.System.Collections.Generic.IReadOnlyList`1[System.String] Reasons read:True write:True",
     "Perturb.SearchComparison.System.String Name read:True write:True",
     "Perturb.SearchComparison.System.String Target read:True write:True",
     "Perturb.SearchComparison.System.String ToJson()",
     "Perturb.SearchComparison.System.String Verdict read:True write:True",
-    "Perturb.SearchComparison.Void .ctor(System.String, System.String, Perturb.SearchSide, Perturb.SearchSide, System.String, System.Collections.Generic.IReadOnlyList`1[Perturb.SearchChange], System.Collections.Generic.IReadOnlyList`1[Perturb.SearchChange], System.Collections.Generic.IReadOnlyList`1[Perturb.SearchChange], System.Collections.Generic.IReadOnlyList`1[Perturb.SearchChange], System.Collections.Generic.IReadOnlyList`1[System.String]) Name,Target,Before,After,Verdict,New,Persisting,Fixed,Unresolved,Reasons",
+    "Perturb.SearchComparison.Void .ctor(System.String, System.String, Perturb.SearchSide, Perturb.SearchSide, System.String, System.Collections.Generic.IReadOnlyList`1[Perturb.SearchChange], System.Collections.Generic.IReadOnlyList`1[Perturb.SearchChange], System.Collections.Generic.IReadOnlyList`1[Perturb.SearchChange], System.Collections.Generic.IReadOnlyList`1[Perturb.SearchChange], System.Collections.Generic.IReadOnlyList`1[Perturb.SearchChange], System.Collections.Generic.IReadOnlyList`1[Perturb.SearchChange], System.Collections.Generic.IReadOnlyList`1[Perturb.LostCall], System.Collections.Generic.IReadOnlyList`1[System.String]) Name,Target,Before,After,Verdict,New,Persisting,Masked,Unsearched,Fixed,Unresolved,Lost,Reasons",
     "Perturb.SearchComparison: System.Object System.IEquatable`1[Perturb.SearchComparison]",
     "Perturb.SearchSide.Boolean Complete read:True write:True",
+    "Perturb.SearchSide.Int32 Budget read:True write:True",
     "Perturb.SearchSide.Int32 Candidates read:True write:True",
+    "Perturb.SearchSide.Int32 Depth read:True write:True",
     "Perturb.SearchSide.Int32 Findings read:True write:True",
     "Perturb.SearchSide.System.String Control read:True write:True",
     "Perturb.SearchSide.System.String Variant read:True write:True",
     "Perturb.SearchSide.System.String Verdict read:True write:True",
-    "Perturb.SearchSide.Void .ctor(System.String, System.String, Boolean, System.String, Int32, Int32) Variant,Control,Complete,Verdict,Candidates,Findings",
+    "Perturb.SearchSide.Void .ctor(System.String, Int32, Int32, System.String, Boolean, System.String, Int32, Int32) Variant,Depth,Budget,Control,Complete,Verdict,Candidates,Findings",
     "Perturb.SearchSide: System.Object System.IEquatable`1[Perturb.SearchSide]",
     "Perturb.SearchedCall.Boolean Committed read:True write:True",
     "Perturb.SearchedCall.Boolean Concurrent read:True write:True",
@@ -1214,6 +1227,9 @@
     "LEGACY": [
       "export declare const LEGACY = \"perturb.dev/v1alpha1\";"
     ],
+    "LostCall": [
+      "export interface LostCall { readonly faults: readonly JsonObject[]; readonly operation: string; readonly agent: string; readonly invocation: number; readonly trials: number; }"
+    ],
     "MAX_BUDGET": [
       "export declare const MAX_BUDGET = 10000;"
     ],
@@ -1293,13 +1309,13 @@
       "export type Scenario = (session: Session) => Promise<MetricsLike> | MetricsLike;"
     ],
     "SearchChange": [
-      "export interface SearchChange { readonly finding: number; readonly faults: readonly JsonObject[]; readonly issues: readonly string[]; readonly before: string; readonly after: string; }"
+      "export interface SearchChange { readonly finding: number; readonly faults: readonly JsonObject[]; readonly issues: readonly string[]; readonly before: string; readonly after: string; readonly by?: readonly number[]; }"
     ],
     "SearchComparison": [
-      "export interface SearchComparison { readonly name: string; readonly target: string; readonly before: SearchSide; readonly after: SearchSide; readonly verdict: Verdict; readonly new: readonly SearchChange[]; readonly persisting: readonly SearchChange[]; readonly fixed: readonly SearchChange[]; readonly unresolved: readonly SearchChange[]; readonly reasons: readonly string[]; }"
+      "export interface SearchComparison { readonly name: string; readonly target: string; readonly before: SearchSide; readonly after: SearchSide; readonly verdict: Verdict; readonly new: readonly SearchChange[]; readonly persisting: readonly SearchChange[]; readonly masked: readonly SearchChange[]; readonly unsearched: readonly SearchChange[]; readonly fixed: readonly SearchChange[]; readonly unresolved: readonly SearchChange[]; readonly lost: readonly LostCall[]; readonly reasons: readonly string[]; }"
     ],
     "SearchSide": [
-      "export interface SearchSide { readonly variant: string; readonly control: Verdict; readonly complete: boolean; readonly verdict: Verdict; readonly candidates: number; readonly findings: number; }"
+      "export interface SearchSide { readonly variant: string; readonly depth: number; readonly budget: number; readonly control: Verdict; readonly complete: boolean; readonly verdict: Verdict; readonly candidates: number; readonly findings: number; }"
     ],
     "SearchedCall": [
       "export declare class SearchedCall { readonly after: number; readonly operation: string; readonly agent: string; readonly invocation: number; readonly capability: Capability; readonly committed: boolean; readonly concurrent: boolean; readonly offers: readonly string[]; constructor(after: number, operation: string, agent: string, invocation: number, capability: Capability, committed: boolean, concurrent: boolean, offers: readonly string[]); document(): JsonObject; }"

@@ -528,6 +528,41 @@ async def reconcile(s: Session, *, fixed: bool) -> dict[str, int]:
     return {"refunds": len(ledger)}
 
 
+async def canary(s: Session, *, fixed: bool) -> dict[str, int]:
+    """A refund agent moving to a new payments API, then telling the customer
+    (#53). The broken agent posts every refund through ``issue_refund`` and
+    sends one notification, so a failed one leaves the customer without an
+    answer. The fixed agent sends every second request, the even trials,
+    through ``refund_v2`` and retries a failed notification once; two failures
+    in a row still leave the customer without an answer."""
+    ledger: list[str] = []
+
+    async def post() -> Receipt[bool]:
+        ledger.append("order-1")
+        return Receipt(True, True)
+
+    async def tell() -> str:
+        return "sent"
+
+    try:
+        await s.write(
+            "refund_v2" if fixed and s.number % 2 == 0 else "issue_refund", post
+        )
+        s.mark("refunded")
+    except Injected:
+        s.mark("uncertain")
+    notified = False
+    for _ in range(2 if fixed else 1):
+        try:
+            await s.call("notify", tell)
+            notified = True
+            break
+        except Injected:
+            pass
+    s.mark("notified" if notified else "unnotified")
+    return {"refunds": len(ledger)}
+
+
 _TARGETS: dict[str, tuple[Workload, dict[str, Capability]]] = {
     "refund": (refund, {"lookup": "read", "status": "read", "issue_refund": "write"}),
     "rag": (rag, {"search": "read", "reason": "call"}),
@@ -545,6 +580,10 @@ _TARGETS: dict[str, tuple[Workload, dict[str, Capability]]] = {
     "reconcile": (
         reconcile,
         {"issue_refund": "write", "refund_status": "read", "notify": "call"},
+    ),
+    "canary": (
+        canary,
+        {"issue_refund": "write", "refund_v2": "write", "notify": "call"},
     ),
 }
 

@@ -206,6 +206,19 @@ A `v3alpha1` `explore.json` now has `boundary.ineffective`, after `incomplete`, 
 
 Public API changes: the candidate verdict may be `ineffective` (Python `CandidateVerdict`, a `Literal` that `Candidate.verdict` now uses; TypeScript `CandidateVerdict`; C# `Candidate.Verdict` stays a string). `Boundary` gains `ineffective` (`Ineffective`) after `incomplete`, a positional parameter in all three runtimes, so code that constructs a `Boundary` positionally must add it; `Boundary` has not been released.
 
+### What the earlier search could not see (unreleased)
+
+`compare-search` now sorts each later finding into four kinds and reports the calls the later search stopped covering ([#53](https://github.com/yoichiozaki/perturb/issues/53), [ADR 0039](adr/0039-search-comparison.md)). For the same two explorations, four outcomes change:
+
+- A later finding whose fault set contains baseline findings, so that the baseline never ran it, was `new` and exited 1. It is now `masked`, with `by` naming those findings, and exits 0, or 3 when it breaks a check none of them broke. `experiments/compare/canary.json` broken to fixed exits 0 with 4 masked and 2 fixed.
+- A later finding the baseline could not have covered was `new` and exited 1: more faults than the baseline's `depth`, a kind the baseline did not register, a baseline cut by its budget or a stop, or an unfinished baseline candidate inside the set. It is now `unsearched` and exits 3: explore the baseline again with the same depth, budget and kinds.
+- A later finding whose fault set violated before but that breaks a check it did not break then was `persisting` and exited 0. It is now `new` and exits 1.
+- A call the baseline placed faults on that the later search made in only some trials, after the same faults, is `lost` and exits 3.
+
+`changes.json` requires `masked`, `unsearched` and `lost`, each side states its `depth` and `budget`, and a masked change has `by`; a `changes.json` written before this change no longer validates. The summary line counts masked, unsearched and lost findings, and `changes.xml` reports a masked finding as skipped and an unsearched finding or a lost call as an error. `explore.json` does not change.
+
+Public API changes, none released: C# `SearchSide` gains `Depth` and `Budget` after `Variant`, and `SearchComparison` gains `Masked` and `Unsearched` after `Persisting` and `Lost` after `Unresolved`, all positional; `SearchChange` gains an optional last `By`, and the record `LostCall` is new. Python's `SearchSide` and `SearchComparison` dictionaries gain the same keys, with the new `MaskedChange` and `LostCall`, and TypeScript's interfaces gain them too and export `LostCall`. The built-in registry gains the target `canary`.
+
 ## Migrating from 0.1.0
 
 1. Old definitions run unchanged. A `v1alpha1` definition executes under v1 with the default 300,000 ms deadline and produces a v1 record. `perturb validate` marks it as legacy.

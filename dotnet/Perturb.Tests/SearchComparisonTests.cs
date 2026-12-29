@@ -23,8 +23,18 @@ public sealed class SearchComparisonTests
 
     private static string Definition() => File.ReadAllText(Repository("experiments", "explore", "refund-gate.json"));
 
-    private static Task<Exploration> Search(string variant, int budget = 256, string? definition = null) =>
-        Runner.ExploreAsync(Runner.Parse(definition ?? Definition()), variant, budget: budget);
+    private static Task<Exploration> Search(string variant, int budget = 256, string? definition = null,
+        int depth = 2) =>
+        Runner.ExploreAsync(Runner.Parse(definition ?? Definition()), variant, depth: depth, budget: budget);
+
+    private static string Read(params string[] parts) => File.ReadAllText(Repository(parts));
+
+    private static string Named(IEnumerable<Fault> faults) =>
+        string.Join(" + ", faults.Select(f => $"{f.Kind} {f.Operation} {f.Invocation}"));
+
+    // The search with edit applied to each candidate, in memory.
+    private static Exploration Edited(Exploration search, Func<Candidate, Candidate> edit) =>
+        search with { Candidates = [.. search.Candidates.Select(edit)] };
 
     private static Exploration Verified(Exploration exploration, string directory)
     {
@@ -75,14 +85,176 @@ public sealed class SearchComparisonTests
     }
 
     [Fact]
-    public async Task AFindingTheEarlierSearchNeverRanIsNew()
+    public async Task AFindingACutEarlierSearchNeverRanIsUnsearched()
     {
-        // A budget of 2 stops the earlier search before the lost reply.
+        // A budget of 2 stops the earlier search before the lost reply, so it cannot say whether the later finding is
+        // new.
         var early = await Search("fixed", budget: 2);
         Assert.False(early.Complete);
         var change = SearchComparison.Compute(early, await Search("broken"));
+        Assert.Equal("incomplete", change.Verdict);
+        Assert.Empty(change.New);
+        Assert.Equal("not run", Assert.Single(change.Unsearched).Before);
+        Assert.Equal(["the earlier search could not cover 1 later finding: explore the baseline again with the same " +
+            "depth, budget and kinds"], change.Reasons);
+        // Negative control: the complete earlier search calls it new.
+        Assert.Equal("violation", SearchComparison.Compute(await Search("fixed"), await Search("broken")).Verdict);
+    }
+
+    [Fact]
+    public async Task ASupersetOfAnEarlierFindingIsMaskedNotNew()
+    {
+        // The fixed agent retries a failed notification once. Two failures in a row still break check-1, which the
+        // broken agent's search never ran: each pair contains one of its findings.
+        string canary = Read("experiments", "compare", "canary.json");
+        var broken = await Search("broken", definition: canary);
+        var fixedSearch = await Search("fixed", definition: canary);
+        var change = SearchComparison.Compute(broken, fixedSearch);
+        Assert.Equal("passed", change.Verdict);
+        Assert.Empty(change.New);
+        Assert.Empty(change.Unsearched);
+        Assert.Empty(change.Lost);
+        Assert.Equal(["1 not run check-1", "1 not run check-1", "2 not run check-1", "2 not run check-1"],
+            change.Masked.Select(m => $"{string.Join(",", m.By!)} {m.Before} {string.Join(' ', m.Issues)}"));
+        Assert.Equal(["fail notify 1", "timeout notify 1"], change.Fixed.Select(c => Named(c.Faults)));
+        Assert.Equal("  masked finding-1: fail on notify #1 by agent then fail on notify #2 by agent (by finding-1 " +
+            "before): check-1", change.Lines()[1]);
+        // A masked finding that breaks a check none of its earlier findings broke leaves the comparison incomplete.
+        var first = fixedSearch.Candidates.First(c => c.Verdict == "violation");
+        var other = Edited(fixedSearch, c => ReferenceEquals(c, first) ? c with { Issues = ["check-2"] } : c);
+        var hidden = SearchComparison.Compute(broken, other);
+        Assert.Equal("incomplete", hidden.Verdict);
+        Assert.Equal(["1 later finding breaks another check than the findings that hid it"], hidden.Reasons);
+        // Every earlier finding inside the set counts: one on the second call that broke check-2 explains it.
+        var second = new Candidate([new Fault("notify", "fail", "agent", Invocation: 2)], "violation", ["check-2"], [],
+            new Treatments(0, 1, 0));
+        var both = broken with { Candidates = [.. broken.Candidates, second] };
+        var explained = SearchComparison.Compute(both, other);
+        Assert.Equal("1,3", string.Join(",", explained.Masked[0].By!));
+        Assert.Equal(("passed", 0), (explained.Verdict, explained.Reasons.Count));
+    }
+
+    [Fact]
+    public async Task AMaskedFindingOfAnotherCheckIsAReasonButANewOneFails()
+    {
+        // Fixing the in-flight agent exposes four pairs the broken agent's search skipped, which break check-1 where
+        // its findings broke check-4, and two findings on a call it never made.
+        string inflight = Read("experiments", "attempts", "inflight.json");
+        var change = SearchComparison.Compute(await Search("broken", definition: inflight),
+            await Search("fixed", definition: inflight));
         Assert.Equal("violation", change.Verdict);
-        Assert.Equal("not run", Assert.Single(change.New).Before);
+        Assert.Equal(["fail refund_status 1", "timeout refund_status 1"], change.New.Select(c => Named(c.Faults)));
+        Assert.Equal(["1", "1", "2", "2"], change.Masked.Select(m => string.Join(",", m.By!)));
+        Assert.Equal(["4 later findings break another check than the findings that hid them"], change.Reasons);
+    }
+
+    [Fact]
+    public async Task AKnownFaultSetThatBreaksAnotherCheckIsNew()
+    {
+        var broken = await Search("broken", definition: Read("experiments", "compare", "canary.json"));
+        var first = broken.Candidates.First(c => c.Verdict == "violation");
+        var more = Edited(broken, c => ReferenceEquals(c, first) ? c with { Issues = ["check-1", "check-2"] } : c);
+        var change = SearchComparison.Compute(broken, more);
+        Assert.Equal("violation", change.Verdict);
+        var fresh = Assert.Single(change.New);
+        Assert.Equal(("violation", "check-1 check-2"), (fresh.Before, string.Join(' ', fresh.Issues)));
+        Assert.Single(change.Persisting);
+        // Negative control: breaking fewer checks is still the known finding.
+        var fewer = SearchComparison.Compute(more, broken);
+        Assert.Equal(("passed", 2, 0), (fewer.Verdict, fewer.Persisting.Count, fewer.New.Count));
+    }
+
+    [Fact]
+    public async Task AFindingTheEarlierSearchCouldNotReachIsUnsearched()
+    {
+        string inflight = Read("experiments", "attempts", "inflight.json");
+        var shallow = await Search("fixed", definition: inflight, depth: 1);
+        var deep = await Search("fixed", definition: inflight);
+        var change = SearchComparison.Compute(shallow, deep);
+        Assert.Equal("incomplete", change.Verdict);
+        string[] pairs = ["fail refund 1 + fail refund 2", "fail refund 1 + timeout refund 2",
+            "timeout refund 1 + fail refund 2", "timeout refund 1 + timeout refund 2"];
+        Assert.Equal(pairs, change.Unsearched.Select(c => Named(c.Faults)));
+        Assert.Equal((0, 2), (change.New.Count, change.Persisting.Count));
+        Assert.Equal(["the earlier search could not cover 4 later findings: explore the baseline again with the same " +
+            "depth, budget and kinds"], change.Reasons);
+        // Negative control: had the earlier search gone as deep, they are new.
+        var deeper = shallow with { Depth = 2 };
+        Assert.Equal(4, SearchComparison.Compute(deeper, deep).New.Count);
+        // An earlier candidate that did not finish could not be extended: the findings that contain it are
+        // unsearched, the others stay new.
+        var stalled = Edited(deeper, c => Named(c.Faults) == "fail refund 1" ? c with { Verdict = "incomplete" } : c);
+        var split = SearchComparison.Compute(stalled, deep);
+        Assert.Equal(pairs[..2], split.Unsearched.Select(c => Named(c.Faults)));
+        Assert.Equal(2, split.New.Count);
+        // So is a finding whose own set the earlier search left incomplete.
+        var pair = deep.Candidates.First(c => c.Faults.Count == 2);
+        var ran = deeper with
+        {
+            Candidates = [.. deeper.Candidates, new Candidate(pair.Faults, "incomplete", [], [], new Treatments(0, 0, 0))]
+        };
+        Assert.Equal(["incomplete"], SearchComparison.Compute(ran, deep).Unsearched.Select(c => c.Before));
+        // And one with a kind the earlier search had not registered.
+        var cut = Edited(deep, c => ReferenceEquals(c, pair)
+            ? c with { Faults = [c.Faults[0], c.Faults[1] with { Kind = "cut" }] }
+            : c);
+        cut = cut with { Boundary = deep.Boundary! with { Kinds = ["cut"] } };
+        Assert.Equal(["fail refund 1 + cut refund 2"],
+            SearchComparison.Compute(deeper, cut).Unsearched.Select(c => Named(c.Faults)));
+        var known = deeper with { Boundary = deeper.Boundary! with { Kinds = ["cut"] } };
+        Assert.Empty(SearchComparison.Compute(known, cut).Unsearched);
+    }
+
+    [Fact]
+    public async Task ACallTheLaterSearchMakesOnlySometimesIsLost()
+    {
+        // Every second request of the fixed agent goes to the new payments API, so the refund the broken agent's search
+        // placed faults on varies.
+        string rollout = Read("experiments", "compare", "canary-rollout.json");
+        var broken = await Search("broken", definition: rollout);
+        var fixedSearch = await Search("fixed", definition: rollout);
+        string directory = Temporary();
+        try
+        {
+            var change = Reports.WriteSearchComparison(broken, fixedSearch, directory);
+            Assert.Equal("incomplete", change.Verdict);
+            var lost = Assert.Single(change.Lost);
+            Assert.Equal((0, "issue_refund", "agent", 1, 1),
+                (lost.Faults.Count, lost.Operation, lost.Agent, lost.Invocation, lost.Trials));
+            Assert.Equal(["1 call that the earlier search covered now varies"], change.Reasons);
+            Assert.Equal(["  lost: issue_refund #1 by agent (made in only 1 later trial)",
+                "  1 call that the earlier search covered now varies"], change.Lines().TakeLast(2));
+            var suite = XDocument.Load(Path.Combine(directory, "changes.xml")).Root!;
+            Assert.Equal("8 0 2 4", string.Join(' ', new[] { "tests", "failures", "errors", "skipped" }
+                .Select(k => (string?)suite.Attribute(k))));
+            Assert.Equal("incomplete masked masked masked masked lost", string.Join(' ', suite.Descendants()
+                .Where(e => e.Name != "testcase").Select(e => (string?)e.Attribute("message"))));
+        }
+        finally
+        {
+            Directory.Delete(directory, recursive: true);
+        }
+        // A call counts after the same fault set: one the earlier search extended, not one it found.
+        int After(string name) => broken.Candidates.Select((c, i) => (c, i)).First(p => Named(p.c.Faults) == name).i + 1;
+        var extended = broken with { Varied = [new VariedCall(After("fail issue_refund 1"), "notify", "agent", 1, 1)] };
+        var call = Assert.Single(SearchComparison.Compute(broken, extended).Lost);
+        Assert.Equal(("fail issue_refund 1", "notify", 1), (Named(call.Faults), call.Operation, call.Invocation));
+        var found = broken with { Varied = [new VariedCall(After("fail notify 1"), "notify", "agent", 2, 1)] };
+        Assert.Empty(SearchComparison.Compute(broken, found).Lost);
+    }
+
+    [Fact]
+    public async Task ACallTheLaterAgentNoLongerMakesIsNotLost()
+    {
+        // The v1 checks judge the end state, which the broken in-flight agent keeps without its status read; its
+        // findings on that read are unresolved.
+        string definition = Read("experiments", "attempts", "inflight-v1.json")
+            .Replace("perturb.dev/v1", "perturb.dev/v3alpha1", StringComparison.Ordinal);
+        var change = SearchComparison.Compute(await Search("fixed", definition: definition, depth: 1),
+            await Search("broken", definition: definition, depth: 1));
+        Assert.Equal(("passed", 0, 0), (change.Verdict, change.Lost.Count, change.New.Count));
+        Assert.Equal(["refund_status not run", "refund_status not run"],
+            change.Unresolved.Select(c => $"{c.Faults[0].Operation} {c.After}"));
     }
 
     [Fact]

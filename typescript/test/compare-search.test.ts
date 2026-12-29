@@ -10,7 +10,13 @@ import { join } from "node:path";
 import { test } from "node:test";
 
 import {
+  Boundary,
+  Candidate,
   Experiment,
+  Exploration,
+  Fault,
+  Treatments,
+  VariedCall,
   builtin,
   compareSearches,
   explore,
@@ -18,11 +24,14 @@ import {
   reportExploration,
   reportSearchComparison,
   searchLines,
-  type Exploration,
+  type SearchChange,
 } from "../src/index.js";
 import { ROOT } from "./support.js";
 
 const GATE = join(ROOT, "experiments/explore/refund-gate.json");
+const INFLIGHT = join(ROOT, "experiments/attempts/inflight.json");
+const CANARY = join(ROOT, "experiments/compare/canary.json");
+const ROLLOUT = join(ROOT, "experiments/compare/canary-rollout.json");
 const LOST = { operation: "issue_refund", kind: "response_loss", agent: "agent", invocation: 1 };
 
 function plan(edit: (definition: Record<string, unknown>) => void = () => {}): Experiment {
@@ -31,9 +40,81 @@ function plan(edit: (definition: Record<string, unknown>) => void = () => {}): E
   return Experiment.parse(definition);
 }
 
-function search(variant: string, budget = 256, design: Experiment = plan()): Promise<Exploration> {
+function search(variant: string, budget = 256, design: Experiment = plan(), depth = 2): Promise<Exploration> {
   const [scenario, operations] = builtin(design.target, variant);
-  return explore(design, scenario, { target: design.target, operations, variant, budget });
+  return explore(design, scenario, { target: design.target, operations, variant, budget, depth });
+}
+
+function load(path: string, edit: (definition: Record<string, unknown>) => void = () => {}): Experiment {
+  const definition = JSON.parse(readFileSync(path, "utf8")) as Record<string, unknown>;
+  edit(definition);
+  return Experiment.parse(definition);
+}
+
+function named(faults: readonly { kind: unknown; operation: unknown; invocation: unknown }[]): string {
+  return faults.map((f) => `${String(f.kind)} ${String(f.operation)} ${String(f.invocation)}`).join(" + ");
+}
+
+function sets(changes: readonly SearchChange[]): string[] {
+  return changes.map((c) => named(c.faults as never));
+}
+
+/** The search with some of its parts replaced, in memory. */
+function rebuilt(
+  e: Exploration,
+  parts: {
+    candidates?: readonly Candidate[];
+    depth?: number;
+    varied?: readonly VariedCall[];
+    kinds?: readonly string[];
+  },
+): Exploration {
+  const b = e.boundary as Boundary;
+  const boundary =
+    parts.kinds === undefined
+      ? b
+      : new Boundary(
+          parts.kinds,
+          b.baseline,
+          b.extended,
+          b.calls,
+          b.eligible,
+          b.attempted,
+          b.passed,
+          b.violation,
+          b.incomplete,
+          b.ineffective,
+          b.exposed,
+          b.incompatible,
+          b.superset,
+          b.varied,
+          b.budget,
+          b.stopped,
+        );
+  return new Exploration(
+    e.design,
+    e.variant,
+    parts.depth ?? e.depth,
+    e.budget,
+    e.control,
+    parts.candidates ?? e.candidates,
+    e.complete,
+    parts.varied ?? e.varied,
+    boundary,
+    e.baseline,
+  );
+}
+
+function edited(c: Candidate, parts: { verdict?: "incomplete"; issues?: string[]; faults?: Fault[] }): Candidate {
+  return new Candidate(
+    parts.faults ?? c.faults,
+    parts.verdict ?? c.verdict,
+    parts.issues ?? c.issues,
+    c.evidence,
+    c.treatments,
+    c.exposures,
+    c.exposed,
+  );
 }
 
 function verified(exploration: Exploration, directory: string): Exploration {
@@ -82,15 +163,212 @@ test("a known finding does not fail the comparison", async () => {
   assert.equal(known.after.verdict, "violation");
 });
 
-test("a finding the earlier search never ran is new", async () => {
-  // A budget of 2 stops the earlier search before the lost reply.
+test("a finding a cut earlier search never ran is unsearched", async () => {
+  // A budget of 2 stops the earlier search before the lost reply, so it
+  // cannot say whether the later finding is new.
   const early = await search("fixed", 2);
   assert.equal(early.complete, false);
   const change = compareSearches(early, await search("broken"));
+  assert.equal(change.verdict, "incomplete");
+  assert.deepEqual(change.new, []);
+  assert.deepEqual(
+    change.unsearched.map((c) => c.before),
+    ["not run"],
+  );
+  assert.deepEqual(change.reasons, [
+    "the earlier search could not cover 1 later finding: explore the baseline again with the same depth, budget and kinds",
+  ]);
+  // Negative control: the complete earlier search calls it new.
+  assert.equal(compareSearches(await search("fixed"), await search("broken")).verdict, "violation");
+});
+
+test("a superset of an earlier finding is masked, not new", async () => {
+  // The fixed agent retries a failed notification once. Two failures in a row
+  // still break check-1, which the broken agent's search never ran: each pair
+  // contains one of its findings.
+  const broken = await search("broken", 256, load(CANARY));
+  const fixed = await search("fixed", 256, load(CANARY));
+  const change = compareSearches(broken, fixed);
+  assert.equal(change.verdict, "passed");
+  assert.deepEqual([change.new, change.unsearched, change.lost], [[], [], []]);
+  assert.deepEqual(
+    change.masked.map((m) => [m.by, m.before, m.issues]),
+    [
+      [[1], "not run", ["check-1"]],
+      [[1], "not run", ["check-1"]],
+      [[2], "not run", ["check-1"]],
+      [[2], "not run", ["check-1"]],
+    ],
+  );
+  assert.deepEqual(sets(change.fixed), ["fail notify 1", "timeout notify 1"]);
+  assert.equal(
+    searchLines(change)[1],
+    "  masked finding-1: fail on notify #1 by agent then fail on notify #2 by agent (by finding-1 before): check-1",
+  );
+  // A masked finding that breaks a check none of its earlier findings broke
+  // leaves the comparison incomplete.
+  const first = fixed.candidates.find((c) => c.verdict === "violation");
+  const other = rebuilt(fixed, {
+    candidates: fixed.candidates.map((c) => (c === first ? edited(c, { issues: ["check-2"] }) : c)),
+  });
+  const hidden = compareSearches(broken, other);
+  assert.equal(hidden.verdict, "incomplete");
+  assert.deepEqual(hidden.reasons, ["1 later finding breaks another check than the findings that hid it"]);
+  // Every earlier finding inside the set counts: one on the second call that
+  // broke check-2 explains it.
+  const second = new Candidate(
+    [new Fault("notify", "fail", "agent", null, 2)],
+    "violation",
+    ["check-2"],
+    [],
+    new Treatments(0, 1, 0),
+  );
+  const both = rebuilt(broken, { candidates: [...broken.candidates, second] });
+  const explained = compareSearches(both, other);
+  assert.deepEqual(explained.masked[0]?.by, [1, 3]);
+  assert.deepEqual([explained.verdict, explained.reasons], ["passed", []]);
+});
+
+test("a masked finding of another check is a reason but a new one fails", async () => {
+  // Fixing the in-flight agent exposes four pairs the broken agent's search
+  // skipped, which break check-1 where its findings broke check-4, and two
+  // findings on a call it never made.
+  const change = compareSearches(
+    await search("broken", 256, load(INFLIGHT)),
+    await search("fixed", 256, load(INFLIGHT)),
+  );
+  assert.equal(change.verdict, "violation");
+  assert.deepEqual(sets(change.new), ["fail refund_status 1", "timeout refund_status 1"]);
+  assert.deepEqual(
+    change.masked.map((m) => m.by),
+    [[1], [1], [2], [2]],
+  );
+  assert.deepEqual(change.reasons, ["4 later findings break another check than the findings that hid them"]);
+});
+
+test("a known fault set that breaks another check is new", async () => {
+  const broken = await search("broken", 256, load(CANARY));
+  const first = broken.candidates.find((c) => c.verdict === "violation");
+  const more = rebuilt(broken, {
+    candidates: broken.candidates.map((c) => (c === first ? edited(c, { issues: ["check-1", "check-2"] }) : c)),
+  });
+  const change = compareSearches(broken, more);
   assert.equal(change.verdict, "violation");
   assert.deepEqual(
-    change.new.map((c) => c.before),
-    ["not run"],
+    change.new.map((c) => [c.before, c.issues]),
+    [["violation", ["check-1", "check-2"]]],
+  );
+  assert.equal(change.persisting.length, 1);
+  // Negative control: breaking fewer checks is still the known finding.
+  const fewer = compareSearches(more, broken);
+  assert.deepEqual([fewer.verdict, fewer.persisting.length, fewer.new], ["passed", 2, []]);
+});
+
+test("a finding the earlier search could not reach is unsearched", async () => {
+  const shallow = await search("fixed", 256, load(INFLIGHT), 1);
+  const deep = await search("fixed", 256, load(INFLIGHT));
+  const change = compareSearches(shallow, deep);
+  assert.equal(change.verdict, "incomplete");
+  const pairs = [
+    "fail refund 1 + fail refund 2",
+    "fail refund 1 + timeout refund 2",
+    "timeout refund 1 + fail refund 2",
+    "timeout refund 1 + timeout refund 2",
+  ];
+  assert.deepEqual(sets(change.unsearched), pairs);
+  assert.deepEqual([change.new, change.persisting.length], [[], 2]);
+  assert.deepEqual(change.reasons, [
+    "the earlier search could not cover 4 later findings: explore the baseline again with the same depth, budget and kinds",
+  ]);
+  // Negative control: had the earlier search gone as deep, they are new.
+  const deeper = rebuilt(shallow, { depth: 2 });
+  assert.equal(compareSearches(deeper, deep).new.length, 4);
+  // An earlier candidate that did not finish could not be extended: the
+  // findings that contain it are unsearched, the others stay new.
+  const stalled = rebuilt(deeper, {
+    candidates: deeper.candidates.map((c) =>
+      named(c.faults) === "fail refund 1" ? edited(c, { verdict: "incomplete" }) : c,
+    ),
+  });
+  const split = compareSearches(stalled, deep);
+  assert.deepEqual(sets(split.unsearched), pairs.slice(0, 2));
+  assert.equal(split.new.length, 2);
+  // So is a finding whose own set the earlier search left incomplete.
+  const pair = deep.candidates.find((c) => c.faults.length === 2) as Candidate;
+  const ran = rebuilt(deeper, {
+    candidates: [...deeper.candidates, new Candidate(pair.faults, "incomplete", [])],
+  });
+  assert.deepEqual(
+    compareSearches(ran, deep).unsearched.map((c) => c.before),
+    ["incomplete"],
+  );
+  // And one with a kind the earlier search had not registered.
+  const [head, tail] = pair.faults as [Fault, Fault];
+  const custom = new Fault(tail.operation, "cut", tail.agent, tail.after, tail.invocation);
+  const cut = rebuilt(deep, {
+    candidates: deep.candidates.map((c) => (c === pair ? edited(c, { faults: [head, custom] }) : c)),
+    kinds: ["cut"],
+  });
+  assert.deepEqual(sets(compareSearches(deeper, cut).unsearched), ["fail refund 1 + cut refund 2"]);
+  const known = rebuilt(deeper, { kinds: ["cut"] });
+  assert.deepEqual(compareSearches(known, cut).unsearched, []);
+});
+
+test("a call the later search makes only sometimes is lost", async () => {
+  // Every second request of the fixed agent goes to the new payments API, so
+  // the refund the broken agent's search placed faults on varies.
+  const broken = await search("broken", 256, load(ROLLOUT));
+  const fixed = await search("fixed", 256, load(ROLLOUT));
+  const directory = scratch();
+  try {
+    const change = reportSearchComparison(broken, fixed, directory);
+    assert.equal(change.verdict, "incomplete");
+    assert.deepEqual(change.lost, [{ faults: [], operation: "issue_refund", agent: "agent", invocation: 1, trials: 1 }]);
+    assert.deepEqual(change.reasons, ["1 call that the earlier search covered now varies"]);
+    assert.deepEqual(searchLines(change).slice(-2), [
+      "  lost: issue_refund #1 by agent (made in only 1 later trial)",
+      "  1 call that the earlier search covered now varies",
+    ]);
+    const xml = readFileSync(join(directory, "changes.xml"), "utf8");
+    assert.match(xml, /<testsuite name="canary-rollout" tests="8" failures="0" errors="2" skipped="4">/);
+    assert.deepEqual(
+      [...xml.matchAll(/<(?:error|skipped|failure) message="([a-z]+)"/g)].map((m) => m[1]),
+      ["incomplete", "masked", "masked", "masked", "masked", "lost"],
+    );
+  } finally {
+    rmSync(directory, { recursive: true, force: true });
+  }
+  // A call counts after the same fault set: one the earlier search extended,
+  // not one it found.
+  const after = (name: string): number => broken.candidates.findIndex((c) => named(c.faults) === name) + 1;
+  const extended = rebuilt(broken, { varied: [new VariedCall(after("fail issue_refund 1"), "notify", "agent", 1, 1)] });
+  assert.deepEqual(compareSearches(broken, extended).lost, [
+    {
+      faults: [{ operation: "issue_refund", kind: "fail", agent: "agent", invocation: 1 }],
+      operation: "notify",
+      agent: "agent",
+      invocation: 1,
+      trials: 1,
+    },
+  ]);
+  const found = rebuilt(broken, { varied: [new VariedCall(after("fail notify 1"), "notify", "agent", 2, 1)] });
+  assert.deepEqual(compareSearches(broken, found).lost, []);
+});
+
+test("a call the later agent no longer makes is not lost", async () => {
+  // The v1 checks judge the end state, which the broken in-flight agent keeps
+  // without its status read; its findings on that read are unresolved.
+  const end = load(join(ROOT, "experiments/attempts/inflight-v1.json"), (d) => {
+    d["apiVersion"] = "perturb.dev/v3alpha1";
+  });
+  const change = compareSearches(await search("fixed", 256, end, 1), await search("broken", 256, end, 1));
+  assert.deepEqual([change.verdict, change.lost, change.new], ["passed", [], []]);
+  assert.deepEqual(
+    change.unresolved.map((c) => [c.faults[0]?.["operation"], c.after]),
+    [
+      ["refund_status", "not run"],
+      ["refund_status", "not run"],
+    ],
   );
 });
 

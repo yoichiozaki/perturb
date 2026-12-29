@@ -883,14 +883,42 @@ perturb compare-search base\explore.json after\explore.json --out changes
 ```
 
 ```text
-refund-gate fixed to broken: violation; 1 new, 0 persisting, 0 fixed, 0 unresolved
+refund-gate fixed to broken: violation; 1 new, 0 persisting, 0 masked, 0 unsearched, 0 fixed, 0 unresolved, 0 lost
   new finding-1: response_loss on issue_refund #1 by agent (before: passed): check-1
 changes\changes.json
 ```
 
-Each finding of the later search is `new` unless the same fault set violated before, in which case it is `persisting`. A finding of the baseline is `fixed` when the same fault set passes later and `unresolved` when it did not run, did not finish or changed nothing; an unresolved finding is reported, never counted as fixed. A fault set is exact: the operation, kind, agent, invocation, and `ms` or `value` of each fault. The exit code is 1 for a new finding or a violated later control, 3 when the later search is incomplete (its control did not pass, it ran nothing, every candidate changed nothing, a budget or stop cut it, or a candidate did not finish with evidence), and 0 otherwise. A placement that changed nothing is no reason by itself. A persisting finding does not fail the gate; the baseline's own search still reports it.
+A fault set is exact: the operation, kind, agent, invocation, and `ms` or `value` of each fault. Each finding of the later search is one of four kinds ([#53](https://github.com/yoichiozaki/perturb/issues/53)):
 
-`changes.json` ([schema](../spec/changes.schema.json)) lists both sides and every change; `changes.xml` is a JUnit suite with one testcase per change, so a new finding shows as a failed test and a persisting or unresolved one as a skipped test. Both inputs are verified as `verify-search` verifies them, and the designs must be equal apart from the hypothesis, so a baseline edited by hand or taken from another definition is refused (exit 2). A `v1` search is refused, as are the stage searches that the attach harness writes, which are `v1`. The output folder must not hold `run.json`, `pool.json` or `explore.json`.
+- `persisting` when the same fault set violated before and breaks no check (`check-N` or `unhandled`) it did not break then. One that breaks another check is `new`.
+- `masked` when the baseline did not run the set because it contains baseline findings, which `by` numbers: a search skips every superset of a finding, so fixing `{A}` lets the later search run `{A, B}` for the first time. It does not fail the gate.
+- `unsearched` when the baseline could not have covered the set: it has more faults than the baseline's `--depth`, a custom kind the baseline did not register, the baseline was cut by its budget or a stop, or a baseline candidate inside the set did not finish.
+- `new` otherwise.
+
+A finding of the baseline is `fixed` when the same fault set passes later and `unresolved` when it did not run, did not finish or changed nothing; an unresolved finding is reported, never counted as fixed. A call the baseline placed faults on is `lost` when the later search made it in only some trials, so it explored it no more; a call the agent no longer makes at all is not lost, and its findings are unresolved. The exit code is 1 for a new finding or a violated later control. It is 3 when the comparison cannot vouch for what it did not find: the later control did not pass, the later search ran nothing, every candidate changed nothing, a budget or stop cut it, or a candidate did not finish with evidence; a masked finding broke a check none of its baseline findings broke; a finding was unsearched; or a call was lost. Otherwise it is 0. A placement that changed nothing is no reason by itself. A persisting or masked finding does not fail the gate; the baseline's own search still reports it.
+
+```powershell
+perturb explore experiments\compare\canary-rollout.json --variant broken --out base
+perturb explore experiments\compare\canary-rollout.json --variant fixed --out after
+perturb compare-search base\explore.json after\explore.json --out changes
+```
+
+```text
+canary-rollout broken to fixed: incomplete; 0 new, 0 persisting, 4 masked, 0 unsearched, 2 fixed, 0 unresolved, 1 lost
+  masked finding-1: fail on notify #1 by agent then fail on notify #2 by agent (by finding-1 before): check-1
+  masked finding-2: fail on notify #1 by agent then timeout on notify #2 by agent (by finding-1 before): check-1
+  masked finding-3: timeout on notify #1 by agent then fail on notify #2 by agent (by finding-2 before): check-1
+  masked finding-4: timeout on notify #1 by agent then timeout on notify #2 by agent (by finding-2 before): check-1
+  fixed: fail on notify #1 by agent (finding-1 before)
+  fixed: timeout on notify #1 by agent (finding-2 before)
+  lost: issue_refund #1 by agent (made in only 1 later trial)
+  1 call that the earlier search covered now varies
+changes\changes.json
+```
+
+The fixed agent retries a failed notification once, so two failures in a row are the broken agent's finding, masked; it also sends every second refund to a new payments API, so the baseline's faults on `issue_refund` no longer run. With one trial ([`canary.json`](../experiments/compare/canary.json)) nothing varies and the comparison passes.
+
+`changes.json` ([schema](../spec/changes.schema.json)) lists both sides, with their depth and budget, and every change; `changes.xml` is a JUnit suite with one testcase per change, so a new finding shows as a failed test, a persisting, masked or unresolved one as a skipped test, and an unsearched finding or a lost call as an error. Both inputs are verified as `verify-search` verifies them, and the designs must be equal apart from the hypothesis, so a baseline edited by hand or taken from another definition is refused (exit 2). A `v1` search is refused, as are the stage searches that the attach harness writes, which are `v1`. The output folder must not hold `run.json`, `pool.json` or `explore.json`.
 
 ```python
 from perturb.reporting import read_exploration, report_search_comparison, search_lines

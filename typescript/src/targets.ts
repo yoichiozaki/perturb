@@ -572,6 +572,39 @@ async function reconcile(s: Session, fixed: boolean): Promise<MetricsLike> {
   return new Map([["refunds", ledger.length]]);
 }
 
+/**
+ * A refund agent moving to a new payments API, then telling the customer
+ * (#53). The broken agent posts every refund through issue_refund and sends
+ * one notification, so a failed one leaves the customer without an answer.
+ * The fixed agent sends every second request, the even trials, through
+ * refund_v2 and retries a failed notification once; two failures in a row
+ * still leave the customer without an answer.
+ */
+async function canary(s: Session, fixed: boolean): Promise<MetricsLike> {
+  const ledger: string[] = [];
+  try {
+    await s.write(fixed && s.number % 2 === 0 ? "refund_v2" : "issue_refund", async () => {
+      ledger.push("order-1");
+      return new Receipt(true, true);
+    });
+    s.mark("refunded");
+  } catch (error) {
+    rethrow(error);
+    s.mark("uncertain");
+  }
+  let notified = false;
+  for (let n = 0; n < (fixed ? 2 : 1) && !notified; n += 1) {
+    try {
+      await s.call("notify", async () => "sent");
+      notified = true;
+    } catch (error) {
+      rethrow(error);
+    }
+  }
+  s.mark(notified ? "notified" : "unnotified");
+  return new Map([["refunds", ledger.length]]);
+}
+
 const TARGETS = new Map<string, readonly [Workload, Readonly<Record<string, Capability>>]>([
   ["refund", [refund, { lookup: "read", status: "read", issue_refund: "write" }]],
   ["rag", [rag, { search: "read", reason: "call" }]],
@@ -587,6 +620,7 @@ const TARGETS = new Map<string, readonly [Workload, Readonly<Record<string, Capa
   ["outage", [outage, { issue_refund: "write", model: "call" }]],
   ["stock", [stock, { stock: "read", hold: "write", release: "write" }]],
   ["reconcile", [reconcile, { issue_refund: "write", refund_status: "read", notify: "call" }]],
+  ["canary", [canary, { issue_refund: "write", refund_v2: "write", notify: "call" }]],
 ]);
 
 /** The targets whose simulations run a semantic profile (ADR 0028): the case comes from the definition. */

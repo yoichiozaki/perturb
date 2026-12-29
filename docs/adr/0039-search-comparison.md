@@ -41,7 +41,8 @@ edited by hand is an allow-list for regressions.
   - A later finding is `persisting` if its set violated before, and `new`
     otherwise. This includes a set the earlier search did not run, so a
     change that makes the agent call a tool more often and fail on the new
-    call is new.
+    call is new. The amendment below separates sets the earlier search
+    skipped or could not reach.
   - An earlier finding is `fixed` if its set passed later, and `unresolved`
     if it was incomplete or not run. An unresolved finding is reported, not
     counted as fixed.
@@ -84,6 +85,56 @@ edited by hand is an allow-list for regressions.
   fault set did not run.
 - Exploration tries only the faults and boundaries that the definition offers.
   A comparison cannot find a failure that neither search could produce.
+
+## Amendment: what the earlier search could not see (#53)
+
+The first classification called every later finding whose fault set the
+earlier search had not run `new`. That failed the pull request that fixed the
+agent: a search skips every superset of a finding, so when a fix removes
+`{A}`, the later search runs `{A, B}` for the first time. Fixing
+`experiments/attempts/inflight.json` reported six new findings, four of them
+pairs that contain a finding of the broken agent. Searches with different
+settings disagreed too: a baseline at `--depth 1` against `--depth 2` reported
+four new findings, and an upgrade of Perturb can change the defaults. And
+coverage could vanish without a word: when a change made a call vary between
+trials, the later search stopped placing faults on it and the comparison
+passed.
+
+- **Masked.** A later finding whose set the earlier search did not run, and
+  that contains the sets of earlier findings, is `masked`; `by` numbers those
+  findings. It does not fail the comparison. When it breaks a check none of
+  them broke (the checks are the `check-N` and `unhandled` issues), the reason
+  `N later findings break another check than the findings that hid them`
+  leaves the comparison `incomplete`: the earlier search could not have told
+  whether that check held.
+- **Unsearched.** A later finding the earlier search could not cover is
+  `unsearched`, with the reason `the earlier search could not cover N later
+  findings: explore the baseline again with the same depth, budget and kinds`.
+  That is when the earlier status is `not run` or `incomplete` and the set has
+  more faults than the earlier `depth`, holds a kind the earlier search did not
+  register, the earlier search is not `complete`, or one of its `incomplete`
+  candidates is the set or a subset of it (an incomplete candidate is never
+  extended). Each side now states its `depth` and `budget`.
+- **New obligation.** A later finding whose set violated before is `new` when
+  it breaks a check the earlier finding did not, with `before: violation`;
+  otherwise it is `persisting`.
+- **Lost.** A call the earlier search placed faults on after a fault set (or
+  after the control) is `lost` when the later search lists it as `varied`
+  after the same set, with the reason `N calls that the earlier search covered
+  now vary`. A call the later agent no longer makes is not lost: its findings
+  are `unresolved`, as before.
+- **Outputs.** `changes.json` gains `masked`, `unsearched` and `lost`, and
+  `changes.xml` writes a masked finding as skipped and an unsearched finding
+  or a lost call as an error.
+- **Parity.** The built-in target `canary` and
+  [`experiments/compare`](../../experiments/compare) show the cases. Its fixed
+  agent retries a failed notification once, so the broken agent's findings on
+  the first notification are fixed and the four pairs of failures are masked
+  by the same check (exit 0). With two trials the fixed agent sends every
+  second refund to a new payments API, so `issue_refund #1` is lost (exit 3).
+  `conformance/compare.py` checks these, the in-flight fix (2 new, 4 masked of
+  another check, exit 1), depth 1 against 2 (4 unsearched, exit 3), a cut
+  earlier search (exit 3) and a removed call (exit 0) in all three CLIs.
 
 ## Not done
 

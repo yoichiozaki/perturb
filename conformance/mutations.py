@@ -167,8 +167,8 @@ SHARED = [
 
 
 def _oracle_tests():
-    """The C# tests check_dotnet selects: 615 written by hand (5 of them
-    A2AWireTests, 5 McpWireTests, 33 HarnessTests, 7 SearchComparisonTests
+    """The C# tests check_dotnet selects: 621 written by hand (5 of them
+    A2AWireTests, 5 McpWireTests, 33 HarnessTests, 13 SearchComparisonTests
     and 2 EscapeTests) or read from the other
     vector files, plus A2AWireTests' case per A2A request, McpWireTests' case per
     MCP request, and ScriptTests' record per case, refusal per forgery and refund
@@ -178,7 +178,7 @@ def _oracle_tests():
     a2a = json.loads((ROOT / "conformance/a2a-wire.json").read_bytes())["cases"]
     mcp = json.loads((ROOT / "conformance/mcp-wire.json").read_bytes())["cases"]
     return (
-        615
+        621
         + len(a2a)
         + len(mcp)
         + len(cases)
@@ -675,7 +675,7 @@ def check():
         # stale comparison.
         (
             "reporting.py",
-            '(persisting if status == "violation" else new).append(',
+            "(persisting if _broken(c) <= _broken(first) else new).append(",
             "(new).append(",
         ),
         (
@@ -827,6 +827,62 @@ def check():
             "reporting.py",
             'elif all(c.verdict == "ineffective" for c in after.candidates):',
             'elif all(c.verdict == "incomplete" for c in after.candidates):',
+        ),
+        # What the earlier search could not see (#53): a known set that breaks
+        # another check is new, a superset of an earlier finding is masked by
+        # all its parts and is a reason when it breaks another check, a set
+        # deeper than the earlier depth, of an unregistered kind, after a cut
+        # or over an unfinished part is unsearched, and a call the later
+        # search varies after the same prefix is lost.
+        (
+            "reporting.py",
+            "(persisting if _broken(c) <= _broken(first) else new).append(",
+            "(persisting).append(",
+        ),
+        (
+            "reporting.py",
+            "by = [m for m, part, _ in found if part <= key] if first is None else []",
+            "by = [m for m, part, _ in found if part >= key] if first is None else []",
+        ),
+        (
+            "reporting.py",
+            "hidden += not _broken(c) <= broken",
+            "hidden += not broken",
+        ),
+        (
+            "reporting.py",
+            "*(_broken(f) for m, _, f in found if m in by)",
+            "*(_broken(f) for m, _, f in found if m == by[0])",
+        ),
+        (
+            "reporting.py",
+            "len(c.faults) > before.depth",
+            "len(c.faults) > after.depth",
+        ),
+        (
+            "reporting.py",
+            "            or not before.complete\n",
+            "",
+        ),
+        (
+            "reporting.py",
+            "or any(f.kind in unregistered for f in c.faults)",
+            "or any(f.operation in unregistered for f in c.faults)",
+        ),
+        (
+            "reporting.py",
+            "or any(part <= key for part in stalled_before)",
+            "or any(part == key for part in stalled_before)",
+        ),
+        (
+            "reporting.py",
+            "site = (earlier_prefix[s.after], s.operation, s.agent, s.invocation)",
+            "site = (earlier_prefix[s.after], s.operation, s.agent, -s.invocation)",
+        ),
+        (
+            "reporting.py",
+            "(later_prefix[v.after], v.operation, v.agent, v.invocation): v.trials",
+            "(later_prefix[0], v.operation, v.agent, v.invocation): v.trials",
         ),
         *(python for _, python, _ in SHARED),
     ]
@@ -2562,8 +2618,8 @@ def check_dotnet():
         # Comparing two searches (ADR 0039), as in check's Python half.
         (
             "SearchComparison.cs",
-            '(status == "violation" ? persisting : fresh).Add(',
-            "fresh.Add(",
+            "(Broken(c).IsSubsetOf(Broken(first)) ? persisting : fresh)",
+            "(fresh)",
         ),
         (
             "SearchComparison.cs",
@@ -2604,6 +2660,57 @@ def check_dotnet():
             "Reports.cs",
             'Derived = ["comparison.json", "pool.json", "changes.json", "changes.xml"]',
             'Derived = ["comparison.json", "pool.json", "changes.xml"]',
+        ),
+        # What the earlier search could not see (#53), as in check's Python half.
+        (
+            "SearchComparison.cs",
+            "(Broken(c).IsSubsetOf(Broken(first)) ? persisting : fresh)",
+            "(persisting)",
+        ),
+        (
+            "SearchComparison.cs",
+            "found.Where(f => f.Set.IsSubsetOf(set))",
+            "found.Where(f => f.Set.IsSupersetOf(set))",
+        ),
+        (
+            "SearchComparison.cs",
+            "if (!Broken(c).IsSubsetOf(broken)) ++hidden;",
+            "if (broken.Count < 0) ++hidden;",
+        ),
+        (
+            "SearchComparison.cs",
+            "found.Where(f => by.Contains(f.Number))",
+            "found.Where(f => f.Number == by[0])",
+        ),
+        (
+            "SearchComparison.cs",
+            "c.Faults.Count > before.Depth",
+            "c.Faults.Count > after.Depth",
+        ),
+        (
+            "SearchComparison.cs",
+            "c.Faults.Count > before.Depth || !before.Complete ||",
+            "c.Faults.Count > before.Depth ||",
+        ),
+        (
+            "SearchComparison.cs",
+            "c.Faults.Any(f => unregistered.Contains(f.Kind))",
+            "c.Faults.Any(f => unregistered.Contains(f.Operation))",
+        ),
+        (
+            "SearchComparison.cs",
+            "stalledBefore.Any(part => part.IsSubsetOf(set))",
+            "stalledBefore.Any(part => part.SetEquals(set))",
+        ),
+        (
+            "SearchComparison.cs",
+            "Site(earlierPrefix[s.After], s.Operation, s.Agent, s.Invocation)",
+            "Site(earlierPrefix[s.After], s.Operation, s.Agent, -s.Invocation)",
+        ),
+        (
+            "SearchComparison.cs",
+            "varied[Site(laterPrefix[v.After], v.Operation",
+            "varied[Site(laterPrefix[0], v.Operation",
         ),
         *(dotnet for _, _, dotnet in SHARED),
     ]
@@ -5137,7 +5244,7 @@ TYPESCRIPT = [
     # Comparing two searches (ADR 0039), as in check's Python half.
     (
         "report.ts",
-        '(status === "violation" ? persisting : fresh).push(',
+        "(subset(broken(c), broken(first)) ? persisting : fresh).push(",
         "fresh.push(",
     ),
     (
@@ -5202,6 +5309,57 @@ TYPESCRIPT = [
         "engine.ts",
         "      if (join instanceof ExperimentStopped) throw join;\n",
         "      throw join;\n",
+    ),
+    # What the earlier search could not see (#53), as in check's Python half.
+    (
+        "report.ts",
+        "(subset(broken(c), broken(first)) ? persisting : fresh).push(",
+        "persisting.push(",
+    ),
+    (
+        "report.ts",
+        "found.filter((f) => subset(f.set, set))",
+        "found.filter((f) => subset(set, f.set))",
+    ),
+    (
+        "report.ts",
+        "if (!subset(broken(c), hiddenBy)) hidden += 1;",
+        "if (hiddenBy.size < 0) hidden += 1;",
+    ),
+    (
+        "report.ts",
+        "found.filter((f) => by.includes(f.number))",
+        "found.filter((f) => f.number === by[0])",
+    ),
+    (
+        "report.ts",
+        "c.faults.length > before.depth ||",
+        "c.faults.length > after.depth ||",
+    ),
+    (
+        "report.ts",
+        "    !before.complete ||\n",
+        "",
+    ),
+    (
+        "report.ts",
+        "c.faults.some((f) => unregistered.has(f.kind))",
+        "c.faults.some((f) => unregistered.has(f.operation))",
+    ),
+    (
+        "report.ts",
+        "stalledBefore.some((part) => subset(part, set))",
+        "stalledBefore.some((part) => subset(part, set) && subset(set, part))",
+    ),
+    (
+        "report.ts",
+        'site(earlierPrefix[s.after] ?? "", s.operation, s.agent, s.invocation)',
+        'site(earlierPrefix[s.after] ?? "", s.operation, s.agent, -s.invocation)',
+    ),
+    (
+        "report.ts",
+        'site(laterPrefix[v.after] ?? "", v.operation',
+        'site(laterPrefix[0] ?? "", v.operation',
     ),
 ]
 

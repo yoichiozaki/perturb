@@ -1759,6 +1759,8 @@ class SearchSide(TypedDict):
     """One exploration of a :class:`SearchComparison`, in brief."""
 
     variant: str
+    depth: int
+    budget: int
     control: Verdict
     complete: bool
     verdict: Verdict
@@ -1770,14 +1772,34 @@ class SearchChange(TypedDict):
     """A fault set that violated a check in one exploration, and how the other
     one judged it: ``violation``, ``passed``, ``incomplete``, ``ineffective``
     or ``not run``. ``finding`` numbers it among the findings
-    (``finding-N.json``) of the later exploration for a new or persisting
-    finding, else of the earlier one; ``issues`` are that candidate's."""
+    (``finding-N.json``) of the later exploration for a new, persisting,
+    masked or unsearched finding, else of the earlier one; ``issues`` are that
+    candidate's."""
 
     finding: int
     faults: list[dict[str, object]]
     issues: list[str]
     before: str
     after: str
+
+
+class MaskedChange(SearchChange):
+    """A later finding the earlier search skipped because it contains the
+    earlier findings numbered ``by``."""
+
+    by: list[int]
+
+
+class LostCall(TypedDict):
+    """A call the earlier search placed faults on after ``faults`` (none for
+    the control) that the later search made in only ``trials`` of its arms
+    there: the k-th ``invocation`` of ``operation`` by ``agent``."""
+
+    faults: list[dict[str, object]]
+    operation: str
+    agent: str
+    invocation: int
+    trials: int
 
 
 class SearchComparison(TypedDict):
@@ -1790,14 +1812,19 @@ class SearchComparison(TypedDict):
     verdict: Verdict
     new: list[SearchChange]
     persisting: list[SearchChange]
+    masked: list[MaskedChange]
+    unsearched: list[SearchChange]
     fixed: list[SearchChange]
     unresolved: list[SearchChange]
+    lost: list[LostCall]
     reasons: list[str]
 
 
 def _side(e: Exploration) -> SearchSide:
     return {
         "variant": e.variant,
+        "depth": e.depth,
+        "budget": e.budget,
         "control": e.control,
         "complete": e.complete,
         "verdict": e.verdict,
@@ -1812,24 +1839,44 @@ def _fault_set(faults: Sequence[Fault]) -> frozenset[tuple[object, ...]]:
     )
 
 
+def _broken(c: Candidate) -> frozenset[str]:
+    """The checks a finding broke: its ``check-N`` and ``unhandled`` issues."""
+    return frozenset(i for i in c.issues if i.startswith("check-") or i == "unhandled")
+
+
+def _plural(n: int, one: str, many: str) -> str:
+    return f"{n} {one if n == 1 else many}"
+
+
 def compare_searches(before: Exploration, after: Exploration) -> SearchComparison:
     """The findings of ``after`` against those of ``before``, two explorations
-    of the same executable definition, matched by their exact fault sets.
+    of the same executable definition, matched by their exact fault sets
+    (ADR 0039, #53).
 
-    A finding of ``after`` is ``persisting`` when the same fault set violated a
-    check in ``before`` and ``new`` otherwise, whether ``before`` passed it,
-    left it incomplete or ineffective or never ran it. A finding of ``before``
-    is ``fixed`` when ``after`` ran its fault set and passed, and ``unresolved``
-    when ``after`` left it incomplete or ineffective or did not run it: a call
-    the agent no longer makes, a placement that no longer changes anything, or
-    a superset of a later finding. The verdict is ``violation`` for a new
-    finding or a later control that failed, ``incomplete`` when the later
-    search cannot vouch for what it did not find (its control did not pass, it
-    ran no candidate, every candidate changed nothing, the budget or a stop
-    ended it, or a candidate did not finish), and ``passed`` otherwise. A
-    placement that changed nothing is no reason by itself. A persisting finding
-    is known, so it does not fail the comparison; ``after``'s own verdict still
-    does.
+    A finding of ``after`` whose fault set violated a check in ``before`` is
+    ``persisting`` when it breaks no check the earlier finding did not, and
+    ``new`` otherwise. One whose set ``before`` did not run is ``masked`` when
+    the set contains earlier findings (``by``): the earlier search skipped it
+    as their superset. It is ``unsearched`` when ``before`` could not cover it:
+    the set has more faults than its depth or a kind it did not register, a
+    budget or a stop ended it, or one of its incomplete candidates is the set
+    or a part of it. Any other finding of ``after`` is ``new``. A finding of
+    ``before`` is ``fixed`` when ``after`` ran its fault set and passed, and
+    ``unresolved`` when ``after`` left it incomplete or ineffective or did not
+    run it. A call that ``before`` placed faults on after some fault set (or
+    after none) is ``lost`` when ``after`` made it in only some of its arms
+    after the same set, so it explored it no more; a call ``after`` no longer
+    makes at all is not lost.
+
+    The verdict is ``violation`` for a new finding or a later control that
+    failed, ``incomplete`` when ``reasons`` say why the comparison cannot vouch
+    for what it did not find (the later control did not pass, the later search
+    ran no candidate, every one of them changed nothing, the budget or a stop
+    ended it or a candidate did not finish; a masked finding broke a check its
+    earlier findings did not; a finding was unsearched; a call was lost), and
+    ``passed`` otherwise. A placement that changed nothing is no reason by
+    itself. A persisting or masked finding is known, so it does not fail the
+    comparison; ``after``'s own verdict still does.
     """
 
     def design(e: Exploration) -> dict[str, object]:
@@ -1840,10 +1887,10 @@ def compare_searches(before: Exploration, after: Exploration) -> SearchCompariso
             "Compare searches of the same executable experiment definition"
         )
 
-    def verdicts(e: Exploration) -> dict[frozenset[tuple[object, ...]], str]:
-        seen: dict[frozenset[tuple[object, ...]], str] = {}
+    def firsts(e: Exploration) -> dict[frozenset[tuple[object, ...]], Candidate]:
+        seen: dict[frozenset[tuple[object, ...]], Candidate] = {}
         for c in e.candidates:
-            seen.setdefault(_fault_set(c.faults), c.verdict)
+            seen.setdefault(_fault_set(c.faults), c)
         return seen
 
     def change(n: int, c: Candidate, earlier: str, later: str) -> SearchChange:
@@ -1855,24 +1902,85 @@ def compare_searches(before: Exploration, after: Exploration) -> SearchCompariso
             "after": later,
         }
 
-    known, now = verdicts(before), verdicts(after)
+    known, now = firsts(before), firsts(after)
+    found = [
+        (n, _fault_set(c.faults), c)
+        for n, c in enumerate(
+            (c for c in before.candidates if c.verdict == "violation"), 1
+        )
+    ]
+    stalled_before = [
+        _fault_set(c.faults) for c in before.candidates if c.verdict == "incomplete"
+    ]
+    registered = set(before.boundary.kinds if before.boundary else ())
+    unregistered = set(after.boundary.kinds if after.boundary else ()) - registered
+
+    def uncovered(key: frozenset[tuple[object, ...]], c: Candidate) -> bool:
+        return (
+            len(c.faults) > before.depth
+            or not before.complete
+            or any(f.kind in unregistered for f in c.faults)
+            or any(part <= key for part in stalled_before)
+        )
+
     new: list[SearchChange] = []
     persisting: list[SearchChange] = []
+    masked: list[MaskedChange] = []
+    unsearched: list[SearchChange] = []
     fixed: list[SearchChange] = []
     unresolved: list[SearchChange] = []
+    hidden = 0
     later = (c for c in after.candidates if c.verdict == "violation")
     for n, c in enumerate(later, 1):
-        status = known.get(_fault_set(c.faults), "not run")
-        (persisting if status == "violation" else new).append(
-            change(n, c, status, "violation")
-        )
-    earlier = (c for c in before.candidates if c.verdict == "violation")
-    for n, c in enumerate(earlier, 1):
-        status = now.get(_fault_set(c.faults), "not run")
+        key = _fault_set(c.faults)
+        first = known.get(key)
+        status = "not run" if first is None else first.verdict
+        if first is not None and status == "violation":
+            (persisting if _broken(c) <= _broken(first) else new).append(
+                change(n, c, status, "violation")
+            )
+            continue
+        by = [m for m, part, _ in found if part <= key] if first is None else []
+        if by:
+            broken = frozenset[str]().union(
+                *(_broken(f) for m, _, f in found if m in by)
+            )
+            hidden += not _broken(c) <= broken
+            masked.append({**change(n, c, status, "violation"), "by": by})
+        elif status in ("not run", "incomplete") and uncovered(key, c):
+            unsearched.append(change(n, c, status, "violation"))
+        else:
+            new.append(change(n, c, status, "violation"))
+    for n, key, c in found:
+        later_first = now.get(key)
+        status = "not run" if later_first is None else later_first.verdict
         if status == "passed":
             fixed.append(change(n, c, "violation", status))
         elif status != "violation":
             unresolved.append(change(n, c, "violation", status))
+
+    def prefixes(e: Exploration) -> list[frozenset[tuple[object, ...]]]:
+        return [frozenset(), *(_fault_set(c.faults) for c in e.candidates)]
+
+    earlier_prefix, later_prefix = prefixes(before), prefixes(after)
+    varied = {
+        (later_prefix[v.after], v.operation, v.agent, v.invocation): v.trials
+        for v in after.varied
+    }
+    lost: list[LostCall] = []
+    for s in before.boundary.calls if before.boundary else ():
+        site = (earlier_prefix[s.after], s.operation, s.agent, s.invocation)
+        if site in varied:
+            prefix = before.candidates[s.after - 1].faults if s.after else ()
+            lost.append(
+                {
+                    "faults": [_exact(f) for f in prefix],
+                    "operation": s.operation,
+                    "agent": s.agent,
+                    "invocation": s.invocation,
+                    "trials": varied[site],
+                }
+            )
     reasons: list[str] = []
     if after.control != "passed":
         reasons.append(
@@ -1891,6 +1999,24 @@ def compare_searches(before: Exploration, after: Exploration) -> SearchCompariso
                 f"{stalled} later candidate{'s' * (stalled != 1)} did not finish "
                 "with evidence"
             )
+    if hidden:
+        reasons.append(
+            _plural(hidden, "later finding breaks", "later findings break")
+            + " another check than the findings that hid "
+            + ("it" if hidden == 1 else "them")
+        )
+    if unsearched:
+        reasons.append(
+            "the earlier search could not cover "
+            + _plural(len(unsearched), "later finding", "later findings")
+            + ": explore the baseline again with the same depth, budget and kinds"
+        )
+    if lost:
+        reasons.append(
+            _plural(len(lost), "call", "calls")
+            + " that the earlier search covered now "
+            + ("varies" if len(lost) == 1 else "vary")
+        )
     verdict: Verdict = (
         "violation"
         if new or after.control == "violation"
@@ -1906,8 +2032,11 @@ def compare_searches(before: Exploration, after: Exploration) -> SearchCompariso
         "verdict": verdict,
         "new": new,
         "persisting": persisting,
+        "masked": masked,
+        "unsearched": unsearched,
         "fixed": fixed,
         "unresolved": unresolved,
+        "lost": lost,
         "reasons": reasons,
     }
 
@@ -1922,13 +2051,21 @@ def _trigger(faults: Sequence[dict[str, object]]) -> str:
     )
 
 
+def _lost(call: LostCall) -> str:
+    """A lost call as the command lines name it."""
+    after = f" after {_trigger(call['faults'])}" if call["faults"] else ""
+    return f"{call['operation']} #{call['invocation']} by {call['agent']}{after}"
+
+
 def search_lines(change: SearchComparison) -> list[str]:
     """A search comparison in a few lines, as the command lines print it."""
     lines = [
         f"{change['name']} {change['before']['variant']} to "
         f"{change['after']['variant']}: {change['verdict']}; "
         f"{len(change['new'])} new, {len(change['persisting'])} persisting, "
-        f"{len(change['fixed'])} fixed, {len(change['unresolved'])} unresolved"
+        f"{len(change['masked'])} masked, {len(change['unsearched'])} unsearched, "
+        f"{len(change['fixed'])} fixed, {len(change['unresolved'])} unresolved, "
+        f"{len(change['lost'])} lost"
     ]
     for c in change["new"]:
         lines.append(
@@ -1940,19 +2077,37 @@ def search_lines(change: SearchComparison) -> list[str]:
             f"  persisting finding-{c['finding']}: {_trigger(c['faults'])}: "
             f"{' '.join(c['issues'])}"
         )
+    for m in change["masked"]:
+        lines.append(
+            f"  masked finding-{m['finding']}: {_trigger(m['faults'])} "
+            f"(by {', '.join(f'finding-{n}' for n in m['by'])} before): "
+            f"{' '.join(m['issues'])}"
+        )
+    for c in change["unsearched"]:
+        lines.append(
+            f"  unsearched finding-{c['finding']}: {_trigger(c['faults'])} "
+            f"(before: {c['before']}): {' '.join(c['issues'])}"
+        )
     for c in change["fixed"]:
         lines.append(
             f"  fixed: {_trigger(c['faults'])} (finding-{c['finding']} before)"
         )
     for c in change["unresolved"]:
         lines.append(f"  unresolved: {_trigger(c['faults'])} (after: {c['after']})")
+    for call in change["lost"]:
+        lines.append(
+            f"  lost: {_lost(call)} (made in only "
+            f"{_plural(call['trials'], 'later trial', 'later trials')})"
+        )
     lines += [f"  {reason}" for reason in change["reasons"]]
     return lines
 
 
 def _search_junit(change: SearchComparison) -> str:
-    """One testcase for the later search and one per finding: a new finding
-    fails, a persisting or unresolved one is skipped, a fixed one passes."""
+    """One testcase for the later search, one per finding and one per lost
+    call: a new finding fails, a persisting, masked or unresolved one is
+    skipped, an unsearched finding and a lost call are errors, and a fixed
+    finding passes."""
     target = change["target"]
     cases: list[tuple[str, tuple[str, str, str] | None]] = []
     reasons = "; ".join(change["reasons"])
@@ -1969,12 +2124,22 @@ def _search_junit(change: SearchComparison) -> str:
         cases.append(
             (_trigger(c["faults"]), ("skipped", "persisting", " ".join(c["issues"])))
         )
+    for m in change["masked"]:
+        by = ", ".join(f"finding-{n}" for n in m["by"])
+        text = f"by {by}; {' '.join(m['issues'])}"
+        cases.append((_trigger(m["faults"]), ("skipped", "masked", text)))
+    for c in change["unsearched"]:
+        text = f"before: {c['before']}; {' '.join(c['issues'])}"
+        cases.append((_trigger(c["faults"]), ("error", "unsearched", text)))
     for c in change["fixed"]:
         cases.append((_trigger(c["faults"]), None))
     for c in change["unresolved"]:
         cases.append(
             (_trigger(c["faults"]), ("skipped", "unresolved", f"after: {c['after']}"))
         )
+    for call in change["lost"]:
+        text = f"made in only {_plural(call['trials'], 'later trial', 'later trials')}"
+        cases.append((_lost(call), ("error", "lost", text)))
     tags = [outcome[0] for _, outcome in cases if outcome is not None]
     suite = ET.Element(
         "testsuite",

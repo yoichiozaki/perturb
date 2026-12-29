@@ -103,6 +103,7 @@ export {
   type Paired,
   type Pool,
   type PoolOptions,
+  type LostCall,
   type SearchChange,
   type SearchComparison,
   type SearchSide,

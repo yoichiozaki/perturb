@@ -4,33 +4,46 @@ using System.Text.Json;
 namespace Perturb;
 
 /// <summary>One exploration of a <see cref="SearchComparison"/>, in brief.</summary>
-public sealed record SearchSide(string Variant, string Control, bool Complete, string Verdict, int Candidates,
-    int Findings);
+public sealed record SearchSide(string Variant, int Depth, int Budget, string Control, bool Complete, string Verdict,
+    int Candidates, int Findings);
 
 /// <summary>
 /// A fault set that violated a check in one exploration, and how the other one judged it: <c>violation</c>,
 /// <c>passed</c>, <c>incomplete</c>, <c>ineffective</c> or <c>not run</c>. <c>Finding</c> numbers it among the findings
-/// (<c>finding-N.json</c>) of the later exploration for a new or persisting finding, else of the earlier one;
-/// <c>Issues</c> are that candidate's.
+/// (<c>finding-N.json</c>) of the later exploration for a new, persisting, masked or unsearched finding, else of the
+/// earlier one; <c>Issues</c> are that candidate's. <c>By</c>, for a masked finding only, numbers the earlier findings
+/// it contains.
 /// </summary>
 public sealed record SearchChange(int Finding, IReadOnlyList<Fault> Faults, IReadOnlyList<string> Issues, string Before,
-    string After);
+    string After, IReadOnlyList<int>? By = null);
+
+/// <summary>
+/// A call the earlier search placed faults on after <c>Faults</c> (none for the control) that the later search made in
+/// only <c>Trials</c> of its arms there: the k-th <c>Invocation</c> of <c>Operation</c> by <c>Agent</c>.
+/// </summary>
+public sealed record LostCall(IReadOnlyList<Fault> Faults, string Operation, string Agent, int Invocation, int Trials);
 
 /// <summary>
 /// The findings of a later exploration against those of an earlier one of the same executable definition, matched by
-/// their exact fault sets (ADR 0039). A later finding is <c>New</c> unless the same fault set violated a check before,
-/// whether the earlier search passed it, left it incomplete or ineffective or never ran it; then it is
-/// <c>Persisting</c>. An earlier finding is <c>Fixed</c> when the later search ran its fault set and passed, and
-/// <c>Unresolved</c> when it left it incomplete or ineffective or did not run it: a call the agent no longer makes, a
-/// placement that no longer changes anything, or a superset of a later finding. <c>Verdict</c> is <c>violation</c> for
-/// a new finding or a later control that failed, <c>incomplete</c> when the later search cannot vouch for what it did
-/// not find (<c>Reasons</c> say why: every candidate changed nothing among them, while one placement that changed
-/// nothing is no reason by itself), and <c>passed</c> otherwise: a persisting finding is known, so it does not fail
-/// the comparison.
+/// their exact fault sets (ADR 0039, #53). A later finding whose fault set violated a check before is
+/// <c>Persisting</c> when it breaks no check the earlier finding did not, and <c>New</c> otherwise. One whose set the
+/// earlier search did not run is <c>Masked</c> when the set contains earlier findings (<c>By</c>): the earlier search
+/// skipped it as their superset. It is <c>Unsearched</c> when the earlier search could not cover it: the set has more
+/// faults than its depth or a kind it did not register, a budget or a stop ended it, or one of its incomplete
+/// candidates is the set or a part of it. Any other later finding is <c>New</c>. An earlier finding is <c>Fixed</c>
+/// when the later search ran its fault set and passed, and <c>Unresolved</c> when it left it incomplete or ineffective
+/// or did not run it. A call the earlier search placed faults on after some fault set (or none) is <c>Lost</c> when the
+/// later search made it in only some of its arms after the same set; a call the agent no longer makes is not lost.
+/// <c>Verdict</c> is <c>violation</c> for a new finding or a later control that failed, <c>incomplete</c> when
+/// <c>Reasons</c> say why the comparison cannot vouch for what it did not find (among them a masked finding that broke
+/// a check its earlier findings did not, an unsearched finding and a lost call, while one placement that changed
+/// nothing is no reason by itself), and <c>passed</c> otherwise: a persisting or masked finding is known, so it does
+/// not fail the comparison.
 /// </summary>
 public sealed record SearchComparison(string Name, string Target, SearchSide Before, SearchSide After, string Verdict,
-    IReadOnlyList<SearchChange> New, IReadOnlyList<SearchChange> Persisting, IReadOnlyList<SearchChange> Fixed,
-    IReadOnlyList<SearchChange> Unresolved, IReadOnlyList<string> Reasons)
+    IReadOnlyList<SearchChange> New, IReadOnlyList<SearchChange> Persisting, IReadOnlyList<SearchChange> Masked,
+    IReadOnlyList<SearchChange> Unsearched, IReadOnlyList<SearchChange> Fixed, IReadOnlyList<SearchChange> Unresolved,
+    IReadOnlyList<LostCall> Lost, IReadOnlyList<string> Reasons)
 {
     /// <summary>0 passed, 1 violation, 3 incomplete, as the command lines exit.</summary>
     public int ExitCode => Verdict switch { "passed" => 0, "violation" => 1, _ => 3 };
@@ -42,23 +55,62 @@ public sealed record SearchComparison(string Name, string Target, SearchSide Bef
         ArgumentNullException.ThrowIfNull(after);
         if (!JsonElement.DeepEquals(before.Design.Definition(redact: true), after.Design.Definition(redact: true)))
             throw new ArgumentException("Compare searches of the same executable experiment definition.", nameof(after));
-        var known = Verdicts(before);
-        var now = Verdicts(after);
-        List<SearchChange> fresh = [], persisting = [], repaired = [], unresolved = [];
-        int n = 0;
+        var known = Firsts(before);
+        var now = Firsts(after);
+        var found = before.Candidates.Where(c => c.Verdict == "violation")
+            .Select((c, i) => (Number: i + 1, Set: Set(c.Faults), Candidate: c)).ToList();
+        var stalledBefore = before.Candidates.Where(c => c.Verdict == "incomplete").Select(c => Set(c.Faults)).ToList();
+        var registered = (before.Boundary?.Kinds ?? []).ToHashSet(StringComparer.Ordinal);
+        var unregistered = (after.Boundary?.Kinds ?? []).Where(k => !registered.Contains(k))
+            .ToHashSet(StringComparer.Ordinal);
+        bool Uncovered(HashSet<string> set, Candidate c) => c.Faults.Count > before.Depth || !before.Complete ||
+            c.Faults.Any(f => unregistered.Contains(f.Kind)) || stalledBefore.Any(part => part.IsSubsetOf(set));
+
+        List<SearchChange> fresh = [], persisting = [], masked = [], unsearched = [], repaired = [], unresolved = [];
+        int n = 0, hidden = 0;
         foreach (var c in after.Candidates.Where(c => c.Verdict == "violation"))
         {
-            string status = known.GetValueOrDefault(Key(c.Faults), "not run");
-            (status == "violation" ? persisting : fresh).Add(new(++n, c.Faults, c.Issues, status, "violation"));
-        }
-        n = 0;
-        foreach (var c in before.Candidates.Where(c => c.Verdict == "violation"))
-        {
-            string status = now.GetValueOrDefault(Key(c.Faults), "not run");
             ++n;
-            if (status == "passed") repaired.Add(new(n, c.Faults, c.Issues, "violation", status));
-            else if (status != "violation") unresolved.Add(new(n, c.Faults, c.Issues, "violation", status));
+            var set = Set(c.Faults);
+            var first = known.GetValueOrDefault(Key(c.Faults));
+            string status = first?.Verdict ?? "not run";
+            if (first is not null && status == "violation")
+            {
+                (Broken(c).IsSubsetOf(Broken(first)) ? persisting : fresh)
+                    .Add(new(n, c.Faults, c.Issues, status, "violation"));
+                continue;
+            }
+            List<int> by = first is null ? [.. found.Where(f => f.Set.IsSubsetOf(set)).Select(f => f.Number)] : [];
+            if (by.Count > 0)
+            {
+                var broken = found.Where(f => by.Contains(f.Number)).SelectMany(f => Broken(f.Candidate))
+                    .ToHashSet(StringComparer.Ordinal);
+                if (!Broken(c).IsSubsetOf(broken)) ++hidden;
+                masked.Add(new(n, c.Faults, c.Issues, status, "violation", by.AsReadOnly()));
+            }
+            else if ((status is "not run" or "incomplete") && Uncovered(set, c))
+                unsearched.Add(new(n, c.Faults, c.Issues, status, "violation"));
+            else fresh.Add(new(n, c.Faults, c.Issues, status, "violation"));
         }
+        foreach (var (number, _, c) in found)
+        {
+            string status = now.GetValueOrDefault(Key(c.Faults))?.Verdict ?? "not run";
+            if (status == "passed") repaired.Add(new(number, c.Faults, c.Issues, "violation", status));
+            else if (status != "violation") unresolved.Add(new(number, c.Faults, c.Issues, "violation", status));
+        }
+
+        var earlierPrefix = Prefixes(before);
+        var laterPrefix = Prefixes(after);
+        var varied = new Dictionary<string, int>(StringComparer.Ordinal);
+        foreach (var v in after.Varied) varied[Site(laterPrefix[v.After], v.Operation, v.Agent, v.Invocation)] = v.Trials;
+        List<LostCall> lost = [];
+        foreach (var s in before.Boundary?.Calls ?? [])
+        {
+            if (varied.TryGetValue(Site(earlierPrefix[s.After], s.Operation, s.Agent, s.Invocation), out int trials))
+                lost.Add(new(s.After == 0 ? [] : before.Candidates[s.After - 1].Faults, s.Operation, s.Agent,
+                    s.Invocation, trials));
+        }
+
         var reasons = new List<string>();
         if (after.Control != "passed")
             reasons.Add($"the later control is {after.Control}: the control must pass to explore");
@@ -72,23 +124,47 @@ public sealed record SearchComparison(string Name, string Target, SearchSide Bef
             if (stalled > 0)
                 reasons.Add($"{stalled} later candidate{(stalled != 1 ? "s" : "")} did not finish with evidence");
         }
+        if (hidden > 0)
+            reasons.Add($"{Plural(hidden, "later finding breaks", "later findings break")} another check than the " +
+                $"findings that hid {(hidden == 1 ? "it" : "them")}");
+        if (unsearched.Count > 0)
+            reasons.Add("the earlier search could not cover " +
+                $"{Plural(unsearched.Count, "later finding", "later findings")}: explore the baseline again with the " +
+                "same depth, budget and kinds");
+        if (lost.Count > 0)
+            reasons.Add($"{Plural(lost.Count, "call", "calls")} that the earlier search covered now " +
+                (lost.Count == 1 ? "varies" : "vary"));
         string verdict = fresh.Count > 0 || after.Control == "violation" ? "violation"
             : reasons.Count > 0 ? "incomplete" : "passed";
         return new(after.Design.Name, after.Design.Target, Side(before), Side(after), verdict, fresh.AsReadOnly(),
-            persisting.AsReadOnly(), repaired.AsReadOnly(), unresolved.AsReadOnly(), reasons.AsReadOnly());
+            persisting.AsReadOnly(), masked.AsReadOnly(), unsearched.AsReadOnly(), repaired.AsReadOnly(),
+            unresolved.AsReadOnly(), lost.AsReadOnly(), reasons.AsReadOnly());
     }
 
-    private static SearchSide Side(Exploration e) => new(e.Variant, e.Control, e.Complete, e.Verdict,
-        e.Candidates.Count, e.Candidates.Count(c => c.Verdict == "violation"));
+    private static SearchSide Side(Exploration e) => new(e.Variant, e.Depth, e.Budget, e.Control, e.Complete,
+        e.Verdict, e.Candidates.Count, e.Candidates.Count(c => c.Verdict == "violation"));
 
-    private static string Key(IEnumerable<Fault> faults) => string.Join('\u0001', faults
+    private static HashSet<string> Set(IEnumerable<Fault> faults) => faults
         .Select(f => $"{f.Operation}\u0000{f.Kind}\u0000{f.Agent}\u0000{f.Invocation}\u0000{f.Ms}\u0000{f.Value}")
-        .Distinct().Order(StringComparer.Ordinal));
+        .ToHashSet(StringComparer.Ordinal);
 
-    private static Dictionary<string, string> Verdicts(Exploration e)
+    private static string Key(IEnumerable<Fault> faults) => string.Join('\u0001', Set(faults).Order(StringComparer.Ordinal));
+
+    private static string Site(string prefix, string operation, string agent, int invocation) =>
+        $"{prefix}\u0002{operation}\u0000{agent}\u0000{invocation}";
+
+    // The checks a finding broke: its check-N and unhandled issues.
+    private static HashSet<string> Broken(Candidate c) => c.Issues
+        .Where(i => i.StartsWith("check-", StringComparison.Ordinal) || i == "unhandled").ToHashSet(StringComparer.Ordinal);
+
+    private static string Plural(int n, string one, string many) => $"{n} {(n == 1 ? one : many)}";
+
+    private static List<string> Prefixes(Exploration e) => ["", .. e.Candidates.Select(c => Key(c.Faults))];
+
+    private static Dictionary<string, Candidate> Firsts(Exploration e)
     {
-        var seen = new Dictionary<string, string>(StringComparer.Ordinal);
-        foreach (var c in e.Candidates) seen.TryAdd(Key(c.Faults), c.Verdict);
+        var seen = new Dictionary<string, Candidate>(StringComparer.Ordinal);
+        foreach (var c in e.Candidates) seen.TryAdd(Key(c.Faults), c);
         return seen;
     }
 
@@ -105,6 +181,8 @@ public sealed record SearchComparison(string Name, string Target, SearchSide Bef
             {
                 w.WriteStartObject(name);
                 w.WriteString("variant", side.Variant);
+                w.WriteNumber("depth", side.Depth);
+                w.WriteNumber("budget", side.Budget);
                 w.WriteString("control", side.Control);
                 w.WriteBoolean("complete", side.Complete);
                 w.WriteString("verdict", side.Verdict);
@@ -113,36 +191,42 @@ public sealed record SearchComparison(string Name, string Target, SearchSide Bef
                 w.WriteEndObject();
             }
             w.WriteString("verdict", Verdict);
-            foreach (var (name, changes) in new[] { ("new", New), ("persisting", Persisting), ("fixed", Fixed),
-                ("unresolved", Unresolved) })
+            foreach (var (name, changes) in new[] { ("new", New), ("persisting", Persisting), ("masked", Masked),
+                ("unsearched", Unsearched), ("fixed", Fixed), ("unresolved", Unresolved) })
             {
                 w.WriteStartArray(name);
                 foreach (var c in changes)
                 {
                     w.WriteStartObject();
                     w.WriteNumber("finding", c.Finding);
-                    w.WriteStartArray("faults");
-                    foreach (var f in c.Faults)
-                    {
-                        w.WriteStartObject();
-                        w.WriteString("operation", f.Operation);
-                        w.WriteString("kind", f.Kind);
-                        w.WriteString("agent", f.Agent);
-                        w.WriteNumber("invocation", f.Invocation ?? 0);
-                        if (f.Ms is { } ms) w.WriteNumber("ms", ms);
-                        if (f.Value is { } value) w.WriteString("value", value);
-                        w.WriteEndObject();
-                    }
-                    w.WriteEndArray();
+                    WriteFaults(w, c.Faults);
                     w.WriteStartArray("issues");
                     foreach (var issue in c.Issues) w.WriteStringValue(issue);
                     w.WriteEndArray();
                     w.WriteString("before", c.Before);
                     w.WriteString("after", c.After);
+                    if (c.By is { } by)
+                    {
+                        w.WriteStartArray("by");
+                        foreach (int number in by) w.WriteNumberValue(number);
+                        w.WriteEndArray();
+                    }
                     w.WriteEndObject();
                 }
                 w.WriteEndArray();
             }
+            w.WriteStartArray("lost");
+            foreach (var call in Lost)
+            {
+                w.WriteStartObject();
+                WriteFaults(w, call.Faults);
+                w.WriteString("operation", call.Operation);
+                w.WriteString("agent", call.Agent);
+                w.WriteNumber("invocation", call.Invocation);
+                w.WriteNumber("trials", call.Trials);
+                w.WriteEndObject();
+            }
+            w.WriteEndArray();
             w.WriteStartArray("reasons");
             foreach (var reason in Reasons) w.WriteStringValue(reason);
             w.WriteEndArray();
@@ -151,31 +235,62 @@ public sealed record SearchComparison(string Name, string Target, SearchSide Bef
         return Encoding.UTF8.GetString(buffer.ToArray());
     }
 
+    private static void WriteFaults(Utf8JsonWriter w, IEnumerable<Fault> faults)
+    {
+        w.WriteStartArray("faults");
+        foreach (var f in faults)
+        {
+            w.WriteStartObject();
+            w.WriteString("operation", f.Operation);
+            w.WriteString("kind", f.Kind);
+            w.WriteString("agent", f.Agent);
+            w.WriteNumber("invocation", f.Invocation ?? 0);
+            if (f.Ms is { } ms) w.WriteNumber("ms", ms);
+            if (f.Value is { } value) w.WriteString("value", value);
+            w.WriteEndObject();
+        }
+        w.WriteEndArray();
+    }
+
     /// <summary>The comparison in a few lines, as the command lines print it.</summary>
     public IReadOnlyList<string> Lines()
     {
         var lines = new List<string>
         {
             $"{Name} {Before.Variant} to {After.Variant}: {Verdict}; {New.Count} new, {Persisting.Count} persisting, " +
-            $"{Fixed.Count} fixed, {Unresolved.Count} unresolved"
+            $"{Masked.Count} masked, {Unsearched.Count} unsearched, {Fixed.Count} fixed, {Unresolved.Count} " +
+            $"unresolved, {Lost.Count} lost"
         };
         lines.AddRange(New.Select(c =>
             $"  new finding-{c.Finding}: {Trigger(c.Faults)} (before: {c.Before}): {string.Join(' ', c.Issues)}"));
         lines.AddRange(Persisting.Select(c =>
             $"  persisting finding-{c.Finding}: {Trigger(c.Faults)}: {string.Join(' ', c.Issues)}"));
+        lines.AddRange(Masked.Select(c => $"  masked finding-{c.Finding}: {Trigger(c.Faults)} (by {By(c)} before): " +
+            string.Join(' ', c.Issues)));
+        lines.AddRange(Unsearched.Select(c =>
+            $"  unsearched finding-{c.Finding}: {Trigger(c.Faults)} (before: {c.Before}): {string.Join(' ', c.Issues)}"));
         lines.AddRange(Fixed.Select(c => $"  fixed: {Trigger(c.Faults)} (finding-{c.Finding} before)"));
         lines.AddRange(Unresolved.Select(c => $"  unresolved: {Trigger(c.Faults)} (after: {c.After})"));
+        lines.AddRange(Lost.Select(call =>
+            $"  lost: {Place(call)} (made in only {Plural(call.Trials, "later trial", "later trials")})"));
         lines.AddRange(Reasons.Select(reason => $"  {reason}"));
         return lines.AsReadOnly();
     }
+
+    private static string By(SearchChange c) => string.Join(", ", (c.By ?? []).Select(n => $"finding-{n}"));
+
+    // A lost call as the command lines name it.
+    private static string Place(LostCall call) => $"{call.Operation} #{call.Invocation} by {call.Agent}" +
+        (call.Faults.Count > 0 ? $" after {Trigger(call.Faults)}" : "");
 
     private static string Trigger(IEnumerable<Fault> faults) => string.Join(" then ", faults.Select(f =>
         $"{f.Kind}{(f.Ms is { } ms ? $" {ms} ms" : f.Value is { } value ? $" {value}" : "")} " +
         $"on {f.Operation} #{f.Invocation ?? 0} by {f.Agent}"));
 
     /// <summary>
-    /// The <c>changes.xml</c> JUnit report: one testcase for the later search and one per finding. A new finding
-    /// fails, a persisting or unresolved one is skipped, a fixed one passes.
+    /// The <c>changes.xml</c> JUnit report: one testcase for the later search, one per finding and one per lost call.
+    /// A new finding fails, a persisting, masked or unresolved one is skipped, an unsearched finding and a lost call are
+    /// errors, and a fixed finding passes.
     /// </summary>
     internal string JUnit()
     {
@@ -187,9 +302,16 @@ public sealed record SearchComparison(string Name, string Target, SearchSide Bef
             ((string, string, string)?)("failure", "new", $"before: {c.Before}; {string.Join(' ', c.Issues)}"))));
         cases.AddRange(Persisting.Select(c => (Trigger(c.Faults),
             ((string, string, string)?)("skipped", "persisting", string.Join(' ', c.Issues)))));
+        cases.AddRange(Masked.Select(c => (Trigger(c.Faults),
+            ((string, string, string)?)("skipped", "masked", $"by {By(c)}; {string.Join(' ', c.Issues)}"))));
+        cases.AddRange(Unsearched.Select(c => (Trigger(c.Faults),
+            ((string, string, string)?)("error", "unsearched", $"before: {c.Before}; {string.Join(' ', c.Issues)}"))));
         cases.AddRange(Fixed.Select(c => (Trigger(c.Faults), ((string, string, string)?)null)));
         cases.AddRange(Unresolved.Select(c => (Trigger(c.Faults),
             ((string, string, string)?)("skipped", "unresolved", $"after: {c.After}"))));
+        cases.AddRange(Lost.Select(call => (Place(call),
+            ((string, string, string)?)("error", "lost",
+                $"made in only {Plural(call.Trials, "later trial", "later trials")}"))));
         int Count(string tag) => cases.Count(c => c.Outcome?.Tag == tag);
         var xml = new StringBuilder("<?xml version='1.0' encoding='utf-8'?>").Append(Environment.NewLine)
             .Append($"<testsuite name=\"{Attribute(Name)}\" tests=\"{cases.Count}\" failures=\"{Count("failure")}\" ")

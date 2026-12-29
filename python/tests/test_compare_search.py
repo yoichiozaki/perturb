@@ -9,7 +9,8 @@ from functools import cache
 from pathlib import Path
 from xml.etree import ElementTree as ET
 
-from perturb import Check, Experiment, explore
+from perturb import Check, Experiment, Fault, explore
+from perturb.exploration import Candidate, VariedCall
 from perturb.reporting import (
     compare_searches,
     read_exploration,
@@ -21,6 +22,9 @@ from perturb.scenarios import builtin
 
 ROOT = Path(__file__).resolve().parents[2]
 GATE = ROOT / "experiments/explore/refund-gate.json"
+INFLIGHT = ROOT / "experiments/attempts/inflight.json"
+CANARY = ROOT / "experiments/compare/canary.json"
+ROLLOUT = ROOT / "experiments/compare/canary-rollout.json"
 LOST = {
     "operation": "issue_refund",
     "kind": "response_loss",
@@ -30,7 +34,7 @@ LOST = {
 
 
 @cache
-def _search(variant, budget=256, plan=None):
+def _search(variant, budget=256, plan=None, depth=2):
     plan = plan or Experiment.load(GATE)
     workload, ops = builtin(plan.target, variant)
     return asyncio.run(
@@ -41,7 +45,29 @@ def _search(variant, budget=256, plan=None):
             operations=ops,
             variant=variant,
             budget=budget,
+            depth=depth,
         )
+    )
+
+
+def _sets(changes):
+    """Each change's faults, briefly."""
+    return [
+        " + ".join(
+            f"{f['kind']} {f['operation']} {f['invocation']}" for f in c["faults"]
+        )
+        for c in changes
+    ]
+
+
+def _edited(search, edit):
+    """The search with ``edit`` applied to each candidate, in memory."""
+    return replace(search, candidates=tuple(edit(c) for c in search.candidates))
+
+
+def _named(candidate):
+    return " + ".join(
+        f"{f.kind} {f.operation} {f.invocation}" for f in candidate.faults
     )
 
 
@@ -85,13 +111,247 @@ def test_a_known_finding_does_not_fail_the_comparison():
     assert known["after"]["verdict"] == "violation"
 
 
-def test_a_finding_the_earlier_search_never_ran_is_new():
-    # A budget of 2 stops the earlier search before the lost reply.
+def test_a_finding_a_cut_earlier_search_never_ran_is_unsearched():
+    # A budget of 2 stops the earlier search before the lost reply, so it
+    # cannot say whether the later finding is new.
     early = _search("fixed", budget=2)
     assert not early.complete and len(early.candidates) == 2
     change = compare_searches(early, _search("broken"))
+    assert change["verdict"] == "incomplete"
+    assert change["new"] == []
+    assert [c["before"] for c in change["unsearched"]] == ["not run"]
+    assert change["reasons"] == [
+        "the earlier search could not cover 1 later finding: explore the baseline "
+        "again with the same depth, budget and kinds"
+    ]
+    # Negative control: the complete earlier search calls it new.
+    assert compare_searches(_search("fixed"), _search("broken"))["verdict"] == (
+        "violation"
+    )
+
+
+def test_a_superset_of_an_earlier_finding_is_masked_not_new():
+    # The fixed agent retries a failed notification once. Two failures in a row
+    # still break check-1, which the broken agent's search never ran: each pair
+    # contains one of its findings.
+    plan = Experiment.load(CANARY)
+    broken, fixed = _search("broken", plan=plan), _search("fixed", plan=plan)
+    change = compare_searches(broken, fixed)
+    assert change["verdict"] == "passed"
+    assert change["new"] == change["unsearched"] == change["lost"] == []
+    assert [(m["by"], m["before"], m["issues"]) for m in change["masked"]] == [
+        ([1], "not run", ["check-1"]),
+        ([1], "not run", ["check-1"]),
+        ([2], "not run", ["check-1"]),
+        ([2], "not run", ["check-1"]),
+    ]
+    assert _sets(change["fixed"]) == ["fail notify 1", "timeout notify 1"]
+    assert search_lines(change)[1] == (
+        "  masked finding-1: fail on notify #1 by agent then fail on notify #2 "
+        "by agent (by finding-1 before): check-1"
+    )
+    # A masked finding that breaks a check none of its earlier findings broke
+    # leaves the comparison incomplete.
+    first = next(c for c in fixed.candidates if c.verdict == "violation")
+    other = _edited(
+        fixed, lambda c: replace(c, issues=("check-2",)) if c is first else c
+    )
+    hidden = compare_searches(broken, other)
+    assert hidden["verdict"] == "incomplete"
+    assert hidden["reasons"] == [
+        "1 later finding breaks another check than the findings that hid it"
+    ]
+    # Every earlier finding inside the set counts: one on the second call that
+    # broke check-2 explains it.
+    second = Candidate(
+        (Fault("notify", "fail", agent="agent", invocation=2),),
+        "violation",
+        ("check-2",),
+    )
+    both = replace(broken, candidates=(*broken.candidates, second))
+    explained = compare_searches(both, other)
+    assert explained["masked"][0]["by"] == [1, 3]
+    assert (explained["verdict"], explained["reasons"]) == ("passed", [])
+
+
+def test_a_masked_finding_of_another_check_is_a_reason_but_a_new_one_fails():
+    # The issue's example: fixing the in-flight agent exposes four pairs the
+    # broken agent's search skipped, which break check-1 where its findings
+    # broke check-4, and two findings on a call it never made.
+    plan = Experiment.load(INFLIGHT)
+    change = compare_searches(_search("broken", plan=plan), _search("fixed", plan=plan))
     assert change["verdict"] == "violation"
-    assert [c["before"] for c in change["new"]] == ["not run"]
+    assert _sets(change["new"]) == ["fail refund_status 1", "timeout refund_status 1"]
+    assert [m["by"] for m in change["masked"]] == [[1], [1], [2], [2]]
+    assert change["reasons"] == [
+        "4 later findings break another check than the findings that hid them"
+    ]
+
+
+def test_a_known_fault_set_that_breaks_another_check_is_new():
+    broken = _search("broken", plan=Experiment.load(CANARY))
+    first = next(c for c in broken.candidates if c.verdict == "violation")
+    more = _edited(
+        broken,
+        lambda c: replace(c, issues=("check-1", "check-2")) if c is first else c,
+    )
+    change = compare_searches(broken, more)
+    assert change["verdict"] == "violation"
+    assert [(c["before"], c["issues"]) for c in change["new"]] == [
+        ("violation", ["check-1", "check-2"])
+    ]
+    assert len(change["persisting"]) == 1
+    # Negative control: breaking fewer checks is still the known finding.
+    fewer = compare_searches(more, broken)
+    assert (fewer["verdict"], len(fewer["persisting"]), fewer["new"]) == (
+        "passed",
+        2,
+        [],
+    )
+
+
+def test_a_finding_the_earlier_search_could_not_reach_is_unsearched():
+    plan = Experiment.load(INFLIGHT)
+    shallow, deep = _search("fixed", plan=plan, depth=1), _search("fixed", plan=plan)
+    change = compare_searches(shallow, deep)
+    assert change["verdict"] == "incomplete"
+    assert _sets(change["unsearched"]) == [
+        "fail refund 1 + fail refund 2",
+        "fail refund 1 + timeout refund 2",
+        "timeout refund 1 + fail refund 2",
+        "timeout refund 1 + timeout refund 2",
+    ]
+    assert (change["new"], len(change["persisting"])) == ([], 2)
+    assert change["reasons"] == [
+        "the earlier search could not cover 4 later findings: explore the baseline "
+        "again with the same depth, budget and kinds"
+    ]
+    # Negative control: had the earlier search gone as deep, they are new.
+    deeper = replace(shallow, depth=2)
+    assert len(compare_searches(deeper, deep)["new"]) == 4
+    # An earlier candidate that did not finish could not be extended: the
+    # findings that contain it are unsearched, the others stay new.
+    stalled = _edited(
+        deeper,
+        lambda c: (
+            replace(c, verdict="incomplete") if _named(c) == "fail refund 1" else c
+        ),
+    )
+    split = compare_searches(stalled, deep)
+    assert _sets(split["unsearched"]) == [
+        "fail refund 1 + fail refund 2",
+        "fail refund 1 + timeout refund 2",
+    ]
+    assert len(split["new"]) == 2
+    # So is a finding whose own set the earlier search left incomplete.
+    pair = next(c for c in deep.candidates if len(c.faults) == 2)
+    ran = replace(
+        deeper,
+        candidates=(*deeper.candidates, Candidate(pair.faults, "incomplete", ())),
+    )
+    assert [c["before"] for c in compare_searches(ran, deep)["unsearched"]] == [
+        "incomplete"
+    ]
+    # And one with a kind the earlier search had not registered.
+    assert deep.boundary is not None and deeper.boundary is not None
+    cut = replace(
+        deep,
+        candidates=tuple(
+            replace(c, faults=(c.faults[0], replace(c.faults[1], kind="cut")))
+            if c is pair
+            else c
+            for c in deep.candidates
+        ),
+        boundary=replace(deep.boundary, kinds=("cut",)),
+    )
+    assert _sets(compare_searches(deeper, cut)["unsearched"]) == [
+        "fail refund 1 + cut refund 2"
+    ]
+    known = replace(deeper, boundary=replace(deeper.boundary, kinds=("cut",)))
+    assert compare_searches(known, cut)["unsearched"] == []
+
+
+def test_a_call_the_later_search_makes_only_sometimes_is_lost(tmp_path):
+    # Every second request of the fixed agent goes to the new payments API, so
+    # the refund the broken agent's search placed faults on varies.
+    plan = Experiment.load(ROLLOUT)
+    broken, fixed = _search("broken", plan=plan), _search("fixed", plan=plan)
+    change = report_search_comparison(broken, fixed, tmp_path / "changes")
+    assert change["verdict"] == "incomplete"
+    assert change["lost"] == [
+        {
+            "faults": [],
+            "operation": "issue_refund",
+            "agent": "agent",
+            "invocation": 1,
+            "trials": 1,
+        }
+    ]
+    assert change["reasons"] == ["1 call that the earlier search covered now varies"]
+    assert search_lines(change)[-2:] == [
+        "  lost: issue_refund #1 by agent (made in only 1 later trial)",
+        "  1 call that the earlier search covered now varies",
+    ]
+    suite = ET.parse(tmp_path / "changes" / "changes.xml").getroot()
+    assert [suite.get(k) for k in ("tests", "failures", "errors", "skipped")] == [
+        "8",
+        "0",
+        "2",
+        "4",
+    ]
+    assert [e.get("message") for e in suite.iter() if e.tag != "testcase"][1:] == [
+        "incomplete",
+        "masked",
+        "masked",
+        "masked",
+        "masked",
+        "lost",
+    ]
+    # A call counts after the same fault set: one the earlier search extended,
+    # not one it found.
+    assert broken.boundary is not None
+    after = {_named(c): n for n, c in enumerate(broken.candidates, 1)}
+    extended = replace(
+        broken,
+        varied=(VariedCall(after["fail issue_refund 1"], "notify", "agent", 1, 1),),
+    )
+    assert compare_searches(broken, extended)["lost"] == [
+        {
+            "faults": [
+                {
+                    "operation": "issue_refund",
+                    "kind": "fail",
+                    "agent": "agent",
+                    "invocation": 1,
+                }
+            ],
+            "operation": "notify",
+            "agent": "agent",
+            "invocation": 1,
+            "trials": 1,
+        }
+    ]
+    found = replace(
+        broken, varied=(VariedCall(after["fail notify 1"], "notify", "agent", 2, 1),)
+    )
+    assert compare_searches(broken, found)["lost"] == []
+
+
+def test_a_call_the_later_agent_no_longer_makes_is_not_lost():
+    # The v1 checks judge the end state, which the broken in-flight agent keeps
+    # without its status read; its findings on that read are unresolved.
+    source = json.loads(INFLIGHT.with_name("inflight-v1.json").read_bytes())
+    plan = Experiment.parse({**source, "apiVersion": "perturb.dev/v3alpha1"})
+    change = compare_searches(
+        _search("fixed", plan=plan, depth=1), _search("broken", plan=plan, depth=1)
+    )
+    assert (change["verdict"], change["lost"], change["new"]) == ("passed", [], [])
+    assert [
+        (c["faults"][0]["operation"], c["after"]) for c in change["unresolved"]
+    ] == [
+        ("refund_status", "not run"),
+        ("refund_status", "not run"),
+    ]
 
 
 def test_a_cut_later_search_cannot_vouch_for_what_it_did_not_run():

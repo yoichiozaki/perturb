@@ -1074,6 +1074,44 @@ The push of `5fc112e` failed the Website build: Hugo with `--panicOnWarning` ref
 
 Next test: [#53](https://github.com/yoichiozaki/perturb/issues/53). `compare-search` of `inflight` broken to fixed classifies 4 later findings as `masked` (supersets of a baseline finding) and 2 as `new`; depth 1 against depth 2 is `incomplete`, not `violation`; a change that makes a covered write vary between trials exits 3 and names the write.
 
+### What the earlier search could not see (#53)
+
+Problem: `compare-search` called every later finding whose exact fault set had not violated before `new`. A search does not run a superset of a finding, so a fix that removes one fault lets the later search run those supersets for the first time: `inflight` broken to fixed reported 6 new findings, 4 of them supersets of baseline findings. A later search deeper than its baseline, or with a kind the baseline did not register, reported every set the baseline could not reach as new. A known set that broke another check passed as persisting. And a change that made a covered call happen in only some trials took it out of the later search without a reason.
+
+Decision (amendment to [ADR 0039](adr/0039-search-comparison.md)):
+- The checks a finding broke are its `check-N` and `unhandled` issues. A later finding is `persisting` when its set violated before and it breaks no check the earlier finding did not break; otherwise it is `new`.
+- A later finding whose set the earlier search did not run is `masked` when the set contains earlier findings, and `by` lists all of them. It does not fail the gate. It becomes a reason when it breaks a check that none of its `by` findings broke.
+- A later finding whose set the earlier search did not run, or left incomplete, is `unsearched` when the earlier search could not have covered it: the set has more faults than the earlier depth or a kind only the later search registered, the earlier search was cut, or an earlier incomplete candidate is part of the set. It exits 3 with "explore the baseline again with the same depth, budget and kinds".
+- A call in the earlier boundary is `lost` when the later search's `varied` names it after the same prefix set (the empty set for none). A call the agent no longer makes at all is not lost; its findings stay unresolved.
+- Each side states its `depth` and `budget`. The verdict rule does not change: `violation` for a new finding or a failed later control, `incomplete` for any reason, otherwise `passed`.
+
+Evidence: the new target `canary` (`issue_refund` and `refund_v2` writes, a `notify` call). Its broken agent notifies once; its fixed agent retries `notify` once and, in even trials, writes through `refund_v2`. [`experiments/compare`](../experiments/compare) holds `canary.json` (1 trial) and `canary-rollout.json` (2 trials). The three command lines write byte-identical `explore.json` for both variants of both, and the same lines, `changes.json`, `changes.xml` and exit codes for each comparison:
+
+| Comparison | New | Persisting | Masked | Unsearched | Fixed | Unresolved | Lost | Exit |
+|---|---|---|---|---|---|---|---|---|
+| `canary` broken to fixed | 0 | 0 | 4 | 0 | 2 | 0 | 0 | 0 |
+| `canary-rollout` broken to fixed | 0 | 0 | 4 | 0 | 2 | 0 | 1 | 3 |
+| `inflight` broken to fixed | 2 | 0 | 4 | 0 | 3 | 0 | 0 | 1 |
+| `inflight` fixed, depth 1 to 2 | 0 | 2 | 0 | 4 | 0 | 0 | 0 | 3 |
+| `inflight-v1` as v3alpha1, fixed to broken | 0 | 4 | 0 | 0 | 0 | 2 | 0 | 0 |
+
+In the `inflight` fix the four masked findings break another check than their baseline findings, which is the reason. Native tests: 14 Python, 13 C# and 13 TypeScript, covering the union of `by`, a masked finding of another check, the new obligation, each could-not-reach rule with a covered negative control, a lost call before and after a prefix with a not-varied control, and a removed call that is not lost. With the old classifier, seven Python tests fail. `conformance/compare.py` adds six comparisons: an early-cut baseline (3), masked (0), hidden (1), deeper (3), lost (3) and a removed call (0, unresolved only). Thirty-three mutation controls (eleven per runtime, three of them replacing controls whose target the rewrite moved) were each run by hand and caught. The C# oracle count is 621. The API snapshot adds `LostCall`, `SearchChange.By`, the three new `SearchComparison` lists and the sides' `Depth` and `Budget`.
+
+Next test: [#51](https://github.com/yoichiozaki/perturb/issues/51). A tool that posts a refund and then raises leaves a `commit` in a `v3alpha1` record: `conformance/attempts.json` gains `commit-then-error` and `error-without-commit`, a search places `response_loss` on that call, and the same definition in `v1` keeps today's bytes.
+
+### Progress on the 2.0 issues
+
+Done and pushed, each with tests that failed first in every affected runtime, negative controls, mutation controls and documents: [#47](https://github.com/yoichiozaki/perturb/issues/47) in `502e463`, [#49](https://github.com/yoichiozaki/perturb/issues/49) in `5fc112e`, [#50](https://github.com/yoichiozaki/perturb/issues/50) in `ec6091a` (closed by its commit), and [#53](https://github.com/yoichiozaki/perturb/issues/53) in the commit that adds this section.
+
+Waiting on CI before the issues close:
+- #46 and #47: push run [52507703430](https://github.com/yoichiozaki/perturb/actions/runs/52507703430) passed every job that ran. Its macOS jobs were cancelled because no hosted runner was acquired. Rerun them with `gh run rerun 52507703430 --failed`, then close both issues.
+- #49: push run [52515891574](https://github.com/yoichiozaki/perturb/actions/runs/52515891574) of `ec6091a`, which holds #49's code. Close #49 when it passes; reopen #50 if it fails. The Website run of `ec6091a` passed.
+- #53: close it when the push run of its own commit passes.
+
+Remaining, in this order: milestone 1.18 continues with [#51](https://github.com/yoichiozaki/perturb/issues/51), #52, #54, #48, #56, #55 and #57 to #70; then #71 to #96 (milestones 1.19 to 1.24). Each still needs the three runtimes, shared vectors where a record or command line shows the behavior, and a green hosted CI.
+
+Next: #51, a write that commits and then raises keeps its commit (see the next test above).
+
 ## Qualification speed
 
 Problem: one CI job per system ran every gate in sequence. On the last run before this change (commit `9f3b14d`), the Windows job took 68 minutes, Linux 49 and macOS 54. On Windows the mutation gate took 1,975 s, the adapters gate 1,369 s (136 runs of it the adapters' mutation controls, one after another), `compare.py` 361 s and the oracle sweep 124 s. Within the mutation gate the Python and C# halves already ran side by side, but each ran its mutations one at a time, and the C# half (182 mutations at about 11 s each) was the long pole.
