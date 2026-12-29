@@ -344,6 +344,9 @@ public sealed partial class Runner
     // Signals every boundary can raise; the definition's own effects follow them.
     private static readonly string[] Signals = ["fail", "timeout", "response_loss"];
 
+    // The most custom kinds an exploration record lists.
+    private const int MaxKinds = 64;
+
     internal sealed record Site(string Operation, string Agent, int Invocation, OperationKind Capability, bool Committed,
         bool Concurrent, IReadOnlySet<string> Offers);
 
@@ -495,6 +498,9 @@ public sealed partial class Runner
         ArgumentNullException.ThrowIfNull(experiment);
         if (experiment.Sampling == "independent") throw new ArgumentException(Exploration.Sampled, nameof(experiment));
         if (experiment.Profile is not null) throw new ArgumentException(Exploration.Profiled, nameof(experiment));
+        if (handlers.Count > MaxKinds)
+            throw new ArgumentException($"A search registers at most {MaxKinds} custom kinds, the most its record lists.",
+                nameof(experiment));
         var target = Resolve(experiment);
         var custom = handlers.Keys.ToHashSet(StringComparer.Ordinal);
         var (_, baseline) = await RunArmsAsync(experiment).ConfigureAwait(false);

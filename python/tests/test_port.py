@@ -122,6 +122,47 @@ def test_exploration_tries_what_a_port_adapter_offers():
     assert "garble" not in kinds(()), kinds(())
 
 
+def test_a_search_registers_at_most_64_custom_kinds_and_valid_names(tmp_path):
+    # Its record lists every registered kind, and readers accept at most 64.
+    from perturb.reporting import read_exploration, report_exploration
+
+    calls = []
+    inner = _scenario("refund 42", offers=())
+
+    async def scenario(session):
+        calls.append(session)
+        return await inner(session)
+
+    def search(kinds):
+        return asyncio.run(
+            explore(
+                _plan([{"operation": "lookup", "kind": "fail"}]),
+                scenario,
+                target="port",
+                operations={"lookup": "call"},
+                interventions={k: phased("response", _garble) for k in kinds},
+                depth=1,
+            )
+        )
+
+    found = search([f"k{i}" for i in range(64)])
+    report_exploration(found, tmp_path)
+    assert read_exploration(tmp_path / "explore.json").document() == found.document()
+    calls.clear()
+    for kinds, message in (
+        ([f"k{i}" for i in range(65)], "at most 64 custom kinds"),
+        (["k0", "not a label"], "label"),
+    ):
+        try:
+            search(kinds)
+        except ValueError as error:
+            refused = str(error)
+        else:
+            refused = ""
+        assert message in refused, (len(kinds), refused)
+    assert calls == []
+
+
 def test_a_kind_without_a_handler_is_not_offered():
     # The adapter cannot apply a kind the experiment registers no handler for,
     # so the call does not offer it and the search lists only what it can try.

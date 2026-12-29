@@ -1031,6 +1031,35 @@ test("exploration tries what a port adapter offers", async () => {
   assert.ok(!(await kinds([])).has("garble"));
 });
 
+test("a search registers at most 64 custom kinds, each a label", async () => {
+  // Its record lists every registered kind, and readers accept at most 64.
+  let calls = 0;
+  const inner = portScenario("refund 42", []);
+  const scenario: Scenario = async (session) => {
+    calls += 1;
+    return inner(session);
+  };
+  const search = (kinds: string[]): Promise<Exploration> =>
+    explore(portPlan([{ operation: "lookup", kind: "fail" }]), scenario, {
+      target: "port",
+      operations: { lookup: "call" },
+      interventions: Object.fromEntries(kinds.map((k) => [k, GARBLE.garble])),
+      depth: 1,
+    });
+  const found = await search(Array.from({ length: 64 }, (_, i) => `k${i}`));
+  const directory = temporary();
+  try {
+    reportExploration(found, directory);
+    assert.equal(canonical(readExploration(join(directory, "explore.json")).document()), canonical(found.document()));
+  } finally {
+    rmSync(directory, { recursive: true, force: true });
+  }
+  calls = 0;
+  await assert.rejects(search(Array.from({ length: 65 }, (_, i) => `k${i}`)), /at most 64 custom kinds/);
+  await assert.rejects(search(["k0", "not a label"]), ValidationError);
+  assert.equal(calls, 0);
+});
+
 test("a kind without a handler is not offered", async () => {
   // The adapter cannot apply a kind the experiment registers no handler for,
   // so the call does not offer it and the search lists only what it can try.

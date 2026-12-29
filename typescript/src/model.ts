@@ -1285,6 +1285,7 @@ export class Experiment {
         refuse("Custom interventions cannot override built-in effects");
       }
     }
+    for (const kind of [...custom].sort()) label(kind);
     for (const [kind, phase] of declared) {
       if (!custom.has(kind)) refuse(`'${kind}' has a phase but is not a custom kind`);
       if (phase !== "admit" && phase !== "dispatch" && phase !== "response") {

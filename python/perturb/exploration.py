@@ -30,6 +30,7 @@ from .obligations import decision_document, fact_document
 
 MAX_DEPTH = 16
 MAX_BUDGET = 10000
+MAX_KINDS = 64
 # Signals every boundary can raise; the definition's own effects follow them.
 _SIGNALS = ("fail", "timeout", "response_loss")
 # A search enumerates fault schedules and judges each by its arms; it does not
@@ -657,6 +658,11 @@ async def explore(
         raise ValueError(_SAMPLED)
     if plan.profile is not None:
         raise ValueError(_PROFILED)
+    if len(interventions or {}) > MAX_KINDS:
+        raise ValueError(
+            f"A search registers at most {MAX_KINDS} custom kinds, the most its "
+            "record lists"
+        )
 
     async def execute(
         design: Experiment,

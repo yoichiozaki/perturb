@@ -109,6 +109,29 @@ public sealed class PortTests
     }
 
     [Fact]
+    public async Task ASearchRegistersAtMost64CustomKinds()
+    {
+        // Its record lists every registered kind, and readers accept at most 64.
+        int calls = 0;
+        var inner = Scenario("refund 42", null);
+        Runner Runner(int count)
+        {
+            var registry = new ScenarioRegistry();
+            registry.Register("port", new Dictionary<string, OperationKind> { ["lookup"] = OperationKind.Call },
+                _ => new Lambda((t, ct) => { Interlocked.Increment(ref calls); return inner(t, ct); }));
+            return new Runner(registry, Enumerable.Range(0, count).ToDictionary(i => $"k{i}", _ => Garble));
+        }
+        var (_, plan) = Build("fail", 1, inner);
+        var found = await Runner(64).ExploreAsync(plan, "custom", depth: 1);
+        Assert.Equal(64, found.Boundary!.Kinds.Count);
+        Assert.Equal(found.ToJson(), Exploration.Parse(System.Text.Encoding.UTF8.GetBytes(found.ToJson())).ToJson());
+        calls = 0;
+        var refused = await Assert.ThrowsAsync<ArgumentException>(() => Runner(65).ExploreAsync(plan, "custom", depth: 1));
+        Assert.Contains("at most 64 custom kinds", refused.Message);
+        Assert.Equal(0, calls);
+    }
+
+    [Fact]
     public async Task AKindWithoutAHandlerIsNotOffered()
     {
         // The adapter cannot apply a kind the experiment registers no handler for, so the call does not offer it and

@@ -167,7 +167,7 @@ SHARED = [
 
 
 def _oracle_tests():
-    """The C# tests check_dotnet selects: 590 written by hand (5 of them
+    """The C# tests check_dotnet selects: 591 written by hand (5 of them
     A2AWireTests, 5 McpWireTests, 27 HarnessTests and 7 SearchComparisonTests)
     or read from the other
     vector files, plus A2AWireTests' case per A2A request, McpWireTests' case per
@@ -178,7 +178,7 @@ def _oracle_tests():
     a2a = json.loads((ROOT / "conformance/a2a-wire.json").read_bytes())["cases"]
     mcp = json.loads((ROOT / "conformance/mcp-wire.json").read_bytes())["cases"]
     return (
-        590
+        591
         + len(a2a)
         + len(mcp)
         + len(cases)
@@ -699,6 +699,16 @@ def check():
             "(f.operation, f.agent, f.invocation, f.ms, f.value) for f in faults",
         ),
         ("reporting.py", "if design(before) != design(after):", "if False:"),
+        (
+            "exploration.py",
+            "if len(interventions or {}) > MAX_KINDS:",
+            "if len(interventions or {}) > MAX_KINDS + 1:",
+        ),
+        (
+            "model.py",
+            "        for name in sorted(custom):\n            label(name)\n",
+            "",
+        ),
         (
             "reporting.py",
             'for evidence in ("run.json", "pool.json", "explore.json"):',
@@ -1502,6 +1512,11 @@ def check_dotnet():
             "if (item.Actor != scope.Item4) continue;",
         ),
         ("Trial.cs", "else if (receipt.Committed)", "else if (!receipt.Committed)"),
+        (
+            "Exploration.cs",
+            "if (handlers.Count > MaxKinds)",
+            "if (handlers.Count > MaxKinds + 1)",
+        ),
         ("Runner.cs", "value <= check.Limit", "value < check.Limit"),
         (
             "RefundScenario.cs",
@@ -2544,6 +2559,12 @@ TYPESCRIPT = [
         "stopping || (stopFile !== null && existsSync(stopFile) && false)",
     ),
     ("engine.ts", "    this.starting += works.length;\n", ""),
+    (
+        "exploration.ts",
+        "if (keys(options.interventions).length > MAX_KINDS) {",
+        "if (keys(options.interventions).length > MAX_KINDS + 1) {",
+    ),
+    ("model.ts", "    for (const kind of [...custom].sort()) label(kind);\n", ""),
     (
         "cli.ts",
         'if (values.get("--stop-file") === "") {',

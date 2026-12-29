@@ -869,6 +869,8 @@ class Experiment:
         put two effects in one later phase of one call is refused."""
         if custom & BUILT_INS:
             raise ValueError("Custom interventions cannot override built-in effects")
+        for name in sorted(custom):
+            label(name)
         declared = dict(phases or {})
         for kind, phase in declared.items():
             if kind not in custom:

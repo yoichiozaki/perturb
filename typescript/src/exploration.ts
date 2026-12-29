@@ -36,6 +36,7 @@ import {
 
 export const MAX_DEPTH = 16;
 export const MAX_BUDGET = 10000;
+const MAX_KINDS = 64;
 // Signals every boundary can raise; the definition's own effects follow them.
 const SIGNALS: readonly string[] = ["fail", "timeout", "response_loss"];
 /** A search enumerates fault schedules and judges each by its arms; it does not sample a failure rate (ADR 0027). */
@@ -759,6 +760,9 @@ export async function explore(plan: Experiment, scenario: Scenario, options: Exp
   const budget = bounded("budget", options.budget ?? 256, MAX_BUDGET);
   if (plan.sampling === "independent") throw new ValidationError(SAMPLED);
   if (plan.profile !== null) throw new ValidationError(PROFILED);
+  if (keys(options.interventions).length > MAX_KINDS) {
+    throw new ValidationError(`A search registers at most ${MAX_KINDS} custom kinds, the most its record lists`);
+  }
   const variant = options.variant ?? "custom";
   const stop = options.stop ?? ((): boolean => false);
   const operations: ReadonlyMap<string, Capability> =
