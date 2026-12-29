@@ -313,3 +313,30 @@ def test_assurance_rejects_out_of_range_basis_points(bound, confidence):
 def test_confidence_without_a_bound_is_refused():
     with pytest.raises(ValueError, match="bound"):
         pool([record(set(), 3)], confidence=9900)
+
+
+def test_treatments_that_differ_only_in_facts_or_decisions_are_distinct():
+    from perturb.obligations import Decision, Fact
+
+    def row(n, facts, decisions):
+        return (
+            Trial(n, "control", "Passed", (), {}, ()),
+            Trial(n, "treatment", "Passed", (), {}, INJECTED, None, facts, decisions),
+        )
+
+    def of(*rows):
+        design = replace(PLAN, trials=len(rows))
+        flat = tuple(t for pair in rows for t in pair)
+        return Run("demo", "demo", "x", flat, design, {})
+
+    ok = Decision(True, "ok")
+    varied = of(
+        row(1, (Fact("hold", subject=1),), (ok,)),
+        row(2, (Fact("hold", subject=2),), (ok,)),
+        row(3, (Fact("hold", subject=2),), (Decision(True, "ok", 1),)),
+    )
+    assert pool([varied])["statistics"]["distinct"] == 3
+    # Negative control: the same facts and decisions are one pattern, which
+    # states no interval.
+    same = pool([of(row(1, (Fact("hold"),), (ok,)), row(2, (Fact("hold"),), (ok,)))])
+    assert (same["statistics"]["distinct"], same["statistics"]["wilson95"]) == (1, None)

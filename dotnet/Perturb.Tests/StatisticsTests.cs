@@ -109,6 +109,26 @@ public sealed class StatisticsTests : IDisposable
     }
 
     [Fact]
+    public void TreatmentsThatDifferOnlyInTheirFactsOrDecisionsAreDistinctPatterns()
+    {
+        Result Row(int n, Fact[] facts, Decision[] decisions) => new(n, "treatment", "Passed", [],
+            new Dictionary<string, int>(), [new TraceEvent(1, "inject", "response_loss", "agent", 1)])
+        { Facts = facts, Decisions = decisions };
+        Run Of(params Result[] rows) => new(Experiment.V3, "demo", "demo", "x",
+            [.. rows.SelectMany(r => new[] { new Result(r.Trial, "control", "Passed", [], new Dictionary<string, int>(), []), r })],
+            Design(rows.Length));
+        var ok = new Decision(true, "ok");
+        Assert.Equal(3, Statistics.Compute(Of(
+            Row(1, [new Fact("hold", Subject: 1)], [ok]),
+            Row(2, [new Fact("hold", Subject: 2)], [ok]),
+            Row(3, [new Fact("hold", Subject: 2)], [new Decision(true, "ok", 1)]))).Distinct);
+        // Negative control: the same facts and decisions are one pattern, which states no interval.
+        var same = Statistics.Compute(Of(Row(1, [new Fact("hold")], [ok]), Row(2, [new Fact("hold")], [ok])));
+        Assert.Equal(1, same.Distinct);
+        Assert.Null(same.Wilson95);
+    }
+
+    [Fact]
     public void PoolSumsRunsAndBoundsARareFailure()
     {
         var runs = Enumerable.Range(1, 5).Select(seed => Record([], 100, seed)).ToArray();

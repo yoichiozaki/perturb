@@ -12,8 +12,10 @@ import { after, describe, test } from "node:test";
 
 import {
   Check,
+  Decision,
   Event,
   Experiment,
+  Fact,
   Fault,
   Run,
   Trial,
@@ -340,6 +342,24 @@ describe("pools", () => {
     const right = [record([], 3, { seed: 5 }), record([], 3, { seed: 5 })];
     assert.deepEqual([comparison(left, right).paired.pairs, comparison(left, right).paired.before_only], [6, 1]);
     assert.equal(comparison(left, right.slice(0, 1)).paired.pairs, 3);
+  });
+
+  test("a treatment that differs only in its facts or decisions is a distinct pattern", () => {
+    const row = (trial: number, facts: Fact[], decisions: Decision[]): Trial[] => [
+      new Trial(trial, "control", "Passed", [], new Map(), []),
+      new Trial(trial, "treatment", "Passed", [], new Map(), INJECTED, undefined, facts, decisions),
+    ];
+    const ok = new Decision(true, "ok");
+    const of = (...rows: Trial[][]): Run => new Run("demo", "demo", "x", rows.flat(), plan(rows.length));
+    const varied = of(
+      row(1, [new Fact("hold", { subject: 1 })], [ok]),
+      row(2, [new Fact("hold", { subject: 2 })], [ok]),
+      row(3, [new Fact("hold", { subject: 2 })], [new Decision(true, "ok", 1)]),
+    );
+    assert.equal(statistics(varied).distinct, 3);
+    // Negative control: the same facts and decisions are one pattern, which states no interval.
+    const same = statistics(of(row(1, [new Fact("hold")], [ok]), row(2, [new Fact("hold")], [ok])));
+    assert.deepEqual([same.distinct, same.wilson95], [1, null]);
   });
 
   test("a treatment that differs only in its virtual time is a distinct pattern", () => {

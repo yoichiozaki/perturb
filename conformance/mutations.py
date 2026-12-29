@@ -167,7 +167,7 @@ SHARED = [
 
 
 def _oracle_tests():
-    """The C# tests check_dotnet selects: 591 written by hand (5 of them
+    """The C# tests check_dotnet selects: 592 written by hand (5 of them
     A2AWireTests, 5 McpWireTests, 27 HarnessTests and 7 SearchComparisonTests)
     or read from the other
     vector files, plus A2AWireTests' case per A2A request, McpWireTests' case per
@@ -178,7 +178,7 @@ def _oracle_tests():
     a2a = json.loads((ROOT / "conformance/a2a-wire.json").read_bytes())["cases"]
     mcp = json.loads((ROOT / "conformance/mcp-wire.json").read_bytes())["cases"]
     return (
-        591
+        592
         + len(a2a)
         + len(mcp)
         + len(cases)
@@ -728,6 +728,11 @@ def check():
             "engine.py",
             "    plan = Experiment.parse(plan.definition(), custom=custom)\n",
             "",
+        ),
+        (
+            "reporting.py",
+            "                r.issues,\n                r.facts,\n                r.decisions,\n",
+            "                r.issues,\n",
         ),
         *(python for _, python, _ in SHARED),
     ]
@@ -1526,6 +1531,11 @@ def check_dotnet():
             "Exploration.cs",
             "if (handlers.Count > MaxKinds)",
             "if (handlers.Count > MaxKinds + 1)",
+        ),
+        (
+            "Statistics.cs",
+            "r.Issues, r.Facts,\n                r.Decisions)",
+            "r.Issues, [], [])",
         ),
         ("Runner.cs", "value <= check.Limit", "value < check.Limit"),
         (
@@ -2584,6 +2594,11 @@ TYPESCRIPT = [
         "engine.ts",
         "  const plan = Experiment.parse(given.definition(), { custom });",
         "  const plan = given;",
+    ),
+    (
+        "report.ts",
+        "JSON.stringify([events, metrics, row.issues, facts, decisions])",
+        "JSON.stringify([events, metrics, row.issues, [], []])",
     ),
     (
         "cli.ts",

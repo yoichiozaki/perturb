@@ -137,7 +137,10 @@ export function wilson(failures: number, n: number): [number, number] {
   ];
 }
 
-/** What makes two evaluated treatments different, ignoring the trial number: every field of every event. */
+/**
+ * What makes two evaluated treatments different, ignoring the trial number: every field of every event, the metrics,
+ * the issues, and with declared facts every fact and decision.
+ */
 function signature(row: Trial): string {
   const metrics = [...row.metrics].sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0));
   const events = row.events.map((e) => [
@@ -152,7 +155,9 @@ function signature(row: Trial): string {
     e.gather,
     e.time,
   ]);
-  return JSON.stringify([events, metrics, row.issues]);
+  const facts = row.facts.map((f) => f.document());
+  const decisions = row.decisions.map((d) => d.document());
+  return JSON.stringify([events, metrics, row.issues, facts, decisions]);
 }
 
 /** The treatment statistics of runs of one design, summed. */

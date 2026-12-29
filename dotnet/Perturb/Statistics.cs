@@ -38,7 +38,8 @@ public sealed record Statistics(
         int n = evaluated.Length;
         int failed = evaluated.Count(r => r.Outcome == "Failed");
         int distinct = evaluated.Select(r => JsonSerializer.Serialize(
-            new Signature(r.Events, [.. r.Metrics.OrderBy(m => m.Key, StringComparer.Ordinal)], r.Issues),
+            new Signature(r.Events, [.. r.Metrics.OrderBy(m => m.Key, StringComparer.Ordinal)], r.Issues, r.Facts,
+                r.Decisions),
             Json.Contract<Signature>())).Distinct().Count();
         return new(planned, treated.Length, planned - treated.Length, n, failed, treated.Length - n, distinct,
             n == 0 ? null : (double)failed / n, Interval(runs, distinct, n) ? Array.AsReadOnly(Wilson(failed, n)) : null);
@@ -64,9 +65,10 @@ public sealed record Statistics(
 
     internal static readonly JsonSerializerOptions Json = new JsonSerializerOptions().Generated();
 
-    // What makes two evaluated treatments different, ignoring the trial number.
+    // What makes two evaluated treatments different, ignoring the trial number: with declared facts, also every fact
+    // and decision.
     internal sealed record Signature(IReadOnlyList<TraceEvent> Events, IReadOnlyList<KeyValuePair<string, int>> Metrics,
-        IReadOnlyList<string> Issues);
+        IReadOnlyList<string> Issues, IReadOnlyList<Fact> Facts, IReadOnlyList<Decision> Decisions);
 }
 
 /// <summary>

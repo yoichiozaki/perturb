@@ -1365,7 +1365,16 @@ def _statistics(runs: Sequence[Run]) -> Statistics:
     n = len(complete)
     failures = sum(r.outcome == "Failed" for r in complete)
     distinct = len(
-        {(r.events, tuple(sorted(r.metrics.items())), r.issues) for r in complete}
+        {
+            (
+                r.events,
+                tuple(sorted(r.metrics.items())),
+                r.issues,
+                r.facts,
+                r.decisions,
+            )
+            for r in complete
+        }
     )
     return {
         "planned": planned,
