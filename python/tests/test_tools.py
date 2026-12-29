@@ -154,6 +154,87 @@ def test_synchronous_tools_and_raising_fixtures_fail_closed():
     ]
 
 
+@pytest.mark.parametrize("kind", ["fail", "timeout"])
+@pytest.mark.parametrize("with_fixture", [False, True])
+def test_a_bad_argument_is_observed_with_and_without_a_fixture(kind, with_fixture):
+    observed = []
+    fixture_calls = []
+
+    async def status(order_id: str) -> str:
+        return order_id
+
+    async def scenario(session):
+        fixtures = {"status": lambda label, args: fixture_calls.append(args)}
+        (wrapped,) = instrument(
+            session, [status], fixtures=fixtures if with_fixture else None
+        )
+        try:
+            await wrapped(wrong=1)
+        except (TypeError, Injected) as error:
+            observed.append(error)
+        return {"done": 1}
+
+    plan = Experiment(
+        "tools",
+        "tools",
+        "Observe a bad call.",
+        (Fault("status", kind),),
+        (Check("min", "done", 1),),
+    )
+    rows = asyncio.run(
+        run(plan, scenario, target="tools", operations={"status": "read"})
+    ).results
+    assert [row.outcome for row in rows] == ["Passed", "Passed"]
+    assert isinstance(observed[0], TypeError)
+    with pytest.raises(TypeError) as direct:
+        status(wrong=1)
+    assert str(observed[0]) == str(direct.value)
+    assert isinstance(observed[1], Injected) and observed[1].kind == kind
+    assert [[(event.kind, event.name) for event in row.events] for row in rows] == [
+        [("call", "status")],
+        [("call", "status"), ("inject", kind)],
+    ]
+    assert fixture_calls == []
+
+
+def test_a_bad_argument_on_replacement_raises_the_tool_error():
+    observed = []
+    fixture_calls = []
+
+    async def status(order_id: str) -> str:
+        return order_id
+
+    async def scenario(session):
+        (wrapped,) = instrument(
+            session,
+            [status],
+            fixtures={"status": lambda label, args: fixture_calls.append(args)},
+        )
+        try:
+            await wrapped(wrong=1)
+        except TypeError as error:
+            observed.append(str(error))
+        return {"done": 1}
+
+    plan = Experiment(
+        "tools",
+        "tools",
+        "Observe a bad replacement.",
+        (Fault("status", "replace", value="stale"),),
+        (Check("min", "done", 1),),
+    )
+    rows = asyncio.run(
+        run(plan, scenario, target="tools", operations={"status": "read"})
+    ).results
+    assert [row.outcome for row in rows] == ["Passed", "Passed"]
+    assert len(observed) == 2 and observed[0] == observed[1]
+    assert [[(event.kind, event.name) for event in row.events] for row in rows] == [
+        [("call", "status")],
+        [("call", "status"), ("inject", "replace")],
+    ]
+    assert fixture_calls == []
+
+
 class Gateway(Exception):
     """The payment gateway answered 502."""
 

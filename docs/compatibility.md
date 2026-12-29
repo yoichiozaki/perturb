@@ -10,6 +10,8 @@ The `perturb-agents` wheel and the `Perturb`, `Perturb.Cli` and `Perturb.Extensi
 
 `conformance/fitness.py` compares the exported API of both SDKs and all adapters with the snapshot on every build, so an unintended change fails CI. The snapshot covers declarations, not every runtime behavior; the conformance vectors and the [compatibility corpus](#compatibility-corpus) cover behavior.
 
+The Python plain-tool adapter now observes calls with invalid arguments even when a read fixture is configured. Such calls can receive injected faults instead of escaping before observation; existing definitions, record shapes and public signatures are unchanged.
+
 ## Contract versions
 
 The wire format has its own version, separate from the package version:

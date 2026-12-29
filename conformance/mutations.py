@@ -907,6 +907,20 @@ def check():
             "    except Exception:\n        return None\n",
             "    except Exception:\n        return False\n",
         ),
+        # A bad tool call must reach the session even when a fixture is present (#60).
+        (
+            "adapters/tools.py",
+            '        if kind == "read":\n            replacement = None\n',
+            '        if kind == "read":\n'
+            "            if fixture is not None:\n"
+            "                signature.bind(*args, **kwargs)\n"
+            "            replacement = None\n",
+        ),
+        (
+            "adapters/tools.py",
+            "            if bad_arguments:\n                return await invoke()\n",
+            "            if bad_arguments:\n                return None\n",
+        ),
         # A refused label or work on an ended session latches (#52).
         (
             "engine.py",
