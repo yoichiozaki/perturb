@@ -746,6 +746,8 @@ class Session:
         self._events: list[Event] = []
         self._closed = False
         self._aborted = False
+        # A cancelled request left its call owing an injection (#48).
+        self._interrupted = False
         self._failure: BaseException | None = None
         self._lock = asyncio.Lock()
         self._executing: ContextVar[int] = ContextVar("dispatch", default=0)
@@ -913,6 +915,28 @@ class Session:
         if self._aborted or _killed() or self._stop():
             self._halt()
             raise ExperimentStopped
+        if self._interrupted:
+            raise self._fail(
+                RuntimeError(
+                    "A cancelled request ended the arm; it records no more work"
+                )
+            )
+
+    def _interrupt(self) -> None:
+        """A request was cancelled while its call still owed an injection: a
+        selected rule not yet recorded, a custom handler that had not answered,
+        or a failure or replacement that a deferral held (#48). The record
+        cannot show what the call did, so the arm ends as Infrastructure Error
+        and records no more work. A cancellation of the arm itself, by its
+        stop, deadline or caller or when it ends, is not one."""
+        if not (self._aborted or self._closed):
+            self._interrupted = True
+            self._fail(
+                RuntimeError(
+                    "A request was cancelled before its call recorded its "
+                    "selected injections"
+                )
+            )
 
     def _close(self) -> tuple[Event, ...]:
         self._closed = True
@@ -1194,14 +1218,19 @@ class Session:
         self._lock.release()
         held[0] = False
         start = len(self._events)
-        await member[0].wait(member[1], "deferred")
-        await self._lock.acquire()
+        try:
+            await member[0].wait(member[1], "deferred")
+            await self._lock.acquire()
+        finally:
+            # A cancelled request ends its call here, as the deferral has held
+            # it so far (#48).
+            if any(
+                e.kind not in ("note", "outage", "release")
+                for e in self._events[start:]
+            ):
+                for index in deferrals:
+                    self._exposed(index, "applied")
         held[0] = True
-        if any(
-            e.kind not in ("note", "outage", "release") for e in self._events[start:]
-        ):
-            for index in deferrals:
-                self._exposed(index, "applied")
         self._guard()
 
     async def _admitted(
@@ -1239,73 +1268,90 @@ class Session:
             # A deferral waits after every injection of the call, right before
             # the call ends: its action, its replacement or its injected failure.
             deferrals: list[int] = []
-            for idx, f in rules:
-                if f.kind == "response_loss":
-                    continue
-                self._schedule.hits[idx] += 1
-                custom = f.kind != "defer" and f.kind in self._interventions
-                # A custom effect ends the call unless its handler says continue.
-                # A deferral changes nothing until another call goes first; a
-                # custom effect is unknown until it fails or an adapter reports.
-                self._emit(
-                    "inject",
-                    f.kind,
-                    agent,
-                    idx + 1,
-                    call,
-                    f.kind not in ("delay", "defer"),
-                    "ineffective"
-                    if f.kind == "defer"
-                    else "unknown"
-                    if custom
-                    else "applied",
-                )
-                injection = len(self._events) - 1
-                if f.kind == "defer":
-                    deferrals.append(injection)
-                elif custom:
-                    context = FaultContext(
-                        f, self._trial, idx + 1, self._schedule.calls, agent, call
+            # Whether a cancelled request would leave the call owing an
+            # injection (#48).
+            owed = False
+            try:
+                for position, (idx, f) in enumerate(rules):
+                    if f.kind == "response_loss":
+                        continue
+                    later = any(
+                        g.kind != "response_loss" for _, g in rules[position + 1 :]
                     )
-                    try:
-                        effect = await self._interventions[f.kind](context)
-                    except Exception as exc:
-                        self._fail(exc)
-                        raise
-                    if effect == "fail":
-                        self._exposed(injection, "applied")
+                    self._schedule.hits[idx] += 1
+                    custom = f.kind != "defer" and f.kind in self._interventions
+                    # A custom effect ends the call unless its handler says
+                    # continue. A deferral changes nothing until another call
+                    # goes first; a custom effect is unknown until it fails or
+                    # an adapter reports.
+                    self._emit(
+                        "inject",
+                        f.kind,
+                        agent,
+                        idx + 1,
+                        call,
+                        f.kind not in ("delay", "defer"),
+                        "ineffective"
+                        if f.kind == "defer"
+                        else "unknown"
+                        if custom
+                        else "applied",
+                    )
+                    injection = len(self._events) - 1
+                    if f.kind == "defer":
+                        deferrals.append(injection)
+                    elif custom:
+                        context = FaultContext(
+                            f, self._trial, idx + 1, self._schedule.calls, agent, call
+                        )
+                        owed = True
+                        try:
+                            effect = await self._interventions[f.kind](context)
+                        except Exception as exc:
+                            self._fail(exc)
+                            raise
+                        if effect == "fail":
+                            self._exposed(injection, "applied")
+                            await self._defer(member, held, deferrals)
+                            raise self._signal(f.kind)
+                        if effect != "continue":
+                            raise self._fail(
+                                ValueError(
+                                    f"The handler for {f.kind!r} must return "
+                                    f"'continue' or 'fail', not {effect!r}"
+                                )
+                            )
+                        if self._schedule.at_commit:
+                            self._events[injection] = replace(
+                                self._events[injection], stop=False
+                            )
+                        self._open[(call, idx + 1)] = injection
+                    elif f.ms is not None:
+                        self._advance(f.ms)
+                        owed = later
+                        await asyncio.sleep(0 if self._plan.timed else f.ms / 1000)
+                    elif f.value is not None:
+                        owed = True
+                        await self._defer(member, held, deferrals)
+                        if replacement is None:
+                            return f.value
+                        try:
+                            return replacement(f.value)
+                        except Exception as exc:
+                            self._fail(exc)
+                            raise
+                    else:
+                        owed = True
                         await self._defer(member, held, deferrals)
                         raise self._signal(f.kind)
-                    if effect != "continue":
-                        raise self._fail(
-                            ValueError(
-                                f"The handler for {f.kind!r} must return "
-                                f"'continue' or 'fail', not {effect!r}"
-                            )
-                        )
-                    if self._schedule.at_commit:
-                        self._events[injection] = replace(
-                            self._events[injection], stop=False
-                        )
-                    self._open[(call, idx + 1)] = injection
-                elif f.ms is not None:
-                    self._advance(f.ms)
-                    await asyncio.sleep(0 if self._plan.timed else f.ms / 1000)
-                elif f.value is not None:
+                    self._guard()
+                owed = False
+                if deferrals:
                     await self._defer(member, held, deferrals)
-                    if replacement is None:
-                        return f.value
-                    try:
-                        return replacement(f.value)
-                    except Exception as exc:
-                        self._fail(exc)
-                        raise
-                else:
-                    await self._defer(member, held, deferrals)
-                    raise self._signal(f.kind)
-                self._guard()
-            if deferrals:
-                await self._defer(member, held, deferrals)
+            except asyncio.CancelledError:
+                if owed:
+                    self._interrupt()
+                raise
             result = await action()
             if capability == "write":
                 if (

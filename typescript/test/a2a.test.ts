@@ -1329,3 +1329,28 @@ for (const kind of ["task_failed", "task_failed_after_commit"]) {
     assert.deepStrictEqual([control?.outcome, treated?.outcome], ["Passed", "Passed"]);
   });
 }
+
+test("an aborted message is neither sent nor answered by an injected failed task (#48)", async () => {
+  const sent: unknown[] = [];
+  const signal = AbortSignal.abort();
+  const message = { jsonrpc: "2.0", id: 1, method: "SendMessage", params: { message: { messageId: "m-1" } } };
+  const [, treated] = (
+    await execute(plan([{ operation: "notify", kind: "task_failed" }], "perturb.dev/v3alpha1"), async (session) => {
+      const send = wireFetch(
+        session,
+        async (input) => {
+          sent.push(input);
+          return Response.json({ jsonrpc: "2.0", id: 1, result: {} });
+        },
+        { agents: { "http://agents.test/notify": "notify" } },
+      );
+      await assert.rejects(
+        send("http://agents.test/notify", { method: "POST", body: JSON.stringify(message), signal }),
+        (e) => e === signal.reason,
+      );
+      return { done: 1 };
+    })
+  ).results;
+  assert.deepStrictEqual(sent, []);
+  assert.deepStrictEqual(treated?.events, []);
+});

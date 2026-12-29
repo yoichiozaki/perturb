@@ -167,7 +167,7 @@ SHARED = [
 
 
 def _oracle_tests():
-    """The C# tests check_dotnet selects: 637 written by hand (5 of them
+    """The C# tests check_dotnet selects: 647 written by hand (5 of them
     A2AWireTests, 5 McpWireTests, 33 HarnessTests, 13 SearchComparisonTests
     and 2 EscapeTests) or read from the other vector files, plus A2AWireTests'
     case per A2A request, McpWireTests' case per MCP request, and ScriptTests'
@@ -178,7 +178,7 @@ def _oracle_tests():
     a2a = json.loads((ROOT / "conformance/a2a-wire.json").read_bytes())["cases"]
     mcp = json.loads((ROOT / "conformance/mcp-wire.json").read_bytes())["cases"]
     return (
-        637
+        647
         + len(a2a)
         + len(mcp)
         + len(cases)
@@ -949,6 +949,24 @@ def check():
             "            },\n            controls=True,\n        ).results",
             "            },\n        ).results",
         ),
+        # A request cancelled while its call owes an injection ends its arm (#48).
+        (
+            "engine.py",
+            "if owed:\n                    self._interrupt()",
+            "if owed:\n                    pass",
+        ),
+        (
+            "engine.py",
+            "        if self._interrupted:\n            raise self._fail(",
+            "        if self._interrupted and self._closed:\n            raise self._fail(",
+        ),
+        ("engine.py", "owed = later", "owed = later and False"),
+        (
+            "engine.py",
+            "        finally:\n            # A cancelled request ends its call here, as the deferral has held\n",
+            "        except BaseException:\n            raise\n        else:\n"
+            "            # A cancelled request ends its call here, as the deferral has held\n",
+        ),
         *(python for _, python, _ in SHARED),
     ]
     tests = [
@@ -972,6 +990,7 @@ def check():
             "escapes",
             "tools",
             "latched",
+            "cancellation",
         )
     ]
 
@@ -2902,6 +2921,23 @@ def check_dotnet():
             'JsonElement.Parse("{}")), controls: true).Results',
             'JsonElement.Parse("{}"))).Results',
         ),
+        # A request cancelled while its call owes an injection ends its arm (#48).
+        (
+            "Trial.cs",
+            "                    Interrupt();\n                    throw;",
+            "                    if (completed) Interrupt();\n                    throw;",
+        ),
+        (
+            "Trial.cs",
+            "if (interrupted) throw Fail(",
+            "if (interrupted && completed) throw Fail(",
+        ),
+        ("Trial.cs", "owed = later;", "owed = later && false;"),
+        (
+            "Trial.cs",
+            "held it so far (#48).\n                    lock (events)\n                        if (events",
+            "held it so far (#48).\n                    lock (events)\n                        if (held && events",
+        ),
         *(dotnet for _, _, dotnet in SHARED),
     ]
 
@@ -2925,6 +2961,7 @@ def check_dotnet():
                 "conformance/mcp-wire.json",
                 "conformance/escapes.json",
                 "conformance/latched.json",
+                "conformance/cancellation.json",
                 "experiments/refund.json",
                 "python/perturb/report.html",
                 "python/perturb/explore.html",
@@ -2976,7 +3013,7 @@ def check_dotnet():
                         "-c",
                         "Release",
                         "--filter",
-                        "FullyQualifiedName~RefundReconcilesAnActualLostAcknowledgement|FullyQualifiedName~WrongPredicateFailsOnlySupportAndQueueDriftFailsOnlyPair|FullyQualifiedName~GlobalApprovalAndOnePostingCannotDistinguishWrongSubject|FullyQualifiedName~AttemptTests|FullyQualifiedName~PhaseTests|FullyQualifiedName~PortTests|FullyQualifiedName~BoundaryTests|FullyQualifiedName~FactsTests|FullyQualifiedName~SamplingTests|FullyQualifiedName~OutageTests|FullyQualifiedName~ProfileTests|FullyQualifiedName~StatisticsTests|FullyQualifiedName~ScriptTests|FullyQualifiedName~A2AWireTests|FullyQualifiedName~McpWireTests|FullyQualifiedName~Perturb.Tests.HarnessTests|FullyQualifiedName~SearchComparisonTests|FullyQualifiedName~EscapeTests|FullyQualifiedName~LatchedTests",
+                        "FullyQualifiedName~RefundReconcilesAnActualLostAcknowledgement|FullyQualifiedName~WrongPredicateFailsOnlySupportAndQueueDriftFailsOnlyPair|FullyQualifiedName~GlobalApprovalAndOnePostingCannotDistinguishWrongSubject|FullyQualifiedName~AttemptTests|FullyQualifiedName~PhaseTests|FullyQualifiedName~PortTests|FullyQualifiedName~BoundaryTests|FullyQualifiedName~FactsTests|FullyQualifiedName~SamplingTests|FullyQualifiedName~OutageTests|FullyQualifiedName~ProfileTests|FullyQualifiedName~StatisticsTests|FullyQualifiedName~ScriptTests|FullyQualifiedName~A2AWireTests|FullyQualifiedName~McpWireTests|FullyQualifiedName~Perturb.Tests.HarnessTests|FullyQualifiedName~SearchComparisonTests|FullyQualifiedName~EscapeTests|FullyQualifiedName~LatchedTests|FullyQualifiedName~CancellationTests",
                         "--logger",
                         "trx;LogFileName=oracle.trx",
                         "--results-directory",
@@ -5615,6 +5652,70 @@ TYPESCRIPT = [
         "reader.ts",
         "rowsOf(plan, variant, first, plan, true)",
         "rowsOf(plan, variant, first, plan)",
+    ),
+    # A request cancelled while its call owes an injection ends its arm, the
+    # arm joins the work it cancels, and the request's own signal reaches the
+    # port (#48).
+    (
+        "engine.ts",
+        " && error === request.reason) this.interrupt();",
+        " && error !== request.reason) this.interrupt();",
+    ),
+    (
+        "engine.ts",
+        "if (this.interrupted) throw",
+        "if (this.interrupted && this.closed) throw",
+    ),
+    ("engine.ts", "owed = later;", "owed = later && false;"),
+    (
+        "engine.ts",
+        "held it so far (#48).\n      if (\n        this.events",
+        "held it so far (#48).\n      if (\n        held.value &&\n        this.events",
+    ),
+    (
+        "engine.ts",
+        "effect = await abortable(Promise.resolve(handler(context)), request);",
+        "effect = await abortable(Promise.resolve(handler(context)), null);",
+    ),
+    (
+        "engine.ts",
+        "else await sleep(f.ms, this.signal, request);",
+        "else await sleep(f.ms, this.signal);",
+    ),
+    (
+        "engine.ts",
+        "      await Promise.allSettled([...pendingChildren, ...pendingMembers].map((t) => t.promise));",
+        "      void Promise.allSettled([...pendingChildren, ...pendingMembers].map((t) => t.promise));",
+    ),
+    (
+        "engine.ts",
+        "        caller?.throwIfAborted();\n        return finished();",
+        "        return finished();",
+    ),
+    (
+        "engine.ts",
+        "  caller?.throwIfAborted();\n  return finished();",
+        "  return finished();",
+    ),
+    (
+        "fetch.ts",
+        "          signal,\n        });",
+        "          signal: null,\n        });",
+    ),
+    (
+        "fetch.ts",
+        "if (signal?.aborted !== true) this.noteError();",
+        "if (signal?.aborted !== true || signal.aborted) this.noteError();",
+    ),
+    (
+        "mcp.ts",
+        "      signal: init?.signal ?? (input instanceof Request ? input.signal : null),",
+        "      signal: null,",
+    ),
+    (
+        "a2a.ts",
+        "      signal: init?.signal ?? (input instanceof Request ? input.signal : null),",
+        "      signal: null,",
     ),
 ]
 

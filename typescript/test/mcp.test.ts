@@ -849,3 +849,33 @@ test("a client of the official MCP SDK cannot run a write twice after session_lo
   assert.equal(log.filter(([, method]) => method === "tools/call").length, 2);
   assert.equal(log.filter(([method]) => method === "DELETE").length, 1);
 });
+
+test("an aborted request is neither sent nor answered by an injected replacement (#48)", async () => {
+  const sent: unknown[] = [];
+  const signal = AbortSignal.abort();
+  const lookup = { jsonrpc: "2.0", id: 1, method: "tools/call", params: { name: "lookup", arguments: {} } };
+  const [, treated] = (
+    await run(
+      plan([{ operation: "lookup", kind: "replace", value: "cached" }], "perturb.dev/v3alpha1"),
+      async (session) => {
+        const send = wireFetch(session, async (input) => {
+          sent.push(input);
+          return Response.json({ jsonrpc: "2.0", id: 1, result: {} });
+        });
+        await assert.rejects(
+          send("http://tools.test/mcp", {
+            method: "POST",
+            headers: { "content-type": "application/json" },
+            body: JSON.stringify(lookup),
+            signal,
+          }),
+          (e) => e === signal.reason,
+        );
+        return { done: 1 };
+      },
+      { target: "adapters", operations: { lookup: "read" } },
+    )
+  ).results;
+  assert.deepStrictEqual(sent, []);
+  assert.deepStrictEqual(treated?.events, []);
+});

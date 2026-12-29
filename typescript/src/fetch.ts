@@ -329,6 +329,8 @@ class FaultFetch {
 
   async send(input: string | URL | Request, init: RequestInit | undefined): Promise<Response> {
     const flight = new Flight(this.operation, api(input), this.proposal);
+    // The request's own signal: an aborted request is neither sent nor answered by an injection (#48).
+    const signal = signalOf(input, init);
     if (this.proposal !== null) {
       try {
         let payload: Uint8Array;
@@ -346,6 +348,7 @@ class FaultFetch {
         response = await this.port.call(this.operation, () => this.forward(input, sent), {
           agent: this.agent,
           offers: flight.proposal !== null ? NONE : flight.api === null ? OFFERS : MODEL_OFFERS,
+          signal,
         });
       } catch (error) {
         // A later rule or the real exchange ended the call first. An abort or a
@@ -355,12 +358,12 @@ class FaultFetch {
         throw error;
       }
       if (flight.effect === "cut") {
-        const cut = await this.cut(response);
+        const cut = await this.cut(response, signal);
         this.expose(flight, true);
         return cut;
       }
       if (flight.effect !== null && (flight.effect === SWAP || REWRITES.has(flight.effect))) {
-        const [rewritten, changed] = await this.rewrite(response, flight);
+        const [rewritten, changed] = await this.rewrite(response, flight, signal);
         this.expose(flight, changed);
         return rewritten;
       }
@@ -391,18 +394,19 @@ class FaultFetch {
     flight.injections.length = 0;
   }
 
-  private async body(response: Response): Promise<Uint8Array> {
+  /** The whole body; a read that the request's own abort ended is no failure of the provider. */
+  private async body(response: Response, signal: AbortSignal | null): Promise<Uint8Array> {
     try {
       return new Uint8Array(await response.arrayBuffer());
     } catch (error) {
-      this.noteError();
+      if (signal?.aborted !== true) this.noteError();
       throw error;
     }
   }
 
   /** The real response, whose body stops halfway with a dropped connection. */
-  private async cut(response: Response): Promise<Response> {
-    const body = await this.body(response);
+  private async cut(response: Response, signal: AbortSignal | null): Promise<Response> {
+    const body = await this.body(response, signal);
     const lost = (): TypeError =>
       new TypeError("Perturb cut the response body: the connection closed early");
     if (BODILESS.has(response.status)) throw lost();
@@ -430,7 +434,7 @@ class FaultFetch {
    * The real response, rewritten by the flight's fault, and whether the
    * rewrite changed what the client parses. A real error passes unchanged.
    */
-  private async rewrite(response: Response, flight: Flight): Promise<[Response, boolean]> {
+  private async rewrite(response: Response, flight: Flight, signal: AbortSignal | null): Promise<[Response, boolean]> {
     if (response.status < 200 || response.status >= 300 || flight.api === null) {
       if (flight.proposal !== null) {
         try {
@@ -442,7 +446,7 @@ class FaultFetch {
       }
       return [response, false];
     }
-    const real = await this.body(response);
+    const real = await this.body(response, signal);
     const media = response.headers.get("content-type") ?? "";
     let body: Uint8Array;
     let changed: boolean;
@@ -486,10 +490,14 @@ function injected(kind: string): Response {
   );
 }
 
+/** The request's own signal, if any. */
+function signalOf(input: string | URL | Request, init: RequestInit | undefined): AbortSignal | null {
+  return init?.signal ?? (input instanceof Request ? input.signal : null);
+}
+
 /** Whether the request's own signal aborted it. */
 function aborted(input: string | URL | Request, init: RequestInit | undefined): boolean {
-  const signal = init?.signal ?? (input instanceof Request ? input.signal : null);
-  return signal?.aborted === true;
+  return signalOf(input, init)?.aborted === true;
 }
 
 /** The model API a request calls, by its path, or null. */

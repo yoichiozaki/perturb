@@ -572,7 +572,12 @@ class Wire {
       call.sent = true;
       return response;
     };
-    const options = { agent: this.agent, offers: OFFERS };
+    // The request's own signal: an aborted request is neither sent nor answered by an injection (#48).
+    const options = {
+      agent: this.agent,
+      offers: OFFERS,
+      signal: init?.signal ?? (input instanceof Request ? input.signal : null),
+    };
     const capability = this.port.operations.get(name) as Capability;
     if (capability === "write") {
       const probe = this.commits.get(name) as Probe;

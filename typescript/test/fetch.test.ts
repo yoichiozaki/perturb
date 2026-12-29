@@ -1844,3 +1844,127 @@ test("the proposal swap writes a JSON answer's numbers back as Python does", asy
       '[{"id": "call_1", "type": "function", "function": {"name": "issue_refund", "arguments": "{\\"order_id\\":\\"B\\",\\"amount_cents\\":3500}"}}]}}]}')),
   );
 });
+// An aborted request is neither sent nor answered by an injection (#48).
+
+function cancelPlan(faults: readonly object[]): Experiment {
+  return Experiment.parse(
+    {
+      apiVersion: "perturb.dev/v3alpha1",
+      name: "cancel-fetch",
+      target: "cancel",
+      hypothesis: "An aborted request is neither sent nor answered by an injection.",
+      trials: 1,
+      seed: 0,
+      faults: faults.map((f) => ({ operation: "model", ...f })),
+      checks: [{ kind: "min", metric: "done", limit: 1 }],
+    },
+    { custom: new Set(Object.keys(INTERVENTIONS)) },
+  );
+}
+
+function cancelSpy(sent: unknown[]): typeof fetch {
+  return async (input) => {
+    sent.push(input);
+    return Response.json({ choices: [] });
+  };
+}
+
+const COMPLETIONS = "https://offline.invalid/v1/chat/completions";
+
+test("an aborted request is neither sent nor answered by an injected failure", async () => {
+  const sent: unknown[] = [];
+  const signal = AbortSignal.abort();
+  const result = await run(
+    cancelPlan([{ kind: "fail" }]),
+    async (s) => {
+      const send = faultFetch(s, cancelSpy(sent));
+      await assert.rejects(send(COMPLETIONS, { method: "POST", body: "{}", signal }), (e) => e === signal.reason);
+      await assert.rejects(send(new Request(COMPLETIONS, { method: "POST", body: "{}", signal })), (e) => e === signal.reason);
+      return { done: 1 };
+    },
+    { target: "cancel", operations: { model: "call" }, interventions: INTERVENTIONS },
+  );
+  assert.deepStrictEqual(sent, []);
+  assert.deepStrictEqual(result.results.flatMap((r) => r.events), []);
+});
+
+test("a request whose signal aborts in a delay rejects with its reason and records the delay", async () => {
+  const sent: unknown[] = [];
+  const started = performance.now();
+  const result = await run(
+    cancelPlan([{ kind: "delay", ms: 10000 }]),
+    async (s) => {
+      const send = faultFetch(s, cancelSpy(sent));
+      const request = send(COMPLETIONS, { method: "POST", body: "{}", signal: AbortSignal.timeout(50) });
+      if (s.treatment) await assert.rejects(request, { name: "TimeoutError" });
+      else await request;
+      return { done: 1 };
+    },
+    { target: "cancel", operations: { model: "call" }, interventions: INTERVENTIONS },
+  );
+  assert.ok(performance.now() - started < 5000);
+  assert.deepStrictEqual(
+    result.results.map((r) => r.outcome),
+    ["Passed", "Passed"],
+  );
+  assert.deepStrictEqual(
+    result.results.at(-1)?.events.map((e) => [e.kind, e.name, e.exposure]),
+    [
+      ["call", "model", null],
+      ["inject", "delay", "applied"],
+    ],
+  );
+  // Only the control sent its request.
+  assert.equal(sent.length, 1);
+});
+
+test("an injected timeout answers a request whose signal never aborted", async () => {
+  const result = await run(
+    cancelPlan([{ kind: "timeout" }]),
+    async (s) => {
+      const send = faultFetch(s, cancelSpy([]));
+      const request = send(COMPLETIONS, { method: "POST", body: "{}", signal: new AbortController().signal });
+      if (s.treatment) await assert.rejects(request, /Perturb injected a read timeout/);
+      else await request;
+      return { done: 1 };
+    },
+    { target: "cancel", operations: { model: "call" }, interventions: INTERVENTIONS },
+  );
+  assert.deepStrictEqual(
+    result.results.map((r) => r.outcome),
+    ["Passed", "Passed"],
+  );
+});
+
+test("a body read that the request's own abort ends records no provider error", async () => {
+  const result = await run(
+    cancelPlan([{ kind: "truncate" }]),
+    async (s) => {
+      const controller = new AbortController();
+      const inner: typeof fetch = async () =>
+        new Response(
+          new ReadableStream<Uint8Array>({
+            start(stream) {
+              stream.enqueue(new TextEncoder().encode('{"choices":'));
+              controller.signal.addEventListener("abort", () => stream.error(controller.signal.reason));
+            },
+          }),
+          { headers: { "content-type": "application/json" } },
+        );
+      const send = faultFetch(s, inner, { errorNote: "provider-error" });
+      const request = send(COMPLETIONS, { method: "POST", body: "{}", signal: controller.signal });
+      setTimeout(() => controller.abort(), 20);
+      if (s.treatment) await assert.rejects(request, { name: "AbortError" });
+      else await (await request).body?.cancel();
+      return { done: 1 };
+    },
+    { target: "cancel", operations: { model: "call" }, interventions: INTERVENTIONS },
+  );
+  assert.deepStrictEqual(
+    result.results.at(-1)?.events.map((e) => [e.kind, e.name]),
+    [
+      ["call", "model"],
+      ["inject", "truncate"],
+    ],
+  );
+});

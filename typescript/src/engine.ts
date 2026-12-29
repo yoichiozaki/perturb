@@ -699,12 +699,15 @@ class Group {
     turn?.resolve();
   }
 
-  async wait(member: number, state: "waiting" | "deferred"): Promise<void> {
+  async wait(member: number, state: "waiting" | "deferred", request: AbortSignal | null = null): Promise<void> {
+    request?.throwIfAborted();
     const [turn, handle] = waiter();
     this.state[member] = state;
     this.turns.set(member, handle);
     if (state === "deferred") this.deferred.push(member);
     this.pump();
+    const onAbort = (): void => handle.reject((request as AbortSignal).reason);
+    request?.addEventListener("abort", onAbort, { once: true });
     try {
       await turn;
     } catch (error) {
@@ -716,6 +719,8 @@ class Group {
         this.pump();
       }
       throw error;
+    } finally {
+      request?.removeEventListener("abort", onAbort);
     }
   }
 
@@ -744,19 +749,24 @@ class Lock {
     return this.held;
   }
 
-  async acquire(): Promise<void> {
+  async acquire(request: AbortSignal | null = null): Promise<void> {
+    request?.throwIfAborted();
     if (!this.held) {
       this.held = true;
       return;
     }
     const [turn, handle] = waiter();
     this.waiters.push(handle);
+    const onAbort = (): void => handle.reject((request as AbortSignal).reason);
+    request?.addEventListener("abort", onAbort, { once: true });
     try {
       await turn;
     } catch (error) {
       const at = this.waiters.indexOf(handle);
       if (at >= 0) this.waiters.splice(at, 1);
       throw error;
+    } finally {
+      request?.removeEventListener("abort", onAbort);
     }
   }
 
@@ -830,21 +840,56 @@ function track(promise: Promise<unknown>): Tracked {
   return entry;
 }
 
-function sleep(ms: number, signal: AbortSignal): Promise<void> {
+/** Wait ms: the arm's signal stops the wait, and a request's own signal cancels it with its reason. */
+function sleep(ms: number, signal: AbortSignal, request: AbortSignal | null = null): Promise<void> {
   return new Promise((resolve, reject) => {
     if (signal.aborted) {
       reject(new ExperimentStopped());
       return;
     }
-    const onAbort = (): void => {
+    if (request?.aborted) {
+      reject(request.reason);
+      return;
+    }
+    const done = (): void => {
       clearTimeout(timer);
+      signal.removeEventListener("abort", onAbort);
+      request?.removeEventListener("abort", onRequest);
+    };
+    const onAbort = (): void => {
+      done();
       reject(new ExperimentStopped());
     };
+    const onRequest = (): void => {
+      done();
+      reject((request as AbortSignal).reason);
+    };
     const timer = setTimeout(() => {
-      signal.removeEventListener("abort", onAbort);
+      done();
       resolve();
     }, ms);
     signal.addEventListener("abort", onAbort, { once: true });
+    request?.addEventListener("abort", onRequest, { once: true });
+  });
+}
+
+/** work, or the request's reason once its signal aborts; work keeps running and its result is dropped. */
+function abortable<T>(work: Promise<T>, request: AbortSignal | null): Promise<T> {
+  if (request === null) return work;
+  return new Promise<T>((resolve, reject) => {
+    const onAbort = (): void => reject(request.reason);
+    work.then(
+      (value) => {
+        request.removeEventListener("abort", onAbort);
+        resolve(value);
+      },
+      (error: unknown) => {
+        request.removeEventListener("abort", onAbort);
+        reject(error);
+      },
+    );
+    if (request.aborted) onAbort();
+    else request.addEventListener("abort", onAbort, { once: true });
   });
 }
 
@@ -899,6 +944,8 @@ export class Session {
   private readonly observed: Fact[] = [];
   private closed = false;
   private aborted = false;
+  /** A cancelled request left its call owing an injection (#48). */
+  private interrupted = false;
   private failure: { error: unknown } | null = null;
   private readonly lock = new Lock();
   private readonly children: Tracked[] = [];
@@ -1132,6 +1179,21 @@ export class Session {
       this.halt();
       throw new ExperimentStopped();
     }
+    if (this.interrupted) throw this.fail(new Error("A cancelled request ended the arm; it records no more work"));
+  }
+
+  /**
+   * A request was cancelled while its call still owed an injection: a
+   * selected rule not yet recorded, a custom handler that had not answered, or
+   * a failure or replacement that a deferral held (#48). The record cannot
+   * show what the call did, so the arm ends as Infrastructure Error and
+   * records no more work. A cancellation of the arm itself, by its stop,
+   * deadline or caller or when it ends, is not one.
+   */
+  private interrupt(): void {
+    if (this.aborted || this.closed) return;
+    this.interrupted = true;
+    this.fail(new Error("A request was cancelled before its call recorded its selected injections"));
   }
 
   /** @internal */
@@ -1160,8 +1222,12 @@ export class Session {
     const pendingChildren = this.children.filter((c) => !c.settled);
     const pendingMembers = this.members.filter((m) => !m.settled);
     // JavaScript cannot cancel a promise: unfinished work is stopped where it
-    // waits on the session and otherwise abandoned.
-    if (pendingChildren.length > 0 || pendingMembers.length > 0) this.cancel();
+    // waits on the session, and is joined, as Python and .NET join their
+    // cancelled tasks; the arm's deadline bounds the join (#48).
+    if (pendingChildren.length > 0 || pendingMembers.length > 0) {
+      this.cancel();
+      await Promise.allSettled([...pendingChildren, ...pendingMembers].map((t) => t.promise));
+    }
     if (this.children.length > 0 || pendingMembers.length > 0) {
       if (this.aborted) throw new ExperimentStopped();
       if (!unhandled) {
@@ -1377,7 +1443,11 @@ export class Session {
     return (...args: A) => this.call(name, () => fn(...args), options);
   }
 
-  /** @internal Dispatch an operation; a port adds the kinds its adapter offers at the call. */
+  /**
+   * @internal Dispatch an operation; a port adds the kinds its adapter offers
+   * at the call and the request's own signal, which cancels the call with its
+   * reason.
+   */
   async dispatch<T>(
     name: string,
     agent: string,
@@ -1385,6 +1455,7 @@ export class Session {
     capability: Capability,
     replacement: ((value: string) => T) | null,
     offers: ReadonlySet<string> = new Set(),
+    request: AbortSignal | null = null,
   ): Promise<T | string> {
     this.labelled(agent);
     const registered = this.registered.get(name);
@@ -1402,6 +1473,7 @@ export class Session {
     if (context.executing) {
       throw this.fail(new Error(`Operation '${name}' was called inside another operation`));
     }
+    request?.throwIfAborted();
     const member = context.member;
     if (member !== null) {
       const [group, index] = member;
@@ -1411,11 +1483,11 @@ export class Session {
       group.busy[index] = true;
     }
     try {
-      if (member !== null) await member[0].wait(member[1], "waiting");
-      await this.lock.acquire();
+      if (member !== null) await member[0].wait(member[1], "waiting", request);
+      await this.lock.acquire(request);
       const held = { value: true };
       try {
-        return await this.admitted(name, agent, action, capability, replacement, member, held, offers);
+        return await this.admitted(name, agent, action, capability, replacement, member, held, offers, request);
       } finally {
         if (held.value) this.lock.release();
       }
@@ -1435,20 +1507,25 @@ export class Session {
     member: readonly [Group, number] | null,
     held: { value: boolean },
     deferrals: readonly number[],
+    request: AbortSignal | null,
   ): Promise<void> {
     if (member === null || deferrals.length === 0) return;
     this.lock.release();
     held.value = false;
     const start = this.events.length;
-    await member[0].wait(member[1], "deferred");
-    await this.lock.acquire();
-    held.value = true;
-    if (
-      this.events
-        .slice(start)
-        .some((e) => e.kind !== "note" && e.kind !== "outage" && e.kind !== "release")
-    ) {
-      for (const index of deferrals) this.exposed(index, "applied");
+    try {
+      await member[0].wait(member[1], "deferred", request);
+      await this.lock.acquire(request);
+      held.value = true;
+    } finally {
+      // A cancelled request ends its call here, as the deferral has held it so far (#48).
+      if (
+        this.events
+          .slice(start)
+          .some((e) => e.kind !== "note" && e.kind !== "outage" && e.kind !== "release")
+      ) {
+        for (const index of deferrals) this.exposed(index, "applied");
+      }
     }
     this.guard();
   }
@@ -1462,6 +1539,7 @@ export class Session {
     member: readonly [Group, number] | null,
     held: { value: boolean },
     offers: ReadonlySet<string>,
+    request: AbortSignal | null,
   ): Promise<T | string> {
     this.guard();
     if (this.schedule.calls >= this.plan.maxCalls || this.events.length > 2028) this.stop();
@@ -1486,71 +1564,90 @@ export class Session {
       // A deferral waits after every injection of the call, right before the
       // call ends: its action, its replacement or its injected failure.
       const deferrals: number[] = [];
-      for (const [idx, f] of rules) {
-        if (f.kind === "response_loss") continue;
-        this.schedule.hits[idx] = (this.schedule.hits[idx] ?? 0) + 1;
-        const custom = f.kind !== "defer" && this.interventions.has(f.kind);
-        // A custom effect ends the call unless its handler says continue. A
-        // deferral changes nothing until another call goes first; a custom
-        // effect is unknown until it fails or an adapter reports.
-        this.emit(
-          "inject",
-          f.kind,
-          agent,
-          idx + 1,
-          call,
-          f.kind !== "delay" && f.kind !== "defer",
-          f.kind === "defer" ? "ineffective" : custom ? "unknown" : "applied",
-        );
-        const injection = this.events.length - 1;
-        if (f.kind === "defer") {
-          deferrals.push(injection);
-        } else if (custom) {
-          const handler = this.interventions.get(f.kind) as Intervention;
-          const context = new FaultContext(f, this.trial, idx + 1, this.schedule.calls, agent, call);
-          let effect: unknown;
-          try {
-            effect = await handler(context);
-          } catch (error) {
-            this.fail(error);
-            throw error;
-          }
-          if (effect === "fail") {
-            this.exposed(injection, "applied");
-            await this.defer(member, held, deferrals);
+      // Whether a cancelled request would leave the call owing an injection (#48).
+      let owed = false;
+      try {
+        for (const [position, [idx, f]] of rules.entries()) {
+          if (f.kind === "response_loss") continue;
+          const later = rules.slice(position + 1).some(([, g]) => g.kind !== "response_loss");
+          this.schedule.hits[idx] = (this.schedule.hits[idx] ?? 0) + 1;
+          const custom = f.kind !== "defer" && this.interventions.has(f.kind);
+          // A custom effect ends the call unless its handler says continue. A
+          // deferral changes nothing until another call goes first; a custom
+          // effect is unknown until it fails or an adapter reports.
+          this.emit(
+            "inject",
+            f.kind,
+            agent,
+            idx + 1,
+            call,
+            f.kind !== "delay" && f.kind !== "defer",
+            f.kind === "defer" ? "ineffective" : custom ? "unknown" : "applied",
+          );
+          const injection = this.events.length - 1;
+          if (f.kind === "defer") {
+            deferrals.push(injection);
+          } else if (custom) {
+            const handler = this.interventions.get(f.kind) as Intervention;
+            const context = new FaultContext(f, this.trial, idx + 1, this.schedule.calls, agent, call);
+            owed = true;
+            let effect: unknown;
+            try {
+              effect = await abortable(Promise.resolve(handler(context)), request);
+            } catch (error) {
+              // A cancelled request is no defect of the handler.
+              if (!(request?.aborted === true && error === request.reason)) this.fail(error);
+              throw error;
+            }
+            if (effect === "fail") {
+              this.exposed(injection, "applied");
+              await this.defer(member, held, deferrals, request);
+              request?.throwIfAborted();
+              throw this.raise(f.kind);
+            }
+            if (effect !== "continue") {
+              throw this.fail(
+                new ValidationError(
+                  `The handler for '${f.kind}' must return 'continue' or 'fail', not ${JSON.stringify(effect)}`,
+                ),
+              );
+            }
+            if (this.schedule.atCommit) {
+              this.events[injection] = (this.events[injection] as Event).with({ stop: false });
+            }
+            this.open.set(`${call}:${idx + 1}`, injection);
+          } else if (f.ms !== null) {
+            this.advance(f.ms);
+            owed = later;
+            if (this.plan.timed) await pause();
+            else await sleep(f.ms, this.signal, request);
+          } else if (f.value !== null) {
+            owed = true;
+            await this.defer(member, held, deferrals, request);
+            request?.throwIfAborted();
+            if (replacement === null) return f.value;
+            try {
+              return replacement(f.value);
+            } catch (error) {
+              this.fail(error);
+              throw error;
+            }
+          } else {
+            owed = true;
+            await this.defer(member, held, deferrals, request);
+            request?.throwIfAborted();
             throw this.raise(f.kind);
           }
-          if (effect !== "continue") {
-            throw this.fail(
-              new ValidationError(
-                `The handler for '${f.kind}' must return 'continue' or 'fail', not ${JSON.stringify(effect)}`,
-              ),
-            );
-          }
-          if (this.schedule.atCommit) {
-            this.events[injection] = (this.events[injection] as Event).with({ stop: false });
-          }
-          this.open.set(`${call}:${idx + 1}`, injection);
-        } else if (f.ms !== null) {
-          this.advance(f.ms);
-          if (this.plan.timed) await pause();
-          else await sleep(f.ms, this.signal);
-        } else if (f.value !== null) {
-          await this.defer(member, held, deferrals);
-          if (replacement === null) return f.value;
-          try {
-            return replacement(f.value);
-          } catch (error) {
-            this.fail(error);
-            throw error;
-          }
-        } else {
-          await this.defer(member, held, deferrals);
-          throw this.raise(f.kind);
+          this.guard();
+          request?.throwIfAborted();
         }
-        this.guard();
+        owed = false;
+        if (deferrals.length > 0) await this.defer(member, held, deferrals, request);
+        request?.throwIfAborted();
+      } catch (error) {
+        if (owed && request?.aborted === true && error === request.reason) this.interrupt();
+        throw error;
       }
-      if (deferrals.length > 0) await this.defer(member, held, deferrals);
       const result = await action();
       if (capability === "write") {
         if (
@@ -1588,14 +1685,22 @@ export class Session {
   }
 }
 
-/** A port's call or write: the custom kinds its adapter can apply there. */
+/**
+ * A port's call or write: the custom kinds its adapter can apply there, and
+ * the request's own signal, which cancels the call with its reason.
+ */
 export interface PortOptions extends OperationOptions {
   readonly offers?: Iterable<string>;
+  readonly signal?: AbortSignal | null;
 }
 
-/** A port's read: the custom kinds its adapter can apply there. */
+/**
+ * A port's read: the custom kinds its adapter can apply there, and the
+ * request's own signal, which cancels the call with its reason.
+ */
 export interface PortReadOptions<T> extends ReadOptions<T> {
   readonly offers?: Iterable<string>;
+  readonly signal?: AbortSignal | null;
 }
 
 /**
@@ -1631,13 +1736,29 @@ export class Port {
   /** session.read, offering options.offers at this call. */
   read<T>(name: string, action: () => Promise<T>, options: PortReadOptions<T> = {}): Promise<T | string> {
     const offers = this.offers(options.offers);
-    return this.session.dispatch(name, options.agent ?? "agent", action, "read", options.replacement ?? null, offers);
+    return this.session.dispatch(
+      name,
+      options.agent ?? "agent",
+      action,
+      "read",
+      options.replacement ?? null,
+      offers,
+      options.signal ?? null,
+    );
   }
 
   /** session.call, offering options.offers at this call. */
   call<T>(name: string, action: () => Promise<T>, options: PortOptions = {}): Promise<T> {
     const offers = this.offers(options.offers);
-    return this.session.dispatch(name, options.agent ?? "agent", action, "call", null, offers) as Promise<T>;
+    return this.session.dispatch(
+      name,
+      options.agent ?? "agent",
+      action,
+      "call",
+      null,
+      offers,
+      options.signal ?? null,
+    ) as Promise<T>;
   }
 
   /** session.write, offering options.offers at this call. */
@@ -1650,6 +1771,7 @@ export class Port {
       "write",
       null,
       offers,
+      options.signal ?? null,
     )) as Receipt<T>;
     return receipt.value;
   }
@@ -2011,9 +2133,14 @@ export async function runArms(
         ),
       );
       facts?.push(session.facts());
-      if (outcome === "Aborted" || outcome === "Infrastructure Error") return finished();
+      if (outcome === "Aborted" || outcome === "Infrastructure Error") {
+        // An arm or a judgment can end after the caller cancelled: the caller's cancellation still wins (#48).
+        caller?.throwIfAborted();
+        return finished();
+      }
       if (!treatment && outcome !== "Passed") break;
     }
   }
+  caller?.throwIfAborted();
   return finished();
 }

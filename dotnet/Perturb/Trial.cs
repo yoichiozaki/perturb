@@ -375,6 +375,8 @@ public sealed class Trial
     private bool stopped;
     private bool deadlineExpired;
     private bool completed;
+    // A cancelled request left its call owing an injection (#48).
+    private bool interrupted;
     private Exception? failure;
     private TraceEvent[]? final;
 
@@ -769,12 +771,19 @@ public sealed class Trial
                 lock (events) start = events.Count;
                 gate.Release();
                 held = false;
-                await later.Group.WaitAsync(later.Index, defer: true, effective).ConfigureAwait(false);
-                await gate.WaitAsync(effective).ConfigureAwait(false);
-                held = true;
-                lock (events)
-                    if (events.Skip(start).Any(e => e.Kind is not ("note" or "outage" or "release")))
-                        foreach (int deferral in deferrals) Exposed(deferral, "applied");
+                try
+                {
+                    await later.Group.WaitAsync(later.Index, defer: true, effective).ConfigureAwait(false);
+                    await gate.WaitAsync(effective).ConfigureAwait(false);
+                    held = true;
+                }
+                finally
+                {
+                    // A cancelled request ends its call here, as the deferral has held it so far (#48).
+                    lock (events)
+                        if (events.Skip(start).Any(e => e.Kind is not ("note" or "outage" or "release")))
+                            foreach (int deferral in deferrals) Exposed(deferral, "applied");
+                }
                 EnsureActive();
                 effective.ThrowIfCancellationRequested();
             }
@@ -784,77 +793,94 @@ public sealed class Trial
                 var (eligible, call, attempt, struck) = Enter(operation, agent, membership is { Group.Size: > 1 }, offers);
                 executing.Value = attempt;
                 if (struck) throw Signal("outage");
-                foreach (var index in eligible)
+                // Whether a cancelled request would leave the call owing an injection (#48).
+                bool owed = false;
+                try
                 {
-                    var fault = experiment.Faults[index];
-                    if (fault.Kind == "response_loss") continue;
-                    int injection;
-                    lock (events)
+                    for (int position = 0; position < eligible.Count; position++)
                     {
-                        injection = Apply(index, agent, attempt);
-                        // A delay advances the clock with its injection, so nothing is recorded between them.
-                        if (fault.Kind == "delay") Advance(fault.Ms!.Value);
-                    }
-                    switch (fault.Kind)
-                    {
-                        case "defer":
-                            deferrals.Add(injection);
-                            break;
-                        case "delay":
-                            if (experiment.Timed) await Task.Yield();
-                            else await Task.Delay(fault.Ms!.Value, effective).ConfigureAwait(false);
-                            break;
-                        case "replace":
-                            await HoldAsync().ConfigureAwait(false);
-                            effective.ThrowIfCancellationRequested();
-                            try
-                            {
-                                return replace!(fault.Value!);
-                            }
-                            catch (Exception error)
-                            {
-                                Fail(error);
-                                throw;
-                            }
-                        case "timeout" or "fail":
-                            await HoldAsync().ConfigureAwait(false);
-                            effective.ThrowIfCancellationRequested();
-                            throw Signal(fault.Kind);
-                        default:
-                            var context = new FaultContext(fault, Number, index + 1, schedule.Calls, agent)
-                            {
-                                Attempt = attempt
-                            };
-                            FaultEffect effect;
-                            try
-                            {
-                                effect = await handlers[fault.Kind](context, effective).ConfigureAwait(false);
-                            }
-                            catch (OperationCanceledException) when (effective.IsCancellationRequested) { throw; }
-                            catch (Exception error)
-                            {
-                                Fail(error);
-                                throw;
-                            }
-                            if (effect == FaultEffect.Fail)
-                            {
-                                Exposed(injection, "applied");
+                        int index = eligible[position];
+                        var fault = experiment.Faults[index];
+                        if (fault.Kind == "response_loss") continue;
+                        bool later = eligible.Skip(position + 1).Any(i => experiment.Faults[i].Kind != "response_loss");
+                        int injection;
+                        lock (events)
+                        {
+                            injection = Apply(index, agent, attempt);
+                            // A delay advances the clock with its injection, so nothing is recorded between them.
+                            if (fault.Kind == "delay") Advance(fault.Ms!.Value);
+                        }
+                        switch (fault.Kind)
+                        {
+                            case "defer":
+                                deferrals.Add(injection);
+                                break;
+                            case "delay":
+                                owed = later;
+                                if (experiment.Timed) await Task.Yield();
+                                else await Task.Delay(fault.Ms!.Value, effective).ConfigureAwait(false);
+                                break;
+                            case "replace":
+                                owed = true;
+                                await HoldAsync().ConfigureAwait(false);
+                                effective.ThrowIfCancellationRequested();
+                                try
+                                {
+                                    return replace!(fault.Value!);
+                                }
+                                catch (Exception error)
+                                {
+                                    Fail(error);
+                                    throw;
+                                }
+                            case "timeout" or "fail":
+                                owed = true;
                                 await HoldAsync().ConfigureAwait(false);
                                 effective.ThrowIfCancellationRequested();
                                 throw Signal(fault.Kind);
-                            }
-                            if (effect != FaultEffect.Continue)
-                                throw Fail(new InvalidOperationException(
-                                    $"The handler for '{fault.Kind}' must return FaultEffect.Continue or FaultEffect.Fail."));
-                            Resume(injection);
-                            lock (events) open[(attempt, index + 1)] = injection;
-                            break;
+                            default:
+                                var context = new FaultContext(fault, Number, index + 1, schedule.Calls, agent)
+                                {
+                                    Attempt = attempt
+                                };
+                                FaultEffect effect;
+                                owed = true;
+                                try
+                                {
+                                    effect = await handlers[fault.Kind](context, effective).ConfigureAwait(false);
+                                }
+                                catch (OperationCanceledException) when (effective.IsCancellationRequested) { throw; }
+                                catch (Exception error)
+                                {
+                                    Fail(error);
+                                    throw;
+                                }
+                                if (effect == FaultEffect.Fail)
+                                {
+                                    Exposed(injection, "applied");
+                                    await HoldAsync().ConfigureAwait(false);
+                                    effective.ThrowIfCancellationRequested();
+                                    throw Signal(fault.Kind);
+                                }
+                                if (effect != FaultEffect.Continue)
+                                    throw Fail(new InvalidOperationException(
+                                        $"The handler for '{fault.Kind}' must return FaultEffect.Continue or FaultEffect.Fail."));
+                                Resume(injection);
+                                lock (events) open[(attempt, index + 1)] = injection;
+                                break;
+                        }
+                        EnsureActive();
+                        effective.ThrowIfCancellationRequested();
                     }
-                    EnsureActive();
+                    owed = false;
+                    await HoldAsync().ConfigureAwait(false);
                     effective.ThrowIfCancellationRequested();
                 }
-                await HoldAsync().ConfigureAwait(false);
-                effective.ThrowIfCancellationRequested();
+                catch (OperationCanceledException) when (owed)
+                {
+                    Interrupt();
+                    throw;
+                }
                 var receipt = await invoke(effective).ConfigureAwait(false);
                 // A v1 record cannot say what a failed write did.
                 if (receipt.Error is { } failure && experiment.ApiVersion != Experiment.V3)
@@ -981,6 +1007,21 @@ public sealed class Trial
         token.ThrowIfCancellationRequested();
         if (completed) throw Fail(new InvalidOperationException("Trial has ended."));
         if (stopped || Environment.GetEnvironmentVariable("PERTURB_STOP") == "1" || stop?.Invoke() == true) Stop();
+        if (interrupted) throw Fail(new InvalidOperationException("A cancelled request ended the arm; it records no more work."));
+    }
+
+    // A request was cancelled while its call still owed an injection: a selected rule not yet recorded, a custom
+    // handler that had not answered, or a failure or replacement that a deferral held (#48). The record cannot show
+    // what the call did, so the arm ends as Infrastructure Error and records no more work. A cancellation of the arm
+    // itself, by its stop, deadline or caller or when it ends, is not one.
+    private void Interrupt()
+    {
+        lock (events)
+        {
+            if (completed || cancellation.IsCancellationRequested) return;
+            interrupted = true;
+            Fail(new InvalidOperationException("A request was cancelled before its call recorded its selected injections."));
+        }
     }
 
     internal async Task CompleteAsync(bool unhandledInjected = false)

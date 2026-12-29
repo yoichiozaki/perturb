@@ -324,6 +324,15 @@ applied)`, and `throw port.defect(error)` ends the arm as Infrastructure Error
 when the adapter finds a defect, even if the agent's framework catches it.
 `session.instrument(name, fn)` wraps an async function as a `call`.
 
+Pass the request's own `AbortSignal` as `signal` (in `port.call`,
+`port.read` and `port.write`): a request whose signal has aborted is refused
+before its call is counted, and its delays, deferrals and custom handlers stop
+waiting when it aborts. A request cancelled while its call still owes an
+injection ends the arm as Infrastructure Error, because the record could not
+show the fault the experiment selected
+([ADR 0043](../docs/adr/0043-cancelled-requests-and-joined-children.md)). The
+`fetch`, MCP and A2A wrappers pass the signal of the request they wrap.
+
 ## Model faults over fetch
 
 `perturb-agents/fetch` is the port of Python's `FaultTransport` and .NET's

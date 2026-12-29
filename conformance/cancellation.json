@@ -1,0 +1,125 @@
+{
+  "description": "A request cancelled while its call owes an injection (#48, ADR 0043). Each case runs its definition against target `cancel`, whose operations `x` and `y` are calls whose action answers at once, with the custom kinds in `kinds` registered: `hang`, whose handler waits until its request is cancelled. The scenario runs `steps` in order and returns the metric `errors`, the number of steps that raised. A step `{\"call\": name}` calls the operation; with `bound`, the host cancels that request after `bound` milliseconds, as Python's asyncio.wait_for, a request token that .NET passes to a port, or a request signal that TypeScript passes to a port does. A step `{\"gather\": [...]}` runs its calls as members of one gather. Every step catches what its call raises. `rows` lists the outcome of each arm in order and `events` the treatment's trace, each event as its kind and name, then its exposure when it has one. The runtime's reader must accept the record it writes, and refuse it once the treatment row takes the fields of `forged`, its trace cut to the first `events` events when `forged` says so: a completed arm that ended before its selected injections, or whose custom effect never answered. A deferral that held a fail records the fail as applied, which no reader can tell from a call that failed, so that case has no forgery: only the latch keeps it from passing.",
+  "cases": [
+    {
+      "name": "a cancelled delay before a fail",
+      "definition": {
+        "apiVersion": "perturb.dev/v3alpha1",
+        "name": "cancel-delay",
+        "target": "cancel",
+        "hypothesis": "A request cancelled inside a delay that a fail follows cannot pass as a call the fail missed.",
+        "trials": 1,
+        "seed": 0,
+        "faults": [
+          {"operation": "x", "kind": "delay", "ms": 10000, "invocation": 1},
+          {"operation": "x", "kind": "fail", "invocation": 1}
+        ],
+        "checks": [{"kind": "max", "metric": "errors", "limit": 2}]
+      },
+      "kinds": [],
+      "steps": [{"call": "x", "bound": 50}, {"call": "x"}],
+      "rows": ["Passed", "Infrastructure Error"],
+      "events": ["call x", "inject delay applied"],
+      "forged": {"outcome": "Not Exercised", "issues": ["miss-2"], "metrics": {"errors": 2}}
+    },
+    {
+      "name": "a cancelled delay before a fail in v1",
+      "definition": {
+        "apiVersion": "perturb.dev/v1",
+        "name": "cancel-delay",
+        "target": "cancel",
+        "hypothesis": "A request cancelled inside a delay that a fail follows cannot pass as a call the fail missed.",
+        "trials": 1,
+        "seed": 0,
+        "faults": [
+          {"operation": "x", "kind": "delay", "ms": 10000, "invocation": 1},
+          {"operation": "x", "kind": "fail", "invocation": 1}
+        ],
+        "checks": [{"kind": "max", "metric": "errors", "limit": 2}]
+      },
+      "kinds": [],
+      "steps": [{"call": "x", "bound": 50}, {"call": "x"}],
+      "rows": ["Passed", "Infrastructure Error"],
+      "events": ["call x", "inject delay"],
+      "forged": {"outcome": "Not Exercised", "issues": ["miss-2"], "metrics": {"errors": 2}}
+    },
+    {
+      "name": "a cancelled custom handler",
+      "definition": {
+        "apiVersion": "perturb.dev/v3alpha1",
+        "name": "cancel-hang",
+        "target": "cancel",
+        "hypothesis": "A request cancelled while a custom handler decides cannot pass as a call whose effect is known.",
+        "trials": 1,
+        "seed": 0,
+        "faults": [{"operation": "x", "kind": "hang", "invocation": 1}],
+        "checks": [{"kind": "max", "metric": "errors", "limit": 2}]
+      },
+      "kinds": ["hang"],
+      "steps": [{"call": "x", "bound": 50}, {"call": "x"}],
+      "rows": ["Passed", "Infrastructure Error"],
+      "events": ["call x", "inject hang unknown"],
+      "forged": {"outcome": "Passed", "issues": [], "metrics": {"errors": 1}}
+    },
+    {
+      "name": "a cancelled deferral that holds a fail",
+      "definition": {
+        "apiVersion": "perturb.dev/v3alpha1",
+        "name": "cancel-held",
+        "target": "cancel",
+        "hypothesis": "A request cancelled while a deferral holds its fail cannot pass as a call that failed.",
+        "trials": 1,
+        "seed": 0,
+        "faults": [
+          {"operation": "x", "kind": "defer", "invocation": 1},
+          {"operation": "x", "kind": "fail", "invocation": 1},
+          {"operation": "y", "kind": "delay", "ms": 1000, "invocation": 1}
+        ],
+        "checks": [{"kind": "max", "metric": "errors", "limit": 2}]
+      },
+      "kinds": [],
+      "steps": [{"gather": [{"call": "x", "bound": 50}, {"call": "y"}]}],
+      "rows": ["Passed", "Infrastructure Error"],
+      "events": ["call x", "inject defer applied", "inject fail applied", "call y", "inject delay applied"]
+    },
+    {
+      "name": "a cancelled delay that owes nothing",
+      "definition": {
+        "apiVersion": "perturb.dev/v3alpha1",
+        "name": "cancel-delay-alone",
+        "target": "cancel",
+        "hypothesis": "A host that bounds a delayed request and retries it passes.",
+        "trials": 1,
+        "seed": 0,
+        "faults": [{"operation": "x", "kind": "delay", "ms": 10000, "invocation": 1}],
+        "checks": [{"kind": "max", "metric": "errors", "limit": 2}]
+      },
+      "kinds": [],
+      "steps": [{"call": "x", "bound": 50}, {"call": "x"}],
+      "rows": ["Passed", "Passed"],
+      "events": ["call x", "inject delay applied", "call x"],
+      "forged": {"outcome": "Passed", "issues": [], "metrics": {"errors": 1}, "events": 1}
+    },
+    {
+      "name": "an uncancelled delay before a fail",
+      "definition": {
+        "apiVersion": "perturb.dev/v3alpha1",
+        "name": "cancel-none",
+        "target": "cancel",
+        "hypothesis": "A host that retries a failed request passes.",
+        "trials": 1,
+        "seed": 0,
+        "faults": [
+          {"operation": "x", "kind": "delay", "ms": 1, "invocation": 1},
+          {"operation": "x", "kind": "fail", "invocation": 1}
+        ],
+        "checks": [{"kind": "max", "metric": "errors", "limit": 2}]
+      },
+      "kinds": [],
+      "steps": [{"call": "x", "bound": 5000}, {"call": "x"}],
+      "rows": ["Passed", "Passed"],
+      "events": ["call x", "inject delay applied", "inject fail applied", "call x"],
+      "forged": {"outcome": "Passed", "issues": [], "metrics": {"errors": 1}, "events": 2}
+    }
+  ]
+}

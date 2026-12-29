@@ -1277,10 +1277,10 @@
       "export declare class Port { constructor(session: Session); get operations(): ReadonlyMap<string, Capability>; read<T>(name: string, action: () => Promise<T>, options?: PortReadOptions<T>): Promise<T | string>; call<T>(name: string, action: () => Promise<T>, options?: PortOptions): Promise<T>; write<T>(name: string, action: () => Promise<Receipt<T>>, options?: PortOptions): Promise<T>; defect<E>(error: E): E; expose(attempt: number, rule: number, applied: boolean): void; note(name: string, options?: OperationOptions): void; }"
     ],
     "PortOptions": [
-      "export interface PortOptions extends OperationOptions { readonly offers?: Iterable<string>; }"
+      "export interface PortOptions extends OperationOptions { readonly offers?: Iterable<string>; readonly signal?: AbortSignal | null; }"
     ],
     "PortReadOptions": [
-      "export interface PortReadOptions<T> extends ReadOptions<T> { readonly offers?: Iterable<string>; }"
+      "export interface PortReadOptions<T> extends ReadOptions<T> { readonly offers?: Iterable<string>; readonly signal?: AbortSignal | null; }"
     ],
     "ProfileCase": [
       "export declare class ProfileCase { readonly name: string; readonly case: string; constructor(name: string, value: string); }"
