@@ -1311,6 +1311,27 @@
     "fingerprint": [
       "export declare function fingerprint(content: string): string;"
     ],
+    "mcp.Fetch": [
+      "export type Fetch = (input: string | URL | Request, init?: RequestInit) => Promise<Response>;"
+    ],
+    "mcp.Fixture": [
+      "export type Fixture = (label: string, args: Record<string, unknown>) => unknown;"
+    ],
+    "mcp.INTERVENTIONS": [
+      "export declare const INTERVENTIONS: Readonly<Record<string, Intervention>>;"
+    ],
+    "mcp.Probe": [
+      "export type Probe = () => unknown;"
+    ],
+    "mcp.WireFetchOptions": [
+      "export interface WireFetchOptions { readonly commits?: Readonly<Record<string, Probe>>; readonly fixtures?: Readonly<Record<string, Fixture>>; readonly agent?: string; }"
+    ],
+    "mcp.operations": [
+      "export declare function operations(tools: unknown, registered?: Readonly<Record<string, Capability>>): Record<string, Capability>;"
+    ],
+    "mcp.wireFetch": [
+      "export declare function wireFetch(session: Session, inner: Fetch, options?: WireFetchOptions): Fetch;"
+    ],
     "phaseOf": [
       "export declare function phaseOf(handler: Intervention): Phase;"
     ],

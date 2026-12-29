@@ -5,10 +5,11 @@ ones: the same experiment definitions, the same records and the same verdicts,
 with no Python, .NET, server or account behind it ([ADR 0038](../docs/adr/0038-typescript-engine.md)).
 It is an ES module for Node.js 22 or later and has no runtime dependency.
 
-This is slices 1 to 4 and the first adapter of slice 5 of the [TypeScript track](../ROADMAP.md#typescript--a-third-native-engine):
+This is slices 1 to 4 and the first two adapters of slice 5 of the [TypeScript track](../ROADMAP.md#typescript--a-third-native-engine):
 the experiment model, the engine, the record reader, a `perturb` command line
 with the built-in simulations and reports, facts, failure domains, semantic
-profiles, the adapter port, exploration and model faults over `fetch`. It is
+profiles, the adapter port, exploration, model faults over `fetch` and MCP
+tool calls over `fetch`. It is
 not published to npm. A feature of a later slice is refused with an error that
 says so, never ignored.
 
@@ -21,9 +22,9 @@ npm install <path-to-clone>/typescript    # from your own project
 ```
 
 `npm ci` installs only what the lock file pins for building and testing: the
-TypeScript compiler, the Node.js types and the OpenAI SDK that the adapter
-tests drive. It runs with `--ignore-scripts`, so no package runs code while
-it installs.
+TypeScript compiler, the Node.js types, and the OpenAI SDK and the official
+MCP SDK that the adapter tests drive. It runs with `--ignore-scripts`, so no
+package runs code while it installs.
 
 ## Put your own agent under test
 
@@ -115,6 +116,8 @@ it.
 | `new Port(session)`, `port.call(name, action, { offers })` | `Port(session)`, `port.call(name, action, offers=...)` | `new Port(trial)`, `port.CallAsync(name, action, offers: ...)` |
 | `session.instrument(name, fn)` | `@session.instrument(name)` | `trial.CallAsync` around the call |
 | `faultFetch(session, fetch, { operation, agent, errorNote })` from `perturb-agents/fetch` | `FaultTransport(session, inner, operation=..., agent=..., error_note=...)` | `new FaultHttpHandler(trial, inner, operation, agent, errorNote)` |
+| `wireFetch(session, fetch, { commits, fixtures, agent })` from `perturb-agents/mcp` | `perturb.adapters.mcp.WireTransport(session, inner, commits=..., fixtures=..., agent=...)` | `new McpWireHandler(trial, inner, commits, fixtures, agent)` |
+| `operations(tools, registered)` from `perturb-agents/mcp` | `perturb.adapters.mcp.operations(tools, registered)` | `McpTools.Operations(tools, registered)` |
 | `readExploration(path)`, `reportExploration(found, dir)` | `read_exploration`, `report_exploration` | `Exploration.Parse`, `Reports.WriteExploration` |
 | `await session.clock.sleep(ms)`, `session.clock.now` | `await session.clock.sleep(ms)`, `session.clock.now` | `await trial.Clock.SleepAsync(ms)`, `trial.Clock.Now` |
 | `session.stop()` | `session.stop()` | `trial.Stop()` |
@@ -337,6 +340,63 @@ The Node.js SDK reads a whole body after its retry loop, so unlike the Python
 one it does not retry a cut body that is not streamed: the agent gets the
 `TypeError`.
 
+## MCP tool calls over fetch
+
+`perturb-agents/mcp` is the port of Python's `perturb.adapters.mcp` and .NET's
+`McpWireHandler` and `McpTools`. `operations(tools)` turns a server's tool
+list into the operations a scenario registers: a tool annotated
+`readOnlyHint: true` is a read and any other a write. `wireFetch(session,
+fetch, options)` wraps the `fetch` of a Streamable HTTP client, such as the
+official SDK's `StreamableHTTPClientTransport`, and makes every `tools/call`
+it sends an invocation of the tool's operation, so the client's own
+transport, session and errors run. It needs no MCP package:
+
+```ts
+import { Client } from "@modelcontextprotocol/sdk/client/index.js";
+import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
+import { Experiment, run } from "perturb-agents";
+import { INTERVENTIONS, operations, wireFetch } from "perturb-agents/mcp";
+
+const plan = Experiment.parse(definition, { custom: new Set(Object.keys(INTERVENTIONS)) });
+const result = await run(
+  plan,
+  async (session) => {
+    const transport = new StreamableHTTPClientTransport(new URL(url), {
+      fetch: wireFetch(session, fetch, { commits: { issue_refund: () => ledger.read() } }),
+    });
+    const client = new Client({ name: "agent", version: "1.0.0" });
+    await client.connect(transport);
+    // ... the agent calls its tools through client.callTool(...)
+    return { refunds: await ledger.count() };
+  },
+  { target: "refunds", operations: operations(await listTools()), interventions: INTERVENTIONS },
+);
+```
+
+- Register a commit probe for every write and fixtures only for reads. A
+  call to an unregistered tool, or in a JSON-RPC batch, ends the arm as
+  Infrastructure Error. Every other request, response and stream passes
+  unobserved.
+- `fail` answers 500 without sending the call, `timeout` rejects with the
+  `DOMException` named `TimeoutError`, `response_loss` sends it and rejects
+  with the `TypeError` of a closed connection after the write commits, and
+  `replace` answers with a tool result from the fixture, or the fault's label
+  as its text.
+- `session_lost`, enabled by `INTERVENTIONS`, sends the call, so the server
+  runs it, and answers 404. Once that is recorded applied, every later request
+  with the same `Mcp-Session-Id` to the same endpoint gets 404 without being
+  read, sent or recorded. The SDK's client keeps its session after the 404, so
+  its next call fails without reaching the server and a write runs once.
+- A body is read as the other two SDKs read it: UTF-8 without a byte order
+  mark, a byte that is not UTF-8 standing for a lone surrogate, no NaN or
+  Infinity, at most 64 arrays and objects deep, and the last value of a
+  repeated property counting. A tool call that they could not write back ends
+  the arm as Infrastructure Error. A fixture gets an integer beyond 2^53 as
+  `JSON.rawJSON`, so that it writes back exactly.
+- A session belongs to its endpoint, computed as the other two compute it
+  from the URL that the client gives `fetch`; a host name outside ASCII is
+  compared in its ASCII form.
+
 ## The command line
 
 The package installs a `perturb` command with six of the Python and C#
@@ -378,11 +438,12 @@ virtual clock; semantic profiles; the `committed`, `agrees`, `changed`, `max`, `
 `require`, `before`, `within`, `evaluator`, `count`, `permits` and `attested` checks; `sampling`, `tolerance` and
 `confidence` with the assurance they record; the adapter port and
 `session.instrument`; model faults over `fetch` (`perturb-agents/fetch`);
+MCP tool calls over Streamable HTTP (`perturb-agents/mcp`);
 exploration and its boundary; the `validate`, `run`, `replay`, `report`,
 `explore` and `verify-search` commands.
 
-Not yet: the `init`, `compare`, `pool` and `semantic` commands, the Model
-Context Protocol and Agent2Agent adapters, and the proposal swap of the HTTP
+Not yet: the `init`, `compare`, `pool` and `semantic` commands, the
+Agent2Agent adapter, and the proposal swap of the HTTP
 adapter (`swap_subject`). The `perturb.dev/v2`
 semantic envelope is not ported: each of its cases runs as a profile
 definition. The
@@ -409,8 +470,9 @@ the `reconcile` target, `profiles.json` with its 65 shared cases,
 `boundary.json` and `explore-varied.json` for exploration, and the rewrite
 vectors (`truncate.json`, `content-filter.json`, `malformed-arguments.json`,
 `prompt-filter.json`) and `explore-model.json` for the fetch adapter, through
-the OpenAI SDK for Node.js, the package's only other development dependency;
-no source imports it.
+the OpenAI SDK for Node.js, and `mcp-wire.json` and `mcp-tools.json` for the
+MCP adapter, through the official MCP TypeScript SDK. These two SDKs are the
+package's only other development dependencies; no source imports them.
 `python scripts/qualify.py --quick` runs them with the other SDKs' tests, and
 `python conformance/generate.py --sweep N` runs all three engines on N sampled
 cases. `conformance/fitness.py` checks this package's dependencies and import
@@ -420,4 +482,5 @@ this engine supports in the three command lines, replays each runtime's
 records and searches on another and requires the Python and TypeScript files
 to be the same bytes apart from a run's manifest, and
 `python conformance/mutations.py --part typescript` checks that the suite
-catches 129 wrong rules; both run in the CI's `compare` job.
+catches 188 wrong rules, an adapter's on its own suite; both run in the CI's
+`compare` job.

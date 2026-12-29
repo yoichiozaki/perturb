@@ -16,6 +16,10 @@
     "./fetch": {
       "types": "./dist/src/fetch.d.ts",
       "default": "./dist/src/fetch.js"
+    },
+    "./mcp": {
+      "types": "./dist/src/mcp.d.ts",
+      "default": "./dist/src/mcp.js"
     }
   },
   "bin": {
@@ -29,6 +33,7 @@
     "test": "node --test --test-timeout=60000 --test-reporter=dot \"dist/test/*.test.js\""
   },
   "devDependencies": {
+    "@modelcontextprotocol/sdk": "1.32.3",
     "@types/node": "22.20.8",
     "openai": "7.80.0",
     "typescript": "7.1.2"

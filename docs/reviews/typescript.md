@@ -364,3 +364,60 @@ dotnet test dotnet\Perturb.Extensions.AI.Tests --filter "FullyQualifiedName~Rewr
 ```
 
 **Next acceptance test.** The TypeScript Model Context Protocol wire adapter, over `fetch`, meets every case of `mcp-wire.json` as the other two do, a client of the official TypeScript MCP SDK cannot run a write twice after `session_lost`, and a mutated wire rule fails the TypeScript suite.
+
+## Slice 5b: the MCP wire adapter
+
+**Decisions.**
+- `src/mcp.ts` ports `perturb.adapters.mcp` as the subpath `perturb-agents/mcp`: `operations`, `INTERVENTIONS` with `session_lost`, and `wireFetch(session, inner, { commits, fixtures, agent })`, the `fetch` a Streamable HTTP client takes. Fitness declares the layer (`mcp` imports `model` and `engine`), refuses an `mcp` that imports `./fetch.js` or the MCP SDK and a manifest without the subpaths, and the API snapshot gained seven `mcp.` declarations and changed nothing else.
+- A request body is read as Python reads its bytes: decoded with `surrogateescape` by hand and parsed by a port of Python's JSON scanner, because `JSON.parse` of a `TextDecoder` result replaces bytes that are not UTF-8, joins an escaped high surrogate with the replacement after it, and hides the earlier values of a repeated property. An integer beyond 2^53 reaches a fixture as `JSON.rawJSON`, and a replace writes a bigint exactly.
+- The endpoint follows Python 3.12.16's `urlsplit` and `ipaddress` line by line, then the adapter's steps (ADR 0035). A `fetch` gets the URL as the caller wrote it, while httpx sends a name in ASCII, so a name outside ASCII goes through `domainToASCII`.
+- `Response` cannot be built with 101 or 103, so the bodiless statuses are 204, 205 and 304.
+- The tests drive the official MCP TypeScript SDK 1.32.3, the newest release at least seven days old (12 days), as the `mcp` package and the C# SDK drive the other two. It is a development dependency, installed with `--ignore-scripts`; its 98 packages come from the npm registry with sha512 integrity and no install script, and `npm install` reported no vulnerability. Its declarations name the DOM's `HeadersInit`, which `@types/node` lacks: `test/globals.d.ts` declares it as the type of `Headers`' first constructor argument, and `skipLibCheck` stays false.
+- An adapter's mutants run its own suite (`fetch.test.js`, `mcp.test.js`), which fails whenever the whole suite would; the engine's mutants run every suite. `check_typescript` asserts that each named suite exists, so a renamed file cannot make a mutant look caught.
+
+**Real SDK paths and fixtures that ran.**
+- TypeScript, the official MCP SDK 1.32.3: `Client` over `StreamableHTTPClientTransport({ fetch: wireFetch(...) })` against `McpServer` with `WebStandardStreamableHTTPServerTransport`, one per session, in process (no network): `initialize`, two `tools/call` of the write in one session, `terminateSession`, and a read in a new session, with `session_lost` on the first refund. The treatment gets `[404, 404, ["closed", 404], "refunded"]` and the server refunds once, the second refund and the closing DELETE never reaching it; the control gets `["rf-1", "rf-2", "refunded"]` and refunds twice.
+- TypeScript, the adapter's `fetch` called directly with a scripted inner `fetch`: the 48 cases of `mcp-wire.json`, the accepted and refused lists of `mcp-tools.json`, the 33 endpoint pairs and 25 refused URLs, `Request`, stream and `Blob` bodies, a held event stream across the loss, bodiless answers, replace fixtures and 18 bodies against Python's reading.
+- Python: `_endpoint` and `_tool_call` from `perturb.adapters.mcp`, called directly by the differential script and to confirm the expected class of each new body and URL; `httpx` and `httpx2` to confirm that they refuse an IPvFuture literal and send an internationalized name in ASCII.
+- Neither the Python nor the .NET SDK-driven MCP suites ran locally; CI's adapter jobs run them.
+
+**Measured.** On the i7-12700K workstation, Node.js 22.23.2:
+- `node --test`: 1,144 tests in 3.8 s, 67 more than slice 5a; the MCP suite alone takes 0.6 s.
+- Differential check of TypeScript's `endpoint` and `toolCall` against Python's `_endpoint` and `_tool_call`. Earlier seeds differed only on an IPvFuture literal outside ASCII, which httpx refuses, so Python's adapter never sees it. Seeds 11 to 14 gave no difference on 16,000 URLs (about 11,200 with an endpoint) and 16,000 bodies (1,153 tool calls, 183 that could not be written back, 270 batches).
+- TypeScript MCP controls, serially, on the MCP suite, about 2 s each. In the first round 38 of 60 were caught, 5 did not compile and 1 did not change the URL it targeted; all were reworded. Fifteen were gaps, described below. In the second round all 59 were caught. The 19 fetch controls were caught again by the fetch suite alone.
+- `qualify.py --quick`: passed in 104 s.
+
+**Found while porting.**
+- The first draft's endpoint section differed from `urlsplit` in several places, found by reading Python 3.12.16's `urlsplit` and `ipaddress` sources, and its reader flagged every character beyond the BMP as a lone surrogate. Both were fixed before the slice was committed.
+- Fifteen controls survived because no test pinned the rule:
+  - an IPv4 part above 255, or a last part that fills more bytes than remain: `256.0.0.1` and `1.2.3.256` are names, not `0.0.0.1` and `1.2.4.0`;
+  - a full-width colon in the user part, which `urlsplit` refuses under NFKC;
+  - a write whose server changes nothing, which records no commit;
+  - `DEL`, which Python's compact JSON escapes;
+  - the UTF-8 decoder's ranges: overlong forms, encoded surrogates and code points past U+10FFFF are lone surrogates, so the call fails closed;
+  - trailing text, a form feed before the value, and a raw control character in a string, each of which makes the body no tool call;
+  - an escaped high surrogate before an escape that is no low surrogate.
+- The test of a whole read asserted inside the scenario but never read the arm's outcome, so `content-encoding` kept passed it. It now requires the arm to pass.
+
+**Negative controls.**
+- Fifty-nine TypeScript controls, 188 in all: a tool's capability and a `call` that stays one; dot segments, escapes and the trailing slash of the path; octal and decimal IPv4 parts and their limits; the dotted tail of an IPv6 address and the `::` that stands for no group; an IPvFuture literal, unbalanced brackets, the NFKC check, text after `]`, the host's case and ASCII form, the default and largest ports; the session id's characters; a probe for every write, fixtures only for reads, the method's case, the lost set, the carried call, the caller's abort, both exposures, a write's commit; a `Request` and a stream body; the bodiless statuses and the dropped headers; the `timeout` and `response_loss` errors; the protocol version and an existing `resultType`; a bigint, a large integer and a float exponent, `DEL`; a batch, a notification, an unwritable call, the depth and digit limits; the decoder's five ranges; trailing text, whitespace, control characters, a raw or escaped surrogate and their pairing; an integer kept exact and a number past the largest double.
+- Equivalent and not in the gate:
+  - the canonical form of an IPv6 address, which shows only in the key that equality compares and is one to one whichever run of zeros it shortens;
+  - the zone and hextet checks that later rules repeat;
+  - `session_lost`'s check that the call it marks is the fault's operation. The engine refuses an operation nested in another, even one a timer starts inside the call ("Operation 'audit' was called inside another operation"), so no other operation can meet the carried call.
+
+**Open risks.**
+- The A2A wire adapter and the proposal swap are not ported.
+- The SDK's client keeps its session id after a 404 and `terminateSession` throws `StreamableHTTPError` with code 404; the test states it, but a later SDK release that drops the session on 404 would change what the exit test shows, not what the adapter does.
+
+**Commands.**
+
+```powershell
+npm run --prefix typescript build
+node --test --test-reporter=spec typescript/dist/test/mcp.test.js
+python conformance/fitness.py
+python conformance/mutations.py --part typescript
+.\.venv\Scripts\python scripts\qualify.py --quick
+```
+
+**Next acceptance test.** The TypeScript Agent2Agent wire adapter, over `fetch`, meets every case of `a2a-wire.json` as the other two do, and a mutated wire rule fails the TypeScript suite.

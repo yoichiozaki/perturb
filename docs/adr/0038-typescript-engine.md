@@ -325,6 +325,41 @@ that names the TypeScript track of the roadmap.
   loop, so unlike the Python one it does not retry a cut body that is not
   streamed; a test states the difference.
 
+## Slice 5b: the MCP wire adapter
+
+- **Adapter.** `src/mcp.ts`, the package subpath `perturb-agents/mcp`, ports
+  `perturb.adapters.mcp`: `operations(tools, registered)` derives read and
+  write from a server's tool list, `INTERVENTIONS` enables `session_lost`, and
+  `wireFetch(session, inner, { commits, fixtures, agent })` returns the
+  `fetch` that a Streamable HTTP client takes, the official SDK's
+  `StreamableHTTPClientTransport` among them. It observes `tools/call` on the
+  HTTP traffic, so the client's own transport, session and errors run, and it
+  needs no MCP package.
+- **A body as Python reads it.** `JSON.parse` of the text that `TextDecoder`
+  gives would accept what the other two refuse: it replaces bytes that are not
+  UTF-8, joins an escaped high surrogate with the replacement that follows it,
+  and hides the earlier values of a repeated property. The adapter decodes as
+  Python's `surrogateescape` does and reads with a port of Python's JSON
+  scanner. It keeps the last value of a repeated property in the place of its
+  first, counts the hidden values toward the depth of 64 and the writing, and
+  gives a fixture an integer beyond 2^53 as `JSON.rawJSON`.
+- **The endpoint as Python computes it.** A port of Python 3.12's `urlsplit`
+  and the adapter's steps (ADR 0035): the path normalized, a numeric host read
+  as .NET's `Uri` reads it, an IPv6 address written canonically. httpx sends a
+  host name in its ASCII form, but a `fetch` gets the URL as the caller wrote
+  it, so a name outside ASCII is converted with `domainToASCII`.
+- **What fetch changes.** A tool call's response is read whole before a
+  write's probe runs; `content-length`, `content-encoding` and
+  `transfer-encoding` are dropped, and 204, 205 and 304 keep no body. `timeout`
+  rejects with the `DOMException` named `TimeoutError`, `response_loss` with
+  the `TypeError` of a closed connection, and `fail` answers 500.
+- **Tests through the real SDK.** The official MCP TypeScript SDK, a
+  development dependency that no source imports, drives the adapter through
+  its client and its web-standard server transport. Its declarations name
+  the DOM's global `HeadersInit`, which `@types/node` does not declare, so
+  `test/globals.d.ts` declares it from `Headers`' constructor; the compiler
+  still checks every declaration file.
+
 ## Consequences
 
 - Slice 1 passes 526 tests in about 2.3 s: the 117 oracle cases and their 70
@@ -468,6 +503,41 @@ that names the TypeScript track of the roadmap.
 - Twenty-one TypeScript controls join the 108 (129): 19 for the adapter and
   2 for the carried request. Six controls cover the Python and C# fixes and
   the new cases.
+- Slice 5b adds 67 tests (1,144 in about 3.8 s). They cover:
+  - the 48 cases of `mcp-wire.json` and the tool lists of `mcp-tools.json`;
+  - the exit test: a client of the official MCP TypeScript SDK 1.32.3 sends
+    a refund twice in one session and is told after the first that the
+    session is lost; it keeps the session, its second refund and its
+    `terminateSession` get 404 without reaching the server, and a new session
+    reads the status. The server refunds once in the treatment and twice in
+    the control;
+  - an endpoint table of 33 pairs and 25 URLs that `urlsplit` refuses;
+  - bodies from a `Request` and a stream, a write read whole before its
+    probe, bodiless answers, a replace's compact JSON, and 18 bodies read as
+    Python reads their bytes.
+- A differential check compared TypeScript's endpoint and tool-call reading
+  with Python's on random URLs and bodies. Earlier seeds differed only on an
+  IPvFuture literal outside ASCII, a URL that httpx refuses, so Python's
+  adapter never sees it. Seeds 11 to 14 gave no difference on
+  16,000 URLs (about 11,200 with an endpoint) and 16,000 bodies (1,153 tool
+  calls, 183 that could not be written back, 270 batches).
+- Fifty-nine TypeScript controls join the 129 (188). Of 60 candidates, 38
+  were caught at first, and 6 had to be reworded because they did not compile
+  or did not change the URL they targeted. Fifteen were gaps:
+  - no test pinned an IPv4 part limit, a full-width colon in the user part,
+    a write that does not commit, `DEL` in compact JSON, the UTF-8 decoder's
+    ranges, trailing text, a form feed, a raw control character, or an
+    escaped high surrogate before a non-surrogate escape;
+  - the test of a whole read asserted inside the scenario but never read the
+    arm's outcome, so `content-encoding` kept went unnoticed.
+
+  The last candidate is equivalent: `session_lost` checks that the call it
+  marks is the fault's operation, but the engine refuses an operation nested
+  in another, even one started from a timer inside the call. It is not in the
+  gate.
+- An adapter's mutants now run its own suite, which fails whenever the whole
+  one would; the engine's run every suite. Each of the 19 fetch and 59 MCP
+  controls is caught by its own suite alone.
 
 ## Limits
 

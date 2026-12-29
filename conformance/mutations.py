@@ -2957,6 +2957,293 @@ TYPESCRIPT = [
         '  if (kind === "cut" || REWRITES.has(kind)) {',
         "  if (REWRITES.has(kind)) {",
     ),
+    # The MCP wire adapter, caught by mcp.test.ts through the shared tool-list
+    # and wire vectors, its endpoint tables and the official MCP SDK: a tool's
+    # capability, the endpoint's path, host, port and URL refusals, the session
+    # id, the lost set and its exposure, the request methods and bodies it
+    # reads, the response it reads whole, the injected errors, a replace's
+    # answer, and the JSON reader's limits. The canonical form of an IPv6
+    # address shows only in the key that equality compares, and is one to one
+    # whichever run of zeros it shortens, so its choice has no control; nor
+    # have the checks that the zone and hextet rules make again later, nor
+    # session_lost's check that the call it marks is the fault's operation,
+    # which only an operation nested in the call could break, and the engine
+    # refuses one.
+    ("mcp.ts", '    if (known === "call") continue;\n', ""),
+    (
+        "mcp.ts",
+        'found.set(name, hint === true ? "read" : "write");',
+        'found.set(name, hint !== false ? "read" : "write");',
+    ),
+    (
+        "mcp.ts",
+        '      input = "/" + input.slice(4);\n      out.pop();',
+        '      input = "/" + input.slice(4);',
+    ),
+    (
+        "mcp.ts",
+        "UNRESERVED.has(byte) ? byte : `%${pair.toUpperCase()}`;",
+        "UNRESERVED.has(byte) ? byte : `%${pair}`;",
+    ),
+    (
+        "mcp.ts",
+        '  return withoutDots(out).replace(/\\/+$/, "");',
+        "  return withoutDots(out);",
+    ),
+    (
+        "mcp.ts",
+        '    else if (piece.length > 1 && piece.startsWith("0"))',
+        '    else if (piece.startsWith("0"))',
+    ),
+    (
+        "mcp.ts",
+        "  if (numbers.some((n) => n > 255) || last",
+        "  if (numbers.some((n) => n > 256) || last",
+    ),
+    (
+        "mcp.ts",
+        "last >= 256 ** (4 - numbers.length)) return null;",
+        "last > 256 ** (4 - numbers.length)) return null;",
+    ),
+    (
+        "mcp.ts",
+        "/^(0|[1-9][0-9]{0,2})$/.test(part)",
+        "/^([0-9]{1,3})$/.test(part)",
+    ),
+    (
+        "mcp.ts",
+        "if (skip === -1 ? missing !== 0 : missing < 1) return null;",
+        "if (skip === -1 ? missing !== 0 : missing < 0) return null;",
+    ),
+    (
+        "mcp.ts",
+        '  if (host.startsWith("v")) return /^v[a-fA-F0-9]+\\.[^\\n]+$/.test(host);',
+        '  if (host.startsWith("v")) return /^v[a-fA-F0-9]+\\.[^\\n]+$/.test(host) || true;',
+    ),
+    (
+        "mcp.ts",
+        '    if (netloc.includes("[") !== netloc.includes("]")) return null;\n',
+        "",
+    ),
+    (
+        "mcp.ts",
+        "if (normal !== plain && /[/?#@:]/.test(normal)) return null;",
+        "if (normal !== plain && /[/?#@]/.test(normal)) return null;",
+    ),
+    (
+        "mcp.ts",
+        'if (before !== "" || (after !== "" && !after.startsWith(":"))) return null;',
+        'if (before !== "") return null;',
+    ),
+    (
+        "mcp.ts",
+        "  let host = zoned ? `${name.toLowerCase()}%${zone}` : name.toLowerCase();",
+        "  let host = zoned ? `${name.toLowerCase()}%${zone}` : name;",
+    ),
+    (
+        "mcp.ts",
+        "    if (!ASCII.test(host)) host = domainToASCII(host);\n",
+        '    if (!ASCII.test(host) && host === "") host = domainToASCII(host);\n',
+    ),
+    (
+        "mcp.ts",
+        '  let number = parts.scheme === "https" ? 443 : 80;',
+        '  let number = parts.scheme === "https" ? 443 : 8080;',
+    ),
+    (
+        "mcp.ts",
+        "Number(port) > 65535) return null;",
+        "Number(port) > 65536) return null;",
+    ),
+    (
+        "mcp.ts",
+        "  if (!value || !/^[\\u0021-\\u007e]+$/.test(value)) return null;",
+        "  if (!value || !/^[\\u0020-\\u007f]+$/.test(value)) return null;",
+    ),
+    (
+        "mcp.ts",
+        '    .filter(([name, kind]) => kind === "write" && !commits.has(name))',
+        '    .filter(([name, kind]) => kind === "call" && !commits.has(name))',
+    ),
+    (
+        "mcp.ts",
+        '    if (kind !== "read") {\n      const state',
+        "    if (kind === undefined) {\n      const state",
+    ),
+    (
+        "mcp.ts",
+        '    const method = (init?.method ?? request?.method ?? "GET").toUpperCase();',
+        '    const method = init?.method ?? request?.method ?? "GET";',
+    ),
+    ("mcp.ts", "      if (session !== null) this.lost.add(session);\n", ""),
+    (
+        "mcp.ts",
+        "carrying(calling, () => this.dispatch(",
+        "carrying(new Calling(name), () => this.dispatch(",
+    ),
+    (
+        "mcp.ts",
+        "if (calling.lost !== null && !(error instanceof ExperimentStopped) && !aborted(input, init)) {",
+        "if (calling.lost !== null && !(error instanceof ExperimentStopped) && !aborted(input, undefined)) {",
+    ),
+    (
+        "mcp.ts",
+        "        this.port.expose(calling.lost[0], calling.lost[1], false);",
+        "        this.port.expose(calling.lost[0], calling.lost[1], true);",
+    ),
+    (
+        "mcp.ts",
+        "      this.port.expose(calling.lost[0], calling.lost[1], true);",
+        "      this.port.expose(calling.lost[0], calling.lost[1], false);",
+    ),
+    (
+        "mcp.ts",
+        "new Receipt(response, !isDeepStrictEqual(await this.observe(probe), before));",
+        "new Receipt(response, !isDeepStrictEqual(await this.observe(probe), before) || true);",
+    ),
+    (
+        "mcp.ts",
+        "    if (input instanceof Request) return [new Uint8Array(await input.clone().arrayBuffer()), init];\n",
+        "    if (input instanceof Request) return [new Uint8Array(await input.clone().arrayBuffer()).subarray(0, 0), init];\n",
+    ),
+    (
+        "mcp.ts",
+        "    const [mine, theirs] = body.tee();",
+        "    const [mine, theirs] = [body, body];",
+    ),
+    (
+        "mcp.ts",
+        "new Set([204, 205, 304]);",
+        "new Set([204, 304]);",
+    ),
+    (
+        "mcp.ts",
+        'new Set(["content-length", "content-encoding", "transfer-encoding"]);',
+        'new Set(["content-length", "transfer-encoding"]);',
+    ),
+    (
+        "mcp.ts",
+        '"Perturb injected a read timeout", "TimeoutError");',
+        '"Perturb injected a read timeout", "AbortError");',
+    ),
+    (
+        "mcp.ts",
+        '  if (kind === "response_loss") {',
+        '  if (kind === "response_lost") {',
+    ),
+    (
+        "mcp.ts",
+        '(headers.get("mcp-protocol-version") ?? "") >= RESULT_TYPES',
+        '(headers.get("mcp-protocol-version") ?? "") > RESULT_TYPES',
+    ),
+    (
+        "mcp.ts",
+        ' >= RESULT_TYPES && !Object.hasOwn(result, "resultType")) {',
+        " >= RESULT_TYPES) {",
+    ),
+    (
+        "mcp.ts",
+        'typeof item === "bigint" ? SOURCE.rawJSON(item.toString()) : item,',
+        'typeof item === "bigint" ? item.toString() : item,',
+    ),
+    (
+        "mcp.ts",
+        "Number.isSafeInteger(value) ? String(value) : float(value);",
+        "Number.isInteger(value) && Math.abs(value) < 1e21 ? String(value) : float(value);",
+    ),
+    (
+        "mcp.ts",
+        "  if (exponent < -4 || exponent >= 16) {",
+        "  if (exponent < -4 || exponent >= 17) {",
+    ),
+    (
+        "mcp.ts",
+        "    else if (code >= 0x20 && code <= 0x7e) out += ch;",
+        "    else if (code >= 0x20 && code <= 0x7f) out += ch;",
+    ),
+    (
+        "mcp.ts",
+        '? "batch" : null;',
+        "? null : null;",
+    ),
+    (
+        "mcp.ts",
+        '  if (!Object.hasOwn(message, "id") || typeof name !== "string") return null;',
+        '  if (typeof name !== "string") return null;',
+    ),
+    (
+        "mcp.ts",
+        '  if (!writable) return "unwritable";\n',
+        '  if (!writable && name === "") return "unwritable";\n',
+    ),
+    ("mcp.ts", "const DEPTH = 64;", "const DEPTH = 65;"),
+    ("mcp.ts", "const DIGITS = 4300;", "const DIGITS = 4301;"),
+    (
+        "mcp.ts",
+        "    else if (b >= 0xc2 && b <= 0xdf) {",
+        "    else if (b >= 0xc0 && b <= 0xdf) {",
+    ),
+    (
+        "mcp.ts",
+        "      const low = b === 0xe0 ? 0xa0 : 0x80;",
+        "      const low = b === 0xe0 ? 0x80 : 0x80;",
+    ),
+    (
+        "mcp.ts",
+        "      const high = b === 0xed ? 0x9f : 0xbf;",
+        "      const high = b === 0xed ? 0xbf : 0xbf;",
+    ),
+    (
+        "mcp.ts",
+        "      const low = b === 0xf0 ? 0x90 : 0x80;",
+        "      const low = b === 0xf0 ? 0x80 : 0x80;",
+    ),
+    (
+        "mcp.ts",
+        "      const high = b === 0xf4 ? 0x8f : 0xbf;",
+        "      const high = b === 0xf4 ? 0xbf : 0xbf;",
+    ),
+    (
+        "mcp.ts",
+        "    if (reader.at < reader.text.length) return null;",
+        "    if (reader.at < 0) return null;",
+    ),
+    (
+        "mcp.ts",
+        '" \\t\\n\\r".includes(this.text[this.at] as string)',
+        '" \\t\\n\\r\\f".includes(this.text[this.at] as string)',
+    ),
+    ("mcp.ts", "      if (code < 0x20) throw new Unreadable();\n", ""),
+    (
+        "mcp.ts",
+        "        const size = code >= 0xd800 && code <= 0xdbff ? 2 : 1;",
+        "        const size = code >= 0xd800 && code <= 0xdbff ? 1 : 1;",
+    ),
+    (
+        "mcp.ts",
+        "        if (size === 1 && code >= 0xdc00 && code <= 0xdfff) this.writable = false;\n",
+        "",
+    ),
+    (
+        "mcp.ts",
+        "        if (low >= 0xdc00 && low <= 0xdfff) {",
+        "        if (low >= 0xdc00) {",
+    ),
+    (
+        "mcp.ts",
+        "      if (unit >= 0xd800 && unit <= 0xdfff) this.writable = false;\n",
+        "",
+    ),
+    (
+        "mcp.ts",
+        "      return Number.isSafeInteger(number) ? number : SOURCE.rawJSON(text);",
+        "      return number;",
+    ),
+    (
+        "mcp.ts",
+        "    if (!Number.isFinite(number)) {",
+        "    if (Number.isNaN(number)) {",
+    ),
     # The request the adapter carries keeps the caller's scope, and an inner
     # scope keeps the request.
     (
@@ -2982,6 +3269,10 @@ def check_typescript():
     def caught(result):
         return result.returncode == 1 and b"\nnot ok " in result.stdout
 
+    # An adapter's mutation runs the suite that drives it, which fails whenever
+    # the whole one would; the engine's run every suite.
+    suites = {"fetch.ts": "dist/test/fetch.test.js", "mcp.ts": "dist/test/mcp.test.js"}
+
     @contextmanager
     def worker() -> Iterator[Callable[[Any], str]]:
         with TemporaryDirectory() as scratch:
@@ -3001,7 +3292,7 @@ def check_typescript():
             for template in ("report.html", "explore.html"):
                 shutil.copy(ROOT / "python/perturb" / template, root / "python/perturb")
 
-            def verify(*options):
+            def verify(tests="dist/test/*.test.js"):
                 build = subprocess.run(
                     [npm, "run", "build"], cwd=package, capture_output=True, timeout=300
                 )
@@ -3012,8 +3303,7 @@ def check_typescript():
                         "--test",
                         "--test-timeout=60000",
                         "--test-reporter=tap",
-                        *options,
-                        "dist/test/*.test.js",
+                        tests,
                     ],
                     cwd=package,
                     capture_output=True,
@@ -3022,6 +3312,8 @@ def check_typescript():
 
             baseline = verify()
             assert baseline.returncode == 0, baseline.stdout[-4000:]
+            # A missing suite would fail and pass for a caught mutation.
+            assert all((package / suite).is_file() for suite in suites.values())
 
             def trial(case):
                 file, old, new = case
@@ -3029,7 +3321,7 @@ def check_typescript():
                 content = path.read_text(encoding="utf-8")
                 assert content.count(old) == 1, old
                 path.write_text(content.replace(old, new), encoding="utf-8")
-                result = verify()
+                result = verify(suites.get(file, "dist/test/*.test.js"))
                 assert caught(result), (old, result.stdout[-4000:])
                 path.write_text(content, encoding="utf-8")
                 return old

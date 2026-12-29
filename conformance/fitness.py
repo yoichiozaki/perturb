@@ -307,9 +307,11 @@ TS_LAYERS = {
     | {"semantic_refund", "semantic_policy", "semantic_authority", "semantic_proposal"},
     "targets": {"model", "engine", "obligations", "semantics"},
     "report": {"model", "engine", "obligations", "exploration"},
-    # The adapter for fetch, a subpath of the package, as Python's transport is
-    # a module of perturb.adapters: it drives the engine through its port.
+    # The adapters for fetch and for MCP over HTTP, subpaths of the package, as
+    # Python's transports are modules of perturb.adapters: each drives the
+    # engine through its port, and neither imports the other.
     "fetch": {"model", "engine"},
+    "mcp": {"model", "engine"},
     "cli": {
         "model",
         "engine",
@@ -331,11 +333,12 @@ TS_LAYERS = {
     },
 }
 # The only packages the TypeScript engine has, all to build and test it: the
-# OpenAI SDK only for the adapter tests to drive the fetch adapter, as the
-# Python and .NET adapter tests drive theirs; no source imports it.
-TS_TOOLS = {"typescript", "@types/node", "openai"}
+# OpenAI SDK and the official MCP SDK only for the adapter tests to drive the
+# fetch and MCP adapters, as the Python and .NET adapter tests drive theirs; no
+# source imports them.
+TS_TOOLS = {"typescript", "@types/node", "openai", "@modelcontextprotocol/sdk"}
 # The package's entry points beside its root, each a module of typescript/src.
-TS_SUBPATHS = ("fetch",)
+TS_SUBPATHS = ("fetch", "mcp")
 TS_IMPORT = re.compile(
     r"""(?:\bfrom\s*|\bimport\s*\(\s*|^\s*import\s+)["']([^"']+)["']""", re.MULTILINE
 )
@@ -532,6 +535,19 @@ def typescript_contract():
     )
     assert ts_problems(
         manifest, lock, {**sources, "fetch": 'import OpenAI from "openai";'}
+    )
+    # The adapters do not depend on each other, nor on the SDK their tests drive.
+    assert ts_problems(manifest, lock, {**sources, "mcp": 'import "./fetch.js";'})
+    assert ts_problems(
+        manifest,
+        lock,
+        {
+            **sources,
+            "mcp": 'import { Client } from "@modelcontextprotocol/sdk/client";',
+        },
+    )
+    assert ts_problems(
+        {**manifest, "exports": {".": manifest["exports"]["."]}}, lock, sources
     )
     per_session = sources["engine"].replace(
         "export class Session {",
