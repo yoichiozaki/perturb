@@ -1410,17 +1410,17 @@ def verify_facts():
     for cli, folder in across(folders):
         invoke(cli, "verify-search", folder / "explore.json", expected=1)
     fixed, folders = explore_all(path, "fixed")
-    # The fixed agent never fails or leaves a fact check open. Its search is
-    # incomplete only because a defer that changed nothing is counted as missed.
-    unfinished = [c for c in fixed["candidates"] if c["verdict"] != "passed"]
-    assert fixed["verdict"] == "incomplete" and unfinished, fixed["verdict"]
+    # The fixed agent never fails or leaves a fact check open. Each defer that
+    # changed nothing is ineffective, not missed, so its search passes (#50).
+    unchanged = [c for c in fixed["candidates"] if c["verdict"] != "passed"]
+    assert fixed["verdict"] == "passed" and unchanged, fixed["verdict"]
     assert all(
-        c["verdict"] == "incomplete"
+        c["verdict"] == "ineffective"
         and all(i.startswith("unexposed-") for i in c["issues"])
-        for c in unfinished
-    ), unfinished
+        for c in unchanged
+    ), unchanged
     for cli, folder in across(folders):
-        invoke(cli, "verify-search", folder / "explore.json", expected=3)
+        invoke(cli, "verify-search", folder / "explore.json", expected=0)
     forgeries = sum("accepted" not in c for c in vectors["forgeries"])
     print(
         "Stock reservation: the permits check fails only the broken agent in the "

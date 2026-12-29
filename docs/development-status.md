@@ -1104,9 +1104,9 @@ Next test: [#51](https://github.com/yoichiozaki/perturb/issues/51). A tool that 
 Done and pushed, each with tests that failed first in every affected runtime, negative controls, mutation controls and documents: [#47](https://github.com/yoichiozaki/perturb/issues/47) in `502e463`, [#49](https://github.com/yoichiozaki/perturb/issues/49) in `5fc112e`, [#50](https://github.com/yoichiozaki/perturb/issues/50) in `ec6091a` (closed by its commit), and [#53](https://github.com/yoichiozaki/perturb/issues/53) in the commit that adds this section.
 
 Waiting on CI before the issues close:
-- #46 and #47: push run [52507703430](https://github.com/yoichiozaki/perturb/actions/runs/52507703430) passed every job that ran. Its macOS jobs were cancelled because no hosted runner was acquired. Rerun them with `gh run rerun 52507703430 --failed`, then close both issues.
-- #49: push run [52515891574](https://github.com/yoichiozaki/perturb/actions/runs/52515891574) of `ec6091a`, which holds #49's code. Close #49 when it passes; reopen #50 if it fails. The Website run of `ec6091a` passed.
-- #53: close it when the push run of its own commit passes.
+- #46 and #47: push run [52507703430](https://github.com/yoichiozaki/perturb/actions/runs/52507703430) passed every job that ran. Its macOS jobs were cancelled because no hosted runner was acquired, and the rerun was cancelled by the next push without starting a job, so the next green push run, which holds their code, closes both.
+- #49 and #50: push run [52515891574](https://github.com/yoichiozaki/perturb/actions/runs/52515891574) of `ec6091a` failed `conformance/compare.py` on every system. `verify_facts` still asserted that `experiments/stock/hold.json` with the fixed agent is incomplete; with #50 it passes (45 passed, 10 ineffective). The assertion now expects `passed`, `ineffective` candidates and `verify-search` exit 0, and `verify_facts` passed alone. #50 was reopened until a push run passes. Every other job of that run passed, and its Website run passed.
+- #53: close it when a push run that holds `93b339e` passes.
 
 Remaining, in this order: milestone 1.18 continues with [#51](https://github.com/yoichiozaki/perturb/issues/51), #52, #54, #48, #56, #55 and #57 to #70; then #71 to #96 (milestones 1.19 to 1.24). Each still needs the three runtimes, shared vectors where a record or command line shows the behavior, and a green hosted CI.
 
