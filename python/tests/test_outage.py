@@ -8,7 +8,7 @@ from functools import cache
 from pathlib import Path
 
 import pytest
-from perturb import Experiment, Injected, Session, explore, run
+from perturb import Experiment, Injected, Receipt, Session, explore, run
 from perturb.reporting import (
     compare_searches,
     comparison,
@@ -224,6 +224,73 @@ def test_an_outage_fails_what_independent_rules_pass():
 @pytest.mark.parametrize("case", VECTORS["forgeries"], ids=lambda c: c["name"])
 def test_forgeries(case, tmp_path):
     document = _edit(copy.deepcopy(_run(case["run"]).document()), case["edits"])
+    path = tmp_path / "run.json"
+    path.write_text(json.dumps(document), encoding="utf-8")
+    _refused(lambda: read_record(path), case["name"])
+
+
+CLOCK = VECTORS["clock"]
+
+
+def _clock_host(script):
+    async def answer() -> str:
+        return "ok"
+
+    async def commit() -> Receipt[bool]:
+        return Receipt(True, True)
+
+    async def host(s: Session) -> dict[str, int]:
+        calls = 0
+        for step, argument in script:
+            if step == "sleep":
+                await s.clock.sleep(argument)
+                continue
+            calls += 1
+            try:
+                if step == "call":
+                    await s.call(argument, answer)
+                else:
+                    await s.write(argument, commit)
+            except Injected:
+                pass
+        return {"calls": calls}
+
+    return host
+
+
+@cache
+def _clock(name):
+    case = next(r for r in CLOCK["runs"] if r["name"] == name)
+    plan = Experiment.parse({**CLOCK["definition"], **case["changes"]})
+    result = asyncio.run(
+        run(
+            plan,
+            _clock_host(case["script"]),
+            target=plan.target,
+            operations=CLOCK["operations"],
+        )
+    )
+    return json.loads(json.dumps(result.document()))
+
+
+@pytest.mark.parametrize("case", CLOCK["runs"], ids=lambda c: c["name"])
+def test_the_clock_stops_at_its_limit(case, tmp_path):
+    # A delay that reaches the limit, and a release due at it, are recorded; one
+    # past it aborts the arm at the delay; a response_loss keeps its commit's
+    # time even when time passes afterwards (#61).
+    document = _clock(case["name"])
+    assert (document["verdict"], document["results"]) == (
+        case["verdict"],
+        case["results"],
+    )
+    path = tmp_path / "run.json"
+    path.write_text(json.dumps(document), encoding="utf-8")
+    assert read_record(path).verdict == case["verdict"]
+
+
+@pytest.mark.parametrize("case", CLOCK["forgeries"], ids=lambda c: c["name"])
+def test_clock_forgeries(case, tmp_path):
+    document = _edit(copy.deepcopy(_clock(case["run"])), case["edits"])
     path = tmp_path / "run.json"
     path.write_text(json.dumps(document), encoding="utf-8")
     _refused(lambda: read_record(path), case["name"])

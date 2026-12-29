@@ -1257,9 +1257,29 @@ Open: TypeScript has no attach harness yet ([#89](https://github.com/yoichiozaki
 
 Next test: [#61](https://github.com/yoichiozaki/perturb/issues/61) (#60 is with the Copilot coding agent).
 
+### Records no runtime writes (#61)
+
+Problem, reproduced before the change: the three readers accepted ten forged `v3alpha1` records that no runtime writes, each written by the Python engine and then edited (`conformance/attempts.json`, `outage.json`, `profiles.json`).
+- A deferral recorded `applied` with nothing after its call's last injection: the row ended, or only a mark recorded between the call's injections came before it. The engine holds a call's deferrals after its last injection, so neither witnessed it.
+- Two deferrals of one call with different exposures, although they wait once, together.
+- A `response_loss` recorded at a later time than its commit, and a treatment that claims a pass after a delay past 86,400,000 ms, which stops the arm at the delay.
+- An `unknown` event of a profile's read: the profile row check looked only at `commit`.
+- A definition with `replace` on the operation of a `committed` check. The parser refused only `replace` with `response_loss`.
+- An exploration whose committed-checked write never commits relisted that write as a `call`: no event and no fault showed it was a write.
+- `proposal.v1` facts bound by fixed anchors (1 in a control, 2 in a treatment), so a note before the model call failed a genuine exposure, while a proposal recorded before the model call, swap facts recorded before the swap and a dispatch recorded after the post were accepted.
+
+Decision: the readers follow the engine. The attempt replay keeps the time of the commit that owes a loss, the exposure of each call's deferrals, and the calls whose applied deferral is still unwitnessed: a mark while the current call owes an injection keeps it unwitnessed, and so does the end of the row. A floor past the clock's limit needs an Aborted row. The profile row check covers `unknown`. A `committed` check makes its operation a write for the parser's conflict check, with one message in the three SDKs, and for the exploration reader. The proposal judge no longer counts anchors; the evaluator binds the wire facts and `proposed` to the delivery (the first `model` call, or its injection) and the first dispatch to before the `post` call that committed. A dead check that an exploration's reads and writes are disjoint was tried and removed: the parser and the search replay already refuse every such document.
+
+Evidence:
+- `attempts.json` gains 4 forged records; `outage.json` gains a `clock` section (definition, operations, 4 host scripts with their full results and 2 forgeries) that each suite runs with a native host; `profiles.json` gains the forgery `unknown-effect-on-a-read`, a `refusal` on each proposal edit, and 4 new edits, one of them (`note-before-the-model-call`) accepted with verdict `passed`. Native tests in each SDK: a committed-checked write that never commits is listed as a write, and relabelled as a call is refused; the parser refuses `replace` with a committed check.
+- With the old readers, 13 of the new Python tests, 10 C# and 13 TypeScript fail; the clock runs themselves pass on both, since the engines do not change. The adapter proposal tests (151, `-k proposal`) still pass, so streamed and JSON proposals bind as before.
+- Thirty-three mutation controls (11 in each SDK) were each run by hand and caught. The C# oracle count is 794 (1,099 trx rows); `semantic_proposal.ts` joined the TypeScript first waves, and `reader.ts` runs `profiles` first too.
+
+Next test: [#62](https://github.com/yoichiozaki/perturb/issues/62).
+
 ### Progress on the 2.0 issues
 
-Done and pushed, each with tests that failed first in every affected runtime, negative controls, mutation controls and documents: [#47](https://github.com/yoichiozaki/perturb/issues/47) in `502e463`, [#49](https://github.com/yoichiozaki/perturb/issues/49) in `5fc112e`, [#50](https://github.com/yoichiozaki/perturb/issues/50) in `ec6091a` (closed by its commit), [#53](https://github.com/yoichiozaki/perturb/issues/53) in `93b339e`, [#51](https://github.com/yoichiozaki/perturb/issues/51) in `64d46e0`, [#52](https://github.com/yoichiozaki/perturb/issues/52) in `a7b1a1b`, [#54](https://github.com/yoichiozaki/perturb/issues/54) in `57bedcc`, [#48](https://github.com/yoichiozaki/perturb/issues/48) in `ba7f9bb`, [#56](https://github.com/yoichiozaki/perturb/issues/56) in `768c022`, [#55](https://github.com/yoichiozaki/perturb/issues/55) in `fd438d7`, [#57](https://github.com/yoichiozaki/perturb/issues/57) in `057560e`, [#58](https://github.com/yoichiozaki/perturb/issues/58) in `66f485d`, and [#59](https://github.com/yoichiozaki/perturb/issues/59) in the commit that adds its section.
+Done and pushed, each with tests that failed first in every affected runtime, negative controls, mutation controls and documents: [#47](https://github.com/yoichiozaki/perturb/issues/47) in `502e463`, [#49](https://github.com/yoichiozaki/perturb/issues/49) in `5fc112e`, [#50](https://github.com/yoichiozaki/perturb/issues/50) in `ec6091a` (closed by its commit), [#53](https://github.com/yoichiozaki/perturb/issues/53) in `93b339e`, [#51](https://github.com/yoichiozaki/perturb/issues/51) in `64d46e0`, [#52](https://github.com/yoichiozaki/perturb/issues/52) in `a7b1a1b`, [#54](https://github.com/yoichiozaki/perturb/issues/54) in `57bedcc`, [#48](https://github.com/yoichiozaki/perturb/issues/48) in `ba7f9bb`, [#56](https://github.com/yoichiozaki/perturb/issues/56) in `768c022`, [#55](https://github.com/yoichiozaki/perturb/issues/55) in `fd438d7`, [#57](https://github.com/yoichiozaki/perturb/issues/57) in `057560e`, [#58](https://github.com/yoichiozaki/perturb/issues/58) in `66f485d`, [#59](https://github.com/yoichiozaki/perturb/issues/59) in `5d91009`, and [#61](https://github.com/yoichiozaki/perturb/issues/61) in the commit that adds its section.
 
 Waiting on CI before the issues close:
 - #46 and #47: push run [52507703430](https://github.com/yoichiozaki/perturb/actions/runs/52507703430) passed every job that ran. Its macOS jobs were cancelled because no hosted runner was acquired, and the rerun was cancelled by the next push without starting a job, so the next green push run, which holds their code, closes both.
@@ -1270,9 +1290,9 @@ Waiting on CI before the issues close:
 - #55, #56 and #48: push runs of `fd438d7` and `f7a90b7` were cancelled by the next push; run [52560100460](https://github.com/yoichiozaki/perturb/actions/runs/52560100460) of `c734503` holds them.
 - #57 and #58: push run [52563343894](https://github.com/yoichiozaki/perturb/actions/runs/52563343894) of `057560e` failed `compare` on Linux and macOS at the stale `truncate` expectation, fixed with #59; run 52573303103 of `66f485d` waits behind it, so the next green push run closes them.
 
-Remaining, in this order: milestone 1.18 continues with #61 to #70 (without the delegated #60, #64 and #70); then #71 to #96 (milestones 1.19 to 1.24). Each still needs the three runtimes, shared vectors where a record or command line shows the behavior, and a green hosted CI.
+Remaining, in this order: milestone 1.18 continues with #62 to #69 (without the delegated #64); then #71 to #96 (milestones 1.19 to 1.24, without the delegated #92). Each still needs the three runtimes, shared vectors where a record or command line shows the behavior, and a green hosted CI.
 
-Next: #61.
+Next: #62.
 
 ## Qualification speed
 

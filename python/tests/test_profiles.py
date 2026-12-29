@@ -459,9 +459,12 @@ def test_proposal_forgeries(case, tmp_path):
     document = _proposal(case["variant"]).document()
     path = tmp_path / "run.json"
     path.write_text(json.dumps(_edit(document, case["edits"])), encoding="utf-8")
-    assert "delivered at the profile's first call" in _refusal(
-        lambda: read_record(path)
-    )
+    if "accepted" in case:
+        assert (
+            _accepted(lambda: read_record(path)).verdict == case["accepted"]["verdict"]
+        )
+        return
+    assert case["refusal"] in _refusal(lambda: read_record(path))
 
 
 def test_the_proposal_profile_has_no_built_in_target():

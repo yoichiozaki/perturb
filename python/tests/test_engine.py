@@ -1352,8 +1352,17 @@ def test_readers_reject_impossible_commits_evaluators_unhandled_and_schema_viola
             {"operation": "op", "kind": "response_loss"},
         ],
     }
-    with pytest.raises(ValueError, match="both replace"):
+    with pytest.raises(ValueError, match="both a read"):
         Experiment.parse(conflict_def)
+    # A committed check makes its operation a write as well (#61).
+    checked_def = {
+        **base_def,
+        "deadline_ms": 1000,
+        "faults": [{"operation": "op", "kind": "replace", "value": "v"}],
+        "checks": [{"kind": "committed", "operation": "op", "metric": "ok"}],
+    }
+    with pytest.raises(ValueError, match="both a read"):
+        Experiment.parse({**checked_def, "apiVersion": "perturb.dev/v3alpha1"})
 
     # 2. Record reader checks: impossible reordered commit, read commit, malformed evaluator issues,
     #    impossible unhandled/deadline, legacy evaluator index bound, and large formatted design.

@@ -123,7 +123,7 @@ public sealed class AttemptTests
     public void TheReaderRefusesForgedAttempts()
     {
         var forged = Cases().Where(c => !c!["valid"]!.GetValue<bool>()).ToArray();
-        Assert.Equal(26, forged.Length);
+        Assert.Equal(30, forged.Length);
         foreach (var c in forged)
             Assert.False(Accepted(c!["record"]!), c["name"]!.GetValue<string>());
     }
@@ -638,5 +638,51 @@ public sealed class AttemptTests
         Assert.Equal("incomplete", Stale(await StaleSearchAsync(Experiment.V3, _ => { })).Verdict);
         // Negative control: an effect that applied passes.
         Assert.Equal("passed", Stale(await StaleSearchAsync(Experiment.V3, t => t.Expose(1, 1, true))).Verdict);
+    }
+
+    [Fact]
+    public async Task ACommittedCheckNamesAWriteThatNeverCommits()
+    {
+        // The write posts nothing in any arm, so no event and no fault shows that it is a write: only the committed
+        // check does. A boundary that lists its call as a plain call is a document no host could produce (#61).
+        var registry = new ScenarioRegistry();
+        registry.Register("zero", new Dictionary<string, OperationKind> { ["post"] = OperationKind.Write },
+            _ => new Lambda(async (t, ct) =>
+            {
+                try
+                {
+                    await t.WriteAsync("post", _ => Task.FromResult(new Receipt<int>(0, false)));
+                }
+                catch (InjectedFault)
+                {
+                }
+                return new Dictionary<string, int> { ["credited"] = 0 };
+            }));
+        var runner = new Runner(registry);
+        var definition = new JsonObject
+        {
+            ["apiVersion"] = Experiment.V3,
+            ["name"] = "zero",
+            ["target"] = "zero",
+            ["hypothesis"] = "A refused post credits no attempt.",
+            ["trials"] = 1,
+            ["seed"] = 0,
+            ["faults"] = new JsonArray(new JsonObject { ["operation"] = "post", ["kind"] = "delay", ["ms"] = 1 }),
+            ["checks"] = new JsonArray(new JsonObject
+            {
+                ["kind"] = "committed",
+                ["operation"] = "post",
+                ["metric"] = "credited"
+            }),
+        };
+        var found = await runner.ExploreAsync(runner.Parse(definition.ToJsonString()), "custom", depth: 1);
+        var document = JsonNode.Parse(found.ToJson())!;
+        Assert.Equal(["write false"], document["boundary"]!["calls"]!.AsArray()
+            .Select(c => $"{c!["capability"]} {c["committed"]}"));
+        Assert.Equal(("passed", "passed"),
+            (Exploration.Parse(Encoding.UTF8.GetBytes(document.ToJsonString())).Verdict, found.Verdict));
+        document["boundary"]!["calls"]![0]!["capability"] = "call";
+        var error = Assert.Throws<FormatException>(() => Exploration.Parse(Encoding.UTF8.GetBytes(document.ToJsonString())));
+        Assert.Contains("capability must be the one its evidence", error.Message);
     }
 }

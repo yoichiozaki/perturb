@@ -486,7 +486,8 @@ def refutable(rule: str, mutated: dict[str, Any]) -> bool:
     """Whether a record alone refutes the mutant. A reader sees neither gather
     members nor the order in which held calls resume, so a commit bound to
     another call of the same operation and agent, or a deferral applied while a
-    member may have run, can each be explained by another run."""
+    member may have run, can each be explained by another run; a deferral
+    applied with nothing recorded while it could wait cannot."""
     rows = [row["events"] for row in mutated["results"]]
     if rule == "R-ATTEMPT-1":
         return any(
@@ -500,19 +501,34 @@ def refutable(rule: str, mutated: dict[str, Any]) -> bool:
 
 
 def _quiet(events: list[list[Any]]) -> bool:
-    """A deferral recorded as applied whose call commits before anything else
-    is recorded."""
+    """A deferral recorded as applied with no witness: no mark and no event of
+    another call after its call's last injection, before the call commits or
+    the row ends; or deferrals of one call that record different exposures,
+    though they wait together. Notes and outage transitions are no witnesses,
+    and a mark that a later injection of the call follows came before the
+    wait."""
+    silent = ("note", "outage", "release")
     quiet: set[int] = set()
-    for e in events:
-        if e[0] == "note":
+    holds: dict[int, str] = {}
+    for n, e in enumerate(events):
+        if e[0] in silent:
             continue
         own = e[4] if e[0] in ("inject", "commit", "unknown") else 0
         if e[0] in ("commit", "unknown") and own in quiet:
             return True
-        quiet &= {own}
-        if e[0] == "inject" and e[1] == "defer" and e[6] == "applied":
-            quiet.add(own)
-    return False
+        if e[0] == "mark":
+            later = next(
+                (f for f in events[n + 1 :] if f[0] not in (*silent, "mark")), None
+            )
+            quiet &= {later[4] if later is not None and later[0] == "inject" else 0}
+        else:
+            quiet &= {own}
+        if e[0] == "inject" and e[1] == "defer":
+            if holds.setdefault(own, e[6]) != e[6]:
+                return True
+            if e[6] == "applied":
+                quiet.add(own)
+    return bool(quiet)
 
 
 def render(cases: list[dict[str, Any]]) -> str:

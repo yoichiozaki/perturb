@@ -1075,9 +1075,15 @@ public sealed class EngineTests
         // Delay >= deadline_ms and replace + response_loss conflict rejected at parse.
         Assert.Throws<FormatException>(() => Experiment.Create("bad", "probe", "Delay vs deadline.",
             [new Fault("op", "delay", Ms: 100)], [new Check("require", Event: "ok")], deadlineMs: 100));
-        Assert.Throws<FormatException>(() => Experiment.Create("bad", "probe", "Read/write conflict.",
+        var conflict = Assert.Throws<FormatException>(() => Experiment.Create("bad", "probe", "Read/write conflict.",
             [new Fault("op", "replace", Value: "v"), new Fault("op", "response_loss")],
             [new Check("require", Event: "ok")]));
+        Assert.Contains("both a read", conflict.Message, StringComparison.Ordinal);
+        // A committed check makes its operation a write as well (#61).
+        conflict = Assert.Throws<FormatException>(() => Experiment.Create("bad", "probe", "Read/write conflict.",
+            [new Fault("op", "replace", Value: "v")], [new Check("committed", Metric: "ok") { Operation = "op" }],
+            apiVersion: Experiment.V3));
+        Assert.Contains("both a read", conflict.Message, StringComparison.Ordinal);
 
         var reg = new ScenarioRegistry();
         reg.Register("probe", new Dictionary<string, OperationKind> { ["op"] = OperationKind.Read },

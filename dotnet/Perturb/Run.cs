@@ -306,7 +306,7 @@ public sealed record Run(string ApiVersion, string Name, string Target, string V
         {
             var operations = Semantic.Resolve(profile.Name).Operations;
             if (row.Events.Any(e => e is { Kind: "call" } && !operations.ContainsKey(e.Name)
-                || e is { Kind: "commit" } && (!operations.TryGetValue(e.Name, out var kind) || kind != OperationKind.Write)))
+                || e is { Kind: "commit" or "unknown" } && (!operations.TryGetValue(e.Name, out var kind) || kind != OperationKind.Write)))
                 throw new FormatException("The row calls an operation outside its profile.");
         }
         var facts = Obligations.ReadFacts(plan, raw.Facts, row.Events.Count);
@@ -397,11 +397,16 @@ public sealed record Run(string ApiVersion, string Name, string Target, string V
         int current = 0, sequence = 0;
         Queue<int> pending = new();
         (int Call, int Rule)? owed = null;
+        // The time of the commit whose response_loss is owed: the loss ends the call with its commit, at once.
+        int? committedAt = null;
         bool injected = false;
         // Calls whose deferral is recorded as applied while only notes, transitions and their own injections have been
         // recorded since: a deferral is applied only if a mark or an event of another call happened while it held its
-        // call, and it holds the call before the call ends.
+        // call. It holds the call after the call's last injection and before the call ends, so a mark between the
+        // call's injections is no witness, and the row cannot end before one.
         var quiet = new HashSet<int>();
+        // The exposure of each call's deferrals: they wait together, once.
+        var holds = new Dictionary<int, string?>();
         // Outages (ADR 0030): the transitions the record owes next, in order, and after transitions recorded before a
         // call, how many there were.
         bool timed = plan.Timed;
@@ -448,6 +453,8 @@ public sealed record Run(string ApiVersion, string Name, string Target, string V
                 throw new FormatException("Invalid injection.");
             if (owed is { } due && (e.Kind != "inject" || e.Call != due.Call))
                 throw new FormatException("A selected response_loss must follow its commit.");
+            if (owed != null && timed && e.Time != committedAt)
+                throw new FormatException("A response_loss is recorded at the time of its commit.");
             if (strike && (e.Kind != "inject" || e.Call != current))
                 throw new FormatException("A call into a domain that is down fails at once.");
             strike = false;
@@ -498,7 +505,8 @@ public sealed record Run(string ApiVersion, string Name, string Target, string V
             int own = owner ? e.Call!.Value : 0;
             if (e.Kind is "commit" or "unknown" && quiet.Contains(own))
                 throw new FormatException("A deferral recorded as applied needs a mark or another call's event before its call ends.");
-            quiet.RemoveWhere(held => held != own);
+            // A mark while the current call still owes an injection came before that call's deferral began to wait.
+            quiet.RemoveWhere(held => held != own && !(e.Kind == "mark" && pending.Count != 0 && held == current));
             if (e.Kind == "mark")
             {
                 queue = new(schedule.Marked(e.Name));
@@ -542,7 +550,8 @@ public sealed record Run(string ApiVersion, string Name, string Target, string V
                 if (current != target) Leave();
                 eligible.Remove(target);
                 current = 0;
-                if (e.Kind == "commit" && schedule.Lost(calls[target].Losses) is int lost) owed = (target, lost);
+                if (e.Kind == "commit" && schedule.Lost(calls[target].Losses) is int lost)
+                    (owed, committedAt) = ((target, lost), e.Time);
             }
             else
             {
@@ -580,6 +589,8 @@ public sealed record Run(string ApiVersion, string Name, string Target, string V
                 if (rule.Kind == "defer")
                 {
                     deferred.Add(source);
+                    if (!holds.TryAdd(source, e.Exposure) && holds[source] != e.Exposure)
+                        throw new FormatException("The deferrals of a call wait together, so they record one exposure.");
                     if (e.Exposure == "applied") quiet.Add(source);
                 }
                 if (e.Stop == true)
@@ -592,6 +603,11 @@ public sealed record Run(string ApiVersion, string Name, string Target, string V
                 still = pending.Count != 0 && Exposures.ContainsKey(rule.Kind);
             }
         }
+        if (quiet.Count != 0)
+            throw new FormatException("A deferral recorded as applied needs a mark or another call's event after its call's injections.");
+        // A delay past the clock's limit stops the arm at once.
+        if (floor > Experiment.ClockLimit && row.Issues is not ["aborted"])
+            throw new FormatException("A delay past the clock's limit ends its arm as Aborted at the delay.");
         return (injected, pending.Count != 0 || owed != null || queue.Count != 0 || before != 0);
     }
 

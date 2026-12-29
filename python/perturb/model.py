@@ -742,14 +742,16 @@ class Experiment:
                     f"Fault {n}: the delay must be shorter than deadline_ms"
                 )
         domains = _bind_domains(obj, faults)
-        conflict = sorted(
-            {f.operation for f in faults if f.kind == "replace"}
-            & {f.operation for f in faults if f.kind == "response_loss"}
-        )
+        # Before any host binds operations: replace needs a read, and
+        # response_loss and a committed check a write.
+        writes = {f.operation for f in faults if f.kind == "response_loss"} | {
+            str(c.operation) for c in checks if c.kind == "committed"
+        }
+        conflict = sorted({f.operation for f in faults if f.kind == "replace"} & writes)
         if conflict:
             raise ValueError(
-                f"Operation {conflict[0]!r} cannot use both replace (read) "
-                "and response_loss (write)"
+                f"Operation {conflict[0]!r} cannot be both a read (replace) and a "
+                "write (response_loss or committed)"
             )
         return cls(
             label(obj["name"]),

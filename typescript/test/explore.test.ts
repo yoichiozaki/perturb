@@ -550,6 +550,46 @@ test("a placement that changed nothing is ineffective, not a pass", async () => 
   assert.equal(staleCandidate(applied).verdict, "passed");
 });
 
+test("a committed check names a write that never commits", async () => {
+  // The write posts nothing in any arm, so no event and no fault shows that it
+  // is a write: only the committed check does. A boundary that lists its call
+  // as a plain call is a document no host could produce (#61).
+  const plan = Experiment.parse({
+    apiVersion: "perturb.dev/v3alpha1",
+    name: "zero",
+    target: "zero",
+    hypothesis: "A refused post credits no attempt.",
+    trials: 1,
+    seed: 0,
+    faults: [{ operation: "post", kind: "delay", ms: 1 }],
+    checks: [{ kind: "committed", operation: "post", metric: "credited" }],
+  });
+  const found = await explore(
+    plan,
+    async (s: Session) => {
+      await tolerate(() => s.write("post", async () => new Receipt(0, false)));
+      return { credited: 0 };
+    },
+    { target: "zero", operations: { post: "write" }, depth: 1 },
+  );
+  const document = JSON.parse(JSON.stringify(found.document())) as {
+    boundary: { calls: { capability: string; committed: boolean }[] };
+  };
+  assert.deepStrictEqual(
+    document.boundary.calls.map((c) => [c.capability, c.committed]),
+    [["write", false]],
+  );
+  assert.deepStrictEqual(
+    [readExplorationDocument(document as unknown as JsonObject).verdict, found.verdict],
+    ["passed", "passed"],
+  );
+  (document.boundary.calls[0] as { capability: string }).capability = "call";
+  assert.throws(
+    () => readExplorationDocument(document as unknown as JsonObject),
+    /capability must be the one its evidence/,
+  );
+});
+
 test("the budget bounds the runs and leaves the search incomplete", async () => {
   const cut = await search(SAFETY, "broken", { budget: 4 });
   assert.deepStrictEqual([cut.candidates.length, cut.complete], [4, false]);

@@ -406,9 +406,14 @@ describe("the proposal profile", () => {
   for (const c of PROPOSAL["forgeries"] as Json[]) {
     test(`forgery ${c["name"] as string}`, async () => {
       const document = edit(plain((await proposalRun(c["variant"] as string)).document()), c["edits"] as Json[]);
+      const accepted = c["accepted"] as Json | undefined;
+      if (accepted !== undefined) {
+        assert.equal(readDocument(decode(JSON.stringify(document))).verdict, accepted["verdict"]);
+        return;
+      }
       assert.throws(
         () => readDocument(decode(JSON.stringify(document))),
-        /^ValidationError: The case must be delivered at the profile's first call$/,
+        (error: Error) => error.message.includes(c["refusal"] as string),
       );
     });
   }
