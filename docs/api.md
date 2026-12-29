@@ -762,7 +762,7 @@ The manifest is excluded from record equality, so a Python and a C# run of the s
 
 Each arm has a wall-clock limit, `deadline_ms` in the definition (default 300,000 ms; allowed range 100 to 3,600,000 ms). The limit covers the scenario and the joining of its managed children, and in .NET also disposing the scenario. When it elapses, Perturb cancels the arm and its children, waits at most one second, records the arm as **Aborted** with the issue `deadline`, and ends the run. A deadline is a harness safety stop, so it never counts as Passed or Failed. Set it above the slowest healthy arm you have measured. The reference agents on live Azure OpenAI models averaged 5 to 45 seconds per arm, depending on the model and on rate limiting.
 
-The CLIs stop cooperatively on the first Ctrl+C, or when the file given by `--stop-file` exists. The run then ends with an Aborted arm and still writes its record. A second Ctrl+C exits at once without a record.
+The CLIs stop cooperatively on the first Ctrl+C, or when the path given by `--stop-file` exists, whether it is a file or a folder. The run then ends with an Aborted arm and still writes its record. An empty `--stop-file` is a usage error (exit 2), because it names nothing. A second Ctrl+C exits at once without a record.
 
 ## Exit codes and CI
 

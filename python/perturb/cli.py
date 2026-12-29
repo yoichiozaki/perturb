@@ -54,6 +54,14 @@ def _strict_int(text: str) -> int:
     return int(text)
 
 
+def _stop_path(text: str) -> Path:
+    # Path("") is the current folder, which always exists, so an empty
+    # argument would stop the run before its first operation.
+    if not text:
+        raise argparse.ArgumentTypeError("an empty path names no file")
+    return Path(text)
+
+
 class _Once(argparse.Action):
     """Reject repeated single-value options, matching the .NET CLI."""
 
@@ -122,7 +130,7 @@ def main() -> int:
             sub.add_argument(
                 "--out", type=Path, action=_Once, default=Path("perturb-out")
             )
-            sub.add_argument("--stop-file", type=Path, action=_Once)
+            sub.add_argument("--stop-file", type=_stop_path, action=_Once)
         if action == "explore":
             sub.add_argument("--budget", type=_strict_int, action=_Once, default=2)
     commands.add_parser(
@@ -155,7 +163,7 @@ def main() -> int:
             child.add_argument(
                 "--stop-file",
                 action=_Once,
-                type=Path,
+                type=_stop_path,
                 metavar="PATH",
                 help="stop at the next operation once this file exists "
                 "(the record ends with an Aborted arm)",

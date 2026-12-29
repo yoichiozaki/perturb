@@ -242,6 +242,9 @@ function parse(command: string, args: readonly string[]): Options {
       throw new UsageError(`argument ${name}: invalid integer: '${text}'`);
     }
   }
+  if (values.get("--stop-file") === "") {
+    throw new UsageError("argument --stop-file: an empty path names no file");
+  }
   return {
     positional,
     path: positional[positional.length - 1] ?? "",
@@ -357,10 +360,8 @@ async function cooperatively<T>(work: (stop: () => boolean) => Promise<T>, stopF
     process.once("SIGINT", cancel);
   };
   process.once("SIGINT", interrupt);
-  // Python's Path("") is the current folder, which exists.
-  const marker = stopFile === "" ? "." : stopFile;
   try {
-    return await work(() => stopping || (marker !== null && existsSync(marker)));
+    return await work(() => stopping || (stopFile !== null && existsSync(stopFile)));
   } finally {
     process.removeListener("SIGINT", interrupt);
     process.removeListener("SIGINT", cancel);

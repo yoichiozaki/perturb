@@ -251,9 +251,31 @@ def verify_cli_text():
             assert [(r["outcome"], r["issues"]) for r in rows] == [
                 ("Aborted", ["aborted"])
             ]
+            # A folder exists too; an empty path names nothing and is a usage error.
+            folder = Path(directory) / f"folder-{name}"
+            folder.mkdir()
+            invoke(
+                cli,
+                "run",
+                "experiments/refund.json",
+                "--stop-file",
+                folder,
+                "--out",
+                folder / "out",
+                expected=3,
+            )
+            rows = json.loads((folder / "out" / "run.json").read_bytes())["results"]
+            assert [r["outcome"] for r in rows] == ["Aborted"], (name, rows)
+            for command in (
+                ["run", "experiments/refund.json"],
+                ["semantic", "run", "samples/semantic-refund.json"],
+            ):
+                invoke(
+                    cli, *command, "--stop-file", "", "--out", folder / "x", expected=2
+                )
     print(
         "Same dry-run plans, seed overrides and explanations; "
-        "the three CLIs stop on a stop file"
+        "the three CLIs stop on a stop file or folder and refuse an empty one"
     )
 
 

@@ -2540,8 +2540,13 @@ TYPESCRIPT = [
     ),
     (
         "cli.ts",
-        "stopping || (marker !== null && existsSync(marker))",
-        "stopping || (marker !== null && existsSync(marker) && false)",
+        "stopping || (stopFile !== null && existsSync(stopFile))",
+        "stopping || (stopFile !== null && existsSync(stopFile) && false)",
+    ),
+    (
+        "cli.ts",
+        'if (values.get("--stop-file") === "") {',
+        'if (values.get("--stop-file") === "\\0") {',
     ),
     # Facts and the fact checks count and permits (ADR 0026).
     ("obligations.ts", "seen + 1 > c.max", "seen > c.max"),

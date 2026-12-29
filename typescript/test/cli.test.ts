@@ -231,10 +231,10 @@ describe("the perturb command line", () => {
       rows.map((r: { outcome: string; issues: string[] }) => [r.outcome, r.issues]),
       [["Aborted", ["aborted"]]],
     );
-    // Python's Path("") is the current folder, which exists, and a folder counts.
-    for (const marker of ["", SCRATCH]) {
-      const { code } = perturb("run", "experiments/refund.json", "--stop-file", marker, "--out", out);
-      assert.equal(code, 3, JSON.stringify(marker));
+    // A folder exists too; an empty path names nothing and is a usage error.
+    assert.equal(perturb("run", "experiments/refund.json", "--stop-file", SCRATCH, "--out", out).code, 3);
+    for (const command of [["run", "experiments/refund.json"], ["semantic", "run", "samples/semantic-refund.json"]]) {
+      assert.equal(perturb(...command, "--stop-file", "", "--out", out).code, 2, command.join(" "));
     }
   });
 

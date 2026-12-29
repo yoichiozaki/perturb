@@ -138,7 +138,13 @@ public sealed class CliTests : IDisposable
         }
         foreach (var bad in new[] { "-1", "1000001", "x" })
             Assert.Equal(2, await Commands.ExecuteAsync(["run", input, "--seed", bad, "--out", Path.Combine(root, "bad")]));
+        // An empty stop path names nothing; a folder exists, as in the Python and TypeScript CLIs.
+        Assert.Equal(2, await Commands.ExecuteAsync(["run", input, "--stop-file", "", "--out", Path.Combine(root, "bad")]));
         Assert.False(Directory.Exists(Path.Combine(root, "bad")));
+        var halted = Path.Combine(root, "halted");
+        Assert.Equal(3, await Commands.ExecuteAsync(["run", input, "--stop-file", root, "--out", halted]));
+        using (var stopped = JsonDocument.Parse(File.ReadAllText(Path.Combine(halted, "run.json"))))
+            Assert.Equal("Aborted", stopped.RootElement.GetProperty("results")[0].GetProperty("outcome").GetString());
         var pooled = Path.Combine(root, "pooled");
         Assert.Equal(0, await Commands.ExecuteAsync(["pool", records["fixed1"], records["fixed2"], "--before",
             records["broken1"], records["broken2"], "--out", pooled]));

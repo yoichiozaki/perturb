@@ -177,7 +177,7 @@ namespace Perturb.Cli
                 switch (args[i])
                 {
                     case "--out": directory = value; break;
-                    case "--stop-file": stopFile = Path.GetFullPath(value); break;
+                    case "--stop-file" when value.Length > 0: stopFile = Path.GetFullPath(value); break;
                     case "--variant" when value is "broken" or "fixed": variant = value; break;
                     case "--budget" when action == "explore" && value.All(char.IsAsciiDigit) &&
                         int.TryParse(value, NumberStyles.None, CultureInfo.InvariantCulture, out budget):
@@ -185,7 +185,7 @@ namespace Perturb.Cli
                     default: throw new UsageException();
                 }
             }
-            bool Stop() => stopRequested?.Invoke() == true || (stopFile != null && File.Exists(stopFile));
+            bool Stop() => stopRequested?.Invoke() == true || (stopFile != null && Path.Exists(stopFile));
             var data = Read(args[2], action switch
             {
                 "verify" => SemanticRun.ByteLimit,
@@ -274,7 +274,7 @@ namespace Perturb.Cli
                 {
                     case "--out": directory = args[i]; break;
                     case "--variant" when args[0] == "run" && args[i] is "broken" or "fixed": variant = args[i]; break;
-                    case "--stop-file" when args[0] == "run": stopFile = Path.GetFullPath(args[i]); break;
+                    case "--stop-file" when args[0] == "run" && args[i].Length > 0: stopFile = Path.GetFullPath(args[i]); break;
                     case "--seed" when args[0] == "run"
                         && int.TryParse(args[i], NumberStyles.AllowLeadingSign, CultureInfo.InvariantCulture, out int value):
                         seed = value;
@@ -292,7 +292,7 @@ namespace Perturb.Cli
             if (args[0] == "run")
             {
                 var runner = new Runner(ScenarioRegistry.BuiltIns(),
-                    stop: () => stopRequested?.Invoke() == true || (stopFile is not null && File.Exists(stopFile)));
+                    stop: () => stopRequested?.Invoke() == true || (stopFile is not null && Path.Exists(stopFile)));
                 var experiment = LoadExperiment(args[1], runner);
                 if (seed is { } chosen)
                     experiment = experiment.Derive(experiment.Faults, null, seed: chosen);

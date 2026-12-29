@@ -190,6 +190,10 @@ Before this change, Python read a JSON answer nested 65 to about 990 levels deep
 
 No definition, record or `explore.json` shape changes. `compare-search` is a new command that writes two new files, `changes.json` ([schema](../spec/changes.schema.json)) and `changes.xml` ([ADR 0039](adr/0039-search-comparison.md)). Public API changes are additive: Python `perturb.reporting` gains `compare_searches`, `report_search_comparison` and `search_lines` and the `SearchSide`, `SearchChange` and `SearchComparison` dictionaries; C# gains the records `SearchSide`, `SearchChange` and `SearchComparison` and `Reports.WriteSearchComparison`; TypeScript gains `compareSearches`, `reportSearchComparison`, `searchLines` and their types. One behavior changes: writing a run, a pool or an exploration into a folder now also removes a `changes.json` and `changes.xml` there, as it already removed `comparison.json` and `pool.json`, so a reused output folder never mixes a comparison with other evidence.
 
+### Stop file (unreleased)
+
+`--stop-file ""` is now a usage error (exit 2) in the three command lines. Python and TypeScript used to stop such a run before its first operation, because an empty path read as the current folder. The .NET command line now stops when the path is an existing folder, as the other two already did ([#46](https://github.com/yoichiozaki/perturb/issues/46)). A script that passes a variable that may be empty must now pass the option only when the variable is set.
+
 ## Migrating from 0.1.0
 
 1. Old definitions run unchanged. A `v1alpha1` definition executes under v1 with the default 300,000 ms deadline and produces a v1 record. `perturb validate` marks it as legacy.
