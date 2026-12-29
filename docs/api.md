@@ -359,7 +359,7 @@ There is no xUnit-specific package. Call the runner in a test, assert with `resu
 
 ## TypeScript (preview)
 
-The `perturb-agents` package in [`typescript`](../typescript/README.md) is a third native engine, for Node.js 22 or later ([ADR 0038](adr/0038-typescript-engine.md)). It reads the same definitions and writes the same records as the Python and C# SDKs, and it passes the same conformance vectors. It is not published yet; build it from a clone. This first slice has the engine and the record reader but no command line, reports or adapters, and it refuses facts, profiles, failure domains and exploration with an error that says so.
+The `perturb-agents` package in [`typescript`](../typescript/README.md) is a third native engine, for Node.js 22 or later ([ADR 0038](adr/0038-typescript-engine.md)). It reads the same definitions and writes the same records as the Python and C# SDKs, and it passes the same conformance vectors. It is not published yet; build it from a clone. It has the same command line as the other two ([ADR 0046](adr/0046-one-command-line.md)), the same reports, and adapters for `fetch`, MCP and A2A.
 
 ```ts
 import { Experiment, Injected, Receipt, run } from "perturb-agents";
@@ -785,11 +785,11 @@ The manifest is excluded from record equality, so a Python and a C# run of the s
 
 Each arm has a wall-clock limit, `deadline_ms` in the definition (default 300,000 ms; allowed range 100 to 3,600,000 ms). The limit covers the scenario and the joining of its managed children, including the children that a fault escaping the scenario cancelled, and in .NET also disposing the scenario. A child that the arm cancels finishes its cleanup before the arm is judged; one that stops in its cleanup aborts the arm. Checks and evaluators run after the limit, under your cancellation only. When it elapses, Perturb cancels the arm and its children, waits at most one second, records the arm as **Aborted** with the issue `deadline`, and ends the run. A deadline is a harness safety stop, so it never counts as Passed or Failed. Set it above the slowest healthy arm you have measured. The reference agents on live Azure OpenAI models averaged 5 to 45 seconds per arm, depending on the model and on rate limiting.
 
-The CLIs stop cooperatively on the first Ctrl+C, or when the path given by `--stop-file` exists, whether it is a file or a folder. The run then ends with an Aborted arm and still writes its record. An empty `--stop-file` is a usage error (exit 2), because it names nothing. A second Ctrl+C exits at once without a record.
+The CLIs stop cooperatively on the first Ctrl+C, or when the path given by `--stop-file` exists, whether it is a file or a folder. The run then ends with an Aborted arm and still writes its record. A `--stop-file` that is empty or holds only white space is a usage error (exit 2), because it names nothing; `run`, `explore`, `semantic run` and `semantic explore` all take one. A second Ctrl+C exits at once without a record.
 
 ## Exit codes and CI
 
-Both CLIs return the same codes, and `exit_code(run)` / `run.ExitCode` compute them for SDK runs, as `exit_code(exploration)` / `exploration.ExitCode` do for explorations:
+The three CLIs return the same codes, and `exit_code(run)` / `run.ExitCode` compute them for SDK runs, as `exit_code(exploration)` / `exploration.ExitCode` do for explorations:
 
 | Code | Meaning |
 |---|---|
@@ -801,6 +801,12 @@ Both CLIs return the same codes, and `exit_code(run)` / `run.ExitCode` compute t
 In `junit.xml`, a Failed arm is a `<failure>` and every other non-passing arm is an `<error>`, so a CI system can tell a violated check from missing evidence. A run whose definition declares independent sampling adds a testcase `assurance`: an `<error>` when it has too few treatments or no tolerance, `<skipped>` when the arms already show the failure or the missing treatments. Writing a report replaces each file whole and removes an old `comparison.json` or `pool.json` that the new set lacks, so a reused output folder never mixes two runs.
 
 `run.json` states the same result as a word in its top-level `verdict` field: `passed` (0), `violation` (1) or `incomplete` (3). With independent sampling it is the verdict of the record's `assurance`. A CI step or dashboard can read it instead of re-deriving the result from the rows, for example `jq -r .verdict out/run.json` or `(Get-Content out\run.json | ConvertFrom-Json).verdict`. `run.verdict` / `run.Verdict` give it for SDK runs. Both readers recompute it and reject a record whose verdict does not match its rows. Records written by 1.0.0 have no `verdict`; the readers derive it, and re-emitting such a record adds it without changing the evidence.
+
+## Command-line arguments
+
+The Python, C# and TypeScript command lines read arguments by one grammar, argparse's, and write the same bytes ([ADR 0046](adr/0046-one-command-line.md)). Options go before or after the paths, as `--seed 7` or `--seed=7`; `--` ends them. `-h` or `--help` after any command prints the usage and exits 0, and `perturb --version` prints the SDK's version. An integer option takes an optional minus sign and ASCII digits only, so `--seed +5` is a usage error. A value that starts with `-` is read as a value only when it is a negative number or holds a space, so write `--out=-x` for an output folder named `-x`. Unknown options and extra arguments are reported together, as `unrecognized arguments:`. `validate <folder>` checks the regular `*.json` files of the folder in the order of their names' code points.
+
+The files of a run, report, comparison or pool are the same bytes from each command line apart from the manifest, with the platform's line ends, and the JSON lines they print are the same. Written to a pipe or a file, each command line writes UTF-8, so a CI log reads alike on Windows, Linux and macOS.
 
 ## Output folders
 
