@@ -136,13 +136,15 @@ public sealed partial record Exploration
         foreach (var call in calls)
             if (!capabilities.TryAdd(call.Operation, call.Capability) && capabilities[call.Operation] != call.Capability)
                 throw new FormatException("An operation has one capability.");
-        // The runtime refuses replace off a read and response_loss off a write, and only a write commits or leaves its
-        // effect unknown, so the faults and the evidence decide the capability of the operations they name.
+        // The runtime refuses replace off a read and response_loss off a write, a committed check names a write, and
+        // only a write commits or leaves its effect unknown, so the faults, the checks and the evidence decide the
+        // capability of the operations they name.
         var observed = baseline.Concat(candidates.SelectMany(c => c.Evidence)).Concat(extended.SelectMany(x => x.Rows));
         var namedFaults = plan.Faults.Concat(candidates.SelectMany(c => c.Faults)).ToArray();
         var writes = observed.SelectMany(r => r.Events).Where(e => e.Kind is "commit" or "unknown")
             .Select(e => e.Name).ToHashSet(StringComparer.Ordinal);
         writes.UnionWith(namedFaults.Where(f => f.Kind == "response_loss").Select(f => f.Operation));
+        writes.UnionWith(plan.Checks.Where(c => c.Kind == "committed").Select(c => c.Operation!));
         var reads = namedFaults.Where(f => f.Kind == "replace").Select(f => f.Operation).ToHashSet(StringComparer.Ordinal);
         foreach (var call in calls)
         {

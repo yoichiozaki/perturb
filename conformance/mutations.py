@@ -167,7 +167,7 @@ SHARED = [
 
 
 def _oracle_tests():
-    """The C# tests check_dotnet selects: 782 written by hand (5 of them
+    """The C# tests check_dotnet selects: 794 written by hand (5 of them
     A2AWireTests, 5 McpWireTests, 41 HarnessTests, 13 SearchComparisonTests,
     2 EscapeTests, 13 ClaimTests and 5 ArgumentTests, and 17 StatisticsTests
     rows of Python floats) or read from the other vector files, such as the 32
@@ -181,7 +181,7 @@ def _oracle_tests():
     a2a = json.loads((ROOT / "conformance/a2a-wire.json").read_bytes())["cases"]
     mcp = json.loads((ROOT / "conformance/mcp-wire.json").read_bytes())["cases"]
     return (
-        782
+        794
         + len(a2a)
         + len(mcp)
         + len(cases)
@@ -1105,6 +1105,66 @@ def check():
             "harness.py",
             "            owner = calls.get(event.call, last)",
             "            owner = last",
+        ),
+        # The reader binds a deferral's witness to after its call's injections,
+        # a call's deferrals to one exposure, a response_loss to its commit's
+        # time, a delay past the clock's limit to an abort, a committed check to
+        # a write and the proposal's facts to its calls (#61).
+        (
+            "reporting.py",
+            "    if quiet:\n        raise ValueError(",
+            "    if False:\n        raise ValueError(",
+        ),
+        (
+            "reporting.py",
+            'quiet &= {own, current} if event.kind == "mark" and pending else {own}',
+            "quiet &= {own}",
+        ),
+        (
+            "reporting.py",
+            "if holds.setdefault(source.seq, event.exposure) != event.exposure:",
+            "if False:",
+        ),
+        (
+            "reporting.py",
+            "if owed is not None and timed and event.time != committed_at:",
+            "if False:",
+        ),
+        (
+            "reporting.py",
+            'floor > CLOCK_LIMIT and row.issues != ("aborted",):',
+            "False:",
+        ),
+        (
+            "reporting.py",
+            'e.kind in ("commit", "unknown")\n                and profiled',
+            'e.kind == "commit"\n                and profiled',
+        ),
+        (
+            "reporting.py",
+            '    writes |= {str(c.operation) for c in plan.checks if c.kind == "committed"}\n',
+            "",
+        ),
+        (
+            "model.py",
+            ' | {\n            str(c.operation) for c in checks if c.kind == "committed"\n        }',
+            "",
+        ),
+        (
+            "semantics.py",
+            "f.anchor != delivery for f in facts if f.role in _PROPOSAL_WIRE",
+            "False for f in facts",
+        ),
+        (
+            "semantics.py",
+            "if facts[dispatches[0] - 1].anchor >= owner:",
+            "if False:",
+        ),
+        (
+            "semantic_proposal.py",
+            "        if any(i < seen for i in dispatches + postings",
+            "        if any(f.anchor != (1 if control is None else 2) for _, f in wire)"
+            " or any(i < seen for i in dispatches + postings",
         ),
         *(python for _, python, _ in SHARED),
     ]
@@ -3393,6 +3453,65 @@ def check_dotnet():
             "HarnessReports.cs",
             "var owner = e.Call is { } call && calls.TryGetValue(call, out var named) ? named : last;",
             "var owner = last;",
+        ),
+        # The reader binds a deferral's witness to after its call's injections,
+        # a call's deferrals to one exposure, a response_loss to its commit's
+        # time, a delay past the clock's limit to an abort, a committed check to
+        # a write and the proposal's facts to its calls (#61).
+        (
+            "Run.cs",
+            "        if (quiet.Count != 0)\n            throw",
+            "        if (quiet.Count < 0)\n            throw",
+        ),
+        (
+            "Run.cs",
+            ' && !(e.Kind == "mark" && pending.Count != 0 && held == current)',
+            "",
+        ),
+        (
+            "Run.cs",
+            "if (!holds.TryAdd(source, e.Exposure) && holds[source] != e.Exposure)",
+            "if (!holds.TryAdd(source, e.Exposure) && holds.Count < 0)",
+        ),
+        (
+            "Run.cs",
+            "if (owed != null && timed && e.Time != committedAt)",
+            "if (owed != null && timed && e.Time < committedAt)",
+        ),
+        (
+            "Run.cs",
+            'if (floor > Experiment.ClockLimit && row.Issues is not ["aborted"])',
+            'if (floor < 0 && row.Issues is not ["aborted"])',
+        ),
+        (
+            "Run.cs",
+            'e is { Kind: "commit" or "unknown" } && (!operations',
+            'e is { Kind: "commit" } && (!operations',
+        ),
+        (
+            "ExplorationReader.cs",
+            '        writes.UnionWith(plan.Checks.Where(c => c.Kind == "committed").Select(c => c.Operation!));\n',
+            "",
+        ),
+        (
+            "Experiment.cs",
+            '\n                    .Concat(Checks.Where(c => c.Kind == "committed").Select(c => c.Operation!))',
+            "",
+        ),
+        (
+            "Semantic.cs",
+            "facts.Any(f => ProposalWire.Contains(f.Role) && f.Anchor != delivery)",
+            "facts.Any(f => ProposalWire.Contains(f.Role) && f.Anchor != delivery && delivery < 0)",
+        ),
+        (
+            "Semantic.cs",
+            "if (facts[dispatches[0] - 1].Anchor >= owner)",
+            "if (facts[dispatches[0] - 1].Anchor < 0 && owner > 0)",
+        ),
+        (
+            "SemanticProposal.cs",
+            "            if (dispatches.Concat(postings)",
+            "            if (wire.Any(i => At(i).Anchor != (control is null ? 1 : 2)) || dispatches.Concat(postings)",
         ),
         *(dotnet for _, _, dotnet in SHARED),
     ]
@@ -6272,6 +6391,61 @@ TYPESCRIPT = [
         "        null,\n      );\n      reportExploration(found, out);",
     ),
     ("cli.ts", 'if (command === "--version") {', 'if (command === "--versions") {'),
+    # The reader binds a deferral's witness to after its call's injections, a
+    # call's deferrals to one exposure, a response_loss to its commit's time, a
+    # delay past the clock's limit to an abort, a committed check to a write
+    # and the proposal's facts to its calls (#61).
+    ("reader.ts", "  if (quiet.size > 0) {", "  if (quiet.size < 0) {"),
+    (
+        "reader.ts",
+        ' || (event.kind === "mark" && pending.length > 0 && held === current)',
+        "",
+    ),
+    (
+        "reader.ts",
+        "else if (holds.get(source.seq) !== event.exposure) {",
+        "else if (holds.size < 0) {",
+    ),
+    (
+        "reader.ts",
+        "if (owed !== null && timed && event.time !== committedAt) {",
+        "if (owed !== null && timed && (event.time ?? 0) < (committedAt ?? 0)) {",
+    ),
+    (
+        "reader.ts",
+        "if (floor !== null && floor > CLOCK_LIMIT && !(",
+        "if (floor !== null && floor < 0 && !(",
+    ),
+    (
+        "reader.ts",
+        '((e.kind === "commit" || e.kind === "unknown") && profiled',
+        '(e.kind === "commit" && profiled',
+    ),
+    (
+        "reader.ts",
+        '  for (const c of plan.checks) if (c.kind === "committed") writes.add(c.operation as string);\n',
+        "",
+    ),
+    (
+        "model.ts",
+        '      ...checks.filter((c) => c.kind === "committed").map((c) => c.operation as string),\n',
+        "",
+    ),
+    (
+        "semantics.ts",
+        "PROPOSAL_WIRE.includes(f.role) && f.anchor !== delivery)",
+        "PROPOSAL_WIRE.includes(f.role) && f.anchor !== delivery && (delivery ?? 0) < 0)",
+    ),
+    (
+        "semantics.ts",
+        "if ((facts[(dispatches[0] as number) - 1] as Fact).anchor >= owner) {",
+        "if ((facts[(dispatches[0] as number) - 1] as Fact).anchor < 0 && owner > 0) {",
+    ),
+    (
+        "semantic_proposal.ts",
+        "    if ([...dispatches, ...postings",
+        "    if (wire.some(([, f]) => f.anchor !== (control === null ? 1 : 2)) || [...dispatches, ...postings",
+    ),
 ]
 
 
@@ -6303,10 +6477,11 @@ def check_typescript():
         "exploration.ts": ("explore", "compare-search"),
         "model.ts": ("definitions", "outage", "vectors"),
         "obligations.ts": ("facts", "profiles"),
-        "reader.ts": ("vectors", "explore", "outage"),
+        "reader.ts": ("vectors", "explore", "outage", "profiles"),
         "report.ts": ("statistics", "targets", "explore", "claims"),
         "semantic_authority.ts": ("envelope",),
         "semantic_policy.ts": ("envelope",),
+        "semantic_proposal.ts": ("profiles",),
         "semantics.ts": ("profiles", "facts"),
         "targets.ts": ("targets",),
     }
