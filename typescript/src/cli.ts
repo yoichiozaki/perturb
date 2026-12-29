@@ -9,7 +9,7 @@
 
 import { closeSync, existsSync, mkdirSync, openSync, readFileSync, readSync, readdirSync, statSync, writeFileSync } from "node:fs";
 import { EOL } from "node:os";
-import { parse as parsePath, sep } from "node:path";
+import { join, parse as parsePath, sep } from "node:path";
 
 import { assurance, assuranceText, required, run, type Run } from "./engine.js";
 import {
@@ -31,6 +31,7 @@ import {
   integer,
   ordered,
   utf8,
+  SDK_VERSION,
   SLOTS,
   type Domain,
   type Fault,
@@ -39,6 +40,7 @@ import { DECIDED } from "./obligations.js";
 import { readExploration, readRecord } from "./reader.js";
 import {
   MAX_POOL,
+  claim,
   comparison,
   comparisonJson,
   explain,
@@ -56,9 +58,11 @@ import {
 } from "./report.js";
 import { builtin } from "./targets.js";
 
-const USAGE = `usage: perturb {semantic,init,validate,run,replay,report,compare,pool,explore,verify-search,compare-search} ...
+const USAGE = `usage: perturb [-h] [--version] {semantic,init,validate,run,replay,report,compare,pool,explore,verify-search,compare-search} ...
 
-Run Perturb experiments on the built-in simulations and read records.
+Run Perturb experiments on the built-in simulations and read records. Options
+go before or after the paths, as --name value or --name=value; -h or --help
+after any command prints this text, and --version prints the version.
 
   semantic {run,explore,verify,verify-search} PATH
                          run or verify bounded v2 evidence
@@ -82,7 +86,7 @@ Run Perturb experiments on the built-in simulations and read records.
                          at a confidence of 5000 to 9999, default 9500)
   explore PATH           search the faults a definition allows for minimal sets
       [--variant {fixed,broken}] [--depth N] [--budget N] [--out DIR]
-                         that violate it
+      [--stop-file PATH] that violate it
   verify-search PATH     verify a perturb.dev/v3alpha1 explore.json and print
                          the space it searched
   compare-search BEFORE PATH [--out DIR]
@@ -124,12 +128,31 @@ interface Options {
 
 class UsageError extends Error {}
 
+/** -h or --help, met where argparse meets it: the command prints its usage and exits 0. */
+class Help extends Error {}
+
+/** A negative number, which argparse reads as a value rather than an option (Python 3.11 to 3.13). */
+const NEGATIVE = /^-[0-9]+$|^-[0-9]*\.[0-9]+$/;
+
 /** Whether argparse reads arg as a value rather than as an option. */
-function value(arg: string | undefined): arg is string {
-  return arg !== undefined && (!arg.startsWith("-") || arg === "-" || /^-[0-9]/.test(arg));
+function value(arg: string | undefined): boolean {
+  return (
+    arg !== undefined && (!arg.startsWith("-") || arg === "-" || NEGATIVE.test(arg) || arg.includes(" "))
+  );
 }
 
-/** Parse a command's arguments as argparse would, refusing a repeated option. */
+/** The integer options, which take an optional minus sign and ASCII digits only. */
+const INTEGERS = ["--seed", "--depth", "--budget", "--bound", "--confidence"];
+
+/** Space, tab, line feed, vertical tab, form feed and carriage return: what a blank --stop-file holds. */
+const BLANK = /^[ \t\n\v\f\r]*$/;
+
+/**
+ * Parse a command's arguments as argparse would, refusing a repeated option.
+ * Each option's value is checked as argparse converts it, when the option is
+ * read, so an invalid value before -h or --help is an error and one after it
+ * is not; arguments argparse does not recognize are reported at the end.
+ */
 function parse(command: string, args: readonly string[]): Options {
   const allowed: Record<string, readonly string[]> = {
     init: [],
@@ -141,7 +164,7 @@ function parse(command: string, args: readonly string[]): Options {
     "compare-search": ["--out"],
     pool: ["--before", "--out", "--bound", "--confidence"],
     run: ["--variant", "--dry-run", "--stop-file", "--manifest", "--seed", "--out"],
-    explore: ["--variant", "--depth", "--budget", "--out"],
+    explore: ["--variant", "--depth", "--budget", "--out", "--stop-file"],
     "semantic run": ["--variant", "--out", "--stop-file"],
     "semantic explore": ["--variant", "--out", "--stop-file", "--budget"],
     "semantic verify": [],
@@ -151,29 +174,34 @@ function parse(command: string, args: readonly string[]): Options {
   const values = new Map<string, string>();
   const manifest: string[] = [];
   let before: string[] | null = null;
-  // Each run of positional arguments between options.
-  const chunks: string[][] = [[]];
+  // Options argparse does not know, with the place each had, for the message at the end.
+  const unknown: [number, string][] = [];
+  // Each run of positional arguments between options, with the place of each.
+  const chunks: [number, string][][] = [[]];
   // The run that the first `--` joins, and its place there: every later argument is positional.
-  let dashes: { chunk: string[]; at: number } | null = null;
+  let dashes: { chunk: [number, string][]; at: number } | null = null;
   for (let i = 0; i < args.length; i += 1) {
     const arg = args[i] as string;
     if (arg === "--") {
-      const chunk = chunks[chunks.length - 1] as string[];
+      const chunk = chunks[chunks.length - 1] as [number, string][];
       dashes = { chunk, at: chunk.length };
-      chunk.push(arg, ...args.slice(i + 1));
+      chunk.push([i, arg], ...args.slice(i + 1).map((rest, k): [number, string] => [i + 1 + k, rest]));
       break;
     }
-    if (!arg.startsWith("--") || arg === "-") {
-      if (!value(arg)) throw new UsageError(`unrecognized arguments: ${arg}`);
-      (chunks[chunks.length - 1] as string[]).push(arg);
+    if (arg === "-h" || arg === "--help") throw new Help();
+    if (value(arg)) {
+      (chunks[chunks.length - 1] as [number, string][]).push([i, arg]);
       continue;
     }
     chunks.push([]);
     const equals = arg.indexOf("=");
     const name = equals < 0 ? arg : arg.slice(0, equals);
-    if (!known.includes(name)) throw new UsageError(`unrecognized arguments: ${arg}`);
+    if (!known.includes(name)) {
+      unknown.push([i, arg]);
+      continue;
+    }
     if (name === "--dry-run") {
-      if (equals >= 0) throw new UsageError("argument --dry-run: ignored explicit argument");
+      if (equals >= 0) throw new UsageError(`argument --dry-run: ignored explicit argument '${arg.slice(equals + 1)}'`);
       if (values.has(name)) throw new UsageError("option --dry-run specified more than once");
       values.set(name, "");
       continue;
@@ -195,8 +223,19 @@ function parse(command: string, args: readonly string[]): Options {
     } else {
       const next = args[i + 1];
       if (!value(next)) throw new UsageError(`argument ${name}: expected one argument`);
-      text = next;
+      text = next as string;
       i += 1;
+    }
+    if (INTEGERS.includes(name) && !/^-?[0-9]+$/.test(text)) {
+      throw new UsageError(`argument ${name}: invalid integer: '${text}'`);
+    }
+    if (name === "--variant" && text !== "fixed" && text !== "broken") {
+      // Each parser lists its choices in the order it declares them.
+      const choices = command.startsWith("semantic ") ? "broken, fixed" : "fixed, broken";
+      throw new UsageError(`argument --variant: invalid choice: '${text}' (choose from ${choices})`);
+    }
+    if (name === "--stop-file" && BLANK.test(text)) {
+      throw new UsageError("argument --stop-file: an empty path names no file");
     }
     if (name === "--manifest") {
       manifest.push(text);
@@ -207,9 +246,14 @@ function parse(command: string, args: readonly string[]): Options {
   }
   const separator = dashes;
   // A run without the first `--`; a later `--` is a value.
-  const strip = (chunk: string[]): string[] =>
+  const strip = (chunk: [number, string][]): [number, string][] =>
     separator === null || separator.chunk !== chunk ? chunk : chunk.filter((_, n) => n !== separator.at);
   const groups = chunks.filter((chunk) => chunk.length > 0);
+  // What argparse leaves over, in the order of the arguments.
+  const left = (extra: [number, string][]): void => {
+    const all = [...unknown, ...extra].sort(([a], [b]) => a - b);
+    if (all.length > 0) throw new UsageError(`unrecognized arguments: ${all.map(([, arg]) => arg).join(" ")}`);
+  };
   let positional: string[];
   if (command === "pool") {
     // The records are the first run of positional arguments, which a `--` and everything
@@ -217,39 +261,23 @@ function parse(command: string, args: readonly string[]): Options {
     const [first, ...extra] = groups;
     const records = first === undefined ? [] : strip(first);
     if (records.length === 0) throw new UsageError("the following arguments are required: RECORD");
-    if (extra.length > 0) throw new UsageError(`unrecognized arguments: ${extra.flat().join(" ")}`);
-    positional = records;
+    left(extra.flat());
+    positional = records.map(([, arg]) => arg);
   } else {
     const names =
       command === "init" ? [] : command === "compare" || command === "compare-search" ? ["before", "path"] : ["path"];
-    positional = groups.flatMap(strip);
-    if (positional.length < names.length) {
-      throw new UsageError(`the following arguments are required: ${names.slice(positional.length).join(", ")}`);
+    const all = groups.flatMap(strip);
+    if (all.length < names.length) {
+      throw new UsageError(`the following arguments are required: ${names.slice(all.length).join(", ")}`);
     }
-    if (positional.length > names.length) {
-      throw new UsageError(`unrecognized arguments: ${positional.slice(names.length).join(" ")}`);
-    }
-  }
-  const variant = values.get("--variant") ?? "fixed";
-  if (variant !== "fixed" && variant !== "broken") {
-    // Each parser lists its choices in the order it declares them.
-    const choices = command.startsWith("semantic ") ? "broken, fixed" : "fixed, broken";
-    throw new UsageError(`argument --variant: invalid choice: '${variant}' (choose from ${choices})`);
-  }
-  for (const name of ["--seed", "--depth", "--budget", "--bound", "--confidence"]) {
-    const text = values.get(name);
-    if (text !== undefined && !/^-?[0-9]+$/.test(text)) {
-      throw new UsageError(`argument ${name}: invalid integer: '${text}'`);
-    }
-  }
-  if (values.get("--stop-file") === "") {
-    throw new UsageError("argument --stop-file: an empty path names no file");
+    left(all.slice(names.length));
+    positional = all.map(([, arg]) => arg);
   }
   return {
     positional,
     path: positional[positional.length - 1] ?? "",
     before,
-    variant,
+    variant: values.get("--variant") ?? "fixed",
     dryRun: values.has("--dry-run"),
     stopFile: values.get("--stop-file") ?? null,
     manifest,
@@ -436,12 +464,25 @@ function child(directory: string, name: string): string {
   return base.endsWith(sep) || /^[A-Za-z]:$/.test(base) ? base + name : base + sep + name;
 }
 
+/** The order of two names' code points, as Python compares str; a lone surrogate is its own code point. */
+function codePoints(a: string, b: string): number {
+  const [x, y] = [[...a], [...b]];
+  for (let i = 0; i < Math.min(x.length, y.length); i += 1) {
+    const difference = (x[i] as string).codePointAt(0)! - (y[i] as string).codePointAt(0)!;
+    if (difference !== 0) return difference;
+  }
+  return x.length - y.length;
+}
+
+/** The regular files of a folder whose names end in .json (in any case on Windows), in code point order. */
 function definitions(path: string): string[] {
   if (!statSync(path).isDirectory()) return [pathlib(path)];
   const fold = (name: string): string => (process.platform === "win32" ? name.toLowerCase() : name);
+  // statSync follows a link, as Python's is_file does; a broken one is no file.
+  const file = (name: string): boolean => statSync(join(path, name), { throwIfNoEntry: false })?.isFile() === true;
   return readdirSync(path)
-    .filter((name) => fold(name).endsWith(".json"))
-    .sort((a, b) => (fold(a) < fold(b) ? -1 : fold(a) > fold(b) ? 1 : 0))
+    .filter((name) => fold(name).endsWith(".json") && file(name))
+    .sort(codePoints)
     .map((name) => child(path, name));
 }
 
@@ -555,18 +596,19 @@ async function main(argv: readonly string[]): Promise<number> {
     say(command === undefined ? process.stderr : process.stdout, USAGE);
     return command === undefined ? 2 : 0;
   }
+  if (command === "--version") {
+    say(process.stdout, `perturb ${SDK_VERSION}`);
+    return 0;
+  }
   // The parser whose usage error argparse would report.
   let prog = `perturb ${command}`;
   try {
     if (!COMMANDS.includes(command)) {
       throw new UsageError(`invalid choice: '${command}'`);
     }
-    if (rest.includes("-h") || rest.includes("--help")) {
-      say(process.stdout, USAGE);
-      return 0;
-    }
     if (command === "semantic") {
       const [action, ...tail] = rest;
+      if (action === "-h" || action === "--help") throw new Help();
       if (action === undefined) throw new UsageError("the following arguments are required: action");
       if (!SEMANTIC_ACTIONS.includes(action)) {
         throw new UsageError(
@@ -575,6 +617,7 @@ async function main(argv: readonly string[]): Promise<number> {
       }
       prog = `perturb semantic ${action}`;
       const options = parse(`semantic ${action}`, tail);
+      if (action === "run" || action === "explore") claim(options.out ?? "perturb-out", "semantic");
       const limit =
         action === "verify" ? SEMANTIC_LIMIT : action === "verify-search" ? 2 * SEMANTIC_LIMIT + 65536 : 65536;
       const data = head(options.path, limit + 1);
@@ -624,9 +667,10 @@ async function main(argv: readonly string[]): Promise<number> {
       const bound = args.bound === null ? null : Number(args.bound);
       const confidence = args.confidence === null ? 9500 : Number(args.confidence);
       if (bound !== null) assurance(bound, confidence, 0, 0, 0, 0, "passed");
+      const out = args.out ?? "perturb-pool";
+      claim(out, "pool");
       const after = records.map((path) => readRecord(path));
       const earlier = (args.before ?? []).map((path) => readRecord(path));
-      const out = args.out ?? "perturb-pool";
       const summary = reportPool(after, out, earlier.length > 0 ? earlier : null, { bound, confidence });
       if (earlier.length > 0) {
         print("Before:", statisticsJson(pool(earlier).statistics));
@@ -639,9 +683,10 @@ async function main(argv: readonly string[]): Promise<number> {
       return exitCode(summary.assurance ?? summary);
     }
     if (command === "explore") {
+      const out = args.out ?? "perturb-explore";
+      claim(out, "exploration");
       const plan = Experiment.load(args.path);
       const [scenario, ops] = builtin(plan.target, args.variant);
-      const out = args.out ?? "perturb-explore";
       const found = await cooperatively(
         (stop) =>
           explore(plan, scenario, {
@@ -652,7 +697,7 @@ async function main(argv: readonly string[]): Promise<number> {
             budget: args.budget === null ? 256 : Number(args.budget),
             stop,
           }),
-        null,
+        args.stopFile,
       );
       reportExploration(found, out);
       for (const line of findings(found)) print(line);
@@ -666,6 +711,7 @@ async function main(argv: readonly string[]): Promise<number> {
     }
     if (command === "compare-search") {
       const out = args.out ?? "perturb-changes";
+      claim(out, "comparison");
       const changes = reportSearchComparison(
         readExploration(args.positional[0] as string),
         readExploration(args.path),
@@ -699,6 +745,7 @@ async function main(argv: readonly string[]): Promise<number> {
           }),
         ),
       );
+      if (!args.dryRun) claim(args.out ?? "perturb-out", "report");
       let plan = Experiment.load(args.path);
       if (args.seed !== null) plan = withSeed(plan, integer(Number(args.seed), 0, 1000000));
       const [scenario, ops] = builtin(plan.target, args.variant);
@@ -719,6 +766,7 @@ async function main(argv: readonly string[]): Promise<number> {
         args.stopFile,
       );
     } else {
+      if (command !== "replay") claim(args.out ?? "perturb-out", "report");
       result = readRecord(args.path);
       if (command === "replay") {
         replay(result);
@@ -746,6 +794,10 @@ async function main(argv: readonly string[]): Promise<number> {
     print(child(args.out ?? "perturb-out", "report.html"));
     return exitCode(result);
   } catch (error) {
+    if (error instanceof Help) {
+      say(process.stdout, USAGE);
+      return 0;
+    }
     if (error instanceof UsageError) {
       // argparse reports arguments left over after every parser from the top-level one.
       const parser = error.message.startsWith("unrecognized arguments:") ? "perturb" : prog;

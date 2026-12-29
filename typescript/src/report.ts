@@ -6,7 +6,19 @@
  */
 
 import { randomBytes } from "node:crypto";
-import { existsSync, mkdirSync, readFileSync, readdirSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import {
+  closeSync,
+  existsSync,
+  fstatSync,
+  mkdirSync,
+  openSync,
+  readFileSync,
+  readSync,
+  readdirSync,
+  renameSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
 import { EOL } from "node:os";
 import { join } from "node:path";
 
@@ -845,6 +857,97 @@ function template(name: string): string {
   return text;
 }
 
+/** What a writer puts in a folder; see {@link claim}. */
+export type Output = "report" | "exploration" | "pool" | "comparison" | "semantic";
+
+/** The largest perturb.dev/v2 run.json and explore.json a semantic command writes. */
+const SEMANTIC_LIMITS: Readonly<Record<string, number>> = {
+  "run.json": 4 * 1024 * 1024,
+  "explore.json": 2 * 4 * 1024 * 1024 + 65536,
+};
+
+/**
+ * What each output refuses: a file of any kind, only a perturb.dev/v2 one, or
+ * only one of another command.
+ */
+const CLAIMS: Readonly<Record<Output, readonly (readonly [string, string, "any" | "v2" | "other"])[]>> = {
+  report: [
+    ["explore.json", "explore.json", "any"],
+    ["a semantic run.json", "run.json", "v2"],
+  ],
+  exploration: [
+    ["run.json", "run.json", "any"],
+    ["pool.json", "pool.json", "any"],
+    ["a semantic explore.json", "explore.json", "v2"],
+  ],
+  pool: [
+    ["a run record", "run.json", "any"],
+    ["an exploration", "explore.json", "any"],
+  ],
+  comparison: [
+    ["run.json", "run.json", "any"],
+    ["pool.json", "pool.json", "any"],
+    ["explore.json", "explore.json", "any"],
+  ],
+  semantic: [
+    ["run.json of another command", "run.json", "other"],
+    ["explore.json of another command", "explore.json", "other"],
+    ["pool.json", "pool.json", "any"],
+    ["changes.json", "changes.json", "any"],
+  ],
+};
+
+/**
+ * Whether the file is a perturb.dev/v2 document within its size limit; a file
+ * that cannot be read or parsed as a JSON object is not.
+ */
+function isSemantic(path: string, name: string): boolean {
+  const limit = SEMANTIC_LIMITS[name] as number;
+  let document: unknown;
+  try {
+    const descriptor = openSync(path, "r");
+    let buffer = Buffer.alloc(0);
+    let read = 0;
+    try {
+      buffer = Buffer.alloc(Math.min(fstatSync(descriptor).size, limit) + 1);
+      for (let n = 1; n > 0 && read < buffer.length; read += n) {
+        n = readSync(descriptor, buffer, read, buffer.length - read, null);
+      }
+    } finally {
+      closeSync(descriptor);
+    }
+    if (read > limit) return false;
+    // A fatal decoder refuses bytes that are not UTF-8 and drops a byte order mark.
+    document = JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode(buffer.subarray(0, read)));
+  } catch {
+    return false;
+  }
+  return (
+    typeof document === "object" &&
+    document !== null &&
+    (document as Record<string, unknown>)["apiVersion"] === "perturb.dev/v2"
+  );
+}
+
+/**
+ * Refuse directory when it holds another command's evidence that writing
+ * output there would mix with or remove. Each writer calls this first, and
+ * each command line calls it before it runs or reads anything, so a refused
+ * folder costs no work. output is "report", "exploration", "pool",
+ * "comparison" or "semantic", a perturb.dev/v2 run or search, which refuses
+ * the other outputs and is refused by them in turn.
+ */
+export function claim(directory: string, output: Output): void {
+  if (!Object.hasOwn(CLAIMS, output)) throw new ValidationError(`Unknown output ${JSON.stringify(output)}`);
+  for (const [what, name, kind] of CLAIMS[output]) {
+    const path = join(directory, name);
+    if (existsSync(path) && (kind === "any" || (kind === "v2") === isSemantic(path, name))) {
+      const noun = output === "semantic" ? "semantic result" : output;
+      throw new ValidationError(`${directory} holds ${what}; write the ${noun} to another folder`);
+    }
+  }
+}
+
 /**
  * @internal Write a perturb.dev/v2 run or search: its findings and record,
  * then report.html with the summary the command prints. A run's or search's
@@ -861,8 +964,15 @@ export function reportSemantic(directory: string, outputs: Map<string, string>, 
     .replaceAll('"', "&quot;")
     .replaceAll("'", "&#x27;");
   outputs.set("report.html", page.replaceAll("__SUMMARY__", () => escaped));
+  claim(directory, "semantic");
   mkdirSync(directory, { recursive: true });
-  const obsolete = ["run.json", "explore.json", "finding-1.json", "finding-2.json", "stats.json", "junit.xml"];
+  const obsolete = [
+    "run.json",
+    "explore.json",
+    "stats.json",
+    "junit.xml",
+    ...readdirSync(directory).filter((name) => /^finding-[0-9]+\.json$/.test(name)),
+  ];
   publish(
     directory,
     outputs,
@@ -873,15 +983,12 @@ export function reportSemantic(directory: string, outputs: Map<string, string>, 
 /**
  * Write report.html, junit.xml, stats.json, run.json and, with before,
  * comparison.json. Each file is replaced whole; a stale comparison or pool is
- * removed. A folder that holds an exploration is refused rather than mixed.
+ * removed. A folder that holds an exploration or a semantic run is refused
+ * rather than mixed.
  */
 export function report(after: Run, directory: string, before: Run | null = null): void {
   const change = before === null ? null : comparison(before, after);
-  if (existsSync(join(directory, "explore.json"))) {
-    throw new ValidationError(
-      `${directory} holds explore.json; write the report to another folder`,
-    );
-  }
+  claim(directory, "report");
   mkdirSync(directory, { recursive: true });
   const page = template("report.html");
   const document = after.document();
@@ -917,14 +1024,7 @@ export function reportPool(
 ): Pool {
   const summary = pool(after, options);
   const change = before === null ? null : comparison(before, after);
-  for (const [evidence, named] of [
-    ["run.json", "a run record"],
-    ["explore.json", "an exploration"],
-  ] as const) {
-    if (existsSync(join(directory, evidence))) {
-      throw new ValidationError(`${directory} holds ${named}; write the pool to another folder`);
-    }
-  }
+  claim(directory, "pool");
   mkdirSync(directory, { recursive: true });
   const outputs = new Map([["pool.json", poolJson(summary)]]);
   if (change !== null) outputs.set("comparison.json", comparisonJson(change, "indented"));
@@ -936,14 +1036,10 @@ export function reportPool(
  * Write explore.json, a standalone explore.html and finding-N.json, one
  * minimal definition that reproduces each finding. Each file is replaced whole
  * and finding files of an earlier exploration are removed. A folder that holds
- * a run record or a pool is refused rather than mixed.
+ * a run record, a pool or a semantic search is refused rather than mixed.
  */
 export function reportExploration(exploration: Exploration, directory: string): void {
-  for (const evidence of ["run.json", "pool.json"]) {
-    if (existsSync(join(directory, evidence))) {
-      throw new ValidationError(`${directory} holds ${evidence}; write the exploration to another folder`);
-    }
-  }
+  claim(directory, "exploration");
   const page = template("explore.html");
   mkdirSync(directory, { recursive: true });
   const document = exploration.document();
@@ -1336,11 +1432,7 @@ function searchJunit(change: SearchComparison): string {
  */
 export function reportSearchComparison(before: Exploration, after: Exploration, directory: string): SearchComparison {
   const change = compareSearches(before, after);
-  for (const evidence of ["run.json", "pool.json", "explore.json"]) {
-    if (existsSync(join(directory, evidence))) {
-      throw new ValidationError(`${directory} holds ${evidence}; write the comparison to another folder`);
-    }
-  }
+  claim(directory, "comparison");
   mkdirSync(directory, { recursive: true });
   publish(
     directory,

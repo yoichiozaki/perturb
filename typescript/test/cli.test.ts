@@ -290,8 +290,9 @@ describe("the perturb command line", () => {
   test("a semantic run prints its decisions, verify reprints them, and the folder holds only this run", () => {
     const out = join(SCRATCH, "semantic");
     mkdirSync(out);
-    // A search, a v1 run and their findings left in the folder are removed, not mixed in.
-    for (const stale of ["explore.json", "finding-1.json", "stats.json", "junit.xml"]) writeFileSync(join(out, stale), "{}");
+    // An earlier search of its own, its findings and the files a v1 run derives are removed, not mixed in.
+    writeFileSync(join(out, "explore.json"), '{"apiVersion":"perturb.dev/v2"}');
+    for (const stale of ["finding-1.json", "stats.json", "junit.xml"]) writeFileSync(join(out, stale), "{}");
     const ran = perturb("semantic", "run", "experiments/semantic/refund.json", "--variant", "broken", "--out", out);
     assert.equal(ran.code, 1);
     assert.deepEqual(ran.lines, [

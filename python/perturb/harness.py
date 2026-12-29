@@ -45,7 +45,7 @@ from .engine import run as _run
 from .exploration import MAX_BUDGET, MAX_DEPTH, Exploration, _bounded, _ordered
 from .exploration import explore as _explore
 from .model import Capability, Check, Experiment, Fault, label
-from .reporting import _publish, report, report_exploration
+from .reporting import _publish, claim, report, report_exploration
 
 E = TypeVar("E")
 A = TypeVar("A")
@@ -61,6 +61,7 @@ _NOTE = "agent_error"
 # The mark of a request that got an answer, and the rule that requires it.
 _ANSWERED = "answered"
 _ANSWER = "The request gets an answer"
+_ANSWER_CHECK = Check("require", event=_ANSWERED)
 # How many of a failing control's last steps a summary shows.
 _LAST_STEPS = 8
 _LABEL = re.compile(r"[A-Za-z][A-Za-z0-9_.-]{0,63}")
@@ -160,8 +161,10 @@ class Rule:
 
 def slug(text: str) -> str:
     """The id a rule gets from its text: its ASCII words in lower case, joined by
-    hyphens, at most 48 characters. Both SDKs compute it alike."""
-    words = re.findall(r"[a-z0-9]+", text.lower())
+    hyphens, at most 48 characters. Any other character separates words, even
+    one whose lower case is ASCII, such as the Kelvin sign; both SDKs compute it
+    alike."""
+    words = [w.lower() for w in re.findall(r"[A-Za-z0-9]+", text)]
     out = ""
     for word in words:
         longer = f"{out}-{word}" if out else word
@@ -698,7 +701,11 @@ class Search:
             lines.append(
                 "No candidate ran: the control made no call that Perturb could fault."
             )
-        varied = {v for s in self.stages for v in s.exploration.varied}
+        varied = {
+            (v.operation, v.agent, v.invocation)
+            for s in self.stages
+            for v in s.exploration.varied
+        }
         if varied:
             lines.append(
                 f"{len(varied)} call{'s' if len(varied) != 1 else ''} that only "
@@ -747,14 +754,17 @@ class Search:
 
     def write(self, directory: str | Path) -> Path:
         """Write one finding-N.json per finding and, for each stage, explore.json
-        and explore.html in ``stage-N``. Finding files of an earlier search are
-        removed."""
+        and explore.html in ``stage-N``. Finding files and stage folders of an
+        earlier search are removed; a stage folder that holds anything else is
+        left alone. Every folder is claimed before anything is written."""
         path = Path(directory)
         for evidence in ("run.json", "pool.json", "explore.json"):
             if (path / evidence).exists():
                 raise ValueError(
                     f"{path} holds {evidence}; write the search to another folder"
                 )
+        for n in range(1, len(self.stages) + 1):
+            claim(path / f"stage-{n}", "exploration")
         for n, stage in enumerate(self.stages, 1):
             report_exploration(stage.exploration, path / f"stage-{n}")
         outputs = {
@@ -769,6 +779,25 @@ class Search:
             if re.fullmatch(r"finding-[0-9]+\.json", p.name) and p.name not in outputs
         ]
         _publish(path, outputs, remove=stale)
+        for folder in path.glob("stage-*"):
+            number = re.fullmatch(r"stage-([1-9][0-9]*)", folder.name)
+            if (
+                number is None
+                or int(number[1]) <= len(self.stages)
+                or not folder.is_dir()
+            ):
+                continue
+            files = list(folder.iterdir())
+            if files and all(
+                f.is_file()
+                and re.fullmatch(
+                    r"explore\.json|explore\.html|finding-[0-9]+\.json", f.name
+                )
+                for f in files
+            ):
+                for f in files:
+                    f.unlink()
+                folder.rmdir()
         self._written = path
         return path
 
@@ -970,10 +999,14 @@ class Harness(Generic[E, A]):
         prompt: str,
         *,
         variant: str = "custom",
+        historical: bool = False,
     ) -> Result:
         """Run a finding again, for example as a regression test: it passes once
-        the agent handles the fault. The definition's rules must be this
-        harness's rules."""
+        the agent handles the fault. The definition must judge every rule of
+        this harness as the harness states it, and nothing else; otherwise
+        nothing runs. With ``historical``, the definition's own checks judge
+        the arms, as they were saved, and a rule it does not name is measured
+        but not judged."""
         capabilities = await self.capabilities()
         if isinstance(definition, Experiment):
             plan = definition
@@ -984,6 +1017,12 @@ class Harness(Generic[E, A]):
         if plan.target != self.name:
             raise ValueError(
                 f"The definition tests {plan.target!r}, not this harness ({self.name!r})"
+            )
+        drift = None if historical else self._drift(plan.checks)
+        if drift is not None:
+            raise ValueError(
+                f"{drift}; regenerate the finding with this harness, or pass "
+                "historical=True to judge it as saved"
             )
         goals = {r.id for r in self.rules if r.goal}
         for check in plan.checks:
@@ -1082,23 +1121,69 @@ class Harness(Generic[E, A]):
             raise ValueError("State at least one invariant or goal first")
         if not faults:
             raise ValueError("Give at least one fault")
-        checks = tuple(c for rule in self.rules for c in rule.checks())
-        if self.answers:
-            # A request that ends in an exception is a failure of the agent,
-            # whatever it left behind; any reader recomputes it from the mark.
-            checks += (Check("require", event=_ANSWERED),)
         return Experiment(
             name=self.name,
             target=self.name,
             hypothesis=f"The business rules of {self.name} hold when a dependency "
             "fails",
             faults=faults,
-            checks=checks,
+            checks=self._checks(),
             trials=self.trials if trials is None else trials,
             seed=self.seed,
             max_calls=self.max_calls,
             deadline_ms=self.deadline_ms,
         )
+
+    def _checks(self) -> tuple[Check, ...]:
+        checks = tuple(c for rule in self.rules for c in rule.checks())
+        if self.answers:
+            # A request that ends in an exception is a failure of the agent,
+            # whatever it left behind; any reader recomputes it from the mark.
+            checks += (_ANSWER_CHECK,)
+        return checks
+
+    def _drift(self, saved: tuple[Check, ...]) -> str | None:
+        """How a saved definition judges other rules than this harness states,
+        or None when it judges each rule alike: a weaker bound, an omitted rule
+        or a rule this harness lacks would change the verdict unseen."""
+        for rule in self.rules:
+            stated = rule.checks()
+            judged = [c for c in saved if _owner(c) == rule.id]
+            if judged == stated:
+                continue
+            what = "goal" if rule.goal else "rule"
+            if not judged:
+                return (
+                    f"The definition does not judge the {what} {rule.text!r} "
+                    f"({rule.id})"
+                )
+            return (
+                f"The definition judges the {what} {rule.text!r} ({rule.id}) as "
+                f"{_judged(judged)}, but this harness judges it as {_judged(stated)}"
+            )
+        ids = {r.id for r in self.rules}
+        for check in saved:
+            if check == _ANSWER_CHECK or _owner(check) in ids:
+                continue
+            if check.kind == "evaluator":
+                return (
+                    f"The definition needs the host goal {check.name!r}, which this "
+                    "harness does not state"
+                )
+            return (
+                f"The definition judges {_judged([check])}, which no rule of this "
+                "harness states"
+            )
+        answers = saved.count(_ANSWER_CHECK)
+        if answers > 1:
+            return "The definition requires an answer more than once"
+        if answers != self.answers:
+            return (
+                "The definition does not require an answer, but this harness does"
+                if self.answers
+                else "The definition requires an answer, but this harness does not"
+            )
+        return None
 
     def _evaluators(
         self, plan: Experiment
@@ -1178,15 +1263,29 @@ class Harness(Generic[E, A]):
 
     def _fresh(self, value: object, what: str) -> None:
         """Refuse an agent or environment that an earlier arm used: arms that
-        share state cannot be compared."""
+        share state cannot be compared. One whose identity cannot be followed,
+        such as a dict, a list or an instance with ``__slots__`` and no
+        ``__weakref__``, is refused too: the factory could return the same one
+        to every arm."""
+        factory = "agent" if what == "agent" else "environment"
+        if value is None:
+            raise HarnessError(
+                f"The {factory} factory returned None; return a new {factory} for "
+                "each arm"
+            )
         try:
             reference = weakref.ref(value)
         except TypeError:
-            return
+            raise HarnessError(
+                f"The {factory} factory returned a {type(value).__name__}, which "
+                "cannot be weakly referenced, so Perturb cannot tell it from the "
+                f"{factory} of an earlier arm; return an instance of a class of "
+                "your own that holds it, built anew for each arm (with __slots__, "
+                "add '__weakref__')"
+            ) from None
         seen = self._seen[what]
         seen[:] = [r for r in seen if r() is not None]
         if any(r() is value for r in seen):
-            factory = "agent" if what == "agent" else "environment"
             raise HarnessError(
                 f"The {factory} factory returned the {factory} of an earlier arm; "
                 f"build a new one each time, so that no state passes between arms"
@@ -1307,12 +1406,41 @@ def _violations(
         if rule is None:
             found.append(Violation(issue, "?", "?"))
             continue
-        violation = Violation(
-            rule.text, rule.expected, rule.actual(row.metrics.get(key))
-        )
+        value = row.metrics.get(key)
+        if check in rule.checks():
+            violation = Violation(rule.text, rule.expected, rule.actual(value))
+        else:
+            # A definition judged as saved can bound the rule otherwise.
+            violation = Violation(
+                rule.text,
+                _judged([check]),
+                "not measured" if value is None else str(value),
+            )
         if violation not in found:
             found.append(violation)
     return tuple(found)
+
+
+def _owner(check: Check) -> str | None:
+    """The id of the rule a harness compiles ``check`` from, if any."""
+    if check.kind in ("min", "max"):
+        return check.metric
+    if check.kind == "evaluator" and check.name and check.name.startswith(_GOAL):
+        return check.name[len(_GOAL) :]
+    return None
+
+
+def _judged(checks: Sequence[Check]) -> str:
+    def one(check: Check) -> str:
+        if check.kind == "evaluator":
+            return "a goal"
+        if check.kind == "min":
+            return f"at least {check.limit}"
+        if check.kind == "max":
+            return f"at most {check.limit}"
+        return f"a {check.kind} check"
+
+    return " and ".join(one(c) for c in checks)
 
 
 _DOES = {
@@ -1344,13 +1472,17 @@ def _fault(fault: Fault) -> str:
 
 def _steps(row: Trial, agent: str) -> tuple[str, ...]:
     """What the arm's trace shows, in order: calls, commits, injected faults and
-    marks. Calls of another agent than ``agent`` name it."""
+    marks. Calls of another agent than ``agent`` name it. An injection names the
+    call it belongs to: a deferred call commits and loses its reply after the
+    calls that went first, and a v3 record names it."""
     steps: list[str] = []
+    calls: dict[int, Event] = {}
     last: Event | None = None
     for event in row.events:
         who = "" if event.agent == agent else f"{event.agent}: "
         if event.kind == "call":
             steps.append(f"{who}{event.name} called")
+            calls[event.seq] = event
             last = event
         elif event.kind == "commit":
             if steps and last is not None and steps[-1] == f"{who}{event.name} called":
@@ -1358,7 +1490,10 @@ def _steps(row: Trial, agent: str) -> tuple[str, ...]:
             else:
                 steps.append(f"{who}{event.name} committed")
         elif event.kind == "inject":
-            target = last.name if last is not None else "a call"
+            # Without a deferral nothing comes between a call and its
+            # injections, so a v1 record's last call is theirs.
+            owner = calls.get(event.call, last)
+            target = owner.name if owner is not None else "a call"
             does = _DOES.get(event.name, f"was hit by {event.name}")
             steps.append(f"Perturb: {target} {does}")
         elif event.kind in ("mark", "note"):

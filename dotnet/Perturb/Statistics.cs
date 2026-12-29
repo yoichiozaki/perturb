@@ -63,7 +63,8 @@ public sealed record Statistics(
 
     public string ToJson() => JsonSerializer.Serialize(this, Json.Contract<Statistics>());
 
-    internal static readonly JsonSerializerOptions Json = new JsonSerializerOptions().Generated();
+    internal static readonly JsonSerializerOptions Json =
+        new JsonSerializerOptions { Converters = { new PythonJson.FloatConverter() } }.Generated();
 
     // What makes two evaluated treatments different, ignoring the trial number: with declared facts, also every fact
     // and decision.

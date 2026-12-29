@@ -225,6 +225,38 @@ Public API changes, none released: C# `SearchSide` gains `Depth` and `Budget` af
 
 The canonical definition lists `domains` in the ordinal order of their names, whatever order a definition gives them ([#56](https://github.com/yoichiozaki/perturb/issues/56)). A `perturb.dev/v3alpha1` record or `explore.json` of a definition whose domains were not in that order now lists them sorted, and `Experiment.domains` (`Domains` in C#) holds them in that order. Every reader already accepted either order, so records written before this change still verify. `compare` and `pool` in Python and TypeScript, and `compare-search` in TypeScript, now accept two records whose definitions differ only in the order of their domains, as C# did; another member list or another order of the faults is still refused. The public API does not change.
 
+### A harness reproduces what it states (unreleased)
+
+An attached harness runs a saved finding again only when the definition judges each of its rules as the harness states it ([ADR 0047](adr/0047-reproduce-what-is-stated.md), [#59](https://github.com/yoichiozaki/perturb/issues/59)). What changes for a test that uses it:
+
+- **Reproduce.** A definition with a weaker or other bound, without one of the harness's rules or goals, with a check no rule states, or with another `answers` setting is refused before any request, with a message that names the rule. Regenerate the finding, or pass `historical=True` (`historical: true` in C#) to judge it by its saved checks. Findings written by the same harness run as before. In C#, `ReproduceAsync` takes `historical` before the cancellation token: name the token if you passed it by position, and rebuild a compiled caller. C# refuses a finding file over 64 KiB or with a UTF-8 byte order mark, as the command line does.
+- **Isolation.** `capabilities()`, and so every run, refuses an environment or agent whose identity the harness cannot follow: in Python a `dict`, a `list`, `None` or an instance with `__slots__` and no `__weakref__`; in C# `null` or a value type. They were not checked, so a factory could share one between arms. Return an instance of a class of your own; with slots, add `__weakref__`.
+- **Rule ids.** Only ASCII letters are lowered and every other character separates words, so a text with `İ` or the Kelvin sign gets another id in the SDK that lowered it (`"İstanbul orders ship once"` is `stanbul-orders-ship-once` in both). A finding that names the old metric is refused as above.
+- **Steps.** The lost reply of a deferred write is named after the write, not after the call that went first.
+
+### One command line in three runtimes (unreleased)
+
+The Python, C# and TypeScript command lines read arguments by one grammar, argparse's, and write and print the same bytes ([ADR 0046](adr/0046-one-command-line.md), [#58](https://github.com/yoichiozaki/perturb/issues/58)). What changes for a script that calls them:
+
+- **C#.** Options go before or after the path and take `--name=value`; `-h` and `--help` work after any command and exit 0. `--seed +5` and other integers with a plus sign are now a usage error (exit 2); they were read as 5. Unknown options and extra arguments exit 2 with `perturb: error: unrecognized arguments: ...` after the usage, as in Python.
+- **TypeScript.** `--out -5` and a value that holds a space are read as values, an unknown option before `--help` no longer stops the help, and an invalid integer is refused where argparse refuses it, so an error after `--help` is ignored.
+- **All three.** `perturb --version` prints `perturb <SDK version>`. `explore` takes `--stop-file`. A `--stop-file` of only white space is a usage error. `validate <folder>` reads only regular files, in the order of their names' code points; a folder named `*.json` is skipped and an upper-case name sorts before a lower-case one.
+- **Files from .NET.** `stats.json`, `pool.json` and `comparison.json` are indented by two spaces and write floats as Python does (`1.0`, `1e-05`); `run.json` lists the record's and the design's fields in the Python SDK's order; `junit.xml` starts with `<?xml version='1.0' encoding='utf-8'?>` and self-closes an empty test case; every text file has the platform's line ends. The values do not change, so a JSON or XML reader sees the same document, and every reader still accepts the files earlier versions wrote. A tool that compared the bytes of .NET output with a stored copy needs a new copy.
+- **Printed lines.** The C# command line prints its statistics and comparisons with `json.dumps`'s spacing, as the other two do. Written to a pipe or a file, Python and .NET write UTF-8 on every system; on Windows they wrote the locale's or the console's code page.
+
+Public API: C# `Run.ToJson()` now writes the record in the Python SDK's form, and the `ToJson()` of `Statistics`, `Pool` and `Comparison` writes Python's floats. No signature changes. Records and their schemas do not change.
+### Output folders claimed before any work (unreleased)
+
+Every writer and command line claims its output folder before it works ([ADR 0045](adr/0045-output-folders.md), [#57](https://github.com/yoichiozaki/perturb/issues/57)). `run`, `report`, `compare`, `pool`, `explore`, `compare-search`, `semantic run` and `semantic explore` now refuse a folder that holds another command's evidence after checking their arguments and before reading their input or running an arm, and exit 2 with the folder untouched; `explore` and `run` used to run every arm first and then refuse it. `run --dry-run` claims nothing. What changes for a folder you reuse:
+
+- `semantic run` and `semantic explore` refuse a folder that holds an ordinary `run.json` or `explore.json` (or one they cannot parse), a `pool.json` or a `changes.json`; they used to replace the record and remove `finding-1.json` and `finding-2.json`. They now remove every `finding-N.json` they do not write.
+- An ordinary report refuses a semantic `run.json`, and an ordinary exploration a semantic `explore.json`; both used to replace it.
+- A pool still refuses `run.json` and `explore.json`, and a report still replaces a report and removes an old `pool.json` or `comparison.json`.
+- A harness search's `write` removes `stage-N` folders of an earlier, longer search that hold only its files, and refuses a stage folder that holds another command's evidence before writing any stage. Its summary counts a call that only some trials made once.
+- The pytest plugin writes the k-th report of a test into `<folder>/k`, so a report that was at `<folder>/report.html` is now at `<folder>/1/report.html`.
+
+Public API additions, none released: Python `perturb.reporting.claim(directory, output)` and the `Output` literal type, C# `Reports.Claim(string directory, string output)`, TypeScript `claim(directory, output)` and the `Output` type. Records and their schemas do not change.
+
 ### Model bodies read alike in .NET (unreleased)
 
 `FaultHttpHandler` reads a model body for `truncate`, `content_filter` and `malformed_arguments` as `FaultTransport` and `faultFetch` read it ([#55](https://github.com/yoichiozaki/perturb/issues/55), [ADR 0013](adr/0013-model-response-faults.md#amendment-one-reading-of-the-body-55)). Only .NET changes, and only in these cases:

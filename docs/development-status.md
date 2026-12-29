@@ -1193,9 +1193,73 @@ Evidence:
 - Stale controls: the same run failed the Python and TypeScript mutation gates on three controls whose text #48 and #56 had changed (`engine.py`'s deferral exposure, `model.ts`'s domain order, `a2a.ts`'s offers). Each now matches its code and was caught by hand. A scan of the 1,039 controls that name a file found no other stale text.
 
 Next test: [#57](https://github.com/yoichiozaki/perturb/issues/57). `run` and `explore` into a folder that holds another command's results exit 2 before any arm runs. A semantic command refuses an ordinary folder and the reverse, and a sentinel file survives. Two harness searches into one folder leave no stale `stage-2`. A pytest test calling `perturb_report` twice keeps both reports.
+### Output folders claimed before any work (#57)
+
+Problem, reproduced in the three runtimes before the change:
+- `perturb explore` into a folder that held `run.json` or `pool.json`, and `perturb run` into one that held `explore.json`, ran every arm and then refused the folder, so the work was lost.
+- `semantic run` and `semantic explore` replaced an ordinary `run.json` or `explore.json` and removed only `finding-1.json` and `finding-2.json`, leaving `explore.html` and `finding-3.json` of another command beside the semantic record. An ordinary report or exploration replaced a semantic record.
+- A one-stage harness search written where a two-stage one had been left `stage-2` behind, and `Search.summary` counted a call that only some trials made once per stage and candidate.
+- The pytest plugin's second `perturb_report` in one test replaced the first.
+
+Decision ([ADR 0045](adr/0045-output-folders.md); 0044 is reserved for the coding agent's #64): one claim table in each runtime (Python `perturb.reporting.claim`, C# `Reports.Claim`, TypeScript `claim`), called by every writer and, after argument checks and before any input is read, by every command line. Ordinary and semantic outputs refuse each other's folders; a file is semantic only if it parses within the semantic size limits as a `perturb.dev/v2` object. The semantic commands remove every stale `finding-N.json`. `Search.write` claims every stage first and removes stage folders that hold only its own files; the summary dedupes a varied call by operation, agent and invocation. The pytest plugin numbers its folders.
+
+Evidence:
+- [`conformance/claims.json`](../conformance/claims.json): 32 cases (empty folders, each output against each kind of file, folders named `run.json`, a byte order mark, a file of exactly 4 MiB and one byte more, a repeated `apiVersion`, an array, a NaN, bytes that are not UTF-8) that `test_claims.py`, `ClaimTests` and `claims.test.ts` run against `claim`. Each suite also runs nine command lines into a refused folder with a missing input: exit 2, the folder's message and a byte-for-byte unchanged folder, so the claim precedes the read. A dry run claims nothing; ordinary and semantic commands refuse each other's folders and leave a sentinel; the semantic writer removes `finding-1`, `-3` and `-12` but keeps `finding-x`.
+- Harness tests in Python and C#: a stale `stage-2` is removed while a `stage-3` holding a foreign file stays; a refused `stage-2` leaves `stage-1` unwritten; a call made in two trials counts once.
+- `verify_output_claims` in `conformance/compare.py` runs six refused folders through the three command lines and compares their exit codes and messages.
+- Forty-six new mutation controls (17 Python, 17 C#, 12 TypeScript) were each run by hand and caught, and five older controls whose text moved into the claim table were repointed and caught again. The C# scratch copy adds `claims.json` and `experiments/semantic/refund.json`, the oracle filter adds `ClaimTests`, and the oracle count is 699. A scan of the 1,085 controls that name a file found no stale text.
+- Locally: Python `test_claims` and `test_harness` 78 passed; C# `ClaimTests`, `HarnessTests`, `CliTests` and `ExploreTests` 126 passed; TypeScript `claims`, `cli` and `compare-search` passed.
+
+Coordination: #60, #64, #70 and #92 are assigned to the Copilot coding agent; its pull requests from `copilot/` branches merge themselves (squash) once they leave draft and the required checks `qualified` and `build` pass, under the ruleset "main: qualified before merge". When one merges, copy its CHANGELOG and Status text here and confirm the C# oracle count in `_oracle_tests`.
+
+Next test: [#58](https://github.com/yoichiozaki/perturb/issues/58).
+
+### One command line in three runtimes (#58)
+
+Problem, reproduced before the change:
+- C# read `--seed +5` as 5, refused `--seed=5`, `run --dry-run PATH` and options after the path, and read `run --help` as a file. TypeScript read `--out -5` and `--out "-x y"` as options, stopped `--help` at an unknown option before it, and checked integers only after reading every option. A `--stop-file` of spaces named a file (or, on Windows, the current folder); `explore` had no `--stop-file`; no command line had `--version`.
+- `validate <folder>` listed files in the file system's order in .NET and by UTF-16 unit in TypeScript, and read a folder named `x.json`.
+- .NET wrote `stats.json`, `pool.json` and `comparison.json` compact, with `1` for `1.0`; `run.json` with the design's fields in `_ordered` order and the record's `manifest` before `verdict`; `junit.xml` with a double-quoted declaration and LF line ends; `\u003C` and its kin in upper case; and printed its summaries compact. `compare.py` compared files only between Python and TypeScript.
+- On Windows, Python could not print `😀` to a pipe (cp932: `UnicodeEncodeError`, exit 2) and .NET printed `??`; this surfaced when `compare.py` first ran `validate` on non-ASCII names through the three command lines.
+
+Decision ([ADR 0046](adr/0046-one-command-line.md)): one grammar, argparse's in Python 3.11 to 3.13, in the three command lines. C# has a new reader, `Perturb.Cli.Arguments` (`Options`, `UsageException`, `HelpException`, `CodePoints`), and the dispatch in `Program.cs` uses it; TypeScript's `parse` follows argparse's value rule, help rule, deferred unknown options and immediate integer check. `--version`, `explore --stop-file` and a blank stop file are refused alike, and `validate` reads regular files in code point order. .NET writes the Python SDK's bytes: an internal `PythonJson` (compact, spaced and indented layouts, `ensure_ascii` escaping, Python float `repr`, number literals read as Python reads them), a `double` converter on the statistics' options, `Run.ToJson()` in the record and definition order of Python's `document()`, ElementTree's `junit.xml`, the platform's line ends, and the report's embed built from those documents. Python and .NET write UTF-8 to a pipe or file, and a terminal keeps its encoding.
+
+Evidence:
+- [`conformance/arguments.json`](../conformance/arguments.json): 41 cases (the issue's table, help before and after errors, `--`, repeated options, negative numbers and spaces as values, blank stop files, integers with `+`, a space or another script's digits, `--version`) and a folder whose names sort differently by code point, UTF-16 unit and case. `test_arguments.py`, `ArgumentTests` and `arguments.test.ts` run them; on the old command lines 7 Python, 12 TypeScript and 32 C# tests failed. Python and C# also test that a pipe gets UTF-8 under `PYTHONIOENCODING=latin-1` or `LC_ALL=en_US.ISO-8859-1`; without the change Python exits 2 and .NET prints `??.json`.
+- C#: 17 float cases through `Statistics.ToJson()` (`1e-05`, `-0.0`, `1e+16`, `9999999999999998.0`, a 17-digit failure rate), a record with non-ASCII, control characters, `-0`, `0.5e1`, `2.50` and a 21-digit integer, and the files and printed line of a broken refund run. Three `CliTests` and `StatisticsTests` assertions that pinned the old compact bytes now pin Python's. All 1,307 C# tests pass.
+- `compare.py`: `same_files` takes every command line's folder, so every run, comparison and pool that it compared between Python and TypeScript is now compared with .NET too, and the pool and bound checks compare printed lines across the three. `verify_cli_text` runs the 41 vectors through the three command lines (same exit codes, same dry-run plans), the `validate` order and a stopped `explore`. Locally, `verify_cli_text`, `verify_pools`, `verify_bounds` and `verify_tolerance` passed; a scratch run of the 26 non-semantic definitions in both variants, `compare` and mixed pools gave byte-identical files and lines from the three command lines, floats included.
+- Forty-six new mutation controls (6 Python, 29 C#, 11 TypeScript) were each run by hand and caught; one C# control first aimed at the semantic command's stop check survived, and was moved to `explore`'s. The C# scratch copy adds `arguments.json` and `experiments/explore/refund.json`, the oracle filter adds `ArgumentTests`, and the oracle count is 762 (1,067 trx rows, checked against a run of the filter). TypeScript runs the `arguments` suite first for `cli.ts`.
+
+Open: each command line prints its own SDK's version (Python and .NET `1.0.0`, TypeScript `0.1.0`); help text is argparse's in Python and one usage text in .NET and TypeScript, so `compare.py` compares only help's exit code. Error messages outside the grammar (for example a refused manifest value) still differ in a final period between .NET and the others.
+
+Next test: [#59](https://github.com/yoichiozaki/perturb/issues/59).
+
+### Reproduce what the harness states (#59)
+
+Problem, reproduced before the change:
+- `reproduce` checked only that each goal a definition named exists. A finding saved with `max 2` where the harness states `max 1`, or without one of the harness's goals or rules, or with a rule the harness does not state, ran and passed what the harness itself fails. C#'s `ReproduceAsync(path)` read the file whole and accepted a byte order mark that `Experiment.load` refuses.
+- Python stopped following identity for a value it could not weakly reference: `environment=lambda: SHARED` with a dict, a list or `None`, and an agent class with `__slots__`, ran with no check, so a later arm could start from an earlier arm's state. C# skipped value types the same way.
+- A step named the last call before its event, so a deferred write inside `session.gather` whose reply was lost was blamed on a call made after it. A violation of a check outside the rule's own checks printed the rule's text.
+- Rule ids lowered the whole text first: Python turned `İ` into `i` and a combining dot, .NET kept it, and the Kelvin sign became `k` in both, so one rule text had two ids.
+
+Decision ([ADR 0047](adr/0047-reproduce-what-is-stated.md), amending [ADR 0037](adr/0037-attach-an-existing-agent.md)): a harness reproduces only the checks it states. `reproduce` compares the definition's checks with the harness's rule by rule (goal and rule texts, ids, kinds, events, bounds, the answer check) and refuses any difference before any request, naming the rule and both values; `historical=True` (`historical: true`) runs the saved checks on purpose. C# reads a finding file with the 64 KiB cap and refuses a byte order mark. An environment or agent factory that returns `None`/`null`, or a value whose identity cannot be followed (Python: no weak reference; C#: a value type), is refused before the first arm with a message that says what to return. A step names the call its event carries (v3 `call`), and falls back to the last call for v1. A rule id is the ASCII words of the text, each lowered alone.
+
+Evidence:
+- [`conformance/rule-ids.json`](../conformance/rule-ids.json): 15 texts and ids (İstanbul, `ID İD id`, Kelvin, long s, `ß`, fullwidth and Arabic-Indic digits, a long text with a leading digit) and two texts with no ASCII word that both SDKs refuse. Python and C# read the same file.
+- Python `test_harness.py`: drift (weaker bound, omitted goal, unknown rule, no answer check, two answer checks) is refused with no request sent; a changed or added harness rule refuses the old finding, and a finding saved by the current harness still fails the naive agent and passes the fixed one; historical replay of `max 2` passes and of `max 0` fails with "expected at most 0, actual 1"; isolation of a dict, a shared dict, a list, `None` and a slotted agent is refused, and a fresh wrapper passes; a deferred write that loses its reply is named in its own step. 57 passed; 17 fail on the old harness.
+- C# `HarnessTests`: the same drift, change, historical, file-reading (BOM, 64 KiB), identity (null, record struct environment and agent) and deferred-write cases. 56 passed; on the old harness they do not compile, because they name `historical`.
+- Twenty new mutation controls (9 Python, 11 C#) were each run by hand and caught. The C# scratch copy adds `rule-ids.json`, and the oracle count is 782 (1,087 trx rows).
+- Locally: `samples/diy`, the reference support finding tests, Perturb.Extensions.AI's harness tests and the integration harness tests (`-k harness`) pass.
+
+Fixed with it: `conformance/compare.py` still expected `truncate` and `content-filter` to refuse only `object-index` and the two defects, while #55 (`fd438d7`) added refusals for an array index and array item types; push run 52563343894 of `057560e` failed `compare` there on Linux and macOS. The expectation now lists them.
+
+Open: TypeScript has no attach harness yet ([#89](https://github.com/yoichiozaki/perturb/issues/89)); when it lands it must read `rule-ids.json` and refuse drift alike.
+
+Next test: [#61](https://github.com/yoichiozaki/perturb/issues/61) (#60 is with the Copilot coding agent).
+
 ### Progress on the 2.0 issues
 
-Done and pushed, each with tests that failed first in every affected runtime, negative controls, mutation controls and documents: [#47](https://github.com/yoichiozaki/perturb/issues/47) in `502e463`, [#49](https://github.com/yoichiozaki/perturb/issues/49) in `5fc112e`, [#50](https://github.com/yoichiozaki/perturb/issues/50) in `ec6091a` (closed by its commit), [#53](https://github.com/yoichiozaki/perturb/issues/53) in `93b339e`, [#51](https://github.com/yoichiozaki/perturb/issues/51) in `64d46e0`, [#52](https://github.com/yoichiozaki/perturb/issues/52) in `a7b1a1b`, [#54](https://github.com/yoichiozaki/perturb/issues/54) in `57bedcc`, [#48](https://github.com/yoichiozaki/perturb/issues/48) in `ba7f9bb`, [#56](https://github.com/yoichiozaki/perturb/issues/56) in `768c022`, and [#55](https://github.com/yoichiozaki/perturb/issues/55) in the commit that adds its section.
+Done and pushed, each with tests that failed first in every affected runtime, negative controls, mutation controls and documents: [#47](https://github.com/yoichiozaki/perturb/issues/47) in `502e463`, [#49](https://github.com/yoichiozaki/perturb/issues/49) in `5fc112e`, [#50](https://github.com/yoichiozaki/perturb/issues/50) in `ec6091a` (closed by its commit), [#53](https://github.com/yoichiozaki/perturb/issues/53) in `93b339e`, [#51](https://github.com/yoichiozaki/perturb/issues/51) in `64d46e0`, [#52](https://github.com/yoichiozaki/perturb/issues/52) in `a7b1a1b`, [#54](https://github.com/yoichiozaki/perturb/issues/54) in `57bedcc`, [#48](https://github.com/yoichiozaki/perturb/issues/48) in `ba7f9bb`, [#56](https://github.com/yoichiozaki/perturb/issues/56) in `768c022`, [#55](https://github.com/yoichiozaki/perturb/issues/55) in `fd438d7`, [#57](https://github.com/yoichiozaki/perturb/issues/57) in `057560e`, [#58](https://github.com/yoichiozaki/perturb/issues/58) in `66f485d`, and [#59](https://github.com/yoichiozaki/perturb/issues/59) in the commit that adds its section.
 
 Waiting on CI before the issues close:
 - #46 and #47: push run [52507703430](https://github.com/yoichiozaki/perturb/actions/runs/52507703430) passed every job that ran. Its macOS jobs were cancelled because no hosted runner was acquired, and the rerun was cancelled by the next push without starting a job, so the next green push run, which holds their code, closes both.
@@ -1203,9 +1267,12 @@ Waiting on CI before the issues close:
 - #53: close it when a push run that holds `93b339e` passes. Run 52523242117 holds it; its `mutations-dotnet` shards failed for the missing scratch files above, fixed with #51.
 - #48, #56 and the TypeScript first waves: push run [52545342985](https://github.com/yoichiozaki/perturb/actions/runs/52545342985) of `04dbc7b` failed `adapter-tests` on the stale Wave3 expectation and the Python and TypeScript mutation gates on three stale controls, all fixed with #55. Its C# mutation shards and `compare` passed on Windows and Linux; two macOS groups were cancelled.
 
-Remaining, in this order: milestone 1.18 continues with #57 to #70; then #71 to #96 (milestones 1.19 to 1.24). Each still needs the three runtimes, shared vectors where a record or command line shows the behavior, and a green hosted CI.
+- #55, #56 and #48: push runs of `fd438d7` and `f7a90b7` were cancelled by the next push; run [52560100460](https://github.com/yoichiozaki/perturb/actions/runs/52560100460) of `c734503` holds them.
+- #57 and #58: push run [52563343894](https://github.com/yoichiozaki/perturb/actions/runs/52563343894) of `057560e` failed `compare` on Linux and macOS at the stale `truncate` expectation, fixed with #59; run 52573303103 of `66f485d` waits behind it, so the next green push run closes them.
 
-Next: #57.
+Remaining, in this order: milestone 1.18 continues with #61 to #70 (without the delegated #60, #64 and #70); then #71 to #96 (milestones 1.19 to 1.24). Each still needs the three runtimes, shared vectors where a record or command line shows the behavior, and a green hosted CI.
+
+Next: #61.
 
 ## Qualification speed
 

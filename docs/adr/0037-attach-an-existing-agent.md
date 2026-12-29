@@ -28,7 +28,8 @@ can read that finding.
   request handler. Every arm builds its own environment and agent, so no state
   leaks between control and treatment. A factory that returns an agent or an
   environment the harness has already seen ends the arm as Infrastructure
-  Error.
+  Error; one whose identity the harness cannot follow is refused before any
+  arm (ADR 0047).
 - **Rules measure the environment.** `invariant(text, measure)` must hold in
   every arm; `goal(text, measure)` must hold in every control and judges no
   treatment, so an agent that stops safely under a fault is not penalized.
@@ -36,7 +37,9 @@ can read that finding.
   the environment and never from the agent's answer; `None` makes the arm
   Inconclusive. Invariants become the definition's checks; goals become host
   evaluators named `goal.<id>` that judge only controls, so a definition that
-  a finding writes runs again only under a harness that states the same goals.
+  a finding writes runs again only under a harness that states the same goals
+  (amended by [ADR 0047](0047-reproduce-what-is-stated.md): the same rules,
+  each judged alike).
 - **Classification order.** A tool is a `write` when it has a commit probe, a
   `read` when it is named in `reads` or has a stale fixture, a `call` when it
   is named in `calls`, a `read` when its framework metadata says it only

@@ -111,7 +111,10 @@ public sealed class CliTests : IDisposable
             Assert.Equal("improved", change.RootElement.GetProperty("verdict").GetString());
             Assert.Equal(-1d, change.RootElement.GetProperty("difference").GetDouble());
             Assert.Equal(JsonValueKind.Null, change.RootElement.GetProperty("newcombe95").ValueKind);
-            Assert.Contains($"\"comparison\":{change.RootElement.GetRawText()}",
+            // The report embeds the compact form of the indented comparison.json, as the Python SDK does (ADR 0046).
+            using var compact = new MemoryStream();
+            using (var writer = new Utf8JsonWriter(compact)) change.RootElement.WriteTo(writer);
+            Assert.Contains($"\"comparison\":{Encoding.UTF8.GetString(compact.ToArray())}",
                 File.ReadAllText(Path.Combine(comparison, "report.html")));
         }
         Assert.Contains("\"comparison\":null", File.ReadAllText(Path.Combine(fixedRun, "report.html")));
@@ -150,7 +153,7 @@ public sealed class CliTests : IDisposable
             records["broken1"], records["broken2"], "--out", pooled]));
         using (var pool = JsonDocument.Parse(File.ReadAllText(Path.Combine(pooled, "pool.json"))))
         {
-            Assert.Equal("[1,2]", pool.RootElement.GetProperty("seeds").GetRawText());
+            Assert.Equal([1, 2], pool.RootElement.GetProperty("seeds").EnumerateArray().Select(seed => seed.GetInt32()));
             Assert.Equal(6, pool.RootElement.GetProperty("statistics").GetProperty("evaluated").GetInt32());
         }
         using (var change = JsonDocument.Parse(File.ReadAllText(Path.Combine(pooled, "comparison.json"))))

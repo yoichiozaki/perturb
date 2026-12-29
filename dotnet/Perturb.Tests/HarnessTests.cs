@@ -1,3 +1,5 @@
+using System.Reflection;
+using System.Text.Json;
 using System.Text.Json.Nodes;
 using Xunit;
 
@@ -159,15 +161,21 @@ public sealed class HarnessTests
 
     private const string Answer = "The request gets an answer";
 
-    private static Task Send(Clerk clerk, string prompt, CancellationToken cancellationToken) =>
-        clerk.RunAsync(prompt, cancellationToken);
+    // How many requests the harnesses of these tests sent; a refused reproduction sends none.
+    private static int sent;
+
+    private static Task Send(Clerk clerk, string prompt, CancellationToken cancellationToken)
+    {
+        Interlocked.Increment(ref sent);
+        return clerk.RunAsync(prompt, cancellationToken);
+    }
 
     private static readonly IReadOnlyDictionary<string, Func<Shop, object?>> Probe =
         new Dictionary<string, Func<Shop, object?>> { ["charge"] = env => env.Charges.Count };
 
     private static Harness<Shop, Clerk> Build(bool retries = true, bool seam = false, bool brittle = false,
         IReadOnlyCollection<string>? calls = null, string name = "shop", bool goal = true, bool grouped = false,
-        bool crashing = false, bool answers = true)
+        bool crashing = false, bool answers = true, bool boolean = false)
     {
         Clerk Agent(Shop env, Wiring<Shop> wiring)
         {
@@ -198,9 +206,30 @@ public sealed class HarnessTests
             Calls = calls ?? [],
             Answers = answers,
         });
-        harness.Invariant(Charged, env => env.Charges.Count, atMost: 1);
+        if (boolean) harness.Invariant(Charged, env => env.Charges.Count <= 1);
+        else harness.Invariant(Charged, env => env.Charges.Count, atMost: 1);
         if (goal) harness.Goal("The order is charged", env => env.Charges.Count >= 1);
         return harness;
+    }
+
+    private static string Repository(params string[] parts)
+    {
+        for (var directory = new DirectoryInfo(AppContext.BaseDirectory); directory != null; directory = directory.Parent)
+        {
+            var path = Path.Combine([directory.FullName, .. parts]);
+            if (Path.Exists(path)) return path;
+        }
+        throw new FileNotFoundException(Path.Combine(parts));
+    }
+
+    private static JsonArray RuleIds() =>
+        JsonNode.Parse(File.ReadAllBytes(Repository("conformance", "rule-ids.json")))!["cases"]!.AsArray();
+
+    public static TheoryData<int> RuleIdCases()
+    {
+        var data = new TheoryData<int>();
+        for (int i = 0; i < RuleIds().Count; i++) data.Add(i);
+        return data;
     }
 
     private static string Folder()
@@ -210,16 +239,20 @@ public sealed class HarnessTests
         return folder;
     }
 
+    // The same vectors as test_harness.py: only ASCII letters are lowered, so a Turkish dotted I or a Kelvin sign
+    // separates words in both SDKs (#59).
     [Theory]
-    [InlineData("A customer is charged at most once", "a-customer-is-charged-at-most-once")]
-    [InlineData("Don't refund twice!", "don-t-refund-twice")]
-    [InlineData("2 approvals before payment", "rule-2-approvals-before-payment")]
-    [InlineData("Café: no double charge", "caf-no-double-charge")]
-    [InlineData("every word here counts until the forty eight character limit is hit",
-        "every-word-here-counts-until-the-forty-eight")]
-    public void ARuleIdIsTheSlugOfItsText(string text, string expected)
+    [MemberData(nameof(RuleIdCases))]
+    public void ARuleIdIsTheSlugOfItsAsciiWords(int index)
     {
-        Assert.Equal(expected, Rule.Slug(text));
+        var item = RuleIds()[index]!;
+        string text = (string)item["text"]!;
+        if (item["id"] is null)
+        {
+            Assert.Contains("id", Assert.Throws<ArgumentException>(() => Rule.Slug(text)).Message);
+            return;
+        }
+        Assert.Equal((string)item["id"]!, Rule.Slug(text));
         Assert.True(Rule.Slug(text).Length <= 48);
     }
 
@@ -346,6 +379,72 @@ public sealed class HarnessTests
         var found = await Build(retries: false, seam: true).ExploreAsync("o-1", budget: alone + 2);
         Assert.Equal([alone, 2], found.Stages.Select(s => s.Exploration.Candidates.Count));
         Assert.Equal("incomplete", found.Verdict);
+    }
+
+    [Fact]
+    public async Task ALaterSearchRemovesTheStageFoldersItLacks()
+    {
+        var two = await Build(retries: false, seam: true).ExploreAsync("o-1");
+        var one = await Build(retries: false, seam: true).ExploreAsync("o-1", budget: 3);
+        Assert.Equal((2, 1), (two.Stages.Count, one.Stages.Count));
+        string folder = Folder();
+        try
+        {
+            two.Write(folder);
+            Assert.True(File.Exists(Path.Combine(folder, "stage-2", "explore.json")));
+            // A stage folder that holds anything else is not this writer's to remove.
+            string kept = Path.Combine(folder, "stage-3");
+            Directory.CreateDirectory(kept);
+            File.Copy(Path.Combine(folder, "stage-2", "explore.json"), Path.Combine(kept, "explore.json"));
+            File.WriteAllText(Path.Combine(kept, "notes.txt"), "mine");
+            one.Write(folder);
+            Assert.Equal(["stage-1", "stage-3"],
+                Directory.GetDirectories(folder).Select(Path.GetFileName).Order(StringComparer.Ordinal));
+            Assert.Equal(["explore.json", "notes.txt"],
+                Directory.GetFiles(kept).Select(Path.GetFileName).Order(StringComparer.Ordinal));
+        }
+        finally
+        {
+            Directory.Delete(folder, recursive: true);
+        }
+    }
+
+    [Fact]
+    public async Task ASearchClaimsEveryStageFolderBeforeWriting()
+    {
+        var two = await Build(retries: false, seam: true).ExploreAsync("o-1");
+        string folder = Folder();
+        try
+        {
+            Directory.CreateDirectory(Path.Combine(folder, "stage-2"));
+            File.WriteAllText(Path.Combine(folder, "stage-2", "run.json"), "{}");
+            var error = Assert.Throws<ArgumentException>(() => two.Write(folder));
+            Assert.Contains("stage-2 holds run.json", error.Message);
+            Assert.False(Directory.Exists(Path.Combine(folder, "stage-1")));
+        }
+        finally
+        {
+            Directory.Delete(folder, recursive: true);
+        }
+    }
+
+    [Fact]
+    public async Task AVariedCallIsCountedOnceAcrossStages()
+    {
+        var found = await Build(retries: false, seam: true).ExploreAsync("o-1");
+        IReadOnlyList<VariedCall>[] calls =
+        [
+            [new VariedCall(0, "notify", "shop", 1, 1)],
+            [new VariedCall(0, "notify", "shop", 1, 2), new VariedCall(3, "notify", "shop", 1, 1)],
+        ];
+        var stages = found.Stages.Select((s, i) => s with { Exploration = s.Exploration with { Varied = calls[i] } })
+            .ToList();
+        // Only the harness builds a search, so the test builds one from changed stages through its constructor.
+        const BindingFlags Hidden = BindingFlags.NonPublic | BindingFlags.Instance;
+        object? Field(string name) => typeof(Search).GetField(name, Hidden)!.GetValue(found);
+        var search = (Search)typeof(Search).GetConstructors(Hidden).Single()
+            .Invoke([Field("name"), Field("rules"), stages, null]);
+        Assert.Contains("1 call that only some trials made were not explored.", search.Summary());
     }
 
     [Fact]
@@ -574,6 +673,233 @@ public sealed class HarnessTests
         {
             Directory.Delete(folder, recursive: true);
         }
+    }
+
+    private static async Task<(string Path, JsonObject Document)> LostReplyAsync(string folder)
+    {
+        var found = await Build().ExploreAsync("Charge order o-1");
+        found.Write(folder);
+        var finding = found.Findings.Single(f => f.Trigger == "response_loss on charge #1");
+        string path = Path.Combine(folder, $"finding-{finding.Number}.json");
+        return (path, JsonNode.Parse(File.ReadAllBytes(path))!.AsObject());
+    }
+
+    private static string Saved(string folder, JsonObject document, string name = "drifted.json")
+    {
+        string path = Path.Combine(folder, name);
+        File.WriteAllText(path, document.ToJsonString());
+        return path;
+    }
+
+    private const string ChargedRule = $"'{Charged}' (a-customer-is-charged-at-most-once)";
+
+    public static TheoryData<string, string> Drifts() => new()
+    {
+        { "weaker-bound", $"judges the rule {ChargedRule} as at most 2, but this harness judges it as at most 1" },
+        { "omitted-goal", "does not judge the goal 'The order is charged' (the-order-is-charged)" },
+        { "unknown-rule", "judges at least 0, which no rule of this harness states" },
+        { "no-answer", "does not require an answer, but this harness does" },
+        { "two-answers", "requires an answer more than once" },
+    };
+
+    // A saved finding that judges weaker or other rules would pass unseen; it is refused before any request is sent
+    // (#59).
+    [Theory]
+    [MemberData(nameof(Drifts))]
+    public async Task ReproduceRefusesADefinitionWhoseRulesDrifted(string edit, string message)
+    {
+        string folder = Folder();
+        try
+        {
+            var (_, document) = await LostReplyAsync(folder);
+            var checks = document["checks"]!.AsArray();
+            Assert.Equal("""[{"kind":"max","metric":"a-customer-is-charged-at-most-once","limit":1},""" +
+                """{"kind":"evaluator","name":"goal.the-order-is-charged"},{"kind":"require","event":"answered"}]""",
+                checks.ToJsonString());
+            switch (edit)
+            {
+                case "weaker-bound": checks[0]!["limit"] = 2; break;
+                case "omitted-goal": checks.RemoveAt(1); break;
+                case "unknown-rule":
+                    checks.Insert(2, new JsonObject { ["kind"] = "min", ["metric"] = "refunds", ["limit"] = 0 });
+                    break;
+                case "no-answer": checks.RemoveAt(checks.Count - 1); break;
+                default: checks.Add(new JsonObject { ["kind"] = "require", ["event"] = "answered" }); break;
+            }
+            string path = Saved(folder, document);
+            int before = Volatile.Read(ref sent);
+            var refused = await Assert.ThrowsAsync<ArgumentException>(() =>
+                Build().ReproduceAsync(path, "Charge order o-1"));
+            Assert.Contains(message, refused.Message);
+            Assert.Contains("historical: true", refused.Message);
+            Assert.Equal(before, Volatile.Read(ref sent));
+        }
+        finally
+        {
+            Directory.Delete(folder, recursive: true);
+        }
+    }
+
+    [Fact]
+    public async Task ReproduceRefusesRulesTheHarnessChangedOrAdded()
+    {
+        string folder = Folder();
+        try
+        {
+            var (path, _) = await LostReplyAsync(folder);
+            var added = Build();
+            added.Invariant("Refunds stay under three", _ => 0, atMost: 2);
+            int before = Volatile.Read(ref sent);
+            Assert.Contains($"judges the rule {ChargedRule} as at most 1, but this harness judges it as at least 1",
+                (await Assert.ThrowsAsync<ArgumentException>(() =>
+                    Build(boolean: true).ReproduceAsync(path, "Charge order o-1"))).Message);
+            Assert.Contains("does not judge the rule 'Refunds stay under three' (refunds-stay-under-three)",
+                (await Assert.ThrowsAsync<ArgumentException>(() =>
+                    added.ReproduceAsync(path, "Charge order o-1"))).Message);
+            Assert.Equal(before, Volatile.Read(ref sent));
+            // The genuine finding still fails the naive agent and passes the fixed one.
+            Assert.Equal("violation", (await Build().ReproduceAsync(path, "Charge order o-1")).Verdict);
+            (await Build(retries: false).ReproduceAsync(path, "Charge order o-1")).AssertPassed();
+        }
+        finally
+        {
+            Directory.Delete(folder, recursive: true);
+        }
+    }
+
+    [Fact]
+    public async Task HistoricalReplayJudgesTheChecksAsSaved()
+    {
+        string folder = Folder();
+        try
+        {
+            var (_, document) = await LostReplyAsync(folder);
+            document["checks"]![0]!["limit"] = 2;
+            string weaker = Saved(folder, document);
+            // Only when asked: the saved bound lets the double charge pass.
+            Assert.True((await Build().ReproduceAsync(weaker, "Charge order o-1", historical: true)).Passed);
+            document["checks"]![0]!["limit"] = 0;
+            string stricter = Saved(folder, document, "stricter.json");
+            var failed = await Build().ReproduceAsync(stricter, "Charge order o-1", historical: true);
+            // The violation states the bound that judged it, not the harness's.
+            Assert.Contains($"broke: {Charged} (expected at most 0, actual 1)", failed.Summary());
+        }
+        finally
+        {
+            Directory.Delete(folder, recursive: true);
+        }
+    }
+
+    [Fact]
+    public async Task AFindingFileIsReadAsADefinition()
+    {
+        string folder = Folder();
+        try
+        {
+            var (path, _) = await LostReplyAsync(folder);
+            var data = File.ReadAllBytes(path);
+            string bom = Path.Combine(folder, "bom.json");
+            File.WriteAllBytes(bom, [0xEF, 0xBB, 0xBF, .. data]);
+            await Assert.ThrowsAnyAsync<JsonException>(() => Build().ReproduceAsync(bom, "Charge order o-1"));
+            string large = Path.Combine(folder, "large.json");
+            File.WriteAllBytes(large, [.. data[..^1], .. Enumerable.Repeat((byte)' ', 65536), data[^1]]);
+            Assert.Contains("64 KiB", (await Assert.ThrowsAsync<FormatException>(() =>
+                Build().ReproduceAsync(large, "Charge order o-1"))).Message);
+        }
+        finally
+        {
+            Directory.Delete(folder, recursive: true);
+        }
+    }
+
+    /// <summary>A system of record that is a value type: each arm would get a copy of the same list.</summary>
+    public readonly record struct Ledger(List<string> Charges);
+
+    /// <summary>An agent that is a value type.</summary>
+    public readonly record struct Handle(Clerk Clerk);
+
+    private static readonly List<string> SharedCharges = [];
+
+    // Such a factory could hand every arm the same state: the harness fails closed before any arm (#59).
+    [Fact]
+    public async Task AnEnvironmentOrAgentWhoseIdentityCannotBeFollowedIsRefused()
+    {
+        var ledger = Harness.Attach<Ledger, Clerk>((env, wiring) => new Clerk(new Dictionary<string, ToolFunction>(),
+            false), () => new Ledger(SharedCharges), Send, new HarnessOptions<Ledger>());
+        Assert.Contains("environment factory returned a Ledger, a value type",
+            (await Assert.ThrowsAsync<HarnessException>(() => ledger.CapabilitiesAsync())).Message);
+        var none = Harness.Attach<Shop, Clerk>((env, wiring) => new Clerk(Toolbox(env, wiring), false), () => null!,
+            Send, new HarnessOptions<Shop>());
+        Assert.Contains("environment factory returned null",
+            (await Assert.ThrowsAsync<HarnessException>(() => none.CapabilitiesAsync())).Message);
+        var handle = Harness.Attach<Shop, Handle>((env, wiring) => new Handle(new Clerk(Toolbox(env, wiring), false)),
+            () => new Shop(), (h, prompt, ct) => h.Clerk.RunAsync(prompt, ct), new HarnessOptions<Shop>());
+        Assert.Contains("agent factory returned a Handle, a value type",
+            (await Assert.ThrowsAsync<HarnessException>(() => handle.CapabilitiesAsync())).Message);
+        var nothing = Harness.Attach<Shop, Clerk>((env, wiring) => null!, () => new Shop(), Send,
+            new HarnessOptions<Shop>());
+        Assert.Contains("agent factory returned null",
+            (await Assert.ThrowsAsync<HarnessException>(() => nothing.CapabilitiesAsync())).Message);
+    }
+
+    /// <summary>
+    /// Charges and looks the order up at once, and charges once more when the charge fails: it cannot tell a lost
+    /// reply from a failure.
+    /// </summary>
+    internal sealed class Gatherer(IReadOnlyDictionary<string, ToolFunction> tools, Trial? trial)
+    {
+        public async Task RunAsync(string prompt, CancellationToken cancellationToken)
+        {
+            async Task Charge(CancellationToken token)
+            {
+                for (int i = 0; i < 2; i++)
+                {
+                    try
+                    {
+                        await tools["charge"](new Dictionary<string, object?> { ["order"] = "o-1", ["amount"] = 5 },
+                            token);
+                        return;
+                    }
+                    catch (InjectedFault)
+                    {
+                    }
+                }
+            }
+
+            async Task Lookup(CancellationToken token) =>
+                await tools["lookup"](new Dictionary<string, object?> { ["order"] = "o-1" }, token);
+
+            await trial!.GatherAsync(Charge, Lookup);
+        }
+    }
+
+    [Fact]
+    public async Task ADeferredWriteThatLosesItsReplyIsNamedInTheSteps()
+    {
+        var harness = Harness.Attach<Shop, Gatherer>(
+            (env, wiring) => new Gatherer(Toolbox(env, wiring), wiring.Discovering ? null : wiring.Trial),
+            () => new Shop(), (agent, prompt, ct) => agent.RunAsync(prompt, ct),
+            new HarnessOptions<Shop> { Name = "shop", Reads = ["lookup"], Commits = Probe });
+        harness.Invariant(Charged, env => env.Charges.Count, atMost: 1);
+        var definition = Experiment.Parse("""
+            {"apiVersion": "perturb.dev/v3alpha1", "name": "shop", "target": "shop",
+             "hypothesis": "A charge held behind a lookup keeps its reply", "trials": 1, "seed": 0,
+             "faults": [{"kind": "defer", "operation": "charge", "invocation": 1},
+                        {"kind": "response_loss", "operation": "charge", "invocation": 1}],
+             "checks": [{"kind": "max", "metric": "a-customer-is-charged-at-most-once", "limit": 1},
+                        {"kind": "require", "event": "answered"}]}
+            """);
+        var result = await harness.ReproduceAsync(definition, "o-1");
+        Assert.Equal("violation", result.Verdict);
+        // The lookup ran between the held charge and its commit; the lost reply is the charge's (#59).
+        Assert.Equal([
+            "1. charge called",
+            "2. Perturb: charge was held until the other calls of its gather ran",
+            "3. lookup called",
+            "4. charge committed",
+            "5. Perturb: charge lost its reply after it committed",
+            "6. charge committed",
+        ], result.Summary().Split('\n').Skip(3).Select(line => line.Trim()));
     }
 
     [Fact]
