@@ -29,7 +29,7 @@
         "incomplete": 0,
         "ineffective": 0,
         "exposed": 2,
-        "omitted": {"incompatible": 3, "superset": 0, "varied": 0, "budget": 7, "stopped": 0}
+        "omitted": {"incompatible": 3, "superset": 0, "varied": 0, "budget": 7, "stopped": 0, "size": 0}
       }
     },
     {
@@ -46,7 +46,7 @@
         "incomplete": 0,
         "ineffective": 1,
         "exposed": 8,
-        "omitted": {"incompatible": 3, "superset": 0, "varied": 0, "budget": 0, "stopped": 0}
+        "omitted": {"incompatible": 3, "superset": 0, "varied": 0, "budget": 0, "stopped": 0, "size": 0}
       }
     },
     {
@@ -63,7 +63,7 @@
         "incomplete": 0,
         "ineffective": 4,
         "exposed": 20,
-        "omitted": {"incompatible": 16, "superset": 12, "varied": 0, "budget": 0, "stopped": 0}
+        "omitted": {"incompatible": 16, "superset": 12, "varied": 0, "budget": 0, "stopped": 0, "size": 0}
       }
     },
     {
@@ -80,7 +80,7 @@
         "incomplete": 0,
         "ineffective": 2,
         "exposed": 8,
-        "omitted": {"incompatible": 2, "superset": 0, "varied": 0, "budget": 0, "stopped": 0}
+        "omitted": {"incompatible": 2, "superset": 0, "varied": 0, "budget": 0, "stopped": 0, "size": 0}
       }
     },
     {
@@ -97,7 +97,7 @@
         "incomplete": 0,
         "ineffective": 1,
         "exposed": 8,
-        "omitted": {"incompatible": 3, "superset": 0, "varied": 0, "budget": 0, "stopped": 0}
+        "omitted": {"incompatible": 3, "superset": 0, "varied": 0, "budget": 0, "stopped": 0, "size": 0}
       }
     },
     {
@@ -114,7 +114,7 @@
         "incomplete": 1,
         "ineffective": 1,
         "exposed": 9,
-        "omitted": {"incompatible": 3, "superset": 0, "varied": 0, "budget": 0, "stopped": 0}
+        "omitted": {"incompatible": 3, "superset": 0, "varied": 0, "budget": 0, "stopped": 0, "size": 0}
       }
     },
     {
@@ -420,7 +420,7 @@
         "incomplete": 0,
         "ineffective": 10,
         "exposed": 45,
-        "omitted": {"incompatible": 9, "superset": 0, "varied": 0, "budget": 0, "stopped": 0}
+        "omitted": {"incompatible": 9, "superset": 0, "varied": 0, "budget": 0, "stopped": 0, "size": 0}
       }
     },
     {
@@ -466,13 +466,55 @@
         "incomplete": 1,
         "ineffective": 0,
         "exposed": 3,
-        "omitted": {"incompatible": 2, "superset": 0, "varied": 0, "budget": 0, "stopped": 0}
+        "omitted": {"incompatible": 2, "superset": 0, "varied": 0, "budget": 0, "stopped": 0, "size": 0}
       }
     },
     {
       "name": "baseline-holds-a-treatment",
       "search": "full",
       "edits": [{"path": ["boundary", "baseline", 1, "arm"], "value": "treatment"}]
+    },
+    {
+      "name": "passes-without-exposure",
+      "search": "full",
+      "edits": [{"path": ["candidates", 0, "exposed"], "value": 1}]
+    },
+    {
+      "name": "missed-yet-exposed",
+      "search": "full",
+      "edits": [
+        {"path": ["candidates", 6, "exposures", 0], "value": {"applied": 1, "ineffective": 2, "unknown": 0}},
+        {"path": ["candidates", 6, "exposed"], "value": 1},
+        {"path": ["boundary", "exposed"], "value": 9}
+      ]
+    },
+    {
+      "name": "issue-past-the-checks",
+      "search": "full",
+      "edits": [{"path": ["candidates", 7, "issues"], "value": ["unhandled", "missing-99"]}]
+    },
+    {
+      "name": "treatments-overflow",
+      "search": "full",
+      "edits": [{"path": ["candidates", 0, "treatments"], "value": {"passed": 3, "failed": 0, "missed": 2147483647}}]
+    },
+    {
+      "name": "issues-out-of-order",
+      "search": "deep",
+      "edits": [{"path": ["candidates", 9, "issues"], "value": ["check-2", "check-1"]}]
+    },
+    {
+      "name": "single-trial-unshown-issue",
+      "search": "single",
+      "edits": [{"path": ["candidates", 7, "issues"], "value": ["unhandled", "check-1"]}]
+    },
+    {
+      "name": "budget-called-the-size",
+      "search": "cut",
+      "edits": [
+        {"path": ["boundary", "omitted", "size"], "value": 8},
+        {"path": ["boundary", "omitted", "budget"], "value": 0}
+      ]
     }
   ]
 }

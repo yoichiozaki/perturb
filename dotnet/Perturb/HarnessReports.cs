@@ -329,10 +329,11 @@ public sealed class Search
                 throw new ArgumentException($"{directory} holds {evidence}; write the search to another folder.",
                     nameof(directory));
         for (int n = 0; n < Stages.Count; n++) Reports.Claim(Path.Combine(directory, $"stage-{n + 1}"), "exploration");
+        // A finding run cannot read is refused before anything is written.
+        var outputs = Findings.Select(f => ($"finding-{f.Number}.json", Reports.Finding(f.Definition, f.Number)))
+            .ToList();
         for (int n = 0; n < Stages.Count; n++)
             Reports.WriteExploration(Stages[n].Exploration, Path.Combine(directory, $"stage-{n + 1}"));
-        var outputs = Findings.Select(f => ($"finding-{f.Number}.json", Reports.Indented(f.Definition.Definition())))
-            .ToList();
         var stale = Directory.GetFiles(directory, "finding-*.json").Where(p =>
         {
             string file = Path.GetFileName(p);

@@ -11,7 +11,6 @@ satisfy, and a finding is an ordinary definition that the harness can run again.
 from __future__ import annotations
 
 import inspect
-import json
 import re
 import weakref
 from collections.abc import (
@@ -42,10 +41,10 @@ from .engine import (
     Verdict,
 )
 from .engine import run as _run
-from .exploration import MAX_BUDGET, MAX_DEPTH, Exploration, _bounded, _ordered
+from .exploration import MAX_BUDGET, MAX_DEPTH, Exploration, _bounded
 from .exploration import explore as _explore
 from .model import Capability, Check, Experiment, Fault, label
-from .reporting import _publish, claim, report, report_exploration
+from .reporting import _finding, _publish, claim, report, report_exploration
 
 E = TypeVar("E")
 A = TypeVar("A")
@@ -765,14 +764,13 @@ class Search:
                 )
         for n in range(1, len(self.stages) + 1):
             claim(path / f"stage-{n}", "exploration")
-        for n, stage in enumerate(self.stages, 1):
-            report_exploration(stage.exploration, path / f"stage-{n}")
+        # A finding run cannot read is refused before anything is written.
         outputs = {
-            f"finding-{f.number}.json": json.dumps(
-                _ordered(f.definition.definition()), indent=2
-            )
+            f"finding-{f.number}.json": _finding(f.definition, f.number)
             for f in self.findings
         }
+        for n, stage in enumerate(self.stages, 1):
+            report_exploration(stage.exploration, path / f"stage-{n}")
         stale = [
             p
             for p in path.glob("finding-*.json")

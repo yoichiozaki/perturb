@@ -1404,3 +1404,86 @@ export class Experiment {
     });
   }
 }
+
+/** A number that Python holds as a float, so it is written with a fraction. */
+export class Float {
+  constructor(readonly value: number) {}
+}
+
+/** The shortest digits that read back as x, in Python's repr layout. */
+export function pythonFloat(x: number): string {
+  if (!Number.isFinite(x)) throw new ValidationError("A report holds finite numbers only");
+  if (Object.is(x, -0)) return "-0.0";
+  const [mantissa, power] = x.toExponential().split("e") as [string, string];
+  const sign = mantissa.startsWith("-") ? "-" : "";
+  const digits = mantissa.replace("-", "").replace(".", "");
+  const exponent = Number(power);
+  if (exponent < -4 || exponent >= 16) {
+    const fraction = digits.length > 1 ? `.${digits.slice(1)}` : "";
+    const scale = `${exponent < 0 ? "-" : "+"}${String(Math.abs(exponent)).padStart(2, "0")}`;
+    return `${sign}${digits[0]}${fraction}e${scale}`;
+  }
+  if (exponent < 0) return `${sign}0.${"0".repeat(-exponent - 1)}${digits}`;
+  const whole = digits.slice(0, exponent + 1).padEnd(exponent + 1, "0");
+  return `${sign}${whole}.${digits.slice(exponent + 1) || "0"}`;
+}
+
+/** A JSON string as Python's json.dumps writes it, with only ASCII characters. */
+function pythonString(value: string): string {
+  let out = '"';
+  for (const ch of value) {
+    const code = ch.codePointAt(0) as number;
+    if (ch === '"') out += '\\"';
+    else if (ch === "\\") out += "\\\\";
+    else if (ch === "\n") out += "\\n";
+    else if (ch === "\r") out += "\\r";
+    else if (ch === "\t") out += "\\t";
+    else if (ch === "\b") out += "\\b";
+    else if (ch === "\f") out += "\\f";
+    else if (code >= 0x20 && code <= 0x7e) out += ch;
+    else {
+      for (let i = 0; i < ch.length; i += 1) {
+        out += `\\u${ch.charCodeAt(i).toString(16).padStart(4, "0")}`;
+      }
+    }
+  }
+  return `${out}"`;
+}
+
+export type Layout = "compact" | "spaced" | "indented";
+
+/**
+ * value as Python's json.dumps writes it: compact with separators (",", ":"),
+ * spaced by default, or indented by two spaces.
+ */
+export function pythonJson(value: unknown, layout: Layout = "spaced", depth = 0): string {
+  if (value === null || value === undefined) return "null";
+  if (value === true) return "true";
+  if (value === false) return "false";
+  if (value instanceof Float) return pythonFloat(value.value);
+  if (value instanceof JsonFloat) {
+    // A decoded float, as Python writes the float it read: json.loads reads 1e400 as inf.
+    const x = Number(value.lexeme);
+    return Number.isFinite(x) ? pythonFloat(x) : x > 0 ? "Infinity" : "-Infinity";
+  }
+  if (typeof value === "number") {
+    if (!Number.isSafeInteger(value)) throw new ValidationError("Expected an integer");
+    return String(value);
+  }
+  if (typeof value === "string") return pythonString(value);
+  const [comma, colon] = layout === "compact" ? [",", ":"] : layout === "spaced" ? [", ", ": "] : [",", ": "];
+  const entries = Array.isArray(value)
+    ? value.map((item): [string | null, unknown] => [null, item])
+    : value instanceof Map
+      ? [...value].map(([k, v]): [string | null, unknown] => [String(k), v])
+      : Object.entries(value as object).map(([k, v]): [string | null, unknown] => [k, v]);
+  const [open, close] = Array.isArray(value) ? ["[", "]"] : ["{", "}"];
+  if (entries.length === 0) return `${open}${close}`;
+  const parts = entries.map(
+    ([key, item]) =>
+      (key === null ? "" : `${pythonString(key)}${colon}`) + pythonJson(item, layout, depth + 1),
+  );
+  if (layout !== "indented") return `${open}${parts.join(comma)}${close}`;
+  const inner = "  ".repeat(depth + 1);
+  return `${open}\n${inner}${parts.join(`${comma}\n${inner}`)}\n${"  ".repeat(depth)}${close}`;
+}

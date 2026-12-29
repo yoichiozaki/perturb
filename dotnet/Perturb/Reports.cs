@@ -76,22 +76,24 @@ public static class Reports
     /// <summary>
     /// Writes explore.json, a standalone explore.html and finding-N.json, one minimal definition that reproduces each
     /// finding. Each file is replaced whole and finding files of an earlier exploration are removed. A directory that
-    /// holds a run record, a pool or a semantic search is refused rather than mixed.
+    /// holds a run record, a pool or a semantic search is refused rather than mixed, and a finding that <c>run</c> could
+    /// not read is refused before anything is written. An <see cref="Experiment.V3"/> explore.json is compact (#62).
     /// </summary>
-    /// <exception cref="ArgumentException">The directory holds run.json, pool.json or a semantic explore.json.</exception>
+    /// <exception cref="ArgumentException">The directory holds run.json, pool.json or a semantic explore.json, or a
+    /// finding takes more than 65,536 bytes even compact.</exception>
     public static void WriteExploration(Exploration exploration, string directory)
     {
         ArgumentNullException.ThrowIfNull(exploration);
         ArgumentException.ThrowIfNullOrEmpty(directory);
         Claim(directory, "exploration");
+        var outputs = exploration.Findings.Select((finding, i) => ($"finding-{i + 1}.json", Finding(finding, i + 1)))
+            .ToList();
+        string compact = exploration.ToJson(indented: false);
         // Python writes text with the platform's line endings, so the page has them too and the files are identical.
         string page = Template("explore.html").ReplaceLineEndings()
-            .Replace(Placeholder, exploration.ToJson(indented: false).Replace("<", "\\u003c", StringComparison.Ordinal),
-                StringComparison.Ordinal);
-        var outputs = exploration.Findings.Select((finding, i) => ($"finding-{i + 1}.json", Indented(finding.Definition())))
-            .ToList();
+            .Replace(Placeholder, compact.Replace("<", "\\u003c", StringComparison.Ordinal), StringComparison.Ordinal);
         outputs.Add(("explore.html", page));
-        outputs.Add(("explore.json", exploration.ToJson()));
+        outputs.Add(("explore.json", exploration.Design.ApiVersion == Experiment.V3 ? compact : exploration.ToJson()));
         var staleFindings = new List<string>();
         if (Directory.Exists(directory))
             foreach (var stale in Directory.GetFiles(directory, "finding-*.json"))
@@ -216,6 +218,27 @@ public static class Reports
         using var buffer = new MemoryStream();
         using (var writer = new Utf8JsonWriter(buffer, Exploration.FileOptions)) element.WriteTo(writer);
         return System.Text.Encoding.UTF8.GetString(buffer.ToArray());
+    }
+
+    /// <summary>
+    /// finding-N.json as <c>run</c> reads it: indented when the file, with the platform's line ends, holds at most the
+    /// 64 KiB a definition may take, else compact (#62).
+    /// </summary>
+    /// <exception cref="ArgumentException">The finding takes more than 65,536 bytes even compact.</exception>
+    internal static string Finding(Experiment plan, int number)
+    {
+        var definition = plan.Definition();
+        string indented = Indented(definition);
+        if (System.Text.Encoding.UTF8.GetByteCount(indented) <= Experiment.ByteLimit) return indented;
+        using var buffer = new MemoryStream();
+        using (var writer = new Utf8JsonWriter(buffer, Exploration.FileOptions with { Indented = false }))
+            definition.WriteTo(writer);
+        string compact = System.Text.Encoding.UTF8.GetString(buffer.ToArray());
+        int bytes = System.Text.Encoding.UTF8.GetByteCount(compact);
+        if (bytes > Experiment.ByteLimit)
+            throw new ArgumentException($"Finding {number} takes {bytes} bytes even compact, and run reads a definition "
+                + "of at most 65,536; nothing was written", nameof(plan));
+        return compact;
     }
 
     // Stage every file with a unique suffix, replace each file whole, then remove stale derived files.
