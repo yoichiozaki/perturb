@@ -1,0 +1,220 @@
+using System.Text.RegularExpressions;
+
+namespace Perturb.Cli
+{
+    /// <summary>A usage error, which the command line reports as argparse does and exits 2.</summary>
+    internal sealed class UsageException(string message) : Exception(message);
+
+    /// <summary>-h or --help, met where argparse meets it: the command prints its usage and exits 0.</summary>
+    internal sealed class HelpException : Exception;
+
+    /// <summary>
+    /// The order of two strings' code points, as Python compares str; a lone surrogate is its own code point, so a name
+    /// outside the Basic Multilingual Plane sorts after U+FFFF, not among the surrogates as an ordinal comparison puts it.
+    /// </summary>
+    internal sealed class CodePoints : IComparer<string>
+    {
+        public static readonly CodePoints Instance = new();
+
+        public int Compare(string? x, string? y)
+        {
+            if (x is null || y is null) return x is null ? y is null ? 0 : -1 : 1;
+            int i = 0, j = 0;
+            while (i < x.Length && j < y.Length)
+            {
+                int a = char.IsSurrogatePair(x, i) ? char.ConvertToUtf32(x, i) : x[i];
+                int b = char.IsSurrogatePair(y, j) ? char.ConvertToUtf32(y, j) : y[j];
+                if (a != b) return a < b ? -1 : 1;
+                i += a > 0xFFFF ? 2 : 1;
+                j += b > 0xFFFF ? 2 : 1;
+            }
+            return (x.Length - i).CompareTo(y.Length - j);
+        }
+    }
+
+    /// <summary>A command's arguments: its positional paths and the value of each option it was given.</summary>
+    internal sealed record Options(IReadOnlyList<string> Positional, IReadOnlyList<string>? Before, string Variant,
+        bool DryRun, string? StopFile, IReadOnlyList<string> Manifest, IReadOnlyDictionary<string, int> Integers,
+        string? Out)
+    {
+        /// <summary>The last positional argument: the definition, record or later exploration.</summary>
+        public string Path => Positional.Count == 0 ? "" : Positional[^1];
+
+        public int? Integer(string name) => Integers.TryGetValue(name, out int value) ? value : null;
+    }
+
+    /// <summary>
+    /// The grammar of the Python command line's argparse parsers, which the TypeScript command line reads too
+    /// (ADR 0046): options before or after the paths, <c>--name value</c> or <c>--name=value</c>, a repeated option
+    /// refused, <c>--</c> ending the options. Each option's value is checked when the option is read, so an invalid
+    /// value before <c>-h</c> or <c>--help</c> is an error and one after it is not; arguments argparse does not know
+    /// are reported at the end.
+    /// </summary>
+    internal static partial class Arguments
+    {
+        private static readonly Dictionary<string, string[]> Allowed = new(StringComparer.Ordinal)
+        {
+            ["init"] = [],
+            ["validate"] = [],
+            ["replay"] = [],
+            ["verify-search"] = [],
+            ["report"] = ["--out"],
+            ["compare"] = ["--out"],
+            ["compare-search"] = ["--out"],
+            ["pool"] = ["--before", "--out", "--bound", "--confidence"],
+            ["run"] = ["--variant", "--dry-run", "--stop-file", "--manifest", "--seed", "--out"],
+            ["explore"] = ["--variant", "--depth", "--budget", "--out", "--stop-file"],
+            ["semantic run"] = ["--variant", "--out", "--stop-file"],
+            ["semantic explore"] = ["--variant", "--out", "--stop-file", "--budget"],
+            ["semantic verify"] = [],
+            ["semantic verify-search"] = []
+        };
+
+        private static readonly string[] IntegerOptions = ["--seed", "--depth", "--budget", "--bound", "--confidence"];
+
+        // A negative number, which argparse reads as a value rather than an option (Python 3.11 to 3.13).
+        [GeneratedRegex(@"\A(?:-[0-9]+|-[0-9]*\.[0-9]+)\z", RegexOptions.CultureInvariant)]
+        private static partial Regex Negative();
+
+        // An optional minus sign and ASCII digits, as the Python command line's integer type accepts.
+        [GeneratedRegex(@"\A-?[0-9]+\z", RegexOptions.CultureInvariant)]
+        private static partial Regex Whole();
+
+        // Space, tab, line feed, vertical tab, form feed and carriage return: what a blank --stop-file holds.
+        [GeneratedRegex(@"\A[ \t\n\v\f\r]*\z", RegexOptions.CultureInvariant)]
+        private static partial Regex Blank();
+
+        /// <summary>Whether argparse reads <paramref name="arg"/> as a value rather than as an option.</summary>
+        private static bool Value(string? arg) => arg is not null
+            && (!arg.StartsWith('-') || arg == "-" || Negative().IsMatch(arg) || arg.Contains(' '));
+
+        /// <summary>The commands and semantic actions this grammar reads.</summary>
+        public static bool Knows(string command) => Allowed.ContainsKey(command);
+
+        /// <exception cref="UsageException">The arguments do not fit the command's grammar.</exception>
+        /// <exception cref="HelpException">-h or --help came before any error argparse reports at once.</exception>
+        public static Options Parse(string command, IReadOnlyList<string> args)
+        {
+            var known = Allowed[command];
+            var values = new Dictionary<string, string>(StringComparer.Ordinal);
+            var integers = new Dictionary<string, int>(StringComparer.Ordinal);
+            var manifest = new List<string>();
+            List<string>? before = null;
+            // Options argparse does not know, with the place each had, for the message at the end.
+            var unknown = new List<(int At, string Arg)>();
+            // Each run of positional arguments between options, with the place of each.
+            var chunks = new List<List<(int At, string Arg)>> { new() };
+            // The run that the first `--` joins, and its place there: every later argument is positional.
+            (List<(int At, string Arg)> Chunk, int At)? dashes = null;
+            for (int i = 0; i < args.Count; i++)
+            {
+                string arg = args[i];
+                if (arg == "--")
+                {
+                    var chunk = chunks[^1];
+                    dashes = (chunk, chunk.Count);
+                    for (int k = i; k < args.Count; k++) chunk.Add((k, args[k]));
+                    break;
+                }
+                if (arg is "-h" or "--help") throw new HelpException();
+                if (Value(arg))
+                {
+                    chunks[^1].Add((i, arg));
+                    continue;
+                }
+                chunks.Add([]);
+                int equals = arg.IndexOf('=', StringComparison.Ordinal);
+                string name = equals < 0 ? arg : arg[..equals];
+                if (!known.Contains(name, StringComparer.Ordinal))
+                {
+                    unknown.Add((i, arg));
+                    continue;
+                }
+                if (name == "--dry-run")
+                {
+                    if (equals >= 0)
+                        throw new UsageException($"argument --dry-run: ignored explicit argument '{arg[(equals + 1)..]}'");
+                    if (!values.TryAdd(name, "")) throw new UsageException("option --dry-run specified more than once");
+                    continue;
+                }
+                if (name == "--before")
+                {
+                    // One or more records, up to the next option.
+                    if (before is not null) throw new UsageException("option --before specified more than once");
+                    before = equals >= 0 ? [arg[(equals + 1)..]] : [];
+                    while (equals < 0 && i + 1 < args.Count && Value(args[i + 1])) before.Add(args[++i]);
+                    if (before.Count == 0) throw new UsageException("argument --before: expected at least one argument");
+                    continue;
+                }
+                string text;
+                if (equals >= 0) text = arg[(equals + 1)..];
+                else
+                {
+                    if (i + 1 >= args.Count || !Value(args[i + 1]))
+                        throw new UsageException($"argument {name}: expected one argument");
+                    text = args[++i];
+                }
+                if (IntegerOptions.Contains(name, StringComparer.Ordinal) && !Whole().IsMatch(text))
+                    throw new UsageException($"argument {name}: invalid integer: '{text}'");
+                if (name == "--variant" && text is not ("fixed" or "broken"))
+                {
+                    // Each parser lists its choices in the order it declares them.
+                    string choices = command.StartsWith("semantic ", StringComparison.Ordinal) ? "broken, fixed" : "fixed, broken";
+                    throw new UsageException($"argument --variant: invalid choice: '{text}' (choose from {choices})");
+                }
+                if (name == "--stop-file" && Blank().IsMatch(text))
+                    throw new UsageException("argument --stop-file: an empty path names no file");
+                if (name == "--manifest")
+                {
+                    manifest.Add(text);
+                    continue;
+                }
+                if (!values.TryAdd(name, text)) throw new UsageException($"option {name} specified more than once");
+                if (IntegerOptions.Contains(name, StringComparer.Ordinal)) integers[name] = Number(text);
+            }
+            var separator = dashes;
+            // A run without the first `--`; a later `--` is a value.
+            IEnumerable<(int At, string Arg)> Strip(List<(int At, string Arg)> chunk) =>
+                separator is not { } s || !ReferenceEquals(s.Chunk, chunk) ? chunk : chunk.Where((_, n) => n != s.At);
+            var groups = chunks.Where(chunk => chunk.Count > 0).ToList();
+            // What argparse leaves over, in the order of the arguments.
+            void Left(IEnumerable<(int At, string Arg)> extra)
+            {
+                var all = unknown.Concat(extra).OrderBy(x => x.At).ToList();
+                if (all.Count > 0)
+                    throw new UsageException($"unrecognized arguments: {string.Join(' ', all.Select(x => x.Arg))}");
+            }
+            List<string> positional;
+            if (command == "pool")
+            {
+                // The records are the first run of positional arguments, which a `--` and everything after it join;
+                // argparse leaves a later run unrecognized, its `--` included.
+                var records = groups.Count == 0 ? [] : Strip(groups[0]).ToList();
+                if (records.Count == 0) throw new UsageException("the following arguments are required: RECORD");
+                Left(groups.Skip(1).SelectMany(g => g));
+                positional = [.. records.Select(x => x.Arg)];
+            }
+            else
+            {
+                string[] names = command == "init" ? [] : command is "compare" or "compare-search" ? ["before", "path"] : ["path"];
+                var all = groups.SelectMany(Strip).ToList();
+                if (all.Count < names.Length)
+                    throw new UsageException($"the following arguments are required: {string.Join(", ", names[all.Count..])}");
+                Left(all.Skip(names.Length));
+                positional = [.. all.Select(x => x.Arg)];
+            }
+            return new Options(positional, before, values.GetValueOrDefault("--variant", "fixed"), values.ContainsKey("--dry-run"),
+                values.GetValueOrDefault("--stop-file"), manifest, integers, values.GetValueOrDefault("--out"));
+        }
+
+        /// <summary>
+        /// The value of an integer option; one beyond <see cref="int"/> becomes its nearest bound, which every range of
+        /// the command line refuses, as Python refuses the larger integer it reads.
+        /// </summary>
+        private static int Number(string text) =>
+            long.TryParse(text, System.Globalization.NumberStyles.AllowLeadingSign,
+                System.Globalization.CultureInfo.InvariantCulture, out long value)
+                ? (int)Math.Clamp(value, int.MinValue, int.MaxValue)
+                : text.StartsWith('-') ? int.MinValue : int.MaxValue;
+    }
+}

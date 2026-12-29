@@ -60,14 +60,17 @@ def evidence(record):
 MANIFEST = re.compile(rb'"manifest":\{[^{}]*\}')
 
 
-def same_files(
-    left, right, names=("run.json", "stats.json", "junit.xml", "report.html")
-):
-    """The TypeScript writer copies Python's bytes, line endings included (ADR
-    0038): the same files on each platform, apart from the manifest."""
+def same_files(*sides, names=("run.json", "stats.json", "junit.xml", "report.html")):
+    """The .NET and TypeScript writers copy Python's bytes, line endings
+    included (ADR 0038, ADR 0046): the same files from each command line on
+    each platform, apart from the manifest."""
+    assert len(sides) > 1, sides
     for name in names:
-        ours, theirs = ((side / name).read_bytes() for side in (left, right))
-        assert MANIFEST.sub(b"", ours) == MANIFEST.sub(b"", theirs), (name, right)
+        ours, *theirs = (
+            MANIFEST.sub(b"", (side / name).read_bytes()) for side in sides
+        )
+        for side, other in zip(sides[1:], theirs, strict=True):
+            assert other == ours, (name, sides[0], side)
 
 
 def compare(path, variant, expected, clis=TWO):
@@ -111,10 +114,7 @@ def compare(path, variant, expected, clis=TWO):
         runs.append(evidence(raw))
     assert all(run == runs[0] for run in runs), (path, variant, "difference", OUT)
     assert all(s == stats[0] for s in stats), (path, stats)
-    if any(lang == "typescript" for lang, _ in clis):
-        same_files(
-            *(OUT / lang / path.stem / variant for lang in ("python", "typescript"))
-        )
+    same_files(*(OUT / lang / path.stem / variant for lang, _ in clis))
     return runs[0]["results"]
 
 
@@ -273,9 +273,45 @@ def verify_cli_text():
                 invoke(
                     cli, *command, "--stop-file", "", "--out", folder / "x", expected=2
                 )
+        # One grammar (ADR 0046): each shared vector exits alike in the three
+        # command lines, and a dry run prints one plan whatever the order of
+        # its options. Python's help is argparse's text, so only its code counts.
+        vectors = json.loads(Path("conformance/arguments.json").read_bytes())
+        refund = str(Path("experiments/refund.json").resolve())
+        for case in vectors["cases"]:
+            args = [arg.replace("{refund}", refund) for arg in case["args"]]
+            printed = [invoke(cli, *args, expected=case["exit"]) for _, cli in THREE]
+            if case["exit"] == 0 and "--dry-run" in args:
+                assert printed[0] == printed[1] == printed[2], (case["name"], printed)
+        listed = Path(directory) / "listed"
+        listed.mkdir()
+        for name in vectors["validate"]["files"]:
+            if name.endswith("/"):
+                (listed / name).mkdir()
+            else:
+                (listed / name).write_bytes(Path(refund).read_bytes())
+        printed = [invoke(cli, "validate", listed) for _, cli in THREE]
+        assert printed[0] == printed[1] == printed[2], printed
+        assert [Path(line).name for line in printed[0]] == vectors["validate"]["order"]
+        for name, cli in THREE:
+            output = Path(directory) / f"explored-{name}"
+            invoke(
+                cli,
+                "explore",
+                "experiments/explore/refund.json",
+                "--stop-file",
+                stop,
+                "--out",
+                output,
+                expected=3,
+            )
+            found = json.loads((output / "explore.json").read_bytes())
+            assert found["complete"] is False and found["verdict"] == "incomplete"
     print(
         "Same dry-run plans, seed overrides and explanations; "
-        "the three CLIs stop on a stop file or folder and refuse an empty one"
+        "the three CLIs stop on a stop file or folder and refuse an empty one; "
+        f"{len(vectors['cases'])} argument vectors exit alike and validate lists "
+        "files in code-point order"
     )
 
 
@@ -430,13 +466,12 @@ def verify_pools():
                     for file in ("pool.json", "comparison.json")
                 ]
             )
-        # Python and TypeScript write and print the same bytes (ADR 0038).
+        # The three write and print the same bytes (ADR 0038, ADR 0046).
         same_files(
-            Path(directory) / "python",
-            Path(directory) / "typescript",
-            ("pool.json", "comparison.json"),
+            *(Path(directory) / name for name, _ in THREE),
+            names=("pool.json", "comparison.json"),
         )
-        assert printed[0] == printed[2], printed
+        assert printed[0] == printed[1] == printed[2], printed
     (summary, change), *others = outputs
     assert all(close(outputs[0], other) for other in others), outputs
     assert summary["seeds"] == [2, 3, 4] and summary["verdict"] == "violation"
@@ -495,11 +530,13 @@ def verify_bounds():
                 assert any(line.startswith("Assurance: ") for line in lines), lines
                 printed.append(lines[:-1])
             same_files(
-                Path(directory) / f"{n}-python",
-                Path(directory) / f"{n}-typescript",
-                ("pool.json", *(("comparison.json",) if "--before" in options else ())),
+                *(Path(directory) / f"{n}-{name}" for name, _ in THREE),
+                names=(
+                    "pool.json",
+                    *(("comparison.json",) if "--before" in options else ()),
+                ),
             )
-            assert printed[0] == printed[2], printed
+            assert printed[0] == printed[1] == printed[2], printed
             left, right, _ = documents
             assert close(left, right) and left["assurance"] == right["assurance"]
             assert list(left)[-1] == list(right)[-1] == "assurance"
@@ -591,11 +628,19 @@ def verify_explorations():
         model["candidates"][n - 1]["faults"][-1]["kind"] for n in model["findings"]
     ] == ["content_filter", "cut", "prompt_filter", "truncate"] * 3
     # Both SDKs' adapter tests rewrite these responses alike; every case says
-    # what it shows, and a null result is a defect: these cases, by name.
-    defects = {"other-endpoint", "unreadable-body"}
+    # what it shows, and a null result is a defect: these cases, by name. A body
+    # that no API writes ends the arm as Infrastructure Error in every rewrite; a
+    # choice or item the rewrite must find refuses only where it looks for one.
+    defects = {"other-endpoint", "unreadable-body", "array-index"}
+    shapes = {
+        "object-index",
+        "item-type-array",
+        "item-type-array-stream",
+        "item-type-array-added",
+    }
     for name, refused in (
-        ("truncate", defects | {"object-index"}),
-        ("content-filter", defects | {"object-index"}),
+        ("truncate", defects | shapes),
+        ("content-filter", defects | shapes),
         ("malformed-arguments", defects),
     ):
         rewrites = json.loads(Path(f"conformance/{name}.json").read_bytes())
@@ -1552,9 +1597,8 @@ def verify_tolerance():
             )
             if not case.get("refused"):
                 same_files(
-                    directory / case["name"] / "pool-python",
-                    directory / case["name"] / "pool-typescript",
-                    ("pool.json",),
+                    *(directory / case["name"] / f"pool-{name}" for name, _ in THREE),
+                    names=("pool.json",),
                 )
         for case in vectors["comparisons"]:
             path = directory / f"compare-{case['name']}.json"
@@ -1578,9 +1622,8 @@ def verify_tolerance():
                 changes.append(change)
             assert all(close(changes[0], other) for other in changes[1:]), changes
             same_files(
-                place / "python-change",
-                place / "typescript-change",
-                ("comparison.json",),
+                *(place / f"{name}-change" for name, _ in THREE),
+                names=("comparison.json",),
             )
         # A search enumerates schedules: the three CLIs refuse to explore
         # independent trials and refuse a search record that claims them.
@@ -1730,7 +1773,7 @@ def verify_profiles():
                 RECORD.validate(raw)
                 new.append(evidence(raw))
             assert new[0] == new[1] == new[2], (profile, case, variant)
-            same_files(root / "python", root / "typescript")
+            same_files(*(root / lang for lang, _ in THREE))
             assert old["verdict"] == new[0]["verdict"] == verdict, (profile, case)
             for before, after in zip(old["results"], new[0]["results"], strict=True):
                 assert [before[k] for k in ("trial", "arm", "outcome", "issues")] == [
@@ -1792,9 +1835,8 @@ def verify_profiles():
             invoke(cli, "pool", semantic, broken, "--out", directory / "x", expected=2)
         for kind in ("compare", "pool"):
             same_files(
-                directory / f"{kind}-python",
-                directory / f"{kind}-typescript",
-                ("comparison.json", "report.html", "run.json")
+                *(directory / f"{kind}-{name}" for name, _ in THREE),
+                names=("comparison.json", "report.html", "run.json")
                 if kind == "compare"
                 else ("pool.json",),
             )
@@ -2031,9 +2073,14 @@ def main():
             changes.append(json.loads((output / "comparison.json").read_bytes()))
         assert all(close(changes[0], other) for other in changes[1:]), changes
         same_files(
-            OUT / "python-compare" / path.stem,
-            OUT / "typescript-compare" / path.stem,
-            ("comparison.json", "run.json", "stats.json", "junit.xml", "report.html"),
+            *(OUT / f"{name}-compare" / path.stem for name, _ in THREE),
+            names=(
+                "comparison.json",
+                "run.json",
+                "stats.json",
+                "junit.xml",
+                "report.html",
+            ),
         )
     reject_impossible_records()
     verify_terminal_rules()

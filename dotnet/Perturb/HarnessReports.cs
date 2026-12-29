@@ -442,20 +442,43 @@ internal static class Narrative
                 found.Add(new Violation(issue, "?", "?"));
                 continue;
             }
-            var violation = new Violation(rule.Text, rule.Expected,
-                rule.Actual(row.Metrics.TryGetValue(key, out int value) ? value : null));
+            int? measured = row.Metrics.TryGetValue(key, out int value) ? value : null;
+            // A definition judged as saved can bound the rule otherwise.
+            var violation = rule.Checks().Contains(check)
+                ? new Violation(rule.Text, rule.Expected, rule.Actual(measured))
+                : new Violation(rule.Text, Judged([check]),
+                    measured?.ToString(System.Globalization.CultureInfo.InvariantCulture) ?? "not measured");
             if (!found.Contains(violation)) found.Add(violation);
         }
         return found;
     }
 
+    /// <summary>The id of the rule a harness compiles <paramref name="check"/> from, if any.</summary>
+    public static string? Owner(Check check) => check.Kind switch
+    {
+        "min" or "max" => check.Metric,
+        "evaluator" when check.Name is { } name && name.StartsWith(Rule.GoalPrefix, StringComparison.Ordinal) =>
+            name[Rule.GoalPrefix.Length..],
+        _ => null,
+    };
+
+    public static string Judged(IEnumerable<Check> checks) => string.Join(" and ", checks.Select(c => c.Kind switch
+    {
+        "evaluator" => "a goal",
+        "min" => $"at least {c.Limit}",
+        "max" => $"at most {c.Limit}",
+        _ => $"a {c.Kind} check",
+    }));
+
     /// <summary>
     /// What the arm's trace shows, in order: calls, commits, injected faults and marks. Calls of another agent than
-    /// <paramref name="agent"/> name it.
+    /// <paramref name="agent"/> name it. An injection names the call it belongs to: a deferred call commits and loses
+    /// its reply after the calls that went first, and a v3 record names it.
     /// </summary>
     public static IReadOnlyList<string> Steps(Result row, string agent)
     {
         List<string> steps = [];
+        Dictionary<int, TraceEvent> calls = [];
         TraceEvent? last = null;
         foreach (var e in row.Events)
         {
@@ -464,6 +487,7 @@ internal static class Narrative
             {
                 case "call":
                     steps.Add($"{who}{e.Name} called");
+                    calls[e.Seq] = e;
                     last = e;
                     break;
                 case "commit":
@@ -472,8 +496,11 @@ internal static class Narrative
                     else steps.Add($"{who}{e.Name} committed");
                     break;
                 case "inject":
+                    // Without a deferral nothing comes between a call and its injections, so a v1 record's last call
+                    // is theirs.
+                    var owner = e.Call is { } call && calls.TryGetValue(call, out var named) ? named : last;
                     string does = Does.TryGetValue(e.Name, out var text) ? text : $"was hit by {e.Name}";
-                    steps.Add($"Perturb: {last?.Name ?? "a call"} {does}");
+                    steps.Add($"Perturb: {owner?.Name ?? "a call"} {does}");
                     break;
                 case "mark" or "note":
                     // The harness's own mark of an answer is not the agent's step.
