@@ -53,3 +53,6 @@ target = "content/docs/contributing.md"
 [[module.mounts]]
 source = "CHANGELOG.md"
 target = "content/docs/changelog.md"
+[[module.mounts]]
+source = "typescript/README.md"
+target = "content/docs/typescript.md"

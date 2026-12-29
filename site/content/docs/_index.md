@@ -12,7 +12,7 @@ git clone https://github.com/yoichiozaki/perturb.git
 cd perturb
 ```
 
-Use **one** of the two native SDKs below. Build from this checkout, not from a public package registry. These commands use a POSIX shell. On Windows, follow the [PowerShell quickstart](../../../README.md#five-minute-experiment-no-api-key).
+Use **one** of the native SDKs below. Build from this checkout, not from a public package registry. These commands use a POSIX shell. On Windows, follow the [PowerShell quickstart](../../../README.md#five-minute-experiment-no-api-key).
 
 ## Python 3.11+
 
@@ -30,9 +30,21 @@ dotnet tool install Perturb.Cli --version 1.0.0 --source ./dist --tool-path ./lo
 cli=./local-tools/perturb
 ```
 
+## TypeScript on Node.js 22+ (preview)
+
+```sh
+npm ci --prefix typescript --ignore-scripts
+npm run --prefix typescript build
+npm pack ./typescript --pack-destination dist --ignore-scripts
+npm install --prefix ./local-npm --offline --ignore-scripts ./dist/perturb-agents-0.1.0.tgz
+cli=./local-npm/node_modules/.bin/perturb
+```
+
+The [TypeScript engine](../../../typescript/README.md) writes the same records as the other two, has no runtime dependency and installs without the network.
+
 ## Reproduce the failure
 
-Both CLIs read the same [experiment definition](../../../experiments/refund.json). Run these commands from the repository root, using fresh output directories.
+All three CLIs read the same [experiment definition](../../../experiments/refund.json). Run these commands from the repository root, using fresh output directories.
 
 ```sh
 "$cli" run experiments/refund.json --variant broken --out before

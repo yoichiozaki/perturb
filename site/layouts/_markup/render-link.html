@@ -2,7 +2,7 @@
 {{- $href := .Destination -}}
 {{- if and (not $url.IsAbs) $url.Path -}}
   {{- $file := path.Join (path.Dir (partial "source.html" .Page)) $url.Path -}}
-  {{- $aliases := dict "README.md" "docs/overview" "spec/contract.md" "docs/contract" "ROADMAP.md" "docs/roadmap" "CONTRIBUTING.md" "docs/contributing" "CHANGELOG.md" "docs/changelog" -}}
+  {{- $aliases := dict "README.md" "docs/overview" "spec/contract.md" "docs/contract" "ROADMAP.md" "docs/roadmap" "CONTRIBUTING.md" "docs/contributing" "CHANGELOG.md" "docs/changelog" "typescript/README.md" "docs/typescript" -}}
   {{- $target := default $file (index $aliases $file) -}}
   {{- $page := site.GetPage (printf "/%s" $target) -}}
   {{- if and $page (strings.HasSuffix $file ".md") -}}
