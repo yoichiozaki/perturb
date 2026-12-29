@@ -167,7 +167,7 @@ SHARED = [
 
 
 def _oracle_tests():
-    """The C# tests check_dotnet selects: 647 written by hand (5 of them
+    """The C# tests check_dotnet selects: 651 written by hand (5 of them
     A2AWireTests, 5 McpWireTests, 33 HarnessTests, 13 SearchComparisonTests
     and 2 EscapeTests) or read from the other vector files, plus A2AWireTests'
     case per A2A request, McpWireTests' case per MCP request, and ScriptTests'
@@ -178,7 +178,7 @@ def _oracle_tests():
     a2a = json.loads((ROOT / "conformance/a2a-wire.json").read_bytes())["cases"]
     mcp = json.loads((ROOT / "conformance/mcp-wire.json").read_bytes())["cases"]
     return (
-        647
+        651
         + len(a2a)
         + len(mcp)
         + len(cases)
@@ -966,6 +966,12 @@ def check():
             "        finally:\n            # A cancelled request ends its call here, as the deferral has held\n",
             "        except BaseException:\n            raise\n        else:\n"
             "            # A cancelled request ends its call here, as the deferral has held\n",
+        ),
+        # The canonical definition writes the domains in ordinal order (#56).
+        (
+            "model.py",
+            "return tuple(sorted(domains, key=lambda d: d.name))",
+            "return tuple(domains)",
         ),
         *(python for _, python, _ in SHARED),
     ]
@@ -2937,6 +2943,12 @@ def check_dotnet():
             "Trial.cs",
             "held it so far (#48).\n                    lock (events)\n                        if (events",
             "held it so far (#48).\n                    lock (events)\n                        if (held && events",
+        ),
+        # The canonical definition writes the domains in ordinal order (#56).
+        (
+            "Experiment.cs",
+            "return domains.OrderBy(d => d.Name, StringComparer.Ordinal).ToList().AsReadOnly();",
+            "return domains.AsReadOnly();",
         ),
         *(dotnet for _, _, dotnet in SHARED),
     ]
@@ -5716,6 +5728,12 @@ TYPESCRIPT = [
         "a2a.ts",
         "      signal: init?.signal ?? (input instanceof Request ? input.signal : null),",
         "      signal: null,",
+    ),
+    # The canonical definition writes the domains in ordinal order (#56).
+    (
+        "model.ts",
+        "return declared.sort((a, b) => (a.name < b.name ? -1 : a.name > b.name ? 1 : 0));",
+        "return declared;",
     ),
 ]
 

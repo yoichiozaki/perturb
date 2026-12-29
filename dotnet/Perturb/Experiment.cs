@@ -204,7 +204,7 @@ public sealed partial class Experiment
             { Domains = DomainMap() },
             DefinitionJson.Contract<Document>()), customFaults);
 
-    // The declared domains in definition order, or null when there are none.
+    // The declared domains in the ordinal order of their names, or null when there are none.
     private Dictionary<string, IReadOnlyList<string>>? DomainMap() =>
         Domains.Count == 0 ? null : Domains.ToDictionary(d => d.Name, d => d.Operations, StringComparer.Ordinal);
 
@@ -457,7 +457,9 @@ public sealed partial class Experiment
         for (int i = 0; i < faults.Count; i++)
             if (faults[i].Kind == "outage" && !domains.Any(d => d.Name == faults[i].Domain))
                 throw new FormatException($"Fault {i + 1} takes down '{faults[i].Domain}'; declare it in domains.");
-        return domains.AsReadOnly();
+        // The order of a map's keys means nothing: the canonical definition writes the domains in the ordinal order
+        // of their names, so two definitions that differ only in it are one executable design (#56).
+        return domains.OrderBy(d => d.Name, StringComparer.Ordinal).ToList().AsReadOnly();
     }
 
     private static Fault ReadFault(JsonElement item, IReadOnlySet<string>? customFaults, bool legacy)

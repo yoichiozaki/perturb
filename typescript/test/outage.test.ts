@@ -14,7 +14,11 @@ import {
   Receipt,
   ValidationError,
   builtin,
+  compareSearches,
+  comparison,
   decode,
+  explore,
+  pool,
   readDocument,
   run,
   type Run,
@@ -117,6 +121,9 @@ describe("outage.json", () => {
       const expected = c["canonical"] as Json;
       assert.deepEqual(canonical["faults"], expected["faults"]);
       assert.deepEqual(canonical["domains"], expected["domains"]);
+      // The domains follow the ordinal order of their names, whatever order the
+      // definition gives them (#56).
+      assert.deepEqual(Object.keys(canonical["domains"] as Json), Object.keys(expected["domains"] as Json));
       // The domains close the canonical definition.
       assert.equal(Object.keys(canonical).at(-1), "domains");
       assert.deepEqual(Experiment.parse(canonical), plan);
@@ -459,3 +466,29 @@ describe("the virtual clock", () => {
     }
   });
 });
+
+function search(changes: Json): ReturnType<typeof explore> {
+  const plan = Experiment.parse(definition(changes));
+  const [scenario, operations] = builtin(plan.target, "fixed");
+  return explore(plan, scenario, { target: plan.target, operations, variant: "fixed", depth: 1 });
+}
+
+// compare, pool and compare-search take two definitions that differ only in
+// the order of their domains as one executable design, and refuse other
+// members or another order of the faults (#56).
+for (const c of VECTORS["designs"] as Json[]) {
+  test(`design ${c["name"] as string}`, async () => {
+    const before = await execute(c["before"] as Json, "fixed");
+    const after = await execute(c["after"] as Json, "fixed");
+    const first = await search(c["before"] as Json);
+    const second = await search(c["after"] as Json);
+    const actions = [() => comparison(before, after), () => pool([before, after]), () => compareSearches(first, second)];
+    if (c["same"] === true) {
+      // One executable design writes one record.
+      assert.equal(JSON.stringify(before.document()), JSON.stringify(after.document()));
+      for (const action of actions) action();
+    } else {
+      for (const action of actions) assert.throws(action, /same executable experiment/);
+    }
+  });
+}

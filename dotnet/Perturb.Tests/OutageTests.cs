@@ -51,6 +51,7 @@ public sealed class OutageTests
     public static TheoryData<string> Unrunnable() => Names("unrunnable");
     public static TheoryData<string> Stock() => Names("runs");
     public static TheoryData<string> Forgeries() => Names("forgeries");
+    public static TheoryData<string> Designs() => Names("designs");
 
     private static Task<Run> RunAsync(string name)
     {
@@ -75,6 +76,8 @@ public sealed class OutageTests
         var expected = c["canonical"]!.AsObject();
         Assert.True(JsonNode.DeepEquals(expected["faults"], canonical["faults"]), name);
         Assert.True(JsonNode.DeepEquals(expected["domains"], canonical["domains"]), name);
+        // The domains follow the ordinal order of their names, whatever order the definition gives them (#56).
+        Assert.Equal(expected["domains"]!.AsObject().Select(p => p.Key), canonical["domains"]!.AsObject().Select(p => p.Key));
         // The domains close the canonical definition.
         Assert.Equal("domains", canonical.Last().Key);
         Assert.Equal(plan.Definition().GetRawText(), Experiment.Parse(canonical.ToJsonString()).Definition().GetRawText());
@@ -379,5 +382,44 @@ public sealed class OutageTests
         static IEnumerable<string> Members(Experiment e) => e.Domains.Select(d => $"{d.Name}: {string.Join(',', d.Operations)}");
         Assert.Equal(Members(plan), Members(read.Design));
         Assert.Equal(["payments: issue_refund,refund_status"], Members(plan));
+    }
+
+    // compare, pool and compare-search take two definitions that differ only in the order of their domains as one
+    // executable design, and refuse other members or another order of the faults (#56).
+    [Theory]
+    [MemberData(nameof(Designs))]
+    public async Task DesignVectors(string name)
+    {
+        var c = Case("designs", name);
+        var before = await ExecuteAsync(c["before"], "fixed");
+        var after = await ExecuteAsync(c["after"], "fixed");
+        var runner = new Runner(ScenarioRegistry.BuiltIns());
+        var first = await runner.ExploreAsync(runner.Parse(Definition(c["before"])), "fixed", depth: 1);
+        var second = await runner.ExploreAsync(runner.Parse(Definition(c["after"])), "fixed", depth: 1);
+        Action[] actions =
+        [
+            () => Comparison.Compute(before, after),
+            () => Pool.Compute([before, after]),
+            () => SearchComparison.Compute(first, second),
+        ];
+        if (c["same"]!.GetValue<bool>())
+        {
+            // One executable design writes one record.
+            Assert.Equal(Manifestless(before.ToJson()), Manifestless(after.ToJson()));
+            foreach (var action in actions) action();
+        }
+        else
+        {
+            foreach (var action in actions)
+                Assert.Contains("same executable experiment", Assert.Throws<ArgumentException>(action).Message,
+                    StringComparison.Ordinal);
+        }
+    }
+
+    private static string Manifestless(string record)
+    {
+        var node = JsonNode.Parse(record)!.AsObject();
+        node.Remove("manifest");
+        return node.ToJsonString();
     }
 }

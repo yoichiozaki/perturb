@@ -424,7 +424,10 @@ def _domains(value: object) -> tuple[Domain, ...]:
         if len(set(operations)) != len(operations):
             raise ValueError(f"Domain {name!r} names an operation twice")
         domains.append(Domain(label(name), operations))
-    return tuple(domains)
+    # The order of a map's keys means nothing: the canonical definition writes
+    # the domains in the ordinal order of their names, so two definitions that
+    # differ only in it are one executable design (#56).
+    return tuple(sorted(domains, key=lambda d: d.name))
 
 
 @dataclass(frozen=True)

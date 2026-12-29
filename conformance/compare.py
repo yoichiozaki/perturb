@@ -1883,6 +1883,66 @@ def verify_outage():
     )
 
 
+def verify_domain_order():
+    """The test of #56. compare, pool and compare-search in each command line
+    take two definitions that differ only in the order of their domains as one
+    executable design, for which each writes the same record, and refuse (exit 2)
+    another member list or another order of the faults, with the pairs of
+    outage.json."""
+    vectors = json.loads(Path("conformance/outage.json").read_bytes())
+    base = json.loads(Path(vectors["base"]).read_bytes())
+    with TemporaryDirectory() as directory:
+        folder = Path(directory)
+        for case in vectors["designs"]:
+            sides = []
+            for side in ("before", "after"):
+                definition = deepcopy(base)
+                definition.update(case[side])
+                path = folder / f"order-{case['name']}-{side}.json"
+                path.write_text(json.dumps(definition), encoding="utf-8")
+                compare(path, "fixed", 0, THREE)
+                _, outputs = explore_all(path, "fixed", "--depth", "1")
+                sides.append((path, outputs))
+            (before, searched), (after, explored) = sides
+            records = [
+                OUT / lang / p.stem / "fixed" / "run.json"
+                for p in (before, after)
+                for lang, _ in THREE
+            ]
+            if case["same"]:
+                # Each command line writes one record for both.
+                for i in range(len(THREE)):
+                    ours, theirs = (
+                        MANIFEST.sub(b"", r.read_bytes())
+                        for r in (records[i], records[len(THREE) + i])
+                    )
+                    assert ours == theirs, (case["name"], THREE[i][0])
+            for i, (name, cli) in enumerate(THREE):
+                left = records[i]
+                right = records[len(THREE) + (i + 1) % len(THREE)]
+                output = OUT / "domain-order" / case["name"] / name
+
+                def run(*args, cli=cli, same=case["same"]):
+                    if same:
+                        return produce(cli, *args)
+                    return invoke(cli, *args, expected=2)
+
+                run("compare", left, right, "--out", output / "compare")
+                run("pool", left, right, "--out", output / "pool")
+                run(
+                    "compare-search",
+                    searched[i] / "explore.json",
+                    explored[(i + 2) % len(THREE)] / "explore.json",
+                    "--out",
+                    output / "search",
+                )
+    print(
+        "Domain order: the three CLIs write one record for definitions whose "
+        "domains differ only in order, and compare, pool and compare-search "
+        f"accept or refuse {len(vectors['designs'])} pairs alike"
+    )
+
+
 def main():
     Draft202012Validator.check_schema(PLAN)
     Draft202012Validator.check_schema(SCHEMA)
@@ -1936,6 +1996,7 @@ def main():
     verify_facts()
     verify_tolerance()
     verify_outage()
+    verify_domain_order()
     verify_profiles()
     verify_cli_text()
     verify_semantic_refund()

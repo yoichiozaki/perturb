@@ -1155,18 +1155,30 @@ Evidence:
 - Python 1,177, C# 1,195 and TypeScript 1,532 tests pass locally.
 
 Next test: [#56](https://github.com/yoichiozaki/perturb/issues/56). Two definitions that differ only in the order of the keys of `domains` must be accepted by `compare`, `pool` and `compare-search` in the three runtimes, from one reversed definition in `conformance/outage.json`; changed members or reordered faults are still refused.
+### Domains in canonical order (#56)
+
+Problem: the contract says an object's member order carries no meaning, but two definitions that differed only in the order of their `domains` (`{"payments": [...], "messaging": ["notify"]}` against `{"messaging": ["notify"], "payments": [...]}`) were two designs. Python compared the parsed domains as an ordered tuple and TypeScript compared definition text, so `compare` and `pool` refused the pair in both and `compare-search` refused it in TypeScript; C# compared with `JsonElement.DeepEquals` and accepted. Each runtime also wrote the domains in the order given, so one design had two records.
+
+Decision (amending ADR 0030): the parsers sort the domains by the ordinal order of their names (Python `_domains`, C# `ReadDomains`, TypeScript `domains`), so the canonical definition, the record and every design comparison see one order. Each domain's operations, the faults and the checks keep their order. The three runtimes re-parse a definition before running or exploring it, so every design they compare is canonical; the equality code itself did not change.
+
+Evidence:
+- [`conformance/outage.json`](../conformance/outage.json): the `two-domains` canonical form now lists `messaging` first, a new definition gives them in that order, and each suite checks the key order. Three `designs` pairs run natively in `test_outage.py`, `OutageTests.DesignVectors` and `outage.test.ts`: the reversed domains write one record and pass `compare`, `pool` and `compare-search`; another member list (`notify` added to `payments`) and the faults in another order are refused by all three. With the HEAD parsers, `two-domains` and `domains-reversed` fail in each runtime and the two refusals pass.
+- `verify_domain_order` in `conformance/compare.py` runs the pairs through the three command lines (19 s locally): each writes one record for both orders, and `compare`, `pool` and `compare-search` across command lines give a verdict for the reversed pair and exit 2 for the others. With the HEAD Python parser it fails on the record bytes against TypeScript. A record whose design lists its domains unsorted still replays in the three CLIs (exit 0), so records written before the change verify.
+- Three mutation controls, one per runtime (the sort), were run by hand and caught. The C# oracle count is 651 (956 trx rows).
+
+Next test: [#55](https://github.com/yoichiozaki/perturb/issues/55). A model response that repeats a property, a lone surrogate the rewrite does not read, an index written `1.0`, an array index and an output item whose `type` is an array, under `truncate`, `content_filter` and `malformed_arguments`, end the arm as Infrastructure Error in .NET as in Python and TypeScript, and .NET decodes zlib `deflate` bodies.
 ### Progress on the 2.0 issues
 
-Done and pushed, each with tests that failed first in every affected runtime, negative controls, mutation controls and documents: [#47](https://github.com/yoichiozaki/perturb/issues/47) in `502e463`, [#49](https://github.com/yoichiozaki/perturb/issues/49) in `5fc112e`, [#50](https://github.com/yoichiozaki/perturb/issues/50) in `ec6091a` (closed by its commit), [#53](https://github.com/yoichiozaki/perturb/issues/53) in `93b339e`, [#51](https://github.com/yoichiozaki/perturb/issues/51) in `64d46e0`, [#52](https://github.com/yoichiozaki/perturb/issues/52) in `a7b1a1b`, [#54](https://github.com/yoichiozaki/perturb/issues/54) in `57bedcc`, and [#48](https://github.com/yoichiozaki/perturb/issues/48) in the commit that adds its section.
+Done and pushed, each with tests that failed first in every affected runtime, negative controls, mutation controls and documents: [#47](https://github.com/yoichiozaki/perturb/issues/47) in `502e463`, [#49](https://github.com/yoichiozaki/perturb/issues/49) in `5fc112e`, [#50](https://github.com/yoichiozaki/perturb/issues/50) in `ec6091a` (closed by its commit), [#53](https://github.com/yoichiozaki/perturb/issues/53) in `93b339e`, [#51](https://github.com/yoichiozaki/perturb/issues/51) in `64d46e0`, [#52](https://github.com/yoichiozaki/perturb/issues/52) in `a7b1a1b`, [#54](https://github.com/yoichiozaki/perturb/issues/54) in `57bedcc`, [#48](https://github.com/yoichiozaki/perturb/issues/48) in `ba7f9bb`, and [#56](https://github.com/yoichiozaki/perturb/issues/56) in the commit that adds its section.
 
 Waiting on CI before the issues close:
 - #46 and #47: push run [52507703430](https://github.com/yoichiozaki/perturb/actions/runs/52507703430) passed every job that ran. Its macOS jobs were cancelled because no hosted runner was acquired, and the rerun was cancelled by the next push without starting a job, so the next green push run, which holds their code, closes both.
 - #49 and #50: push run [52515891574](https://github.com/yoichiozaki/perturb/actions/runs/52515891574) of `ec6091a` failed `conformance/compare.py` on every system. `verify_facts` still asserted that `experiments/stock/hold.json` with the fixed agent is incomplete; with #50 it passes (45 passed, 10 ineffective). The assertion now expects `passed`, `ineffective` candidates and `verify-search` exit 0, and `verify_facts` passed alone. #50 was reopened until a push run passes. Every other job of that run passed, and its Website run passed.
 - #53: close it when a push run that holds `93b339e` passes. Run 52523242117 holds it; its `mutations-dotnet` shards failed for the missing scratch files above, fixed with #51.
 
-Remaining, in this order: milestone 1.18 continues with [#56](https://github.com/yoichiozaki/perturb/issues/56), #55 and #57 to #70; then #71 to #96 (milestones 1.19 to 1.24). Each still needs the three runtimes, shared vectors where a record or command line shows the behavior, and a green hosted CI.
+Remaining, in this order: milestone 1.18 continues with [#55](https://github.com/yoichiozaki/perturb/issues/55) and #57 to #70; then #71 to #96 (milestones 1.19 to 1.24). Each still needs the three runtimes, shared vectors where a record or command line shows the behavior, and a green hosted CI.
 
-Next: #56.
+Next: #55.
 
 ## Qualification speed
 

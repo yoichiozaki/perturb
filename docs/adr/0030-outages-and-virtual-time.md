@@ -24,7 +24,10 @@ fit in a test, and a 1 ms delay cost about 13 ms of OS wait
 
 - **Domains.** `domains`, last in the canonical definition, maps 1 to 8
   labels to 1 to 16 distinct registered operations. Only `v3alpha1` has it:
-  earlier records keep no virtual time.
+  earlier records keep no virtual time. The canonical definition lists the
+  domains in the ordinal order of their names, so the order a definition gives
+  them changes neither its record nor its executable design (amended by
+  [#56](https://github.com/yoichiozaki/perturb/issues/56)).
 - **One outage rule.** `{"kind": "outage", "domain": D}` with optional
   `after`, `until`, `start`, `end`, `limit` (default 256) and `ms`
   (1 to 86,400,000). It has no operation, agent, invocation or value, and no

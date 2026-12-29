@@ -9,7 +9,14 @@ from pathlib import Path
 
 import pytest
 from perturb import Experiment, Injected, Session, explore, run
-from perturb.reporting import read_exploration, read_record, report_exploration
+from perturb.reporting import (
+    compare_searches,
+    comparison,
+    pool,
+    read_exploration,
+    read_record,
+    report_exploration,
+)
 from perturb.scenarios import builtin
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -133,6 +140,9 @@ def test_definitions(case):
     canonical = plan.definition()
     assert canonical["faults"] == case["canonical"]["faults"]
     assert canonical["domains"] == case["canonical"]["domains"]
+    # The domains follow the ordinal order of their names, whatever order the
+    # definition gives them (#56).
+    assert list(canonical["domains"]) == list(case["canonical"]["domains"])
     # The domains close the canonical definition.
     assert list(canonical)[-1] == "domains"
     assert Experiment.parse(canonical) == plan
@@ -458,3 +468,41 @@ def test_exploration_places_no_outage(tmp_path):
     assert all(f.kind != "outage" for f in placed)
     report_exploration(result, tmp_path)
     assert read_exploration(tmp_path / "explore.json").design.domains == plan.domains
+
+
+def _explore(changes):
+    plan = Experiment.parse(_definition(changes))
+    workload, ops = builtin(plan.target, "fixed")
+    return asyncio.run(
+        explore(
+            plan,
+            workload,
+            target=plan.target,
+            operations=ops,
+            variant="fixed",
+            depth=1,
+        )
+    )
+
+
+@pytest.mark.parametrize("case", VECTORS["designs"], ids=lambda c: c["name"])
+def test_designs(case):
+    """compare, pool and compare-search take two definitions that differ only
+    in the order of their domains as one executable design, and refuse other
+    members or another order of the faults (#56)."""
+    before, after = (_execute(case[side], "fixed") for side in ("before", "after"))
+    searches = [_explore(case[side]) for side in ("before", "after")]
+    actions = (
+        lambda: comparison(before, after),
+        lambda: pool([before, after]),
+        lambda: compare_searches(*searches),
+    )
+    if case["same"]:
+        # One executable design writes one record.
+        assert json.dumps(before.document()) == json.dumps(after.document())
+        for action in actions:
+            action()
+    else:
+        for action in actions:
+            with pytest.raises(ValueError, match="same executable experiment"):
+                action()

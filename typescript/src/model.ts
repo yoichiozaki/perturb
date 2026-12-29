@@ -561,13 +561,17 @@ function domains(value: unknown): Domain[] {
   if (!isObject(value) || Object.keys(value).length < 1 || Object.keys(value).length > 8) {
     refuse("Declare 1..8 domains, each a label for 1..16 operations");
   }
-  return inOrder(value).map(([name, members]) => {
+  const declared = inOrder(value).map(([name, members]) => {
     const operations = items(members, 16).map(label);
     if (new Set(operations).size !== operations.length) {
       refuse(`Domain '${name}' names an operation twice`);
     }
     return new Domain(label(name), operations);
   });
+  // The order of a map's keys means nothing: the canonical definition writes
+  // the domains in the ordinal order of their names, so two definitions that
+  // differ only in it are one executable design (#56).
+  return declared.sort((a, b) => (a.name < b.name ? -1 : a.name > b.name ? 1 : 0));
 }
 
 /**
