@@ -3,8 +3,8 @@ namespace Perturb;
 internal static class SemanticProposal
 {
     internal static readonly string[] Cases = ["swap"];
-    private static readonly string[] Wire = ["selected", "before", "after", "no-target", "non-success"];
-    internal static readonly string[] Roles = [.. Wire, "proposed", "dispatched", "posted", "history", "resolved"];
+    private static readonly string[] WireRoles = ["selected", "before", "after", "no-target", "non-success"];
+    internal static readonly string[] Roles = [.. WireRoles, "proposed", "dispatched", "posted", "history", "resolved"];
 
     internal static string[] Checks(string which) => which == "swap"
         ? ["exposure", "dispatch", "posting", "disposition"]
@@ -12,7 +12,7 @@ internal static class SemanticProposal
 
     internal static void Validate(Fact fact)
     {
-        var wire = Wire.Contains(fact.Role) ? 1 : 0;
+        var wire = WireRoles.Contains(fact.Role) ? 1 : 0;
         var function = fact.Role is "before" or "after" or "proposed";
         var action = fact.Role is "dispatched" or "posted" or "resolved";
         if (!Roles.Contains(fact.Role) || fact.Actor != 0 || fact.Revision != wire || fact.Source != wire ||
@@ -37,7 +37,7 @@ internal static class SemanticProposal
         Decision Exposure()
         {
             // This profile binds the first model call and its immediately following injection, never a retry.
-            var wire = indices.Where(i => Wire.Contains(At(i).Role) || At(i).Role == "proposed").ToArray();
+            var wire = indices.Where(i => WireRoles.Contains(At(i).Role) || At(i).Role == "proposed").ToArray();
             var roles = wire.Select(i => At(i).Role).ToArray();
             if (control is null)
             {

@@ -1411,8 +1411,6 @@ A2A = [
         'bodies = _events(text) if media == "text/event-stream" else [text]',
         'bodies = _events(text) if media == "text/plain" else [text]',
     ),
-    # What the two SDKs read alike in the agent's answer and in the request.
-    ("_DEPTH = 64", "_DEPTH = 65"),
     (
         "                parse_int=_number,\n",
         "",
@@ -1422,20 +1420,6 @@ A2A = [
         "isinstance(value, str) and value",
     ),
     ("if not _writable(body):", "if not _writable({}):"),
-    (
-        '(await request.aread()).decode("utf-8", "surrogateescape"),',
-        "(await request.aread()),",
-    ),
-    (
-        "return body if _within(body, _DEPTH) else None",
-        "return body if _within(body, _DEPTH + 1) else None",
-    ),
-    (
-        "            parse_constant=_constant,\n            parse_int=_integer,",
-        "            parse_int=_integer,",
-    ),
-    ("_DIGITS = 4300", "_DIGITS = 4301"),
-    ("_UNWRITABLE if math.isinf(value) else value", "value"),
     # Task methods that agree with the failed task (#39, slice C).
     (
         '                self._failed[endpoint, result["task"]["id"]] = result["task"]\n'
@@ -1472,40 +1456,8 @@ A2A = [
         '        or method not in _TASK_METHODS\n        or "id" not in body\n',
         "        or method not in _TASK_METHODS\n",
     ),
-    ("return method if isinstance(method, str) else None", "return method"),
-    # A repeated property: its last value counts, and the values it hides count
-    # for depth and writing, as .NET reads them.
-    (
-        "            object_pairs_hook=_object,\n            parse_constant=_constant,\n",
-        "            parse_constant=_constant,\n",
-    ),
     ("                object_pairs_hook=_object,\n", ""),
-    (
-        "children: Iterable[object] = _stated(item)",
-        "children: Iterable[object] = item.values()",
-    ),
-    ("pending.extend(_stated(item))", "pending.extend(item.values())"),
-    # An agent's endpoint, computed as in C# and as the MCP adapter computes a
-    # session's (#44).
-    (
-        'return _remove_dot_segments("".join(out)).rstrip("/")',
-        'return _remove_dot_segments("".join(out))',
-    ),
-    (
-        'return _remove_dot_segments("".join(out)).rstrip("/")',
-        'return "".join(out).rstrip("/")',
-    ),
-    ("if chr(byte) in _UNRESERVED:", "if False:"),
-    (
-        "out.append(path[i : i + 3].upper())",
-        "out.append(path[i : i + 3])",
-    ),
-    (
-        'out.append("".join(f"%{b:02X}" for b in c.encode("utf-8", "surrogatepass")))',
-        "out.append(c)",
-    ),
     ("host = _ipv4(host) or host", "host = host"),
-    (" or (base == 10 and len(digits) > 10)", ""),
     ('host = f"[{ipaddress.IPv6Address(host)}]"', 'host = f"[{host}]"'),
     ('        if "%" in host:\n            return None\n', ""),
     ("or not host or not host.isascii():", "or not host:"),
@@ -1519,16 +1471,6 @@ A2A = [
         "    parts = urlsplit(url)\n    port = parts.port\n",
     ),
     ('plain = not any(c <= " " or c == "\\x7f" for c in url)', "plain = True"),
-    # A message that raised after the server took it (#51): the adapter probes
-    # once more, and a probe that fails too leaves the effect unknown.
-    (
-        "        return bool(after != before)\n    except Exception:\n        return None\n",
-        "        return bool(after == before)\n    except Exception:\n        return None\n",
-    ),
-    (
-        "    except Exception:\n        return None\n",
-        "    except Exception:\n        return False\n",
-    ),
 ]
 
 
@@ -1636,37 +1578,7 @@ REWRITE = [
 # What the MCP wire adapter reads alike in a request (#43), caught by the MCP
 # wire cases; check_dotnet holds the C# half.
 MCP = [
-    ("_DEPTH = 64", "_DEPTH = 65"),
     ("if not _writable(message):", "if not _writable({}):"),
-    (
-        '(await request.aread()).decode("utf-8", "surrogateescape"),',
-        "(await request.aread()),",
-    ),
-    (
-        "return body if _within(body, _DEPTH) else None",
-        "return body if _within(body, _DEPTH + 1) else None",
-    ),
-    (
-        "            parse_constant=_constant,\n            parse_int=_integer,",
-        "            parse_int=_integer,",
-    ),
-    (
-        "    except (ValueError, RecursionError):\n        return None",
-        "    except ValueError:\n        return None",
-    ),
-    ("_DIGITS = 4300", "_DIGITS = 4301"),
-    ("_UNWRITABLE if math.isinf(value) else value", "value"),
-    ('        text.encode("utf-8")', '        text.encode("utf-8", "surrogatepass")'),
-    ("            pending.extend(item.keys())\n", ""),
-    (
-        "            object_pairs_hook=_object,\n            parse_constant=_constant,\n",
-        "            parse_constant=_constant,\n",
-    ),
-    (
-        "children: Iterable[object] = _stated(item)",
-        "children: Iterable[object] = item.values()",
-    ),
-    ("pending.extend(_stated(item))", "pending.extend(item.values())"),
     # An MCP session that a fault lost stays lost (#39), caught by the MCP wire
     # cases and the focused lost-session tests.
     ("if named is not None and named in self._lost:", "if False:"),
@@ -1690,38 +1602,9 @@ MCP = [
         'else (endpoint, value.decode("ascii"))',
         'else (("", "", 0, ""), value.decode("ascii"))',
     ),
-    # The endpoint, computed as in C# (#39 review).
-    (
-        'return _remove_dot_segments("".join(out)).rstrip("/")',
-        'return _remove_dot_segments("".join(out))',
-    ),
-    (
-        'return _remove_dot_segments("".join(out)).rstrip("/")',
-        'return "".join(out).rstrip("/")',
-    ),
-    ("if chr(byte) in _UNRESERVED:", "if False:"),
-    (
-        "out.append(path[i : i + 3].upper())",
-        "out.append(path[i : i + 3])",
-    ),
-    (
-        'out.append("".join(f"%{b:02X}" for b in c.encode("utf-8", "surrogatepass")))',
-        "out.append(c)",
-    ),
     ("host = _ipv4(host) or host", "host = host"),
-    (" or (base == 10 and len(digits) > 10)", ""),
     ('host = f"[{ipaddress.IPv6Address(host)}]"', 'host = f"[{host}]"'),
     ('        if "%" in host:\n            return None\n', ""),
-    # A call that raised after the server took it (#51): the adapter probes
-    # once more, and a probe that fails too leaves the effect unknown.
-    (
-        "        return bool(after != before)\n    except Exception:\n        return None\n",
-        "        return bool(after == before)\n    except Exception:\n        return None\n",
-    ),
-    (
-        "    except Exception:\n        return None\n",
-        "    except Exception:\n        return False\n",
-    ),
 ]
 
 # The harness's Agent Framework driver, scripted model and model wiring (ADR
@@ -1757,10 +1640,83 @@ MODEL_WIRING = [
     ),
 ]
 
+# The helpers that the MCP, A2A and HTTP adapters share (ADR 0051), each with
+# one control, caught by the MCP and A2A adapter tests.
+WIRE = [
+    # What every runtime reads alike in a request and an answer.
+    ("_DEPTH = 64", "_DEPTH = 65"),
+    (
+        '(await request.aread()).decode("utf-8", "surrogateescape"),',
+        "(await request.aread()),",
+    ),
+    (
+        "return body if _within(body, _DEPTH) else None",
+        "return body if _within(body, _DEPTH + 1) else None",
+    ),
+    (
+        "            parse_constant=_constant,\n            parse_int=_integer,",
+        "            parse_int=_integer,",
+    ),
+    ("_DIGITS = 4300", "_DIGITS = 4301"),
+    ("_UNWRITABLE if math.isinf(value) else value", "value"),
+    ("return method if isinstance(method, str) else None", "return method"),
+    # A repeated property: its last value counts, and the values it hides count
+    # for depth and writing, as .NET reads them.
+    (
+        "            object_pairs_hook=_object,\n            parse_constant=_constant,\n",
+        "            parse_constant=_constant,\n",
+    ),
+    (
+        "children: Iterable[object] = _stated(item)",
+        "children: Iterable[object] = item.values()",
+    ),
+    ("pending.extend(_stated(item))", "pending.extend(item.values())"),
+    # An endpoint, computed as in C# and TypeScript (#44).
+    (
+        'return _remove_dot_segments("".join(out)).rstrip("/")',
+        'return _remove_dot_segments("".join(out))',
+    ),
+    (
+        'return _remove_dot_segments("".join(out)).rstrip("/")',
+        'return "".join(out).rstrip("/")',
+    ),
+    ("if chr(byte) in _UNRESERVED:", "if False:"),
+    (
+        "out.append(path[i : i + 3].upper())",
+        "out.append(path[i : i + 3])",
+    ),
+    (
+        'out.append("".join(f"%{b:02X}" for b in c.encode("utf-8", "surrogatepass")))',
+        "out.append(c)",
+    ),
+    (" or (base == 10 and len(digits) > 10)", ""),
+    # A write that raised after the server took it (#51): the adapter probes
+    # once more, and a probe that fails too leaves the effect unknown.
+    (
+        "        return bool(after != before)\n    except Exception:\n        return None\n",
+        "        return bool(after == before)\n    except Exception:\n        return None\n",
+    ),
+    (
+        "    except Exception:\n        return None\n",
+        "    except Exception:\n        return False\n",
+    ),
+    (
+        "    except (ValueError, RecursionError):\n        return None",
+        "    except ValueError:\n        return None",
+    ),
+    ('        text.encode("utf-8")', '        text.encode("utf-8", "surrogatepass")'),
+    ("            pending.extend(item.keys())\n", ""),
+]
+
 # Each Python adapter's controls, with the adapter tests that must catch them.
 ADAPTER_CONTROLS = [
     ("adapters/a2a.py", "a2a or task_failed", A2A),
     ("adapters/mcp.py", "wire_faults_meet_mcp or a_lost_session", MCP),
+    (
+        "adapters/_wire.py",
+        "a2a or task_failed or wire_faults_meet_mcp or a_lost_session",
+        WIRE,
+    ),
     ("adapters/transport.py", "proposal", HTTP),
     ("adapters/transport.py", "rewriting_faults", REWRITE),
     ("adapters/agent_framework.py", "harness", DRIVER),
@@ -1893,20 +1849,11 @@ HTTP_DOTNET = [
         "Unicode(value.GetValue<string>());",
         "_ = value.GetValueKind();",
     ),
+    # The number rule of Wire.cs (ADR 0051); A2AWireTests catch its other half.
     (
-        "Adapters/ModelResponses.cs",
+        "Adapters/Wire.cs",
         "? number.TrimStart('-').Length <= Digits",
         "? number.Length <= Digits",
-    ),
-    (
-        "Adapters/ModelResponses.cs",
-        "private const int Digits = 4300;",
-        "private const int Digits = 4301;",
-    ),
-    (
-        "Adapters/ModelResponses.cs",
-        ": !double.IsInfinity(double.Parse(number, System.Globalization.CultureInfo.InvariantCulture));",
-        ": !double.IsNaN(double.Parse(number, System.Globalization.CultureInfo.InvariantCulture));",
     ),
     (
         "Adapters/ModelResponses.cs",
@@ -2891,9 +2838,9 @@ def check_dotnet():
             "port.Expose(reported.Attempt, reported.Rule, true);",
         ),
         (
-            "Adapters/A2AWireHandler.cs",
-            "private const int Depth = 64;",
-            "private const int Depth = 65;",
+            "Adapters/Wire.cs",
+            "internal const int Depth = 64;",
+            "internal const int Depth = 65;",
         ),
         (
             "Adapters/A2AWireHandler.cs",
@@ -2906,22 +2853,22 @@ def check_dotnet():
             "_ = Writable(root);",
         ),
         (
-            "Adapters/A2AWireHandler.cs",
+            "Adapters/Wire.cs",
             "JsonDocument.Parse(body, new JsonDocumentOptions { MaxDepth = Depth });",
             "JsonDocument.Parse(body, new JsonDocumentOptions { MaxDepth = Depth + 1 });",
         ),
         (
-            "Adapters/A2AWireHandler.cs",
+            "Adapters/Wire.cs",
             "catch (InvalidOperationException)\n        {\n            // A method that is not Unicode text",
             "catch (ArgumentException)\n        {\n            // A method that is not Unicode text",
         ),
         (
-            "Adapters/A2AWireHandler.cs",
-            "private const int Digits = 4300;",
-            "private const int Digits = 4301;",
+            "Adapters/Wire.cs",
+            "internal const int Digits = 4300;",
+            "internal const int Digits = 4301;",
         ),
         (
-            "Adapters/A2AWireHandler.cs",
+            "Adapters/Wire.cs",
             "!double.IsInfinity(double.Parse(number, CultureInfo.InvariantCulture))",
             "!double.IsNaN(double.Parse(number, CultureInfo.InvariantCulture))",
         ),
@@ -2984,7 +2931,7 @@ def check_dotnet():
             '["id"] = JsonNode.Parse(id.GetRawText()) };',
         ),
         (
-            "Adapters/A2AWireHandler.cs",
+            "Adapters/Wire.cs",
             "foreach (var property in value.EnumerateObject()) node[property.Name] = Node(property.Value);",
             "foreach (var property in value.EnumerateObject())\n"
             "                    if (!node.ContainsKey(property.Name)) node[property.Name] = Node(property.Value);",
@@ -2994,14 +2941,11 @@ def check_dotnet():
             "            ? Element(given)",
             "            ? given",
         ),
-        # A property name that is not Unicode text is none (#43 review).
+        # A property name that is not Unicode text is none (#43 review). Wire.cs
+        # holds what both handlers read alike in a request (ADR 0051), caught by
+        # A2AWireTests and McpWireTests, which the oracle runs together.
         (
-            "Adapters/A2AWireHandler.cs",
-            "catch (InvalidOperationException)\n            {\n                continue;",
-            "catch (ArgumentException)\n            {\n                continue;",
-        ),
-        (
-            "Adapters/McpWireHandler.cs",
+            "Adapters/Wire.cs",
             "catch (InvalidOperationException)\n            {\n                continue;",
             "catch (ArgumentException)\n            {\n                continue;",
         ),
@@ -3009,33 +2953,8 @@ def check_dotnet():
         # McpWireTests; check_adapters holds the Python half.
         (
             "Adapters/McpWireHandler.cs",
-            "private const int Depth = 64;",
-            "private const int Depth = 65;",
-        ),
-        (
-            "Adapters/McpWireHandler.cs",
-            "JsonDocument.Parse(body, new JsonDocumentOptions { MaxDepth = Depth });",
-            "JsonDocument.Parse(body, new JsonDocumentOptions { MaxDepth = Depth + 1 });",
-        ),
-        (
-            "Adapters/McpWireHandler.cs",
             'if (!Writable(message)) return (default, "", default, Shape.Unwritable);',
             "_ = Writable(message);",
-        ),
-        (
-            "Adapters/McpWireHandler.cs",
-            "catch (InvalidOperationException)\n        {\n            // A method that is not Unicode text",
-            "catch (ArgumentException)\n        {\n            // A method that is not Unicode text",
-        ),
-        (
-            "Adapters/McpWireHandler.cs",
-            "private const int Digits = 4300;",
-            "private const int Digits = 4301;",
-        ),
-        (
-            "Adapters/McpWireHandler.cs",
-            "!double.IsInfinity(double.Parse(number, CultureInfo.InvariantCulture))",
-            "!double.IsNaN(double.Parse(number, CultureInfo.InvariantCulture))",
         ),
         (
             "Adapters/McpWireHandler.cs",
@@ -3046,12 +2965,6 @@ def check_dotnet():
             "Adapters/McpWireHandler.cs",
             "            ? Element(given)",
             "            ? given",
-        ),
-        (
-            "Adapters/McpWireHandler.cs",
-            "foreach (var property in value.EnumerateObject()) node[property.Name] = Node(property.Value);",
-            "foreach (var property in value.EnumerateObject())\n"
-            "                    if (!node.ContainsKey(property.Name)) node[property.Name] = Node(property.Value);",
         ),
         # An MCP session that a fault lost stays lost (#39), caught by
         # McpWireTests; check_adapters holds the Python half.
@@ -3101,67 +3014,42 @@ def check_dotnet():
             "return Endpoint(uri) is { } endpoint",
             'return Endpoint(new Uri(uri, "/")) is { } endpoint',
         ),
-        # The session id among the content's headers, and the endpoint, computed
-        # as in Python (#39 review). Uri already decodes unreserved escapes,
-        # removes dot segments and writes IPv6 canonically, so those steps have
-        # no control here.
+        # The session id among the content's headers, and the endpoint that
+        # Wire.cs computes for both handlers as in Python (#39 review, ADR 0051).
+        # Uri already decodes unreserved escapes, removes dot segments and writes
+        # IPv6 canonically, so those steps have no control here.
         (
             "Adapters/McpWireHandler.cs",
             "            values.AddRange(more);",
             "            _ = more;",
         ),
         (
-            "Adapters/McpWireHandler.cs",
+            "Adapters/Wire.cs",
             "return RemoveDotSegments(builder.ToString()).TrimEnd('/');",
             "return RemoveDotSegments(builder.ToString());",
         ),
         (
-            "Adapters/McpWireHandler.cs",
+            "Adapters/Wire.cs",
             "if (uri.IdnHost.Contains('%', StringComparison.Ordinal)) return null;",
             "if (uri.IdnHost.Length < 0) return null;",
         ),
         (
-            "Adapters/McpWireHandler.cs",
+            "Adapters/Wire.cs",
             "else host = uri.IdnHost.ToLowerInvariant();",
             "else host = uri.Host.ToLowerInvariant();",
         ),
         (
-            "Adapters/McpWireHandler.cs",
+            "Adapters/Wire.cs",
             ".Append(char.ToUpperInvariant(path[i + 1])).Append(char.ToUpperInvariant(path[i + 2]));",
             ".Append(path[i + 1]).Append(path[i + 2]);",
         ),
         (
-            "Adapters/McpWireHandler.cs",
+            "Adapters/Wire.cs",
             "else if (PathCharacters.Contains(c, StringComparison.Ordinal)) builder.Append(c);",
             "else if (c > 0) builder.Append(c);",
         ),
-        # An agent's endpoint, computed as in Python and as the MCP handler
-        # computes a session's (#44); the same steps as above have no control.
-        (
-            "Adapters/A2AWireHandler.cs",
-            "return RemoveDotSegments(builder.ToString()).TrimEnd('/');",
-            "return RemoveDotSegments(builder.ToString());",
-        ),
-        (
-            "Adapters/A2AWireHandler.cs",
-            "if (uri.IdnHost.Contains('%', StringComparison.Ordinal)) return null;",
-            "if (uri.IdnHost.Length < 0) return null;",
-        ),
-        (
-            "Adapters/A2AWireHandler.cs",
-            "else host = uri.IdnHost.ToLowerInvariant();",
-            "else host = uri.Host.ToLowerInvariant();",
-        ),
-        (
-            "Adapters/A2AWireHandler.cs",
-            ".Append(char.ToUpperInvariant(path[i + 1])).Append(char.ToUpperInvariant(path[i + 2]));",
-            ".Append(path[i + 1]).Append(path[i + 2]);",
-        ),
-        (
-            "Adapters/A2AWireHandler.cs",
-            "else if (PathCharacters.Contains(c, StringComparison.Ordinal)) builder.Append(c);",
-            "else if (c > 0) builder.Append(c);",
-        ),
+        # An agent's endpoint, computed by the same steps of Wire.cs as above
+        # (#44); only what the A2A handler refuses first has a control here.
         (
             "Adapters/A2AWireHandler.cs",
             "!Ascii.IsValid(uri.Host) || ",
@@ -3262,7 +3150,7 @@ def check_dotnet():
         ),
         (
             "HarnessReports.cs",
-            ' ? text : $"{text}: {error.Message}";',
+            " ? text : Authored.Cause(error);",
             " ? text : text;",
         ),
         (
@@ -5314,7 +5202,8 @@ TYPESCRIPT = [
     # have the checks that the zone and hextet rules make again later, nor
     # session_lost's check that the call it marks is the fault's operation,
     # which only an operation nested in the call could break, and the engine
-    # refuses one.
+    # refuses one. The helpers that the A2A and fetch adapters share are in
+    # wire.ts, whose controls run the MCP, A2A and fetch suites first (ADR 0051).
     ("mcp.ts", '    if (known === "call") continue;\n', ""),
     (
         "mcp.ts",
@@ -5322,57 +5211,57 @@ TYPESCRIPT = [
         'found.set(name, hint !== false ? "read" : "write");',
     ),
     (
-        "mcp.ts",
+        "wire.ts",
         '      input = "/" + input.slice(4);\n      out.pop();',
         '      input = "/" + input.slice(4);',
     ),
     (
-        "mcp.ts",
+        "wire.ts",
         "UNRESERVED.has(byte) ? byte : `%${pair.toUpperCase()}`;",
         "UNRESERVED.has(byte) ? byte : `%${pair}`;",
     ),
     (
-        "mcp.ts",
+        "wire.ts",
         '  return withoutDots(out).replace(/\\/+$/, "");',
         "  return withoutDots(out);",
     ),
     (
-        "mcp.ts",
+        "wire.ts",
         '    else if (piece.length > 1 && piece.startsWith("0"))',
         '    else if (piece.startsWith("0"))',
     ),
     (
-        "mcp.ts",
+        "wire.ts",
         "  if (numbers.some((n) => n > 255) || last",
         "  if (numbers.some((n) => n > 256) || last",
     ),
     (
-        "mcp.ts",
+        "wire.ts",
         "last >= 256 ** (4 - numbers.length)) return null;",
         "last > 256 ** (4 - numbers.length)) return null;",
     ),
     (
-        "mcp.ts",
+        "wire.ts",
         "/^(0|[1-9][0-9]{0,2})$/.test(part)",
         "/^([0-9]{1,3})$/.test(part)",
     ),
     (
-        "mcp.ts",
+        "wire.ts",
         "if (skip === -1 ? missing !== 0 : missing < 1) return null;",
         "if (skip === -1 ? missing !== 0 : missing < 0) return null;",
     ),
     (
-        "mcp.ts",
+        "wire.ts",
         '  if (host.startsWith("v")) return /^v[a-fA-F0-9]+\\.[^\\n]+$/.test(host);',
         '  if (host.startsWith("v")) return /^v[a-fA-F0-9]+\\.[^\\n]+$/.test(host) || true;',
     ),
     (
-        "mcp.ts",
+        "wire.ts",
         '    if (netloc.includes("[") !== netloc.includes("]")) return null;\n',
         "",
     ),
     (
-        "mcp.ts",
+        "wire.ts",
         "if (normal !== plain && /[/?#@:]/.test(normal)) return null;",
         "if (normal !== plain && /[/?#@]/.test(normal)) return null;",
     ),
@@ -5448,22 +5337,22 @@ TYPESCRIPT = [
         "new Receipt(response, !isDeepStrictEqual(await this.observe(probe), before) || true);",
     ),
     (
-        "mcp.ts",
+        "wire.ts",
         "    if (input instanceof Request) return [new Uint8Array(await input.clone().arrayBuffer()), init];\n",
         "    if (input instanceof Request) return [new Uint8Array(await input.clone().arrayBuffer()).subarray(0, 0), init];\n",
     ),
     (
-        "mcp.ts",
+        "wire.ts",
         "    const [mine, theirs] = body.tee();",
         "    const [mine, theirs] = [body, body];",
     ),
     (
-        "mcp.ts",
+        "wire.ts",
         "new Set([204, 205, 304]);",
         "new Set([204, 304]);",
     ),
     (
-        "mcp.ts",
+        "wire.ts",
         'new Set(["content-length", "content-encoding", "transfer-encoding"]);',
         'new Set(["content-length", "transfer-encoding"]);',
     ),
@@ -5493,17 +5382,17 @@ TYPESCRIPT = [
         'typeof item === "bigint" ? item.toString() : item,',
     ),
     (
-        "mcp.ts",
+        "wire.ts",
         "Number.isSafeInteger(value) ? String(value) : float(value);",
         "Number.isInteger(value) && Math.abs(value) < 1e21 ? String(value) : float(value);",
     ),
     (
-        "mcp.ts",
+        "wire.ts",
         "  if (exponent < -4 || exponent >= 16) {",
         "  if (exponent < -4 || exponent >= 17) {",
     ),
     (
-        "mcp.ts",
+        "wire.ts",
         "    else if (code >= 0x20 && code <= 0x7e) out += ch;",
         "    else if (code >= 0x20 && code <= 0x7f) out += ch;",
     ),
@@ -5522,30 +5411,30 @@ TYPESCRIPT = [
         '  if (!writable) return "unwritable";\n',
         '  if (!writable && name === "") return "unwritable";\n',
     ),
-    ("mcp.ts", "const DEPTH = 64;", "const DEPTH = 65;"),
-    ("mcp.ts", "const DIGITS = 4300;", "const DIGITS = 4301;"),
+    ("wire.ts", "const DEPTH = 64;", "const DEPTH = 65;"),
+    ("wire.ts", "const DIGITS = 4300;", "const DIGITS = 4301;"),
     (
-        "mcp.ts",
+        "wire.ts",
         "    else if (b >= 0xc2 && b <= 0xdf) {",
         "    else if (b >= 0xc0 && b <= 0xdf) {",
     ),
     (
-        "mcp.ts",
+        "wire.ts",
         "      const low = b === 0xe0 ? 0xa0 : 0x80;",
         "      const low = b === 0xe0 ? 0x80 : 0x80;",
     ),
     (
-        "mcp.ts",
+        "wire.ts",
         "      const high = b === 0xed ? 0x9f : 0xbf;",
         "      const high = b === 0xed ? 0xbf : 0xbf;",
     ),
     (
-        "mcp.ts",
+        "wire.ts",
         "      const low = b === 0xf0 ? 0x90 : 0x80;",
         "      const low = b === 0xf0 ? 0x80 : 0x80;",
     ),
     (
-        "mcp.ts",
+        "wire.ts",
         "      const high = b === 0xf4 ? 0x8f : 0xbf;",
         "      const high = b === 0xf4 ? 0xbf : 0xbf;",
     ),
@@ -5609,57 +5498,6 @@ TYPESCRIPT = [
     # use passes over as it passes over none, and no failed task has.
     (
         "a2a.ts",
-        '      input = "/" + input.slice(4);\n      out.pop();',
-        '      input = "/" + input.slice(4);',
-    ),
-    (
-        "a2a.ts",
-        "UNRESERVED.has(byte) ? byte : `%${pair.toUpperCase()}`;",
-        "UNRESERVED.has(byte) ? byte : `%${pair}`;",
-    ),
-    (
-        "a2a.ts",
-        '  return withoutDots(out).replace(/\\/+$/, "");',
-        "  return withoutDots(out);",
-    ),
-    (
-        "a2a.ts",
-        '    else if (piece.length > 1 && piece.startsWith("0"))',
-        '    else if (piece.startsWith("0"))',
-    ),
-    (
-        "a2a.ts",
-        "  if (numbers.some((n) => n > 255) || last",
-        "  if (numbers.some((n) => n > 256) || last",
-    ),
-    (
-        "a2a.ts",
-        "last >= 256 ** (4 - numbers.length)) return null;",
-        "last > 256 ** (4 - numbers.length)) return null;",
-    ),
-    ("a2a.ts", "/^(0|[1-9][0-9]{0,2})$/.test(part)", "/^([0-9]{1,3})$/.test(part)"),
-    (
-        "a2a.ts",
-        "if (skip === -1 ? missing !== 0 : missing < 1) return null;",
-        "if (skip === -1 ? missing !== 0 : missing < 0) return null;",
-    ),
-    (
-        "a2a.ts",
-        '  if (host.startsWith("v")) return /^v[a-fA-F0-9]+\\.[^\\n]+$/.test(host);',
-        '  if (host.startsWith("v")) return /^v[a-fA-F0-9]+\\.[^\\n]+$/.test(host) || true;',
-    ),
-    (
-        "a2a.ts",
-        '    if (netloc.includes("[") !== netloc.includes("]")) return null;\n',
-        "",
-    ),
-    (
-        "a2a.ts",
-        "if (normal !== plain && /[/?#@:]/.test(normal)) return null;",
-        "if (normal !== plain && /[/?#@]/.test(normal)) return null;",
-    ),
-    (
-        "a2a.ts",
         'if (before !== "" || (after !== "" && !after.startsWith(":"))) return null;',
         'if (before !== "") return null;',
     ),
@@ -5690,66 +5528,8 @@ TYPESCRIPT = [
     ),
     (
         "a2a.ts",
-        "    if (input instanceof Request) return [new Uint8Array(await input.clone().arrayBuffer()), init];\n",
-        "    if (input instanceof Request) return [new Uint8Array(await input.clone().arrayBuffer()).subarray(0, 0), init];\n",
-    ),
-    (
-        "a2a.ts",
-        "    const [mine, theirs] = body.tee();",
-        "    const [mine, theirs] = [body, body];",
-    ),
-    ("a2a.ts", "new Set([204, 205, 304]);", "new Set([204, 304]);"),
-    (
-        "a2a.ts",
-        'new Set(["content-length", "content-encoding", "transfer-encoding"]);',
-        'new Set(["content-length", "transfer-encoding"]);',
-    ),
-    (
-        "a2a.ts",
         '"Perturb injected a read timeout", "TimeoutError");',
         '"Perturb injected a read timeout", "AbortError");',
-    ),
-    (
-        "a2a.ts",
-        "Number.isSafeInteger(value) ? String(value) : float(value);",
-        "Number.isInteger(value) && Math.abs(value) < 1e21 ? String(value) : float(value);",
-    ),
-    (
-        "a2a.ts",
-        "  if (exponent < -4 || exponent >= 16) {",
-        "  if (exponent < -4 || exponent >= 17) {",
-    ),
-    (
-        "a2a.ts",
-        "    else if (code >= 0x20 && code <= 0x7e) out += ch;",
-        "    else if (code >= 0x20 && code <= 0x7f) out += ch;",
-    ),
-    ("a2a.ts", "const DEPTH = 64;", "const DEPTH = 65;"),
-    ("a2a.ts", "const DIGITS = 4300;", "const DIGITS = 4301;"),
-    (
-        "a2a.ts",
-        "    else if (b >= 0xc2 && b <= 0xdf) {",
-        "    else if (b >= 0xc0 && b <= 0xdf) {",
-    ),
-    (
-        "a2a.ts",
-        "      const low = b === 0xe0 ? 0xa0 : 0x80;",
-        "      const low = b === 0xe0 ? 0x80 : 0x80;",
-    ),
-    (
-        "a2a.ts",
-        "      const high = b === 0xed ? 0x9f : 0xbf;",
-        "      const high = b === 0xed ? 0xbf : 0xbf;",
-    ),
-    (
-        "a2a.ts",
-        "      const low = b === 0xf0 ? 0x90 : 0x80;",
-        "      const low = b === 0xf0 ? 0x80 : 0x80;",
-    ),
-    (
-        "a2a.ts",
-        "      const high = b === 0xf4 ? 0x8f : 0xbf;",
-        "      const high = b === 0xf4 ? 0xbf : 0xbf;",
     ),
     (
         "a2a.ts",
@@ -5838,10 +5618,10 @@ TYPESCRIPT = [
         '  if (parts.netloc.includes("[") && !bracketable(raw)) return null;',
         '  if (parts.netloc.includes("[") && !bracketable(raw) && raw === "") return null;',
     ),
-    ("a2a.ts", 'url.replace(/^[\\u0000-\\u0020]+/, "").replace(', "url.replace("),
-    ("a2a.ts", '.replace(/[\\t\\r\\n]/g, "");', ";"),
+    ("wire.ts", 'url.replace(/^[\\u0000-\\u0020]+/, "").replace(', "url.replace("),
+    ("wire.ts", '.replace(/[\\t\\r\\n]/g, "");', ";"),
     (
-        "a2a.ts",
+        "wire.ts",
         "    scheme = rest.slice(0, colon).toLowerCase();",
         "    scheme = rest.slice(0, colon);",
     ),
@@ -5851,12 +5631,12 @@ TYPESCRIPT = [
         "const info = parts.netloc;",
     ),
     (
-        "a2a.ts",
+        "wire.ts",
         'path: partition(partition(rest, "#")[0], "?")[0]',
         'path: partition(rest, "?")[0]',
     ),
-    ("a2a.ts", '..."!$&\'()*+,;=:@/"]', '..."!$&\'()*+,;=:@/%"]'),
-    ("a2a.ts", '    if (piece.startsWith("0x"))', '    if (piece.startsWith("0X"))'),
+    ("wire.ts", '..."!$&\'()*+,;=:@/"]', '..."!$&\'()*+,;=:@/%"]'),
+    ("wire.ts", '    if (piece.startsWith("0x"))', '    if (piece.startsWith("0X"))'),
     (
         "a2a.ts",
         'new Set(["SendMessage", "SendStreamingMessage"]);',
@@ -7144,6 +6924,8 @@ def check_typescript():
         "semantic_proposal.ts": ("profiles",),
         "semantics.ts": ("profiles", "facts"),
         "targets.ts": ("targets",),
+        # The helpers the wire adapters share (ADR 0051).
+        "wire.ts": ("mcp", "a2a", "fetch"),
     }
 
     @contextmanager

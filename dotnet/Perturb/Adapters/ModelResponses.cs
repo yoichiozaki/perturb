@@ -4,6 +4,7 @@ using System.Numerics;
 using System.Text;
 using System.Text.Json;
 using System.Text.Json.Nodes;
+using static Perturb.Adapters.Wire;
 
 namespace Perturb.Adapters;
 
@@ -528,15 +529,13 @@ internal static class ModelResponses
         }
     }
 
-    // A proposal fixture is read as .NET reads it and written back as both SDKs write it: each JSON object it holds has
-    // unique member names, nests at most this deep, and has no NaN or Infinity, every string and name Unicode text,
-    // and every number one that Python reads exactly or finitely.
-    private const int Depth = 64;
-
-    // CPython reads no integer of more than this many digits by default, and reads any other number as a double.
-    private const int Digits = 4300;
-
     /// <summary>A JSON object of a proposal fixture, read alike in both SDKs.</summary>
+    /// <remarks>
+    /// A proposal fixture is read as .NET reads it and written back as both SDKs write it: each JSON object it holds
+    /// has unique member names, nests at most <see cref="Wire.Depth"/> deep, and has no NaN or Infinity, every string
+    /// and name Unicode text, and every number one that Python reads exactly or finitely: CPython reads no integer of
+    /// more than <see cref="Wire.Digits"/> digits by default, and reads any other number as a double.
+    /// </remarks>
     internal static JsonObject Fixture(string json)
     {
         var root = Object(JsonNode.Parse(json, documentOptions: new() { AllowDuplicateProperties = false, MaxDepth = Depth }));
@@ -572,11 +571,6 @@ internal static class ModelResponses
             else throw new FormatException("Expected Unicode text.");
         }
     }
-
-    private static bool Finite(string number) =>
-        number.AsSpan().IndexOfAny('.', 'e', 'E') < 0
-            ? number.TrimStart('-').Length <= Digits
-            : !double.IsInfinity(double.Parse(number, System.Globalization.CultureInfo.InvariantCulture));
 
     // Each event of a proposal stream read as a fixture: its data a JSON object, or the [DONE] that ends the stream; an
     // event without data is kept as it is.

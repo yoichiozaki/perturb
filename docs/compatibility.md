@@ -342,6 +342,10 @@ The manifest refuses more credential forms, summaries print only the exception m
 
 Records, definitions, schemas and the public API's signatures do not change.
 
+### One wire module per runtime (unreleased)
+
+The wire helpers that the MCP and A2A adapters shared now live in one internal module per runtime ([ADR 0051](adr/0051-one-wire-module-per-runtime.md), [#69](https://github.com/yoichiozaki/perturb/issues/69)). The module is internal: Python's `perturb.adapters._wire`, C#'s `internal` class `Wire` and TypeScript's `wire.ts`, which neither the package index nor its exports name. Nothing a runtime writes, reads or refuses changes, and the API snapshot is unchanged. A private C# field of the semantic proposal check was renamed. An extension outside the repository is not affected; one inside it may import its runtime's wire module and still no other adapter.
+
 ## Migrating from 0.1.0
 
 1. Old definitions run unchanged. A `v1alpha1` definition executes under v1 with the default 300,000 ms deadline and produces a v1 record. `perturb validate` marks it as legacy.

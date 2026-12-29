@@ -5,6 +5,7 @@ using System.Net;
 using System.Text;
 using System.Text.Json;
 using System.Text.Json.Nodes;
+using static Perturb.Adapters.Wire;
 
 namespace Perturb.Adapters;
 
@@ -198,84 +199,6 @@ public sealed class McpWireHandler : DelegatingHandler
         return Endpoint(uri) is { } endpoint ? (endpoint, value) : null;
     }
 
-    private const string Unreserved = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-._~";
-
-    private const string PathCharacters = Unreserved + "!$&'()*+,;=:@/";
-
-    // A session belongs to its endpoint: the scheme, host, port and normalized path, computed by the same steps as in
-    // Python, so that both agree on which URLs are one endpoint. The host is the ASCII name in lower case, the dotted
-    // IPv4 address that Uri reads or the canonical IPv6 address; an IPv6 address with a zone names no endpoint.
-    private static string? Endpoint(Uri uri)
-    {
-        string host;
-        if (uri.HostNameType == UriHostNameType.IPv6)
-        {
-            if (uri.IdnHost.Contains('%', StringComparison.Ordinal)) return null;
-            host = uri.Host;
-        }
-        else host = uri.IdnHost.ToLowerInvariant();
-        return $"{uri.Scheme}://{host}:{uri.Port}{NormalizedPath(uri.AbsolutePath)}";
-    }
-
-    // A path normalized as RFC 3986 section 6.2.2 says: an escape of an unreserved character decoded and every other
-    // escape in upper case, every other character outside the path's set escaped as UTF-8, and the dot segments
-    // removed; then without a trailing slash.
-    private static string NormalizedPath(string path)
-    {
-        var builder = new StringBuilder(path.Length);
-        Span<byte> bytes = stackalloc byte[4];
-        for (int i = 0; i < path.Length; i++)
-        {
-            var c = path[i];
-            if (c == '%' && i + 2 < path.Length && char.IsAsciiHexDigit(path[i + 1]) &&
-                char.IsAsciiHexDigit(path[i + 2]))
-            {
-                var decoded = (char)Convert.ToByte(path.Substring(i + 1, 2), 16);
-                if (Unreserved.Contains(decoded, StringComparison.Ordinal)) builder.Append(decoded);
-                else builder.Append('%').Append(char.ToUpperInvariant(path[i + 1])).Append(char.ToUpperInvariant(path[i + 2]));
-                i += 2;
-            }
-            else if (PathCharacters.Contains(c, StringComparison.Ordinal)) builder.Append(c);
-            else
-            {
-                // A code point as UTF-8, and a lone surrogate as the three bytes that Python's surrogatepass writes.
-                int point = c;
-                if (char.IsSurrogatePair(path, i)) point = char.ConvertToUtf32(path[i], path[++i]);
-                var count = point < 0x80 ? 1 : point < 0x800 ? 2 : point < 0x10000 ? 3 : 4;
-                for (int k = count - 1; k > 0; k--, point >>= 6) bytes[k] = (byte)(0x80 | (point & 0x3F));
-                bytes[0] = (byte)((count == 1 ? 0 : (0xF00 >> count) & 0xFF) | point);
-                foreach (var b in bytes[..count]) builder.Append('%').Append(b.ToString("X2", CultureInfo.InvariantCulture));
-            }
-        }
-        return RemoveDotSegments(builder.ToString()).TrimEnd('/');
-    }
-
-    // RFC 3986 section 5.2.4.
-    private static string RemoveDotSegments(string path)
-    {
-        var input = path;
-        var output = new List<string>();
-        while (input.Length > 0)
-        {
-            if (input.StartsWith("../", StringComparison.Ordinal)) input = input[3..];
-            else if (input.StartsWith("./", StringComparison.Ordinal)) input = input[2..];
-            else if (input.StartsWith("/./", StringComparison.Ordinal)) input = "/" + input[3..];
-            else if (input == "/.") input = "/";
-            else if (input.StartsWith("/../", StringComparison.Ordinal) || input == "/..")
-            {
-                input = "/" + input[(input == "/.." ? 3 : 4)..];
-                if (output.Count > 0) output.RemoveAt(output.Count - 1);
-            }
-            else if (input is "." or "..") input = "";
-            else
-            {
-                var end = input.IndexOf('/', input.StartsWith('/') ? 1 : 0);
-                output.Add(end == -1 ? input : input[..end]);
-                input = end == -1 ? "" : input[end..];
-            }
-        }
-        return string.Concat(output);
-    }
     private async Task<HttpResponseMessage> DispatchAsync(HttpRequestMessage request, JsonElement id, string name,
         OperationKind kind, JsonElement arguments, CancellationToken cancellationToken)
     {
@@ -345,16 +268,6 @@ public sealed class McpWireHandler : DelegatingHandler
         catch (Exception error) { throw port.Defect(error); }
     }
 
-    // Whether a write whose request threw changed state, or null when the probe cannot tell.
-    private static async ValueTask<bool?> SettledAsync(Func<CancellationToken, ValueTask<object?>> probe,
-        object? before, CancellationToken token)
-    {
-        try { return !Equals(before, await probe(token).ConfigureAwait(false)); }
-        catch (OperationCanceledException) when (token.IsCancellationRequested) { throw; }
-        catch (ExperimentStoppedException) { throw; }
-        catch (Exception) { return null; }
-    }
-
     private static ValueTask<FaultEffect> Lose(FaultContext context, CancellationToken cancellationToken)
     {
         var call = Calling.Value;
@@ -395,128 +308,6 @@ public sealed class McpWireHandler : DelegatingHandler
         Batch,
         Unwritable,
     }
-
-    // A request or answer nested deeper than this is not read, in either SDK, as in the A2A adapter.
-    private const int Depth = 64;
-
-    // The JSON body of a POST request, at most Depth deep, or null.
-    private static async Task<JsonElement?> BodyAsync(HttpRequestMessage request, CancellationToken cancellationToken)
-    {
-        if (request.Method != HttpMethod.Post || request.Content is null) return null;
-        var body = await request.Content.ReadAsByteArrayAsync(cancellationToken).ConfigureAwait(false);
-        try
-        {
-            using var document = JsonDocument.Parse(body, new JsonDocumentOptions { MaxDepth = Depth });
-            return document.RootElement.Clone();
-        }
-        catch (JsonException)
-        {
-            return null;
-        }
-    }
-
-    private static readonly JsonElement EmptyObject = JsonDocument.Parse("{}").RootElement.Clone();
-
-    private static string? MethodOf(JsonElement message)
-    {
-        if (message.ValueKind != JsonValueKind.Object || !Find(message, "method", out var method) ||
-            method.ValueKind != JsonValueKind.String)
-            return null;
-        try
-        {
-            return method.GetString();
-        }
-        catch (InvalidOperationException)
-        {
-            // A method that is not Unicode text names nothing this adapter knows.
-            return null;
-        }
-    }
-
-    // The last value of the object's property of that name, as both SDKs read a repeated property. A name that is not
-    // Unicode text, whose reading throws, is no name this adapter looks for; TryGetProperty throws when it meets one.
-    private static bool Find(JsonElement item, string name, out JsonElement value)
-    {
-        value = default;
-        var found = false;
-        foreach (var property in item.EnumerateObject())
-        {
-            string text;
-            try
-            {
-                text = property.Name;
-            }
-            catch (InvalidOperationException)
-            {
-                continue;
-            }
-            if (text != name) continue;
-            value = property.Value;
-            found = true;
-        }
-        return found;
-    }
-
-    // A JSON value of a request as a node, each repeated property with its last value in its first place, as both
-    // SDKs read it. A node parsed from the text would keep every repetition, and throw when enumerated.
-    private static JsonNode? Node(JsonElement value)
-    {
-        switch (value.ValueKind)
-        {
-            case JsonValueKind.Object:
-                var node = new JsonObject();
-                foreach (var property in value.EnumerateObject()) node[property.Name] = Node(property.Value);
-                return node;
-            case JsonValueKind.Array:
-                return new JsonArray([.. value.EnumerateArray().Select(Node)]);
-            default:
-                return JsonValue.Create(value);
-        }
-    }
-
-    // The value as a fixture reads it, with each repeated property's last value in its first place, as Python's
-    // fixture gets it. The value is at most Depth deep.
-    private static JsonElement Element(JsonElement value)
-    {
-        using var document = JsonDocument.Parse(Node(value)!.ToJsonString());
-        return document.RootElement.Clone();
-    }
-
-    // Whether both SDKs can write the JSON back: every string and property name Unicode text, whose reading throws for
-    // a lone surrogate, and every number one that Python reads exactly or finitely.
-    private static bool Writable(JsonElement root)
-    {
-        var pending = new Stack<JsonElement>([root]);
-        try
-        {
-            while (pending.TryPop(out var item))
-            {
-                if (item.ValueKind == JsonValueKind.String) _ = item.GetString();
-                else if (item.ValueKind == JsonValueKind.Number && !Finite(item.GetRawText())) return false;
-                else if (item.ValueKind == JsonValueKind.Array)
-                    foreach (var child in item.EnumerateArray()) pending.Push(child);
-                else if (item.ValueKind == JsonValueKind.Object)
-                    foreach (var property in item.EnumerateObject())
-                    {
-                        _ = property.Name;
-                        pending.Push(property.Value);
-                    }
-            }
-        }
-        catch (InvalidOperationException)
-        {
-            return false;
-        }
-        return true;
-    }
-
-    // CPython writes no integer of more than this many digits by default, and reads any other number as a double.
-    private const int Digits = 4300;
-
-    private static bool Finite(string number) =>
-        number.AsSpan().IndexOfAny('.', 'e', 'E') < 0
-            ? number.TrimStart('-').Length <= Digits
-            : !double.IsInfinity(double.Parse(number, CultureInfo.InvariantCulture));
 
     private static HttpResponseMessage Answer(HttpRequestMessage request, JsonElement id, JsonNode? answer)
     {
