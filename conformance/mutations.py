@@ -2543,6 +2543,7 @@ TYPESCRIPT = [
         "stopping || (stopFile !== null && existsSync(stopFile))",
         "stopping || (stopFile !== null && existsSync(stopFile) && false)",
     ),
+    ("engine.ts", "    this.starting += works.length;\n", ""),
     (
         "cli.ts",
         'if (values.get("--stop-file") === "") {',

@@ -890,6 +890,8 @@ export class Session {
   private readonly lock = new Lock();
   private readonly children: Tracked[] = [];
   private readonly members: Tracked[] = [];
+  /** Members of a gather whose bodies may already run but are not yet in members. */
+  private starting = 0;
   private readonly groups: Group[] = [];
   /** Injections whose handler continued, by attempt and rule: the index of the inject event. */
   private readonly open = new Map<string, number>();
@@ -965,7 +967,7 @@ export class Session {
    */
   spawn<T>(work: () => Promise<T>): Promise<T> {
     this.guard();
-    if (this.children.length + this.members.length >= 256) this.stop();
+    if (this.children.length + this.members.length + this.starting >= 256) this.stop();
     const promise = this.within({ ...this.context, forked: true }, () =>
       Promise.resolve().then(work),
     );
@@ -986,18 +988,26 @@ export class Session {
     if (this.context.member !== null) {
       throw this.fail(new Error("session.gather cannot run inside a member of a gather"));
     }
-    if (this.children.length + this.members.length + works.length > 256) this.stop();
+    if (this.children.length + this.members.length + this.starting + works.length > 256) this.stop();
     const group = new Group(works.length);
     this.groups.push(group);
-    const tasks = works.map((work, index) =>
-      this.within({ ...this.context, member: [group, index] }, async () => {
-        try {
-          return await work();
-        } finally {
-          group.finish(index);
-        }
-      }),
-    );
+    // A member's body runs up to its first await inside map, so its slots are reserved first, as
+    // .NET counts members before it starts them.
+    this.starting += works.length;
+    let tasks: Promise<T>[];
+    try {
+      tasks = works.map((work, index) =>
+        this.within({ ...this.context, member: [group, index] }, async () => {
+          try {
+            return await work();
+          } finally {
+            group.finish(index);
+          }
+        }),
+      );
+    } finally {
+      this.starting -= works.length;
+    }
     this.members.push(...tasks.map(track));
     const settled = await Promise.allSettled(tasks);
     if (

@@ -52,6 +52,27 @@ async function resilient(s: Session): Promise<{ [key: string]: number }> {
   return { done: 1 };
 }
 
+test("a gather's members count before their first step, so tasks they spawn stay within 256", async () => {
+  // A member's body runs up to its first await while gather starts it; its spawns
+  // must already see both members.
+  const fan =
+    (count: number) =>
+    async (s: Session): Promise<{ [key: string]: number }> => {
+      await s.gather(
+        async () => {
+          await Promise.all(Array.from({ length: count }, () => s.spawn(async () => 0)));
+        },
+        async () => {},
+      );
+      s.mark("done");
+      return { done: 1 };
+    };
+  const outcome = async (count: number): Promise<string | undefined> =>
+    (await run(plan(), fan(count), { target: "probe", operations })).results[0]?.outcome;
+  assert.equal(await outcome(254), "Passed");
+  assert.equal(await outcome(255), "Aborted");
+});
+
 test("a resilient scenario passes and its record reads back", async () => {
   const result = await run(plan(), resilient, { target: "probe", operations });
   assert.equal(result.verdict, "passed");

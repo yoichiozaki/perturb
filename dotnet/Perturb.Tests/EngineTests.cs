@@ -381,6 +381,23 @@ public sealed class EngineTests
     }
 
     [Fact]
+    public async Task AGathersMembersCountBeforeTheyStartSoForksStayWithin256()
+    {
+        async Task<string> Outcome(int count)
+        {
+            var runner = new Runner(Registry(async t =>
+            {
+                await t.GatherAsync(
+                    async ct => await Task.WhenAll(Enumerable.Range(0, count).Select(_ => t.Fork(_ => Task.CompletedTask))),
+                    _ => Task.CompletedTask);
+            }));
+            return (await runner.RunAsync(runner.Parse(Plan()))).Results[0].Outcome;
+        }
+        Assert.NotEqual("Aborted", await Outcome(254));
+        Assert.Equal("Aborted", await Outcome(255));
+    }
+
+    [Fact]
     public async Task AnArmHasAtMost256MetricsSoEveryRecordStaysReadable()
     {
         int count = 256;

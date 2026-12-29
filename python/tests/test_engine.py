@@ -813,6 +813,27 @@ def test_reader_rejects_amplifying_records_before_decoding(tmp_path):
         read_record(path)
 
 
+def test_a_gathers_members_count_before_they_start_so_spawns_stay_within_256():
+    async def zero():
+        return 0
+
+    def fan(count):
+        async def scenario(s):
+            async def first():
+                await asyncio.gather(*[s.spawn(zero) for _ in range(count)])
+
+            async def second():
+                return None
+
+            await s.gather(first, second)
+            return {"count": 0}
+
+        return scenario
+
+    assert execute(fan(254)).results[0].outcome == "Passed"
+    assert execute(fan(255)).results[0].outcome == "Aborted"
+
+
 def test_an_arm_has_at_most_256_metrics_so_every_record_stays_readable(tmp_path):
     async def scenario(s):
         return {f"m{i}": 0 for i in range(count)} | {"count": 0}
