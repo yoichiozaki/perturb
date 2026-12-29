@@ -5,11 +5,12 @@ ones: the same experiment definitions, the same records and the same verdicts,
 with no Python, .NET, server or account behind it ([ADR 0038](../docs/adr/0038-typescript-engine.md)).
 It is an ES module for Node.js 22 or later and has no runtime dependency.
 
-This is slices 1 to 4 of the [TypeScript track](../ROADMAP.md#typescript--a-third-native-engine):
+This is slices 1 to 4 and the first adapter of slice 5 of the [TypeScript track](../ROADMAP.md#typescript--a-third-native-engine):
 the experiment model, the engine, the record reader, a `perturb` command line
 with the built-in simulations and reports, facts, failure domains, semantic
-profiles, the adapter port and exploration. It is not published to npm. A
-feature of a later slice is refused with an error that says so, never ignored.
+profiles, the adapter port, exploration and model faults over `fetch`. It is
+not published to npm. A feature of a later slice is refused with an error that
+says so, never ignored.
 
 ## Install from a clone
 
@@ -19,9 +20,10 @@ npm run --prefix typescript build
 npm install <path-to-clone>/typescript    # from your own project
 ```
 
-`npm ci` installs only the TypeScript compiler and the Node.js types that the
-lock file pins, with `--ignore-scripts` so that no package runs code while it
-installs.
+`npm ci` installs only what the lock file pins for building and testing: the
+TypeScript compiler, the Node.js types and the OpenAI SDK that the adapter
+tests drive. It runs with `--ignore-scripts`, so no package runs code while
+it installs.
 
 ## Put your own agent under test
 
@@ -112,6 +114,7 @@ it.
 | `await explore(plan, scenario, { target, operations, depth, budget })` | `await explore(plan, scenario, target=..., operations=...)` | `await runner.ExploreAsync(plan, variant, depth)` |
 | `new Port(session)`, `port.call(name, action, { offers })` | `Port(session)`, `port.call(name, action, offers=...)` | `new Port(trial)`, `port.CallAsync(name, action, offers: ...)` |
 | `session.instrument(name, fn)` | `@session.instrument(name)` | `trial.CallAsync` around the call |
+| `faultFetch(session, fetch, { operation, agent, errorNote })` from `perturb-agents/fetch` | `FaultTransport(session, inner, operation=..., agent=..., error_note=...)` | `new FaultHttpHandler(trial, inner, operation, agent, errorNote)` |
 | `readExploration(path)`, `reportExploration(found, dir)` | `read_exploration`, `report_exploration` | `Exploration.Parse`, `Reports.WriteExploration` |
 | `await session.clock.sleep(ms)`, `session.clock.now` | `await session.clock.sleep(ms)`, `session.clock.now` | `await trial.Clock.SleepAsync(ms)`, `trial.Clock.Now` |
 | `session.stop()` | `session.stop()` | `trial.Stop()` |
@@ -290,6 +293,50 @@ applied)`, and `throw port.defect(error)` ends the arm as Infrastructure Error
 when the adapter finds a defect, even if the agent's framework catches it.
 `session.instrument(name, fn)` wraps an async function as a `call`.
 
+## Model faults over fetch
+
+`perturb-agents/fetch` is the port of Python's `FaultTransport` and .NET's
+`FaultHttpHandler`. `faultFetch(session, fetch, options)` wraps the `fetch` that
+reaches the model, so the OpenAI SDK for Node.js, or any client that takes a
+`fetch`, gets each fault as a real response or a real `fetch` error. Its own
+errors and retries then run, and every attempt is one call of the operation:
+
+```ts
+import OpenAI from "openai";
+import { Experiment, run } from "perturb-agents";
+import { INTERVENTIONS, faultFetch } from "perturb-agents/fetch";
+
+const plan = Experiment.parse(definition, { custom: new Set(Object.keys(INTERVENTIONS)) });
+const result = await run(
+  plan,
+  async (session) => {
+    const client = new OpenAI({ apiKey, fetch: faultFetch(session, fetch, { agent: "planner" }) });
+    const answer = await client.chat.completions.create({ model, messages });
+    return { answered: answer.choices[0]?.message.content ? 1 : 0 };
+  },
+  { target: "planner", operations: { model: "call" }, interventions: INTERVENTIONS },
+);
+```
+
+- `timeout` rejects with the `DOMException` named `TimeoutError` that `fetch`
+  rejects with. `fail` and `server_error` answer 500, `rate_limit` 429 and
+  `overloaded` 503, each with `retry-after: 0`.
+- `cut` returns the real status and headers, but the body stops after half
+  of its bytes with the `TypeError` of a closed connection.
+- `truncate`, `content_filter` and `malformed_arguments` rewrite a Chat
+  Completions or Responses result, streamed or not, as the other two SDKs do,
+  and keep the exact text of every number they do not change.
+- `prompt_filter` answers as Azure OpenAI answers a filtered prompt, without
+  sending the request.
+- A rewrite of a request that calls neither API, or of a body that is not the
+  API's result, ends the arm as Infrastructure Error. Exploration offers `cut`
+  at every request and the model kinds at every model request.
+- `errorNote` records a note when the provider itself fails.
+
+The Node.js SDK reads a whole body after its retry loop, so unlike the Python
+one it does not retry a cut body that is not streamed: the agent gets the
+`TypeError`.
+
 ## The command line
 
 The package installs a `perturb` command with six of the Python and C#
@@ -330,11 +377,13 @@ kinds with handlers and phases; declared facts; failure domains and the
 virtual clock; semantic profiles; the `committed`, `agrees`, `changed`, `max`, `min`,
 `require`, `before`, `within`, `evaluator`, `count`, `permits` and `attested` checks; `sampling`, `tolerance` and
 `confidence` with the assurance they record; the adapter port and
-`session.instrument`; exploration and its boundary; the `validate`, `run`,
-`replay`, `report`, `explore` and `verify-search` commands.
+`session.instrument`; model faults over `fetch` (`perturb-agents/fetch`);
+exploration and its boundary; the `validate`, `run`, `replay`, `report`,
+`explore` and `verify-search` commands.
 
-Not yet: the `init`, `compare`, `pool` and `semantic` commands and the
-framework adapters. The `perturb.dev/v2`
+Not yet: the `init`, `compare`, `pool` and `semantic` commands, the Model
+Context Protocol and Agent2Agent adapters, and the proposal swap of the HTTP
+adapter (`swap_subject`). The `perturb.dev/v2`
 semantic envelope is not ported: each of its cases runs as a profile
 definition. The
 [roadmap](../ROADMAP.md#typescript--a-third-native-engine) lists them by
@@ -356,8 +405,12 @@ cases and forgeries (`conformance/oracle.json`, or the file that
 the runs and forgeries of `sampling.json` with the `outage` target, and
 `facts.json`: its operators, admissions, invalid definitions, and the runs
 and forgeries of the `stock` target, and every vector of `outage.json` with
-the `reconcile` target, `profiles.json` with its 65 shared cases, and
-`boundary.json` and `explore-varied.json` for exploration.
+the `reconcile` target, `profiles.json` with its 65 shared cases,
+`boundary.json` and `explore-varied.json` for exploration, and the rewrite
+vectors (`truncate.json`, `content-filter.json`, `malformed-arguments.json`,
+`prompt-filter.json`) and `explore-model.json` for the fetch adapter, through
+the OpenAI SDK for Node.js, the package's only other development dependency;
+no source imports it.
 `python scripts/qualify.py --quick` runs them with the other SDKs' tests, and
 `python conformance/generate.py --sweep N` runs all three engines on N sampled
 cases. `conformance/fitness.py` checks this package's dependencies and import
@@ -367,4 +420,4 @@ this engine supports in the three command lines, replays each runtime's
 records and searches on another and requires the Python and TypeScript files
 to be the same bytes apart from a run's manifest, and
 `python conformance/mutations.py --part typescript` checks that the suite
-catches 108 wrong rules; both run in the CI's `compare` job.
+catches 129 wrong rules; both run in the CI's `compare` job.

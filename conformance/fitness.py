@@ -307,6 +307,9 @@ TS_LAYERS = {
     | {"semantic_refund", "semantic_policy", "semantic_authority", "semantic_proposal"},
     "targets": {"model", "engine", "obligations", "semantics"},
     "report": {"model", "engine", "obligations", "exploration"},
+    # The adapter for fetch, a subpath of the package, as Python's transport is
+    # a module of perturb.adapters: it drives the engine through its port.
+    "fetch": {"model", "engine"},
     "cli": {
         "model",
         "engine",
@@ -327,8 +330,12 @@ TS_LAYERS = {
         "semantics",
     },
 }
-# The only packages the TypeScript engine has, both to build and test it.
-TS_TOOLS = {"typescript", "@types/node"}
+# The only packages the TypeScript engine has, all to build and test it: the
+# OpenAI SDK only for the adapter tests to drive the fetch adapter, as the
+# Python and .NET adapter tests drive theirs; no source imports it.
+TS_TOOLS = {"typescript", "@types/node", "openai"}
+# The package's entry points beside its root, each a module of typescript/src.
+TS_SUBPATHS = ("fetch",)
 TS_IMPORT = re.compile(
     r"""(?:\bfrom\s*|\bimport\s*\(\s*|^\s*import\s+)["']([^"']+)["']""", re.MULTILINE
 )
@@ -365,6 +372,16 @@ def ts_problems(manifest: dict, lock: dict, sources: dict[str, str]) -> list[str
         problems.append(f"package.json must pin exactly {sorted(TS_TOOLS)}: {tools}")
     if manifest.get("private") is not True:
         problems.append("package.json must stay private until a release publishes it")
+    entries = {".": "index", **{f"./{stem}": stem for stem in TS_SUBPATHS}}
+    exports = manifest.get("exports") or {}
+    if set(exports) != set(entries) or any(
+        exports[entry]
+        != {"types": f"./dist/src/{stem}.d.ts", "default": f"./dist/src/{stem}.js"}
+        for entry, stem in entries.items()
+    ):
+        problems.append(
+            f"package.json must export exactly {sorted(entries)}: {exports}"
+        )
     hooks = {"preinstall", "install", "postinstall", "prepare", "prepublish"}
     if hooks & set(manifest.get("scripts") or {}):
         problems.append("package.json runs an install script")
@@ -478,6 +495,12 @@ def ts_surface(names: list[str]) -> dict[str, list[str]]:
     missing = sorted(set(names) - set(declared))
     assert not missing, f"index.ts exports undeclared names: {missing}"
     surface = {name: declared[name] for name in names}
+    # Each subpath's exports, under its name, as Python's show under their module.
+    for stem in TS_SUBPATHS:
+        path = built / f"{stem}.d.ts"
+        assert path.is_file(), f"Build the TypeScript engine first: {path} is missing"
+        for name, texts in ts_declarations(path.read_text(encoding="utf-8")).items():
+            surface[f"{stem}.{name}"] = texts
     assert not any(
         "@internal" in t or "latched(" in t for d in surface.values() for t in d
     )
@@ -503,6 +526,12 @@ def typescript_contract():
     assert ts_problems(manifest, hooked, sources)
     assert ts_problems(
         manifest, lock, {**sources, "index": 'export * from "./model.js";'}
+    )
+    assert ts_problems(
+        {**manifest, "exports": {**manifest["exports"], "./engine": {}}}, lock, sources
+    )
+    assert ts_problems(
+        manifest, lock, {**sources, "fetch": 'import OpenAI from "openai";'}
     )
     per_session = sources["engine"].replace(
         "export class Session {",

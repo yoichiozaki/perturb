@@ -577,8 +577,11 @@ internal static class ModelResponses
 
     private static JsonObject Delta(JsonObject choice) => choice["delta"] as JsonObject ?? new JsonObject();
 
-    // A choice's index as written, so that 0 and an absent index are one choice, as in Python.
-    private static string Index(JsonObject choice) => choice["index"]?.ToJsonString() ?? "0";
+    // A choice's index as written, so that 0 and an absent index are one choice, as in Python. An object or an array
+    // is no index the API writes, and Python cannot key a choice by it: the body is not the API's result.
+    private static string Index(JsonObject choice) => choice["index"] is JsonObject or JsonArray
+        ? throw new FormatException("a choice index is a number")
+        : choice["index"]?.ToJsonString() ?? "0";
 
     // Chat Completions chunks: the kept part of each choice's deltas, then the stop.
     private static void Chunks(List<Block> blocks, Stop stop)

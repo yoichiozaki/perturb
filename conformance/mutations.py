@@ -959,6 +959,22 @@ HTTP = [
     ),
 ]
 
+# A response the API never writes ends the arm whatever the rewrite raises: the
+# TypeError of an object where an index belongs once escaped, and the scenario
+# that caught it passed the arm. Caught by the rewrite vectors' object-index.
+REWRITE = [
+    (
+        "        except Exception as error:\n            if flight.proposal is not None:",
+        "        except ValueError as error:\n            if flight.proposal is not None:",
+    ),
+    # A custom tool call and a legacy function call are calls too.
+    (
+        '_CALLS = frozenset({"function_call", "custom_tool_call"})',
+        '_CALLS = frozenset({"function_call"})',
+    ),
+    ('            message.pop("function_call", None)\n', ""),
+]
+
 # What the MCP wire adapter reads alike in a request (#43), caught by the MCP
 # wire cases; check_dotnet holds the C# half.
 MCP = [
@@ -1066,6 +1082,7 @@ ADAPTER_CONTROLS = [
     ("adapters/a2a.py", "a2a or task_failed", A2A),
     ("adapters/mcp.py", "wire_faults_meet_mcp or a_lost_session", MCP),
     ("adapters/transport.py", "proposal", HTTP),
+    ("adapters/transport.py", "rewriting_faults", REWRITE),
     ("adapters/agent_framework.py", "harness", DRIVER),
     ("adapters/scripted.py", "harness", SCRIPTED),
     ("adapters/transport.py", "harness", MODEL_WIRING),
@@ -1280,6 +1297,24 @@ HTTP_DOTNET = [
         'foreach (var holder in call.Whole) holder["arguments"] = after;',
         'foreach (var holder in call.Whole.Take(1)) holder["arguments"] = after;',
     ),
+    # The rewrite refuses an object where a choice's index belongs, as Python
+    # cannot key it, and drops a custom tool call and a legacy function call;
+    # the rewrite vectors catch them.
+    (
+        "Adapters/ModelResponses.cs",
+        'Index(JsonObject choice) => choice["index"] is JsonObject or JsonArray\n',
+        'Index(JsonObject choice) => choice["index"] is JsonObject or JsonArray && choice.Count < 0\n',
+    ),
+    (
+        "Adapters/ModelResponses.cs",
+        'FrozenSet.Create(StringComparer.Ordinal, "function_call", "custom_tool_call");',
+        'FrozenSet.Create(StringComparer.Ordinal, "function_call");',
+    ),
+    (
+        "Adapters/ModelResponses.cs",
+        'message.Remove("function_call");',
+        "_ = message;",
+    ),
 ]
 
 
@@ -1389,10 +1424,10 @@ def _check_extensions(name, selected, controls):
 
 
 def check_http_dotnet():
-    """Each control of HTTP_DOTNET must fail the proposal tests."""
+    """Each control of HTTP_DOTNET must fail the proposal or rewrite tests."""
     _check_extensions(
         "C# HTTP adapter",
-        "FullyQualifiedName~Proposal",
+        "FullyQualifiedName~Proposal|FullyQualifiedName~RewritingFaults",
         [(f"Perturb/{file}", old, new) for file, old, new in HTTP_DOTNET],
     )
 
@@ -2824,6 +2859,115 @@ TYPESCRIPT = [
         "reader.ts",
         "    exposedCount(arms, size) !== candidate.exposed\n",
         "    exposedCount(arms, size) < 0\n",
+    ),
+    # The fetch adapter, caught by fetch.test.ts through the OpenAI SDK for
+    # Node.js and the shared rewrite vectors: the model kinds refuse another
+    # request, exploration offers them on a model call, an abort or a stop
+    # leaves an effect unknown, a cut is applied and a rewrite only when it
+    # changed the response, the notes of a real error, the cut's half and its
+    # bodiless statuses, a real error passing a rewrite, the headers a rewrite
+    # drops, the filtered prompt's status, and the rewrites' reading of an
+    # unhashable value, the stops, the tool calls and the renumbering. Which of
+    # several continued effects is applied has no control: only v1 lets two
+    # act on one request, and v1 records no exposure.
+    (
+        "fetch.ts",
+        "  if (MODEL_KINDS.has(kind) && flight.api === null) {",
+        "  if (REWRITES.has(kind) && flight.api === null) {",
+    ),
+    (
+        "fetch.ts",
+        'new Set(["cut", ...MODEL_KINDS]);',
+        'new Set(["cut", ...REWRITES]);',
+    ),
+    (
+        "fetch.ts",
+        "if (!(error instanceof ExperimentStopped) && !aborted(input, init)) this.expose(flight, false);",
+        "if (!(error instanceof ExperimentStopped)) this.expose(flight, false);",
+    ),
+    (
+        "fetch.ts",
+        "        this.expose(flight, true);",
+        "        this.expose(flight, false);",
+    ),
+    (
+        "fetch.ts",
+        "        this.expose(flight, changed);",
+        "        this.expose(flight, changed || true);",
+    ),
+    ("fetch.ts", "    if (response.status >= 400) this.noteError();\n", ""),
+    (
+        "fetch.ts",
+        "      if (!aborted(input, init)) this.noteError();",
+        "      this.noteError();",
+    ),
+    (
+        "fetch.ts",
+        "    const kept = body.slice(0, Math.floor(body.length / 2));",
+        "    const kept = body.slice(0, body.length);",
+    ),
+    (
+        "fetch.ts",
+        "    if (BODILESS.has(response.status)) throw lost();",
+        "    if (BODILESS.has(response.status) && body.length > 0) throw lost();",
+    ),
+    (
+        "fetch.ts",
+        "    if (response.status < 200 || response.status >= 300 || flight.api === null)",
+        "    if (response.status < 200 || flight.api === null)",
+    ),
+    (
+        "fetch.ts",
+        "      if (!DROPPED.has(name.toLowerCase())) headers.append(name, value);",
+        '      if (!DROPPED.has(name.toLowerCase()) || name === "content-length") headers.append(name, value);',
+    ),
+    (
+        "fetch.ts",
+        '      status: 400,\n      headers: { "content-type": "application/json" },',
+        '      status: 403,\n      headers: { "content-type": "application/json" },',
+    ),
+    (
+        "fetch.ts",
+        '  if (typeof value === "object" && value !== null && !SOURCE.isRawJSON(value)) {',
+        "  if (Array.isArray(value)) {",
+    ),
+    (
+        "fetch.ts",
+        '{ finish: "length", reason: "max_output_tokens", keep: half }',
+        '{ finish: "length", reason: "max_output_tokens", keep: () => 0 }',
+    ),
+    (
+        "fetch.ts",
+        'new Set(["function_call", "custom_tool_call"]);',
+        'new Set(["function_call"]);',
+    ),
+    ("fetch.ts", '    delete message["function_call"];\n', ""),
+    (
+        "fetch.ts",
+        "written(exact - BigInt([...dropped].filter((d) => BigInt(d) < exact).length));",
+        "written(exact);",
+    ),
+    (
+        "fetch.ts",
+        '      if (shortened) item["status"] = "incomplete";\n      }\n    } else if (block.type',
+        "      void shortened;\n      }\n    } else if (block.type",
+    ),
+    (
+        "fetch.ts",
+        '  if (kind === "cut" || REWRITES.has(kind)) {',
+        "  if (REWRITES.has(kind)) {",
+    ),
+    # The request the adapter carries keeps the caller's scope, and an inner
+    # scope keeps the request.
+    (
+        "engine.ts",
+        "  return SCOPES.run({ scopes: SCOPES.getStore()?.scopes ?? new Map(), carried: value }, work);",
+        "  return SCOPES.run({ scopes: new Map(), carried: value }, work);",
+    ),
+    (
+        "engine.ts",
+        "    return SCOPES.run({ scopes, carried: store?.carried }, work);",
+        "    return SCOPES.run({ scopes, carried: undefined }, work);",
     ),
 ]
 

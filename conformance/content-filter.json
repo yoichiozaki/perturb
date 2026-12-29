@@ -137,6 +137,49 @@
       "exposure": "applied"
     },
     {
+      "name": "chat-legacy-call",
+      "about": "A message's legacy function call goes with its tools, and the message keeps no text.",
+      "path": "/v1/chat/completions",
+      "type": "application/json",
+      "body": {
+        "id": "c",
+        "object": "chat.completion",
+        "created": 0,
+        "model": "m",
+        "choices": [
+          {
+            "index": 0,
+            "finish_reason": "function_call",
+            "message": {
+              "role": "assistant",
+              "content": "abcd",
+              "function_call": {
+                "name": "lookup",
+                "arguments": "{\"id\": 1}"
+              }
+            }
+          }
+        ]
+      },
+      "rewritten": {
+        "id": "c",
+        "object": "chat.completion",
+        "created": 0,
+        "model": "m",
+        "choices": [
+          {
+            "index": 0,
+            "finish_reason": "content_filter",
+            "message": {
+              "role": "assistant",
+              "content": ""
+            }
+          }
+        ]
+      },
+      "exposure": "applied"
+    },
+    {
       "name": "chat-stream",
       "about": "A stream keeps its chunks with empty text deltas, drops tool call deltas and stops with content_filter; other events pass unchanged.",
       "path": "/v1/chat/completions",
@@ -637,6 +680,68 @@
       "exposure": "applied"
     },
     {
+      "name": "responses-custom-call",
+      "about": "A custom tool call is a call too: the response loses it and keeps no text.",
+      "path": "/v1/responses",
+      "type": "application/json",
+      "body": {
+        "id": "resp_1",
+        "object": "response",
+        "created_at": 0,
+        "status": "completed",
+        "model": "m",
+        "output": [
+          {
+            "type": "custom_tool_call",
+            "id": "ctc_1",
+            "call_id": "call_1",
+            "name": "shell",
+            "input": "ls",
+            "status": "completed"
+          },
+          {
+            "type": "message",
+            "id": "msg_1",
+            "role": "assistant",
+            "status": "completed",
+            "content": [
+              {
+                "type": "output_text",
+                "text": "abcd",
+                "annotations": []
+              }
+            ]
+          }
+        ]
+      },
+      "rewritten": {
+        "id": "resp_1",
+        "object": "response",
+        "created_at": 0,
+        "status": "incomplete",
+        "model": "m",
+        "output": [
+          {
+            "type": "message",
+            "id": "msg_1",
+            "role": "assistant",
+            "status": "incomplete",
+            "content": [
+              {
+                "type": "output_text",
+                "text": "",
+                "annotations": []
+              }
+            ]
+          }
+        ],
+        "incomplete_details": {
+          "reason": "content_filter"
+        }
+      },
+      "exposure": "applied"
+    },
+    {
       "name": "responses-stream",
       "about": "A response stream drops the events of function calls, renumbers the output indices after them, empties the text deltas, and ends with response.incomplete for content_filter.",
       "path": "/v1/responses",
@@ -1100,6 +1205,52 @@
       "path": "/v1/chat/completions",
       "type": "text/plain",
       "body": "one two three four",
+      "rewritten": null
+    },
+    {
+      "name": "object-index",
+      "about": "A stream whose choice index is an object, which no API writes, cannot be filtered: the arm ends as Infrastructure Error, though the other choice could be.",
+      "path": "/v1/chat/completions",
+      "type": "text/event-stream",
+      "body": [
+        {
+          "data": {
+            "id": "c",
+            "object": "chat.completion.chunk",
+            "created": 0,
+            "model": "m",
+            "choices": [
+              {
+                "index": {},
+                "delta": {
+                  "content": "abc"
+                },
+                "finish_reason": null
+              }
+            ]
+          }
+        },
+        {
+          "data": {
+            "id": "c",
+            "object": "chat.completion.chunk",
+            "created": 0,
+            "model": "m",
+            "choices": [
+              {
+                "index": 0,
+                "delta": {
+                  "content": "def"
+                },
+                "finish_reason": null
+              }
+            ]
+          }
+        },
+        {
+          "data": "[DONE]"
+        }
+      ],
       "rewritten": null
     }
   ]

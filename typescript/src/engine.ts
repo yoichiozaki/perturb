@@ -767,12 +767,33 @@ interface Scope {
 }
 
 const OUTSIDE: Scope = { executing: 0, member: null, forked: false };
+
+/** Every session's scope, and what an adapter carries through its call. */
+interface Store {
+  readonly scopes: ReadonlyMap<Session, Scope>;
+  readonly carried: object | undefined;
+}
+
 /**
  * Every session's scope, in one storage for the whole process. Before Node.js 24
  * each AsyncLocalStorage ever created stays registered and slows every later
  * async step, so a storage per session made long runs quadratic.
  */
-const SCOPES = new AsyncLocalStorage<ReadonlyMap<Session, Scope>>();
+const SCOPES = new AsyncLocalStorage<Store>();
+
+/**
+ * @internal Run work with value as what the adapter carries, so that the fault
+ * handlers of the calls it makes inside find it with carried(), as Python's
+ * transport hands its handler a ContextVar.
+ */
+export function carrying<T>(value: object, work: () => T): T {
+  return SCOPES.run({ scopes: SCOPES.getStore()?.scopes ?? new Map(), carried: value }, work);
+}
+
+/** @internal What the innermost carrying passed, if any. */
+export function carried(): object | undefined {
+  return SCOPES.getStore()?.carried;
+}
 
 interface Tracked {
   readonly promise: Promise<unknown>;
@@ -889,14 +910,15 @@ export class Session {
   }
 
   private get context(): Scope {
-    return SCOPES.getStore()?.get(this) ?? OUTSIDE;
+    return SCOPES.getStore()?.scopes.get(this) ?? OUTSIDE;
   }
 
-  /** Runs work in this session's scope, keeping every other session's. */
+  /** Runs work in this session's scope, keeping every other session's and what an adapter carries. */
   private within<T>(scope: Scope, work: () => T): T {
-    const scopes = new Map(SCOPES.getStore());
+    const store = SCOPES.getStore();
+    const scopes = new Map(store?.scopes);
     scopes.set(this, scope);
-    return SCOPES.run(scopes, work);
+    return SCOPES.run({ scopes, carried: store?.carried }, work);
   }
 
   /** Aborted when the arm stops, reaches its deadline or its caller cancels it. */

@@ -1293,6 +1293,21 @@
     "explore": [
       "export declare function explore(plan: Experiment, scenario: Scenario, options: ExploreOptions): Promise<Exploration>;"
     ],
+    "fetch.FaultFetchOptions": [
+      "export interface FaultFetchOptions { readonly operation?: string; readonly agent?: string; readonly errorNote?: string; }"
+    ],
+    "fetch.Fetch": [
+      "export type Fetch = (input: string | URL | Request, init?: RequestInit) => Promise<Response>;"
+    ],
+    "fetch.INTERVENTIONS": [
+      "export declare const INTERVENTIONS: Readonly<Record<string, Intervention>>;"
+    ],
+    "fetch.STATUS": [
+      "export declare const STATUS: Readonly<Record<string, number>>;"
+    ],
+    "fetch.faultFetch": [
+      "export declare function faultFetch(session: Session, inner: Fetch, options?: FaultFetchOptions): Fetch;"
+    ],
     "fingerprint": [
       "export declare function fingerprint(content: string): string;"
     ],

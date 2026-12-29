@@ -290,6 +290,41 @@ that names the TypeScript track of the roadmap.
   `boundary.json`, an exploration of independent trials or of a profile, and
   a search record that claims either.
 
+## Slice 5a: model faults over fetch
+
+- **Adapter.** `src/fetch.ts`, the package subpath `perturb-agents/fetch`,
+  ports `transport.py` without the proposal swap: `faultFetch(session, inner,
+  options)` returns a `fetch` for any client that takes one, `INTERVENTIONS`
+  holds the eight kinds with their phases, and `STATUS` the failing statuses.
+  Each Python adapter module has its own `INTERVENTIONS`, so each TypeScript
+  adapter is a subpath, not an export of the root.
+- **The request in flight.** Python hands its handlers the request through a
+  ContextVar and C# through an AsyncLocal. A second AsyncLocalStorage would
+  bring back the Node.js 22 slowdown that slice 1's fitness rule forbids, so
+  the engine's one storage now carries, beside every session's scope, the
+  object an adapter passes to the internal `carrying`. Handlers read it with
+  `carried()`. `carrying` keeps the caller's scopes, so a request made in a
+  gather member is that member's call.
+- **JSON as Python reads it.** The rewrites parse with the source text that
+  Node.js 22 gives `JSON.parse`'s reviver and keep every number that is not a
+  safe integer as `JSON.rawJSON`, so `1.0` and integers beyond 2^53 are
+  written back as received. Keys compare as Python's dict compares them: 1,
+  1.0 and true are one key, and an object or array where Python hashes a
+  value is a body the API never writes. Text is cut by code points.
+- **What fetch changes.** fetch has already decoded the body, so `cut` keeps
+  half of the decoded bytes and a rewrite drops `content-length`,
+  `content-encoding` and `transfer-encoding`. fetch builds no response with a
+  body for 101, 103, 204, 205 or 304, so `cut` rejects those at once with the
+  closed connection's `TypeError`. `timeout` rejects with the `DOMException`
+  named `TimeoutError`. An abort of the request's own signal leaves the
+  effect's exposure unknown and is not noted, as in the other two.
+- **Tests through the real SDK.** The OpenAI SDK for Node.js, a development
+  dependency that no source imports, drives the adapter as `openai` and
+  OpenAI .NET drive the other two. The suite skips the SDK's backoff wait
+  before a retry, not the retry. The SDK reads a whole body after its retry
+  loop, so unlike the Python one it does not retry a cut body that is not
+  streamed; a test states the difference.
+
 ## Consequences
 
 - Slice 1 passes 526 tests in about 2.3 s: the 117 oracle cases and their 70
@@ -409,8 +444,40 @@ that names the TypeScript track of the roadmap.
   and for agents whose calls come in one order a two-fault set is proposed
   from one frontier only, so counting placements that fit elsewhere changes
   nothing. They are not in the gate.
+- Slice 5a adds 64 tests (1,077 in about 3.7 s). They cover:
+  - every case of the four rewrite vector files under v1 and v3alpha1;
+  - the four surfaces (Chat Completions and Responses, streamed or not) read
+    through the SDK, with its own errors and retries;
+  - notes, cancellation, `cut`, the replaced headers and the bodiless
+    statuses;
+  - the carried request's negative control and a gather's model requests;
+  - `explore-model.json`, written byte for byte.
+- A differential check found two defects in Python and C# and three vector
+  gaps. It ran Python's rewrite against TypeScript's on 4 seeds × 4,347
+  random mutations of the vector bodies.
+  - Python's transport turned only a `ValueError` into a defect, so the
+    `TypeError` of an object where a choice's index belongs escaped. The
+    scenario caught it and the arm passed.
+  - C# keyed that choice by its JSON text and rewrote the body.
+  - The new vector case `object-index` holds all three SDKs to Infrastructure
+    Error.
+  - `chat-legacy-call` and `responses-custom-call`, in `truncate.json` and
+    `content-filter.json`, pin that a legacy function call and a custom tool
+    call are dropped as tool calls. No vector had held any SDK to that.
+  - After the fixes, the check found no mismatch.
+- Twenty-one TypeScript controls join the 108 (129): 19 for the adapter and
+  2 for the carried request. Six controls cover the Python and C# fixes and
+  the new cases.
 
 ## Limits
+
+- The TypeScript HTTP adapter has no proposal swap (`swap_subject`), and the
+  Model Context Protocol and Agent2Agent adapters are not ported yet.
+- On bodies no API writes, the three SDKs still differ in ways no vector
+  pins. C# keys a choice by its JSON text, so a null index is choice 0, `1.0`
+  and `1` are two choices, and an array output type is rewritten where
+  Python and TypeScript refuse it. C# renumbers a Responses `output_index`
+  only below 2^31.
 
 - `conformance/compare.py` covers TypeScript only for the commands its
   engine supports; pools and comparisons are compared between Python and C#

@@ -300,3 +300,67 @@ node typescript/dist/src/cli.js verify-search out/explore/explore.json
 ```
 
 **Next acceptance test.** The TypeScript client for the OpenAI-compatible HTTP API, over `fetch`, writes `explore-model.json` byte for byte and rewrites every case of `truncate.json`, `content-filter.json`, `malformed-arguments.json` and `prompt-filter.json` as the other two do, and a mutated rewrite fails the TypeScript suite.
+
+## Slice 5a: model faults over fetch
+
+**Decisions.**
+- `src/fetch.ts` ports `transport.py` without the proposal swap. It is the package subpath `perturb-agents/fetch`, because each Python adapter module has its own `INTERVENTIONS`; the MCP and A2A adapters will be subpaths too. `conformance/fitness.py` declares the layer (`fetch` imports `model` and `engine`), requires the package to export exactly the root and its subpaths, and adds the subpath's declarations to `api.json` with a `fetch.` prefix, as Python's carry their module. The snapshot gained five declarations and changed nothing else.
+- The request in flight travels in the engine's one `AsyncLocalStorage`, beside the sessions' scopes, through the internal `carrying` and `carried`. A second storage would bring back the Node.js 22 slowdown that fitness forbids. `carrying` keeps the caller's scopes, so a request made in a gather member is that member's call.
+- JSON is read as Python reads it. Numbers that are not safe integers keep their text through `JSON.rawJSON`. Keys compare as a Python dict's do (1, 1.0 and true are one key). Where Python hashes a value, an object or an array is an unreadable body. Text is cut by code points.
+- The tests drive the OpenAI SDK for Node.js 7.80.0, the newest release at least seven days old, as `openai` and OpenAI .NET drive the other two. It is a development dependency with no dependencies of its own, installed with `--ignore-scripts`, and no source imports it (`TS_TOOLS`).
+- The suite replaces the SDK's default retry backoff with zero, which affects only how long it waits: the SDK still decides whether and how often to retry. Injected statuses already carry `retry-after-ms: 0`. A timeout has no headers, so the SDK waited 0.5 s and more per retry. The fetch suite takes 1.3 s instead of 15 s, which keeps the mutation gate's cost per mutant at that of the other suites.
+
+**Real SDK paths and fixtures that ran.**
+- TypeScript, OpenAI SDK for Node.js 7.80.0 over `faultFetch` with a scripted inner `fetch` (no network):
+  - `chat.completions.create` and `responses.create`, streamed and not, with `truncate`, `content_filter` and `malformed_arguments`;
+  - the SDK's own errors and retries for `rate_limit`, `overloaded` and `timeout`;
+  - `prompt_filter` on both APIs;
+  - a cut whole body and a cut stream;
+  - two requests from gather members;
+  - the streamed agent of `conformance/explore-model.json`, explored and written byte for byte.
+- TypeScript, the adapter's `fetch` called directly: every case of `truncate.json`, `content-filter.json` and `malformed-arguments.json` under v1 and v3alpha1, `prompt-filter.json`, number preservation, replaced headers, a bodiless status, notes, cancellation and the carried request's negative control.
+- Python: `test_rewriting_faults_change_each_response_as_the_conformance_files_say` (32 cases) through `FaultTransport` over `httpx2.MockTransport`, without the `openai` SDK.
+- C#: `RewritingFaultsChangeEachResponseAsTheConformanceFilesSay` (32 rows) through `HttpClient` over `FaultHttpHandler` and a scripted handler, without OpenAI .NET.
+- Neither the Python nor the .NET SDK-driven adapter suites ran locally; CI's adapter jobs run them.
+
+**Measured.** On the i7-12700K workstation, Node.js 22.23.2:
+- `node --test`: 1,077 tests in 3.7 s, 64 more than slice 4a; the fetch suite alone takes 1.3 s.
+- Differential check of Python's `_rewritten` against TypeScript's `rewritten` on random mutations of the vector bodies, under every rewriting kind:
+  - the first run found 6 Python crashes and 1 TypeScript divergence;
+  - after the fixes, 4 seeds × 4,347 jobs gave 0 mismatches.
+- TypeScript fetch controls, serially, on the fetch suite. In the first round 13 of 20 were caught: 4 did not compile, 3 survived. In the second round all caught, apart from one equivalent control, which was dropped. The two controls of the carried request were caught too.
+- `qualify.py --quick`: passed in 95 s.
+
+**Found while porting.**
+- Python's `FaultTransport` turned only a `ValueError` from a rewrite into a defect. A streamed chat chunk whose choice index is an object made `_rewritten` raise `TypeError: unhashable type: 'dict'`, which escaped. The scenario caught it and the arm passed, though the fault never acted: six of the differential's random bodies. Any error of a rewrite now ends the arm as Infrastructure Error.
+- C# keyed that choice by its JSON text and rewrote the body. `Index` now refuses an object or array index.
+- `object-index` in `truncate.json` and `content-filter.json` holds all three SDKs to Infrastructure Error. With either fix reverted, the case fails: Python's treatment passed, and C# failed 1 of 27 rows.
+- TypeScript first wrote a Responses `output_index` beyond 2^53 rounded. It now renumbers with `BigInt` and writes the exact integer, as Python does.
+- Three controls survived because no test pinned the behaviour, in any SDK for two of them:
+  - no vector had a legacy `function_call` in a Chat Completions message or a `custom_tool_call` in a Responses output, so none held an SDK to dropping them. `chat-legacy-call` and `responses-custom-call` now do, in both files, with Python's rewrite checked against the contract's words and then against the C# and TypeScript results;
+  - no TypeScript test checked that a cut is recorded applied, so the streamed cut test now runs under v3alpha1 and requires it.
+- Dropping the caller's scopes in `carrying` passed the suite. A test now makes two model requests from gather members and requires both to be recorded as gather calls.
+
+**Negative controls.**
+- Twenty-one TypeScript controls, 129 in all.
+  - Adapter: `prompt_filter` accepted on a request that calls no model API, exploration not offering `prompt_filter`, an abort or a stop reported as not applied rather than unknown, a cut reported as not applied, an unchanged rewrite reported as applied, a real error status not noted, an aborted request noted, a cut keeping the whole body, a bodiless status not refused, a real error rewritten, `content-length` kept, the filtered prompt's status changed, an object accepted where Python hashes, `truncate` keeping no text, a custom tool call or a legacy function call kept, `output_index` not renumbered, a shortened item not marked incomplete, and `cut` failing the call instead of continuing to the response.
+  - Engine: `carrying` dropping the caller's scopes, and `within` dropping the carried request.
+- Python, three controls run on the rewrite vectors: a rewrite's `TypeError` let escape, `custom_tool_call` not a call, and a legacy function call kept. C#, three controls in the HTTP gate, whose filter now also selects the rewrite theory: the object index accepted, `custom_tool_call` not a call, and a legacy function call kept.
+- One candidate is equivalent and not in the gate: which of several continued effects on one request is reported applied. Only v1 lets two act on one request, and v1 records no exposure; v3alpha1 refuses the definition.
+
+**Open risks.**
+- On bodies no API writes, the three SDKs still differ in ways no vector pins. C# keys a choice by its JSON text: a null index is choice 0, `1.0` and `1` are two choices, and an array output type or an object `content_index` is rewritten where Python and TypeScript refuse it. C# renumbers an `output_index` only below 2^31. TypeScript equals Python on all of them.
+- The Node.js SDK reads a whole body after its retry loop, so a cut body that is not streamed reaches the agent as a `TypeError` where the Python SDK retries. The adapter behaves the same in both; the SDKs differ, and a test states it.
+- The proposal swap and the MCP and A2A adapters are not ported.
+
+**Commands.**
+
+```powershell
+npm run --prefix typescript build
+node --test --test-reporter=spec typescript/dist/test/fetch.test.js
+$env:PYTHONPATH='python'; .\.venv-agents\Scripts\python -m pytest integrations/agents/test_adapters.py -q -p no:cacheprovider -k rewriting_faults
+dotnet test dotnet\Perturb.Extensions.AI.Tests --filter "FullyQualifiedName~RewritingFaultsChangeEachResponseAsTheConformanceFilesSay"
+.\.venv\Scripts\python scripts\qualify.py --quick
+```
+
+**Next acceptance test.** The TypeScript Model Context Protocol wire adapter, over `fetch`, meets every case of `mcp-wire.json` as the other two do, a client of the official TypeScript MCP SDK cannot run a write twice after `session_lost`, and a mutated wire rule fails the TypeScript suite.

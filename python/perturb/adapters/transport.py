@@ -422,8 +422,9 @@ class FaultTransport(Generic[Req, Resp]):
                 raise self._port.defect(
                     RuntimeError("Invalid proposal fixture")
                 ) from None
-            if not isinstance(error, ValueError):
-                raise
+            # A body that is not the API's result ends the arm, whatever it
+            # raises: a ValueError, or the TypeError of an object where the API
+            # writes an index, which no dict can key.
             raise self._port.defect(
                 RuntimeError(
                     f"Fault kind {flight.effect!r} cannot rewrite this response: "
