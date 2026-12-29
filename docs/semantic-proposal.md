@@ -129,7 +129,7 @@ v1 `malformed_arguments` and discovery offers do not enable this profile.
 
 The same host also runs a `perturb.dev/v3alpha1` definition that names the
 profile, so its decisions get statistics, JUnit, pools and comparisons
-([API](api.md#a-semantic-profile-as-an-ordinary-run),
+([API](guide/facts.md#a-semantic-profile-as-an-ordinary-run),
 [ADR 0028](adr/0028-semantic-profiles.md)). Parse the definition with the
 custom kind registered, run it with the same interventions, and give
 `ProposalSwap` a tape over the arm instead: `Tape(session)` in Python,

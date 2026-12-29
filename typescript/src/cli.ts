@@ -609,7 +609,8 @@ async function main(argv: readonly string[]): Promise<number> {
   let prog = `perturb ${command}`;
   try {
     if (!COMMANDS.includes(command)) {
-      throw new UsageError(`invalid choice: '${command}'`);
+      prog = "perturb";
+      throw new UsageError(`argument command: invalid choice: '${command}' (choose from ${COMMANDS.join(", ")})`);
     }
     if (command === "semantic") {
       const [action, ...tail] = rest;

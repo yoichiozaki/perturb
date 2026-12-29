@@ -4,8 +4,8 @@
 production code builds, states business rules over the agent's environment,
 explores faults and reports grouped findings that reproduce as regression
 tests. It is built on the existing engine, exploration and definitions; no
-rule of the contract changes, and every definition it writes is a version 3
-experiment that the CLI runs as before.
+rule of the contract changes, and every definition it writes is a
+`perturb.dev/v1` definition, which `reproduce` runs again as a regression test.
 
 ## Context
 

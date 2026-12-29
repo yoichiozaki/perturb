@@ -3,10 +3,9 @@
  *
  * The TypeScript engine implements the language-neutral contract in
  * spec/contract.md for perturb.dev/v1 and perturb.dev/v3alpha1 definitions
- * (and reads perturb.dev/v1alpha1 records). Facts, semantic profiles and
- * failure domains are refused with a clear error until a later slice adds
- * them (ROADMAP.md, TypeScript track): refusing what it cannot verify keeps
- * every accepted definition and record exact.
+ * (and reads perturb.dev/v1alpha1 records), facts, semantic profiles and
+ * failure domains included. It refuses what it cannot verify with a clear
+ * error, so every accepted definition and record is exact.
  */
 
 import { createHash } from "node:crypto";
@@ -16,7 +15,7 @@ export const VERSION = "perturb.dev/v1";
 export const LEGACY = "perturb.dev/v1alpha1";
 /** Opt-in evidence contract for 2.0: every injection and commit names its call. */
 export const V3 = "perturb.dev/v3alpha1";
-export const SDK_VERSION = "0.1.0";
+export const SDK_VERSION = "1.0.0-preview";
 export const DEADLINE_MS = 300000;
 /** The most virtual milliseconds an arm's clock reaches (ADR 0030). */
 export const CLOCK_LIMIT = 86_400_000;

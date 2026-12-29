@@ -28,6 +28,19 @@ def careless_model(turn: Turn) -> ToolCall | str:
     return _model(turn, careful=False)
 
 
+def fallback_model(turn: Turn) -> ToolCall | str:
+    """A careless model that changes its arguments when it retries: after a
+    change to Unlimited that seemed to fail, it asks for Plus."""
+    if (
+        turn.last is not None
+        and turn.last[0] == "change_plan"
+        and failed(turn.last[1])
+        and turn.called("change_plan") < 2
+    ):
+        return ToolCall("change_plan", {"customer_id": CUSTOMER, "plan": "plus"})
+    return _model(turn, careful=False)
+
+
 def _model(turn: Turn, careful: bool) -> ToolCall | str:
     customer = {"customer_id": CUSTOMER}
     if turn.last is None:

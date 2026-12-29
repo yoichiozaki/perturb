@@ -11,7 +11,6 @@ shards together run each mutation once.
 """
 
 import argparse
-import json
 import os
 import shutil
 import subprocess
@@ -166,31 +165,45 @@ SHARED = [
 ]
 
 
-def _oracle_tests():
-    """The C# tests check_dotnet selects: 805 written by hand (5 of them
-    A2AWireTests, 5 McpWireTests, 41 HarnessTests, 13 SearchComparisonTests,
-    2 EscapeTests, 13 ClaimTests and 5 ArgumentTests, and 17 StatisticsTests
-    rows of Python floats) or read from the other vector files, such as the 32
-    cases of claims.json, the 41 of arguments.json and the 15 of rule-ids.json,
-    plus 9 SimLedgerTests, A2AWireTests'
-    case per A2A request, McpWireTests' case per MCP request, and ScriptTests'
-    record per case, refusal per forgery and refund golden trace. dotnet test
-    --list-tests shows a theory whose rows xUnit cannot serialize as one test,
-    so count the rows of a trx file instead."""
-    cases = json.loads((ROOT / "conformance/oracle.json").read_bytes())["cases"]
-    a2a = json.loads((ROOT / "conformance/a2a-wire.json").read_bytes())["cases"]
-    mcp = json.loads((ROOT / "conformance/mcp-wire.json").read_bytes())["cases"]
-    return (
-        814
-        + len(a2a)
-        + len(mcp)
-        + len(cases)
-        + sum(len(c["forgeries"]) for c in cases)
-        + 1
+# The C# tests that check_dotnet runs for each mutant of the core.
+ORACLE = "|".join(
+    f"FullyQualifiedName~{name}"
+    for name in (
+        "RefundReconcilesAnActualLostAcknowledgement",
+        "WrongPredicateFailsOnlySupportAndQueueDriftFailsOnlyPair",
+        "GlobalApprovalAndOnePostingCannotDistinguishWrongSubject",
+        "AttemptTests",
+        "PhaseTests",
+        "PortTests",
+        "BoundaryTests",
+        "FactsTests",
+        "SimLedgerTests",
+        "SamplingTests",
+        "OutageTests",
+        "ProfileTests",
+        "StatisticsTests",
+        "ScriptTests",
+        "A2AWireTests",
+        "McpWireTests",
+        "Perturb.Tests.HarnessTests",
+        "SearchComparisonTests",
+        "EscapeTests",
+        "LatchedTests",
+        "CancellationTests",
+        "ClaimTests",
+        "ArgumentTests",
     )
+)
 
 
-ORACLE_TESTS = _oracle_tests()
+def _unselected(trx, selection):
+    """The terms of a dotnet test filter (``FullyQualifiedName~X|...``) that
+    selected no test of a TRX file: a renamed class or method would otherwise
+    leave its rules without the tests that catch their mutants."""
+    methods = ET.parse(trx).findall(".//{*}UnitTest/{*}TestMethod")
+    names = [f"{m.get('className')}.{m.get('name')}" for m in methods]
+    terms = [t.removeprefix("FullyQualifiedName~") for t in selection.split("|")]
+    return [t for t in terms if not any(t in name for name in names)]
 
 
 def _failures(trx):
@@ -388,11 +401,10 @@ def check():
             "arms = candidates[n - 1].evidence",
         ),
         ("reporting.py", "_Facts(e.gather, ", "_Facts(False, "),
-        (
-            "reporting.py",
-            'raise ValueError("A candidate\'s exposures must be the ones its arms show")',
-            "pass",
-        ),
+        # Not "A candidate's exposures must be the ones its arms show": only a
+        # candidate that passed every trial is extended, so since #62 it was
+        # exposed in every trial and every fault applied in each; the replay
+        # refuses an arm that shows otherwise. The mutant is equivalent.
         # Fact checks (ADR 0026): an excess fails while the history is open and
         # names the first fact of its group; only a complete seal closes; a
         # revoke withdraws every permit; a use no permit covers is open until
@@ -1095,6 +1107,14 @@ def check():
             "cli.py",
             "key=lambda path: path.name,",
             'key=lambda path: path.name.encode("utf-16-be"),',
+        ),
+        # Python 3.11, 3.13 and later quote the choices (ADR 0049). The color and
+        # suggestions of Python 3.14 and 3.15 have no control here, because this
+        # gate runs Python 3.12; the version jobs fail without them.
+        (
+            "cli.py",
+            'choices = ", ".join(map(str, action.choices))',
+            'choices = ", ".join(map(repr, action.choices))',
         ),
         # The attach harness reproduces only the rules it states, follows the
         # identity of every environment and agent, names the call of each
@@ -2035,10 +2055,12 @@ CHAT_DOTNET = [
 ]
 
 
-def _check_extensions(name, selected, controls):
-    """Each control, a path under dotnet/ with the text to replace, must fail the
-    tests of Perturb.Extensions.AI.Tests that ``selected`` filters, in a scratch
-    copy."""
+def _check_extensions(
+    name, selected, controls, tests="dotnet/Perturb.Extensions.AI.Tests", base="dotnet"
+):
+    """Each control, a path under ``base`` with the text to replace, must fail the
+    tests of ``tests`` (by default Perturb.Extensions.AI.Tests) that ``selected``
+    filters, in a scratch copy that also holds the reference application."""
 
     @contextmanager
     def worker() -> Iterator[Callable[[Any], str]]:
@@ -2053,6 +2075,12 @@ def _check_extensions(name, selected, controls):
                 ignore=shutil.ignore_patterns("bin", "obj", "TestResults"),
             )
             shutil.copytree(ROOT / "experiments", root / "experiments")
+            for folder in ("reference/support/dotnet", "reference/support/expected"):
+                shutil.copytree(
+                    ROOT / folder,
+                    root / folder,
+                    ignore=shutil.ignore_patterns("bin", "obj", "TestResults"),
+                )
             # Perturb.csproj embeds the Python package's report pages.
             for folder, pattern in (
                 ("conformance", "*.json"),
@@ -2061,8 +2089,8 @@ def _check_extensions(name, selected, controls):
                 (root / folder).mkdir(parents=True)
                 for path in sorted((ROOT / folder).glob(pattern)):
                     shutil.copyfile(path, root / folder / path.name)
-            tests = root / "dotnet/Perturb.Extensions.AI.Tests"
-            subprocess.run(["dotnet", "restore", tests, "--locked-mode"], check=True)
+            project = root / tests
+            subprocess.run(["dotnet", "restore", project, "--locked-mode"], check=True)
 
             def verify():
                 trx = root / "controls.trx"
@@ -2071,7 +2099,7 @@ def _check_extensions(name, selected, controls):
                     [
                         "dotnet",
                         "test",
-                        tests,
+                        project,
                         "--no-restore",
                         "-c",
                         "Release",
@@ -2094,10 +2122,12 @@ def _check_extensions(name, selected, controls):
                 code,
                 _failures(root / "controls.trx"),
             )
+            unselected = _unselected(root / "controls.trx", selected)
+            assert not unselected, unselected
 
             def trial(case):
                 file, old, new = case
-                path = root / "dotnet" / file
+                path = root / base / file
                 content = path.read_text(encoding="utf-8")
                 assert content.count(old) == 1, old
                 path.write_text(content.replace(old, new), encoding="utf-8")
@@ -2144,6 +2174,160 @@ def check_chat_dotnet():
         "C# chat wiring",
         "FullyQualifiedName~Perturb.Extensions.AI.Tests.HarnessTests",
         CHAT_DOTNET,
+    )
+
+
+# Reference application A (#65): a request changes the plan once whatever plan
+# its retry names, a request gets one ticket, and the desk records its answer
+# and hands a failed request to a person before it promises a follow-up.
+# Caught by the reference tests of each language.
+REFERENCE_PYTHON = [
+    (
+        "telco_support/agent.py",
+        'key = f"{conversation}/{request}/{customer_id}"',
+        'key = f"{conversation}/{request}/{customer_id}/{plan}"',
+    ),
+    (
+        "telco_support/agent.py",
+        "    bound = _request.set(request_id)\n",
+        '    bound = _request.set("")\n',
+    ),
+    (
+        "telco_support/agent.py",
+        '                desk.crm.hand_off(request_id, "the agent failed", desk.conversation)\n',
+        "",
+    ),
+    (
+        "telco_support/agent.py",
+        "    desk.crm.answer(request_id, answer, desk.conversation)\n",
+        "",
+    ),
+    (
+        "telco_support/crm.py",
+        "            if planned != plan:\n",
+        "            if False:\n",
+    ),
+    (
+        "telco_support/crm.py",
+        "        if any(t[0] == request for t in self.tickets):\n            return\n",
+        "",
+    ),
+    (
+        "telco_support/crm.py",
+        'if e.action == "answered" and e.detail == promise',
+        'if e.action == "answered" and e.detail != promise',
+    ),
+]
+REFERENCE_DOTNET = [
+    (
+        "TelcoSupport/SupportAgent.cs",
+        'key = $"{conversation}/{request}/{customer_id}";',
+        'key = $"{conversation}/{request}/{customer_id}/{plan}";',
+    ),
+    ("TelcoSupport/SupportAgent.cs", "        Request.Value = id;\n", ""),
+    (
+        "TelcoSupport/SupportAgent.cs",
+        '                    desk.Crm.HandOff(id, "the agent failed", desk.Conversation);\n',
+        "",
+    ),
+    (
+        "TelcoSupport/SupportAgent.cs",
+        "        desk.Crm.Answer(id, answer, desk.Conversation);\n",
+        "",
+    ),
+    (
+        "TelcoSupport/Crm.cs",
+        "            if (made.Plan != plan)\n",
+        "            if (false)\n",
+    ),
+    (
+        "TelcoSupport/Crm.cs",
+        "        if (Tickets.Any(t => t.Request == request)) return;\n",
+        "",
+    ),
+    (
+        "TelcoSupport/Crm.cs",
+        'e.Action == "answered" && e.Detail == promise',
+        'e.Action == "answered" && e.Detail != promise',
+    ),
+]
+REFERENCE_TESTS = "one_change_per_key or whatever_its_retry_names or promised_follow_up"
+
+
+def check_reference_python(python):
+    """Each control of REFERENCE_PYTHON must fail the reference application's
+    tests that REFERENCE_TESTS selects, run by ``python``, an interpreter with
+    the agents' locked stack, on a scratch copy of the application."""
+
+    def caught(result):
+        return result.returncode == 1 and b" failed" in result.stdout
+
+    @contextmanager
+    def worker() -> Iterator[Callable[[Any], str]]:
+        with TemporaryDirectory() as scratch:
+            root = Path(scratch).resolve()
+            for folder in ("python", "expected"):
+                shutil.copytree(
+                    ROOT / "reference/support" / folder,
+                    root / folder,
+                    ignore=shutil.ignore_patterns("__pycache__"),
+                )
+            shutil.copy(ROOT / "conformance/loopback.py", root)
+            paths = [root / "python", root / "python/tests", root, ROOT / "python"]
+            env = {**os.environ, "PYTHONPATH": os.pathsep.join(map(str, paths))}
+
+            def verify(*options):
+                return subprocess.run(
+                    [
+                        python,
+                        "-B",
+                        "-m",
+                        "pytest",
+                        "-q",
+                        *PYTEST,
+                        "--rootdir",
+                        str(root / "python"),
+                        str(root / "python/tests"),
+                        "-k",
+                        REFERENCE_TESTS,
+                        *options,
+                    ],
+                    cwd=root,
+                    env=env,
+                    capture_output=True,
+                    timeout=300,
+                )
+
+            baseline = verify()
+            assert baseline.returncode == 0, baseline.stdout
+
+            def trial(case):
+                file, old, new = case
+                path = root / "python" / file
+                content = path.read_text(encoding="utf-8")
+                assert content.count(old) == 1, old
+                path.write_text(content.replace(old, new), encoding="utf-8")
+                result = _caught(verify, caught)
+                assert caught(result), (old, result.stdout)
+                path.write_text(content, encoding="utf-8")
+                return old
+
+            yield trial
+
+    _mutate("Python reference application", REFERENCE_PYTHON, worker)
+
+
+def check_reference_dotnet():
+    """Each control of REFERENCE_DOTNET must fail the C# reference tests that
+    match REFERENCE_TESTS."""
+    _check_extensions(
+        "C# reference application",
+        "FullyQualifiedName~TheCrmTakesOneChangePerKey"
+        "|FullyQualifiedName~ARequestChangesThePlanOnceWhateverItsRetryNames"
+        "|FullyQualifiedName~APromisedFollowUpHasATicket",
+        REFERENCE_DOTNET,
+        tests="reference/support/dotnet/TelcoSupport.Tests",
+        base="reference/support/dotnet",
     )
 
 
@@ -2299,11 +2483,7 @@ def check_dotnet():
             "new CallFacts(e.Gather == true,",
             "new CallFacts(false,",
         ),
-        (
-            "ExplorationReader.cs",
-            'throw new FormatException("A candidate\'s exposures must be the ones its arms show.");',
-            "{ }",
-        ),
+        # Not the arms' exposures, which are equivalent as in the Python cases.
         # Fact checks (ADR 0026), as in the Python cases.
         (
             "Obligations.cs",
@@ -3426,6 +3606,12 @@ def check_dotnet():
             'if (command == "--version")',
             'if (command == "--versions")',
         ),
+        # The messages of an invalid choice (ADR 0049).
+        (
+            "../Perturb.Cli/Program.cs",
+            '(choose from {string.Join(", ", Names)})',
+            '(choose from {string.Join(",", Names)})',
+        ),
         (
             "../Perturb.Cli/Program.cs",
             'Directory.GetFiles(source, "*.json")',
@@ -3778,7 +3964,7 @@ def check_dotnet():
                         "-c",
                         "Release",
                         "--filter",
-                        "FullyQualifiedName~RefundReconcilesAnActualLostAcknowledgement|FullyQualifiedName~WrongPredicateFailsOnlySupportAndQueueDriftFailsOnlyPair|FullyQualifiedName~GlobalApprovalAndOnePostingCannotDistinguishWrongSubject|FullyQualifiedName~AttemptTests|FullyQualifiedName~PhaseTests|FullyQualifiedName~PortTests|FullyQualifiedName~BoundaryTests|FullyQualifiedName~FactsTests|FullyQualifiedName~SimLedgerTests|FullyQualifiedName~SamplingTests|FullyQualifiedName~OutageTests|FullyQualifiedName~ProfileTests|FullyQualifiedName~StatisticsTests|FullyQualifiedName~ScriptTests|FullyQualifiedName~A2AWireTests|FullyQualifiedName~McpWireTests|FullyQualifiedName~Perturb.Tests.HarnessTests|FullyQualifiedName~SearchComparisonTests|FullyQualifiedName~EscapeTests|FullyQualifiedName~LatchedTests|FullyQualifiedName~CancellationTests|FullyQualifiedName~ClaimTests|FullyQualifiedName~ArgumentTests",
+                        ORACLE,
                         "--logger",
                         "trx;LogFileName=oracle.trx",
                         "--results-directory",
@@ -3789,14 +3975,18 @@ def check_dotnet():
                 )
                 assert trx.exists(), (process.stdout, process.stderr)
                 results = ET.parse(trx).findall(".//{*}UnitTestResult")
-                assert len(results) == ORACLE_TESTS, (len(results), ORACLE_TESTS)
                 return process.returncode, [r.get("outcome") for r in results]
 
-            code, outcomes = verify(timeout=600)
-            assert (code, outcomes) == (0, ["Passed"] * ORACLE_TESTS), (
+            # The unchanged tree states how many tests the filter selects, and
+            # every term of the filter must select one; each mutant must then
+            # run as many.
+            code, baseline = verify(timeout=600)
+            assert code == 0 and baseline and set(baseline) == {"Passed"}, (
                 code,
                 _failures(root / "oracle.trx"),
             )
+            unselected = _unselected(root / "oracle.trx", ORACLE)
+            assert not unselected, unselected
 
             def trial(case):
                 file, old, new = case
@@ -3805,7 +3995,8 @@ def check_dotnet():
                 assert content.count(old) == 1, old
                 path.write_text(content.replace(old, new), encoding="utf-8")
                 code, outcomes = verify()
-                assert code == 1 and "Failed" in outcomes, (old, code, outcomes)
+                assert len(outcomes) == len(baseline), (old, len(outcomes))
+                assert code == 1 and "Failed" in outcomes, (old, code)
                 path.write_text(content, encoding="utf-8")
                 return old
 
@@ -3850,7 +4041,7 @@ TYPESCRIPT = [
     ),
     ("model.ts", "if (!Number.isSafeInteger(integral))", "if (false)"),
     (
-        "report.ts",
+        "model.ts",
         '${digits.slice(exponent + 1) || "0"}',
         "${digits.slice(exponent + 1)}",
     ),
@@ -4267,8 +4458,8 @@ TYPESCRIPT = [
     ),
     (
         "exploration.ts",
-        "candidates.length + search.superset + budget + stopped,",
-        "candidates.length + search.superset + stopped,",
+        "candidates.length + search.superset + budget + stopped + size,",
+        "candidates.length + search.superset + stopped + size,",
     ),
     (
         "exploration.ts",
@@ -4357,11 +4548,11 @@ TYPESCRIPT = [
         "    fact.committed = commits.has(e.seq);",
         "    fact.committed = commits.has(e.seq) || true;",
     ),
-    (
-        "reader.ts",
-        "    exposedCount(arms, size) !== candidate.exposed\n",
-        "    exposedCount(arms, size) < 0\n",
-    ),
+    # Not the exposed count of an extended candidate's arms: it is equivalent,
+    # as in the Python cases. 252 consistent forgeries of three deep searches'
+    # extended candidates (exposed, applied, passed and missed) are refused
+    # without it, as treatments that disagree with the verdict or exceed the
+    # exposed ones.
     # The fetch adapter, caught by fetch.test.ts through the OpenAI SDK for
     # Node.js and the shared rewrite vectors: the model kinds refuse another
     # request, exploration offers them on a model call, an abort or a stop
@@ -6038,17 +6229,23 @@ TYPESCRIPT = [
         "const sides = args.before === null ? [records] : [records, args.before];",
         "const sides = [records];",
     ),
+    # An unknown command is the top-level parser's invalid choice (ADR 0049).
+    (
+        "cli.ts",
+        '      prog = "perturb";\n      throw new UsageError(`argument command:',
+        "      throw new UsageError(`argument command:",
+    ),
     # `--` as argparse reads it: it joins the run of positional arguments it is in,
     # only the first is dropped, and leftovers name the top-level parser.
     (
         "cli.ts",
-        "chunk.push(arg, ...args.slice(i + 1));",
-        "chunks.push([...args.slice(i + 1)]);",
+        "chunk.push([i, arg], ...args.slice(i + 1).map((rest, k): [number, string] => [i + 1 + k, rest]));",
+        "chunks.push(args.slice(i + 1).map((rest, k): [number, string] => [i + 1 + k, rest]));",
     ),
     (
         "cli.ts",
         "chunk.filter((_, n) => n !== separator.at);",
-        'chunk.filter((value, n) => n !== separator.at && value !== "--");',
+        'chunk.filter(([, text], n) => n !== separator.at && text !== "--");',
     ),
     (
         "cli.ts",
@@ -6202,7 +6399,7 @@ TYPESCRIPT = [
         "    return this.events.length * 0;\n",
     ),
     (
-        "report.ts",
+        "model.ts",
         'x > 0 ? "Infinity" : "-Infinity";',
         'x > 0 ? "-Infinity" : "Infinity";',
     ),

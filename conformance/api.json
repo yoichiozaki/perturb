@@ -1386,7 +1386,7 @@
       "export interface RunOptions { readonly target: string; readonly operations: ReadonlyMap<string, Capability> | Readonly<Record<string, Capability>>; readonly variant?: string; readonly stop?: () => boolean; readonly evaluators?: ReadonlyMap<string, Evaluator> | Readonly<Record<string, Evaluator>>; readonly interventions?: ReadonlyMap<string, Intervention> | Readonly<Record<string, Intervention>>; readonly manifest?: Readonly<Record<string, string>>; readonly signal?: AbortSignal; }"
     ],
     "SDK_VERSION": [
-      "export declare const SDK_VERSION = \"0.1.0\";"
+      "export declare const SDK_VERSION = \"1.0.0-preview\";"
     ],
     "Sampling": [
       "export type Sampling = \"scripted\" | \"independent\";"

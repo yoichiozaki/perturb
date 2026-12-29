@@ -82,7 +82,7 @@ You can build every part of Perturb from tools you probably have: a mock library
 
 **What makes it hard.** The reply reads the same for one refund and for two ([`test_a_hand_written_lost_reply_finds_it`](../samples/diy/test_diy.py)). An assertion on a fake store is code per test, and nothing stops it from reading state the agent can write.
 
-**Perturb.** Checks are data: `max` and `min` over metrics measured from the system of record, `require`, `before` and `within` over marks, `changed` and `agrees` between two observations, `committed` against the record's own commits, `count` and `permits` over facts the host reports from inside the operation, and semantic profiles for replies that must agree with the facts ([contract](../spec/contract.md), [facts and obligations](api.md#obligations-over-facts)). A reader recomputes every decision from the record.
+**Perturb.** Checks are data: `max` and `min` over metrics measured from the system of record, `require`, `before` and `within` over marks, `changed` and `agrees` between two observations, `committed` against the record's own commits, `count` and `permits` over facts the host reports from inside the operation, and semantic profiles for replies that must agree with the facts ([contract](../spec/contract.md), [facts and obligations](guide/facts.md#obligations-over-facts)). A reader recomputes every decision from the record.
 
 **Gain.** Use an evaluation tool for answer quality and Perturb for the effect. They answer different questions.
 
@@ -98,7 +98,7 @@ You can build every part of Perturb from tools you probably have: a mock library
 
 **What makes it hard.** Someone has to list every call and every fault that can act on it. A random rate rarely hits the one call that matters, and when it does, the failure has to be reproduced and kept.
 
-**Perturb.** `perturb explore` runs the definition once, then tries `fail`, `timeout`, `response_loss` (on writes that committed), `defer` inside gathers, the kinds each adapter offers and the definition's own faults at every call. It combines them up to a depth, breadth first, within a budget, and writes each finding as a definition that reproduces it ([Explore faults](api.md#explore-faults)). On the DIY desk it found the lost refund reply and also a failed order lookup that nobody asked for. The written finding fails on the broken desk and passes on the fixed one ([`test_exploration_finds_faults_nobody_wrote_a_test_for`](../samples/diy/test_diy.py)). A `perturb.dev/v3alpha1` search states what it covered and what it skipped, by reason, and `verify-search` re-derives those counts ([What a search covered](api.md#what-a-search-covered)).
+**Perturb.** `perturb explore` runs the definition once, then tries `fail`, `timeout`, `response_loss` (on writes that committed), `defer` inside gathers, the kinds each adapter offers and the definition's own faults at every call. It combines them up to a depth, breadth first, within a budget, and writes each finding as a definition that reproduces it ([Explore faults](guide/explore.md)). On the DIY desk it found the lost refund reply and also a failed order lookup that nobody asked for. The written finding fails on the broken desk and passes on the fixed one ([`test_exploration_finds_faults_nobody_wrote_a_test_for`](../samples/diy/test_diy.py)). A `perturb.dev/v3alpha1` search states what it covered and what it skipped, by reason, and `verify-search` re-derives those counts ([What a search covered](guide/explore.md#what-a-search-covered)).
 
 **Gain.** A failure found once becomes a regression test without anyone writing it, and a search says what it did not try.
 
@@ -110,7 +110,7 @@ You can build every part of Perturb from tools you probably have: a mock library
 
 **What makes it hard.** Deciding that a failure is "the same" as a known one is a judgment each team writes again. A list edited by hand is an allow-list for regressions, and a finding that stopped appearing is easy to call fixed when the call simply did not run.
 
-**Perturb.** `perturb compare-search BASE AFTER` compares two verified searches of the same definition and fails only on a fault set that did not violate before. A known finding is persisting and does not fail the gate. A finding is fixed only when the same fault set ran and passed, and unresolved otherwise. It writes `changes.json` and a JUnit `changes.xml` ([Compare two searches in a pull request](api.md#compare-two-searches-in-a-pull-request), [ADR 0039](adr/0039-search-comparison.md)). Both inputs are verified first, so an edited baseline is refused.
+**Perturb.** `perturb compare-search BASE AFTER` compares two verified searches of the same definition and fails only on a fault set that did not violate before. A known finding is persisting and does not fail the gate. A finding is fixed only when the same fault set ran and passed, and unresolved otherwise. It writes `changes.json` and a JUnit `changes.xml` ([Compare two searches in a pull request](guide/explore.md#compare-two-searches-in-a-pull-request), [ADR 0039](adr/0039-search-comparison.md)). Both inputs are verified first, so an inconsistently edited baseline is refused; protect the file by review.
 
 **Gain.** A pull-request gate that a team can turn on while known findings remain, with a mechanical meaning of "new".
 
@@ -123,7 +123,7 @@ You can build every part of Perturb from tools you probably have: a mock library
 - Patching the SDK method [skips its retry loop](https://docs.python.org/3/library/unittest.mock.html#where-to-patch).
 - Patching the transport works only if it is the transport the SDK uses. OpenAI Python v3 [defaults to HTTPX2](https://github.com/openai/openai-python/blob/v3.76.1/httpx2.md#L1-L5). [pytest-httpx 1.0](https://github.com/Colin-b/pytest_httpx/releases/tag/1.0.0) supports it, while RESPX documents HTTPX; we did not verify RESPX with HTTPX2.
 
-**Perturb.** The HTTP adapters wrap the transport: `perturb.adapters.transport` for httpx and httpx2 in Python, `FaultHttpHandler` in .NET and `faultFetch` in TypeScript. The MCP and A2A adapters fault the wire under the protocol SDK, and the tool adapters fault the tool the framework calls ([integrations](integrations.md)). [SDK retry defaults](api.md#sdk-retry-defaults) shows how to make one experiment mean the same thing when the SDKs retry differently.
+**Perturb.** The HTTP adapters wrap the transport: `perturb.adapters.transport` for httpx and httpx2 in Python, `FaultHttpHandler` in .NET and `faultFetch` in TypeScript. The MCP and A2A adapters fault the wire under the protocol SDK, and the tool adapters fault the tool the framework calls ([integrations](integrations.md)). [SDK retry defaults](guide/model-http.md#sdk-retry-defaults) shows how to make one experiment mean the same thing when the SDKs retry differently.
 
 ## A run you can trust and repeat
 
@@ -145,7 +145,7 @@ You can build every part of Perturb from tools you probably have: a mock library
 
 **Build it yourself.** A loop and a counter, then a decision about how many trials are enough.
 
-**Perturb.** Every run reports the treatment failure rate with a 95% Wilson interval. `compare` adds Newcombe's interval and a paired McNemar test, and `pool` combines runs with different seeds. A `perturb.dev/v3alpha1` definition can declare `"sampling": "independent"` and a tolerance, so a run too small to rule that rate out is incomplete rather than passed ([measurement](measurement.md), [A pass states the failure rate it rules out](api.md#a-pass-states-the-failure-rate-it-rules-out)).
+**Perturb.** Every run reports the treatment failure rate with a 95% Wilson interval. `compare` adds Newcombe's interval and a paired McNemar test, and `pool` combines runs with different seeds. A `perturb.dev/v3alpha1` definition can declare `"sampling": "independent"` and a tolerance, so a run too small to rule that rate out is incomplete rather than passed ([measurement](measurement.md), [A pass states the failure rate it rules out](guide/measure.md#a-pass-states-the-failure-rate-it-rules-out)).
 
 ## Time
 
@@ -156,7 +156,7 @@ You can build every part of Perturb from tools you probably have: a mock library
 - [`FakeTimeProvider`](https://learn.microsoft.com/en-us/dotnet/core/extensions/timeprovider-testing) moves only code that takes a `TimeProvider`.
 - [Jest](https://jestjs.io/docs/timer-mocks) and [Vitest](https://vitest.dev/guide/mocking/timers) fake timers control timers only.
 
-**Perturb.** A `perturb.dev/v3alpha1` outage takes down the operations of a failure domain until a mark, a number of calls or a virtual duration, and `session.clock` moves virtual time through `delay` and the host's own waits ([Outages in virtual time](api.md#outages-in-virtual-time)). It has the same limit as the tools above: timers inside vendor SDKs still run in real time. Route waits through the clock and turn off SDK retries inside a domain ([limits](known-limitations.md#what-a-result-can-and-cannot-show)).
+**Perturb.** A `perturb.dev/v3alpha1` outage takes down the operations of a failure domain until a mark, a number of calls or a virtual duration, and `session.clock` moves virtual time through `delay` and the host's own waits ([Outages in virtual time](guide/time.md)). It has the same limit as the tools above: timers inside vendor SDKs still run in real time. Route waits through the clock and turn off SDK retries inside a domain ([limits](known-limitations.md#what-a-result-can-and-cannot-show)).
 
 ## Python, C# and TypeScript
 
