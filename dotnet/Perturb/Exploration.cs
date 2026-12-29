@@ -88,6 +88,12 @@ public sealed partial record Exploration(Experiment Design, string Variant, int 
     /// <summary>The searched space in <see cref="Experiment.V3"/>; null in v1.</summary>
     public Boundary? Boundary { get; init; }
 
+    /// <summary>
+    /// The rows of the definition's run, with their errors, in memory only; a <see cref="Experiment.V3"/> record keeps
+    /// them in <see cref="Boundary"/>, and a search read from a file has none.
+    /// </summary>
+    public IReadOnlyList<Result> Baseline { get; init; } = [];
+
     /// <summary>The most faults one candidate combines, as a definition holds at most 16.</summary>
     public const int MaxDepth = 16;
     /// <summary>The most candidates one exploration runs.</summary>
@@ -553,13 +559,15 @@ public sealed partial class Runner
             }
         }
         bool over = candidates.Count >= budget;
+        var rows = baseline.Select(a => a.Row).ToArray().AsReadOnly();
         return new Exploration(experiment, variant, depth, budget, control, candidates.AsReadOnly(), complete,
             varied.AsReadOnly())
         {
             Boundary = experiment.ApiVersion == Experiment.V3
-                ? BoundaryOf(kinds, [.. baseline.Select(a => a.Row)], extended, calls, candidates,
+                ? BoundaryOf(kinds, rows, extended, calls, candidates,
                     search, varied.Count, over ? pending : 0, over ? 0 : pending)
                 : null,
+            Baseline = rows,
         };
 
         async Task<(Run Result, Arm[] Arms)> RunArmsAsync(Experiment design)

@@ -80,17 +80,7 @@ public sealed class HarnessResult
                 lines.AddRange(Narrative.Steps(row, name).Select((s, i) => $"    {i + 1}. {s}"));
             if (row.Outcome != "Failed" || row.Issues.Contains("unhandled"))
                 lines.Add($"    issues: {string.Join(", ", row.Issues)}");
-            // An agent's exception can hold customer data; the harness's own errors are about the test, so they are
-            // worth reading. An injected fault has one name in both SDKs.
-            if (row.Error is { } error)
-                lines.Add(error switch
-                {
-                    HarnessException => $"    error: {error.Message}",
-                    InjectedFault => "    error: injected fault",
-                    AggregateException a when a.Flatten().InnerExceptions is { Count: > 0 } leaves
-                        && leaves.All(e => e is InjectedFault) => "    error: injected fault",
-                    _ => $"    error: {error.GetType().Name}",
-                });
+            if (row.Error is { } error) lines.Add($"    error: {Narrative.Error(error)}");
         }
         return string.Join("\n", lines);
     }
@@ -119,14 +109,18 @@ public sealed class HarnessAssertionException(string message) : Exception(messag
 /// </summary>
 public sealed class Search
 {
+    // How many of a failing control's last steps a summary shows.
+    private const int LastSteps = 8;
     private readonly string name;
     private readonly bool goals;
+    private readonly IReadOnlyList<Rule> rules;
     private string? written;
 
     internal Search(string name, IReadOnlyList<Rule> rules, IReadOnlyList<Stage> stages, string? skipped = null)
     {
         if (stages.Count == 0) throw new ArgumentException("A search has at least one stage.", nameof(stages));
         this.name = name;
+        this.rules = [.. rules];
         goals = rules.Any(r => r.Goal);
         Stages = [.. stages];
         Skipped = skipped;
@@ -223,6 +217,7 @@ public sealed class Search
         if (Control != "passed")
         {
             lines.Add($"{name} {e.Variant}: the agent did not pass without faults ({Control}), so no fault was explored.");
+            lines.AddRange(FailedControl());
             return string.Join("\n", lines);
         }
         int count = Findings.Count, groups = Groups.Count;
@@ -289,6 +284,34 @@ public sealed class Search
     public void AssertPassed()
     {
         if (!Passed) throw new HarnessAssertionException(Summary());
+    }
+
+    // Why the first control that did not pass failed: the rules it broke, its last steps and its exception, which only
+    // this text shows.
+    private List<string> FailedControl()
+    {
+        foreach (var stage in Stages)
+        {
+            var e = stage.Exploration;
+            var row = e.Baseline.FirstOrDefault(r => r.Arm == "control" && r.Outcome != "Passed");
+            if (row is null) continue;
+            List<string> lines = [$"  trial {row.Trial} control: {row.Outcome}"];
+            foreach (var v in Narrative.Violations(row, e.Design, rules))
+                lines.Add($"    broke: {v.Rule} (expected {v.Expected}, actual {v.Actual})");
+            var steps = Narrative.Steps(row, name);
+            if (steps.Count > 0)
+            {
+                lines.Add("    Last steps observed:");
+                int first = Math.Max(0, steps.Count - LastSteps);
+                lines.AddRange(steps.Skip(first).Select((s, i) => $"      {first + i + 1}. {s}"));
+            }
+            if (row.Outcome != "Failed" || row.Issues.Contains("unhandled"))
+                lines.Add($"    issues: {string.Join(", ", row.Issues)}");
+            if (row.Error is { } error) lines.Add($"    error: {Narrative.Described(error)}");
+            lines.Add("  Run the prompt without faults to debug it.");
+            return lines;
+        }
+        return [];
     }
 
     /// <summary>
@@ -359,6 +382,24 @@ internal static class Narrative
     public static string Fault(Fault fault) =>
         $"{fault.Kind} on {(fault.Invocation is { } n ? $"{fault.Operation} #{n}" : fault.Operation)}";
 
+    // An agent's exception can hold customer data; the harness's own errors are about the test, so they are worth
+    // reading. An injected fault has one name in both SDKs.
+    public static string Error(Exception error) => error switch
+    {
+        HarnessException => error.Message,
+        InjectedFault => "injected fault",
+        AggregateException a when a.Flatten().InnerExceptions is { Count: > 0 } leaves
+            && leaves.All(e => e is InjectedFault) => "injected fault",
+        _ => error.GetType().Name,
+    };
+
+    /// <summary>An exception with its message, for a summary only, never a file.</summary>
+    public static string Described(Exception error)
+    {
+        string text = Error(error);
+        return text != error.GetType().Name || string.IsNullOrEmpty(error.Message) ? text : $"{text}: {error.Message}";
+    }
+
     public static IReadOnlyList<Violation> Violations(Result row, Experiment design, IReadOnlyList<Rule> rules)
     {
         List<Violation> found = [];
@@ -366,6 +407,13 @@ internal static class Narrative
         {
             if (!issue.StartsWith("check-", StringComparison.Ordinal)) continue;
             var check = design.Checks[int.Parse(issue[6..], System.Globalization.CultureInfo.InvariantCulture) - 1];
+            if (check is { Kind: "require", Event: Harness.Answered })
+            {
+                var answer = new Violation(Harness.Answer, "an answer", row.Error is { } error
+                    ? $"the request handler raised {error.GetType().Name}" : "no answer");
+                if (!found.Contains(answer)) found.Add(answer);
+                continue;
+            }
             string key = check.Metric ?? (check.Name ?? "")[Math.Min(Rule.GoalPrefix.Length, (check.Name ?? "").Length)..];
             var rule = rules.FirstOrDefault(r => r.Id == key);
             if (rule is null)
@@ -407,6 +455,8 @@ internal static class Narrative
                     steps.Add($"Perturb: {last?.Name ?? "a call"} {does}");
                     break;
                 case "mark" or "note":
+                    // The harness's own mark of an answer is not the agent's step.
+                    if (e is { Kind: "mark", Name: Harness.Answered } && who.Length == 0) break;
                     steps.Add($"{who}{e.Kind} {e.Name}");
                     break;
             }

@@ -230,6 +230,7 @@ public sealed partial class Runner
                     Facts = trial.Observed
                 };
                 result = await EvaluateAsync(experiment, observation, control, token).ConfigureAwait(false);
+                result = result with { Error = result.Error ?? trial.Cause };
             }
         }
         // Only the caller's cancellation cancels the run; any other cancellation is an ordinary error of the arm.

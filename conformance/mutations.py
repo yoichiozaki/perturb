@@ -167,8 +167,8 @@ SHARED = [
 
 
 def _oracle_tests():
-    """The C# tests check_dotnet selects: 604 written by hand (5 of them
-    A2AWireTests, 5 McpWireTests, 28 HarnessTests, 7 SearchComparisonTests
+    """The C# tests check_dotnet selects: 609 written by hand (5 of them
+    A2AWireTests, 5 McpWireTests, 33 HarnessTests, 7 SearchComparisonTests
     and 2 EscapeTests) or read from the other
     vector files, plus A2AWireTests' case per A2A request, McpWireTests' case per
     MCP request, and ScriptTests' record per case, refusal per forgery and refund
@@ -178,7 +178,7 @@ def _oracle_tests():
     a2a = json.loads((ROOT / "conformance/a2a-wire.json").read_bytes())["cases"]
     mcp = json.loads((ROOT / "conformance/mcp-wire.json").read_bytes())["cases"]
     return (
-        604
+        609
         + len(a2a)
         + len(mcp)
         + len(cases)
@@ -768,6 +768,28 @@ def check():
             "if session._escaped(error):",
             "if isinstance(error, Injected):",
         ),
+        # A request that ends in the agent's own exception gets no answer, a
+        # finding with the exception's type; the harness's mark is not a step,
+        # and a failing control says why, with the message in the summary only
+        # (#49).
+        (
+            "harness.py",
+            "        if self.answers:\n            # A request that ends",
+            "        if not self.answers:\n            # A request that ends",
+        ),
+        ("harness.py", "                    session._cause = error\n", ""),
+        (
+            "engine.py",
+            "error if error is not None else session._cause,",
+            "error,",
+        ),
+        ("harness.py", "            lines += self._failed_control()\n", ""),
+        (
+            "harness.py",
+            'if event.kind == "mark" and event.name == _ANSWERED and not who:',
+            'if event.kind == "mark" and event.name == _ANSWERED and who:',
+        ),
+        ("harness.py", '    return f"{text}: {message}"', "    return text"),
         *(python for _, python, _ in SHARED),
     ]
     tests = [
@@ -2419,6 +2441,39 @@ def check_dotnet():
             "catch (Exception error) when (trial.Escaped(error))",
             "catch (Exception error) when (error is InjectedFault)",
         ),
+        # A request that ends in the agent's own exception gets no answer, as in
+        # check's Python half (#49).
+        (
+            "Harness.cs",
+            "if (options.Answers) checks.Add(",
+            "if (!options.Answers) checks.Add(",
+        ),
+        ("Harness.cs", "trial.Cause = error;", "trial.Cause = error.InnerException;"),
+        (
+            "Harness.cs",
+            "if (answered && harness.options.Answers) trial.Mark(",
+            "if ((answered || harness.options.Answers) && harness.options.Answers) trial.Mark(",
+        ),
+        (
+            "Runner.cs",
+            "result = result with { Error = result.Error ?? trial.Cause };",
+            "result = result with { Error = result.Error };",
+        ),
+        (
+            "HarnessReports.cs",
+            "lines.AddRange(FailedControl());",
+            "lines.AddRange(FailedControl().Take(0));",
+        ),
+        (
+            "HarnessReports.cs",
+            'if (e is { Kind: "mark", Name: Harness.Answered } && who.Length == 0) break;',
+            'if (e is { Kind: "mark", Name: Harness.Answered } && who.Length < 0) break;',
+        ),
+        (
+            "HarnessReports.cs",
+            ' ? text : $"{text}: {error.Message}";',
+            " ? text : text;",
+        ),
         (
             "HarnessReports.cs",
             "&& leaves.All(e => e is InjectedFault) =>",
@@ -2652,6 +2707,12 @@ TYPESCRIPT = [
         "exploration.ts",
         "if (keys(options.interventions).length > MAX_KINDS) {",
         "if (keys(options.interventions).length > MAX_KINDS + 1) {",
+    ),
+    # The definition's rows stay in memory with the search (#49).
+    (
+        "exploration.ts",
+        "complete, varied, boundary, baseline);",
+        "complete, varied, boundary, baseline.slice(1));",
     ),
     ("model.ts", "    for (const kind of [...custom].sort()) label(kind);\n", ""),
     (

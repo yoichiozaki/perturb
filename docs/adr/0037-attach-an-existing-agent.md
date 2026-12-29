@@ -126,3 +126,24 @@ can read that finding.
   achieve is an invariant.
 - Grouping is a reading aid, not a diagnosis: two findings in one group may
   have different causes.
+
+## Amendment: a request gets an answer (#49)
+
+The harness first noted a request handler's own exception as `agent_error`
+and judged only the environment, so an agent that crashed after a fault, or a
+framework that gave up on a failed model call, passed. A crash is now a
+finding by default: the harness marks `answered` when `send` returns, every
+definition it writes requires that mark, and a failed `require` reads as "The
+request gets an answer" with "the request handler raised <type>". The rule is
+a check of the definition rather than a host evaluator, so the CLI and any
+reader recompute it from the record. `answers=False` (`Answers = false`)
+drops the check for a handler that raises by design; the exception then stays
+a note, as before. A search whose control fails names the broken rules, the
+last eight steps and the exception with its message, which the summary alone
+shows: exception text can hold customer data, so records never contain it.
+`Exploration.baseline` keeps the definition's rows in memory for that, in all
+three runtimes. Through Agent Framework and Microsoft.Extensions.AI an
+exploration now also reports the model faults that end a request in the
+framework's exception, a group of its own after the tool findings. Reference
+application A's summaries do not change, because its host catches the
+provider's errors.

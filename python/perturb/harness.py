@@ -58,6 +58,11 @@ _GOAL = "goal."
 # What a reproduction's replaced reads return; a stale fixture shapes it.
 _STALE = "stale"
 _NOTE = "agent_error"
+# The mark of a request that got an answer, and the rule that requires it.
+_ANSWERED = "answered"
+_ANSWER = "The request gets an answer"
+# How many of a failing control's last steps a summary shows.
+_LAST_STEPS = 8
 _LABEL = re.compile(r"[A-Za-z][A-Za-z0-9_.-]{0,63}")
 
 
@@ -617,6 +622,7 @@ class Search:
                 f"{self._name} {e.variant}: the agent did not pass without faults "
                 f"({self.control}), so no fault was explored."
             )
+            lines += self._failed_control()
             return "\n".join(lines)
         count = len(self.findings)
         groups = len(self.groups)
@@ -704,6 +710,37 @@ class Search:
             )
         return "\n".join(lines)
 
+    def _failed_control(self) -> list[str]:
+        """Why the first control that did not pass failed: the rules it broke,
+        its last steps and its exception, which only this text shows."""
+        for stage in self.stages:
+            e = stage.exploration
+            row = next(
+                (r for r in e.baseline if r.arm == "control" and r.outcome != "Passed"),
+                None,
+            )
+            if row is None:
+                continue
+            lines = [f"  trial {row.trial} control: {row.outcome}"]
+            for v in _violations(row, e.design, self._rules):
+                lines.append(
+                    f"    broke: {v.rule} (expected {v.expected}, actual {v.actual})"
+                )
+            steps = _steps(row, self._name)
+            if steps:
+                lines.append("    Last steps observed:")
+                first = max(0, len(steps) - _LAST_STEPS)
+                lines += [
+                    f"      {n}. {s}" for n, s in enumerate(steps[first:], first + 1)
+                ]
+            if row.outcome != "Failed" or "unhandled" in row.issues:
+                lines.append(f"    issues: {', '.join(row.issues)}")
+            if row.error is not None:
+                lines.append(f"    error: {_described(row.error)}")
+            lines.append("  Run the prompt without faults to debug it.")
+            return lines
+        return []
+
     def assert_passed(self) -> None:
         if not self.passed:
             raise AssertionError(self.summary())
@@ -756,6 +793,7 @@ class Harness(Generic[E, A]):
         seed: int = 0,
         max_calls: int = 64,
         deadline_ms: int = 300_000,
+        answers: bool = True,
     ) -> None:
         self.name = label(name)
         self.framework = framework
@@ -771,6 +809,7 @@ class Harness(Generic[E, A]):
         self.seed = seed
         self.max_calls = max_calls
         self.deadline_ms = deadline_ms
+        self.answers = answers
         self.rules: list[Rule] = []
         self._capabilities: Capabilities | None = None
         self._interventions: dict[str, Intervention] = {}
@@ -1044,6 +1083,10 @@ class Harness(Generic[E, A]):
         if not faults:
             raise ValueError("Give at least one fault")
         checks = tuple(c for rule in self.rules for c in rule.checks())
+        if self.answers:
+            # A request that ends in an exception is a failure of the agent,
+            # whatever it left behind; any reader recomputes it from the mark.
+            checks += (Check("require", event=_ANSWERED),)
         return Experiment(
             name=self.name,
             target=self.name,
@@ -1099,8 +1142,14 @@ class Harness(Generic[E, A]):
                     if session._escaped(error):
                         raise
                     # The agent's own failure, such as a model error it gave up
-                    # on, is its behavior: the rules judge what it left behind.
+                    # on, is its behavior: the rules judge what it left behind,
+                    # and the request got no answer. The exception stays in
+                    # memory as the row's error.
                     session.note(_NOTE, agent=self.name)
+                    session._cause = error
+                else:
+                    if self.answers:
+                        session.mark(_ANSWERED, agent=self.name)
                 metrics: dict[str, int] = {}
                 for rule in self.rules:
                     value = rule.metric(await _value(rule.measure(environment)))
@@ -1161,6 +1210,7 @@ def attach(
     seed: int = 0,
     max_calls: int = 64,
     deadline_ms: int = 300_000,
+    answers: bool = True,
 ) -> Harness[E, A]:
     """Attach Perturb to an existing agent.
 
@@ -1174,7 +1224,9 @@ def attach(
     ``stale`` gives a read the stale answer it returns under a ``replace``
     fault. Every other tool is an opaque call. An environment may be a context
     manager, or have ``aclose`` or ``close``; the harness closes it after each
-    arm."""
+    arm. With ``answers``, the default, every arm must also satisfy "The
+    request gets an answer": ``send`` returns rather than raises; turn it off
+    for a handler that may raise by design."""
     return Harness(
         agent,
         environment=environment,
@@ -1190,6 +1242,7 @@ def attach(
         seed=seed,
         max_calls=max_calls,
         deadline_ms=deadline_ms,
+        answers=answers,
     )
 
 
@@ -1218,6 +1271,15 @@ def _error(error: BaseException) -> str:
     return type(error).__name__
 
 
+def _described(error: BaseException) -> str:
+    """An exception with its message, for a summary only, never a file."""
+    text = _error(error)
+    message = str(error)
+    if text != type(error).__name__ or not message:
+        return text
+    return f"{text}: {message}"
+
+
 def _signals(error: BaseException) -> bool:
     if isinstance(error, BaseExceptionGroup):
         return all(_signals(e) for e in error.exceptions)
@@ -1232,6 +1294,14 @@ def _violations(
         if not issue.startswith("check-"):
             continue
         check = design.checks[int(issue[6:]) - 1]
+        if check.kind == "require" and check.event == _ANSWERED:
+            actual = (
+                "no answer"
+                if row.error is None
+                else f"the request handler raised {type(row.error).__name__}"
+            )
+            found.append(Violation(_ANSWER, "an answer", actual))
+            continue
         key = check.metric or (check.name or "")[len(_GOAL) :]
         rule = next((r for r in rules if r.id == key), None)
         if rule is None:
@@ -1292,6 +1362,9 @@ def _steps(row: Trial, agent: str) -> tuple[str, ...]:
             does = _DOES.get(event.name, f"was hit by {event.name}")
             steps.append(f"Perturb: {target} {does}")
         elif event.kind in ("mark", "note"):
+            # The harness's own mark of an answer is not the agent's step.
+            if event.kind == "mark" and event.name == _ANSWERED and not who:
+                continue
             steps.append(f"{who}{event.kind} {event.name}")
     return tuple(steps)
 

@@ -139,8 +139,9 @@ class Trial:
     issues: tuple[str, ...]
     metrics: dict[str, int]
     events: tuple[Event, ...]
-    # The exception behind an Infrastructure Error or an unhandled fault, for the
-    # calling test only. Records never contain it: its text can hold customer data.
+    # The exception behind an Infrastructure Error or an unhandled fault, or the
+    # one an attached agent's request handler raised, for the calling test
+    # only. Records never contain it: its text can hold customer data.
     error: BaseException | None = field(default=None, compare=False, repr=False)
     # perturb.dev/v3alpha1 with declared facts (ADR 0026): what the host
     # reported, and one decision for each fact check. A row that ended without
@@ -742,6 +743,9 @@ class Session:
         # Every signal this arm raised, by identity: only these may escape as
         # an unhandled fault (R-OUT-6).
         self._signals: list[Injected] = []
+        # What an attached agent's request handler raised, for the row's error
+        # in memory only: the harness records the failure as a missing answer.
+        self._cause: BaseException | None = None
         # Facts about each call, by the seq of its call event, for exploration.
         self._facts: dict[int, _Facts] = {}
         # Facts the host reported about its system of record (ADR 0026).
@@ -1756,7 +1760,7 @@ async def _run(
                     issues,
                     metrics,
                     events,
-                    error,
+                    error if error is not None else session._cause,
                     reported if decisive else (),
                     decided if decisive else (),
                 )

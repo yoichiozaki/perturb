@@ -94,6 +94,9 @@ public sealed class HarnessTests
 
         protected Task<object?> CallAsync(string name, Dictionary<string, object?> arguments,
             CancellationToken cancellationToken) => tools[name](arguments, cancellationToken);
+
+        public Task<object?> LookupAsync(CancellationToken cancellationToken) =>
+            CallAsync("lookup", new() { ["order"] = "o-1" }, cancellationToken);
     }
 
     public sealed class Brittle : Clerk
@@ -130,6 +133,32 @@ public sealed class HarnessTests
         }
     }
 
+    /// <summary>An agent that turns the fault into its own exception.</summary>
+    public sealed class Crashing : Clerk
+    {
+        internal Crashing(IReadOnlyDictionary<string, ToolFunction> tools, bool retries, Func<Task>? think = null)
+            : base(tools, retries, think)
+        {
+        }
+
+        protected override async Task QuietlyAsync(string name, Dictionary<string, object?> arguments,
+            CancellationToken cancellationToken)
+        {
+            try
+            {
+                await CallAsync(name, arguments, cancellationToken);
+            }
+            catch (InjectedFault error)
+            {
+                throw new AgentCrashedException($"{name} failed", error);
+            }
+        }
+    }
+
+    public sealed class AgentCrashedException(string message, Exception inner) : Exception(message, inner);
+
+    private const string Answer = "The request gets an answer";
+
     private static Task Send(Clerk clerk, string prompt, CancellationToken cancellationToken) =>
         clerk.RunAsync(prompt, cancellationToken);
 
@@ -137,7 +166,8 @@ public sealed class HarnessTests
         new Dictionary<string, Func<Shop, object?>> { ["charge"] = env => env.Charges.Count };
 
     private static Harness<Shop, Clerk> Build(bool retries = true, bool seam = false, bool brittle = false,
-        IReadOnlyCollection<string>? calls = null, string name = "shop", bool goal = true, bool grouped = false)
+        IReadOnlyCollection<string>? calls = null, string name = "shop", bool goal = true, bool grouped = false,
+        bool crashing = false, bool answers = true)
     {
         Clerk Agent(Shop env, Wiring<Shop> wiring)
         {
@@ -156,7 +186,8 @@ public sealed class HarnessTests
             }
             var tools = Toolbox(env, wiring);
             return brittle ? new Brittle(tools, retries, think)
-                : grouped ? new Grouped(tools, retries, think) : new Clerk(tools, retries, think);
+                : grouped ? new Grouped(tools, retries, think)
+                : crashing ? new Crashing(tools, retries, think) : new Clerk(tools, retries, think);
         }
 
         var harness = Harness.Attach<Shop, Clerk>(Agent, () => new Shop(), Send, new HarnessOptions<Shop>
@@ -165,6 +196,7 @@ public sealed class HarnessTests
             Reads = ["lookup"],
             Commits = Probe,
             Calls = calls ?? [],
+            Answers = answers,
         });
         harness.Invariant(Charged, env => env.Charges.Count, atMost: 1);
         if (goal) harness.Goal("The order is charged", env => env.Charges.Count >= 1);
@@ -256,6 +288,8 @@ public sealed class HarnessTests
         Assert.Equal("response_loss on charge #1", finding.Trigger);
         Assert.Equal("2", finding.Violations[0].Actual);
         Assert.Contains("charge committed", finding.Steps);
+        // The harness's own mark of an answer is not one of the agent's steps.
+        Assert.Equal("notify called", finding.Steps[^1]);
         // Every arm and the discovery closed their environment.
         int arms = found.Stages.Sum(s => s.Exploration.Candidates.Sum(c => c.Evidence.Count));
         Assert.True(Volatile.Read(ref Shop.Closed) - before > arms);
@@ -385,6 +419,96 @@ public sealed class HarnessTests
         var found = await Build(retries: false, grouped: true).ExploreAsync("o-1");
         Assert.Equal(["A fault on lookup escaped the agent", "A fault on notify escaped the agent"],
             found.Groups.Select(g => g.Title));
+    }
+
+    [Theory]
+    [InlineData("brittle")]
+    [InlineData("grouped")]
+    [InlineData("crashing")]
+    public async Task ACrashIsAFindingHoweverItIsWrapped(string agent)
+    {
+        Harness<Shop, Clerk> Make() => Build(retries: false, brittle: agent == "brittle", grouped: agent == "grouped",
+            crashing: agent == "crashing");
+        var found = await Make().ExploreAsync("o-1");
+        Assert.Equal("violation", found.Verdict);
+        Assert.Equal(["lookup", "notify"], found.Groups.Select(g => g.Operation));
+        if (agent == "crashing")
+        {
+            Assert.All(found.Groups, g => Assert.Equal([Answer], g.Rules));
+            var violation = Assert.Single(found.Groups[0].Findings[0].Violations);
+            Assert.Equal(("an answer", "the request handler raised AgentCrashedException"),
+                (violation.Expected, violation.Actual));
+            Assert.Contains($"Group 1: {Answer}, after a fault on lookup", found.Summary());
+        }
+        else
+        {
+            Assert.All(found.Groups, g => Assert.True(g.Unhandled));
+        }
+        var result = await Make().RunAsync("o-1", [new Fault("lookup", "fail")]);
+        Assert.Equal("violation", result.Verdict);
+        if (agent == "crashing")
+        {
+            Assert.Contains($"    broke: {Answer} (expected an answer, actual the request handler raised " +
+                "AgentCrashedException)", result.Summary());
+            Assert.Contains("    error: AgentCrashedException", result.Summary());
+        }
+    }
+
+    [Fact]
+    public async Task WithoutAnswersAnAgentThatThrowsIsJudgedByItsRules()
+    {
+        var found = await Build(retries: false, crashing: true, answers: false).ExploreAsync("o-1");
+        Assert.Equal("passed", found.Verdict);
+        Assert.Contains("Perturb found no finding", found.Summary());
+        Assert.All(found.Stages.SelectMany(s => s.Exploration.Design.Checks), c => Assert.NotEqual("require", c.Kind));
+    }
+
+    [Fact]
+    public async Task AFailingControlNamesTheBrokenRuleOrTheException()
+    {
+        Harness<Shop, Clerk> Make(Func<Shop, Wiring<Shop>, Clerk> factory,
+            Func<Clerk, string, CancellationToken, Task> send)
+        {
+            var harness = Harness.Attach(factory, () => new Shop(), send,
+                new HarnessOptions<Shop> { Reads = ["lookup"], Commits = Probe });
+            harness.Invariant(Charged, env => env.Charges.Count, atMost: 1);
+            harness.Goal("The order is charged", env => env.Charges.Count >= 1);
+            return harness;
+        }
+
+        var idle = await Make((env, wiring) =>
+        {
+            Toolbox(env, wiring);
+            return new Clerk(new Dictionary<string, ToolFunction>(), retries: false);
+        }, (_, _, _) => Task.CompletedTask).ExploreAsync("o-1");
+        Assert.Equal("violation", idle.Control);
+        Assert.Contains("  trial 1 control: Failed\n    broke: The order is charged (expected holds, actual broken)\n",
+            idle.Summary());
+        var crashed = await Make((env, wiring) => new Clerk(Toolbox(env, wiring), retries: false),
+            async (clerk, _, token) =>
+            {
+                await clerk.LookupAsync(token);
+                throw new HttpRequestException("cannot reach the CRM at startup");
+            }).ExploreAsync("o-1");
+        string summary = crashed.Summary();
+        Assert.Contains($"    broke: {Answer} (expected an answer, actual the request handler raised " +
+            "HttpRequestException)", summary);
+        Assert.Contains("    Last steps observed:\n      1. lookup called\n", summary);
+        Assert.Contains("    error: HttpRequestException: cannot reach the CRM at startup", summary);
+        Assert.Contains("  Run the prompt without faults to debug it.", summary);
+        // The message is in the summary only, never in a file.
+        string folder = Folder();
+        try
+        {
+            crashed.Write(folder);
+            var written = Directory.GetFiles(folder, "*", SearchOption.AllDirectories);
+            Assert.NotEmpty(written);
+            Assert.DoesNotContain(written, p => File.ReadAllText(p).Contains("cannot reach", StringComparison.Ordinal));
+        }
+        finally
+        {
+            Directory.Delete(folder, recursive: true);
+        }
     }
 
     [Fact]

@@ -356,6 +356,12 @@ public sealed class HarnessOptions<TEnv>
     public int MaxCalls { get; init; } = 64;
 
     public int DeadlineMs { get; init; } = 300_000;
+
+    /// <summary>
+    /// Whether every arm must also satisfy "The request gets an answer": the request handler returns rather than
+    /// throws. Turn it off for a handler that may throw by design.
+    /// </summary>
+    public bool Answers { get; init; } = true;
 }
 
 /// <summary>Attach Perturb to an existing agent.</summary>
@@ -363,6 +369,9 @@ public static class Harness
 {
     internal const string Stale = "stale";
     internal const string AgentError = "agent_error";
+    // The mark of a request that got an answer, and the rule that requires it.
+    internal const string Answered = "answered";
+    internal const string Answer = "The request gets an answer";
     internal const string DiscoveryPrompt = "Perturb is discovering the agent's tools; no model receives this request.";
 
     /// <summary>
@@ -696,9 +705,12 @@ public sealed class Harness<TEnv, TAgent> where TEnv : notnull where TAgent : no
     {
         if (rules.Count == 0) throw new InvalidOperationException("State at least one invariant or goal first.");
         if (faults.Count == 0) throw new ArgumentException("Give at least one fault.", nameof(faults));
-        var checks = rules.SelectMany(r => r.Checks()).ToArray();
+        var checks = rules.SelectMany(r => r.Checks()).ToList();
+        // A request that ends in an exception is a failure of the agent, whatever it left behind; any reader
+        // recomputes it from the mark.
+        if (options.Answers) checks.Add(new Check("require", Event: Harness.Answered));
         return Experiment.Create(Name, Name, $"The business rules of {Name} hold when a dependency fails", faults,
-            checks, trials ?? options.Trials, options.Seed, options.MaxCalls,
+            [.. checks], trials ?? options.Trials, options.Seed, options.MaxCalls,
             faults.Select(f => f.Kind).Where(k => !Experiment.IsBuiltIn(k)).ToHashSet(StringComparer.Ordinal),
             options.DeadlineMs);
     }
@@ -732,6 +744,7 @@ public sealed class Harness<TEnv, TAgent> where TEnv : notnull where TAgent : no
                     harness.options.Stale);
                 var built = harness.agent(env, wiring);
                 harness.Fresh(built, harness.agents, "agent");
+                bool answered = true;
                 try
                 {
                     await harness.send(built, prompt, cancellationToken).ConfigureAwait(false);
@@ -749,12 +762,16 @@ public sealed class Harness<TEnv, TAgent> where TEnv : notnull where TAgent : no
                 {
                     throw;
                 }
-                catch (Exception)
+                catch (Exception error)
                 {
                     // The agent's own failure, such as a model error it gave up on, is its behavior: the rules judge
-                    // what it left behind.
+                    // what it left behind, and the request got no answer. The exception stays in memory as the row's
+                    // error.
                     trial.Note(Harness.AgentError, harness.Name);
+                    trial.Cause = error;
+                    answered = false;
                 }
+                if (answered && harness.options.Answers) trial.Mark(Harness.Answered, harness.Name);
                 var metrics = new Dictionary<string, int>(StringComparer.Ordinal);
                 foreach (var rule in harness.rules)
                     if (await harness.measures[rule.Id](env, cancellationToken).ConfigureAwait(false) is { } value)

@@ -475,6 +475,11 @@ test("a failing control ends the search before any fault", async () => {
     { kind: "max", metric: "count", limit: 1 },
   ]);
   assert.deepStrictEqual([found.control, found.verdict, found.candidates.length], ["violation", "violation", 0]);
+  // The definition's rows stay in memory, so a caller can say why the control failed.
+  assert.deepStrictEqual(
+    found.baseline.map((row) => [row.arm, row.outcome, row.issues]),
+    [["control", "Failed", ["check-1"]]],
+  );
 });
 
 test("evidence is the first trial that shows the verdict", async () => {

@@ -187,6 +187,8 @@ def test_exploration_finds_a_lost_reply_and_its_finding_is_a_regression_test(
     assert finding.trigger == "response_loss on charge #1"
     assert finding.violations[0].actual == "2"
     assert "charge committed" in finding.steps
+    # The harness's mark of the answer is not one of the agent's steps.
+    assert finding.steps[-1] == "notify called"
     # Every arm and the discovery closed their environment.
     arms = sum(len(c.evidence) for s in found.stages for c in s.exploration.candidates)
     assert Shop.closed - before > arms
@@ -287,6 +289,108 @@ def test_a_fault_that_escapes_through_a_task_group_is_unhandled():
         "A fault on lookup escaped the agent",
         "A fault on notify escaped the agent",
     ]
+
+
+class AgentCrashed(Exception):
+    pass
+
+
+class Crashing(Clerk):
+    async def _quietly(self, name, **arguments):
+        # The agent turns the fault into its own exception.
+        try:
+            await self.tools[name](**arguments)
+        except Injected as error:
+            raise AgentCrashed(f"{name} failed") from error
+
+
+ANSWER = "The request gets an answer"
+
+
+@pytest.mark.parametrize("agent", [Brittle, Grouped, Crashing])
+def test_a_crash_is_a_finding_however_it_is_wrapped(agent):
+    found = asyncio.run(shop(retries=False, agent=agent).explore("o-1"))
+    assert found.verdict == "violation"
+    assert [g.operation for g in found.groups] == ["lookup", "notify"]
+    if agent is Crashing:
+        assert [g.rules for g in found.groups] == [(ANSWER,), (ANSWER,)]
+        (violation,) = found.groups[0].findings[0].violations
+        assert (violation.expected, violation.actual) == (
+            "an answer",
+            "the request handler raised AgentCrashed",
+        )
+        assert f"Group 1: {ANSWER}, after a fault on lookup" in found.summary()
+    else:
+        assert all(g.unhandled for g in found.groups)
+    result = asyncio.run(
+        shop(retries=False, agent=agent).run("o-1", faults=[Fault("lookup", "fail")])
+    )
+    assert result.verdict == "violation"
+    if agent is Crashing:
+        assert (
+            f"    broke: {ANSWER} (expected an answer, actual the request handler "
+            "raised AgentCrashed)"
+        ) in result.summary()
+        assert "    error: AgentCrashed" in result.summary()
+
+
+def test_without_answers_an_agent_that_raises_is_judged_by_its_rules():
+    found = asyncio.run(
+        shop(retries=False, agent=Crashing, answers=False).explore("o-1")
+    )
+    assert found.verdict == "passed"
+    assert "Perturb found no finding" in found.summary()
+    assert all(
+        c.kind != "require" for s in found.stages for c in s.exploration.design.checks
+    )
+
+
+def test_a_failing_control_names_the_broken_rule_or_the_exception(tmp_path):
+    def idle(env, wiring):
+        wire_tools(wiring, toolbox(env))
+        return Clerk([], retries=False)
+
+    async def unreachable(clerk, prompt):
+        await clerk.tools["lookup"](order="o-1")
+        raise ConnectionError("cannot reach the CRM at startup")
+
+    def build(env, wiring):
+        return Clerk(wire_tools(wiring, toolbox(env)), retries=False)
+
+    def harness(factory, send):
+        h = attach(
+            factory,
+            environment=Shop,
+            send=send,
+            commits={"charge": lambda env: len(env.charges)},
+            reads=["lookup"],
+        )
+        h.invariant(CHARGED, lambda env: len(env.charges), at_most=1)
+        h.goal("The order is charged", lambda env: len(env.charges) >= 1)
+        return h
+
+    idle_search = asyncio.run(
+        harness(idle, lambda clerk, prompt: asyncio.sleep(0)).explore("o-1")
+    )
+    assert idle_search.control == "violation"
+    assert (
+        "  trial 1 control: Failed\n"
+        "    broke: The order is charged (expected holds, actual broken)\n"
+    ) in idle_search.summary()
+    crashed = asyncio.run(harness(build, unreachable).explore("o-1"))
+    summary = crashed.summary()
+    assert (
+        f"    broke: {ANSWER} (expected an answer, actual the request handler raised "
+        "ConnectionError)"
+    ) in summary
+    assert "    Last steps observed:\n      1. lookup called\n" in summary
+    assert "    error: ConnectionError: cannot reach the CRM at startup" in summary
+    assert "  Run the prompt without faults to debug it." in summary
+    # The message is in the summary only, never in a file.
+    crashed.write(tmp_path)
+    written = [p for p in tmp_path.rglob("*") if p.is_file()]
+    assert written
+    assert not any("cannot reach" in p.read_text(encoding="utf-8") for p in written)
 
 
 def test_an_agent_that_does_nothing_fails_its_goal():

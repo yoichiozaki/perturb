@@ -13,7 +13,7 @@ from __future__ import annotations
 
 from collections import deque
 from collections.abc import Callable, Iterator, Mapping, Sequence
-from dataclasses import asdict, dataclass, replace
+from dataclasses import asdict, dataclass, field, replace
 
 from .engine import (
     Evaluator,
@@ -185,7 +185,8 @@ class Exploration:
     the search before every candidate up to ``depth`` faults ran. ``varied``
     lists the calls the search did not explore because only some trials made
     them. ``boundary`` is the searched space in perturb.dev/v3alpha1 and None
-    in v1.
+    in v1. ``baseline`` holds the rows of the definition's run, with their
+    errors, in memory only; a v3alpha1 record keeps them in ``boundary``.
     """
 
     design: Experiment
@@ -197,6 +198,7 @@ class Exploration:
     complete: bool
     varied: tuple[VariedCall, ...] = ()
     boundary: Boundary | None = None
+    baseline: tuple[Trial, ...] = field(default=(), compare=False, repr=False)
 
     @property
     def verdict(self) -> Verdict:
@@ -785,6 +787,7 @@ async def explore(
         complete,
         tuple(varied),
         boundary,
+        baseline,
     )
 
 

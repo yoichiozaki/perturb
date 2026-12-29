@@ -3018,10 +3018,14 @@ def test_harness_exploration_through_the_framework_finds_the_lost_reply(api):
         "Every fault, alone",
         "Tool faults, combined",
     ]
-    group = found.groups[0]
-    assert group.title == f"{ONCE}, after a fault on change_plan"
+    groups = {g.title: g for g in found.groups}
+    group = groups[f"{ONCE}, after a fault on change_plan"]
     assert group.findings[0].trigger == "response_loss on change_plan #1"
     assert "change_plan committed" in group.findings[0].steps
+    # Without retries, a failed model call ends the request in the framework's
+    # exception: the request gets no answer.
+    crash = groups["The request gets an answer, after a fault on model"].findings[0]
+    assert crash.violations[0].actual.startswith("the request handler raised ")
     # The model's own faults run alone; when tool faults are combined the model
     # passes through unobserved.
     first, second = (s.exploration for s in found.stages)

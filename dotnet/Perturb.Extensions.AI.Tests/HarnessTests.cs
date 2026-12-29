@@ -117,10 +117,14 @@ public sealed class HarnessTests
         var found = await Build(api).ExploreAsync("Move c-1 to max");
         Assert.Equal("violation", found.Verdict);
         Assert.Equal(["Every fault, alone", "Tool faults, combined"], found.Stages.Select(s => s.Title));
-        var group = found.Groups[0];
-        Assert.Equal($"{Once}, after a fault on change_plan", group.Title);
+        var groups = found.Groups.ToDictionary(g => g.Title);
+        var group = groups[$"{Once}, after a fault on change_plan"];
         Assert.Equal("response_loss on change_plan #1", group.Findings[0].Trigger);
         Assert.Contains("change_plan committed", group.Findings[0].Steps);
+        // Without retries, a failed model call ends the request in the framework's exception: the request gets no
+        // answer.
+        var crash = groups["The request gets an answer, after a fault on model"].Findings[0];
+        Assert.StartsWith("the request handler raised ", crash.Violations[0].Actual, StringComparison.Ordinal);
         // The model's own faults run alone; when tool faults are combined the model passes through unobserved.
         var (first, second) = (found.Stages[0].Exploration, found.Stages[1].Exploration);
         Assert.Contains("malformed_arguments", first.Candidates.SelectMany(c => c.Faults).Select(f => f.Kind));

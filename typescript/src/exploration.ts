@@ -198,7 +198,9 @@ export class Boundary {
  * verdict of the definition's control arms, which must pass before any fault
  * runs; complete is false when the budget or a stop ended the search; varied
  * lists the calls only some trials made; boundary is the searched space in
- * perturb.dev/v3alpha1 and null in v1.
+ * perturb.dev/v3alpha1 and null in v1. baseline holds the rows of the
+ * definition's run, with their errors, in memory only; a v3alpha1 record keeps
+ * them in boundary, and a search read from a file has none.
  */
 export class Exploration {
   constructor(
@@ -211,6 +213,7 @@ export class Exploration {
     readonly complete: boolean,
     readonly varied: readonly VariedCall[] = [],
     readonly boundary: Boundary | null = null,
+    readonly baseline: readonly Trial[] = [],
   ) {}
 
   /**
@@ -851,5 +854,5 @@ export async function explore(plan: Experiment, scenario: Scenario, options: Exp
   const boundary = v3
     ? boundaryOf(kinds, baseline, extended, calls, candidates, search, varied.length, over ? pending : 0, over ? 0 : pending)
     : null;
-  return new Exploration(plan, variant, depth, budget, control, candidates, complete, varied, boundary);
+  return new Exploration(plan, variant, depth, budget, control, candidates, complete, varied, boundary, baseline);
 }

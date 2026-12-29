@@ -645,6 +645,12 @@ public sealed class Trial
         get { lock (events) return failure; }
     }
 
+    /// <summary>
+    /// What an attached agent's request handler raised, for the row's error in memory only: the harness records the
+    /// failure as a missing answer.
+    /// </summary>
+    internal Exception? Cause { get; set; }
+
     // Latch a defect, so the arm fails closed even if a framework swallows the exception.
     internal Exception Fail(Exception error)
     {

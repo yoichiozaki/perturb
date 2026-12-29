@@ -1043,6 +1043,21 @@ Evidence: [`conformance/escapes.json`](../conformance/escapes.json) has ten case
 
 Next test: [#49](https://github.com/yoichiozaki/perturb/issues/49). An attached agent whose request handler raises its own exception after a fault (`raise AgentCrashed() from error`) is a finding: the harness requires the mark `answered`, so `explore` reports a violation of "The request gets an answer", while `answers=False` restores today's pass; a failing control names the broken rule or the exception.
 
+### A crash is a finding (#49)
+
+Problem: the attach harness noted a request handler's own exception as `agent_error` and judged only the environment. An agent that turned a fault into its own exception passed, and so did an Agent Framework or Microsoft.Extensions.AI agent whose framework gave up on a failed model call; a search whose control failed printed one line, with nothing a team could debug from.
+
+Decision:
+- `answers=True` (`HarnessOptions.Answers`), the default, adds `require` of the mark `answered` to every definition the harness writes, and the harness marks `answered` (as the agent) when `send` returns. A check rather than a host evaluator, so the CLI and the readers recompute it from the record; `answers=False` restores the old judgment exactly.
+- A failed `require` of that mark reads "The request gets an answer", expected "an answer", actual "the request handler raised <type>" or "no answer". The handler's exception becomes the row's in-memory error through a session cause (`Session._cause`, `Trial.Cause`), set only when the scenario returned; an earlier error wins.
+- The harness's own mark is not among a finding's steps.
+- A search whose control fails appends the first failing control's row: its broken rules, its last eight steps, its issues when the outcome is not Failed, its exception as `Type: message`, and "Run the prompt without faults to debug it." The message is in that text only; the test writes the search and finds it in no file.
+- An exploration keeps the definition's rows in memory as `baseline` (`Baseline`), in TypeScript too for parity, though TypeScript has no harness yet.
+
+Evidence: the Python and C# harness suites test a crash through a brittle, a grouped and a crashing agent (3 cases each), the option turned off, and a failing control for a broken goal and for an exception (`ConnectionError` / `HttpRequestException` "cannot reach the CRM at startup"); the lost-reply finding's last step is `notify called`. With the old harness, three Python tests fail. The C# tests need the new option to compile, so the C# side rests on its seven mutation controls. A TypeScript explore test checks that a failing control's row stays in `baseline`. The Agent Framework (Python, chat and responses) and Microsoft.Extensions.AI (C#) harness tests now find the model faults that end the request in the framework's exception as a group of their own; they select groups by title. Reference application A is unchanged in both languages (7 tests each), since its host catches provider errors. Fourteen mutation controls (six Python, seven C#, one TypeScript) were each run by hand and caught; two C# controls were rewritten after the first versions did not compile (an unused variable is an error). The API snapshot only adds members. The C# oracle count is 609.
+
+Next test: [#50](https://github.com/yoichiozaki/perturb/issues/50). `perturb explore experiments/stock/hold.json --variant fixed` passes: the ten `defer` placements where no other call waited are `ineffective`, not `incomplete`, while an `unknown` exposure stays `incomplete` and `inflight-missing` stays `incomplete` (`missing-4`).
+
 ## Qualification speed
 
 Problem: one CI job per system ran every gate in sequence. On the last run before this change (commit `9f3b14d`), the Windows job took 68 minutes, Linux 49 and macOS 54. On Windows the mutation gate took 1,975 s, the adapters gate 1,369 s (136 runs of it the adapters' mutation controls, one after another), `compare.py` 361 s and the oracle sweep 124 s. Within the mutation gate the Python and C# halves already ran side by side, but each ran its mutations one at a time, and the C# half (182 mutations at about 11 s each) was the long pole.
