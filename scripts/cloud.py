@@ -14,7 +14,9 @@ branch after HEAD is pushed to it; or a manual run started on the current branch
 or on a branch of its own, cloud/<commit>, when HEAD is on main or detached. Pushes
 never force. A manual run covers Windows and Linux, and macOS with --macos. Jobs
 that failed only because no runner took them, which happens to macOS runners, run
-again, up to twice; a job that ran and failed is never rerun. Needs git, an
+again, up to twice; a job that ran and failed is never rerun. It then waits for the
+commit's runs of the other workflows, such as the website build that a push to main
+starts, and fails if one failed. Needs git, an
 authenticated gh and a clean tree, because the run checks the commit, not the
 working copy.
 """
@@ -223,6 +225,35 @@ def attempted(identifier, attempt):
     raise SystemExit(f"Run {identifier} did not start attempt {attempt + 1}")
 
 
+def others(identifier):
+    """Wait for the newest run of each other workflow for the followed run's commit,
+    such as the website build; True when none failed."""
+    view = gh_json("run", "view", str(identifier), "--json", "headSha,workflowName")
+    fields = "databaseId,workflowName,status,conclusion,url"
+    while True:
+        newest = {}
+        for found in gh_json(
+            "run",
+            "list",
+            "--commit",
+            view["headSha"],
+            "--json",
+            fields,
+            "--limit",
+            "50",
+        ):
+            if found["workflowName"] != view["workflowName"]:
+                newest.setdefault(found["workflowName"], found)
+        if all(r["status"] == "completed" for r in newest.values()):
+            break
+        time.sleep(POLL)
+    passed = True
+    for name, found in sorted(newest.items()):
+        print(f"{found['conclusion']:>10} workflow {name}: {found['url']}")
+        passed &= found["conclusion"] in ("success", "skipped")
+    return passed
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("--macos", action="store_true", help="also run on macOS")
@@ -235,6 +266,8 @@ def main():
     identifier = arguments.run or start(arguments.macos, arguments.new)
     try:
         passed = follow(identifier)
+        # A push runs other workflows too; a qualification pass does not cover them.
+        passed = others(identifier) and passed
     except KeyboardInterrupt:
         print(f"\nThe run goes on: python scripts/cloud.py --run {identifier}")
         return 130

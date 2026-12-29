@@ -1137,6 +1137,10 @@ Slice 6b makes the TypeScript package installable offline. The `checks` job pack
 
 Next test: the `semantic` commands and the `perturb.dev/v2` envelope in TypeScript. `conformance/compare.py` runs its semantic checks in three command lines with Python's bytes from TypeScript, and `install.py` stops skipping `semantic` for the npm package. Publishing waits for the owner to reserve the name.
 
+CI: push run [52439468750](https://github.com/yoichiozaki/perturb/actions/runs/52439468750) (`ce01fff`) passed every job once its second attempt ran macOS `adapter-hosts-tests-checks` (19.4 minutes).
+
+Found after the push of `f095536`: the Website workflow had failed for three pushes in a row (`98e5d1c`, `ce01fff` and `f095536`). Hugo 0.173.1 builds the site with `--panicOnWarning` and without raw HTML, and slice 5c's ADR text quoted the A2A JavaScript SDK's error as `"Task not cancelable: <id>"` outside a code span, so `<id>` was raw HTML. `scripts/cloud.py` followed only `ci.yml`, so none of the three reports showed it. The quotation is now a code span; the same Hugo release, checked against its published checksum, builds 80 pages on the workstation, and `site/check.py` verifies 78 pages, their links, source paths and search index. `cloud.py` now waits for the newest run of every other workflow for the commit and fails if one failed. On the runs of `ce01fff` and `9362f7c` it reports the failed and the passed Website build.
+
 ## Resume here
 
 1. Read [AGENTS.md](../AGENTS.md), the [known limitations](known-limitations.md), the [1.0.0 reviews](reviews/1.0.0.md) and the review logs for [1.1](reviews/1.1.0.md), [1.2](reviews/1.2.0.md), [1.3](reviews/1.3.0.md), [1.4](reviews/1.4.0.md), [1.5](reviews/1.5.0.md), [1.6](reviews/1.6.0.md), [1.7](reviews/1.7.0.md), [1.8](reviews/1.8.0.md), [1.9](reviews/1.9.0.md), [1.10](reviews/1.10.0.md), [1.11](reviews/1.11.0.md), [1.12](reviews/1.12.0.md), [1.14](reviews/1.14.0.md), [1.15](reviews/1.15.0.md) and [1.16](reviews/1.16.0.md), the [adoption review log](reviews/adoption.md), the [TypeScript review log](reviews/typescript.md), and the [2.0 roadmap review](reviews/2.0.0-roadmap.md).

@@ -394,7 +394,7 @@ that names the TypeScript track of the roadmap.
   its Express handler does. Its server differs from the A2A Python SDK's in
   two ways that the test states: its own failed task keeps the status message
   in the history (2 messages, not 1), and it words its errors otherwise
-  ("Task not cancelable: <id>") with the same codes, so its client raises the
+  (`Task not cancelable: <id>`) with the same codes, so its client raises the
   same error classes. The adapter answers as the Python SDK's server does,
   which `a2a-wire.json` pins for all three.
 
