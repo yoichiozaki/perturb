@@ -3212,7 +3212,7 @@ def check_dotnet():
         ),
         (
             "../Perturb.Cli/Program.cs",
-            'if (args[0] != "run" || !options.Contains("--dry-run")) Reports.Claim(directory, "report");',
+            'if (command != "run" || !options.DryRun) Reports.Claim(directory, "report");',
             "",
         ),
         (
@@ -3519,7 +3519,11 @@ def check_dotnet():
     @contextmanager
     def worker() -> Iterator[Callable[[Any], str]]:
         with TemporaryDirectory() as scratch:
-            root = Path(scratch)
+            # Resolved, as in the Perturb.Extensions.AI check: macOS reaches its
+            # temporary folders through a link, and restore names the referenced
+            # projects by another path than the test project's, so the command line
+            # a test starts could not load the core.
+            root = Path(scratch).resolve()
             shutil.copytree(
                 ROOT / "dotnet",
                 root / "dotnet",
@@ -3758,8 +3762,8 @@ TYPESCRIPT = [
     ),
     (
         "cli.ts",
-        'if (values.get("--stop-file") === "") {',
-        'if (values.get("--stop-file") === "\\0") {',
+        'if (name === "--stop-file" && BLANK.test(text)) {',
+        'if (name === "--stop-file" && BLANK.test(text + "x")) {',
     ),
     # Facts and the fact checks count and permits (ADR 0026).
     ("obligations.ts", "seen + 1 > c.max", "seen > c.max"),
@@ -5804,8 +5808,8 @@ TYPESCRIPT = [
     ),
     (
         "cli.ts",
-        "if (extra.length > 0) throw",
-        "if (extra.length > 0 && false) throw",
+        "const all = [...unknown, ...extra]",
+        "const all = [...unknown, ...extra.slice(extra.length)]",
     ),
     (
         "cli.ts",
