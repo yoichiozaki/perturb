@@ -223,6 +223,15 @@ Public API changes, none released: C# `SearchSide` gains `Depth` and `Budget` af
 
 The canonical definition lists `domains` in the ordinal order of their names, whatever order a definition gives them ([#56](https://github.com/yoichiozaki/perturb/issues/56)). A `perturb.dev/v3alpha1` record or `explore.json` of a definition whose domains were not in that order now lists them sorted, and `Experiment.domains` (`Domains` in C#) holds them in that order. Every reader already accepted either order, so records written before this change still verify. `compare` and `pool` in Python and TypeScript, and `compare-search` in TypeScript, now accept two records whose definitions differ only in the order of their domains, as C# did; another member list or another order of the faults is still refused. The public API does not change.
 
+### A harness reproduces what it states (unreleased)
+
+An attached harness runs a saved finding again only when the definition judges each of its rules as the harness states it ([ADR 0047](adr/0047-reproduce-what-is-stated.md), [#59](https://github.com/yoichiozaki/perturb/issues/59)). What changes for a test that uses it:
+
+- **Reproduce.** A definition with a weaker or other bound, without one of the harness's rules or goals, with a check no rule states, or with another `answers` setting is refused before any request, with a message that names the rule. Regenerate the finding, or pass `historical=True` (`historical: true` in C#) to judge it by its saved checks. Findings written by the same harness run as before. In C#, `ReproduceAsync` takes `historical` before the cancellation token: name the token if you passed it by position, and rebuild a compiled caller. C# refuses a finding file over 64 KiB or with a UTF-8 byte order mark, as the command line does.
+- **Isolation.** `capabilities()`, and so every run, refuses an environment or agent whose identity the harness cannot follow: in Python a `dict`, a `list`, `None` or an instance with `__slots__` and no `__weakref__`; in C# `null` or a value type. They were not checked, so a factory could share one between arms. Return an instance of a class of your own; with slots, add `__weakref__`.
+- **Rule ids.** Only ASCII letters are lowered and every other character separates words, so a text with `İ` or the Kelvin sign gets another id in the SDK that lowered it (`"İstanbul orders ship once"` is `stanbul-orders-ship-once` in both). A finding that names the old metric is refused as above.
+- **Steps.** The lost reply of a deferred write is named after the write, not after the call that went first.
+
 ### One command line in three runtimes (unreleased)
 
 The Python, C# and TypeScript command lines read arguments by one grammar, argparse's, and write and print the same bytes ([ADR 0046](adr/0046-one-command-line.md), [#58](https://github.com/yoichiozaki/perturb/issues/58)). What changes for a script that calls them:

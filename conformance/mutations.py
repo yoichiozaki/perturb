@@ -167,11 +167,12 @@ SHARED = [
 
 
 def _oracle_tests():
-    """The C# tests check_dotnet selects: 762 written by hand (5 of them
-    A2AWireTests, 5 McpWireTests, 36 HarnessTests, 13 SearchComparisonTests,
+    """The C# tests check_dotnet selects: 782 written by hand (5 of them
+    A2AWireTests, 5 McpWireTests, 41 HarnessTests, 13 SearchComparisonTests,
     2 EscapeTests, 13 ClaimTests and 5 ArgumentTests, and 17 StatisticsTests
     rows of Python floats) or read from the other vector files, such as the 32
-    cases of claims.json and the 41 of arguments.json, plus A2AWireTests'
+    cases of claims.json, the 41 of arguments.json and the 15 of rule-ids.json,
+    plus A2AWireTests'
     case per A2A request, McpWireTests' case per MCP request, and ScriptTests'
     record per case, refusal per forgery and refund golden trace. dotnet test
     --list-tests shows a theory whose rows xUnit cannot serialize as one test,
@@ -180,7 +181,7 @@ def _oracle_tests():
     a2a = json.loads((ROOT / "conformance/a2a-wire.json").read_bytes())["cases"]
     mcp = json.loads((ROOT / "conformance/mcp-wire.json").read_bytes())["cases"]
     return (
-        762
+        782
         + len(a2a)
         + len(mcp)
         + len(cases)
@@ -1072,6 +1073,38 @@ def check():
             "cli.py",
             "key=lambda path: path.name,",
             'key=lambda path: path.name.encode("utf-16-be"),',
+        ),
+        # The attach harness reproduces only the rules it states, follows the
+        # identity of every environment and agent, names the call of each
+        # injection and lowers only ASCII letters in a rule id (#59).
+        (
+            "harness.py",
+            '    words = [w.lower() for w in re.findall(r"[A-Za-z0-9]+", text)]',
+            '    words = re.findall(r"[a-z0-9]+", text.lower())',
+        ),
+        (
+            "harness.py",
+            "drift = None if historical else self._drift(plan.checks)",
+            "drift = None",
+        ),
+        ("harness.py", "            if judged == stated:", "            if judged:"),
+        (
+            "harness.py",
+            "if check == _ANSWER_CHECK or _owner(check) in ids:",
+            "if True:",
+        ),
+        ("harness.py", "        if answers > 1:", "        if False:"),
+        ("harness.py", "        if answers != self.answers:", "        if False:"),
+        ("harness.py", "        if check in rule.checks():", "        if True:"),
+        (
+            "harness.py",
+            "        except TypeError:\n            raise HarnessError(",
+            "        except TypeError:\n            return\n            raise HarnessError(",
+        ),
+        (
+            "harness.py",
+            "            owner = calls.get(event.call, last)",
+            "            owner = last",
         ),
         *(python for _, python, _ in SHARED),
     ]
@@ -3304,6 +3337,63 @@ def check_dotnet():
             '("pool.json", Lines(PythonJson.Write(pool.ToJson(), PythonJson.Layout.Indented)))',
             '("pool.json", Lines(pool.ToJson()))',
         ),
+        # The attach harness reproduces only the rules it states, reads a
+        # finding as the command line does, refuses an environment or agent
+        # whose identity it cannot follow, names the call of each injection and
+        # lowers only ASCII letters in a rule id (#59).
+        (
+            "Harness.cs",
+            "foreach (Match word in Words().Matches(text))",
+            "foreach (Match word in Words().Matches(text.ToLowerInvariant()))",
+        ),
+        (
+            "Harness.cs",
+            "if (!historical && Drift(plan.Checks) is { } drift)",
+            "if (historical && Drift(plan.Checks) is { } drift)",
+        ),
+        (
+            "Harness.cs",
+            "if (judged.SequenceEqual(stated)) continue;",
+            "if (judged.Count > 0) continue;",
+        ),
+        (
+            "Harness.cs",
+            "if (check == AnswerCheck || Narrative.Owner(check) is { } owner && ids.Contains(owner)) continue;",
+            "if (check == AnswerCheck || Narrative.Owner(check) is not null) continue;",
+        ),
+        ("Harness.cs", "if (answers > 1) return", "if (answers > 2) return"),
+        (
+            "Harness.cs",
+            "if ((answers == 1) != options.Answers)",
+            "if ((answers == 1) && !options.Answers)",
+        ),
+        (
+            "Harness.cs",
+            "Experiment.Parse(await ReadAsync(path!, cancellationToken).ConfigureAwait(false),",
+            "Experiment.Parse(await File.ReadAllTextAsync(path!, cancellationToken).ConfigureAwait(false),",
+        ),
+        (
+            "Harness.cs",
+            "if (value.GetType().IsValueType)",
+            "if (value.GetType().IsPrimitive)",
+        ),
+        (
+            "Harness.cs",
+            "        if (value is null)\n"
+            '            throw new HarnessException($"The {what} factory returned null; return a new {what} for each arm");\n'
+            "        if (value.GetType().IsValueType)",
+            "        if (value!.GetType().IsValueType)",
+        ),
+        (
+            "HarnessReports.cs",
+            "var violation = rule.Checks().Contains(check)",
+            "var violation = rule.Checks().Count > 0",
+        ),
+        (
+            "HarnessReports.cs",
+            "var owner = e.Call is { } call && calls.TryGetValue(call, out var named) ? named : last;",
+            "var owner = last;",
+        ),
         *(dotnet for _, _, dotnet in SHARED),
     ]
 
@@ -3330,6 +3420,7 @@ def check_dotnet():
                 "conformance/cancellation.json",
                 "conformance/claims.json",
                 "conformance/arguments.json",
+                "conformance/rule-ids.json",
                 "experiments/refund.json",
                 "experiments/explore/refund.json",
                 "experiments/semantic/refund.json",
