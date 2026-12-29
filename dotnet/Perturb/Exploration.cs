@@ -69,8 +69,8 @@ public sealed record Extension(int After, IReadOnlyList<Result> Rows);
 /// those the search had discovered; the candidates it did not run could have extended it. <c>Incompatible</c> counts
 /// placements on a matching call where the effect cannot act (<c>defer</c> outside a gather, <c>replace</c> off a
 /// read, <c>response_loss</c> on a write that did not commit, a kind the adapter did not offer), and <c>Varied</c> the
-/// calls only some arms made; neither is eligible. <c>Kinds</c>, <c>Baseline</c> (the rows of the definition's run,
-/// whose controls made the first calls), <c>Extended</c> (an <see cref="Extension"/> per extended candidate when the
+/// calls only some arms made; neither is eligible. <c>Kinds</c>, <c>Baseline</c> (the definition's control arms, which
+/// made the first calls), <c>Extended</c> (an <see cref="Extension"/> per extended candidate when the
 /// definition has several trials) and <c>Calls</c> are what a reader needs to replay the search. <c>Kinds</c> and the
 /// offers of <c>Calls</c> are declarations of the host; the rest of each call is shown by the arms that made it.
 /// </summary>
@@ -92,8 +92,9 @@ public sealed partial record Exploration(Experiment Design, string Variant, int 
     public Boundary? Boundary { get; init; }
 
     /// <summary>
-    /// The rows of the definition's run, with their errors, in memory only; a <see cref="Experiment.V3"/> record keeps
-    /// them in <see cref="Boundary"/>, and a search read from a file has none.
+    /// The rows of the definition's control arms, the only arms of the definition that a search runs, with their
+    /// errors, in memory only; a <see cref="Experiment.V3"/> record keeps them in <see cref="Boundary"/>, and a search
+    /// read from a file has none.
     /// </summary>
     public IReadOnlyList<Result> Baseline { get; init; } = [];
 
@@ -489,7 +490,8 @@ public sealed partial class Runner
 
     /// <summary>
     /// Searches the faults <paramref name="experiment"/> allows for minimal sets that violate its checks. Runs the
-    /// definition once; its control arms must pass and list the calls. Each candidate replaces the definition's faults
+    /// control arms of the definition's trials once; they must pass and list the calls. Its own treatments are not
+    /// candidates, so they do not run. Each candidate replaces the definition's faults
     /// with exact faults, one per call it targets (operation, agent and invocation), and keeps everything else. The
     /// fail, timeout and response_loss signals go on every call, <c>defer</c> on every call made inside a gather with
     /// another member, and each registered custom kind on every call whose adapter offers it
@@ -515,8 +517,9 @@ public sealed partial class Runner
                 nameof(experiment));
         var target = Resolve(experiment);
         var custom = handlers.Keys.ToHashSet(StringComparer.Ordinal);
-        var (_, baseline) = await RunArmsAsync(experiment).ConfigureAwait(false);
-        var controls = baseline.Where(a => a.Row.Arm == "control").ToArray();
+        // The definition's own treatments are not candidates, and one that ended its run would keep the later
+        // controls from running (#54).
+        var (_, controls) = await RunArmsAsync(experiment, controls: true).ConfigureAwait(false);
         string control = controls.Any(a => a.Row.Outcome == "Failed") ? "violation"
             : controls.Length == experiment.Trials && controls.All(a => a.Row.Outcome == "Passed") ? "passed"
             : "incomplete";
@@ -566,7 +569,7 @@ public sealed partial class Runner
             }
         }
         bool over = candidates.Count >= budget;
-        var rows = baseline.Select(a => a.Row).ToArray().AsReadOnly();
+        var rows = controls.Select(a => a.Row).ToArray().AsReadOnly();
         return new Exploration(experiment, variant, depth, budget, control, candidates.AsReadOnly(), complete,
             varied.AsReadOnly())
         {
@@ -577,10 +580,11 @@ public sealed partial class Runner
             Baseline = rows,
         };
 
-        async Task<(Run Result, Arm[] Arms)> RunArmsAsync(Experiment design)
+        async Task<(Run Result, Arm[] Arms)> RunArmsAsync(Experiment design, bool controls = false)
         {
             List<IReadOnlyDictionary<int, CallFacts>> facts = [];
-            var result = await RunCoreAsync(design, variant, null, facts, cancellationToken).ConfigureAwait(false);
+            var result = await RunCoreAsync(design, variant, null, facts, cancellationToken, controls)
+                .ConfigureAwait(false);
             return (result, [.. result.Results.Zip(facts, (row, calls) => new Arm(row, calls))]);
         }
 

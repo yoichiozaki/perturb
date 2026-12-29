@@ -590,6 +590,11 @@ export function same(a: unknown, b: unknown): boolean {
 
 /** Verify a decoded record and return its run. */
 export function readDocument(document: unknown): Run {
+  return readRun(document, false);
+}
+
+/** readDocument; with controls, a record of control arms only, as an exploration's baseline holds (#54). */
+function readRun(document: unknown, controls: boolean): Run {
   if (!isObject(document)) refuse("Expected a JSON object");
   const version = get(document, "apiVersion");
   if (version !== VERSION && version !== LEGACY && version !== V3) {
@@ -777,7 +782,7 @@ export function readDocument(document: unknown): Run {
       ),
     );
     verify(rows[rows.length - 1] as Trial, plan, legacy, control);
-    if (arm === "control" && status === "Passed") {
+    if (arm === "control" && status === "Passed" && !controls) {
       arm = "treatment";
     } else {
       number += 1;
@@ -906,17 +911,29 @@ function shown(row: Trial, offers: ReadonlyMap<string, ReadonlySet<string>>): Ma
   return facts;
 }
 
-/** The record of some rows of a candidate's design, read as run.json is. */
-function rowsOf(plan: Experiment, variant: string, results: unknown[], design: Experiment): readonly Trial[] {
-  return readDocument({
-    apiVersion: V3,
-    name: plan.name,
-    target: plan.target,
-    variant,
-    manifest: {},
-    results,
-    design: design.definition(),
-  }).results;
+/**
+ * The record of some rows of a candidate's design, read as run.json is; with
+ * controls, of control arms only.
+ */
+function rowsOf(
+  plan: Experiment,
+  variant: string,
+  results: unknown[],
+  design: Experiment,
+  controls = false,
+): readonly Trial[] {
+  return readRun(
+    {
+      apiVersion: V3,
+      name: plan.name,
+      target: plan.target,
+      variant,
+      manifest: {},
+      results,
+      design: design.definition(),
+    },
+    controls,
+  ).results;
 }
 
 function readExtension(
@@ -1146,7 +1163,7 @@ export function readExplorationDocument(document: JsonObject): Exploration {
   const budget = integer(obj["budget"], 1, MAX_BUDGET);
   flag(obj["complete"]);
   const first = list(boundary["baseline"], 200);
-  const baseline = first.length > 0 ? rowsOf(plan, variant, first, plan) : [];
+  const baseline = first.length > 0 ? rowsOf(plan, variant, first, plan, true) : [];
   const controls = baseline.filter((row) => row.arm === "control");
   const outcomes = new Set(controls.map((row) => row.outcome));
   const control: Verdict = outcomes.has("Failed")

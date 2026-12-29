@@ -198,7 +198,8 @@ public sealed record Run(string ApiVersion, string Name, string Target, string V
         return FromRecord(run);
     }
 
-    internal static Run FromRecord(Record run)
+    // With controls, a record of control arms only, as an exploration's baseline holds (#54).
+    internal static Run FromRecord(Record run, bool controls = false)
     {
         if (run.ApiVersion is not (Experiment.Version or Experiment.LegacyVersion or Experiment.V3)
             || run.Results.Count is < 1 or > 200)
@@ -248,7 +249,7 @@ public sealed record Run(string ApiVersion, string Name, string Target, string V
             ValidateRow(row, plan, legacy, control);
             results.Add(row);
             if (row.Outcome is "Aborted" or "Infrastructure Error") arm = "ended";
-            else if (arm == "control" && row.Outcome == "Passed") arm = "treatment";
+            else if (arm == "control" && row.Outcome == "Passed" && !controls) arm = "treatment";
             else
             {
                 trial++;

@@ -1657,8 +1657,11 @@ async def _run(
     interventions: Mapping[str, Intervention] | None = None,
     manifest: Mapping[str, str] | None = None,
     facts: list[Mapping[int, _Facts]] | None = None,
+    controls: bool = False,
 ) -> Run:
-    """``run``; with ``facts``, also appends the facts of each row's calls."""
+    """``run``; with ``facts``, also appends the facts of each row's calls, and
+    with ``controls``, runs only the control arms, as an exploration's baseline
+    does (#54)."""
     if evaluators is not None and not isinstance(evaluators, Mapping):
         raise TypeError(
             "Pass evaluators as a mapping from the names used by the "
@@ -1696,7 +1699,7 @@ async def _run(
         )
 
     for number in range(1, plan.trials + 1):
-        for arm in ("control", "treatment"):
+        for arm in ("control",) if controls else ("control", "treatment"):
             treatment = arm == "treatment"
             session = Session(plan, ops, number, treatment, stop, overrides)
             metrics: dict[str, int] = {}

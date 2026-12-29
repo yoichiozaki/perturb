@@ -101,7 +101,7 @@ public sealed partial record Exploration
             throw new FormatException("Invalid baseline.");
         IReadOnlyList<Result> baseline = doc.Boundary.Baseline.Count == 0 ? [] : Run.FromRecord(new Run.Record(
             Experiment.V3, plan.Name, plan.Target, doc.Variant, doc.Boundary.Baseline, plan.Definition(redact: true),
-            JsonElement.Parse("{}"))).Results;
+            JsonElement.Parse("{}")), controls: true).Results;
         var controls = baseline.Where(r => r.Arm == "control").ToArray();
         string control = controls.Any(r => r.Outcome == "Failed") ? "violation"
             : controls.Length == plan.Trials && controls.All(r => r.Outcome == "Passed") ? "passed" : "incomplete";

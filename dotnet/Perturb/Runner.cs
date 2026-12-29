@@ -104,10 +104,11 @@ public sealed partial class Runner
         IReadOnlyDictionary<string, string>? manifest = null) =>
         RunCoreAsync(experiment, variant, manifest, null, cancellationToken);
 
-    // RunAsync; with facts, also adds the facts of each row's calls.
+    // RunAsync; with facts, also adds the facts of each row's calls, and with controls, runs only the control arms, as
+    // an exploration's baseline does (#54).
     private async Task<Run> RunCoreAsync(Experiment experiment, string variant,
         IReadOnlyDictionary<string, string>? manifest, List<IReadOnlyDictionary<int, CallFacts>>? facts,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken, bool controls = false)
     {
         Experiment.ValidateLabel(variant);
         var target = Resolve(experiment);
@@ -117,7 +118,7 @@ public sealed partial class Runner
         List<Result> results = [];
         for (int i = 1; i <= experiment.Trials; i++)
         {
-            foreach (string arm in new[] { "control", "treatment" })
+            foreach (string arm in controls ? ["control"] : new[] { "control", "treatment" })
             {
                 cancellationToken.ThrowIfCancellationRequested();
                 using var cancellation = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);

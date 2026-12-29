@@ -613,13 +613,19 @@ def test_writing_an_exploration_replaces_its_findings_and_refuses_other_evidence
         report_exploration(search(plan, "fixed", depth=1), tmp_path)
 
 
-def test_exploration_requires_all_planned_controls_before_searching():
+def test_the_baseline_runs_only_the_definitions_controls():
+    # The definition's own treatment would abort, which ends a run: the
+    # baseline must not run it, or the second control never runs (#54).
     async def aborts_on_treatment(s):
         try:
             await s.read("get", lambda: asyncio.sleep(0, "ok"))
         except Injected:
             await s.call("tell", lambda: asyncio.sleep(0, "ok"))
         return {"count": 0}
+
+    async def fails(s):
+        await s.read("get", lambda: asyncio.sleep(0, "ok"))
+        return {"count": 1}
 
     plan = Experiment(
         "partial-baseline",
@@ -630,19 +636,37 @@ def test_exploration_requires_all_planned_controls_before_searching():
         trials=2,
         max_calls=1,
     )
-    found = asyncio.run(
-        explore(
-            plan,
-            aborts_on_treatment,
-            target="probe",
-            operations={"get": "read", "tell": "call"},
-            depth=1,
+
+    def search(scenario):
+        return asyncio.run(
+            explore(
+                plan,
+                scenario,
+                target="probe",
+                operations={"get": "read", "tell": "call"},
+                depth=1,
+            )
         )
+
+    found = search(aborts_on_treatment)
+    assert [(r.trial, r.arm, r.outcome) for r in found.baseline] == [
+        (1, "control", "Passed"),
+        (2, "control", "Passed"),
+    ]
+    assert (found.control, found.verdict, found.complete) == (
+        "passed",
+        "incomplete",
+        True,
     )
-    assert (found.control, found.verdict, found.complete, found.candidates) == (
-        "incomplete",
-        "incomplete",
-        False,
+    assert [(c.faults[0].kind, c.verdict, c.issues) for c in found.candidates] == [
+        ("fail", "incomplete", ("aborted",)),
+        ("timeout", "incomplete", ("aborted",)),
+    ]
+    # Negative control: a control that fails still stops the search.
+    failed = search(fails)
+    assert (failed.control, failed.verdict, failed.candidates) == (
+        "violation",
+        "violation",
         (),
     )
 

@@ -1865,12 +1865,17 @@ export async function run(plan: Experiment, scenario: Scenario, options: RunOpti
   return runArms(plan, scenario, options, null);
 }
 
-/** @internal run; with facts, also appends the facts of each row's calls. */
+/**
+ * @internal run; with facts, also appends the facts of each row's calls, and
+ * with controls, runs only the control arms, as an exploration's baseline
+ * does (#54).
+ */
 export async function runArms(
   given: Experiment,
   scenario: Scenario,
   options: RunOptions,
   facts: ReadonlyMap<number, Facts>[] | null,
+  controls = false,
 ): Promise<Run> {
   const ops = toMap(options.operations, "operations");
   const overrides = toMap(options.interventions, "interventions");
@@ -1895,7 +1900,7 @@ export async function runArms(
     new Run(plan.name, options.target, variant, [...rows], design, provenance, plan.apiVersion);
 
   for (let number = 1; number <= plan.trials; number += 1) {
-    for (const treatment of [false, true]) {
+    for (const treatment of controls ? [false] : [false, true]) {
       caller?.throwIfAborted();
       const session = new Session(plan, ops, number, treatment, stop, overrides);
       let metrics: Map<string, number> = new Map();

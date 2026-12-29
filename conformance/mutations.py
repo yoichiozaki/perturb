@@ -167,7 +167,7 @@ SHARED = [
 
 
 def _oracle_tests():
-    """The C# tests check_dotnet selects: 635 written by hand (5 of them
+    """The C# tests check_dotnet selects: 637 written by hand (5 of them
     A2AWireTests, 5 McpWireTests, 33 HarnessTests, 13 SearchComparisonTests
     and 2 EscapeTests) or read from the other vector files, plus A2AWireTests'
     case per A2A request, McpWireTests' case per MCP request, and ScriptTests'
@@ -178,7 +178,7 @@ def _oracle_tests():
     a2a = json.loads((ROOT / "conformance/a2a-wire.json").read_bytes())["cases"]
     mcp = json.loads((ROOT / "conformance/mcp-wire.json").read_bytes())["cases"]
     return (
-        635
+        637
         + len(a2a)
         + len(mcp)
         + len(cases)
@@ -927,6 +927,27 @@ def check():
             "engine.py",
             'return self._fail(RuntimeError("Session ended; join all work before returning"))',
             'return RuntimeError("Session ended; join all work before returning")',
+        ),
+        # An exploration's baseline runs and reads the definition's controls only (#54).
+        (
+            "exploration.py",
+            "await execute(plan, controls=True)",
+            "await execute(plan)",
+        ),
+        (
+            "engine.py",
+            'for arm in ("control",) if controls else ("control", "treatment"):',
+            'for arm in ("control", "treatment"):',
+        ),
+        (
+            "reporting.py",
+            'status == "Passed" and not controls:',
+            'status == "Passed":',
+        ),
+        (
+            "reporting.py",
+            "            },\n            controls=True,\n        ).results",
+            "            },\n        ).results",
         ),
         *(python for _, python, _ in SHARED),
     ]
@@ -2860,6 +2881,27 @@ def check_dotnet():
             'if (completed) throw Fail(new InvalidOperationException("Trial has ended."));\n        using var',
             'if (completed) throw new InvalidOperationException("Trial has ended.");\n        using var',
         ),
+        # An exploration's baseline runs and reads the definition's controls only (#54).
+        (
+            "Exploration.cs",
+            "RunArmsAsync(experiment, controls: true)",
+            "RunArmsAsync(experiment)",
+        ),
+        (
+            "Runner.cs",
+            'controls ? ["control"] : new[] { "control", "treatment" }',
+            'controls ? new[] { "control", "treatment" } : new[] { "control", "treatment" }',
+        ),
+        (
+            "Run.cs",
+            '&& row.Outcome == "Passed" && !controls) arm',
+            '&& row.Outcome == "Passed") arm',
+        ),
+        (
+            "ExplorationReader.cs",
+            'JsonElement.Parse("{}")), controls: true).Results',
+            'JsonElement.Parse("{}"))).Results',
+        ),
         *(dotnet for _, _, dotnet in SHARED),
     ]
 
@@ -2912,6 +2954,7 @@ def check_dotnet():
                 "experiments/attempts/inflight-retry.json",
                 "experiments/attempts/inflight-retry-v1.json",
                 "experiments/explore/refund-gate.json",
+                "experiments/explore/grounded-archived.json",
                 "experiments/compare/canary.json",
                 "experiments/compare/canary-rollout.json",
             ):
@@ -5555,6 +5598,23 @@ TYPESCRIPT = [
         "engine.ts",
         'return this.fail(new Error("Session ended; join all work before returning"));',
         'return new Error("Session ended; join all work before returning");',
+    ),
+    # An exploration's baseline runs and reads the definition's controls only (#54).
+    ("exploration.ts", "await execute(plan, true);", "await execute(plan);"),
+    (
+        "engine.ts",
+        "controls ? [false] : [false, true]",
+        "controls ? [false, true] : [false, true]",
+    ),
+    (
+        "reader.ts",
+        'status === "Passed" && !controls) {',
+        'status === "Passed" && (controls || !controls)) {',
+    ),
+    (
+        "reader.ts",
+        "rowsOf(plan, variant, first, plan, true)",
+        "rowsOf(plan, variant, first, plan)",
     ),
 ]
 

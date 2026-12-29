@@ -1127,18 +1127,32 @@ Evidence:
 
 Next test: [#54](https://github.com/yoichiozaki/perturb/issues/54). With `trials: 2` and an agent whose SDK error escapes under the definition's fault, `explore` runs the definition's controls only, so the search still gets its candidates; a `boundary.json` forgery whose baseline holds a treatment is refused, and a failing control still stops the search.
 
+### Exploration baseline runs controls only (#54)
+
+Problem: `explore` ran the whole definition to find the calls to search, and a run stops at a treatment that ends it. [`grounded-archived.json`](../experiments/explore/grounded-archived.json) has two trials and a `replace` fault whose value the fixture does not hold, so its treatment raises a host error. `perturb explore experiments/explore/grounded-archived.json --variant fixed --depth 1` printed "control incomplete: the control must pass to explore", exit 3, with the baseline (1, control, Passed), (1, treatment, Infrastructure Error); trial 2's control never ran and nothing was searched, in all three runtimes.
+
+Decision ([ADR 0042](adr/0042-baseline-runs-controls-only.md), amending ADR 0025): the internal run takes a controls-only flag (Python `_run(..., controls=True)`, C# `RunCoreAsync(..., controls: true)`, TypeScript `runArms(..., controls)`), and `explore` uses it for the definition. The readers read `boundary.baseline` as a record of control arms only (`_read_document(..., controls=True)`, `Run.FromRecord(..., controls: true)`, TypeScript's internal `readRun`), so a baseline holding a treatment is refused. Candidates, evidence and `extended` are unchanged, and `v1` explorations keep their bytes.
+
+Evidence:
+- The same command now explores 3 of 3 eligible fault sets (2 passed, 0 violation, 1 incomplete), `complete` true, exit 3, with the baseline (1, control, Passed), (2, control, Passed). The three CLIs write it byte for byte and each verifies another's file with the same lines.
+- [`conformance/boundary.json`](../conformance/boundary.json) adds the `archived` search with the accepted case `treatment-ended-the-definition` (eligible 3, attempted 3, passed 2, incomplete 1, exposed 3, incompatible 2) and the forgery `baseline-holds-a-treatment`; `baseline-truncated` and `baseline-gather-erased` now edit the controls-only baseline. The three CLIs refuse the forgery with exit 2 and accept the new case with exit 3.
+- Each runtime's explore test (`test_the_baseline_runs_only_the_definitions_controls`, `TheBaselineRunsOnlyTheDefinitionsControls`, "the baseline runs only the definition's controls") replaces the old test that expected such a search to stop: an agent whose definition's treatment aborts now gets its two candidates, and as a negative control a failing control still stops the search with no candidate. With the old engines and readers, three tests fail in each runtime: the new boundary case, the forgery and the explore test.
+- Twelve mutation controls (four per runtime: the explore call, the engine's arm loop, the reader's controls mode and the reader's call) were each run by hand and caught. The C# scratch copy adds `grounded-archived.json`, and the oracle count is 637.
+
+Next test: [#48](https://github.com/yoichiozaki/perturb/issues/48). With rules `[delay(ms=200), fail]` on one call and a host that bounds that call to 20 ms and catches the timeout, every record the three engines write must round-trip through their readers (today Python writes `Not Exercised [miss-2]`, which its reader refuses); and in TypeScript a child that calls `stop()` when its treatment's unhandled fault cancels it ends the arm `Aborted`, as in Python and C#.
+
 ### Progress on the 2.0 issues
 
-Done and pushed, each with tests that failed first in every affected runtime, negative controls, mutation controls and documents: [#47](https://github.com/yoichiozaki/perturb/issues/47) in `502e463`, [#49](https://github.com/yoichiozaki/perturb/issues/49) in `5fc112e`, [#50](https://github.com/yoichiozaki/perturb/issues/50) in `ec6091a` (closed by its commit), [#53](https://github.com/yoichiozaki/perturb/issues/53) in `93b339e`, [#51](https://github.com/yoichiozaki/perturb/issues/51) in `64d46e0`, and [#52](https://github.com/yoichiozaki/perturb/issues/52) in the commit that adds its section.
+Done and pushed, each with tests that failed first in every affected runtime, negative controls, mutation controls and documents: [#47](https://github.com/yoichiozaki/perturb/issues/47) in `502e463`, [#49](https://github.com/yoichiozaki/perturb/issues/49) in `5fc112e`, [#50](https://github.com/yoichiozaki/perturb/issues/50) in `ec6091a` (closed by its commit), [#53](https://github.com/yoichiozaki/perturb/issues/53) in `93b339e`, [#51](https://github.com/yoichiozaki/perturb/issues/51) in `64d46e0`, [#52](https://github.com/yoichiozaki/perturb/issues/52) in `a7b1a1b`, and [#54](https://github.com/yoichiozaki/perturb/issues/54) in the commit that adds its section.
 
 Waiting on CI before the issues close:
 - #46 and #47: push run [52507703430](https://github.com/yoichiozaki/perturb/actions/runs/52507703430) passed every job that ran. Its macOS jobs were cancelled because no hosted runner was acquired, and the rerun was cancelled by the next push without starting a job, so the next green push run, which holds their code, closes both.
 - #49 and #50: push run [52515891574](https://github.com/yoichiozaki/perturb/actions/runs/52515891574) of `ec6091a` failed `conformance/compare.py` on every system. `verify_facts` still asserted that `experiments/stock/hold.json` with the fixed agent is incomplete; with #50 it passes (45 passed, 10 ineffective). The assertion now expects `passed`, `ineffective` candidates and `verify-search` exit 0, and `verify_facts` passed alone. #50 was reopened until a push run passes. Every other job of that run passed, and its Website run passed.
 - #53: close it when a push run that holds `93b339e` passes. Run 52523242117 holds it; its `mutations-dotnet` shards failed for the missing scratch files above, fixed with #51.
 
-Remaining, in this order: milestone 1.18 continues with [#54](https://github.com/yoichiozaki/perturb/issues/54), #48, #56, #55 and #57 to #70; then #71 to #96 (milestones 1.19 to 1.24). Each still needs the three runtimes, shared vectors where a record or command line shows the behavior, and a green hosted CI.
+Remaining, in this order: milestone 1.18 continues with [#48](https://github.com/yoichiozaki/perturb/issues/48), #56, #55 and #57 to #70; then #71 to #96 (milestones 1.19 to 1.24). Each still needs the three runtimes, shared vectors where a record or command line shows the behavior, and a green hosted CI.
 
-Next: #54, the exploration baseline runs controls only (see the next test above).
+Next: #48.
 
 ## Qualification speed
 

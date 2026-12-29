@@ -768,7 +768,9 @@ test("writing an exploration replaces its findings and refuses other evidence", 
   }
 });
 
-test("exploration requires all planned controls before searching", async () => {
+test("the baseline runs only the definition's controls", async () => {
+  // The definition's own treatment would abort, which ends a run: the baseline
+  // must not run it, or the second control never runs (#54).
   const plan = Experiment.parse({
     apiVersion: "perturb.dev/v1",
     name: "partial-baseline",
@@ -780,18 +782,40 @@ test("exploration requires all planned controls before searching", async () => {
     faults: [{ operation: "get", kind: "fail" }],
     checks: [{ kind: "max", metric: "count", limit: 0 }],
   });
+  const options = { target: "probe", operations: { get: "read", tell: "call" }, depth: 1 } as const;
   const found = await explore(
     plan,
     async (s) => {
       if (!(await tolerate(() => s.read("get", value)))) await s.call("tell", value);
       return { count: 0 };
     },
-    { target: "probe", operations: { get: "read", tell: "call" }, depth: 1 },
+    options,
   );
   assert.deepStrictEqual(
-    [found.control, found.verdict, found.complete, found.candidates.length],
-    ["incomplete", "incomplete", false, 0],
+    found.baseline.map((r) => [r.trial, r.arm, r.outcome]),
+    [
+      [1, "control", "Passed"],
+      [2, "control", "Passed"],
+    ],
   );
+  assert.deepStrictEqual([found.control, found.verdict, found.complete], ["passed", "incomplete", true]);
+  assert.deepStrictEqual(
+    found.candidates.map((c) => [c.faults[0]?.kind, c.verdict, c.issues]),
+    [
+      ["fail", "incomplete", ["aborted"]],
+      ["timeout", "incomplete", ["aborted"]],
+    ],
+  );
+  // Negative control: a control that fails still stops the search.
+  const failed = await explore(
+    plan,
+    async (s) => {
+      await s.read("get", value);
+      return { count: 1 };
+    },
+    options,
+  );
+  assert.deepStrictEqual([failed.control, failed.verdict, failed.candidates.length], ["violation", "violation", 0]);
 });
 
 test("exploration honours PERTURB_STOP", async () => {

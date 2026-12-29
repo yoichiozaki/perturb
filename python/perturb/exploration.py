@@ -161,8 +161,8 @@ class Boundary:
     cannot act (``defer`` outside a gather, ``replace`` off a read,
     ``response_loss`` on a write that did not commit, a kind the adapter did not
     offer), and ``varied`` the calls only some arms made; neither is eligible.
-    ``kinds``, ``baseline`` (the rows of the definition's run, whose controls
-    made the first calls), ``extended`` (an :class:`Extension` per extended
+    ``kinds``, ``baseline`` (the definition's control arms, which made the
+    first calls), ``extended`` (an :class:`Extension` per extended
     candidate when the definition has several trials) and ``calls`` are what a
     reader needs to replay the search. ``kinds`` and the offers of ``calls``
     are declarations of the host; the rest of each call is shown by the arms
@@ -195,8 +195,9 @@ class Exploration:
     the search before every candidate up to ``depth`` faults ran. ``varied``
     lists the calls the search did not explore because only some trials made
     them. ``boundary`` is the searched space in perturb.dev/v3alpha1 and None
-    in v1. ``baseline`` holds the rows of the definition's run, with their
-    errors, in memory only; a v3alpha1 record keeps them in ``boundary``.
+    in v1. ``baseline`` holds the rows of the definition's control arms, the
+    only arms of the definition that a search runs, with their errors in memory
+    only; a v3alpha1 record keeps them in ``boundary``.
     """
 
     design: Experiment
@@ -683,7 +684,8 @@ async def explore(
 ) -> Exploration:
     """Search the faults ``plan`` allows for minimal sets that violate its checks.
 
-    Runs ``plan`` once; its control arms must pass and list the calls. Each
+    Runs the control arms of ``plan``'s trials once; they must pass and list
+    the calls. Its own treatments are not candidates, so they do not run. Each
     candidate replaces the plan's faults with exact faults, one per call it
     targets (operation, agent and invocation), and keeps everything else. The
     fail, timeout and response_loss signals go on every call, ``defer`` on every
@@ -709,7 +711,7 @@ async def explore(
         )
 
     async def execute(
-        design: Experiment,
+        design: Experiment, controls: bool = False
     ) -> tuple[Verdict, tuple[Trial, ...], list[_Arm]]:
         facts: list[Mapping[int, _Facts]] = []
         result = await _run(
@@ -722,12 +724,14 @@ async def explore(
             evaluators=evaluators,
             interventions=interventions,
             facts=facts,
+            controls=controls,
         )
         arms = list(zip(result.results, facts, strict=True))
         return result.verdict, result.results, arms
 
-    _, baseline, arms = await execute(plan)
-    controls = [arm for arm in arms if arm[0].arm == "control"]
+    # The definition's own treatments are not candidates, and one that ended
+    # its run would keep the later controls from running (#54).
+    _, baseline, controls = await execute(plan, controls=True)
     outcomes = {row.outcome for row, _ in controls}
     control: Verdict = (
         "violation"

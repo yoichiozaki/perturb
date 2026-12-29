@@ -57,7 +57,7 @@
         "kinds":{"type":"array","maxItems":64,"uniqueItems":true,"items":{"$ref":"#/$defs/label"},
           "description":"The registered custom kinds, in ordinal order: the effects an adapter may offer at a call."},
         "baseline":{"type":"array","maxItems":200,"items":{"$ref":"run.schema.json#/$defs/row"},
-          "description":"Every row of the definition's run. Its control arms made the calls the search starts from."},
+          "description":"The definition's control arms, one row per trial in order; no treatment row. They made the calls the search starts from; the definition's own treatments are not candidates and do not run."},
         "extended":{"type":"array","maxItems":10000,"items":{
           "type":"object","additionalProperties":false,"required":["after","rows"],
           "description":"For each candidate the search extended when the definition has several trials, its rows of trials 2 to trials, in ascending after. Its treatment arms, with the first trial in its evidence, made the calls of that frontier.",

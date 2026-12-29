@@ -210,8 +210,9 @@ export class Boundary {
  * runs; complete is false when the budget or a stop ended the search; varied
  * lists the calls only some trials made; boundary is the searched space in
  * perturb.dev/v3alpha1 and null in v1. baseline holds the rows of the
- * definition's run, with their errors, in memory only; a v3alpha1 record keeps
- * them in boundary, and a search read from a file has none.
+ * definition's control arms, the only arms of the definition that a search
+ * runs, with their errors, in memory only; a v3alpha1 record keeps them in
+ * boundary, and a search read from a file has none.
  */
 export class Exploration {
   constructor(
@@ -793,7 +794,8 @@ function keys(value: unknown): string[] {
 /**
  * Search the faults plan allows for minimal sets that violate its checks.
  *
- * Runs plan once; its control arms must pass and list the calls. Each
+ * Runs the control arms of plan's trials once; they must pass and list the
+ * calls, and plan's own treatments, which are not candidates, do not run. Each
  * candidate replaces the plan's faults with exact faults, one per call it
  * targets (operation, agent and invocation), and keeps everything else. A
  * candidate that passes is extended, up to depth faults, by the calls every
@@ -826,15 +828,16 @@ export async function explore(plan: Experiment, scenario: Scenario, options: Exp
   };
   const v3 = plan.apiVersion === V3;
 
-  const execute = async (design: Experiment): Promise<[Verdict, readonly Trial[], ArmFacts[]]> => {
+  const execute = async (design: Experiment, controls = false): Promise<[Verdict, readonly Trial[], ArmFacts[]]> => {
     const facts: ReadonlyMap<number, Facts>[] = [];
-    const result = await runArms(design, scenario, settings, facts);
+    const result = await runArms(design, scenario, settings, facts, controls);
     if (facts.length !== result.results.length) throw new Error("Every row keeps the facts of its calls");
     return [result.verdict, result.results, result.results.map((row, n) => [row, facts[n] as ReadonlyMap<number, Facts>])];
   };
 
-  const [, baseline, arms] = await execute(plan);
-  const controls = arms.filter(([row]) => row.arm === "control");
+  // The definition's own treatments are not candidates, and one that ended its
+  // run would keep the later controls from running (#54).
+  const [, baseline, controls] = await execute(plan, true);
   const outcomes = new Set(controls.map(([row]) => row.outcome));
   const control: Verdict = outcomes.has("Failed")
     ? "violation"

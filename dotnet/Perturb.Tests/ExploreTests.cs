@@ -581,8 +581,10 @@ public sealed class ExploreTests
     }
 
     [Fact]
-    public async Task ExplorationRequiresAllPlannedControlsBeforeSearching()
+    public async Task TheBaselineRunsOnlyTheDefinitionsControls()
     {
+        // The definition's own treatment would abort, which ends a run: the baseline must not run it, or the second
+        // control never runs (#54).
         var runner = Probe(async t =>
         {
             try { await t.ReadAsync("get", Ok); }
@@ -593,8 +595,19 @@ public sealed class ExploreTests
             "All planned controls must run before candidates are queued.",
             [new Fault("get", "fail")], [new Check("max", "count", 0)], trials: 2, maxCalls: 1);
         var found = await runner.ExploreAsync(plan, "custom", depth: 1);
-        Assert.Equal(("incomplete", "incomplete", false), (found.Control, found.Verdict, found.Complete));
-        Assert.Empty(found.Candidates);
+        Assert.Equal([(1, "control", "Passed"), (2, "control", "Passed")],
+            found.Baseline.Select(r => (r.Trial, r.Arm, r.Outcome)));
+        Assert.Equal(("passed", "incomplete", true), (found.Control, found.Verdict, found.Complete));
+        Assert.Equal([("fail", "incomplete", "aborted"), ("timeout", "incomplete", "aborted")],
+            found.Candidates.Select(c => (c.Faults[0].Kind, c.Verdict, string.Join(",", c.Issues))));
+        // Negative control: a control that fails still stops the search.
+        var failed = await Probe(async t =>
+        {
+            await t.ReadAsync("get", Ok);
+            return Count("count", 1);
+        }).ExploreAsync(plan, "custom", depth: 1);
+        Assert.Equal(("violation", "violation"), (failed.Control, failed.Verdict));
+        Assert.Empty(failed.Candidates);
     }
 
     [Fact]

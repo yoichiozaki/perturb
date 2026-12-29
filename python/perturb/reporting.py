@@ -572,7 +572,9 @@ def read_record(path: Path) -> Run:
     return _read_document(decode(data.decode()))
 
 
-def _read_document(document: dict[str, object]) -> Run:
+def _read_document(document: dict[str, object], controls: bool = False) -> Run:
+    """Read a run record; with ``controls``, one of control arms only, as an
+    exploration's baseline holds (#54)."""
     version = document.get("apiVersion")
     if version not in (VERSION, LEGACY, V3):
         raise ValueError("Unsupported record version")
@@ -755,7 +757,7 @@ def _read_document(document: dict[str, object]) -> Run:
             )
         )
         _verify(rows[-1], plan, legacy, control)
-        if arm == "control" and status == "Passed":
+        if arm == "control" and status == "Passed" and not controls:
             arm = "treatment"
         else:
             number += 1
@@ -1135,7 +1137,8 @@ def _read_exploration(document: dict[str, object]) -> Exploration:
                 "manifest": {},
                 "results": first,
                 "design": plan.definition(),
-            }
+            },
+            controls=True,
         ).results
     controls = [row for row in baseline if row.arm == "control"]
     outcomes = {row.outcome for row in controls}
