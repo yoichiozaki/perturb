@@ -69,16 +69,18 @@ public sealed partial record Rule(string Id, string Text, bool Goal, int? AtMost
     };
 
     /// <summary>
-    /// The id a rule gets from its text: its ASCII words in lower case, joined by hyphens, at most 48 characters. Both
-    /// SDKs compute it alike.
+    /// The id a rule gets from its text: its ASCII words in lower case, joined by hyphens, at most 48 characters. Any
+    /// other character separates words, even one whose lower case is ASCII, such as the Kelvin sign; both SDKs compute
+    /// it alike.
     /// </summary>
     public static string Slug(string text)
     {
         ArgumentNullException.ThrowIfNull(text);
         string slug = "";
-        foreach (Match word in Words().Matches(text.ToLowerInvariant()))
+        foreach (Match word in Words().Matches(text))
         {
-            string longer = slug.Length > 0 ? $"{slug}-{word.Value}" : word.Value;
+            string lower = word.Value.ToLowerInvariant();
+            string longer = slug.Length > 0 ? $"{slug}-{lower}" : lower;
             if (longer.Length > IdLength) break;
             slug = longer;
         }
@@ -89,7 +91,7 @@ public sealed partial record Rule(string Id, string Text, bool Goal, int? AtMost
         return prefixed.Length > IdLength ? prefixed[..IdLength] : prefixed;
     }
 
-    [GeneratedRegex("[a-z0-9]+")]
+    [GeneratedRegex("[A-Za-z0-9]+")]
     private static partial Regex Words();
 }
 
@@ -609,31 +611,37 @@ public sealed class Harness<TEnv, TAgent> where TEnv : notnull where TAgent : no
 
     /// <summary>
     /// Run a finding again, for example as a regression test: it passes once the agent handles the fault. The
-    /// definition's goals must be this harness's goals.
+    /// definition must judge every rule of this harness as the harness states it, and nothing else; otherwise nothing
+    /// runs. With <paramref name="historical"/>, the definition's own checks judge the arms, as they were saved, and a
+    /// rule it does not name is measured but not judged. The file is read as the command line reads a definition: at
+    /// most 64 KiB of UTF-8, without a byte order mark.
     /// </summary>
     public Task<HarnessResult> ReproduceAsync(string path, string prompt, string variant = "custom",
-        CancellationToken cancellationToken = default)
+        bool historical = false, CancellationToken cancellationToken = default)
     {
         ArgumentException.ThrowIfNullOrEmpty(path);
-        return ReproduceCoreAsync(null, path, prompt, variant, cancellationToken);
+        return ReproduceCoreAsync(null, path, prompt, variant, historical, cancellationToken);
     }
 
-    /// <summary>Run a finding's definition again.</summary>
+    /// <summary>Run a finding's definition again; see the overload that reads a file.</summary>
     public Task<HarnessResult> ReproduceAsync(Experiment definition, string prompt, string variant = "custom",
-        CancellationToken cancellationToken = default)
+        bool historical = false, CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(definition);
-        return ReproduceCoreAsync(definition, null, prompt, variant, cancellationToken);
+        return ReproduceCoreAsync(definition, null, prompt, variant, historical, cancellationToken);
     }
 
     private async Task<HarnessResult> ReproduceCoreAsync(Experiment? definition, string? path, string prompt,
-        string variant, CancellationToken cancellationToken)
+        string variant, bool historical, CancellationToken cancellationToken)
     {
         var found = await CapabilitiesAsync(cancellationToken).ConfigureAwait(false);
-        var plan = definition ?? Experiment.Parse(await File.ReadAllTextAsync(path!, cancellationToken)
-            .ConfigureAwait(false), interventions.Keys.ToHashSet(StringComparer.Ordinal));
+        var plan = definition ?? Experiment.Parse(await ReadAsync(path!, cancellationToken).ConfigureAwait(false),
+            interventions.Keys.ToHashSet(StringComparer.Ordinal));
         if (plan.Target != Name)
             throw new ArgumentException($"The definition tests '{plan.Target}', not this harness ('{Name}').");
+        if (!historical && Drift(plan.Checks) is { } drift)
+            throw new ArgumentException($"{drift}; regenerate the finding with this harness, or pass historical: " +
+                "true to judge it as saved.");
         var goals = rules.Where(r => r.Goal).Select(r => r.Id).ToHashSet(StringComparer.Ordinal);
         foreach (var check in plan.Checks)
             if (check.Kind == "evaluator" && (check.Name is not { } name || !name.StartsWith(Rule.GoalPrefix,
@@ -705,14 +713,67 @@ public sealed class Harness<TEnv, TAgent> where TEnv : notnull where TAgent : no
     {
         if (rules.Count == 0) throw new InvalidOperationException("State at least one invariant or goal first.");
         if (faults.Count == 0) throw new ArgumentException("Give at least one fault.", nameof(faults));
+        return Experiment.Create(Name, Name, $"The business rules of {Name} hold when a dependency fails", faults,
+            [.. Checks()], trials ?? options.Trials, options.Seed, options.MaxCalls,
+            faults.Select(f => f.Kind).Where(k => !Experiment.IsBuiltIn(k)).ToHashSet(StringComparer.Ordinal),
+            options.DeadlineMs);
+    }
+
+    private static readonly Check AnswerCheck = new("require", Event: Harness.Answered);
+
+    private List<Check> Checks()
+    {
         var checks = rules.SelectMany(r => r.Checks()).ToList();
         // A request that ends in an exception is a failure of the agent, whatever it left behind; any reader
         // recomputes it from the mark.
-        if (options.Answers) checks.Add(new Check("require", Event: Harness.Answered));
-        return Experiment.Create(Name, Name, $"The business rules of {Name} hold when a dependency fails", faults,
-            [.. checks], trials ?? options.Trials, options.Seed, options.MaxCalls,
-            faults.Select(f => f.Kind).Where(k => !Experiment.IsBuiltIn(k)).ToHashSet(StringComparer.Ordinal),
-            options.DeadlineMs);
+        if (options.Answers) checks.Add(AnswerCheck);
+        return checks;
+    }
+
+    // How a saved definition judges other rules than this harness states, or null when it judges each rule alike: a
+    // weaker bound, an omitted rule or a rule this harness lacks would change the verdict unseen.
+    private string? Drift(IReadOnlyList<Check> saved)
+    {
+        foreach (var rule in rules)
+        {
+            var stated = rule.Checks();
+            var judged = saved.Where(c => Narrative.Owner(c) == rule.Id).ToList();
+            if (judged.SequenceEqual(stated)) continue;
+            string what = rule.Goal ? "goal" : "rule";
+            if (judged.Count == 0) return $"The definition does not judge the {what} '{rule.Text}' ({rule.Id})";
+            return $"The definition judges the {what} '{rule.Text}' ({rule.Id}) as {Narrative.Judged(judged)}, but " +
+                $"this harness judges it as {Narrative.Judged(stated)}";
+        }
+        var ids = rules.Select(r => r.Id).ToHashSet(StringComparer.Ordinal);
+        foreach (var check in saved)
+        {
+            if (check == AnswerCheck || Narrative.Owner(check) is { } owner && ids.Contains(owner)) continue;
+            if (check.Kind == "evaluator")
+                return $"The definition needs the host goal '{check.Name}', which this harness does not state";
+            return $"The definition judges {Narrative.Judged([check])}, which no rule of this harness states";
+        }
+        int answers = saved.Count(c => c == AnswerCheck);
+        if (answers > 1) return "The definition requires an answer more than once";
+        if ((answers == 1) != options.Answers)
+            return options.Answers ? "The definition does not require an answer, but this harness does"
+                : "The definition requires an answer, but this harness does not";
+        return null;
+    }
+
+    private static async Task<byte[]> ReadAsync(string path, CancellationToken cancellationToken)
+    {
+        await using var file = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read, 4096,
+            FileOptions.Asynchronous);
+        var bytes = new byte[Experiment.ByteLimit + 1];
+        int read = 0;
+        while (read < bytes.Length)
+        {
+            int n = await file.ReadAsync(bytes.AsMemory(read), cancellationToken).ConfigureAwait(false);
+            if (n == 0) break;
+            read += n;
+        }
+        if (read > Experiment.ByteLimit) throw new FormatException("Experiment exceeds 64 KiB.");
+        return bytes[..read];
     }
 
     private Runner Runner(string prompt, IReadOnlyDictionary<string, OperationKind> operations,
@@ -791,10 +852,16 @@ public sealed class Harness<TEnv, TAgent> where TEnv : notnull where TAgent : no
         else if (env is IDisposable disposable) disposable.Dispose();
     }
 
-    // Refuse an agent or environment that an earlier arm used: arms that share state cannot be compared.
-    private void Fresh(object value, ConditionalWeakTable<object, object> seen, string what)
+    // Refuse an agent or environment that an earlier arm used: arms that share state cannot be compared. A null or a
+    // value type, whose identity cannot be followed, is refused too: each arm would get a copy that may share state.
+    private void Fresh(object? value, ConditionalWeakTable<object, object> seen, string what)
     {
-        if (value.GetType().IsValueType) return;
+        if (value is null)
+            throw new HarnessException($"The {what} factory returned null; return a new {what} for each arm");
+        if (value.GetType().IsValueType)
+            throw new HarnessException($"The {what} factory returned a {value.GetType().Name}, a value type, so " +
+                $"Perturb cannot tell it from the {what} of an earlier arm; return an instance of a class that holds " +
+                "it, built anew for each arm");
         if (seen.TryGetValue(value, out _))
             throw new HarnessException($"The {what} factory returned the {what} of an earlier arm; build a new one each " +
                 "time, so that no state passes between arms");

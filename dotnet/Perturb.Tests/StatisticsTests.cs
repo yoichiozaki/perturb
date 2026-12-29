@@ -248,6 +248,31 @@ public sealed class StatisticsTests : IDisposable
             Get("required"), c.GetProperty("verdict").GetString()!, c.GetProperty("reason").GetString()), got);
     }
 
+    [Theory]
+    [InlineData(0.0, "0.0")]
+    [InlineData(-0.0, "-0.0")]
+    [InlineData(1.0, "1.0")]
+    [InlineData(123.0, "123.0")]
+    [InlineData(0.5, "0.5")]
+    [InlineData(0.1, "0.1")]
+    [InlineData(0.0001, "0.0001")]
+    [InlineData(1e-5, "1e-05")]
+    [InlineData(-2.5e-5, "-2.5e-05")]
+    [InlineData(1.5e-7, "1.5e-07")]
+    [InlineData(1e-300, "1e-300")]
+    [InlineData(0.06779661016949153, "0.06779661016949153")]
+    [InlineData(1.7652673601122275e-5, "1.7652673601122275e-05")]
+    [InlineData(1234567890123456.8, "1234567890123456.8")]
+    [InlineData(9999999999999998.0, "9999999999999998.0")]
+    [InlineData(1e16, "1e+16")]
+    [InlineData(1e22, "1e+22")]
+    public void JsonWritesEachFloatAsPythonsRepr(double value, string text)
+    {
+        // ADR 0046: the three SDKs write the same bytes, so a float is the shortest digits in Python's layout.
+        Assert.EndsWith($"\"failure_rate\":{text},\"wilson95\":[{text},1.0]}}",
+            new Statistics(1, 1, 0, 1, 0, 0, 1, value, [value, 1.0]).ToJson(), StringComparison.Ordinal);
+    }
+
     [Fact]
     public void APassedPoolTooSmallForTheBoundIsIncomplete()
     {
@@ -257,9 +282,20 @@ public sealed class StatisticsTests : IDisposable
         var pool = Reports.WritePool(runs, root, null, 500);
         Assert.Equal(new Assurance(500, 9500, 20, 0, 59, "incomplete", "too_few"), pool.Assurance);
         Assert.Equal(3, pool.Assurance!.ExitCode);
+        // pool.json holds Python's indented JSON with the platform's line ends (ADR 0046).
         Assert.EndsWith("""
-            "warnings":[],"assurance":{"bound":500,"confidence":9500,"evaluated":20,"failed":0,"required":59,"verdict":"incomplete","reason":"too_few"}}
-            """, File.ReadAllText(Path.Combine(root, "pool.json")), StringComparison.Ordinal);
+              "warnings": [],
+              "assurance": {
+                "bound": 500,
+                "confidence": 9500,
+                "evaluated": 20,
+                "failed": 0,
+                "required": 59,
+                "verdict": "incomplete",
+                "reason": "too_few"
+              }
+            }
+            """.ReplaceLineEndings(), File.ReadAllText(Path.Combine(root, "pool.json")), StringComparison.Ordinal);
         Assert.Equal("passed", Pool.Compute([Record([], 30, 1), Record([], 30, 2)], 500).Assurance!.Verdict);
         Assert.Equal("uniform", Pool.Compute([Record([], 30, 1, varied: false), Record([], 30, 2, varied: false)], 500)
             .Assurance!.Reason);
