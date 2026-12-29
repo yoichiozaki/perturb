@@ -615,6 +615,37 @@ test("a cancelled request leaves its effect unknown and its error unnoted", asyn
   assert.deepStrictEqual([treated.outcome, treated.issues], ["Not Exercised", ["unexposed-1"]]);
 });
 
+test("a custom failing kind named like an object member answers 500", async () => {
+  // STATUS is a plain object, so STATUS["toString"] was Object.prototype's
+  // function and new Response threw for that status.
+  const experiment = Experiment.parse(
+    {
+      apiVersion: "perturb.dev/v1",
+      name: "adapters",
+      target: "adapters",
+      hypothesis: "Adapters surface faults natively.",
+      trials: 1,
+      seed: 0,
+      faults: [{ operation: "model", kind: "toString" }],
+      checks: [{ kind: "min", metric: "done", limit: 1 }],
+    },
+    { custom: new Set(["toString"]) },
+  );
+  const result = await run(
+    experiment,
+    async (session) => {
+      const send = faultFetch(session, async () => new Response("{}", { status: 200 }));
+      const response = await send("https://offline.invalid/v1/chat/completions", { method: "POST", body: "{}" });
+      return { done: Number(response.status === (session.treatment ? 500 : 200)) };
+    },
+    { target: "adapters", operations: { model: "call" }, interventions: { toString: async () => "fail" as const } },
+  );
+  assert.deepStrictEqual(
+    result.results.map((r) => r.outcome),
+    ["Passed", "Passed"],
+  );
+});
+
 test("an HTTP kind needs the adapter's request in flight", async () => {
   // Negative control for the carried request: a kind that acts on a response
   // cannot act on a call the adapter does not make.

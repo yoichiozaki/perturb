@@ -1237,6 +1237,11 @@ def check_adapters(python):
 HTTP_DOTNET = [
     (
         "Adapters/FaultHttpHandler.cs",
+        "        response.Headers.TransferEncoding.Clear();\n        response.Headers.TransferEncodingChunked = null;\n",
+        "",
+    ),
+    (
+        "Adapters/FaultHttpHandler.cs",
         "stream?.GetValueKind() is not (JsonValueKind.True or JsonValueKind.False))",
         "stream?.GetValueKind() is not JsonValueKind.False)",
     ),
@@ -2565,6 +2570,11 @@ TYPESCRIPT = [
         "if (keys(options.interventions).length > MAX_KINDS + 1) {",
     ),
     ("model.ts", "    for (const kind of [...custom].sort()) label(kind);\n", ""),
+    (
+        "fetch.ts",
+        "Object.hasOwn(STATUS, kind) ? (STATUS[kind] as number) : 500",
+        "(STATUS[kind] ?? 500)",
+    ),
     (
         "cli.ts",
         'if (values.get("--stop-file") === "") {',

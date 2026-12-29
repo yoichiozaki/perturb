@@ -305,12 +305,14 @@ public sealed class FaultHttpHandler : DelegatingHandler
             throw port.Defect(new InvalidOperationException(
                 $"Fault kind '{flight.Effect}' cannot rewrite this response: {e.Message}", e));
         }
-        // The body is decoded and has a new length.
+        // The body is decoded and has a new length, so no encoding or framing of the old body stays.
         var content = new ByteArrayContent(rewritten);
         foreach (var header in real.Headers)
             if (header.Key is not ("Content-Length" or "Content-Encoding"))
                 content.Headers.TryAddWithoutValidation(header.Key, header.Value);
         response.Content = content;
+        response.Headers.TransferEncoding.Clear();
+        response.Headers.TransferEncodingChunked = null;
         real.Dispose();
         return (response, changed);
     }

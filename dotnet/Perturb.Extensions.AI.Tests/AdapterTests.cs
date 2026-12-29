@@ -298,6 +298,37 @@ public sealed class AdapterTests
         Assert.Equal(exposure == "applied" ? [] : ["unexposed-1"], treated.Issues);
     }
 
+    [Fact]
+    public async Task RewritingFaultsDropTheEncodingAndFramingOfTheRealBody()
+    {
+        using var ms = new MemoryStream();
+        using (var gz = new System.IO.Compression.GZipStream(ms, System.IO.Compression.CompressionMode.Compress, true))
+            gz.Write(Encoding.UTF8.GetBytes("""{"choices":[{"message":{"role":"assistant","content":"abcd"},"finish_reason":"stop"}]}"""));
+        byte[] compressed = ms.ToArray();
+        var headers = new Dictionary<string, (int Encodings, int Framings)>();
+        var run = await Execute(Plan(new Fault("model", "truncate")), new() { ["model"] = OperationKind.Call },
+            async (trial, ct) =>
+            {
+                using var client = new HttpClient(new FaultHttpHandler(trial, new FixedHandler(_ =>
+                {
+                    var content = new ByteArrayContent(compressed);
+                    content.Headers.ContentType = new System.Net.Http.Headers.MediaTypeHeaderValue("application/json");
+                    content.Headers.ContentEncoding.Add("gzip");
+                    var answer = new HttpResponseMessage(HttpStatusCode.OK) { Content = content };
+                    answer.Headers.TransferEncodingChunked = true;
+                    return answer;
+                })));
+                using var response = await client.PostAsync("https://offline.invalid/v1/chat/completions",
+                    new StringContent("{}"), ct);
+                headers[trial.Arm] = (response.Content.Headers.ContentEncoding.Count, response.Headers.TransferEncoding.Count);
+                return new Dictionary<string, int> { ["done"] = 1 };
+            });
+        Assert.Equal("passed", run.Verdict);
+        // The real response passes untouched; the rewritten one has its own length and no encoding.
+        Assert.Equal((1, 1), headers["control"]);
+        Assert.Equal((0, 0), headers["treatment"]);
+    }
+
     // What swap_subject makes of each answer, JSON or streamed; the Python adapter tests read the same file. Its deepest
     // events sit deeper in the file than System.Text.Json reads by default.
     private static readonly JsonObject Swaps = JsonNode.Parse(File.ReadAllText(Conformance("proposal-swap.json")),

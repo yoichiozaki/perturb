@@ -475,7 +475,8 @@ function injected(kind: string): Response {
       headers: { "content-type": "application/json" },
     });
   }
-  const status = STATUS[kind] ?? 500;
+  // A custom kind may be named like an Object.prototype member, such as toString.
+  const status = Object.hasOwn(STATUS, kind) ? (STATUS[kind] as number) : 500;
   return new Response(
     JSON.stringify({ error: { message: `Perturb injected ${kind}`, type: kind, code: String(status) } }),
     {
