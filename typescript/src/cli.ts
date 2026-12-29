@@ -500,11 +500,16 @@ function findings(found: Exploration): string[] {
   const count = found.candidates.length;
   const numbers = found.candidates.flatMap((c, n) => (c.verdict === "violation" ? [n + 1] : []));
   const plural = (n: number): string => (n !== 1 ? "s" : "");
+  const sized = found.boundary !== null && found.boundary.size > 0;
   const lines = [
     `${head} explored ${count} candidate${plural(count)} of up to ` +
       `${found.depth} fault${plural(found.depth)}: ${found.verdict}, ` +
       `${numbers.length} finding${plural(numbers.length)}` +
-      (found.complete ? "" : "; the budget or a stop ended the search"),
+      (found.complete
+        ? ""
+        : sized
+          ? "; the size of explore.json ended the search"
+          : "; the budget or a stop ended the search"),
   ];
   numbers.forEach((number, n) => {
     const c = found.candidates[number - 1] as Candidate;
@@ -520,8 +525,8 @@ function findings(found: Exploration): string[] {
     );
     lines.push(
       `  omitted ${b.superset} superset, ${b.budget} over budget, ` +
-        `${b.stopped} stopped; not eligible: ${b.incompatible} incompatible ` +
-        `placements, ${b.varied} varied calls`,
+        `${b.stopped} stopped${b.size > 0 ? `, ${b.size} past the size limit` : ""}; ` +
+        `not eligible: ${b.incompatible} incompatible placements, ${b.varied} varied calls`,
     );
   }
   return lines;

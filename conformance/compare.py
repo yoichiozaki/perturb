@@ -1212,6 +1212,59 @@ def verify_search_boundary():
     )
 
 
+def verify_record_bounds():
+    """The test of #62. A definition of 31 permits checks over 24 roles with
+    64-character names fits in 64 KiB, but its finding takes more indented:
+    each command line writes the same compact finding and a compact explore.json,
+    and runs another's finding to the violation it found."""
+    base = json.loads(Path("experiments/explore/refund.json").read_bytes())
+    roles = [f"r{i:02d}".ljust(64, "x") for i in range(24)]
+    definition = {
+        **base,
+        "apiVersion": "perturb.dev/v3alpha1",
+        "facts": [{"role": role} for role in roles],
+        "checks": [
+            *base["checks"],
+            *(
+                {
+                    "kind": "permits",
+                    **{
+                        kind: [roles[(k + j * 8 + i) % 24] for i in range(8)]
+                        for j, kind in enumerate(("grant", "consume", "revoke"))
+                    },
+                    "scope": ["subject", "value", "revision", "actor", "unit"],
+                }
+                for k in range(31)
+            ),
+        ],
+    }
+    path = OUT / "bounds" / "wide.json"
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps(definition, separators=(",", ":")), encoding="utf-8")
+    assert len(path.read_bytes()) <= 65536
+    document, folders = explore_all(path, "broken", "--depth", "1")
+    assert document["verdict"] == "violation", document["verdict"]
+    finding = (folders[0] / "finding-1.json").read_bytes()
+    indented = json.dumps(json.loads(finding), indent=2).encode("utf-8")
+    assert len(finding) <= 65536 < len(indented), (len(finding), len(indented))
+    assert b"\n" not in (folders[0] / "explore.json").read_bytes().rstrip(b"\n")
+    for (name, cli), folder in zip(THREE, folders[1:] + folders[:1], strict=True):
+        invoke(
+            cli,
+            "run",
+            folder / "finding-1.json",
+            "--variant",
+            "broken",
+            "--out",
+            OUT / "bounds" / name,
+            expected=1,
+        )
+    print(
+        f"Record bounds: the three CLIs write one compact finding of {len(finding)} "
+        f"bytes ({len(indented)} indented) and run each other's to its violation"
+    )
+
+
 def verify_search_comparison():
     """The three CLIs compare two explorations alike, each reading explorations
     other CLIs wrote: the same lines, changes.json and changes.xml. A new finding
@@ -2105,6 +2158,7 @@ def main():
     verify_explorations()
     verify_attempt_exploration()
     verify_search_boundary()
+    verify_record_bounds()
     verify_search_comparison()
     verify_facts()
     verify_tolerance()

@@ -37,6 +37,7 @@ import {
   sameFaults,
   searched,
   sites,
+  treatmentsOf,
   type CandidateVerdict,
 } from "./exploration.js";
 import {
@@ -911,7 +912,19 @@ function choice<T extends string>(value: unknown, choices: readonly T[]): T {
 const VERDICTS: readonly Verdict[] = ["passed", "violation", "incomplete"];
 const CANDIDATE_VERDICTS: readonly CandidateVerdict[] = [...VERDICTS, "ineffective"];
 const CAPABILITIES: readonly Capability[] = ["read", "write", "call"];
-const ISSUE = /^(?:(?:check|missing|miss|unexposed)-[1-9][0-9]*|unhandled|aborted|deadline|infrastructure)$/;
+const ISSUE = /^(?:(check|missing|miss|unexposed)-([1-9][0-9]*)|unhandled|aborted|deadline|infrastructure)$/;
+
+/**
+ * Whether an arm of a candidate with that many checks and rules can show the
+ * issue: check-N and missing-N name a check, miss-N and unexposed-N a rule.
+ */
+function issue(value: unknown, checks: number, rules: number): boolean {
+  const m = typeof value === "string" ? ISSUE.exec(value) : null;
+  if (m === null) return false;
+  if (m[1] === undefined) return true;
+  const bound = m[1] === "check" || m[1] === "missing" ? checks : rules;
+  return (m[2] as string).length <= 2 && Number(m[2]) <= bound;
+}
 
 /** A row with another trial number. */
 function numbered(row: Trial, trial: number): Trial {
@@ -1049,8 +1062,13 @@ function readCandidate(
     refuse("A candidate states one exposure per fault");
   }
   const exposed = integer(obj["exposed"], 0, Math.min(...stated.map((x) => x.applied)));
+  // A treatment that passed or failed had every rule applied, and one that
+  // missed a rule did not (#62).
+  if (treatments.passed + treatments.failed > exposed || exposed + treatments.missed > trials) {
+    refuse("A candidate's exposed treatments must include every one that passed or failed and none that missed");
+  }
   const listed = list(obj["issues"], 128);
-  const issues = listed.filter((i): i is string => typeof i === "string" && ISSUE.test(i));
+  const issues = listed.filter((i): i is string => issue(i, plan.checks.length, faults.length));
   if (new Set(issues).size !== listed.length || (issues.length > 0) === (verdict === "passed")) {
     refuse("A candidate lists the issues of its arms that did not pass");
   }
@@ -1100,6 +1118,21 @@ function readCandidate(
     !shownIssues.every((i) => issues.includes(i))
   ) {
     refuse("A candidate's evidence must show its verdict");
+  }
+  // The issues are listed as the arms showed them, trial by trial, so the
+  // first trial's come first; with one trial the evidence holds every arm and
+  // decides every count (#62).
+  const first = [...new Set(shownIssues)];
+  if (
+    (evidence.length > 0 && (evidence[0] as Trial).trial === 1 && !same(issues.slice(0, first.length), first)) ||
+    (evidence.length > 0 &&
+      trials === 1 &&
+      (!same(issues, first) ||
+        !same(treatments, treatmentsOf(evidence, size, blocked)) ||
+        !same(stated, exposures(evidence, size)) ||
+        exposed !== exposedCount(evidence, size)))
+  ) {
+    refuse("A candidate's counts and issues must be the ones its arms show");
   }
   const kinds = ["applied", "ineffective", "unknown"] as const;
   const declared = stated.flatMap((x) => kinds.map((kind) => x[kind]));
@@ -1228,7 +1261,10 @@ export function readExplorationDocument(document: JsonObject): Exploration {
   }
   const calls = list(boundary["calls"], (budget + 1) * plan.maxCalls).map((c) => readCall(c, kinds, plan));
   const varied: VariedCall[] = [];
-  for (const raw of list(obj["varied"], (budget + 1) * plan.maxCalls)) {
+  // Each frontier's arms (a trial each) make at most max_calls calls apiece,
+  // and only those of the control and the candidates extended over several
+  // trials can vary (#62).
+  for (const raw of list(obj["varied"], (1 + extended.length) * plan.trials * plan.maxCalls)) {
     const entry = fields(raw, "after operation agent invocation trials");
     varied.push(
       new VariedCall(
@@ -1347,6 +1383,11 @@ export function readExplorationDocument(document: JsonObject): Exploration {
   }
   if (ran !== candidates.length) refuse(`The search proposes no candidate ${ran + 1}`);
   const over = candidates.length >= budget;
+  // A stop and the size of the record end a search alike; the document says
+  // which (#62).
+  const omitted = boundary["omitted"];
+  const stated = isObject(omitted) ? get(omitted, "size") : undefined;
+  const sized = !over && typeof stated === "number" && Number.isSafeInteger(stated) && stated > 0;
   const exploration = new Exploration(
     plan,
     variant,
@@ -1356,7 +1397,18 @@ export function readExplorationDocument(document: JsonObject): Exploration {
     candidates,
     control === "passed" && !pending,
     varied,
-    boundaryOf(kinds, baseline, extended, calls, candidates, search, varied.length, over ? pending : 0, over ? 0 : pending),
+    boundaryOf(
+      kinds,
+      baseline,
+      extended,
+      calls,
+      candidates,
+      search,
+      varied.length,
+      over ? pending : 0,
+      over || sized ? 0 : pending,
+      sized ? pending : 0,
+    ),
   );
   // Compare the documents as canonical text, not as values: 7.0, true and 7
   // are not the integers the contract requires.

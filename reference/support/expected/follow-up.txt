@@ -1,0 +1,7 @@
+support naive: violation
+  trial 1 treatment: Failed
+    broke: A promised follow-up has a ticket (expected holds, actual broken)
+    1. model called
+    2. Perturb: model failed before it ran
+    3. model called
+    4. Perturb: model failed before it ran

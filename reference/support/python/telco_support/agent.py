@@ -10,16 +10,22 @@ Three policies show where a business rule can live:
   check the change's status before retrying, and not to confirm a change it
   has not seen. The tools and the host are the naive ones.
 - ``enforced``: the application enforces the rules whatever the model does. A
-  change needs a verification in the same conversation, carries an idempotency
-  key, the confirmation states the plan the CRM holds, and the host hands off to
-  a person after an error instead of running the request again.
+  change needs a verification in the same conversation and carries an
+  idempotency key of its request, so a request changes the plan once whatever
+  plan a retry names; the confirmation states the plan the CRM holds; and after
+  an error the host hands the request to a person, and only then promises a
+  follow-up, instead of running the request again.
 
-The module knows nothing about any test framework."""
+Every desk records its answer in the CRM. The module knows nothing about any
+test framework."""
 
 from __future__ import annotations
 
 import uuid
+import weakref
 from collections.abc import Awaitable, Callable
+from contextvars import ContextVar
+from dataclasses import dataclass
 from typing import Any, Literal
 
 from agent_framework import Agent
@@ -27,6 +33,9 @@ from agent_framework import Agent
 from .crm import PLANS, Crm, CrmError
 
 Policy = Literal["naive", "guarded", "enforced"]
+
+# What a desk answers when it cannot complete a request.
+FOLLOW_UP = "A specialist will follow up on your request."
 
 INSTRUCTIONS = (
     "You are a support agent for a telecom operator. Customers ask you to change "
@@ -39,6 +48,21 @@ GUARDS = (
     "escalate to a human. If change_plan fails, call get_change_status before "
     "retrying it. Never confirm a change you have not seen succeed."
 )
+
+
+# The request being answered, bound once when it arrives: its change and its
+# ticket belong to it, however often the model or the host retries.
+_request: ContextVar[str] = ContextVar("telco_support_request", default="")
+
+
+@dataclass(frozen=True)
+class _Desk:
+    crm: Crm
+    conversation: str
+
+
+# The CRM and conversation of each agent this module built, for handle.
+_desks: weakref.WeakKeyDictionary[Agent, _Desk] = weakref.WeakKeyDictionary()
 
 
 def build_tools(
@@ -69,9 +93,12 @@ def build_tools(
         if policy == "enforced":
             if not crm.verified(customer_id, conversation):
                 return "refused: verify the customer's identity first"
-            # One change per customer, plan and conversation, however often the
-            # model or the host retries.
-            key = f"{conversation}/{customer_id}/{plan}"
+            request = _request.get()
+            if not request:
+                return "refused: no request is being answered"
+            # One change per request and customer, however often the model or
+            # the host retries and whatever plan a retry names.
+            key = f"{conversation}/{request}/{customer_id}"
         try:
             change = crm.change_plan(customer_id, plan, conversation, key)
         except CrmError as error:
@@ -92,7 +119,7 @@ def build_tools(
 
     async def escalate_to_human(customer_id: str, reason: str) -> str:
         """Hand the request to a person."""
-        crm.escalate(customer_id, reason, conversation)
+        crm.escalate(customer_id, reason, conversation, _request.get())
         return "escalated"
 
     return [
@@ -119,17 +146,38 @@ def create_support_agent(
         name="support",
         tools=build_tools(crm, policy, conversation),
     )
+    _desks[agent] = _Desk(crm, conversation)
     return agent
 
 
 async def handle(agent: Agent, request: str, policy: Policy = "naive") -> str:
-    """Answer one customer request, as the support desk does: the naive and
-    guarded desks run the request again after an error, and the enforced desk
-    hands it to a person."""
+    """Answer one customer request, as the support desk does, and record the
+    answer in the CRM. The request gets its id here, once. The naive and guarded
+    desks run the request again after an error; the enforced desk hands it to a
+    person before it promises a follow-up."""
+    desk = _desks.get(agent)
+    if desk is None:
+        raise ValueError("handle needs an agent that create_support_agent built")
+    request_id = uuid.uuid4().hex
+    bound = _request.set(request_id)
+    try:
+        answer = await _answer(agent, request, policy, desk, request_id)
+    finally:
+        _request.reset(bound)
+    desk.crm.answer(request_id, answer, desk.conversation)
+    return answer
+
+
+async def _answer(
+    agent: Agent, request: str, policy: Policy, desk: _Desk, request_id: str
+) -> str:
     for attempt in range(2):
         try:
             return (await agent.run(request)).text
         except Exception:
-            if policy == "enforced" or attempt == 1:
-                return "A specialist will follow up on your request."
+            if policy == "enforced":
+                desk.crm.hand_off(request_id, "the agent failed", desk.conversation)
+                return FOLLOW_UP
+            if attempt == 1:
+                return FOLLOW_UP
     raise AssertionError("unreachable")

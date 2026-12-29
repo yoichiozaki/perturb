@@ -17,7 +17,13 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 
 from jsonschema import Draft202012Validator
-from mutations import check_adapters, check_chat_dotnet, check_http_dotnet
+from mutations import (
+    check_adapters,
+    check_chat_dotnet,
+    check_http_dotnet,
+    check_reference_dotnet,
+    check_reference_python,
+)
 from perturb import SemanticRun
 from perturb.reporting import exit_code, read_record, report
 from referencing import Registry, Resource
@@ -283,8 +289,16 @@ def controls(python):
     scratch copies of their own."""
     with ThreadPoolExecutor(2) as pool:
         halves = [
-            pool.submit(check_adapters, python),
-            pool.submit(lambda: (check_http_dotnet(), check_chat_dotnet())),
+            pool.submit(
+                lambda: (check_adapters(python), check_reference_python(python))
+            ),
+            pool.submit(
+                lambda: (
+                    check_http_dotnet(),
+                    check_chat_dotnet(),
+                    check_reference_dotnet(),
+                )
+            ),
         ]
         for half in halves:
             half.result()

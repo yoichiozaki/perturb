@@ -644,6 +644,50 @@ public sealed class ExploreTests
     }
 
     [Fact]
+    public async Task ExploreSaysWhenTheSizeOfExploreJsonEndedTheSearch()
+    {
+        // The test lowers the size limit of its own flow's search, which 96 MiB of record would otherwise take (#62).
+        string definition = Repository("experiments", "attempts", "inflight.json");
+        string directory = Path.Combine(Path.GetTempPath(), $"perturb-sized-{Guid.NewGuid():N}");
+        var output = new StringWriter();
+        var console = Console.Out;
+        Console.SetOut(output);
+        int sized, whole;
+        try
+        {
+            BoundaryTests.SearchLimit.Value = 7000;
+            sized = await Perturb.Cli.Commands.ExecuteAsync(["explore", definition, "--depth", "1", "--out",
+                Path.Combine(directory, "sized")]);
+            BoundaryTests.SearchLimit.Value = null;
+            Console.Out.WriteLine("--");
+            whole = await Perturb.Cli.Commands.ExecuteAsync(["explore", definition, "--depth", "1", "--out",
+                Path.Combine(directory, "whole")]);
+        }
+        finally
+        {
+            BoundaryTests.SearchLimit.Value = null;
+            Console.SetOut(console);
+        }
+        try
+        {
+            var printed = output.ToString().Split("--" + Environment.NewLine);
+            var lines = printed[0].Split(Environment.NewLine);
+            Assert.Equal(3, sized);
+            Assert.EndsWith("; the size of explore.json ended the search", lines[0]);
+            Assert.Matches("^  omitted 0 superset, 0 over budget, 0 stopped, [1-9][0-9]* past the size limit; ",
+                Assert.Single(lines, line => line.StartsWith("  omitted ", StringComparison.Ordinal)));
+            Assert.True(new FileInfo(Path.Combine(directory, "sized", "explore.json")).Length <= 7000);
+            // Negative control: without the lowered limit the same search ends complete.
+            Assert.Equal(1, whole);
+            Assert.DoesNotContain("ended the search", printed[1]);
+            Assert.DoesNotContain("past the size limit", printed[1]);
+        }
+        finally
+        {
+            Directory.Delete(directory, recursive: true);
+        }
+    }
+    [Fact]
     public async Task ExplorationLazyFrontierBoundsWorkAndDocumentsIncompletePrefix()
     {
         var runner = Probe(async t =>

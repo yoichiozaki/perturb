@@ -386,7 +386,8 @@ namespace Perturb.Cli
             int[] numbers = [.. Enumerable.Range(1, count).Where(n => found.Candidates[n - 1].Verdict == "violation")];
             yield return $"{head} explored {count} candidate{(count != 1 ? "s" : "")} of up to {found.Depth} " +
                 $"fault{(found.Depth != 1 ? "s" : "")}: {found.Verdict}, {numbers.Length} finding{(numbers.Length != 1 ? "s" : "")}" +
-                (found.Complete ? "" : "; the budget or a stop ended the search");
+                (found.Complete ? "" : found.Boundary is { Size: > 0 } ? "; the size of explore.json ended the search"
+                    : "; the budget or a stop ended the search");
             int k = 0;
             foreach (int number in numbers)
             {
@@ -398,7 +399,8 @@ namespace Perturb.Cli
                 yield return $"  searched {b.Attempted} of {b.Eligible} eligible fault sets: {b.Passed} passed, " +
                     $"{b.Violation} violation, {b.Incomplete} incomplete, {b.Ineffective} " +
                     $"placement{(b.Ineffective != 1 ? "s" : "")} changed nothing; every fault applied in {b.Exposed}";
-                yield return $"  omitted {b.Superset} superset, {b.Budget} over budget, {b.Stopped} stopped; " +
+                yield return $"  omitted {b.Superset} superset, {b.Budget} over budget, {b.Stopped} stopped" +
+                    (b.Size > 0 ? $", {b.Size} past the size limit" : "") + "; " +
                     $"not eligible: {b.Incompatible} incompatible placements, {b.Varied} varied calls";
             }
         }
