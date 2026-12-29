@@ -134,7 +134,8 @@ and judged only the environment, so an agent that crashed after a fault, or a
 framework that gave up on a failed model call, passed. A crash is now a
 finding by default: the harness marks `answered` when `send` returns, every
 definition it writes requires that mark, and a failed `require` reads as "The
-request gets an answer" with "the request handler raised <type>". The rule is
+request gets an answer" with "the request handler raised" and the exception's
+type. The rule is
 a check of the definition rather than a host evaluator, so the CLI and any
 reader recompute it from the record. `answers=False` (`Answers = false`)
 drops the check for a handler that raises by design; the exception then stays

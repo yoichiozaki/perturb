@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <!-- CSP hashes cover the literal contents of the two executable scripts and style, with LF line endings. -->
-<meta http-equiv="Content-Security-Policy" content="default-src 'none'; base-uri 'none'; form-action 'none'; script-src 'sha256-sFb337aMZWuXnQCEek4c/nhZdYHvZafjKHGC+geaiig=' 'sha256-MOBuCHMd7tcIHRVoQcgXHasE3Z0842xTbKOjU12XtL0='; style-src 'sha256-JRTCeOyHY+VTM351EVfmQNdCvodYOHEmUJ9ZAwpsmoU='">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; base-uri 'none'; form-action 'none'; script-src 'sha256-sFb337aMZWuXnQCEek4c/nhZdYHvZafjKHGC+geaiig=' 'sha256-K0iZx1PttQzeqrtk+76J8Ctbh2gpWHg0OgxjqN4CGK4='; style-src 'sha256-JRTCeOyHY+VTM351EVfmQNdCvodYOHEmUJ9ZAwpsmoU='">
 <title>Exploration report · Perturb</title>
 <!--
 The visual design follows the Fluent 2 design system (https://fluent2.microsoft.design/).
@@ -381,7 +381,7 @@ button:disabled {
     <p class="secondary">
       Each row is a call the agent made: the k-th call of an operation by one agent. Each column is an effect.
       A cell is the candidate with that one fault; select it to see the evidence. The last column counts the
-      combinations that include the call and links those that did not pass.
+      combinations that include the call and links those that broke a check or did not finish.
     </p>
     <div class="scroll" id="map-table"></div>
     <p class="note">
@@ -400,6 +400,7 @@ button:disabled {
             <option value="notpassed">Findings and incomplete</option>
             <option value="violation">Findings</option>
             <option value="incomplete">Incomplete candidates</option>
+            <option value="ineffective">Placements that changed nothing</option>
             <option value="passed">Passed candidates</option>
             <option value="">All candidates</option>
           </select>
@@ -446,6 +447,7 @@ button:disabled {
             <option value="">All verdicts</option>
             <option value="violation">Findings</option>
             <option value="incomplete">Incomplete</option>
+            <option value="ineffective">Changed nothing</option>
             <option value="passed">Passed</option>
           </select>
           <svg class="icon" aria-hidden="true"><use href="#i-chevron"/></svg>
@@ -464,7 +466,9 @@ button:disabled {
       every one of its trials made after its last fault. A candidate that contains a previously observed finding never
       runs (an incomplete prefix is not extended, so a smaller violating subset under it may not have run). A finding is
       a candidate whose treatment failed with every fault fired and every declared change confirmed. Treatments counts
-      its trials. A candidate with only missed faults or failed controls is incomplete, not a pass. Not evaluated
+      its trials. A candidate with only missed faults or failed controls is incomplete, not a pass. A placement that
+      changed nothing in every treatment, such as a deferral with no other call waiting, is neither a pass nor
+      incomplete, and it is not extended; a search passes only if some candidate passed. Not evaluated
       includes unfinished treatments and those without enough evidence. A
       passing candidate shows that these faults, at these calls, broke no check in these trials, not that the agent is
       safe.
@@ -479,7 +483,7 @@ const data = JSON.parse($("perturb-data").textContent);
 const {design, candidates} = data;
 const arms = ["control", "treatment"];
 const tones = {"Passed": "success", "Failed": "danger", "Aborted": "severe", "Infrastructure Error": "severe"};
-const verdictTones = {passed: "success", violation: "danger", incomplete: "severe"};
+const verdictTones = {passed: "success", violation: "danger", incomplete: "severe", ineffective: "secondary"};
 const number = new Intl.NumberFormat("en");
 // Candidate numbers are 1-based, as in explore.json; findingOf maps one to its finding-N.json.
 const findingOf = new Map(data.findings.map((candidate, i) => [candidate, i + 1]));
@@ -523,7 +527,8 @@ const effectKey = f => [f.kind, f.ms ?? "", f.value ?? ""].join("\u0000");
 
 function verdictLabel(i) {
   const c = candidates[i - 1];
-  return findingOf.has(i) ? `Finding ${findingOf.get(i)}` : c.verdict === "passed" ? "Passed" : "Incomplete";
+  return findingOf.has(i) ? `Finding ${findingOf.get(i)}` : c.verdict === "passed" ? "Passed"
+    : c.verdict === "ineffective" ? "Changed nothing" : "Incomplete";
 }
 
 function verdictBadge(i) {
@@ -549,7 +554,7 @@ function rate(c) {
 }
 
 function shows(c, filter = $("show").value) {
-  return !filter || (filter === "notpassed" ? c.verdict !== "passed" : c.verdict === filter);
+  return !filter || (filter === "notpassed" ? ["violation", "incomplete"].includes(c.verdict) : c.verdict === filter);
 }
 
 function describe(check, metrics) {
@@ -615,6 +620,7 @@ function renderVerdict() {
   const box = $("verdict");
   const found = data.findings.length;
   const incomplete = candidates.filter(c => c.verdict === "incomplete").length;
+  const unchanged = candidates.filter(c => c.verdict === "ineffective").length;
   if (data.control !== "passed") {
     box.append(message(`The control did not pass (${data.control}), so no fault ran. Run the definition with perturb run to see why.`,
       data.control === "violation" ? "error" : "warning"));
@@ -642,6 +648,12 @@ function renderVerdict() {
   }
   if (incomplete) {
     box.append(message(`${incomplete} ${incomplete === 1 ? "candidate is" : "candidates are"} incomplete: check for missed faults, missing evidence, failed controls or unfinished arms.`, "warning"));
+  }
+  if (unchanged) {
+    box.append(message(`${unchanged} ${unchanged === 1 ? "placement" : "placements"} changed nothing: the fault fired but could not act at its call, such as a deferral with no other call waiting. They are neither passes nor gaps.`));
+  }
+  if (data.control === "passed" && !found && candidates.length && !candidates.some(c => c.verdict !== "ineffective")) {
+    box.append(message("Incomplete: no candidate passed, so the search shows nothing about these faults.", "warning"));
   }
   const varied = new Set(data.varied.map(siteKey)).size;
   if (varied) {
@@ -680,10 +692,10 @@ function renderOverview() {
   left.append(el("div", "Findings", "label"), el("strong", number.format(found), found ? "stat fail" : "stat"),
     el("div", `minimal fault ${found === 1 ? "set" : "sets"} among ${number.format(candidates.length)} candidates run`),
     el("small", `Depth ${data.depth} · budget ${number.format(data.budget)} · ${data.complete ? "search complete" : "search ended early"}`));
-  const table = headed(["Faults", "Run", "Passed", "Violation", "Incomplete"], "Candidates by number of faults");
+  const table = headed(["Faults", "Run", "Passed", "Violation", "Incomplete", "Changed nothing"], "Candidates by number of faults");
   for (let size = 1; size <= data.depth; size++) {
     const group = candidates.filter(c => c.faults.length === size);
-    const counts = ["passed", "violation", "incomplete"].map(v => group.filter(c => c.verdict === v).length);
+    const counts = ["passed", "violation", "incomplete", "ineffective"].map(v => group.filter(c => c.verdict === v).length);
     const row = addRow(table, String(size), [group.length, ...counts].map(n => number.format(n)));
     if (counts[1]) row.cells[3].className = "fail";
   }
@@ -716,7 +728,8 @@ function renderOverview() {
   if (data.boundary) {
     const b = data.boundary;
     const o = b.omitted;
-    pairs.push(["Boundary", `Ran ${number.format(b.attempted)} of ${number.format(b.eligible)} eligible fault sets; ` +
+    pairs.push(["Boundary", `Ran ${number.format(b.attempted)} of ${number.format(b.eligible)} eligible fault sets, ` +
+      `of which ${number.format(b.ineffective)} ${b.ineffective === 1 ? "placement" : "placements"} changed nothing; ` +
       `${number.format(o.superset)} skipped as supersets of a finding, ${number.format(o.budget)} left by the budget, ` +
       `${number.format(o.stopped)} by a stop. Every fault applied in ${number.format(b.exposed)} of the candidates run. ` +
       `Not eligible: ${number.format(o.incompatible)} placements where the effect cannot act, ` +
@@ -778,7 +791,7 @@ function renderMap() {
       if (!runs.length) cell.append(el("span", "—", "secondary"));
       else {
         cell.append(el("span", `${runs.length} run`));
-        for (const i of runs) if (candidates[i - 1].verdict !== "passed") cell.append(verdictBadge(i));
+        for (const i of runs) if (["violation", "incomplete"].includes(candidates[i - 1].verdict)) cell.append(verdictBadge(i));
       }
     }
   }
@@ -969,7 +982,7 @@ renderVerdict();
 renderOverview();
 renderMap();
 renderVaried();
-$("show").value = data.findings.length ? "violation" : candidates.some(c => c.verdict !== "passed") ? "notpassed" : "";
+$("show").value = data.findings.length ? "violation" : candidates.some(c => c.verdict === "incomplete") ? "notpassed" : "";
 $("show").addEventListener("change", () => fillPicked());
 picked.addEventListener("change", renderPicked);
 $("kinds").addEventListener("change", renderPicked);

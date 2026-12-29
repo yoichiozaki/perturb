@@ -33,8 +33,9 @@ import {
   type Session,
 } from "../src/index.js";
 import type { JsonObject } from "../src/model.js";
+import { Exploration as ExplorationClass, type Candidate } from "../src/exploration.js";
 import { readExplorationDocument } from "../src/reader.js";
-import { pythonJson } from "../src/report.js";
+import { compareSearches, pythonJson } from "../src/report.js";
 import { ROOT } from "./support.js";
 
 const SAFETY = Experiment.load(join(ROOT, "experiments/explore/refund.json"));
@@ -462,6 +463,93 @@ test("a custom fault is explored on its own operation", async () => {
   ]);
 });
 
+// A search of one read with a custom kind that continues; the workload handles
+// the signals and stands in for the adapter that reports what the effect did.
+function staleSearch(version: string, report?: (s: Session) => void): Promise<Exploration> {
+  const stale: Intervention = async () => "continue";
+  const plan = Experiment.parse(
+    {
+      apiVersion: version,
+      name: "exposure",
+      target: "exposure",
+      hypothesis: "A stale price is noticed.",
+      trials: 2,
+      seed: 0,
+      faults: [{ operation: "price", kind: "stale" }],
+      checks: [{ kind: "max", metric: "done", limit: 1 }],
+    },
+    { custom: new Set(["stale"]) },
+  );
+  return explore(
+    plan,
+    async (s) => {
+      if (!(await tolerate(() => s.read("price", async () => "fresh")))) return { done: 1 };
+      if (s.treatment) report?.(s);
+      return { done: 1 };
+    },
+    { target: "exposure", operations: { price: "read" }, depth: 1, interventions: { stale } },
+  );
+}
+
+function staleCandidate(found: Exploration): Candidate {
+  const [candidate, ...others] = found.candidates.filter((c) => c.faults[0]?.kind === "stale");
+  assert.ok(candidate !== undefined && others.length === 0);
+  return candidate;
+}
+
+test("exploration counts an unreported custom effect as missed", async () => {
+  const candidate = staleCandidate(await staleSearch("perturb.dev/v3alpha1"));
+  assert.deepStrictEqual([candidate.verdict, candidate.issues], ["incomplete", ["unexposed-1"]]);
+  assert.deepStrictEqual([candidate.treatments.passed, candidate.treatments.missed], [0, 2]);
+  assert.deepStrictEqual(candidate.exposures, [new Exposure(0, 0, 2)]);
+  // Negative control: v1 cannot tell that the effect changed nothing.
+  const v1 = staleCandidate(await staleSearch("perturb.dev/v1"));
+  assert.deepStrictEqual([v1.verdict, v1.treatments.passed], ["passed", 2]);
+});
+
+test("a placement that changed nothing is ineffective, not a pass", async () => {
+  const found = await staleSearch("perturb.dev/v3alpha1", (s) => s.expose(1, 1, false));
+  const candidate = staleCandidate(found);
+  assert.deepStrictEqual([candidate.verdict, candidate.issues], ["ineffective", ["unexposed-1"]]);
+  assert.deepStrictEqual(candidate.exposures, [new Exposure(0, 2, 0)]);
+  assert.equal(found.candidates.filter((c) => c.verdict === "passed").length, 2);
+  assert.deepStrictEqual([found.boundary?.ineffective, found.boundary?.incomplete], [1, 0]);
+  // A placement that changed nothing leaves the search complete and passing.
+  assert.deepStrictEqual([found.complete, found.verdict], [true, "passed"]);
+  // When nothing passed, the search shows nothing about the faults.
+  const nothing = new ExplorationClass(
+    found.design,
+    found.variant,
+    found.depth,
+    found.budget,
+    found.control,
+    [candidate],
+    found.complete,
+    found.varied,
+    found.boundary,
+    found.baseline,
+  );
+  assert.equal(nothing.verdict, "incomplete");
+  assert.equal(compareSearches(found, found).verdict, "passed");
+  assert.deepStrictEqual(compareSearches(nothing, nothing).reasons, ["every later candidate changed nothing"]);
+  const document = JSON.parse(JSON.stringify(found.document())) as {
+    candidates: { verdict: string }[];
+    boundary: { [key: string]: unknown };
+  };
+  readExplorationDocument(document as unknown as JsonObject);
+  const forged = document.candidates.find((c) => c.verdict === "ineffective");
+  assert.ok(forged !== undefined);
+  forged.verdict = "incomplete";
+  document.boundary["ineffective"] = 0;
+  document.boundary["incomplete"] = 1;
+  assert.throws(() => readExplorationDocument(document as unknown as JsonObject), /changed nothing/);
+  // Negative control: an unreported effect is not known to have changed nothing.
+  assert.equal(staleCandidate(await staleSearch("perturb.dev/v3alpha1", () => undefined)).verdict, "incomplete");
+  // Negative control: an effect that applied passes.
+  const applied = await staleSearch("perturb.dev/v3alpha1", (s) => s.expose(1, 1, true));
+  assert.equal(staleCandidate(applied).verdict, "passed");
+});
+
 test("the budget bounds the runs and leaves the search incomplete", async () => {
   const cut = await search(SAFETY, "broken", { budget: 4 });
   assert.deepStrictEqual([cut.candidates.length, cut.complete], [4, false]);
@@ -814,7 +902,9 @@ function boundarySearch(name: string): Promise<Exploration> {
   let found = SEARCHES.get(name);
   if (found === undefined) {
     const settings = VECTORS.searches[name] as JsonObject;
-    const raw = JSON.parse(readFileSync(join(ROOT, VECTORS.definition), "utf8")) as { [key: string]: unknown };
+    const raw = JSON.parse(
+      readFileSync(join(ROOT, (settings["definition"] as string | undefined) ?? VECTORS.definition), "utf8"),
+    ) as { [key: string]: unknown };
     for (const key of ["trials", "faults"]) if (key in settings) raw[key] = settings[key];
     const plan = Experiment.parse(raw);
     found = search(plan, settings["variant"] as string, {

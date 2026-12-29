@@ -29,7 +29,7 @@ public sealed class BoundaryTests
                 var settings = Vectors["searches"]![name]!;
                 var runner = new Runner(ScenarioRegistry.BuiltIns());
                 var definition = JsonNode.Parse(File.ReadAllText(Path.Combine(Root.FullName,
-                    Vectors["definition"]!.GetValue<string>())))!;
+                    (settings["definition"] ?? Vectors["definition"])!.GetValue<string>())))!;
                 if (settings["trials"] is { } trials) definition["trials"] = trials.DeepClone();
                 if (settings["faults"] is { } faults) definition["faults"] = faults.DeepClone();
                 var plan = runner.Parse(definition.ToJsonString());

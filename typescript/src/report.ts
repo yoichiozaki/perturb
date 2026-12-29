@@ -1021,10 +1021,11 @@ function faultSet(faults: readonly Fault[]): string {
  * same executable definition, matched by their exact fault sets. A finding of
  * after is persisting when the same fault set violated a check in before and
  * new otherwise; a finding of before is fixed when after ran its fault set and
- * passed, and unresolved when after left it incomplete or did not run it. The
- * verdict is violation for a new finding or a later control that failed,
- * incomplete when the later search cannot vouch for what it did not find, and
- * passed otherwise.
+ * passed, and unresolved when after left it incomplete or ineffective or did
+ * not run it. The verdict is violation for a new finding or a later control
+ * that failed, incomplete when the later search cannot vouch for what it did
+ * not find (among the reasons, every candidate changed nothing; one placement
+ * that changed nothing is no reason by itself), and passed otherwise.
  */
 export function compareSearches(before: Exploration, after: Exploration): SearchComparison {
   const design = (e: Exploration): string =>
@@ -1071,6 +1072,9 @@ export function compareSearches(before: Exploration, after: Exploration): Search
     reasons.push(`the later control is ${after.control}: the control must pass to explore`);
   } else {
     if (after.candidates.length === 0) reasons.push("the later search ran no candidate");
+    else if (after.candidates.every((c) => c.verdict === "ineffective")) {
+      reasons.push("every later candidate changed nothing");
+    }
     if (!after.complete) reasons.push("the budget or a stop ended the later search");
     const stalled = after.candidates.filter((c) => c.verdict === "incomplete").length;
     if (stalled > 0) {

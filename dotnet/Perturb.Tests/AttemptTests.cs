@@ -546,44 +546,86 @@ public sealed class AttemptTests
         Assert.Equal(["infrastructure"], issues);
     }
 
+    // A search of one read with a custom kind that continues; the workload handles the signals and stands in for the
+    // adapter that reports what the custom effect did.
+    private static async Task<Exploration> StaleSearchAsync(string version, Action<Trial>? report = null)
+    {
+        var registry = new ScenarioRegistry();
+        registry.Register("exposure", new Dictionary<string, OperationKind> { ["price"] = OperationKind.Read },
+            _ => new Lambda(async (t, ct) =>
+            {
+                try
+                {
+                    await t.ReadAsync("price", _ => Task.FromResult("fresh"));
+                }
+                catch (InjectedFault)
+                {
+                    return new Dictionary<string, int> { ["done"] = 1 };
+                }
+                if (t.Arm == "treatment") report?.Invoke(t);
+                return new Dictionary<string, int> { ["done"] = 1 };
+            }));
+        var runner = new Runner(registry, new Dictionary<string, FaultHandler>
+        {
+            ["stale"] = (_, _) => ValueTask.FromResult(FaultEffect.Continue),
+        });
+        var definition = new JsonObject
+        {
+            ["apiVersion"] = version,
+            ["name"] = "exposure",
+            ["target"] = "exposure",
+            ["hypothesis"] = "A stale price is noticed.",
+            ["trials"] = 2,
+            ["seed"] = 0,
+            ["faults"] = new JsonArray(new JsonObject { ["operation"] = "price", ["kind"] = "stale" }),
+            ["checks"] = new JsonArray(new JsonObject { ["kind"] = "max", ["metric"] = "done", ["limit"] = 1 }),
+        };
+        return await runner.ExploreAsync(runner.Parse(definition.ToJsonString()), "custom", depth: 1);
+    }
+
+    private static Candidate Stale(Exploration found) => Assert.Single(found.Candidates, c => c.Faults[0].Kind == "stale");
+
     [Fact]
     public async Task ExplorationCountsAnUnreportedCustomEffectAsMissed()
     {
-        async Task<Candidate> SearchAsync(string version)
-        {
-            var registry = new ScenarioRegistry();
-            registry.Register("exposure", new Dictionary<string, OperationKind> { ["price"] = OperationKind.Read },
-                _ => new Lambda(async (t, ct) =>
-                {
-                    await t.ReadAsync("price", _ => Task.FromResult("fresh"));
-                    return new Dictionary<string, int> { ["done"] = 1 };
-                }));
-            var runner = new Runner(registry, new Dictionary<string, FaultHandler>
-            {
-                ["stale"] = (_, _) => ValueTask.FromResult(FaultEffect.Continue),
-            });
-            var definition = new JsonObject
-            {
-                ["apiVersion"] = version,
-                ["name"] = "exposure",
-                ["target"] = "exposure",
-                ["hypothesis"] = "A stale price is noticed.",
-                ["trials"] = 2,
-                ["seed"] = 0,
-                ["faults"] = new JsonArray(new JsonObject { ["operation"] = "price", ["kind"] = "stale" }),
-                ["checks"] = new JsonArray(new JsonObject { ["kind"] = "max", ["metric"] = "done", ["limit"] = 1 }),
-            };
-            var found = await runner.ExploreAsync(runner.Parse(definition.ToJsonString()), "custom", depth: 1);
-            return Assert.Single(found.Candidates, c => c.Faults[0].Kind == "stale");
-        }
-
-        var candidate = await SearchAsync(Experiment.V3);
+        var candidate = Stale(await StaleSearchAsync(Experiment.V3));
         Assert.Equal("incomplete", candidate.Verdict);
         Assert.Equal(["unexposed-1"], candidate.Issues);
         Assert.Equal((0, 2), (candidate.Treatments.Passed, candidate.Treatments.Missed));
         Assert.Equal([new Exposure(0, 0, 2)], candidate.Exposures);
         // Negative control: v1 cannot tell that the effect changed nothing.
-        candidate = await SearchAsync(Experiment.Version);
+        candidate = Stale(await StaleSearchAsync(Experiment.Version));
         Assert.Equal(("passed", 2), (candidate.Verdict, candidate.Treatments.Passed));
+    }
+
+    [Fact]
+    public async Task APlacementThatChangedNothingIsIneffectiveNotAPass()
+    {
+        var found = await StaleSearchAsync(Experiment.V3, t => t.Expose(1, 1, false));
+        var candidate = Stale(found);
+        Assert.Equal("ineffective", candidate.Verdict);
+        Assert.Equal(["unexposed-1"], candidate.Issues);
+        Assert.Equal([new Exposure(0, 2, 0)], candidate.Exposures);
+        Assert.Equal(2, found.Candidates.Count(c => c.Verdict == "passed"));
+        Assert.Equal((1, 0), (found.Boundary!.Ineffective, found.Boundary.Incomplete));
+        // A placement that changed nothing leaves the search complete and passing.
+        Assert.Equal((true, "passed"), (found.Complete, found.Verdict));
+        // When nothing passed, the search shows nothing about the faults.
+        var nothing = found with { Candidates = [candidate] };
+        Assert.Equal("incomplete", nothing.Verdict);
+        Assert.Equal("passed", SearchComparison.Compute(found, found).Verdict);
+        Assert.Equal(["every later candidate changed nothing"], SearchComparison.Compute(nothing, nothing).Reasons);
+        var document = JsonNode.Parse(found.ToJson())!;
+        Exploration.Parse(Encoding.UTF8.GetBytes(document.ToJsonString()));
+        var forged = document["candidates"]!.AsArray().Single(c => c!["verdict"]!.GetValue<string>() == "ineffective")!;
+        forged["verdict"] = "incomplete";
+        document["boundary"]!["ineffective"] = 0;
+        document["boundary"]!["incomplete"] = 1;
+        var error = Assert.Throws<FormatException>(() => Exploration.Parse(Encoding.UTF8.GetBytes(document.ToJsonString())));
+        Assert.Contains("changed nothing", error.Message);
+        // Negative control: an unreported effect is not known to have changed nothing.
+        Assert.Equal("incomplete", Stale(await StaleSearchAsync(Experiment.V3, _ => { })).Verdict);
+        // Negative control: an effect that applied passes.
+        Assert.Equal("passed", Stale(await StaleSearchAsync(Experiment.V3, t => t.Expose(1, 1, true))).Verdict);
     }
 }

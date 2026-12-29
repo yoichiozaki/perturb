@@ -32,10 +32,12 @@ import {
   exposedCount,
   exposures,
   failed,
+  idle,
   orderedDefinition,
   sameFaults,
   searched,
   sites,
+  type CandidateVerdict,
 } from "./exploration.js";
 import {
   BUILT_INS,
@@ -870,6 +872,7 @@ function choice<T extends string>(value: unknown, choices: readonly T[]): T {
 }
 
 const VERDICTS: readonly Verdict[] = ["passed", "violation", "incomplete"];
+const CANDIDATE_VERDICTS: readonly CandidateVerdict[] = [...VERDICTS, "ineffective"];
 const CAPABILITIES: readonly Capability[] = ["read", "write", "call"];
 const ISSUE = /^(?:(?:check|missing|miss|unexposed)-[1-9][0-9]*|unhandled|aborted|deadline|infrastructure)$/;
 
@@ -967,7 +970,7 @@ function readCandidate(
 ): Candidate {
   const obj = fields(raw, "faults verdict treatments exposures exposed issues evidence");
   const faults = Experiment.parse({ ...design, faults: items(obj["faults"], depth) }, { custom }).faults;
-  const verdict = choice(obj["verdict"], VERDICTS);
+  const verdict = choice(obj["verdict"], CANDIDATE_VERDICTS);
   const trials = plan.trials;
   const counts = fields(obj["treatments"], "passed failed missed");
   const treatments = new Treatments(
@@ -1002,6 +1005,19 @@ function readCandidate(
   if (new Set(issues).size !== listed.length || (issues.length > 0) === (verdict === "passed")) {
     refuse("A candidate lists the issues of its arms that did not pass");
   }
+  // Every treatment changed nothing exactly when every issue is a rule that
+  // never applied, every treatment missed and no injection stayed unknown; a
+  // candidate is ineffective exactly then (#50).
+  const unexposed =
+    issues.length > 0 &&
+    issues.every((i) => i.startsWith("unexposed-")) &&
+    treatments.passed === 0 &&
+    treatments.failed === 0 &&
+    treatments.missed === trials &&
+    stated.every((x) => x.unknown === 0);
+  if ((verdict === "ineffective") !== unexposed) {
+    refuse("A candidate is ineffective exactly when every treatment changed nothing");
+  }
   const rows = list(obj["evidence"], 2);
   // Each row's trial must be an integer before they are compared, so a list,
   // a boolean or a decimal is refused as what it is, as in Python.
@@ -1025,10 +1041,13 @@ function readCandidate(
   const treated = evidence.filter((row) => row.arm === "treatment");
   const shownIssues = evidence.filter((row) => row.outcome !== "Passed").flatMap((row) => row.issues);
   const passing = evidence.length > 0 && (evidence[0] as Trial).trial === 1 && treated.length === 1;
+  const unchanged =
+    passing && evidence.every((row) => (row.arm === "control" ? row.outcome === "Passed" : idle(row)));
   if (
     (verdict === "passed") !== (passing && shownIssues.length === 0) ||
     (verdict === "violation") !== evidence.some((row) => failed(row, size, blocked)) ||
     (verdict === "incomplete" && evidence.length > 0 && shownIssues.length === 0) ||
+    (verdict === "ineffective" && !unchanged) ||
     !shownIssues.every((i) => issues.includes(i))
   ) {
     refuse("A candidate's evidence must show its verdict");
@@ -1110,7 +1129,7 @@ export function readExplorationDocument(document: JsonObject): Exploration {
   }
   const boundary = fields(
     obj["boundary"],
-    "kinds baseline extended calls eligible attempted passed violation incomplete exposed omitted",
+    "kinds baseline extended calls eligible attempted passed violation incomplete ineffective exposed omitted",
   );
   const kinds = list(boundary["kinds"], 64).map(label);
   if (

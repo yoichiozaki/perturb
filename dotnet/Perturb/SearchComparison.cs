@@ -9,7 +9,7 @@ public sealed record SearchSide(string Variant, string Control, bool Complete, s
 
 /// <summary>
 /// A fault set that violated a check in one exploration, and how the other one judged it: <c>violation</c>,
-/// <c>passed</c>, <c>incomplete</c> or <c>not run</c>. <c>Finding</c> numbers it among the findings
+/// <c>passed</c>, <c>incomplete</c>, <c>ineffective</c> or <c>not run</c>. <c>Finding</c> numbers it among the findings
 /// (<c>finding-N.json</c>) of the later exploration for a new or persisting finding, else of the earlier one;
 /// <c>Issues</c> are that candidate's.
 /// </summary>
@@ -19,11 +19,14 @@ public sealed record SearchChange(int Finding, IReadOnlyList<Fault> Faults, IRea
 /// <summary>
 /// The findings of a later exploration against those of an earlier one of the same executable definition, matched by
 /// their exact fault sets (ADR 0039). A later finding is <c>New</c> unless the same fault set violated a check before,
-/// whether the earlier search passed it, left it incomplete or never ran it; then it is <c>Persisting</c>. An earlier
-/// finding is <c>Fixed</c> when the later search ran its fault set and passed, and <c>Unresolved</c> when it left it
-/// incomplete or did not run it. <c>Verdict</c> is <c>violation</c> for a new finding or a later control that failed,
-/// <c>incomplete</c> when the later search cannot vouch for what it did not find (<c>Reasons</c> say why), and
-/// <c>passed</c> otherwise: a persisting finding is known, so it does not fail the comparison.
+/// whether the earlier search passed it, left it incomplete or ineffective or never ran it; then it is
+/// <c>Persisting</c>. An earlier finding is <c>Fixed</c> when the later search ran its fault set and passed, and
+/// <c>Unresolved</c> when it left it incomplete or ineffective or did not run it: a call the agent no longer makes, a
+/// placement that no longer changes anything, or a superset of a later finding. <c>Verdict</c> is <c>violation</c> for
+/// a new finding or a later control that failed, <c>incomplete</c> when the later search cannot vouch for what it did
+/// not find (<c>Reasons</c> say why: every candidate changed nothing among them, while one placement that changed
+/// nothing is no reason by itself), and <c>passed</c> otherwise: a persisting finding is known, so it does not fail
+/// the comparison.
 /// </summary>
 public sealed record SearchComparison(string Name, string Target, SearchSide Before, SearchSide After, string Verdict,
     IReadOnlyList<SearchChange> New, IReadOnlyList<SearchChange> Persisting, IReadOnlyList<SearchChange> Fixed,
@@ -62,6 +65,8 @@ public sealed record SearchComparison(string Name, string Target, SearchSide Bef
         else
         {
             if (after.Candidates.Count == 0) reasons.Add("the later search ran no candidate");
+            else if (after.Candidates.All(c => c.Verdict == "ineffective"))
+                reasons.Add("every later candidate changed nothing");
             if (!after.Complete) reasons.Add("the budget or a stop ended the later search");
             int stalled = after.Candidates.Count(c => c.Verdict == "incomplete");
             if (stalled > 0)

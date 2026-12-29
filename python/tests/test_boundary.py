@@ -18,7 +18,9 @@ VECTORS = json.loads((ROOT / "conformance/boundary.json").read_bytes())
 @cache
 def _search(name):
     settings = VECTORS["searches"][name]
-    definition = json.loads((ROOT / VECTORS["definition"]).read_bytes())
+    definition = json.loads(
+        (ROOT / settings.get("definition", VECTORS["definition"])).read_bytes()
+    )
     definition.update({k: settings[k] for k in ("trials", "faults") if k in settings})
     plan = Experiment.parse(definition)
     workload, ops = builtin(plan.target, settings["variant"])

@@ -1104,10 +1104,10 @@ def verify_search_boundary():
     prints the same boundary; all three refuse every forgery in boundary.json,
     even one whose counts agree with each other, and a v1 exploration."""
     vectors = json.loads(Path("conformance/boundary.json").read_bytes())
-    path = Path(vectors["definition"])
     written = {}
     for name, s in vectors["searches"].items():
         options = ("--depth", str(s["depth"]), "--budget", str(s["budget"]))
+        path = Path(s.get("definition", vectors["definition"]))
         source = path
         if "trials" in s or "faults" in s:
             definition = json.loads(path.read_bytes())
@@ -1142,7 +1142,8 @@ def verify_search_boundary():
                     ]
                 )
                 invoke(cli, "verify-search", forged, expected=expected)
-        old, folders = explore_all(path.with_name("inflight-v1.json"), "fixed")
+        v1 = Path(vectors["definition"]).with_name("inflight-v1.json")
+        old, folders = explore_all(v1, "fixed")
         assert "boundary" not in old
         for cli, folder in across(folders):
             invoke(cli, "verify-search", folder / "explore.json", expected=2)
@@ -1229,10 +1230,43 @@ def verify_search_comparison():
                 fixed[0],
                 expected=2,
             )
+    # A placement that changed nothing is no reason by itself (#50): searches
+    # whose deferrals had no other call to wait for compare with themselves as
+    # passed, while one with a candidate that missed its evidence stays
+    # incomplete.
+    for definition, expected in (
+        ("experiments/attempts/inflight.json", 0),
+        ("experiments/attempts/inflight-late.json", 0),
+        ("experiments/attempts/inflight-retry.json", 0),
+        ("experiments/stock/hold.json", 0),
+        ("experiments/domains/reconcile.json", 0),
+        ("experiments/explore/refund-gate.json", 0),
+        ("experiments/attempts/inflight-missing.json", 3),
+    ):
+        document, folders = explore_all(Path(definition), "fixed")
+        unchanged = document["boundary"]["ineffective"]
+        printed = []
+        for i, (name, cli) in enumerate(THREE):
+            output = OUT / "compare-search" / name / f"self-{Path(definition).stem}"
+            lines = invoke(
+                cli,
+                "compare-search",
+                folders[(i + 1) % len(THREE)] / "explore.json",
+                folders[(i + 2) % len(THREE)] / "explore.json",
+                "--out",
+                output,
+                expected=expected,
+            )
+            printed.append(lines[:-1])
+        assert printed[0] == printed[1] == printed[2], (definition, printed)
+        assert expected == 3 or document["boundary"]["incomplete"] == 0, definition
+        if definition.endswith("hold.json"):
+            assert (unchanged, document["verdict"]) == (10, "passed"), document
     print(
         "Compared explorations in the three CLIs, each reading another's: a new "
-        "finding exits 1, a fixed or known one 0, a cut later search 3; all three "
-        "refuse other definitions, v1 explorations and an exploration's folder"
+        "finding exits 1, a fixed or known one 0, a cut later search 3; a "
+        "placement that changed nothing is no reason, a missed candidate is; all "
+        "three refuse other definitions, v1 explorations and an exploration's folder"
     )
 
 

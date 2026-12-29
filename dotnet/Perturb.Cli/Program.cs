@@ -379,7 +379,8 @@ namespace Perturb.Cli
             if (found.Boundary is { } b)
             {
                 yield return $"  searched {b.Attempted} of {b.Eligible} eligible fault sets: {b.Passed} passed, " +
-                    $"{b.Violation} violation, {b.Incomplete} incomplete; every fault applied in {b.Exposed}";
+                    $"{b.Violation} violation, {b.Incomplete} incomplete, {b.Ineffective} " +
+                    $"placement{(b.Ineffective != 1 ? "s" : "")} changed nothing; every fault applied in {b.Exposed}";
                 yield return $"  omitted {b.Superset} superset, {b.Budget} over budget, {b.Stopped} stopped; " +
                     $"not eligible: {b.Incompatible} incompatible placements, {b.Varied} varied calls";
             }

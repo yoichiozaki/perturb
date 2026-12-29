@@ -473,7 +473,8 @@ function findings(found: Exploration): string[] {
   if (b !== null) {
     lines.push(
       `  searched ${b.attempted} of ${b.eligible} eligible fault sets: ` +
-        `${b.passed} passed, ${b.violation} violation, ${b.incomplete} incomplete; ` +
+        `${b.passed} passed, ${b.violation} violation, ${b.incomplete} incomplete, ` +
+        `${b.ineffective} placement${b.ineffective !== 1 ? "s" : ""} changed nothing; ` +
         `every fault applied in ${b.exposed}`,
     );
     lines.push(

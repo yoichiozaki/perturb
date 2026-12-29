@@ -1,5 +1,5 @@
 {
-  "description": "perturb.dev/v3alpha1 search boundaries. Each search explores the definition against the built-in simulation of its target with the variant, depth and budget given, and with trials or faults in place of the definition's when a search names them. A case applies its edits, in order, to that search's explore.json: path names object keys and array indices; value replaces what is there, remove deletes it and move takes the array element at the first index and inserts it at the second. Without edits the document must be accepted with the verdict and counts given; every forgery must be refused, even when its counts are consistent with each other.",
+  "description": "perturb.dev/v3alpha1 search boundaries. Each search explores the definition against the built-in simulation of its target with the variant, depth and budget given, with trials or faults in place of the definition's when a search names them, and with its own definition when it names one. A case applies its edits, in order, to that search's explore.json: path names object keys and array indices; value replaces what is there, remove deletes it and move takes the array element at the first index and inserts it at the second. Without edits the document must be accepted with the verdict and counts given; every forgery must be refused, even when its counts are consistent with each other.",
   "definition": "experiments/attempts/inflight.json",
   "searches": {
     "cut": {"variant": "fixed", "depth": 1, "budget": 2},
@@ -10,7 +10,8 @@
     "stale": {"variant": "fixed", "depth": 1, "budget": 256, "faults": [
       {"kind": "defer", "operation": "refund", "invocation": 1},
       {"kind": "replace", "operation": "refund_status", "value": "stale"}
-    ]}
+    ]},
+    "hold": {"definition": "experiments/stock/hold.json", "variant": "fixed", "depth": 2, "budget": 256}
   },
   "cases": [
     {
@@ -25,6 +26,7 @@
         "passed": 2,
         "violation": 0,
         "incomplete": 0,
+        "ineffective": 0,
         "exposed": 2,
         "omitted": {"incompatible": 3, "superset": 0, "varied": 0, "budget": 7, "stopped": 0}
       }
@@ -40,7 +42,8 @@
         "attempted": 9,
         "passed": 6,
         "violation": 2,
-        "incomplete": 1,
+        "incomplete": 0,
+        "ineffective": 1,
         "exposed": 8,
         "omitted": {"incompatible": 3, "superset": 0, "varied": 0, "budget": 0, "stopped": 0}
       }
@@ -56,7 +59,8 @@
         "attempted": 24,
         "passed": 14,
         "violation": 6,
-        "incomplete": 4,
+        "incomplete": 0,
+        "ineffective": 4,
         "exposed": 20,
         "omitted": {"incompatible": 16, "superset": 12, "varied": 0, "budget": 0, "stopped": 0}
       }
@@ -72,7 +76,8 @@
         "attempted": 10,
         "passed": 5,
         "violation": 3,
-        "incomplete": 2,
+        "incomplete": 0,
+        "ineffective": 2,
         "exposed": 8,
         "omitted": {"incompatible": 2, "superset": 0, "varied": 0, "budget": 0, "stopped": 0}
       }
@@ -88,7 +93,8 @@
         "attempted": 9,
         "passed": 6,
         "violation": 2,
-        "incomplete": 1,
+        "incomplete": 0,
+        "ineffective": 1,
         "exposed": 8,
         "omitted": {"incompatible": 3, "superset": 0, "varied": 0, "budget": 0, "stopped": 0}
       }
@@ -104,7 +110,8 @@
         "attempted": 10,
         "passed": 6,
         "violation": 2,
-        "incomplete": 2,
+        "incomplete": 1,
+        "ineffective": 1,
         "exposed": 9,
         "omitted": {"incompatible": 3, "superset": 0, "varied": 0, "budget": 0, "stopped": 0}
       }
@@ -158,7 +165,7 @@
         {"path": ["candidates", 8], "remove": true},
         {"path": ["candidates", 7], "remove": true},
         {"path": ["findings"], "value": []},
-        {"path": ["verdict"], "value": "incomplete"},
+        {"path": ["verdict"], "value": "passed"},
         {"path": ["boundary", "eligible"], "value": 7},
         {"path": ["boundary", "attempted"], "value": 7},
         {"path": ["boundary", "violation"], "value": 0},
@@ -298,7 +305,7 @@
         {"path": ["findings"], "value": [7, 8]},
         {"path": ["boundary", "eligible"], "value": 8},
         {"path": ["boundary", "attempted"], "value": 8},
-        {"path": ["boundary", "incomplete"], "value": 0},
+        {"path": ["boundary", "ineffective"], "value": 0},
         {"path": ["boundary", "omitted", "incompatible"], "value": 4}
       ]
     },
@@ -325,7 +332,7 @@
         {"path": ["candidates", 8], "remove": true},
         {"path": ["candidates", 7], "remove": true},
         {"path": ["findings"], "value": []},
-        {"path": ["verdict"], "value": "incomplete"},
+        {"path": ["verdict"], "value": "passed"},
         {"path": ["boundary", "eligible"], "value": 7},
         {"path": ["boundary", "attempted"], "value": 7},
         {"path": ["boundary", "violation"], "value": 0},
@@ -343,7 +350,7 @@
         {"path": ["findings"], "value": [8, 9, 10, 11, 13, 14]},
         {"path": ["boundary", "eligible"], "value": 35},
         {"path": ["boundary", "attempted"], "value": 23},
-        {"path": ["boundary", "incomplete"], "value": 3},
+        {"path": ["boundary", "ineffective"], "value": 3},
         {"path": ["boundary", "omitted", "incompatible"], "value": 17}
       ]
     },
@@ -391,7 +398,7 @@
         {"path": ["candidates", 9], "remove": true},
         {"path": ["boundary", "eligible"], "value": 9},
         {"path": ["boundary", "attempted"], "value": 9},
-        {"path": ["boundary", "incomplete"], "value": 1},
+        {"path": ["boundary", "incomplete"], "value": 0},
         {"path": ["boundary", "exposed"], "value": 8},
         {"path": ["boundary", "omitted", "incompatible"], "value": 4}
       ]
@@ -400,6 +407,52 @@
       "name": "evidence-trial-as-list",
       "search": "full",
       "edits": [{"path": ["candidates", 0, "evidence", 0, "trial"], "value": [1]}]
+    },
+    {
+      "name": "hold-fixed",
+      "search": "hold",
+      "edits": [],
+      "accepted": {
+        "verdict": "passed",
+        "complete": true,
+        "eligible": 55,
+        "attempted": 55,
+        "passed": 45,
+        "violation": 0,
+        "incomplete": 0,
+        "ineffective": 10,
+        "exposed": 45,
+        "omitted": {"incompatible": 9, "superset": 0, "varied": 0, "budget": 0, "stopped": 0}
+      }
+    },
+    {
+      "name": "ineffective-called-incomplete",
+      "search": "hold",
+      "edits": [
+        {"path": ["candidates", 9, "verdict"], "value": "incomplete"},
+        {"path": ["verdict"], "value": "incomplete"},
+        {"path": ["boundary", "incomplete"], "value": 1},
+        {"path": ["boundary", "ineffective"], "value": 9}
+      ]
+    },
+    {
+      "name": "missed-called-ineffective",
+      "search": "stale",
+      "edits": [
+        {"path": ["candidates", 9, "verdict"], "value": "ineffective"},
+        {"path": ["boundary", "incomplete"], "value": 0},
+        {"path": ["boundary", "ineffective"], "value": 2}
+      ]
+    },
+    {
+      "name": "ineffective-exposure-unknown",
+      "search": "full",
+      "edits": [{"path": ["candidates", 6, "exposures", 0], "value": {"applied": 0, "ineffective": 1, "unknown": 1}}]
+    },
+    {
+      "name": "ineffective-without-evidence",
+      "search": "full",
+      "edits": [{"path": ["candidates", 6, "evidence"], "value": []}]
     }
   ]
 }

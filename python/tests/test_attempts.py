@@ -2,12 +2,13 @@
 
 import asyncio
 import json
+from dataclasses import replace
 from pathlib import Path
 
 import pytest
 from perturb import Experiment, Exposure, Injected, Receipt, explore, run
 from perturb.model import V3, VERSION
-from perturb.reporting import _read_document
+from perturb.reporting import _read_document, _read_exploration, compare_searches
 from perturb.scenarios import builtin
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -252,7 +253,7 @@ def test_reporting_an_injection_that_waits_for_nothing_is_a_host_defect(report):
     assert (outcome, issues) == ("Infrastructure Error", ("infrastructure",))
 
 
-def test_exploration_counts_an_unreported_custom_effect_as_missed():
+def _stale_search(version: str, report=None):
     async def stale(_context):
         return "continue"
 
@@ -260,43 +261,82 @@ def test_exploration_counts_an_unreported_custom_effect_as_missed():
         async def read():
             return "fresh"
 
-        await s.read("price", read)
+        try:
+            await s.read("price", read)
+        except Exception:
+            return {"done": 1}
+        if report and s.treatment:
+            report(s)
         return {"done": 1}
 
-    def search(version: str):
-        plan = Experiment.parse(
-            {
-                "apiVersion": version,
-                "name": "exposure",
-                "target": "exposure",
-                "hypothesis": "A stale price is noticed.",
-                "trials": 2,
-                "seed": 0,
-                "faults": [{"operation": "price", "kind": "stale"}],
-                "checks": [{"kind": "max", "metric": "done", "limit": 1}],
-            },
-            custom=frozenset({"stale"}),
+    plan = Experiment.parse(
+        {
+            "apiVersion": version,
+            "name": "exposure",
+            "target": "exposure",
+            "hypothesis": "A stale price is noticed.",
+            "trials": 2,
+            "seed": 0,
+            "faults": [{"operation": "price", "kind": "stale"}],
+            "checks": [{"kind": "max", "metric": "done", "limit": 1}],
+        },
+        custom=frozenset({"stale"}),
+    )
+    return asyncio.run(
+        explore(
+            plan,
+            workload,
+            target="exposure",
+            operations={"price": "read"},
+            interventions={"stale": stale},
+            depth=1,
         )
-        found = asyncio.run(
-            explore(
-                plan,
-                workload,
-                target="exposure",
-                operations={"price": "read"},
-                interventions={"stale": stale},
-                depth=1,
-            )
-        )
-        (candidate,) = [c for c in found.candidates if c.faults[0].kind == "stale"]
-        return candidate
+    )
 
-    candidate = search(V3)
+
+def _stale(found):
+    (candidate,) = [c for c in found.candidates if c.faults[0].kind == "stale"]
+    return candidate
+
+
+def test_exploration_counts_an_unreported_custom_effect_as_missed():
+    found = _stale_search(V3)
+    candidate = _stale(found)
     assert (candidate.verdict, candidate.issues) == ("incomplete", ("unexposed-1",))
     assert (candidate.treatments.passed, candidate.treatments.missed) == (0, 2)
     assert candidate.exposures == (Exposure(unknown=2),)
     # Negative control: v1 cannot tell that the effect changed nothing.
-    candidate = search(VERSION)
+    candidate = _stale(_stale_search(VERSION))
     assert (candidate.verdict, candidate.treatments.passed) == ("passed", 2)
+
+
+def test_a_placement_that_changed_nothing_is_ineffective_not_a_pass():
+    found = _stale_search(V3, lambda s: s.expose(1, 1, False))
+    candidate = _stale(found)
+    assert (candidate.verdict, candidate.issues) == ("ineffective", ("unexposed-1",))
+    assert candidate.exposures == (Exposure(ineffective=2),)
+    assert [c.verdict for c in found.candidates].count("passed") == 2
+    assert (found.boundary.ineffective, found.boundary.incomplete) == (1, 0)
+    # A placement that changed nothing leaves the search complete and passing.
+    assert (found.complete, found.verdict) == (True, "passed")
+    # When nothing passed, the search shows nothing about the faults.
+    nothing = replace(found, candidates=(candidate,))
+    assert nothing.verdict == "incomplete"
+    assert compare_searches(found, found)["verdict"] == "passed"
+    assert compare_searches(nothing, nothing)["reasons"] == [
+        "every later candidate changed nothing"
+    ]
+    document = json.loads(json.dumps(found.document()))
+    _read_exploration(document)
+    index = [c["verdict"] for c in document["candidates"]].index("ineffective")
+    document["candidates"][index]["verdict"] = "incomplete"
+    document["boundary"].update(ineffective=0, incomplete=1)
+    with pytest.raises(ValueError, match="changed nothing"):
+        _read_exploration(document)
+    # Negative control: an unreported effect is not known to have changed nothing.
+    assert _stale(_stale_search(V3, lambda s: None)).verdict == "incomplete"
+    # Negative control: an effect that applied passes.
+    assert _stale(_stale_search(V3, lambda s: s.expose(1, 1, True))).verdict == "passed"
 
 
 def test_the_schemas_state_which_events_name_their_call():

@@ -167,7 +167,7 @@ SHARED = [
 
 
 def _oracle_tests():
-    """The C# tests check_dotnet selects: 609 written by hand (5 of them
+    """The C# tests check_dotnet selects: 615 written by hand (5 of them
     A2AWireTests, 5 McpWireTests, 33 HarnessTests, 7 SearchComparisonTests
     and 2 EscapeTests) or read from the other
     vector files, plus A2AWireTests' case per A2A request, McpWireTests' case per
@@ -178,7 +178,7 @@ def _oracle_tests():
     a2a = json.loads((ROOT / "conformance/a2a-wire.json").read_bytes())["cases"]
     mcp = json.loads((ROOT / "conformance/mcp-wire.json").read_bytes())["cases"]
     return (
-        609
+        615
         + len(a2a)
         + len(mcp)
         + len(cases)
@@ -790,6 +790,44 @@ def check():
             'if event.kind == "mark" and event.name == _ANSWERED and who:',
         ),
         ("harness.py", '    return f"{text}: {message}"', "    return text"),
+        # A placement that changed nothing is ineffective, neither a pass nor
+        # a gap; an unknown exposure is a gap, and a search passes only when a
+        # candidate passed (#50).
+        (
+            "exploration.py",
+            '        e.exposure == "ineffective"\n        for e in row.events\n',
+            '        e.exposure != "applied"\n        for e in row.events\n',
+        ),
+        (
+            "exploration.py",
+            'if "incomplete" in verdicts or "passed" not in verdicts or not self.complete:',
+            'if "incomplete" in verdicts or not self.candidates or not self.complete:',
+        ),
+        (
+            "exploration.py",
+            'else "ineffective"\n            if _ineffective(rows, plan.trials)',
+            'else "incomplete"\n            if _ineffective(rows, plan.trials)',
+        ),
+        (
+            "exploration.py",
+            '        verdicts.count("ineffective"),\n',
+            '        verdicts.count("inconclusive"),\n',
+        ),
+        (
+            "reporting.py",
+            "        and all(x.unknown == 0 for x in exposures)\n",
+            "",
+        ),
+        (
+            "reporting.py",
+            '        or (verdict == "ineffective" and not unchanged)\n',
+            '        or (verdict == "ineffective" and not unchanged and passing)\n',
+        ),
+        (
+            "reporting.py",
+            'elif all(c.verdict == "ineffective" for c in after.candidates):',
+            'elif all(c.verdict == "incomplete" for c in after.candidates):',
+        ),
         *(python for _, python, _ in SHARED),
     ]
     tests = [
@@ -2484,6 +2522,43 @@ def check_dotnet():
             "? value.GetValue<string>() : text;",
             "? text : text;",
         ),
+        # A placement that changed nothing is ineffective, as in check's
+        # Python half (#50).
+        (
+            "Exploration.cs",
+            '.All(e => e.Exposure == "ineffective");',
+            '.All(e => e.Exposure != "applied");',
+        ),
+        (
+            "Exploration.cs",
+            ': !Complete || !Candidates.Any(c => c.Verdict == "passed") || Candidates.Any(c => c.Verdict == "incomplete")',
+            ': !Complete || Candidates.Count == 0 || Candidates.Any(c => c.Verdict == "incomplete")',
+        ),
+        (
+            "Exploration.cs",
+            ': Ineffective(result.Results, experiment.Trials) ? "ineffective" : "incomplete";',
+            ': Ineffective(result.Results, experiment.Trials) ? "incomplete" : "incomplete";',
+        ),
+        (
+            "Exploration.cs",
+            'candidates.Count(c => c.Verdict == "ineffective"),',
+            'candidates.Count(c => c.Verdict == "inconclusive"),',
+        ),
+        (
+            "ExplorationReader.cs",
+            "&& t == new Treatments(0, 0, trials) && c.Exposures.All(x => x.Unknown == 0);",
+            "&& t == new Treatments(0, 0, trials) && c.Exposures.All(x => x.Unknown >= 0);",
+        ),
+        (
+            "ExplorationReader.cs",
+            '|| (c.Verdict == "ineffective" && !unchanged)',
+            '|| (c.Verdict == "ineffective" && !unchanged && passing)',
+        ),
+        (
+            "SearchComparison.cs",
+            'else if (after.Candidates.All(c => c.Verdict == "ineffective"))',
+            'else if (after.Candidates.All(c => c.Verdict == "incomplete"))',
+        ),
         # Comparing two searches (ADR 0039), as in check's Python half.
         (
             "SearchComparison.cs",
@@ -2713,6 +2788,39 @@ TYPESCRIPT = [
         "exploration.ts",
         "complete, varied, boundary, baseline);",
         "complete, varied, boundary, baseline.slice(1));",
+    ),
+    # A placement that changed nothing is ineffective, neither a pass nor a
+    # gap, as in Python and C# (#50).
+    (
+        "exploration.ts",
+        '!rules.has(e.rule) || e.exposure === "ineffective");',
+        '!rules.has(e.rule) || e.exposure !== "applied");',
+    ),
+    (
+        "exploration.ts",
+        'if (!verdicts.has("passed") || verdicts.has("incomplete") || !this.complete) return "incomplete";',
+        'if (verdicts.size === 0 || verdicts.has("incomplete") || !this.complete) return "incomplete";',
+    ),
+    (
+        "exploration.ts",
+        '          : ineffective(rows, plan.trials)\n            ? "ineffective"\n',
+        '          : ineffective(rows, plan.trials)\n            ? "incomplete"\n',
+    ),
+    ("exploration.ts", '    count("ineffective"),\n', '    count("incomplete"),\n'),
+    (
+        "reader.ts",
+        "    stated.every((x) => x.unknown === 0);",
+        "    stated.every((x) => x.unknown >= 0);",
+    ),
+    (
+        "reader.ts",
+        '(verdict === "ineffective" && !unchanged) ||',
+        '(verdict === "ineffective" && !unchanged && passing) ||',
+    ),
+    (
+        "report.ts",
+        'else if (after.candidates.every((c) => c.verdict === "ineffective")) {',
+        'else if (after.candidates.every((c) => c.verdict === "incomplete")) {',
     ),
     ("model.ts", "    for (const kind of [...custom].sort()) label(kind);\n", ""),
     (

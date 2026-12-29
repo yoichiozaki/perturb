@@ -55,6 +55,7 @@ export {
   Treatments,
   VariedCall,
   explore,
+  type CandidateVerdict,
   type ExploreOptions,
 } from "./exploration.js";
 export {

@@ -84,6 +84,15 @@ export class Exposure {
 }
 
 /**
+ * A candidate's verdict: violation when a treatment counts toward failed,
+ * passed when the run passed, ineffective in perturb.dev/v3alpha1 when every
+ * control passed and every treatment changed nothing (each is Not Exercised
+ * only because a fault that fired was ineffective at its call, never unknown),
+ * and incomplete otherwise, including when only a control failed.
+ */
+export type CandidateVerdict = Verdict | "ineffective";
+
+/**
  * One explored fault set, its verdict and the issues of its arms that did not
  * pass. evidence holds the rows of the first trial that shows the verdict;
  * exposures one Exposure per fault in perturb.dev/v3alpha1 (empty in v1); and
@@ -92,7 +101,7 @@ export class Exposure {
 export class Candidate {
   constructor(
     readonly faults: readonly Fault[],
-    readonly verdict: Verdict,
+    readonly verdict: CandidateVerdict,
     readonly issues: readonly string[],
     readonly evidence: readonly Trial[] = [],
     readonly treatments: Treatments = new Treatments(),
@@ -167,7 +176,8 @@ export class Extension {
 
 /**
  * The space a perturb.dev/v3alpha1 search covered and what it left out:
- * eligible fault sets could act at their calls; attempted ran; superset
+ * eligible fault sets could act at their calls; attempted ran (passed,
+ * violation, incomplete and ineffective by verdict); superset
  * contained a finding; budget or stopped were still pending when the budget or
  * a stop ended the search. incompatible counts placements where the effect
  * cannot act and varied the calls only some arms made. kinds, baseline,
@@ -184,6 +194,7 @@ export class Boundary {
     readonly passed: number,
     readonly violation: number,
     readonly incomplete: number,
+    readonly ineffective: number,
     readonly exposed: number,
     readonly incompatible: number,
     readonly superset: number,
@@ -218,14 +229,15 @@ export class Exploration {
 
   /**
    * violation for a finding or a failing control, incomplete for an empty or
-   * incomplete search or an incomplete candidate, else passed: the exit codes
+   * incomplete search, an incomplete candidate or a search in which no
+   * candidate passed (every one changed nothing), else passed: the exit codes
    * 1, 3 and 0.
    */
   get verdict(): Verdict {
     if (this.control !== "passed") return this.control;
     const verdicts = new Set(this.candidates.map((c) => c.verdict));
     if (verdicts.has("violation")) return "violation";
-    if (verdicts.size === 0 || verdicts.has("incomplete") || !this.complete) return "incomplete";
+    if (!verdicts.has("passed") || verdicts.has("incomplete") || !this.complete) return "incomplete";
     return "passed";
   }
 
@@ -279,6 +291,7 @@ function boundaryDocument(b: Boundary, facts: boolean): JsonObject {
     passed: b.passed,
     violation: b.violation,
     incomplete: b.incomplete,
+    ineffective: b.ineffective,
     exposed: b.exposed,
     omitted: {
       incompatible: b.incompatible,
@@ -398,7 +411,36 @@ export function exposedCount(rows: readonly Trial[], size: number): number {
   }).length;
 }
 
-function evidenceOf(verdict: Verdict, rows: readonly Trial[], size: number, blockers: ReadonlySet<string>): Trial[] {
+/**
+ * A treatment that changed nothing: Not Exercised only because rules that
+ * fired never applied (unexposed-N), and every injection of those rules was
+ * ineffective, never unknown (#50).
+ */
+export function idle(row: Trial): boolean {
+  if (row.arm !== "treatment" || row.outcome !== "Not Exercised" || row.issues.length === 0) return false;
+  if (!row.issues.every((i) => i.startsWith("unexposed-"))) return false;
+  const rules = new Set(row.issues.map((i) => Number(i.slice("unexposed-".length))));
+  return row.events.every((e) => e.kind !== "inject" || !rules.has(e.rule) || e.exposure === "ineffective");
+}
+
+/** Every control passed and every treatment changed nothing (#50). */
+function ineffective(rows: readonly Trial[], trials: number): boolean {
+  const controls = rows.filter((row) => row.arm === "control");
+  const treated = rows.filter((row) => row.arm === "treatment");
+  return (
+    controls.length === trials &&
+    treated.length === trials &&
+    controls.every((row) => row.outcome === "Passed") &&
+    treated.every(idle)
+  );
+}
+
+function evidenceOf(
+  verdict: CandidateVerdict,
+  rows: readonly Trial[],
+  size: number,
+  blockers: ReadonlySet<string>,
+): Trial[] {
   const shows = (row: Trial): boolean =>
     verdict === "violation" ? failed(row, size, blockers) : verdict === "passed" || row.outcome !== "Passed";
   const trial = rows.find(shows)?.trial;
@@ -662,7 +704,7 @@ export class Search {
     return null;
   }
 
-  ran(faults: readonly Fault[], verdict: Verdict): void {
+  ran(faults: readonly Fault[], verdict: CandidateVerdict): void {
     this.seen.add(setKey(faults));
     if (verdict === "violation") this.found.push([...new Set(faults.map(faultKey))]);
   }
@@ -706,7 +748,7 @@ export function boundaryOf(
   budget: number,
   stopped: number,
 ): Boundary {
-  const count = (verdict: Verdict): number => candidates.filter((c) => c.verdict === verdict).length;
+  const count = (verdict: CandidateVerdict): number => candidates.filter((c) => c.verdict === verdict).length;
   return new Boundary(
     kinds,
     baseline,
@@ -717,6 +759,7 @@ export function boundaryOf(
     count("passed"),
     count("violation"),
     count("incomplete"),
+    count("ineffective"),
     candidates.filter((c) => c.exposed > 0).length,
     search.incompatible,
     search.superset,
@@ -824,8 +867,14 @@ export async function explore(plan: Experiment, scenario: Scenario, options: Exp
     }
     const [outcome, rows, ran] = await execute(plan.derive({ faults }));
     const treatments = treatmentsOf(rows, faults.length, blocked);
-    const verdict: Verdict =
-      treatments.failed > 0 ? "violation" : outcome === "passed" ? "passed" : "incomplete";
+    const verdict: CandidateVerdict =
+      treatments.failed > 0
+        ? "violation"
+        : outcome === "passed"
+          ? "passed"
+          : ineffective(rows, plan.trials)
+            ? "ineffective"
+            : "incomplete";
     const issues = [...new Set(rows.filter((row) => row.outcome !== "Passed").flatMap((row) => row.issues))];
     candidates.push(
       new Candidate(

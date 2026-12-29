@@ -14,6 +14,7 @@ from __future__ import annotations
 from collections import deque
 from collections.abc import Callable, Iterator, Mapping, Sequence
 from dataclasses import asdict, dataclass, field, replace
+from typing import Literal
 
 from .engine import (
     Evaluator,
@@ -27,6 +28,10 @@ from .engine import (
 )
 from .model import V3, Capability, Experiment, Fault, integer
 from .obligations import decision_document, fact_document
+
+# A candidate's verdict adds ``ineffective`` to an exploration's: a placement
+# that changed nothing in any treatment (#50).
+CandidateVerdict = Literal["passed", "violation", "incomplete", "ineffective"]
 
 MAX_DEPTH = 16
 MAX_BUDGET = 10000
@@ -80,16 +85,19 @@ class Candidate:
     not pass.
 
     The verdict is ``violation`` when a treatment counts toward ``failed``,
-    ``passed`` when the run passed, and ``incomplete`` otherwise, including when
-    only a control failed. ``evidence`` holds the rows of the first trial that
-    shows the verdict: one whose treatment failed for a violation, one with an
-    arm that did not pass for an incomplete candidate, and the first trial for a
-    pass. ``exposures`` holds one :class:`Exposure` per fault in
+    ``passed`` when the run passed, ``ineffective`` in perturb.dev/v3alpha1
+    when every control passed and every treatment changed nothing (each is Not
+    Exercised only because a fault that fired was ``ineffective`` at its call,
+    never ``unknown``), and ``incomplete`` otherwise, including when only a
+    control failed. ``evidence`` holds the rows of the first trial that shows
+    the verdict: one whose treatment failed for a violation, one with an arm
+    that did not pass for an incomplete or ineffective candidate, and the first
+    trial for a pass. ``exposures`` holds one :class:`Exposure` per fault in
     perturb.dev/v3alpha1 and is empty in v1; ``exposed`` counts the treatments
     in which every rule applied (0 in v1)."""
 
     faults: tuple[Fault, ...]
-    verdict: Verdict
+    verdict: CandidateVerdict
     issues: tuple[str, ...]
     evidence: tuple[Trial, ...] = ()
     treatments: Treatments = Treatments()
@@ -144,20 +152,21 @@ class Boundary:
     """The space a perturb.dev/v3alpha1 search covered and what it left out.
 
     ``eligible`` fault sets could act at their calls: ``attempted`` ran
-    (``passed``, ``violation`` and ``incomplete`` by verdict; ``exposed`` had a
-    treatment in which every rule applied), ``superset`` contained a finding,
-    and ``budget`` or ``stopped`` were still pending when the budget or a stop
-    ended the search. Pending sets are those the search had discovered; the
-    candidates it did not run could have extended it. ``incompatible`` counts
-    placements on a matching call where the effect cannot act (``defer``
-    outside a gather, ``replace`` off a read, ``response_loss`` on a write
-    that did not commit, a kind the adapter did not offer), and ``varied`` the
-    calls only some arms made; neither is eligible. ``kinds``, ``baseline`` (the
-    rows of the definition's run, whose controls made the first calls),
-    ``extended`` (an :class:`Extension` per extended candidate when the
-    definition has several trials) and ``calls`` are what a reader needs to
-    replay the search. ``kinds`` and the offers of ``calls`` are declarations of
-    the host; the rest of each call is shown by the arms that made it."""
+    (``passed``, ``violation``, ``incomplete`` and ``ineffective`` by verdict;
+    ``exposed`` had a treatment in which every rule applied), ``superset``
+    contained a finding, and ``budget`` or ``stopped`` were still pending when
+    the budget or a stop ended the search. Pending sets are those the search had
+    discovered; the candidates it did not run could have extended it.
+    ``incompatible`` counts placements on a matching call where the effect
+    cannot act (``defer`` outside a gather, ``replace`` off a read,
+    ``response_loss`` on a write that did not commit, a kind the adapter did not
+    offer), and ``varied`` the calls only some arms made; neither is eligible.
+    ``kinds``, ``baseline`` (the rows of the definition's run, whose controls
+    made the first calls), ``extended`` (an :class:`Extension` per extended
+    candidate when the definition has several trials) and ``calls`` are what a
+    reader needs to replay the search. ``kinds`` and the offers of ``calls``
+    are declarations of the host; the rest of each call is shown by the arms
+    that made it."""
 
     kinds: tuple[str, ...]
     baseline: tuple[Trial, ...]
@@ -168,6 +177,7 @@ class Boundary:
     passed: int
     violation: int
     incomplete: int
+    ineffective: int
     exposed: int
     incompatible: int
     superset: int
@@ -203,14 +213,15 @@ class Exploration:
     @property
     def verdict(self) -> Verdict:
         """``violation`` for a finding or a failing control, ``incomplete``
-        for an empty or incomplete search or an incomplete candidate, else
+        for an empty or incomplete search, an incomplete candidate or a search
+        in which no candidate passed (every one changed nothing), else
         ``passed``. They match the CLI exit codes 1, 3 and 0."""
         if self.control != "passed":
             return self.control
         verdicts = {c.verdict for c in self.candidates}
         if "violation" in verdicts:
             return "violation"
-        if not verdicts or "incomplete" in verdicts or not self.complete:
+        if "incomplete" in verdicts or "passed" not in verdicts or not self.complete:
             return "incomplete"
         return "passed"
 
@@ -291,6 +302,7 @@ def _boundary(b: Boundary, facts: bool = False) -> dict[str, object]:
         "passed": b.passed,
         "violation": b.violation,
         "incomplete": b.incomplete,
+        "ineffective": b.ineffective,
         "exposed": b.exposed,
         "omitted": {
             "incompatible": b.incompatible,
@@ -384,6 +396,33 @@ def _treatments(
     )
 
 
+def _idle(row: Trial) -> bool:
+    """A treatment that changed nothing: Not Exercised only because rules that
+    fired never applied (``unexposed-N``), and every injection of those rules
+    was ``ineffective``, never ``unknown``."""
+    if row.arm != "treatment" or row.outcome != "Not Exercised" or not row.issues:
+        return False
+    if not all(i.startswith("unexposed-") for i in row.issues):
+        return False
+    rules = {int(i[len("unexposed-") :]) for i in row.issues}
+    return all(
+        e.exposure == "ineffective"
+        for e in row.events
+        if e.kind == "inject" and e.rule in rules
+    )
+
+
+def _ineffective(rows: Sequence[Trial], trials: int) -> bool:
+    """Every control passed and every treatment changed nothing (#50)."""
+    controls = [row for row in rows if row.arm == "control"]
+    treated = [row for row in rows if row.arm == "treatment"]
+    return (
+        len(controls) == len(treated) == trials
+        and all(row.outcome == "Passed" for row in controls)
+        and all(_idle(row) for row in treated)
+    )
+
+
 def _exposures(rows: Sequence[Trial], size: int) -> tuple[Exposure, ...]:
     counts = [
         dict.fromkeys(("applied", "ineffective", "unknown"), 0) for _ in range(size)
@@ -409,7 +448,10 @@ def _exposed(rows: Sequence[Trial], size: int) -> int:
 
 
 def _evidence(
-    verdict: Verdict, rows: Sequence[Trial], size: int, blockers: frozenset[str]
+    verdict: CandidateVerdict,
+    rows: Sequence[Trial],
+    size: int,
+    blockers: frozenset[str],
 ) -> tuple[Trial, ...]:
     def shows(row: Trial) -> bool:
         if verdict == "violation":
@@ -596,7 +638,7 @@ class _Search:
             return proposal
         return None
 
-    def ran(self, faults: tuple[Fault, ...], verdict: Verdict) -> None:
+    def ran(self, faults: tuple[Fault, ...], verdict: CandidateVerdict) -> None:
         self._seen.add(frozenset(faults))
         if verdict == "violation":
             self._found.append(frozenset(faults))
@@ -734,11 +776,13 @@ async def explore(
             break
         outcome, rows, arms = await execute(replace(plan, faults=faults))
         treatments = _treatments(rows, len(faults), blockers)
-        verdict: Verdict = (
+        verdict: CandidateVerdict = (
             "violation"
             if treatments.failed
             else "passed"
             if outcome == "passed"
+            else "ineffective"
+            if _ineffective(rows, plan.trials)
             else "incomplete"
         )
         issues = tuple(
@@ -813,6 +857,7 @@ def _boundary_of(
         verdicts.count("passed"),
         verdicts.count("violation"),
         verdicts.count("incomplete"),
+        verdicts.count("ineffective"),
         sum(c.exposed > 0 for c in candidates),
         search.incompatible,
         search.superset,

@@ -611,7 +611,8 @@ def _findings(found: Exploration) -> list[str]:
     if (b := found.boundary) is not None:
         lines.append(
             f"  searched {b.attempted} of {b.eligible} eligible fault sets: "
-            f"{b.passed} passed, {b.violation} violation, {b.incomplete} incomplete; "
+            f"{b.passed} passed, {b.violation} violation, {b.incomplete} incomplete, "
+            f"{b.ineffective} placement{'s' * (b.ineffective != 1)} changed nothing; "
             f"every fault applied in {b.exposed}"
         )
         lines.append(

@@ -19,7 +19,7 @@ public sealed partial record Exploration
 
     internal sealed record BoundaryDocument(string[] Kinds, IReadOnlyList<Run.Row> Baseline,
         ExtensionDocument[] Extended, CallDocument[] Calls, int Eligible, int Attempted,
-        int Passed, int Violation, int Incomplete, int Exposed, OmittedDocument Omitted);
+        int Passed, int Violation, int Incomplete, int Ineffective, int Exposed, OmittedDocument Omitted);
 
     internal sealed record ExtensionDocument(int After, IReadOnlyList<Run.Row> Rows);
 
@@ -32,6 +32,8 @@ public sealed partial record Exploration
     private static partial Regex IssuePattern();
 
     private static readonly string[] Verdicts = ["passed", "violation", "incomplete"];
+
+    private static readonly string[] CandidateVerdicts = [.. Verdicts, "ineffective"];
 
     /// <summary>
     /// Verifies an <see cref="Experiment.V3"/> <c>explore.json</c> and returns its exploration. Each candidate's
@@ -275,7 +277,7 @@ public sealed partial record Exploration
         var design = JsonNode.Parse(doc.Design.GetRawText())!.AsObject();
         design["faults"] = new JsonArray([.. c.Faults.Select(f => JsonNode.Parse(f.GetRawText()))]);
         var faults = Experiment.ParseElement(JsonElement.Parse(design.ToJsonString()), custom).Faults;
-        if (!Verdicts.Contains(c.Verdict)) throw new FormatException("Invalid candidate verdict.");
+        if (!CandidateVerdicts.Contains(c.Verdict)) throw new FormatException("Invalid candidate verdict.");
         int trials = plan.Trials;
         var t = c.Treatments ?? throw new FormatException("Invalid treatments.");
         if (t.Passed < 0 || t.Failed < 0 || t.Missed < 0 || t.Passed + t.Failed + t.Missed > trials
@@ -290,6 +292,12 @@ public sealed partial record Exploration
             || c.Issues.Distinct(StringComparer.Ordinal).Count() != c.Issues.Length
             || (c.Issues.Length > 0) != (c.Verdict != "passed"))
             throw new FormatException("A candidate lists the issues of its arms that did not pass.");
+        // Every treatment changed nothing exactly when every issue is a rule that never applied, every treatment
+        // missed and no injection stayed unknown; a candidate is ineffective exactly then (#50).
+        bool idle = c.Issues.Length > 0 && c.Issues.All(i => i.StartsWith("unexposed-", StringComparison.Ordinal))
+            && t == new Treatments(0, 0, trials) && c.Exposures.All(x => x.Unknown == 0);
+        if ((c.Verdict == "ineffective") != idle)
+            throw new FormatException("A candidate is ineffective exactly when every treatment changed nothing.");
         if (c.Evidence.Count > 2 || c.Evidence.Any(r => r is null) || c.Evidence.Select(r => r.Trial).Distinct().Count() > 1)
             throw new FormatException("Evidence is the arms of one trial.");
         IReadOnlyList<Result> evidence = [];
@@ -308,9 +316,11 @@ public sealed partial record Exploration
         var treated = evidence.Where(r => r.Arm == "treatment").ToArray();
         var shown = evidence.Where(r => r.Outcome != "Passed").SelectMany(r => r.Issues).ToArray();
         bool passing = evidence.Count > 0 && evidence[0].Trial == 1 && treated.Length == 1;
+        bool unchanged = passing && evidence.All(r => r.Arm == "control" ? r.Outcome == "Passed" : Runner.Idle(r));
         if ((c.Verdict == "passed") != (passing && shown.Length == 0)
             || (c.Verdict == "violation") != evidence.Any(r => Runner.FailedTreatment(r, size, blockers))
             || (c.Verdict == "incomplete" && evidence.Count > 0 && shown.Length == 0)
+            || (c.Verdict == "ineffective" && !unchanged)
             || !shown.All(c.Issues.Contains))
             throw new FormatException("A candidate's evidence must show its verdict.");
         foreach (var row in treated)

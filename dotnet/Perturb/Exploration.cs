@@ -1,4 +1,5 @@
 using System.Collections.Frozen;
+using System.Globalization;
 using System.Text;
 using System.Text.Encodings.Web;
 using System.Text.Json;
@@ -21,10 +22,12 @@ public sealed record Exposure(int Applied, int Ineffective, int Unknown);
 
 /// <summary>
 /// One explored fault set, its verdict and the issues of its arms that did not pass. The verdict is <c>violation</c>
-/// when a treatment counts toward <c>Failed</c>, <c>passed</c> when the run passed, and <c>incomplete</c> otherwise,
-/// including when only a control failed. <c>Evidence</c> holds the rows of the first trial that shows the verdict: one
-/// whose treatment failed for a violation, one with an arm that did not pass for an incomplete candidate, and the first
-/// trial for a pass.
+/// when a treatment counts toward <c>Failed</c>, <c>passed</c> when the run passed, <c>ineffective</c> in
+/// <see cref="Experiment.V3"/> when every control passed and every treatment changed nothing (each is Not Exercised
+/// only because a fault that fired was <c>ineffective</c> at its call, never <c>unknown</c>), and <c>incomplete</c>
+/// otherwise, including when only a control failed. <c>Evidence</c> holds the rows of the first trial that shows the
+/// verdict: one whose treatment failed for a violation, one with an arm that did not pass for an incomplete or
+/// ineffective candidate, and the first trial for a pass.
 /// </summary>
 public sealed record Candidate(IReadOnlyList<Fault> Faults, string Verdict, IReadOnlyList<string> Issues,
     IReadOnlyList<Result> Evidence, Treatments Treatments)
@@ -60,7 +63,7 @@ public sealed record Extension(int After, IReadOnlyList<Result> Rows);
 
 /// <summary>
 /// The space an <see cref="Experiment.V3"/> search covered and what it left out. <c>Eligible</c> fault sets could act
-/// at their calls: <c>Attempted</c> ran (<c>Passed</c>, <c>Violation</c> and <c>Incomplete</c> by verdict;
+/// at their calls: <c>Attempted</c> ran (<c>Passed</c>, <c>Violation</c>, <c>Incomplete</c> and <c>Ineffective</c> by verdict;
 /// <c>Exposed</c> had a treatment in which every rule applied), <c>Superset</c> contained a finding, and
 /// <c>Budget</c> or <c>Stopped</c> were still pending when the budget or a stop ended the search. Pending sets are
 /// those the search had discovered; the candidates it did not run could have extended it. <c>Incompatible</c> counts
@@ -73,8 +76,8 @@ public sealed record Extension(int After, IReadOnlyList<Result> Rows);
 /// </summary>
 public sealed record Boundary(IReadOnlyList<string> Kinds, IReadOnlyList<Result> Baseline,
     IReadOnlyList<Extension> Extended, IReadOnlyList<SearchedCall> Calls, int Eligible,
-    int Attempted, int Passed, int Violation, int Incomplete, int Exposed, int Incompatible, int Superset, int Varied,
-    int Budget, int Stopped);
+    int Attempted, int Passed, int Violation, int Incomplete, int Ineffective, int Exposed, int Incompatible,
+    int Superset, int Varied, int Budget, int Stopped);
 
 /// <summary>
 /// The fault sets <see cref="Runner.ExploreAsync"/> ran, in order, and what they found. <c>Control</c> is the verdict of
@@ -108,12 +111,14 @@ public sealed partial record Exploration(Experiment Design, string Variant, int 
         "Explore the scenario with a definition that names no profile.";
 
     /// <summary>
-    /// <c>violation</c> for a finding or a failing control, <c>incomplete</c> for an empty or incomplete search or
-    /// an incomplete candidate, else <c>passed</c>. They match <see cref="ExitCode"/> 1, 3 and 0.
+    /// <c>violation</c> for a finding or a failing control, <c>incomplete</c> for an empty or incomplete search, an
+    /// incomplete candidate or a search in which no candidate passed (every one changed nothing), else <c>passed</c>.
+    /// They match <see cref="ExitCode"/> 1, 3 and 0.
     /// </summary>
     public string Verdict => Control != "passed" ? Control
         : Candidates.Any(c => c.Verdict == "violation") ? "violation"
-        : !Complete || Candidates.Count == 0 || Candidates.Any(c => c.Verdict == "incomplete") ? "incomplete" : "passed";
+        : !Complete || !Candidates.Any(c => c.Verdict == "passed") || Candidates.Any(c => c.Verdict == "incomplete")
+            ? "incomplete" : "passed";
 
     public int ExitCode => Verdict switch { "passed" => 0, "violation" => 1, _ => 3 };
 
@@ -270,6 +275,7 @@ public sealed partial record Exploration(Experiment Design, string Variant, int 
         w.WriteNumber("passed", b.Passed);
         w.WriteNumber("violation", b.Violation);
         w.WriteNumber("incomplete", b.Incomplete);
+        w.WriteNumber("ineffective", b.Ineffective);
         w.WriteNumber("exposed", b.Exposed);
         w.WriteStartObject("omitted");
         w.WriteNumber("incompatible", b.Incompatible);
@@ -538,7 +544,8 @@ public sealed partial class Runner
             var treated = result.Results.Where(r => r.Arm == "treatment").ToArray();
             var treatments = new Treatments(treated.Count(r => r.Outcome == "Passed"),
                 treated.Count(r => FailedTreatment(r, faults.Length, blockers)), treated.Count(r => Missed(r, faults.Length)));
-            string verdict = treatments.Failed > 0 ? "violation" : result.Verdict == "passed" ? "passed" : "incomplete";
+            string verdict = treatments.Failed > 0 ? "violation" : result.Verdict == "passed" ? "passed"
+                : Ineffective(result.Results, experiment.Trials) ? "ineffective" : "incomplete";
             List<string> issues = [];
             foreach (var issue in result.Results.Where(r => r.Outcome != "Passed").SelectMany(r => r.Issues))
                 if (!issues.Contains(issue)) issues.Add(issue);
@@ -595,8 +602,30 @@ public sealed partial class Runner
             calls.ToArray().AsReadOnly(),
             candidates.Count + search.Superset + budget + stopped, candidates.Count,
             candidates.Count(c => c.Verdict == "passed"), candidates.Count(c => c.Verdict == "violation"),
-            candidates.Count(c => c.Verdict == "incomplete"), candidates.Count(c => c.Exposed > 0),
-            search.Incompatible, search.Superset, varied, budget, stopped);
+            candidates.Count(c => c.Verdict == "incomplete"), candidates.Count(c => c.Verdict == "ineffective"),
+            candidates.Count(c => c.Exposed > 0), search.Incompatible, search.Superset, varied, budget, stopped);
+
+    // A treatment that changed nothing: Not Exercised only because rules that fired never applied (unexposed-N), and
+    // every injection of those rules was ineffective, never unknown (#50).
+    internal static bool Idle(Result row)
+    {
+        if (row.Arm != "treatment" || row.Outcome != "Not Exercised" || row.Issues.Count == 0
+            || !row.Issues.All(i => i.StartsWith("unexposed-", StringComparison.Ordinal)))
+            return false;
+        var rules = row.Issues.Select(i => int.Parse(i["unexposed-".Length..], CultureInfo.InvariantCulture))
+            .ToHashSet();
+        return row.Events.Where(e => e.Kind == "inject" && rules.Contains(e.Rule))
+            .All(e => e.Exposure == "ineffective");
+    }
+
+    // Every control passed and every treatment changed nothing (#50).
+    internal static bool Ineffective(IReadOnlyList<Result> rows, int trials)
+    {
+        var controls = rows.Where(r => r.Arm == "control").ToArray();
+        var treated = rows.Where(r => r.Arm == "treatment").ToArray();
+        return controls.Length == trials && treated.Length == trials && controls.All(r => r.Outcome == "Passed")
+            && treated.All(Idle);
+    }
 
     // The treatments in which every rule applied.
     internal static int Exposed(IEnumerable<Result> treated, int size) => treated.Count(r => r.Arm == "treatment"

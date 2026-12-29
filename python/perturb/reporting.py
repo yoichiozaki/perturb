@@ -35,6 +35,7 @@ from .exploration import (
     MAX_BUDGET,
     MAX_DEPTH,
     Candidate,
+    CandidateVerdict,
     Exploration,
     Exposure,
     Extension,
@@ -48,6 +49,7 @@ from .exploration import (
     _exposed,
     _exposures,
     _failed,
+    _idle,
     _ordered,
     _Search,
     _Site,
@@ -836,6 +838,12 @@ def _choice(value: object, choices: tuple[str, ...]) -> str:
 
 
 _VERDICTS: tuple[Verdict, ...] = ("passed", "violation", "incomplete")
+_CANDIDATE_VERDICTS: tuple[CandidateVerdict, ...] = (
+    "passed",
+    "violation",
+    "incomplete",
+    "ineffective",
+)
 _CAPABILITIES: dict[str, Capability] = {
     "read": "read",
     "write": "write",
@@ -845,6 +853,11 @@ _CAPABILITIES: dict[str, Capability] = {
 
 def _verdict_of(value: object) -> Verdict:
     return next(v for v in _VERDICTS if v == _choice(value, _VERDICTS))
+
+
+def _candidate_verdict_of(value: object) -> CandidateVerdict:
+    chosen = _choice(value, _CANDIDATE_VERDICTS)
+    return next(v for v in _CANDIDATE_VERDICTS if v == chosen)
 
 
 def _shown(
@@ -927,7 +940,7 @@ def _read_candidate(
     faults = Experiment.parse(
         {**design, "faults": _items(obj["faults"], depth)}, custom=custom
     ).faults
-    verdict = _verdict_of(obj["verdict"])
+    verdict = _candidate_verdict_of(obj["verdict"])
     trials = plan.trials
     counts = _fields(obj["treatments"], "passed failed missed")
     treatments = Treatments(
@@ -967,6 +980,19 @@ def _read_candidate(
     )
     if len(set(issues)) != len(listed) or bool(issues) == (verdict == "passed"):
         raise ValueError("A candidate lists the issues of its arms that did not pass")
+    # Every treatment changed nothing exactly when every issue is a rule that
+    # never applied, every treatment missed and no injection stayed unknown;
+    # a candidate is ineffective exactly then (#50).
+    idle = (
+        bool(issues)
+        and all(i.startswith("unexposed-") for i in issues)
+        and treatments == Treatments(0, 0, trials)
+        and all(x.unknown == 0 for x in exposures)
+    )
+    if (verdict == "ineffective") != idle:
+        raise ValueError(
+            "A candidate is ineffective exactly when every treatment changed nothing"
+        )
     rows = _list(obj["evidence"], 2)
     # Each row's trial must be an integer before they are compared, so a list,
     # a boolean or a decimal is refused as what it is, in every reader.
@@ -997,11 +1023,16 @@ def _read_candidate(
     treated = [row for row in evidence if row.arm == "treatment"]
     shown = [i for row in evidence if row.outcome != "Passed" for i in row.issues]
     passing = bool(evidence) and evidence[0].trial == 1 and len(treated) == 1
+    unchanged = passing and all(
+        row.outcome == "Passed" if row.arm == "control" else _idle(row)
+        for row in evidence
+    )
     if (
         (verdict == "passed") != (passing and not shown)
         or (verdict == "violation")
         != any(_failed(row, size, blockers) for row in evidence)
         or (verdict == "incomplete" and evidence and not shown)
+        or (verdict == "ineffective" and not unchanged)
         or not set(shown) <= set(issues)
     ):
         raise ValueError("A candidate's evidence must show its verdict")
@@ -1081,7 +1112,7 @@ def _read_exploration(document: dict[str, object]) -> Exploration:
     boundary = _fields(
         obj["boundary"],
         "kinds baseline extended calls eligible attempted passed violation "
-        "incomplete exposed omitted",
+        "incomplete ineffective exposed omitted",
     )
     kinds = tuple(label(k) for k in _list(boundary["kinds"], 64))
     if list(kinds) != sorted(set(kinds)) or set(kinds) & BUILT_INS:
@@ -1737,10 +1768,10 @@ class SearchSide(TypedDict):
 
 class SearchChange(TypedDict):
     """A fault set that violated a check in one exploration, and how the other
-    one judged it: ``violation``, ``passed``, ``incomplete`` or ``not run``.
-    ``finding`` numbers it among the findings (``finding-N.json``) of the later
-    exploration for a new or persisting finding, else of the earlier one;
-    ``issues`` are that candidate's."""
+    one judged it: ``violation``, ``passed``, ``incomplete``, ``ineffective``
+    or ``not run``. ``finding`` numbers it among the findings
+    (``finding-N.json``) of the later exploration for a new or persisting
+    finding, else of the earlier one; ``issues`` are that candidate's."""
 
     finding: int
     faults: list[dict[str, object]]
@@ -1787,15 +1818,18 @@ def compare_searches(before: Exploration, after: Exploration) -> SearchCompariso
 
     A finding of ``after`` is ``persisting`` when the same fault set violated a
     check in ``before`` and ``new`` otherwise, whether ``before`` passed it,
-    left it incomplete or never ran it. A finding of ``before`` is ``fixed``
-    when ``after`` ran its fault set and passed, and ``unresolved`` when
-    ``after`` left it incomplete or did not run it: a call the agent no longer
-    makes, or a superset of a later finding. The verdict is ``violation`` for a
-    new finding or a later control that failed, ``incomplete`` when the later
+    left it incomplete or ineffective or never ran it. A finding of ``before``
+    is ``fixed`` when ``after`` ran its fault set and passed, and ``unresolved``
+    when ``after`` left it incomplete or ineffective or did not run it: a call
+    the agent no longer makes, a placement that no longer changes anything, or
+    a superset of a later finding. The verdict is ``violation`` for a new
+    finding or a later control that failed, ``incomplete`` when the later
     search cannot vouch for what it did not find (its control did not pass, it
-    ran no candidate, the budget or a stop ended it, or a candidate did not
-    finish), and ``passed`` otherwise. A persisting finding is known, so it
-    does not fail the comparison; ``after``'s own verdict still does.
+    ran no candidate, every candidate changed nothing, the budget or a stop
+    ended it, or a candidate did not finish), and ``passed`` otherwise. A
+    placement that changed nothing is no reason by itself. A persisting finding
+    is known, so it does not fail the comparison; ``after``'s own verdict still
+    does.
     """
 
     def design(e: Exploration) -> dict[str, object]:
@@ -1847,6 +1881,8 @@ def compare_searches(before: Exploration, after: Exploration) -> SearchCompariso
     else:
         if not after.candidates:
             reasons.append("the later search ran no candidate")
+        elif all(c.verdict == "ineffective" for c in after.candidates):
+            reasons.append("every later candidate changed nothing")
         if not after.complete:
             reasons.append("the budget or a stop ended the later search")
         stalled = sum(c.verdict == "incomplete" for c in after.candidates)

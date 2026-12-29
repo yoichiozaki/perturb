@@ -10,12 +10,12 @@
     "budget":{"type":"integer","minimum":1,"maximum":10000,"description":"The most candidates the search runs."},
     "control":{"$ref":"#/$defs/verdict","description":"The verdict of the definition's control arms; candidates run only when it is passed."},
     "complete":{"type":"boolean","description":"False when the budget or a stop ended the search before every candidate up to depth faults ran."},
-    "verdict":{"$ref":"#/$defs/verdict","description":"The control's verdict unless it passed; else violation (a finding, exit 1), incomplete (including zero candidates, exit 3) or passed (exit 0)."},
+    "verdict":{"$ref":"#/$defs/verdict","description":"The control's verdict unless it passed; else violation (a finding, exit 1), incomplete (an incomplete candidate, an unfinished search, or no candidate that passed, including zero candidates, exit 3) or passed (exit 0)."},
     "candidates":{"type":"array","maxItems":10000,"items":{
       "type":"object","additionalProperties":false,"required":["faults","verdict","treatments","issues","evidence"],
       "properties":{
         "faults":{"type":"array","minItems":1,"maxItems":16,"items":{"$ref":"#/$defs/fault"}},
-        "verdict":{"$ref":"#/$defs/verdict","description":"violation when a treatment failed with every fault fired and every declared changed check confirmed, passed when the run passed, else incomplete (including a control that did not pass)."},
+        "verdict":{"enum":["passed","violation","incomplete","ineffective"],"description":"violation when a treatment failed with every fault fired and every declared changed check confirmed, passed when the run passed, ineffective (v3alpha1 only) when every control passed and every treatment changed nothing: Not Exercised only by unexposed-N issues whose injections were all ineffective, never unknown; else incomplete (including a control that did not pass)."},
         "treatments":{"type":"object","additionalProperties":false,"required":["passed","failed","missed"],
           "description":"The candidate's treatment arms by what they showed; the observed failure rate is failed / (passed + failed).",
           "properties":{
@@ -36,7 +36,7 @@
         "issues":{"type":"array","items":{"type":"string","pattern":"^((check|missing|miss|unexposed)-[1-9][0-9]*|unhandled|aborted|deadline|infrastructure)(?!\\n)$"},
           "description":"The issues of the candidate's arms that did not pass, first occurrence first."},
         "evidence":{"type":"array","maxItems":2,"items":{"$ref":"run.schema.json#/$defs/row"},
-          "description":"The rows of the first trial that shows the verdict: one counted in failed for a violation, one with an arm that did not pass for incomplete, the first trial for passed. Metrics are in ordinal key order."}
+          "description":"The rows of the first trial that shows the verdict: one counted in failed for a violation, one with an arm that did not pass for incomplete or ineffective, the first trial for passed. Metrics are in ordinal key order."}
       }
     }},
     "findings":{"type":"array","items":{"type":"integer","minimum":1},"description":"1-based numbers of the violating candidates; finding-N.json reproduces the N-th."},
@@ -51,7 +51,7 @@
       }
     }},
     "boundary":{"type":"object","additionalProperties":false,
-      "required":["kinds","baseline","extended","calls","eligible","attempted","passed","violation","incomplete","exposed","omitted"],
+      "required":["kinds","baseline","extended","calls","eligible","attempted","passed","violation","incomplete","ineffective","exposed","omitted"],
       "description":"v3alpha1 only: the space the search covered and what it left out. eligible = attempted + omitted.superset + omitted.budget + omitted.stopped; omitted.incompatible and omitted.varied are not eligible. A reader replays the search from kinds, baseline, extended, calls and the candidates' verdicts and refuses a document whose sites, counts, completeness, verdict or findings differ from the replay.",
       "properties":{
         "kinds":{"type":"array","maxItems":64,"uniqueItems":true,"items":{"$ref":"#/$defs/label"},
@@ -83,6 +83,7 @@
         "passed":{"type":"integer","minimum":0,"maximum":10000},
         "violation":{"type":"integer","minimum":0,"maximum":10000},
         "incomplete":{"type":"integer","minimum":0,"maximum":10000},
+        "ineffective":{"type":"integer","minimum":0,"maximum":10000,"description":"Candidates whose placements changed nothing; attempted = passed + violation + incomplete + ineffective."},
         "exposed":{"type":"integer","minimum":0,"maximum":10000,"description":"Candidates with a treatment in which every rule applied."},
         "omitted":{"type":"object","additionalProperties":false,"required":["incompatible","superset","varied","budget","stopped"],
           "properties":{
@@ -101,12 +102,12 @@
        "control":{"const":"passed"},
        "complete":{"const":true},
        "findings":{"maxItems":0},
-       "candidates":{"minItems":1,"items":{"properties":{"verdict":{"const":"passed"}}}}
+       "candidates":{"minItems":1,"contains":{"properties":{"verdict":{"const":"passed"}}},"items":{"properties":{"verdict":{"enum":["passed","ineffective"]}}}}
      }}},
     {"if":{"properties":{"apiVersion":{"const":"perturb.dev/v1"}}},
      "then":{"not":{"required":["boundary"]},"properties":{
        "design":{"properties":{"apiVersion":{"const":"perturb.dev/v1"}}},
-       "candidates":{"items":{"not":{"anyOf":[{"required":["exposures"]},{"required":["exposed"]}]},"properties":{"evidence":{"items":{"not":{"anyOf":[{"required":["facts"]},{"required":["decisions"]}]},"properties":{"events":{"items":{"not":{"anyOf":[{"required":["call"]},{"required":["stop"]},{"required":["exposure"]},{"required":["gather"]},{"required":["kind"],"properties":{"kind":{"const":"unknown"}}}]}}}}}}}}}
+       "candidates":{"items":{"not":{"anyOf":[{"required":["exposures"]},{"required":["exposed"]}]},"properties":{"verdict":{"not":{"const":"ineffective"}},"evidence":{"items":{"not":{"anyOf":[{"required":["facts"]},{"required":["decisions"]}]},"properties":{"events":{"items":{"not":{"anyOf":[{"required":["call"]},{"required":["stop"]},{"required":["exposure"]},{"required":["gather"]},{"required":["kind"],"properties":{"kind":{"const":"unknown"}}}]}}}}}}}}}
      }},
      "else":{"required":["boundary"],"properties":{
        "design":{"properties":{"apiVersion":{"const":"perturb.dev/v3alpha1"}}},

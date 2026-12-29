@@ -14,13 +14,13 @@
     "new": {"type": "array", "maxItems": 10000, "items": {"$ref": "#/$defs/change", "description": "A finding of the later search; finding numbers its finding-N.json there and after is violation."}},
     "persisting": {"type": "array", "maxItems": 10000, "items": {"$ref": "#/$defs/change", "description": "A finding of the later search that the earlier one also found; before and after are violation."}},
     "fixed": {"type": "array", "maxItems": 10000, "items": {"$ref": "#/$defs/change", "description": "A finding of the earlier search, numbered there, whose fault set the later search ran and passed."}},
-    "unresolved": {"type": "array", "maxItems": 10000, "items": {"$ref": "#/$defs/change", "description": "A finding of the earlier search, numbered there, whose fault set the later search left incomplete or did not run."}},
-    "reasons": {"type": "array", "maxItems": 4, "items": {"type": "string"}, "description": "Why the later search cannot vouch for what it did not find: its control did not pass, it ran no candidate, the budget or a stop ended it, or a candidate did not finish."}
+    "unresolved": {"type": "array", "maxItems": 10000, "items": {"$ref": "#/$defs/change", "description": "A finding of the earlier search, numbered there, whose fault set the later search left incomplete or ineffective or did not run."}},
+    "reasons": {"type": "array", "maxItems": 4, "items": {"type": "string"}, "description": "Why the later search cannot vouch for what it did not find: its control did not pass, it ran no candidate, every candidate changed nothing, the budget or a stop ended it, or a candidate did not finish. One placement that changed nothing is no reason by itself."}
   },
   "$defs": {
     "label": {"type": "string", "pattern": "^[A-Za-z][A-Za-z0-9_.-]{0,63}(?!\\n)$"},
     "verdict": {"enum": ["passed", "violation", "incomplete"]},
-    "status": {"enum": ["passed", "violation", "incomplete", "not run"], "description": "The verdict of the candidate with this fault set, or not run."},
+    "status": {"enum": ["passed", "violation", "incomplete", "ineffective", "not run"], "description": "The verdict of the candidate with this fault set, or not run."},
     "side": {
       "type": "object",
       "additionalProperties": false,
