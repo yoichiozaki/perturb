@@ -223,6 +223,18 @@ Public API changes, none released: C# `SearchSide` gains `Depth` and `Budget` af
 
 The canonical definition lists `domains` in the ordinal order of their names, whatever order a definition gives them ([#56](https://github.com/yoichiozaki/perturb/issues/56)). A `perturb.dev/v3alpha1` record or `explore.json` of a definition whose domains were not in that order now lists them sorted, and `Experiment.domains` (`Domains` in C#) holds them in that order. Every reader already accepted either order, so records written before this change still verify. `compare` and `pool` in Python and TypeScript, and `compare-search` in TypeScript, now accept two records whose definitions differ only in the order of their domains, as C# did; another member list or another order of the faults is still refused. The public API does not change.
 
+### Output folders claimed before any work (unreleased)
+
+Every writer and command line claims its output folder before it works ([ADR 0045](adr/0045-output-folders.md), [#57](https://github.com/yoichiozaki/perturb/issues/57)). `run`, `report`, `compare`, `pool`, `explore`, `compare-search`, `semantic run` and `semantic explore` now refuse a folder that holds another command's evidence after checking their arguments and before reading their input or running an arm, and exit 2 with the folder untouched; `explore` and `run` used to run every arm first and then refuse it. `run --dry-run` claims nothing. What changes for a folder you reuse:
+
+- `semantic run` and `semantic explore` refuse a folder that holds an ordinary `run.json` or `explore.json` (or one they cannot parse), a `pool.json` or a `changes.json`; they used to replace the record and remove `finding-1.json` and `finding-2.json`. They now remove every `finding-N.json` they do not write.
+- An ordinary report refuses a semantic `run.json`, and an ordinary exploration a semantic `explore.json`; both used to replace it.
+- A pool still refuses `run.json` and `explore.json`, and a report still replaces a report and removes an old `pool.json` or `comparison.json`.
+- A harness search's `write` removes `stage-N` folders of an earlier, longer search that hold only its files, and refuses a stage folder that holds another command's evidence before writing any stage. Its summary counts a call that only some trials made once.
+- The pytest plugin writes the k-th report of a test into `<folder>/k`, so a report that was at `<folder>/report.html` is now at `<folder>/1/report.html`.
+
+Public API additions, none released: Python `perturb.reporting.claim(directory, output)` and the `Output` literal type, C# `Reports.Claim(string directory, string output)`, TypeScript `claim(directory, output)` and the `Output` type. Records and their schemas do not change.
+
 ### Model bodies read alike in .NET (unreleased)
 
 `FaultHttpHandler` reads a model body for `truncate`, `content_filter` and `malformed_arguments` as `FaultTransport` and `faultFetch` read it ([#55](https://github.com/yoichiozaki/perturb/issues/55), [ADR 0013](adr/0013-model-response-faults.md#amendment-one-reading-of-the-body-55)). Only .NET changes, and only in these cases:

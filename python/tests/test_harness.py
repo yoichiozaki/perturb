@@ -1,10 +1,12 @@
 import asyncio
 import json
+from dataclasses import replace
 
 import pytest
 from perturb import Fault, FaultContext, Injected, Port, Tool, attach
 from perturb.adapters.tools import wire_tools
-from perturb.harness import slug
+from perturb.exploration import VariedCall
+from perturb.harness import Search, slug
 
 CHARGED = "A customer is charged at most once"
 
@@ -248,6 +250,53 @@ def test_a_fault_set_is_reported_once_across_stages():
     triggers = [f.trigger for f in found.findings]
     assert triggers.count("response_loss on charge #1") == 1
     assert [f.number for f in found.findings] == list(range(1, len(triggers) + 1))
+
+
+def test_a_later_search_removes_the_stage_folders_it_lacks(tmp_path):
+    two = asyncio.run(shop(retries=False, seam=True).explore("o-1"))
+    one = asyncio.run(shop(retries=False, seam=True).explore("o-1", budget=3))
+    assert (len(two.stages), len(one.stages)) == (2, 1)
+    two.write(tmp_path)
+    assert (tmp_path / "stage-2" / "explore.json").exists()
+    # A stage folder that holds anything else is not this writer's to remove.
+    kept = tmp_path / "stage-3"
+    kept.mkdir()
+    (kept / "explore.json").write_bytes(
+        (tmp_path / "stage-2/explore.json").read_bytes()
+    )
+    (kept / "notes.txt").write_text("mine", encoding="utf-8")
+    one.write(tmp_path)
+    assert sorted(p.name for p in tmp_path.iterdir() if p.is_dir()) == [
+        "stage-1",
+        "stage-3",
+    ]
+    assert sorted(p.name for p in kept.iterdir()) == ["explore.json", "notes.txt"]
+
+
+def test_a_search_claims_every_stage_folder_before_writing(tmp_path):
+    two = asyncio.run(shop(retries=False, seam=True).explore("o-1"))
+    (tmp_path / "stage-2").mkdir()
+    (tmp_path / "stage-2" / "run.json").write_text("{}", encoding="utf-8")
+    with pytest.raises(ValueError, match="stage-2 holds run.json"):
+        two.write(tmp_path)
+    assert not (tmp_path / "stage-1").exists()
+
+
+def test_a_varied_call_is_counted_once_across_stages():
+    harness = shop(retries=False, seam=True)
+    found = asyncio.run(harness.explore("o-1"))
+    calls = (
+        (VariedCall(0, "notify", "shop", 1, 1),),
+        (VariedCall(0, "notify", "shop", 1, 2), VariedCall(3, "notify", "shop", 1, 1)),
+    )
+    search = Search(
+        harness,
+        [
+            replace(s, exploration=replace(s.exploration, varied=v))
+            for s, v in zip(found.stages, calls, strict=True)
+        ],
+    )
+    assert "1 call that only some trials made were not explored." in search.summary()
 
 
 class Brittle(Clerk):

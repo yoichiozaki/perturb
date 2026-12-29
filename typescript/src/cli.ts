@@ -39,6 +39,7 @@ import { DECIDED } from "./obligations.js";
 import { readExploration, readRecord } from "./reader.js";
 import {
   MAX_POOL,
+  claim,
   comparison,
   comparisonJson,
   explain,
@@ -575,6 +576,7 @@ async function main(argv: readonly string[]): Promise<number> {
       }
       prog = `perturb semantic ${action}`;
       const options = parse(`semantic ${action}`, tail);
+      if (action === "run" || action === "explore") claim(options.out ?? "perturb-out", "semantic");
       const limit =
         action === "verify" ? SEMANTIC_LIMIT : action === "verify-search" ? 2 * SEMANTIC_LIMIT + 65536 : 65536;
       const data = head(options.path, limit + 1);
@@ -624,9 +626,10 @@ async function main(argv: readonly string[]): Promise<number> {
       const bound = args.bound === null ? null : Number(args.bound);
       const confidence = args.confidence === null ? 9500 : Number(args.confidence);
       if (bound !== null) assurance(bound, confidence, 0, 0, 0, 0, "passed");
+      const out = args.out ?? "perturb-pool";
+      claim(out, "pool");
       const after = records.map((path) => readRecord(path));
       const earlier = (args.before ?? []).map((path) => readRecord(path));
-      const out = args.out ?? "perturb-pool";
       const summary = reportPool(after, out, earlier.length > 0 ? earlier : null, { bound, confidence });
       if (earlier.length > 0) {
         print("Before:", statisticsJson(pool(earlier).statistics));
@@ -639,9 +642,10 @@ async function main(argv: readonly string[]): Promise<number> {
       return exitCode(summary.assurance ?? summary);
     }
     if (command === "explore") {
+      const out = args.out ?? "perturb-explore";
+      claim(out, "exploration");
       const plan = Experiment.load(args.path);
       const [scenario, ops] = builtin(plan.target, args.variant);
-      const out = args.out ?? "perturb-explore";
       const found = await cooperatively(
         (stop) =>
           explore(plan, scenario, {
@@ -666,6 +670,7 @@ async function main(argv: readonly string[]): Promise<number> {
     }
     if (command === "compare-search") {
       const out = args.out ?? "perturb-changes";
+      claim(out, "comparison");
       const changes = reportSearchComparison(
         readExploration(args.positional[0] as string),
         readExploration(args.path),
@@ -699,6 +704,7 @@ async function main(argv: readonly string[]): Promise<number> {
           }),
         ),
       );
+      if (!args.dryRun) claim(args.out ?? "perturb-out", "report");
       let plan = Experiment.load(args.path);
       if (args.seed !== null) plan = withSeed(plan, integer(Number(args.seed), 0, 1000000));
       const [scenario, ops] = builtin(plan.target, args.variant);
@@ -719,6 +725,7 @@ async function main(argv: readonly string[]): Promise<number> {
         args.stopFile,
       );
     } else {
+      if (command !== "replay") claim(args.out ?? "perturb-out", "report");
       result = readRecord(args.path);
       if (command === "replay") {
         replay(result);

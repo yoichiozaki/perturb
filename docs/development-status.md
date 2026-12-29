@@ -1193,9 +1193,29 @@ Evidence:
 - Stale controls: the same run failed the Python and TypeScript mutation gates on three controls whose text #48 and #56 had changed (`engine.py`'s deferral exposure, `model.ts`'s domain order, `a2a.ts`'s offers). Each now matches its code and was caught by hand. A scan of the 1,039 controls that name a file found no other stale text.
 
 Next test: [#57](https://github.com/yoichiozaki/perturb/issues/57). `run` and `explore` into a folder that holds another command's results exit 2 before any arm runs. A semantic command refuses an ordinary folder and the reverse, and a sentinel file survives. Two harness searches into one folder leave no stale `stage-2`. A pytest test calling `perturb_report` twice keeps both reports.
+### Output folders claimed before any work (#57)
+
+Problem, reproduced in the three runtimes before the change:
+- `perturb explore` into a folder that held `run.json` or `pool.json`, and `perturb run` into one that held `explore.json`, ran every arm and then refused the folder, so the work was lost.
+- `semantic run` and `semantic explore` replaced an ordinary `run.json` or `explore.json` and removed only `finding-1.json` and `finding-2.json`, leaving `explore.html` and `finding-3.json` of another command beside the semantic record. An ordinary report or exploration replaced a semantic record.
+- A one-stage harness search written where a two-stage one had been left `stage-2` behind, and `Search.summary` counted a call that only some trials made once per stage and candidate.
+- The pytest plugin's second `perturb_report` in one test replaced the first.
+
+Decision ([ADR 0045](adr/0045-output-folders.md); 0044 is reserved for the coding agent's #64): one claim table in each runtime (Python `perturb.reporting.claim`, C# `Reports.Claim`, TypeScript `claim`), called by every writer and, after argument checks and before any input is read, by every command line. Ordinary and semantic outputs refuse each other's folders; a file is semantic only if it parses within the semantic size limits as a `perturb.dev/v2` object. The semantic commands remove every stale `finding-N.json`. `Search.write` claims every stage first and removes stage folders that hold only its own files; the summary dedupes a varied call by operation, agent and invocation. The pytest plugin numbers its folders.
+
+Evidence:
+- [`conformance/claims.json`](../conformance/claims.json): 32 cases (empty folders, each output against each kind of file, folders named `run.json`, a byte order mark, a file of exactly 4 MiB and one byte more, a repeated `apiVersion`, an array, a NaN, bytes that are not UTF-8) that `test_claims.py`, `ClaimTests` and `claims.test.ts` run against `claim`. Each suite also runs nine command lines into a refused folder with a missing input: exit 2, the folder's message and a byte-for-byte unchanged folder, so the claim precedes the read. A dry run claims nothing; ordinary and semantic commands refuse each other's folders and leave a sentinel; the semantic writer removes `finding-1`, `-3` and `-12` but keeps `finding-x`.
+- Harness tests in Python and C#: a stale `stage-2` is removed while a `stage-3` holding a foreign file stays; a refused `stage-2` leaves `stage-1` unwritten; a call made in two trials counts once.
+- `verify_output_claims` in `conformance/compare.py` runs six refused folders through the three command lines and compares their exit codes and messages.
+- Forty-six new mutation controls (17 Python, 17 C#, 12 TypeScript) were each run by hand and caught, and five older controls whose text moved into the claim table were repointed and caught again. The C# scratch copy adds `claims.json` and `experiments/semantic/refund.json`, the oracle filter adds `ClaimTests`, and the oracle count is 699. A scan of the 1,085 controls that name a file found no stale text.
+- Locally: Python `test_claims` and `test_harness` 78 passed; C# `ClaimTests`, `HarnessTests`, `CliTests` and `ExploreTests` 126 passed; TypeScript `claims`, `cli` and `compare-search` passed.
+
+Coordination: #60, #64, #70 and #92 are assigned to the Copilot coding agent; its pull requests from `copilot/` branches merge themselves (squash) once they leave draft and the required checks `qualified` and `build` pass, under the ruleset "main: qualified before merge". When one merges, copy its CHANGELOG and Status text here and confirm the C# oracle count in `_oracle_tests`.
+
+Next test: [#58](https://github.com/yoichiozaki/perturb/issues/58).
 ### Progress on the 2.0 issues
 
-Done and pushed, each with tests that failed first in every affected runtime, negative controls, mutation controls and documents: [#47](https://github.com/yoichiozaki/perturb/issues/47) in `502e463`, [#49](https://github.com/yoichiozaki/perturb/issues/49) in `5fc112e`, [#50](https://github.com/yoichiozaki/perturb/issues/50) in `ec6091a` (closed by its commit), [#53](https://github.com/yoichiozaki/perturb/issues/53) in `93b339e`, [#51](https://github.com/yoichiozaki/perturb/issues/51) in `64d46e0`, [#52](https://github.com/yoichiozaki/perturb/issues/52) in `a7b1a1b`, [#54](https://github.com/yoichiozaki/perturb/issues/54) in `57bedcc`, [#48](https://github.com/yoichiozaki/perturb/issues/48) in `ba7f9bb`, [#56](https://github.com/yoichiozaki/perturb/issues/56) in `768c022`, and [#55](https://github.com/yoichiozaki/perturb/issues/55) in the commit that adds its section.
+Done and pushed, each with tests that failed first in every affected runtime, negative controls, mutation controls and documents: [#47](https://github.com/yoichiozaki/perturb/issues/47) in `502e463`, [#49](https://github.com/yoichiozaki/perturb/issues/49) in `5fc112e`, [#50](https://github.com/yoichiozaki/perturb/issues/50) in `ec6091a` (closed by its commit), [#53](https://github.com/yoichiozaki/perturb/issues/53) in `93b339e`, [#51](https://github.com/yoichiozaki/perturb/issues/51) in `64d46e0`, [#52](https://github.com/yoichiozaki/perturb/issues/52) in `a7b1a1b`, [#54](https://github.com/yoichiozaki/perturb/issues/54) in `57bedcc`, [#48](https://github.com/yoichiozaki/perturb/issues/48) in `ba7f9bb`, [#56](https://github.com/yoichiozaki/perturb/issues/56) in `768c022`, [#55](https://github.com/yoichiozaki/perturb/issues/55) in `fd438d7`, and [#57](https://github.com/yoichiozaki/perturb/issues/57) in the commit that adds its section.
 
 Waiting on CI before the issues close:
 - #46 and #47: push run [52507703430](https://github.com/yoichiozaki/perturb/actions/runs/52507703430) passed every job that ran. Its macOS jobs were cancelled because no hosted runner was acquired, and the rerun was cancelled by the next push without starting a job, so the next green push run, which holds their code, closes both.
@@ -1203,9 +1223,11 @@ Waiting on CI before the issues close:
 - #53: close it when a push run that holds `93b339e` passes. Run 52523242117 holds it; its `mutations-dotnet` shards failed for the missing scratch files above, fixed with #51.
 - #48, #56 and the TypeScript first waves: push run [52545342985](https://github.com/yoichiozaki/perturb/actions/runs/52545342985) of `04dbc7b` failed `adapter-tests` on the stale Wave3 expectation and the Python and TypeScript mutation gates on three stale controls, all fixed with #55. Its C# mutation shards and `compare` passed on Windows and Linux; two macOS groups were cancelled.
 
-Remaining, in this order: milestone 1.18 continues with #57 to #70; then #71 to #96 (milestones 1.19 to 1.24). Each still needs the three runtimes, shared vectors where a record or command line shows the behavior, and a green hosted CI.
+- #55, #56 and #48: push runs of `fd438d7` and `f7a90b7` were cancelled by the next push; run [52560100460](https://github.com/yoichiozaki/perturb/actions/runs/52560100460) of `c734503` holds them.
 
-Next: #57.
+Remaining, in this order: milestone 1.18 continues with #58 to #70 (without the delegated #60, #64 and #70); then #71 to #96 (milestones 1.19 to 1.24). Each still needs the three runtimes, shared vectors where a record or command line shows the behavior, and a green hosted CI.
+
+Next: #58.
 
 ## Qualification speed
 

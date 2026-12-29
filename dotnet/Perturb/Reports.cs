@@ -22,8 +22,7 @@ public static class Reports
         ArgumentNullException.ThrowIfNull(after);
         ArgumentException.ThrowIfNullOrEmpty(directory);
         var comparison = before is null ? null : Comparison.Compute(before, after);
-        if (File.Exists(Path.Combine(directory, "explore.json")))
-            throw new ArgumentException($"{directory} holds explore.json; write the report to another folder.", nameof(directory));
+        Claim(directory, "report");
         string template = Template("report.html");
         string data = JsonSerializer.Serialize(new Data(before, after, comparison), Web.Contract<Data>());
         var outputs = new List<(string Name, string Content)>
@@ -63,10 +62,7 @@ public static class Reports
         ArgumentException.ThrowIfNullOrEmpty(directory);
         var pool = compute();
         var comparison = before is null ? null : Comparison.Compute(before, after);
-        if (File.Exists(Path.Combine(directory, "run.json")))
-            throw new ArgumentException($"{directory} holds a run record; write the pool to another folder.", nameof(directory));
-        if (File.Exists(Path.Combine(directory, "explore.json")))
-            throw new ArgumentException($"{directory} holds an exploration; write the pool to another folder.", nameof(directory));
+        Claim(directory, "pool");
         var outputs = new List<(string Name, string Content)> { ("pool.json", pool.ToJson()) };
         if (comparison is not null) outputs.Add(("comparison.json", comparison.ToJson()));
         Publish(directory, outputs);
@@ -76,17 +72,14 @@ public static class Reports
     /// <summary>
     /// Writes explore.json, a standalone explore.html and finding-N.json, one minimal definition that reproduces each
     /// finding. Each file is replaced whole and finding files of an earlier exploration are removed. A directory that
-    /// holds a run record or a pool is refused rather than mixed.
+    /// holds a run record, a pool or a semantic search is refused rather than mixed.
     /// </summary>
-    /// <exception cref="ArgumentException">The directory holds run.json or pool.json.</exception>
+    /// <exception cref="ArgumentException">The directory holds run.json, pool.json or a semantic explore.json.</exception>
     public static void WriteExploration(Exploration exploration, string directory)
     {
         ArgumentNullException.ThrowIfNull(exploration);
         ArgumentException.ThrowIfNullOrEmpty(directory);
-        foreach (var evidence in new[] { "run.json", "pool.json" })
-            if (File.Exists(Path.Combine(directory, evidence)))
-                throw new ArgumentException($"{directory} holds {evidence}; write the exploration to another folder.",
-                    nameof(directory));
+        Claim(directory, "exploration");
         // Python writes text with the platform's line endings, so the page has them too and the files are identical.
         string page = Template("explore.html").ReplaceLineEndings()
             .Replace(Placeholder, exploration.ToJson(indented: false).Replace("<", "\\u003c", StringComparison.Ordinal),
@@ -119,12 +112,82 @@ public static class Reports
     {
         ArgumentException.ThrowIfNullOrEmpty(directory);
         var comparison = SearchComparison.Compute(before, after);
-        foreach (var evidence in new[] { "run.json", "pool.json", "explore.json" })
-            if (File.Exists(Path.Combine(directory, evidence)))
-                throw new ArgumentException($"{directory} holds {evidence}; write the comparison to another folder.",
-                    nameof(directory));
+        Claim(directory, "comparison");
         Publish(directory, [("changes.json", comparison.ToJson()), ("changes.xml", comparison.JUnit())]);
         return comparison;
+    }
+
+    /// <summary>
+    /// Refuses <paramref name="directory"/> when it holds another command's evidence that writing
+    /// <paramref name="output"/> there would mix with or remove. Each writer calls this first, and each command line
+    /// calls it before it runs or reads anything, so a refused folder costs no work. <paramref name="output"/> is
+    /// <c>report</c>, <c>exploration</c>, <c>pool</c>, <c>comparison</c> or <c>semantic</c>, a perturb.dev/v2 run or
+    /// search, which refuses the other outputs and is refused by them in turn.
+    /// </summary>
+    /// <exception cref="ArgumentException">The directory holds such evidence, or the output is unknown.</exception>
+    public static void Claim(string directory, string output)
+    {
+        ArgumentException.ThrowIfNullOrEmpty(directory);
+        if (output is null || !Claims.TryGetValue(output, out var rules))
+            throw new ArgumentException($"Unknown output {output}.", nameof(output));
+        foreach (var (what, name, kind) in rules)
+        {
+            string path = Path.Combine(directory, name);
+            if (Path.Exists(path) && (kind == "any" || (kind == "v2") == IsSemantic(path)))
+                throw new ArgumentException(
+                    $"{directory} holds {what}; write the {(output == "semantic" ? "semantic result" : output)} to another folder.",
+                    nameof(directory));
+        }
+    }
+
+    // What each output refuses: a file of any kind, only a perturb.dev/v2 one, or only one of another command.
+    private static readonly Dictionary<string, (string What, string Name, string Kind)[]> Claims =
+        new(StringComparer.Ordinal)
+        {
+            ["report"] = [("explore.json", "explore.json", "any"), ("a semantic run.json", "run.json", "v2")],
+            ["exploration"] =
+            [
+                ("run.json", "run.json", "any"), ("pool.json", "pool.json", "any"),
+                ("a semantic explore.json", "explore.json", "v2")
+            ],
+            ["pool"] = [("a run record", "run.json", "any"), ("an exploration", "explore.json", "any")],
+            ["comparison"] =
+            [
+                ("run.json", "run.json", "any"), ("pool.json", "pool.json", "any"),
+                ("explore.json", "explore.json", "any")
+            ],
+            ["semantic"] =
+            [
+                ("run.json of another command", "run.json", "other"),
+                ("explore.json of another command", "explore.json", "other"),
+                ("pool.json", "pool.json", "any"), ("changes.json", "changes.json", "any")
+            ],
+        };
+
+    // Whether the file is a perturb.dev/v2 document within its size limit; a file that cannot be read or parsed as a
+    // JSON object is not.
+    private static bool IsSemantic(string path)
+    {
+        long limit = Path.GetFileName(path) == "run.json" ? SemanticRun.ByteLimit : SemanticSearch.ByteLimit;
+        try
+        {
+            using var file = File.OpenRead(path);
+            var buffer = new byte[Math.Min(file.Length, limit) + 1];
+            int read = file.ReadAtLeast(buffer, buffer.Length, throwOnEndOfStream: false);
+            if (read > limit) return false;
+            var data = buffer.AsMemory(0, read);
+            if (data.Span.StartsWith("\uFEFF"u8)) data = data[3..];
+            // The reader checks the encoding only of the strings it decodes.
+            if (!System.Text.Unicode.Utf8.IsValid(data.Span)) return false;
+            using var document = JsonDocument.Parse(data, new JsonDocumentOptions { MaxDepth = 1000 });
+            var root = document.RootElement;
+            return root.ValueKind == JsonValueKind.Object && root.TryGetProperty("apiVersion", out var version)
+                && version.ValueKind == JsonValueKind.String && version.ValueEquals("perturb.dev/v2");
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or JsonException)
+        {
+            return false;
+        }
     }
 
     // Files a writer removes when its own set lacks them, so a folder reused for another kind of output keeps no stale

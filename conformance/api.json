@@ -438,6 +438,7 @@
     "Perturb.Reports.Perturb.Pool WritePool(System.Collections.Generic.IReadOnlyList`1[Perturb.Run], System.String, System.Collections.Generic.IReadOnlyList`1[Perturb.Run], Int32, Int32) after,directory,before,bound,confidence=9500",
     "Perturb.Reports.Perturb.SearchComparison WriteSearchComparison(Perturb.Exploration, Perturb.Exploration, System.String) before,after,directory",
     "Perturb.Reports.System.String Explain(Perturb.Result, Perturb.Run) row,run",
+    "Perturb.Reports.Void Claim(System.String, System.String) directory,output",
     "Perturb.Reports.Void Write(Perturb.Run, System.String, Perturb.Run) after,directory,before=",
     "Perturb.Reports.Void WriteExploration(Perturb.Exploration, System.String) exploration,directory",
     "Perturb.Reports: System.Object ",
@@ -1114,6 +1115,7 @@
     "phased": "def phased(phase: Phase, handler: Intervention) -> Intervention",
     "reporting.MAX_POOL": "constant",
     "reporting.RECORD_LIMIT": "constant",
+    "reporting.claim": "def claim(directory: Path, output: Output) -> None",
     "reporting.compare_searches": "def compare_searches(before: Exploration, after: Exploration) -> SearchComparison",
     "reporting.comparison": "def comparison(before: Run | Sequence[Run], after: Run | Sequence[Run]) -> dict[str, object]",
     "reporting.exit_code": "def exit_code(run: Run | Exploration) -> int",
@@ -1261,6 +1263,9 @@
     "Outcome": [
       "export type Outcome = \"Passed\" | \"Failed\" | \"Not Exercised\" | \"Inconclusive\" | \"Aborted\" | \"Infrastructure Error\";"
     ],
+    "Output": [
+      "export type Output = \"report\" | \"exploration\" | \"pool\" | \"comparison\" | \"semantic\";"
+    ],
     "Paired": [
       "export interface Paired { readonly pairs: number; readonly both: number; readonly before_only: number; readonly after_only: number; readonly neither: number; readonly difference: number | null; readonly newcombe95: readonly [number, number] | null; readonly mcnemar_p: number | null; readonly verdict: Change; }"
     ],
@@ -1401,6 +1406,9 @@
     ],
     "checkManifest": [
       "export declare function checkManifest(entries: Readonly<Record<string, string>>): Record<string, string>;"
+    ],
+    "claim": [
+      "export declare function claim(directory: string, output: Output): void;"
     ],
     "compareSearches": [
       "export declare function compareSearches(before: Exploration, after: Exploration): SearchComparison;"
