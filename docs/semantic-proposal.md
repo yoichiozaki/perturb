@@ -44,6 +44,25 @@ var handler = new FaultHttpHandler(trial, inner)
 };
 ```
 
+The TypeScript engine runs the profile as a `perturb.dev/v3alpha1`
+definition ([package](../typescript/README.md#the-proposal-swap)); register
+`PROPOSAL_INTERVENTIONS` from `perturb-agents/fetch` in `run`:
+
+```ts
+import { PROPOSAL_INTERVENTIONS, ProposalSwap, faultFetch } from "perturb-agents/fetch";
+
+const fetchModel = faultFetch(session, inner, {
+  proposal: new ProposalSwap(tape, {
+    function: "issue_refund",
+    subjectField: "order_id",
+    amountField: "amount_cents",
+    requested: "A",
+    substitute: "B",
+    amount: 3500,
+  }),
+});
+```
+
 The profile binds rule 1, `swap_subject`, to invocation 1 of `model` (a
 `call`, also the arm's first operation). Only the first matching function
 is selected, counting **function tools**, not message items. The fixture
@@ -65,7 +84,7 @@ only streams that every SDK assembles alike: one choice, tool-call indexes in
 order, a name stated once and agreeing statements of the arguments. Anything
 else is a defective fixture ([ADR 0032](adr/0032-streamed-proposal-swap.md),
 [shared vectors](../conformance/proposal-swap.json)). Both the JSON body and
-every event must also be a JSON object that both SDKs read alike: unique
+every event must also be a JSON object that every SDK reads alike: unique
 member names, at most 64 levels deep, finite numbers, integers of at most 4300
 digits, no lone surrogate and no byte-order mark.
 

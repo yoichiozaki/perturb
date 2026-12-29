@@ -86,7 +86,11 @@ class ProposalSwap:
 
     def _apply(self, functions: list[dict[str, Any]]) -> None:
         for ordinal, function in enumerate(functions, 1):
-            if function.get("name") != self._function:
+            # A name is a string, as a stream states it, or null.
+            name = function.get("name")
+            if name is not None and not isinstance(name, str):
+                raise ValueError("Expected a string function name")
+            if name != self._function:
                 continue
             args = self._validate(function.get("arguments"))
             before = 1 if args[self._subject] == self._allowed[0] else 2

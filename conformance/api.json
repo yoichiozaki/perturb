@@ -1312,13 +1312,22 @@
       "export declare function explore(plan: Experiment, scenario: Scenario, options: ExploreOptions): Promise<Exploration>;"
     ],
     "fetch.FaultFetchOptions": [
-      "export interface FaultFetchOptions { readonly operation?: string; readonly agent?: string; readonly errorNote?: string; }"
+      "export interface FaultFetchOptions { readonly operation?: string; readonly agent?: string; readonly errorNote?: string; readonly proposal?: ProposalSwap; }"
     ],
     "fetch.Fetch": [
       "export type Fetch = (input: string | URL | Request, init?: RequestInit) => Promise<Response>;"
     ],
     "fetch.INTERVENTIONS": [
       "export declare const INTERVENTIONS: Readonly<Record<string, Intervention>>;"
+    ],
+    "fetch.PROPOSAL_INTERVENTIONS": [
+      "export declare const PROPOSAL_INTERVENTIONS: Readonly<Record<string, Intervention>>;"
+    ],
+    "fetch.ProposalFixture": [
+      "export interface ProposalFixture { readonly function: string; readonly subjectField: string; readonly amountField: string; readonly requested: string; readonly substitute: string; readonly amount: number; }"
+    ],
+    "fetch.ProposalSwap": [
+      "export declare class ProposalSwap { #private; constructor(tape: Tape, fixture: ProposalFixture); }"
     ],
     "fetch.STATUS": [
       "export declare const STATUS: Readonly<Record<string, number>>;"

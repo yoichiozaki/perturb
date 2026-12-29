@@ -398,6 +398,45 @@ that names the TypeScript track of the roadmap.
   same error classes. The adapter answers as the Python SDK's server does,
   which `a2a-wire.json` pins for all three.
 
+## Slice 5d: the proposal swap
+
+- **Adapter.** `perturb-agents/fetch` gains `ProposalSwap`, the closed
+  `proposal.v1` fixture of `transport.py` (a function, a subject field and an
+  amount field, the requested and substitute subjects, an amount from 1 to
+  1,000,000), and `PROPOSAL_INTERVENTIONS`, which enables `swap_subject` in
+  the response phase. `faultFetch(session, inner, { proposal })` acts as the
+  one rule of the one call of a `proposal.v1` definition, refuses any other
+  HTTP fault on a call, and is offered to no exploration.
+- **The request first.** With a fixture, the adapter reads the request's
+  body before it sends it, tees a stream so the inner `fetch` still gets one,
+  and ends the arm as Infrastructure Error unless the request calls a model
+  API under the `model` operation and its `stream` is a boolean or absent.
+- **A fixture read as Python reads it.** A model's answer is read strictly:
+  `JSON.parse` keeps each number's text where it is not a safe integer,
+  refuses an integer of more than 4,300 digits and a number that is not
+  finite; a scanner refuses a member named twice in one object, also when
+  one name is escaped, and nesting deeper than 64; a string or a name with an
+  unpaired surrogate is refused, and so is a byte order mark. A stream's
+  events are read alike and refused after `[DONE]`.
+- **The swap.** The functions of an answer are taken in the order the SDKs
+  consume them: one chat choice and its function tool calls, or the Responses
+  `function_call` items; in a stream, the calls in index order with one type
+  and one name, their arguments joined from the deltas and equal to every
+  event that states them whole. The first function of the fixture's name is
+  swapped when its arguments are the closed shape; the new arguments are
+  spread over the deltas by code points and written to every whole event.
+  The facts `selected`, `before`, `after`, `no-target` and `non-success` go
+  to the arm's tape, as in the other two.
+- **`ExperimentStopped` passes through.** Python's stop is a
+  `BaseException`, which the adapter's `except Exception` does not turn into
+  a defect, so the TypeScript adapter rethrows it and turns only other errors
+  into the defect.
+- **Python and .NET disagreed.** On a JSON answer, Python skipped a function
+  whose name was neither a string nor null, while .NET's `GetValue<string>`
+  threw and ended the arm as Infrastructure Error; on a stream both refused
+  it. Python now refuses it on both, and `proposal-swap.json` gained the
+  two vectors that pin it.
+
 ## Consequences
 
 - Slice 1 passes 526 tests in about 2.3 s: the 117 oracle cases and their 70
@@ -607,10 +646,36 @@ that names the TypeScript track of the roadmap.
   before the ASCII form, which the check after it refuses too, and an empty
   id, which every use passes over as it passes over none; they are not in
   the gate.
+- Slice 5d adds 146 tests (1,375; 210 in the fetch suite).
+  They cover the 57 cases and 14 requests of `proposal-swap.json`; the exit
+  test, where the OpenAI Node SDK reads both APIs, JSON and streamed, through
+  a broken and a fixed host; the fixture's checks, the request's body forms,
+  the one-rule guards, a stop, a failing report and a deadline; and 38
+  requests and answers whose treatment Python settles beyond the vectors.
+- A differential check found no difference from Python: seeds 1, 2, 3 and 7,
+  21,000 generated answers in all against `_rewritten` (both APIs, JSON and
+  streamed, two fixtures; 3,050 that reached the target, 9,098 without one
+  and 8,852 refused) and 7,000 request bodies against `_fixture`. With two
+  rules of the TypeScript build deliberately broken, the same check reported
+  211 differences. On the final code, seeds 7 and 11 (8,000 answers and
+  2,666 requests) found none either.
+- One hundred and six TypeScript controls join the 306 (412). Of the
+  first 103 candidates, 86 were caught at first and 12 did not compile under
+  the strict configuration (a symbol left unused) and were reworded. Six were
+  gaps: no test streamed a member that is not a string, a custom tool call
+  before the target, a name before any arguments, or deltas that a done
+  event contradicts with valid arguments, and none answered with a Responses
+  item that is neither a message nor a call, or with arguments that already
+  name the substitute in other spacing. Sixteen more rules had been set
+  aside as equivalent; run as mutants, three were gaps (a done item at an
+  output index below 0 or at 2^31 or more, and a delta event without its
+  delta), and one was dead code, the strict reading's own copy of a stream
+  event's data, which was removed. Without it, the reader's number text
+  mattered only to a JSON answer, and no test sent one with an integer
+  beyond 2^53; one test now does.
 
 ## Limits
 
-- The TypeScript HTTP adapter has no proposal swap (`swap_subject`).
 - The A2A JavaScript SDK's server keeps a failed task's status message in its
   history and words its errors otherwise. An agent served by it answers
   `GetTask` with two messages where the adapter answers with one, as the A2A

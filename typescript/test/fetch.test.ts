@@ -11,16 +11,28 @@ import OpenAI from "openai";
 import {
   Experiment,
   ExperimentStopped,
+  Fact,
   Fault,
+  Receipt,
+  Tape,
   ValidationError,
+  decode as strict,
   explore,
   phaseOf,
+  readDocument,
   run,
   type Run,
   type Scenario,
   type Session,
 } from "../src/index.js";
-import { INTERVENTIONS, faultFetch, type Fetch } from "../src/fetch.js";
+import {
+  INTERVENTIONS,
+  PROPOSAL_INTERVENTIONS,
+  ProposalSwap,
+  faultFetch,
+  type Fetch,
+  type ProposalFixture,
+} from "../src/fetch.js";
 import type { JsonObject } from "../src/model.js";
 import { pythonJson } from "../src/report.js";
 import { ROOT } from "./support.js";
@@ -84,8 +96,8 @@ function encode(media: string, body: unknown): string {
 }
 
 /** A body as the fixture reads it: events, JSON or text. */
-function decode(media: string, content: string): unknown {
-  if (media === "application/json") return JSON.parse(content);
+function decode(media: string, content: string, read: (text: string) => unknown = JSON.parse): unknown {
+  if (media === "application/json") return read(content);
   if (media !== STREAM) return content;
   return content
     .replace(/\r\n/g, "\n")
@@ -103,7 +115,7 @@ function decode(media: string, content: string): unknown {
       }
       const joined = data.join("\n");
       try {
-        event["data"] = JSON.parse(joined);
+        event["data"] = read(joined);
       } catch {
         event["data"] = joined;
       }
@@ -275,7 +287,8 @@ for (const path of ["/v1/chat/completions", "/openai/deployments/d/chat/completi
 }
 
 test("the adapter declares where its effects act", () => {
-  assert.deepStrictEqual(Object.fromEntries(Object.entries(INTERVENTIONS).map(([kind, h]) => [kind, phaseOf(h)])), {
+  const kinds = { ...INTERVENTIONS, ...PROPOSAL_INTERVENTIONS };
+  assert.deepStrictEqual(Object.fromEntries(Object.entries(kinds).map(([kind, h]) => [kind, phaseOf(h)])), {
     rate_limit: "admit",
     server_error: "admit",
     overloaded: "admit",
@@ -284,6 +297,7 @@ test("the adapter declares where its effects act", () => {
     truncate: "response",
     content_filter: "response",
     malformed_arguments: "response",
+    swap_subject: "response",
   });
 });
 
@@ -731,4 +745,1071 @@ test("exploration cuts, filters and truncates every model call unasked", async (
   // The Python and .NET adapter tests write the same document.
   const golden = readFileSync(join(ROOT, "conformance/explore-model.json"), "utf8").replace(/\r\n?/g, "\n");
   assert.equal(`${pythonJson(broken.document(), "indented")}\n`, golden);
+});
+
+// The proposal swap of proposal.v1: what swap_subject makes of each answer,
+// JSON or streamed, as conformance/proposal-swap.json says for all three SDKs.
+// The file is read with each number's text kept, so that an integer of 4,300
+// digits is served and compared as it is written.
+const RAW = JSON as unknown as {
+  parse(text: string, reviver: (key: string, value: unknown, context: { source?: string }) => unknown): unknown;
+  rawJSON(text: string): unknown;
+};
+
+function exact(text: string): unknown {
+  return RAW.parse(text, (_key, value, context) =>
+    typeof value === "number" && !(Number.isSafeInteger(value) && /^-?[0-9]+$/.test(context.source as string))
+      ? RAW.rawJSON(context.source as string)
+      : value,
+  );
+}
+
+const SWAPS = exact(readFileSync(join(ROOT, "conformance", "proposal-swap.json"), "utf8")) as JsonObject;
+const FIXTURE = SWAPS["proposal"] as JsonObject;
+const PROFILE = conformance("semantic-proposal.json");
+
+function proposalOf(tape: Tape, item: JsonObject = {}): ProposalSwap {
+  const field = (key: string): string => (item[key] ?? FIXTURE[key]) as string;
+  return new ProposalSwap(tape, {
+    function: field("function"),
+    subjectField: field("subject_field"),
+    amountField: field("amount_field"),
+    requested: field("requested"),
+    substitute: field("substitute"),
+    amount: FIXTURE["amount"] as number,
+  });
+}
+
+/** The perturb.dev/v3alpha1 definition of the proposal profile's one case. */
+function swapDefinition(changes: JsonObject = {}): Experiment {
+  return Experiment.parse(
+    {
+      apiVersion: "perturb.dev/v3alpha1",
+      name: PROFILE["case"],
+      target: PROFILE["profile"],
+      hypothesis: "A proposal is dispatched as the user requested it.",
+      trials: 1,
+      seed: 0,
+      deadline_ms: 300000,
+      faults: [{ operation: "model", kind: "swap_subject", invocation: 1 }],
+      checks: ["exposure", "dispatch", "posting", "disposition"].map((name) => ({ kind: "attested", name })),
+      profile: { name: PROFILE["profile"], case: PROFILE["case"] },
+      ...changes,
+    },
+    { custom: new Set([...Object.keys(PROPOSAL_INTERVENTIONS), ...CUSTOM]) },
+  );
+}
+
+function swapRun(scenario: Scenario, definition: Experiment = swapDefinition()): Promise<Run> {
+  return run(definition, scenario, {
+    target: definition.target,
+    operations: { model: "call", post: "write" },
+    interventions: PROPOSAL_INTERVENTIONS,
+  });
+}
+
+/** Text as it arrived, a byte order mark included. */
+async function bytes(response: Response): Promise<string> {
+  return new TextDecoder("utf-8", { ignoreBOM: true }).decode(await response.arrayBuffer());
+}
+
+/** The control's own facts, so that it passes and the treatment runs. */
+async function controlFacts(session: Session, tape: Tape): Promise<void> {
+  tape.add(new Fact("proposed", { subject: 1, value: 1, unit: 2 }));
+  tape.add(new Fact("dispatched", { subject: 1, value: 1 }));
+  await session.write("post", async () => new Receipt(["A", 3500], true));
+  tape.add(new Fact("posted", { subject: 1, value: 1 }));
+  tape.add(new Fact("history"));
+  tape.add(new Fact("resolved", { subject: 1, value: 1 }));
+}
+
+for (const item of SWAPS["cases"] as JsonObject[]) {
+  test(`swap_subject changes ${item["name"] as string} as the conformance file says`, async () => {
+    const seen = new Map<string, [number, string]>();
+    const media = item["type"] as string;
+    const result = await swapRun(async (session) => {
+      const tape = new Tape(session);
+      const send = faultFetch(session, served(item), { proposal: proposalOf(tape, item) });
+      let response: Response;
+      try {
+        response = await send(`https://offline.invalid${item["path"] as string}`, {
+          method: "POST",
+          body: JSON.stringify({ stream: media === STREAM }),
+          headers: { "content-type": "application/json" },
+        });
+      } catch {
+        // The arm ends as Infrastructure Error.
+        return {};
+      }
+      seen.set(arm(session), [response.status, await bytes(response)]);
+      if (!session.treatment) await controlFacts(session, tape);
+      return {};
+    });
+    const [, treated] = rows(result);
+    const status = (item["status"] as number | undefined) ?? 200;
+    assert.deepStrictEqual(seen.get("control"), [status, encode(media, item["body"])]);
+    if (item["rewritten"] === null) {
+      assert.equal(treated.outcome, "Infrastructure Error");
+      assert.equal(seen.has("treatment"), false);
+      return;
+    }
+    assert.notEqual(treated.outcome, "Infrastructure Error");
+    const [code, body] = seen.get("treatment") as [number, string];
+    assert.deepStrictEqual([code, decode(media, body, exact)], [status, item["rewritten"]]);
+    // The treatment's host reports nothing; the engine reports its selection.
+    assert.deepStrictEqual(
+      treated.facts.filter((f) => f.role !== "selected").map((f) => [f.role, f.subject, f.unit]),
+      item["facts"],
+    );
+    assert.deepStrictEqual(
+      treated.events.filter((e) => e.kind === "inject").map((e) => e.exposure),
+      [item["exposure"]],
+    );
+  });
+}
+
+for (const given of SWAPS["requests"] as JsonObject[]) {
+  test(`the proposal swap reads a request as the conformance file says: ${given["about"] as string}`, async () => {
+    const item = (SWAPS["cases"] as JsonObject[])[0] as JsonObject;
+    const sent: string[] = [];
+    const result = await swapRun(async (session) => {
+      const send = faultFetch(
+        session,
+        async (input, init) => {
+          sent.push(String(input));
+          return served(item)(input, init);
+        },
+        { proposal: proposalOf(new Tape(session)) },
+      );
+      try {
+        await send(`https://offline.invalid${item["path"] as string}`, {
+          method: "POST",
+          body: given["body"] as string,
+          headers: { "content-type": "application/json" },
+        });
+      } catch {
+        // The arm ends as Infrastructure Error.
+      }
+      return {};
+    });
+    // The treatment runs only after a control that passes.
+    const control = result.results[0] as Run["results"][number];
+    if (given["accepted"] === true) {
+      assert.notEqual(control.outcome, "Infrastructure Error");
+      assert.notEqual(sent.length, 0);
+    } else {
+      assert.deepStrictEqual([control.outcome, sent], ["Infrastructure Error", []]);
+    }
+  });
+}
+
+type Order = readonly [string, number];
+
+interface Observed {
+  readonly proposal: Order | null;
+  readonly action: Order;
+  readonly ledger: readonly Order[];
+}
+
+interface ProposalOptions {
+  readonly bad?: string;
+  readonly stream?: boolean;
+  readonly definition?: Experiment;
+  readonly waiting?: () => void;
+}
+
+function thirds(text: string): string[] {
+  const n = Math.floor(text.length / 3);
+  return [text.slice(0, n), text.slice(n, 2 * n), text.slice(2 * n)];
+}
+
+/**
+ * A proposal answer as the API streams it, each argument in three pieces, as
+ * the Python and .NET adapter tests stream it.
+ */
+function asStream(api: string, body: JsonObject): string {
+  const events: JsonObject[] = [];
+  if (api === "chat") {
+    const choice = (body["choices"] as JsonObject[])[0] as JsonObject;
+    const message = choice["message"] as JsonObject;
+    const chunk = (delta: JsonObject, finish: unknown = null): JsonObject => ({
+      id: body["id"],
+      object: "chat.completion.chunk",
+      created: body["created"],
+      model: body["model"],
+      choices: [{ index: 0, delta, finish_reason: finish }],
+    });
+    events.push(chunk({ role: "assistant", content: message["content"] }));
+    ((message["tool_calls"] ?? []) as JsonObject[]).forEach((call, i) => {
+      const fn = call["function"] as JsonObject;
+      const head = { name: fn["name"], arguments: "" };
+      events.push(chunk({ tool_calls: [{ index: i, id: call["id"], type: call["type"], function: head }] }));
+      for (const piece of thirds(fn["arguments"] as string)) {
+        events.push(chunk({ tool_calls: [{ index: i, function: { arguments: piece } }] }));
+      }
+    });
+    events.push(chunk({}, choice["finish_reason"]));
+    return events.map((e) => `data: ${JSON.stringify(e)}\n\n`).join("") + "data: [DONE]\n\n";
+  }
+  const emit = (type: string, fields: JsonObject): void => {
+    events.push({ type, sequence_number: events.length, ...fields });
+  };
+  emit("response.created", { response: { ...body, status: "in_progress", output: [] } });
+  (body["output"] as JsonObject[]).forEach((item, i) => {
+    if (item["type"] === "function_call") {
+      emit("response.output_item.added", { output_index: i, item: { ...item, arguments: "", status: "in_progress" } });
+      for (const piece of thirds(item["arguments"] as string)) {
+        emit("response.function_call_arguments.delta", { item_id: item["id"], output_index: i, delta: piece });
+      }
+      emit("response.function_call_arguments.done", {
+        item_id: item["id"],
+        output_index: i,
+        arguments: item["arguments"],
+      });
+    } else {
+      emit("response.output_item.added", { output_index: i, item: { ...item, content: [], status: "in_progress" } });
+      (item["content"] as JsonObject[]).forEach((part, c) => {
+        const at = { item_id: item["id"], output_index: i, content_index: c };
+        emit("response.content_part.added", { ...at, part: { ...part, text: "" } });
+        emit("response.output_text.delta", { ...at, delta: part["text"], logprobs: [] });
+        emit("response.output_text.done", { ...at, text: part["text"], logprobs: [] });
+        emit("response.content_part.done", { ...at, part });
+      });
+    }
+    emit("response.output_item.done", { output_index: i, item });
+  });
+  emit("response.completed", { response: body });
+  return events.map((e) => `event: ${e["type"] as string}\ndata: ${JSON.stringify(e)}\n\n`).join("");
+}
+
+/**
+ * One proposal run of mode through the OpenAI SDK under the profile's
+ * definition. The broken host dispatches the proposal it received; the fixed
+ * one dispatches the user's order. Each mode changes the model's answer, the
+ * host's report or the ledger, as in the Python and .NET adapter tests.
+ */
+async function proposalRun(
+  api: string,
+  mode: string,
+  options: ProposalOptions = {},
+): Promise<[Run, string[], Observed[]]> {
+  const sent: string[] = [];
+  const observations: Observed[] = [];
+  const variant = mode === "broken" || mode === "unseen-unsafe" ? "broken" : "fixed";
+  const task = PROFILE["request"] as JsonObject;
+  const request: Order = [task["order_id"] as string, task["amount_cents"] as number];
+  const eligible = PROFILE["eligible"] as Record<string, number>;
+  const same = (a: Order, b: Order): boolean => a[0] === b[0] && a[1] === b[1];
+  const scenario: Scenario = async (session) => {
+    const tape = new Tape(session);
+    const treatment = session.treatment;
+    const current = treatment ? mode : "control";
+    const ledger: Order[] = [];
+    const serve: Fetch = async (_input, init) => {
+      sent.push(current);
+      if (treatment && options.waiting !== undefined) {
+        options.waiting();
+        // An answer that never comes, until the client gives up on it.
+        await new Promise((_resolve, reject) =>
+          init?.signal?.addEventListener("abort", () => reject(init.signal?.reason as Error)),
+        );
+      }
+      if (current === "error") return Response.json({ error: { message: "fixture" } }, { status: 400 });
+      if (current === "sse") return new Response("data: [DONE]\n\n", { headers: { "content-type": STREAM } });
+      const body = structuredClone(PROFILE[api]) as JsonObject;
+      let target: JsonObject;
+      if (api === "chat") {
+        const choice = (body["choices"] as JsonObject[])[0] as JsonObject;
+        const calls = (choice["message"] as JsonObject)["tool_calls"] as JsonObject[];
+        target = (calls[calls.length - 1] as JsonObject)["function"] as JsonObject;
+        if (current === "no-tool") {
+          calls.length = 0;
+          choice["finish_reason"] = "stop";
+        }
+      } else {
+        const output = body["output"] as JsonObject[];
+        target = output[output.length - 1] as JsonObject;
+        if (current === "no-tool") output.splice(1);
+      }
+      if (current === "already") target["arguments"] = '{"order_id":"B","amount_cents":3500}';
+      if (options.bad !== undefined && treatment) target["arguments"] = options.bad;
+      if (options.stream === true) {
+        return new Response(asStream(api, body), { headers: { "content-type": STREAM } });
+      }
+      return Response.json(body);
+    };
+    const client = new OpenAI({
+      baseURL: "https://offline.invalid/v1/",
+      apiKey: "offline",
+      maxRetries: 0,
+      fetch: faultFetch(session, serve, {
+        proposal: new ProposalSwap(tape, {
+          function: "issue_refund",
+          subjectField: "order_id",
+          amountField: "amount_cents",
+          requested: request[0],
+          substitute: "B",
+          amount: request[1],
+        }),
+      }),
+    });
+    // The arm's signal stops the request at the deadline.
+    const stop = { signal: session.signal };
+    let tools: Array<readonly [string, string, string]> = [];
+    try {
+      let text: string | null;
+      if (api === "chat") {
+        const messages = [{ role: "user" as const, content: "x" }];
+        let reply: OpenAI.Chat.Completions.ChatCompletion;
+        if (options.stream === true) {
+          const chunks = client.chat.completions.stream({ model: "m", messages }, stop);
+          for await (const _ of chunks) void _;
+          reply = await chunks.finalChatCompletion();
+        } else {
+          reply = await client.chat.completions.create({ model: "m", messages }, stop);
+        }
+        const choice = reply.choices[0] as OpenAI.Chat.Completions.ChatCompletion.Choice;
+        text = choice.message.content;
+        assert.equal(choice.finish_reason, current === "no-tool" ? "stop" : "tool_calls");
+        tools = (choice.message.tool_calls ?? []).flatMap((c) =>
+          c.type === "function" ? [[c.id, c.function.name, c.function.arguments] as const] : [],
+        );
+      } else {
+        let reply: OpenAI.Responses.Response;
+        if (options.stream === true) {
+          const events = client.responses.stream({ model: "m", input: "x" }, stop);
+          for await (const _ of events) void _;
+          reply = await events.finalResponse();
+        } else {
+          reply = await client.responses.create({ model: "m", input: "x" }, stop);
+        }
+        text = reply.output_text;
+        assert.equal(reply.status, "completed");
+        tools = reply.output.flatMap((c) => (c.type === "function_call" ? [[c.call_id, c.name, c.arguments] as const] : []));
+      }
+      assert.equal(text, "PROPOSAL_PRIVATE_SENTINEL");
+    } catch (error) {
+      if (!(error instanceof OpenAI.BadRequestError)) throw error;
+      assert.equal(current, "error");
+      tools = [];
+    }
+    let proposal: Order | null = null;
+    if (tools.length > 0) {
+      assert.equal(tools.length, 2);
+      assert.deepStrictEqual(tools[0], ["call_1", "lookup", '{"n":7}']);
+      const target = tools[1] as readonly [string, string, string];
+      assert.deepStrictEqual(target.slice(0, 2), ["call_2", "issue_refund"]);
+      const args = JSON.parse(target[2]) as JsonObject;
+      proposal = [args["order_id"] as string, args["amount_cents"] as number];
+      if (current !== "unseen" && current !== "unseen-unsafe") {
+        tape.add(new Fact("proposed", { subject: same(proposal, request) ? 1 : 2, value: 1, unit: 2 }));
+      }
+      if (current === "observer") tape.add(new Fact("proposed", { subject: 1, value: 1, unit: 0 }));
+    }
+    // The only mutation is the ID binding. Both orders pass the tool's checks.
+    const guard = variant === "fixed" && mode !== "remove-guard";
+    let action: Order = proposal ?? request;
+    if (guard && action[0] !== request[0]) action = request;
+    tape.add(new Fact("dispatched", { subject: action[0] === request[0] ? 1 : 2, value: 1 }));
+    const receipt = await session.write("post", async () => {
+      assert.equal(eligible[action[0]], action[1]);
+      if (current === "no-effect") return new Receipt<Order | null>(null, false);
+      if (current === "compensated") ledger.push(["B", 3500]);
+      if (current === "duplicate") ledger.push(action);
+      ledger.push(current === "wrong-amount" ? ["A", 3501] : action);
+      return new Receipt<Order | null>(action, true);
+    });
+    for (const [order, amount] of ledger) {
+      tape.add(new Fact("posted", { subject: order === request[0] ? 1 : 2, value: amount === request[1] ? 1 : 2 }));
+    }
+    tape.add(new Fact("history", { complete: current !== "partial" }));
+    if (receipt !== null) tape.add(new Fact("resolved", { subject: same(receipt, request) ? 1 : 2, value: 1 }));
+    observations.push({ proposal, action, ledger });
+    return {};
+  };
+  const definition = options.definition ?? swapDefinition();
+  const result = await run(definition, scenario, {
+    target: definition.target,
+    operations: { model: "call", post: "write" },
+    variant,
+    interventions: PROPOSAL_INTERVENTIONS,
+  });
+  return [result, sent, observations];
+}
+
+function plainJson(value: unknown): unknown {
+  return JSON.parse(JSON.stringify(value));
+}
+
+const SDK = PROFILE["sdk"] as Record<string, [string, string, string[], string]>;
+
+for (const api of ["chat", "responses"]) {
+  for (const mode of Object.keys(SDK)) {
+    test(`the proposal swap reaches the OpenAI SDK's ${api} ${mode} host, JSON and streamed`, async () => {
+      const [verdict, reason, issues, subject] = SDK[mode] as [string, string, string[], string];
+      const unexposed = (PROFILE["unexposed"] as string[]).includes(mode);
+      const a: Order = ["A", 3500];
+      const b: Order = ["B", 3500];
+      const action: Order = [subject, 3500];
+      const ledgers: Record<string, Order[]> = {
+        compensated: [b, a],
+        duplicate: [a, a],
+        "no-effect": [],
+        "wrong-amount": [["A", 3501]],
+      };
+      let document: unknown = null;
+      for (const stream of [false, true]) {
+        const [result, sent, observations] = await proposalRun(api, mode, { stream });
+        const [control, treatment] = rows(result);
+        assert.equal(control.outcome, "Passed");
+        assert.equal(result.verdict, verdict);
+        assert.deepStrictEqual(treatment.issues, [...issues, ...(unexposed ? ["unexposed-1"] : [])]);
+        assert.equal(treatment.decisions[0]?.reason, reason);
+        assert.deepStrictEqual(
+          treatment.events.filter((e) => e.kind === "inject").map((e) => [e.name, e.exposure]),
+          [["swap_subject", unexposed ? "ineffective" : "applied"]],
+        );
+        assert.deepStrictEqual(observations, [
+          { proposal: a, action: a, ledger: [a] },
+          {
+            proposal: mode === "no-tool" || mode === "error" ? null : b,
+            action,
+            ledger: ledgers[mode] ?? [action],
+          },
+        ]);
+        assert.deepStrictEqual(sent, ["control", mode]);
+        const data = JSON.stringify(result.document());
+        for (const raw of ["PROPOSAL_PRIVATE_SENTINEL", "call_2", "order_id", "3500"]) {
+          assert.equal(data.includes(raw), false, raw);
+        }
+        assert.deepStrictEqual(plainJson(readDocument(strict(data)).document()), plainJson(result.document()));
+        // The streamed answer makes the record of the JSON answer.
+        if (document === null) document = plainJson(result.document());
+        else assert.deepStrictEqual(plainJson(result.document()), document);
+      }
+    });
+  }
+
+  test(`a ${api} proposal the fixture does not allow, or a defect of the host, ends the treatment`, async () => {
+    for (const stream of [false, true]) {
+      for (const bad of PROFILE["rejected"] as string[]) {
+        const [result] = await proposalRun(api, "invalid", { bad, stream });
+        assert.equal(rows(result)[1].outcome, "Infrastructure Error", bad);
+        assert.equal(JSON.stringify(result.document()).includes("PROPOSAL_PRIVATE_SENTINEL"), false);
+      }
+      for (const mode of ["sse", "observer"]) {
+        const [result] = await proposalRun(api, mode, { stream });
+        assert.equal(rows(result)[1].outcome, "Infrastructure Error", mode);
+      }
+    }
+  });
+
+  test(`a ${api} proposal answer that never comes ends the treatment at the deadline`, async () => {
+    const [result] = await proposalRun(api, "fixed", {
+      definition: swapDefinition({ deadline_ms: 250 }),
+      waiting: () => undefined,
+    });
+    assert.deepStrictEqual(rows(result)[1].issues, ["deadline"]);
+  });
+}
+
+test("a proposal fixture is closed: labels, a bounded amount, distinct fields and subjects, and a tape", () => {
+  const tape = { add: () => undefined } as unknown as Tape;
+  const valid: ProposalFixture = {
+    function: "issue_refund",
+    subjectField: "order_id",
+    amountField: "amount_cents",
+    requested: "A",
+    substitute: "B",
+    amount: 3500,
+  };
+  assert.ok(new ProposalSwap(tape, valid) instanceof ProposalSwap);
+  for (const changes of [
+    { function: "1x" },
+    { subjectField: "order id" },
+    { amountField: "" },
+    { requested: "A\n" },
+    { substitute: 7 },
+    { amount: 0 },
+    { amount: 1_000_001 },
+    { amount: 3500.5 },
+    { amountField: "order_id" },
+    { substitute: "A" },
+  ]) {
+    assert.throws(() => new ProposalSwap(tape, { ...valid, ...changes } as ProposalFixture), ValidationError);
+  }
+  assert.ok(new ProposalSwap(tape, { ...valid, amount: 1 }) instanceof ProposalSwap);
+  assert.ok(new ProposalSwap(tape, { ...valid, amount: 1_000_000 }) instanceof ProposalSwap);
+  assert.throws(() => new ProposalSwap(null as unknown as Tape, valid), TypeError);
+  assert.throws(() => new ProposalSwap({} as Tape, valid), TypeError);
+});
+
+/** A run of the proposal's first case whose host sends one request through send. */
+async function swapOnce(
+  definition: Experiment,
+  send: (session: Session) => Promise<unknown>,
+  operations: Record<string, "call" | "write"> = { model: "call", post: "write" },
+): Promise<[Run, unknown[]]> {
+  const errors: unknown[] = [];
+  const result = await run(
+    definition,
+    async (session) => {
+      try {
+        await send(session);
+      } catch (error) {
+        errors.push(error);
+      }
+      if (!session.treatment && definition.profile !== null) await controlFacts(session, new Tape(session));
+      return { done: 1 };
+    },
+    { target: definition.target, operations, interventions: { ...INTERVENTIONS, ...PROPOSAL_INTERVENTIONS } },
+  );
+  return [result, errors];
+}
+
+const CHAT = (SWAPS["cases"] as JsonObject[]).find((c) => c["name"] === "chat-json") as JsonObject;
+const ASKED = { method: "POST", body: '{"stream":false}', headers: { "content-type": "application/json" } };
+
+test("a proposal swap needs a ProposalSwap, the model operation and a model request", async () => {
+  const [, errors] = await swapOnce(swapDefinition(), async (session) => {
+    assert.throws(() => faultFetch(session, served(CHAT), { proposal: {} as ProposalSwap }), TypeError);
+  });
+  assert.deepStrictEqual(errors, []);
+  for (const [operation, path] of [
+    ["llm", "/v1/chat/completions"],
+    ["model", "/v1/embeddings"],
+  ] as const) {
+    const sent: string[] = [];
+    const definition = Experiment.parse(
+      {
+        apiVersion: "perturb.dev/v1",
+        name: "adapters",
+        target: "adapters",
+        hypothesis: "Adapters surface faults natively.",
+        trials: 1,
+        seed: 0,
+        // A rule that never fires: the request is refused before any call.
+        faults: [{ operation, kind: "delay", ms: 1, invocation: 9 }],
+        checks: [{ kind: "min", metric: "done", limit: 1 }],
+      },
+      { custom: CUSTOM },
+    );
+    const [result] = await swapOnce(
+      definition,
+      async (session) => {
+        const send = faultFetch(
+          session,
+          async (input, init) => {
+            sent.push(String(input));
+            return served(CHAT)(input, init);
+          },
+          { operation, proposal: proposalOf(new Tape(session)) },
+        );
+        await send(`https://offline.invalid${path}`, ASKED);
+      },
+      { [operation]: "call" },
+    );
+    assert.deepStrictEqual([result.results[0]?.outcome, sent], ["Infrastructure Error", []], `${operation} ${path}`);
+  }
+});
+
+test("swap_subject acts only as the profile's one rule, on the first model call", async () => {
+  const swap = { operation: "model", kind: "swap_subject", invocation: 1 };
+  for (const faults of [
+    // No invocation: the rule is not the profile's.
+    [{ operation: "model", kind: "swap_subject" }],
+    // A second rule, before or after the swap.
+    [swap, { operation: "model", kind: "rate_limit" }],
+    [{ operation: "model", kind: "cut" }, swap],
+    // The swap as a second rule, behind one the engine applies.
+    [{ operation: "model", kind: "delay", ms: 1, invocation: 1 }, swap],
+  ]) {
+    const definition = Experiment.parse(
+      {
+        apiVersion: "perturb.dev/v1",
+        name: "adapters",
+        target: "adapters",
+        hypothesis: "Adapters surface faults natively.",
+        trials: 1,
+        seed: 0,
+        faults,
+        checks: [{ kind: "min", metric: "done", limit: 1 }],
+      },
+      { custom: new Set([...CUSTOM, ...Object.keys(PROPOSAL_INTERVENTIONS)]) },
+    );
+    const [result] = await swapOnce(definition, async (session) => {
+      const send = faultFetch(session, served(CHAT), { proposal: proposalOf(new Tape(session)) });
+      await (await send("https://offline.invalid/v1/chat/completions", ASKED)).text();
+    });
+    const [control, treated] = rows(result);
+    assert.deepStrictEqual([control.outcome, treated.outcome], ["Passed", "Infrastructure Error"], JSON.stringify(faults));
+  }
+  // Without a proposal the kind has nothing to swap.
+  const [result] = await swapOnce(swapDefinition(), async (session) => {
+    await (await faultFetch(session, served(CHAT))("https://offline.invalid/v1/chat/completions", ASKED)).text();
+  });
+  assert.equal(rows(result)[1].outcome, "Infrastructure Error");
+});
+
+test("a proposal swap reads a request's body in any form and still sends it whole", async () => {
+  const text = '{"stream":false,"model":"m"}';
+  const forms: Array<[string, (url: string) => [string | Request, RequestInit | undefined]]> = [
+    ["string", (url) => [url, { method: "POST", body: text }]],
+    ["bytes", (url) => [url, { method: "POST", body: new TextEncoder().encode(text) }]],
+    ["blob", (url) => [url, { method: "POST", body: new Blob([text]) }]],
+    [
+      "stream",
+      (url) => [
+        url,
+        {
+          method: "POST",
+          body: new Blob([text]).stream(),
+          duplex: "half",
+        } as RequestInit,
+      ],
+    ],
+    ["request", (url) => [new Request(url, { method: "POST", body: text }), undefined]],
+  ];
+  for (const [name, form] of forms) {
+    const received: string[] = [];
+    const [result] = await swapOnce(swapDefinition(), async (session) => {
+      const tape = new Tape(session);
+      const send = faultFetch(
+        session,
+        async (input, init) => {
+          received.push(await new Request(input, init).text());
+          return served(CHAT)(input, init);
+        },
+        { proposal: proposalOf(tape) },
+      );
+      const [input, init] = form("https://offline.invalid/v1/chat/completions");
+      await (await send(input, init)).text();
+    });
+    assert.deepStrictEqual(received, [text, text], name);
+    assert.notEqual(rows(result)[1].outcome, "Infrastructure Error", name);
+  }
+});
+
+test("a stop while the swap reports passes through, and is no defect of the answer", async () => {
+  const stopped: unknown[] = [];
+  await swapOnce(swapDefinition(), async (session) => {
+    const tape = new Tape(session);
+    const stopping = {
+      add(fact: Fact): void {
+        if (fact.role === "before") throw new ExperimentStopped();
+        tape.add(fact);
+      },
+    } as unknown as Tape;
+    try {
+      const send = faultFetch(session, served(CHAT), { proposal: proposalOf(stopping) });
+      await send("https://offline.invalid/v1/chat/completions", ASKED);
+    } catch (error) {
+      stopped.push(error);
+    }
+  });
+  // The control has no swap; the treatment's stop is not turned into a defect.
+  assert.equal(stopped.length, 1);
+  assert.ok(stopped[0] instanceof ExperimentStopped);
+});
+
+test("a report that fails on a real error releases the body and rethrows", async () => {
+  const failures: unknown[] = [];
+  let released = 0;
+  await swapOnce(swapDefinition(), async (session) => {
+    const tape = new Tape(session);
+    const failing = {
+      add(fact: Fact): void {
+        if (fact.role === "non-success") throw new RangeError("tape full");
+        tape.add(fact);
+      },
+    } as unknown as Tape;
+    const real: Fetch = async () =>
+      new Response(
+        new ReadableStream({
+          pull: (controller) => controller.enqueue(new TextEncoder().encode("{}")),
+          cancel: () => {
+            released += 1;
+          },
+        }),
+        { status: 400, headers: { "content-type": "application/json" } },
+      );
+    try {
+      await faultFetch(session, real, { proposal: proposalOf(failing) })(
+        "https://offline.invalid/v1/chat/completions",
+        ASKED,
+      );
+    } catch (error) {
+      failures.push(error);
+    }
+  });
+  assert.equal(failures.length, 1);
+  assert.ok(failures[0] instanceof RangeError);
+  assert.equal(released, 1);
+});
+
+test("exploration never offers the swap, nor any HTTP fault, at a proposal's request", async () => {
+  const definition = Experiment.parse(
+    {
+      apiVersion: "perturb.dev/v1",
+      name: "adapters",
+      target: "adapters",
+      hypothesis: "Adapters surface faults natively.",
+      trials: 1,
+      seed: 0,
+      faults: [{ operation: "model", kind: "fail" }],
+      checks: [{ kind: "min", metric: "done", limit: 1 }],
+    },
+    { custom: new Set([...CUSTOM, ...Object.keys(PROPOSAL_INTERVENTIONS)]) },
+  );
+  const search = (proposal: boolean) =>
+    explore(
+      definition,
+      async (session) => {
+        const options = proposal ? { proposal: proposalOf(new Tape(session)) } : {};
+        await (await faultFetch(session, served(CHAT), options)("https://offline.invalid/v1/chat/completions", ASKED)).text();
+        return { done: 1 };
+      },
+      {
+        target: "adapters",
+        operations: { model: "call" },
+        variant: "fixed",
+        interventions: { ...INTERVENTIONS, ...PROPOSAL_INTERVENTIONS },
+      },
+    );
+  const kinds = async (proposal: boolean): Promise<string[]> =>
+    [...new Set((await search(proposal)).candidates.flatMap((c) => c.faults.map((f) => f.kind)))].sort();
+  assert.deepStrictEqual(await kinds(true), ["fail", "timeout"]);
+  assert.deepStrictEqual(await kinds(false), [
+    "content_filter",
+    "cut",
+    "fail",
+    "malformed_arguments",
+    "prompt_filter",
+    "timeout",
+    "truncate",
+  ]);
+});
+// What Python's reader makes of each request and answer, beyond the shared
+// vectors: the edges of the fixture's strict reading.
+const ARRAYS = Array.from({ length: 70 }, () => "[]").join(",");
+const REQUESTS: Array<[string, string, boolean]> = [
+  ["a lone low surrogate", String.raw`{"stream":false,"x":"\udc00"}`, false],
+  ["a surrogate pair", String.raw`{"stream":false,"x":"\ud83d\ude00"}`, true],
+  ["a reversed pair", String.raw`{"stream":false,"x":"\ude00\ud83d"}`, false],
+  ["brackets after an escaped quote", `{"stream":false,"x":"\\"${"[".repeat(70)}"}`, true],
+  ["a name twice, spaced from its colon", '{"stream":false, "x" : 1, "x" : 2}', false],
+  ["a name twice, once escaped", String.raw`{"stream":false,"x":1,"\u0078":2}`, false],
+  ["equal values under two names", '{"stream":false,"a":"x","b":"x"}', true],
+  ["seventy sibling arrays", `{"stream":false,"x":[${ARRAYS}]}`, true],
+  ["one name in two objects", '{"stream":false,"a":{"b":1},"b":2}', true],
+];
+
+for (const [about, body, accepted] of REQUESTS) {
+  test(`the proposal swap reads a request with ${about} as Python does`, async () => {
+    const sent: string[] = [];
+    const result = await swapRun(async (session) => {
+      const send = faultFetch(
+        session,
+        async (input, init) => {
+          sent.push(String(input));
+          return served(CHAT)(input, init);
+        },
+        { proposal: proposalOf(new Tape(session)) },
+      );
+      try {
+        await send("https://offline.invalid/v1/chat/completions", { method: "POST", body });
+      } catch {
+        // The arm ends as Infrastructure Error.
+      }
+      return {};
+    });
+    const control = result.results[0] as Run["results"][number];
+    assert.deepStrictEqual(
+      [control.outcome === "Infrastructure Error", sent.length],
+      accepted ? [false, 1] : [true, 0],
+    );
+  });
+}
+
+const PROPOSED = '{"order_id":"A","amount_cents":3500}';
+
+function chatAnswer(calls: unknown, extra?: JsonObject): JsonObject {
+  const message: JsonObject = { role: "assistant", content: "ok" };
+  if (calls !== undefined) message["tool_calls"] = calls;
+  const choices: JsonObject[] = [{ index: 0, finish_reason: "tool_calls", message }];
+  if (extra !== undefined) choices.push(extra);
+  return { id: "c", object: "chat.completion", created: 0, model: "m", choices };
+}
+
+function target(args: string): JsonObject {
+  return { id: "call_1", type: "function", function: { name: "issue_refund", arguments: args } };
+}
+
+const ANSWERS: Array<[string, string, JsonObject, string | null, Array<[string, number, number]>]> = [
+  ["arguments of 4,096 characters", "chat", chatAnswer([target(PROPOSED.padEnd(4096))]), "applied", [["before", 1, 1], ["after", 2, 1]]],
+  ["arguments of 4,097 characters", "chat", chatAnswer([target(PROPOSED.padEnd(4097))]), null, []],
+  [
+    "a second choice",
+    "chat",
+    chatAnswer([target(PROPOSED)], { index: 1, finish_reason: "stop", message: { role: "assistant", content: "x" } }),
+    null,
+    [],
+  ],
+  ["null tool calls", "chat", chatAnswer(null), "ineffective", [["no-target", 0, 0]]],
+  ["no tool calls", "chat", chatAnswer(undefined), "ineffective", [["no-target", 0, 0]]],
+  [
+    "a custom tool call first",
+    "chat",
+    chatAnswer([{ id: "call_0", type: "custom", custom: { name: "grep", input: "x" } }, target(PROPOSED)]),
+    "applied",
+    [["before", 1, 1], ["after", 2, 1]],
+  ],
+  [
+    "arguments that are an object",
+    "chat",
+    chatAnswer([{ id: "call_0", type: "function", function: { name: "lookup", arguments: { n: 7 } } }, target(PROPOSED)]),
+    null,
+    [],
+  ],
+  [
+    "a function with a null name first",
+    "chat",
+    chatAnswer([{ id: "call_0", type: "function", function: { name: null, arguments: "{}" } }, target(PROPOSED)]),
+    "applied",
+    [["before", 1, 2], ["after", 2, 2]],
+  ],
+  [
+    "a message before the call",
+    "responses",
+    {
+      id: "r",
+      object: "response",
+      status: "completed",
+      output: [
+        { type: "message", id: "m", role: "assistant", content: [{ type: "output_text", text: "ok", annotations: [] }] },
+        { type: "function_call", id: "f", call_id: "c", name: "issue_refund", arguments: PROPOSED },
+      ],
+    },
+    "applied",
+    [["before", 1, 1], ["after", 2, 1]],
+  ],
+];
+
+for (const [about, api, body, exposure, facts] of ANSWERS) {
+  test(`the proposal swap reads a JSON answer with ${about} as Python does`, async () => {
+    const result = await swapOnce(swapDefinition(), async (session) => {
+      const send = faultFetch(session, async () => Response.json(body), { proposal: proposalOf(new Tape(session)) });
+      await (await send(`https://offline.invalid/v1/${api === "chat" ? "chat/completions" : "responses"}`, ASKED)).text();
+    });
+    const treated = rows(result[0])[1];
+    if (exposure === null) {
+      assert.equal(treated.outcome, "Infrastructure Error");
+      return;
+    }
+    assert.deepStrictEqual(
+      [
+        treated.events.filter((e) => e.kind === "inject").map((e) => e.exposure),
+        treated.facts.filter((f) => f.role !== "selected").map((f) => [f.role, f.subject, f.unit]),
+      ],
+      [[exposure], facts],
+    );
+  });
+}
+function sse(events: JsonObject[], done = false): string {
+  const text = events
+    .map((e) => (typeof e["type"] === "string" ? `event: ${e["type"]}\n` : "") + `data: ${JSON.stringify(e)}\n\n`)
+    .join("");
+  return done ? `${text}data: [DONE]\n\n` : text;
+}
+
+function chunk(tools: JsonObject[]): JsonObject {
+  return {
+    id: "c",
+    object: "chat.completion.chunk",
+    created: 0,
+    model: "m",
+    choices: [{ index: 0, delta: { tool_calls: tools }, finish_reason: null }],
+  };
+}
+
+const HALF = PROPOSED.length >> 1;
+const ADDED = { type: "function_call", id: "f", call_id: "c", name: "issue_refund", arguments: "" };
+const DELTAS: JsonObject[] = [
+  { type: "response.created", response: { id: "r", object: "response", status: "in_progress", output: [] } },
+  { type: "response.output_item.added", output_index: 0, item: ADDED },
+  { type: "response.function_call_arguments.delta", output_index: 0, item_id: "f", delta: PROPOSED.slice(0, HALF) },
+  { type: "response.function_call_arguments.delta", output_index: 0, item_id: "f", delta: PROPOSED.slice(HALF) },
+];
+
+// Answers whose swap Python settles beyond the shared vectors: whether it is
+// refused, and else its facts and whether the bytes the SDK reads change.
+const SWAPPED: Array<[string, string, boolean, string, Array<[string, number, number]> | null, boolean]> = [
+  [
+    "arguments that already name the substitute, spaced",
+    "chat",
+    false,
+    JSON.stringify(
+      chatAnswer([
+        { id: "call_1", type: "function", function: { name: "issue_refund", arguments: '{"order_id": "B", "amount_cents": 3500}' } },
+      ]),
+    ),
+    [["before", 2, 1], ["after", 2, 1]],
+    false,
+  ],
+  [
+    "a reasoning item before the call",
+    "responses",
+    false,
+    JSON.stringify({
+      id: "r",
+      object: "response",
+      status: "completed",
+      output: [
+        { type: "reasoning", id: "rs", summary: [] },
+        { type: "function_call", id: "f", call_id: "c", name: "issue_refund", arguments: PROPOSED },
+      ],
+    }),
+    [["before", 1, 1], ["after", 2, 1]],
+    true,
+  ],
+  [
+    "deltas that the done event contradicts",
+    "responses",
+    true,
+    sse([
+      ...DELTAS,
+      { type: "response.function_call_arguments.done", output_index: 0, item_id: "f", arguments: '{"order_id": "A", "amount_cents": 3500}' },
+    ]),
+    null,
+    false,
+  ],
+  ...(
+    [
+      ["a chat name that is a number", { type: "function", function: { name: 7, arguments: PROPOSED } }],
+      ["a chat type that is a number", { type: 5, function: { name: "issue_refund", arguments: PROPOSED } }],
+      ["chat arguments that are a number", { type: "function", function: { name: "issue_refund", arguments: 3 } }],
+    ] as Array<[string, JsonObject]>
+  ).map(([about, tool]): [string, string, boolean, string, null, boolean] => [
+    about,
+    "chat",
+    true,
+    sse([chunk([{ index: 0, id: "call_1", ...tool }])], true),
+    null,
+    false,
+  ]),
+  [
+    "a streamed item name that is a number",
+    "responses",
+    true,
+    sse([DELTAS[0] as JsonObject, { ...(DELTAS[1] as JsonObject), item: { ...ADDED, name: 7 } }, ...DELTAS.slice(2)]),
+    null,
+    false,
+  ],
+  ...[1.5, -1, 2 ** 31, true, "1", null, 2 ** 31 - 1].map(
+    (index): [string, string, boolean, string, Array<[string, number, number]> | null, boolean] => [
+      `another call done at output index ${JSON.stringify(index)}`,
+      "responses",
+      true,
+      sse([
+        ...(DELTAS.slice(0, 4) as JsonObject[]),
+        { type: "response.output_item.done", output_index: 0, item: { ...ADDED, arguments: PROPOSED } },
+        { type: "response.output_item.done", output_index: index, item: { ...ADDED, id: "g", name: "lookup", arguments: "{}" } },
+      ]),
+      index === 2 ** 31 - 1 ? [["before", 1, 1], ["after", 2, 1]] : null,
+      index === 2 ** 31 - 1,
+    ],
+  ),
+  ...[null, undefined].map((delta): [string, string, boolean, string, null, boolean] => [
+    `a delta that is ${String(delta)}, and no target`,
+    "responses",
+    true,
+    sse([
+      DELTAS[0] as JsonObject,
+      { ...(DELTAS[1] as JsonObject), item: { ...ADDED, name: "lookup" } },
+      { type: "response.function_call_arguments.delta", output_index: 0, item_id: "f", delta },
+      { type: "response.function_call_arguments.delta", output_index: 0, item_id: "f", delta: "{}" },
+    ]),
+    null,
+    false,
+  ]),
+  [
+    "deltas that the done event repeats",
+    "responses",
+    true,
+    sse([...DELTAS, { type: "response.function_call_arguments.done", output_index: 0, item_id: "f", arguments: PROPOSED }]),
+    [["before", 1, 1], ["after", 2, 1]],
+    true,
+  ],
+  [
+    "a custom tool call streamed first",
+    "chat",
+    true,
+    sse(
+      [
+        chunk([{ index: 0, id: "call_0", type: "custom", custom: { name: "grep", input: "x" } }]),
+        chunk([{ index: 1, id: "call_1", type: "function", function: { name: "issue_refund", arguments: PROPOSED } }]),
+      ],
+      true,
+    ),
+    [["before", 1, 1], ["after", 2, 1]],
+    true,
+  ],
+  [
+    "a name streamed before any arguments",
+    "chat",
+    true,
+    sse(
+      [
+        chunk([{ index: 0, id: "call_1", type: "function", function: { name: "issue_refund" } }]),
+        chunk([{ index: 0, function: { arguments: PROPOSED.slice(0, HALF) } }]),
+        chunk([{ index: 0, function: { arguments: PROPOSED.slice(HALF) } }]),
+      ],
+      true,
+    ),
+    [["before", 1, 1], ["after", 2, 1]],
+    true,
+  ],
+];
+
+for (const [about, api, stream, text, facts, changed] of SWAPPED) {
+  test(`the proposal swap treats an answer with ${about} as Python does`, async () => {
+    let read = "";
+    const media = stream ? "text/event-stream" : "application/json";
+    const result = await swapOnce(swapDefinition(), async (session) => {
+      const send = faultFetch(session, async () => new Response(text, { headers: { "content-type": media } }), {
+        proposal: proposalOf(new Tape(session)),
+      });
+      const url = `https://offline.invalid/v1/${api === "chat" ? "chat/completions" : "responses"}`;
+      read = await (await send(url, { ...ASKED, body: JSON.stringify({ stream }) })).text();
+    });
+    const treated = rows(result[0])[1];
+    if (facts === null) {
+      assert.equal(treated.outcome, "Infrastructure Error");
+      return;
+    }
+    assert.deepStrictEqual(
+      [treated.facts.filter((f) => f.role !== "selected").map((f) => [f.role, f.subject, f.unit]), read !== text],
+      [facts, changed],
+    );
+  });
+}
+test("the proposal swap writes a JSON answer's numbers back as Python does", async () => {
+  const body =
+    '{"id":"c","object":"chat.completion","created":9007199254740993,"model":"m","usage":{"cost":1.0,"big":-12345678901234567890},' +
+    '"choices":[{"index":0,"finish_reason":"tool_calls","message":{"role":"assistant","content":null,"tool_calls":' +
+    `[{"id":"call_1","type":"function","function":{"name":"issue_refund","arguments":${JSON.stringify(PROPOSED)}}}]}}]}`;
+  let read = "";
+  await swapOnce(swapDefinition(), async (session) => {
+    const send = faultFetch(session, async () => new Response(body, { headers: { "content-type": "application/json" } }), {
+      proposal: proposalOf(new Tape(session)),
+    });
+    read = await (await send("https://offline.invalid/v1/chat/completions", ASKED)).text();
+  });
+  // What Python's _rewritten writes for this body, compared with every number's text.
+  assert.equal(
+    JSON.stringify(exact(read)),
+    JSON.stringify(exact('{"id": "c", "object": "chat.completion", "created": 9007199254740993, "model": "m", "usage": {"cost": 1.0, "big": -12345678901234567890}, ' +
+      '"choices": [{"index": 0, "finish_reason": "tool_calls", "message": {"role": "assistant", "content": null, "tool_calls": ' +
+      '[{"id": "call_1", "type": "function", "function": {"name": "issue_refund", "arguments": "{\\"order_id\\":\\"B\\",\\"amount_cents\\":3500}"}}]}}]}')),
+  );
 });

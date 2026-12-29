@@ -2882,7 +2882,7 @@ TYPESCRIPT = [
     ),
     (
         "fetch.ts",
-        "if (!(error instanceof ExperimentStopped) && !aborted(input, init)) this.expose(flight, false);",
+        "if (!(error instanceof ExperimentStopped) && !aborted(input, sent)) this.expose(flight, false);",
         "if (!(error instanceof ExperimentStopped)) this.expose(flight, false);",
     ),
     (
@@ -2956,6 +2956,553 @@ TYPESCRIPT = [
         "fetch.ts",
         '  if (kind === "cut" || REWRITES.has(kind)) {',
         "  if (REWRITES.has(kind)) {",
+    ),
+    # The proposal swap of the fetch adapter, caught by fetch.test.ts through
+    # conformance/proposal-swap.json, the OpenAI SDK's broken and fixed hosts and
+    # the edges of the fixture's reading that Python settles: the fixture's
+    # checks and facts, the arguments it accepts, the function it swaps, the one
+    # rule it acts as, the request it reads first, a real error, a stop, and the
+    # answer it reads, swaps and writes. Without controls, as nothing can tell
+    # them apart: the signal's checks of the flight's API, operation, effect and
+    # call, which the request check and the profile's one rule already decide;
+    # the check of the substitute's arguments, which are valid by construction; a
+    # decode that throws its own error rather than Unreadable; the fixture's
+    # message on a defect; the skip of a call whose arguments did not change,
+    # whose writes would change nothing; the integer check of an index, which
+    # only a safe integer reaches as a number, since the reader keeps the text of
+    # any other; missing done arguments, which differ
+    # from the joined ones; the arrays the duplicate check opens, whose strings
+    # are never followed by a colon; and the spread by code points, since valid
+    # arguments are ASCII.
+    (
+        "fetch.ts",
+        '    if (typeof (tape as Partial<Tape> | null)?.add !== "function") throw new TypeError("Pass the arm\'s tape");\n',
+        "",
+    ),
+    (
+        "fetch.ts",
+        "this.#function = label(fixture.function);",
+        "this.#function = fixture.function;",
+    ),
+    (
+        "fetch.ts",
+        "this.#subject = label(fixture.subjectField);",
+        "this.#subject = fixture.subjectField;",
+    ),
+    (
+        "fetch.ts",
+        "this.#amount = label(fixture.amountField);",
+        "this.#amount = fixture.amountField;",
+    ),
+    (
+        "fetch.ts",
+        "this.#requested = label(fixture.requested);",
+        "this.#requested = fixture.requested;",
+    ),
+    (
+        "fetch.ts",
+        "this.#substitute = label(fixture.substitute);",
+        "this.#substitute = fixture.substitute;",
+    ),
+    (
+        "fetch.ts",
+        "integer(fixture.amount, 1, 1_000_000)",
+        "integer(fixture.amount, 0, 1_000_000)",
+    ),
+    (
+        "fetch.ts",
+        "integer(fixture.amount, 1, 1_000_000)",
+        "integer(fixture.amount, 1, 1_000_001)",
+    ),
+    (
+        "fetch.ts",
+        "if (this.#subject === this.#amount || this.#requested === this.#substitute) {",
+        "if (this.#requested === this.#substitute) {",
+    ),
+    (
+        "fetch.ts",
+        "if (this.#subject === this.#amount || this.#requested === this.#substitute) {",
+        "if (this.#subject === this.#amount) {",
+    ),
+    (
+        "fetch.ts",
+        "value: subject === 0 ? 0 : 1, revision: 1, unit: ordinal, source: 1",
+        "value: 1, revision: 1, unit: ordinal, source: 1",
+    ),
+    (
+        "fetch.ts",
+        "value: subject === 0 ? 0 : 1, revision: 1, unit: ordinal, source: 1",
+        "value: subject === 0 ? 0 : 1, revision: 0, unit: ordinal, source: 1",
+    ),
+    (
+        "fetch.ts",
+        "value: subject === 0 ? 0 : 1, revision: 1, unit: ordinal, source: 1",
+        "value: subject === 0 ? 0 : 1, revision: 1, unit: 0 * ordinal, source: 1",
+    ),
+    (
+        "fetch.ts",
+        "value: subject === 0 ? 0 : 1, revision: 1, unit: ordinal, source: 1",
+        "value: subject === 0 ? 0 : 1, revision: 1, unit: ordinal, source: 0",
+    ),
+    (
+        "fetch.ts",
+        'if (typeof raw === "string" && raw.length <= 4096) {',
+        'if (typeof raw === "string" && raw.length <= 4097) {',
+    ),
+    (
+        "fetch.ts",
+        "        Object.keys(args).length === 2 &&\n",
+        "        Object.keys(args).length >= 2 &&\n",
+    ),
+    (
+        "fetch.ts",
+        "(subject === this.#requested || subject === this.#substitute) &&",
+        'typeof subject === "string" &&',
+    ),
+    (
+        "fetch.ts",
+        "        amount === this.#value\n",
+        "        typeof amount === typeof this.#value\n",
+    ),
+    (
+        "fetch.ts",
+        '      if (present(name) && typeof name !== "string") throw new Unreadable("Expected a string function name");\n',
+        "",
+    ),
+    (
+        "fetch.ts",
+        '      if (present(name) && typeof name !== "string") throw',
+        '      if (typeof name !== "string") throw',
+    ),
+    (
+        "fetch.ts",
+        "      if (name !== this.#function) continue;\n",
+        "      if (typeof name !== typeof this.#function) continue;\n",
+    ),
+    (
+        "fetch.ts",
+        "const before = args[this.#subject] === this.#requested ? 1 : 2;",
+        "const before = args[this.#subject] === this.#requested ? 1 : 1;",
+    ),
+    (
+        "fetch.ts",
+        '      this.record("before", before, ordinal);\n',
+        "",
+    ),
+    (
+        "fetch.ts",
+        "      if (before === 1) {\n",
+        "      if (true) {\n",
+    ),
+    (
+        "fetch.ts",
+        "        args[this.#subject] = this.#substitute;\n",
+        "",
+    ),
+    (
+        "fetch.ts",
+        '      this.record("after", 2, ordinal);\n      return;\n',
+        '      this.record("after", 2, ordinal);\n',
+    ),
+    (
+        "fetch.ts",
+        '      this.record("after", 2, ordinal);\n',
+        "",
+    ),
+    (
+        "fetch.ts",
+        '    this.record("no-target");\n',
+        "",
+    ),
+    (
+        "fetch.ts",
+        "      context.rule !== 1 ||\n",
+        "",
+    ),
+    (
+        "fetch.ts",
+        "      context.call !== 1 ||\n      context.rule !== 1 ||\n      context.fault.invocation !== 1\n",
+        "      context.call !== 1 ||\n      context.rule !== 1\n",
+    ),
+    (
+        "fetch.ts",
+        '    flight.proposal.record("selected");\n',
+        "",
+    ),
+    (
+        "fetch.ts",
+        '  if (flight.proposal !== null) throw new Error("Cannot combine proposal.v1 with another HTTP fault");\n',
+        "",
+    ),
+    (
+        "fetch.ts",
+        "Object.freeze({ [SWAP]: RESPONSE })",
+        "Object.freeze({ [SWAP]: signal })",
+    ),
+    (
+        "fetch.ts",
+        '  if (proposal !== null && !(proposal instanceof ProposalSwap)) throw new TypeError("Pass a ProposalSwap");\n',
+        "",
+    ),
+    (
+        "fetch.ts",
+        "    if (this.proposal !== null) {\n      try {",
+        "    if (this.proposal === undefined) {\n      try {",
+    ),
+    (
+        "fetch.ts",
+        'getOr(fixture(utf8(payload)), "stream", false)',
+        'getOr(fixture(utf8(payload)), "stream", 0)',
+    ),
+    (
+        "fetch.ts",
+        'getOr(fixture(utf8(payload)), "stream", false)',
+        'getOr(object(parse(json(payload))), "stream", false)',
+    ),
+    (
+        "fetch.ts",
+        'if (flight.api === null || flight.operation !== "model" || typeof stream !== "boolean") throw new Error();',
+        'if (flight.operation !== "model" || typeof stream !== "boolean") throw new Error();',
+    ),
+    (
+        "fetch.ts",
+        'if (flight.api === null || flight.operation !== "model" || typeof stream !== "boolean") throw new Error();',
+        'if (flight.api === null || typeof stream !== "boolean") throw new Error();',
+    ),
+    (
+        "fetch.ts",
+        'if (flight.api === null || flight.operation !== "model" || typeof stream !== "boolean") throw new Error();',
+        'if (flight.api === null || flight.operation !== "model" || typeof stream === "string") throw new Error();',
+    ),
+    (
+        "fetch.ts",
+        "        [payload, init] = await read(input, init);",
+        "        [payload] = await read(input, init);",
+    ),
+    (
+        "fetch.ts",
+        "const NONE: ReadonlySet<string> = new Set();",
+        'const NONE: ReadonlySet<string> = new Set(["cut"]);',
+    ),
+    (
+        "fetch.ts",
+        "(flight.effect === SWAP || REWRITES.has(flight.effect))",
+        "REWRITES.has(flight.effect)",
+    ),
+    (
+        "fetch.ts",
+        '          flight.proposal.record("non-success");\n',
+        "",
+    ),
+    (
+        "fetch.ts",
+        "          await response.body?.cancel();\n          throw error;\n",
+        "          throw error;\n",
+    ),
+    (
+        "fetch.ts",
+        "          await response.body?.cancel();\n          throw error;\n",
+        "          await response.body?.cancel();\n",
+    ),
+    (
+        "fetch.ts",
+        "        if (error instanceof ExperimentStopped) throw error;\n",
+        "",
+    ),
+    (
+        "fetch.ts",
+        "      const document = fixture(utf8(body));",
+        "      const document = object(parse(json(body)));",
+    ),
+    (
+        "fetch.ts",
+        "      proposal.apply(proposals(document, api));\n",
+        "      proposals(document, api);\n",
+    ),
+    (
+        "fetch.ts",
+        "      readFixtures(blocks);\n",
+        "      readFixtures([]);\n",
+    ),
+    (
+        "fetch.ts",
+        '      if (api === "chat") swapChunks(blocks, proposal);\n      else swapEvents(blocks, proposal);',
+        '      if (api !== "chat") swapChunks(blocks, proposal);\n      else swapEvents(blocks, proposal);',
+    ),
+    (
+        "fetch.ts",
+        "? !Number.isFinite(item) :",
+        "? false :",
+    ),
+    (
+        "fetch.ts",
+        'source.replace(/^-/, "").length > DIGITS',
+        "source.length > DIGITS",
+    ),
+    (
+        "fetch.ts",
+        'source.replace(/^-/, "").length > DIGITS',
+        'source.replace(/^-/, "").length >= DIGITS',
+    ),
+    (
+        "fetch.ts",
+        "    return Number.isSafeInteger(item) && /^-?[0-9]+$/.test(source) ? item : SOURCE.rawJSON(source);",
+        "    return item;",
+    ),
+    (
+        "fetch.ts",
+        "  structure(text);\n",
+        '  structure("{}");\n',
+    ),
+    (
+        "fetch.ts",
+        "if (LONE.test(item)) throw",
+        "if (LONE.test(item.slice(0, 0))) throw",
+    ),
+    (
+        "fetch.ts",
+        "pending.push(name, child);",
+        "pending.push(name.slice(0, 0), child);",
+    ),
+    (
+        "fetch.ts",
+        "|(?<![\\uD800-\\uDBFF])[\\uDC00-\\uDFFF]/;",
+        "/;",
+    ),
+    (
+        "fetch.ts",
+        "[\\uD800-\\uDBFF](?![\\uDC00-\\uDFFF])|",
+        "[\\uD800-\\uDBFF]|",
+    ),
+    (
+        "fetch.ts",
+        '      while (text[end] !== \'"\') end += text[end] === "\\\\" ? 2 : 1;',
+        "      while (text[end] !== '\"') end += 1;",
+    ),
+    (
+        "fetch.ts",
+        '      while (" \\t\\n\\r".includes(text[next] ?? "!")) next += 1;\n',
+        "",
+    ),
+    (
+        "fetch.ts",
+        'if (names instanceof Set && text[next] === ":") {',
+        "if (names instanceof Set && next >= 0) {",
+    ),
+    (
+        "fetch.ts",
+        '        if (names.has(name)) throw new Unreadable("Expected unique member names");\n',
+        "",
+    ),
+    (
+        "fetch.ts",
+        "      if (open.length > DEPTH)",
+        "      if (open.length >= DEPTH)",
+    ),
+    (
+        "fetch.ts",
+        "      open.pop();\n",
+        "",
+    ),
+    (
+        "fetch.ts",
+        "    if (done) throw",
+        "    if (done && lines.length < 0) throw",
+    ),
+    (
+        "fetch.ts",
+        'lines.map((line) => (line.startsWith("data: ") ? line.slice(6) : line.slice(5))).join("\\n");\n    if (data === "[DONE]")',
+        'lines.map((line) => line.slice(5)).join("\\n");\n    if (data === "[DONE]")',
+    ),
+    (
+        "fetch.ts",
+        'if (!Array.isArray(choices) || choices.length !== 1) throw new Unreadable("Expected one chat choice");',
+        'if (!Array.isArray(choices) || choices.length < 1) throw new Unreadable("Expected one chat choice");',
+    ),
+    (
+        "fetch.ts",
+        "    if (calls === null) return [];\n",
+        "",
+    ),
+    (
+        "fetch.ts",
+        'getOr(message, "tool_calls", [])',
+        'get(message, "tool_calls")',
+    ),
+    (
+        "fetch.ts",
+        'calls.map(object).filter((call) => get(call, "type") === "function");',
+        "calls.map(object);",
+    ),
+    (
+        "fetch.ts",
+        '    if (functions.length !== tools.length) throw new Unreadable("Invalid function call");\n',
+        "",
+    ),
+    (
+        "fetch.ts",
+        'output.map(object).filter((item) => get(item, "type") === "function_call");',
+        'output.map(object).filter((item) => get(item, "type") !== "message");',
+    ),
+    (
+        "fetch.ts",
+        'if (typeof value !== "number" || !Number.isInteger(value) || value < 0 || value >= 2 ** 31) {',
+        'if (typeof value !== "number" || !Number.isInteger(value) || value >= 2 ** 31) {',
+    ),
+    (
+        "fetch.ts",
+        'if (typeof value !== "number" || !Number.isInteger(value) || value < 0 || value >= 2 ** 31) {',
+        'if (typeof value !== "number" || !Number.isInteger(value) || value < 0) {',
+    ),
+    (
+        "fetch.ts",
+        '      if (member(data, "delta") === null) throw new Unreadable("Expected an arguments delta");\n',
+        "",
+    ),
+    (
+        "fetch.ts",
+        "  if (!present(value) && !required) return 0;",
+        "  if (!present(value) && required !== undefined) return 0;",
+    ),
+    (
+        "fetch.ts",
+        '  if (typeof value !== "string") throw new Unreadable(`Expected a string ${key}`);\n',
+        '  if (typeof value !== "string") return String(value);\n',
+    ),
+    (
+        "fetch.ts",
+        "    if (!call.function) continue;\n",
+        "",
+    ),
+    (
+        "fetch.ts",
+        '    if (new Set(call.names).size > 1) throw new Unreadable("Expected one function name");\n',
+        "",
+    ),
+    (
+        "fetch.ts",
+        'const args = pieces.length > 0 ? pieces.join("") : (whole[0] ?? "");',
+        'const args = whole[0] ?? pieces.join("");',
+    ),
+    (
+        "fetch.ts",
+        '    if (whole.some((text) => text !== args)) throw new Unreadable("Expected the same arguments in every event");\n',
+        "",
+    ),
+    (
+        "fetch.ts",
+        "functions.push({ name: call.names[0] ?? null, arguments: args });",
+        "functions.push({ name: null, arguments: args });",
+    ),
+    (
+        "fetch.ts",
+        "        holder[key] = pieces[m];\n",
+        "        holder[key] = holder[key] ?? pieces[m];\n",
+    ),
+    (
+        "fetch.ts",
+        '    for (const holder of call.whole) holder["arguments"] = after;\n',
+        "",
+    ),
+    (
+        "fetch.ts",
+        '      if (position(get(choice, "index")) !== 0) throw new Unreadable("Expected one chat choice");\n',
+        "",
+    ),
+    (
+        "fetch.ts",
+        "      chosen = true;\n",
+        "",
+    ),
+    (
+        "fetch.ts",
+        '          if (index !== calls.size) throw new Unreadable("Expected the next tool call index");\n',
+        "",
+    ),
+    (
+        "fetch.ts",
+        '          if (call.kind !== null && call.kind !== kind) throw new Unreadable("Expected one tool call type");\n',
+        "",
+    ),
+    (
+        "fetch.ts",
+        '          call.function = kind === "function";',
+        "          call.function = kind !== null;",
+    ),
+    (
+        "fetch.ts",
+        '          if (call.names.length > 0) throw new Unreadable("Expected the function name once");\n',
+        "",
+    ),
+    (
+        "fetch.ts",
+        '        if (member(fn, "arguments") !== null) call.pieces.push([fn, "arguments"]);',
+        '        if (member(fn, "arguments") !== "") call.pieces.push([fn, "arguments"]);',
+    ),
+    (
+        "fetch.ts",
+        "  if (!chosen) throw",
+        "  if (!chosen && blocks.length < 0) throw",
+    ),
+    (
+        "fetch.ts",
+        'if (!blocks.some((block) => typeof block.type === "string" && block.type.startsWith("response."))) {\n    throw new Unreadable("a Responses stream has response events");\n  }\n  const calls = new Map<number, Call>();\n  let placed = 0;',
+        'if (blocks.length < 0) {\n    throw new Unreadable("a Responses stream has response events");\n  }\n  const calls = new Map<number, Call>();\n  let placed = 0;',
+    ),
+    (
+        "fetch.ts",
+        '    if (!isObject(value) || get(value, "type") !== "function_call") return;',
+        "    if (!isObject(value)) return;",
+    ),
+    (
+        "fetch.ts",
+        '    call.function = true;\n    const name = member(value, "name");\n    if (name !== null) call.names.push(name);\n',
+        '    call.function = true;\n    const name = member(value, "name");\n    void name;\n',
+    ),
+    (
+        "fetch.ts",
+        '    if (args !== null && !(added && args === "")) call.whole.push(value);',
+        "    if (args !== null && !added) call.whole.push(value);",
+    ),
+    (
+        "fetch.ts",
+        '      if (position(get(data, "output_index"), true) !== placed) throw new Unreadable("Expected the next output index");\n',
+        "",
+    ),
+    (
+        "fetch.ts",
+        "      placed += 1;\n",
+        "",
+    ),
+    (
+        "fetch.ts",
+        '      item(get(data, "output_index"), get(data, "item"), true);',
+        '      item(get(data, "output_index"), get(data, "item"), false);',
+    ),
+    (
+        "fetch.ts",
+        '    } else if (block.type === "response.output_item.done") {\n      item(get(data, "output_index"), get(data, "item"));\n',
+        '    } else if (block.type === "response.output_item.done") {\n',
+    ),
+    (
+        "fetch.ts",
+        '      call.whole.push(data);\n      const name = member(data, "name");\n      if (name !== null) call.names.push(name);\n',
+        '      call.whole.push(data);\n      const name = member(data, "name");\n      void name;\n',
+    ),
+    (
+        "fetch.ts",
+        "      output.forEach((value, n) => item(n, value));\n",
+        "",
+    ),
+    (
+        "fetch.ts",
+        '    } else if (block.type === "response.completed" || block.type === "response.incomplete") {\n      const output',
+        '    } else if (block.type === "response.completed") {\n      const output',
+    ),
+    (
+        "fetch.ts",
+        '  if (![...calls.values()].every((call) => call.function)) {\n    throw new Unreadable("Expected arguments of a function call");\n  }\n',
+        "",
     ),
     # The MCP wire adapter, caught by mcp.test.ts through the shared tool-list
     # and wire vectors, its endpoint tables and the official MCP SDK: a tool's

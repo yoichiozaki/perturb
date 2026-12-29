@@ -1443,6 +1443,22 @@
       "rewritten": null
     },
     {
+      "name": "chat-json-name-number",
+      "about": "A function named by a number before the target: a streamed name must be a string, so this one must be too.",
+      "path": "/v1/chat/completions",
+      "type": "application/json",
+      "body": {"id": "c", "object": "chat.completion", "created": 0, "model": "m", "choices": [{"index": 0, "finish_reason": "tool_calls", "message": {"role": "assistant", "content": "ok", "tool_calls": [{"id": "call_1", "type": "function", "function": {"name": 1, "arguments": "{\"n\":7}"}}, {"id": "call_2", "type": "function", "function": {"name": "issue_refund", "arguments": "{\"order_id\":\"A\",\"amount_cents\":3500}"}}]}}]},
+      "rewritten": null
+    },
+    {
+      "name": "responses-json-name-boolean",
+      "about": "A function call item named by a boolean before the target.",
+      "path": "/v1/responses",
+      "type": "application/json",
+      "body": {"id": "resp_1", "object": "response", "created_at": 0, "model": "m", "status": "completed", "output": [{"type": "function_call", "id": "fc_1", "call_id": "call_1", "name": true, "arguments": "{\"n\":7}", "status": "completed"}, {"type": "function_call", "id": "fc_2", "call_id": "call_2", "name": "issue_refund", "arguments": "{\"order_id\":\"A\",\"amount_cents\":3500}", "status": "completed"}]},
+      "rewritten": null
+    },
+    {
       "name": "error-status",
       "about": "A real error passes unchanged.",
       "path": "/v1/responses",

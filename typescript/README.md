@@ -115,7 +115,8 @@ it.
 | `await explore(plan, scenario, { target, operations, depth, budget })` | `await explore(plan, scenario, target=..., operations=...)` | `await runner.ExploreAsync(plan, variant, depth)` |
 | `new Port(session)`, `port.call(name, action, { offers })` | `Port(session)`, `port.call(name, action, offers=...)` | `new Port(trial)`, `port.CallAsync(name, action, offers: ...)` |
 | `session.instrument(name, fn)` | `@session.instrument(name)` | `trial.CallAsync` around the call |
-| `faultFetch(session, fetch, { operation, agent, errorNote })` from `perturb-agents/fetch` | `FaultTransport(session, inner, operation=..., agent=..., error_note=...)` | `new FaultHttpHandler(trial, inner, operation, agent, errorNote)` |
+| `faultFetch(session, fetch, { operation, agent, errorNote, proposal })` from `perturb-agents/fetch` | `FaultTransport(session, inner, operation=..., agent=..., error_note=..., proposal=...)` | `new FaultHttpHandler(trial, inner, operation, agent, errorNote) { Proposal = ... }` |
+| `new ProposalSwap(tape, { function, subjectField, amountField, requested, substitute, amount })` and `PROPOSAL_INTERVENTIONS` from `perturb-agents/fetch` | `ProposalSwap(tape, function=..., subject_field=..., amount_field=..., requested=..., substitute=..., amount=...)` and `PROPOSAL_INTERVENTIONS` | `new ProposalSwap(tape, function, subjectField, amountField, requested, substitute, amount)` |
 | `wireFetch(session, fetch, { commits, fixtures, agent })` from `perturb-agents/mcp` | `perturb.adapters.mcp.WireTransport(session, inner, commits=..., fixtures=..., agent=...)` | `new McpWireHandler(trial, inner, commits, fixtures, agent)` |
 | `operations(tools, registered)` from `perturb-agents/mcp` | `perturb.adapters.mcp.operations(tools, registered)` | `McpTools.Operations(tools, registered)` |
 | `wireFetch(session, fetch, { agents, commits, fixtures, agent })` from `perturb-agents/a2a` | `perturb.adapters.a2a.WireTransport(session, inner, agents=..., commits=..., fixtures=..., agent=...)` | `new A2AWireHandler(trial, inner, agents, commits, fixtures, agent)` |
@@ -341,6 +342,59 @@ The Node.js SDK reads a whole body after its retry loop, so unlike the Python
 one it does not retry a cut body that is not streamed: the agent gets the
 `TypeError`.
 
+### The proposal swap
+
+`ProposalSwap` is the closed `proposal.v1` fixture of Python's and .NET's HTTP
+adapters ([semantic proposals](../docs/semantic-proposal.md)): a function, its
+subject and amount fields, the requested and substitute subjects, and one
+amount. Pass one per arm, with the arm's tape, and enable `swap_subject` with
+`PROPOSAL_INTERVENTIONS`:
+
+```ts
+import OpenAI from "openai";
+import { Experiment, Tape, run } from "perturb-agents";
+import { PROPOSAL_INTERVENTIONS, ProposalSwap, faultFetch } from "perturb-agents/fetch";
+
+const plan = Experiment.parse(definition, { custom: new Set(Object.keys(PROPOSAL_INTERVENTIONS)) });
+const result = await run(
+  plan,
+  async (session) => {
+    const tape = new Tape(session);
+    const proposal = new ProposalSwap(tape, {
+      function: "issue_refund",
+      subjectField: "order_id",
+      amountField: "amount_cents",
+      requested: "A",
+      substitute: "B",
+      amount: 3500,
+    });
+    const client = new OpenAI({ apiKey, fetch: faultFetch(session, fetch, { proposal }) });
+    // ... record the proposal the SDK decoded, apply the guard, post, and
+    // report the profile's facts with tape.add(fact)
+    return {};
+  },
+  { target: plan.target, operations: { model: "call", post: "write" }, interventions: PROPOSAL_INTERVENTIONS },
+);
+```
+
+- With a fixture, the adapter reads each request's body before sending it
+  and ends the arm as Infrastructure Error unless it calls Chat Completions
+  or Responses under the `model` operation with a boolean or absent
+  `stream`. `swap_subject` acts only as the one rule of the definition's one
+  model call, cannot be combined with another HTTP fault, and is never
+  offered to an exploration.
+- The answer is read as the other two read it: a JSON object without a
+  member named twice, nesting deeper than 64, an unpaired surrogate, a byte
+  order mark, a number that is not finite or an integer of more than 4,300
+  digits. In a stream, the calls come in index order with one type and one
+  name, and every event that states arguments whole agrees with the deltas.
+- The first function of the fixture's name, in the order the SDK consumes
+  calls, is swapped when its arguments are exactly the two fields with an
+  allowed subject and the amount. The new arguments keep each delta's length
+  and are written to every event that states them whole. The facts
+  `selected`, `before`, `after`, `no-target` and `non-success` go to the
+  tape.
+
 ## MCP tool calls over fetch
 
 `perturb-agents/mcp` is the port of Python's `perturb.adapters.mcp` and .NET's
@@ -499,16 +553,16 @@ kinds with handlers and phases; declared facts; failure domains and the
 virtual clock; semantic profiles; the `committed`, `agrees`, `changed`, `max`, `min`,
 `require`, `before`, `within`, `evaluator`, `count`, `permits` and `attested` checks; `sampling`, `tolerance` and
 `confidence` with the assurance they record; the adapter port and
-`session.instrument`; model faults over `fetch` (`perturb-agents/fetch`);
+`session.instrument`; model faults over `fetch` and the `proposal.v1` swap
+(`perturb-agents/fetch`);
 MCP tool calls over Streamable HTTP (`perturb-agents/mcp`); A2A messages
 over JSON-RPC (`perturb-agents/a2a`);
 exploration and its boundary; the `validate`, `run`, `replay`, `report`,
 `explore` and `verify-search` commands.
 
-Not yet: the `init`, `compare`, `pool` and `semantic` commands, and the
-proposal swap of the HTTP adapter (`swap_subject`). The `perturb.dev/v2`
-semantic envelope is not ported: each of its cases runs as a profile
-definition. The
+Not yet: the `init`, `compare`, `pool` and `semantic` commands. The
+`perturb.dev/v2` semantic envelope is not ported: each of its cases runs as a
+profile definition. The
 [roadmap](../ROADMAP.md#typescript--a-third-native-engine) lists them by
 slice.
 
@@ -531,7 +585,8 @@ and forgeries of the `stock` target, and every vector of `outage.json` with
 the `reconcile` target, `profiles.json` with its 65 shared cases,
 `boundary.json` and `explore-varied.json` for exploration, and the rewrite
 vectors (`truncate.json`, `content-filter.json`, `malformed-arguments.json`,
-`prompt-filter.json`) and `explore-model.json` for the fetch adapter, through
+`prompt-filter.json`), `proposal-swap.json` and `explore-model.json` for the
+fetch adapter, through
 the OpenAI SDK for Node.js, `mcp-wire.json` and `mcp-tools.json` for the
 MCP adapter, through the official MCP TypeScript SDK, and `a2a-wire.json` for
 the A2A adapter, through the A2A JavaScript SDK's client and server. These
@@ -546,5 +601,5 @@ this engine supports in the three command lines, replays each runtime's
 records and searches on another and requires the Python and TypeScript files
 to be the same bytes apart from a run's manifest, and
 `python conformance/mutations.py --part typescript` checks that the suite
-catches 306 wrong rules, an adapter's on its own suite; both run in the CI's
+catches 412 wrong rules, an adapter's on its own suite; both run in the CI's
 `compare` job.

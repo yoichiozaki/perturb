@@ -309,8 +309,10 @@ TS_LAYERS = {
     "report": {"model", "engine", "obligations", "exploration"},
     # The adapters for fetch, for MCP over HTTP and for A2A, subpaths of the
     # package, as Python's transports are modules of perturb.adapters: each
-    # drives the engine through its port, and none imports another.
-    "fetch": {"model", "engine"},
+    # drives the engine through its port, and none imports another. fetch also
+    # reports the facts of the proposal swap, as Python's transport reports
+    # them through perturb.evidence.
+    "fetch": {"model", "engine", "obligations"},
     "mcp": {"model", "engine"},
     "a2a": {"model", "engine"},
     "cli": {
@@ -543,6 +545,8 @@ def typescript_contract():
     assert ts_problems(
         manifest, lock, {**sources, "fetch": 'import OpenAI from "openai";'}
     )
+    # The proposal swap reports facts; it does not judge them.
+    assert ts_problems(manifest, lock, {**sources, "fetch": 'import "./semantics.js";'})
     # The adapters do not depend on each other, nor on the SDK their tests drive.
     assert ts_problems(manifest, lock, {**sources, "mcp": 'import "./fetch.js";'})
     assert ts_problems(

@@ -469,3 +469,50 @@ python conformance/mutations.py --part typescript
 ```
 
 **Next acceptance test.** The TypeScript HTTP adapter's proposal swap (`swap_subject`) meets every case of `proposal-swap.json` as the other two do; then slice 6's `init`, `compare` and `pool` run in `compare.py`.
+
+## Slice 5d: the proposal swap
+
+**Decisions.**
+- `perturb-agents/fetch` gains `ProposalSwap` and `PROPOSAL_INTERVENTIONS` (`swap_subject`, response phase), and `faultFetch` takes `{ proposal }`. With a fixture the adapter reads the request first (a stream is teed), needs a model API, the `model` operation and a boolean or absent `stream`, acts only as the one rule of the one call, refuses any other HTTP fault on the call and offers nothing to exploration. Fitness lets `fetch` import `obligations` for `Fact` and refuses a `fetch` that imports `./semantics.js`. The API snapshot gained `FaultFetchOptions.proposal`, `PROPOSAL_INTERVENTIONS`, `ProposalFixture` and `ProposalSwap` and changed nothing else; the fixture's state is in `#private` fields and `record` and `apply` are `@internal`, so neither enters the snapshot.
+- A fixture is read as Python's `_fixture` reads it: numbers keep their text unless they are safe integers, an integer of more than 4,300 digits and a number that is not finite are refused, a separate scanner refuses a member named twice in one object (also when one name is escaped) and nesting deeper than 64, and a string or name with an unpaired surrogate is refused. ES2023 has no `isWellFormed`, so the surrogate test is a regular expression. A byte order mark is refused, because the decoder keeps it.
+- Python's `ExperimentStopped` is a `BaseException`, which the adapter's `except Exception` lets through, so the TypeScript adapter rethrows it and turns only other errors into the "Invalid proposal fixture" defect. A failing report of `non-success` releases the body before it rethrows.
+- Porting found that Python and .NET disagreed on a JSON answer whose function name is a number or a boolean: Python skipped the function, .NET's `GetValue<string>` threw and the arm ended as Infrastructure Error. A stream already refused it in both. Python now refuses it in a JSON answer too, and `proposal-swap.json` gained `chat-json-name-number` and `responses-json-name-boolean`.
+
+**Real SDK paths and fixtures that ran.**
+- TypeScript, the OpenAI Node SDK (the development dependency of slice 5a), in process (no network): `chat.completions.create` and `responses.create`, JSON and streamed, through `faultFetch` over a scripted server, for a broken host that refunds whatever the SDK decoded and a fixed host whose guard refuses the swapped subject; each request passes `{ signal: session.signal }` so the SDK's 10-minute timer does not hold Node.js after an abandoned arm, and the hung server honours the abort.
+- TypeScript, the adapter's `fetch` and `rewritten` called directly: the 57 cases and 14 requests of `proposal-swap.json`, the fixture's refusals, string, byte, `Blob`, stream and `Request` bodies, the one-rule guards, a stop, a failing report, a deadline and exploration offers, and 38 requests and answers whose treatment the Python reader settled.
+- Python: `ProposalSwap`, `_rewritten` and `_fixture` from `perturb.adapters.transport`, called directly by the differential script, and `integrations/agents/test_adapters.py -k proposal_swap` (71 passed) in the adapters' virtual environment.
+- .NET: `TheProposalSwapChangesEachAnswerAsTheConformanceFileSays` in `Perturb.Extensions.AI.Tests` (57 passed), which already refused both new vectors.
+- No live model ran.
+
+**Measured.** On the i7-12700K workstation, Node.js 22.23.2:
+- `node --test`: 1,375 tests in about 4.7 s, 146 more than slice 5c; the fetch suite alone, 210 tests in about 3.4 s.
+- Differential check against Python: seeds 1, 2, 3 (6,000 answers and 2,000 requests each) and 7 (3,000 and 1,000), 21,000 answers through `_rewritten` (3,050 that reached the target, 9,098 without one, 8,852 refused) and 7,000 requests through `_fixture` (1,469 accepted). Outputs are compared as the SDKs read them, values in order and numbers by value, because Python writes a float as `repr` does and TypeScript keeps its text. No difference. With the 4,096-character limit and the duplicate-name scanner broken in the build, seed 7 reported 211 differences. On the final code, seeds 7 and 11 (4,000 answers and 1,333 requests each) found none.
+- TypeScript swap controls, serially, on the fetch suite, about 4 s each: in the first round 86 of 103 were caught, 12 did not compile and 5 survived; after rewording and six new tests all 103 were caught, and the 19 earlier fetch controls still are. Then the 16 rules set aside as equivalent ran as mutants: 15 survived and one did not compile; three of them were gaps and are now controls, and one was dead code and was removed. A rerun of all 107 then let two survive: the integer check of an index, equivalent after all and dropped, and the reader's number text, which mattered only to a JSON answer once the dead code was gone and is now pinned by a test. All 106 are caught.
+- `qualify.py --quick`: passed in 105 s.
+
+**Found while porting.**
+- The divergence above, between Python and .NET on a JSON answer's non-string name.
+- Six controls survived because no test pinned the rule: a member that is not a string in a stream (a name, a type or arguments), a custom tool call streamed before the target (it must not count as unit 1), a name streamed before any arguments, deltas that a done event contradicts with arguments that are themselves valid, a Responses item that is neither a message nor a call before the target, and arguments that already name the substitute in other spacing, which must reach the SDK as they were.
+- Of the 16 rules first set aside as equivalent, three were not: Python refuses a done item at an output index of -1 or 2^31 (and accepts 2^31 - 1), and a delta event without its delta even when no call is swapped, and no test said so. The strict reading's assignment of a stream event's data and type was dead code, since the block already holds the same values, and was removed. With it gone, no test showed that a JSON answer's integer beyond 2^53 and its `1.0` reach the SDK as Python writes them; one now does.
+- One existing control's text changed with the request reading (`aborted(input, sent)`).
+
+**Negative controls.**
+- One hundred and six TypeScript controls, 412 in all: the fixture's tape, labels, amount bounds and distinct fields and subjects; the four slots of a fact; the arguments' length, key count, subject and amount; the name's type, the target, `before`, both records, the swap, the return and `no-target`; the one rule, the one invocation, `selected` and the refusal to combine; the `faultFetch` type check; the request's branch, `stream`'s default, the API and operation checks, the boolean check, the body kept, the offers and the phase; `non-success`, the body released, the rethrow and the stop; the strict reading of an answer, the apply, the stream's events and the chat and Responses order; the reader's finite check, sign, digit limit, number text, scanner, surrogates and names; the scanner's escapes, whitespace, colon, duplicates, depth and closing; the events after `[DONE]` and the `data:` prefix; the choice count, null calls, the default, the type filters and the invalid call; the required index, an index below 0 or at 2^31 or more, a delta without its delta, and string members; and every rule of `swap`, `swapChunks` and `swapEvents`.
+- Equivalent and not in the gate, each run as a mutant that no test can catch: the signal's checks of the flight's API, operation, effect and call, which the request check and the profile's one rule (`invocation` 1, no other filter) already decide; the second validation, which the substitute passes by construction, as labels are short ASCII; a decode that throws its own error, which ends the arm as the same defect; the fixture's message on a defect; the skip of a call whose arguments did not change, whose writes would change nothing; the integer check of an index, which only a safe integer reaches as a number, since the reader keeps the text of any other; missing done arguments, which differ from the joined ones and are refused there; the arrays the scanner opens, whose strings are never followed by a colon; and the spread by code points, since valid arguments are ASCII.
+
+**Open risks.**
+- A JSON answer that the swap changed reaches the SDK with its floats written as received, where Python writes them as `repr` does (`1.50` becomes `1.5`). The SDKs read the same values, and no vector pins the text.
+- The `perturb.dev/v2` semantic envelope is still not ported; `proposal.v1` runs in `perturb.dev/v3alpha1` definitions.
+
+**Commands.**
+
+```powershell
+npm run --prefix typescript build
+node --test --test-reporter=spec typescript/dist/test/fetch.test.js
+python conformance/fitness.py
+python conformance/mutations.py --part typescript
+.\.venv\Scripts\python scripts\qualify.py --quick
+```
+
+**Next acceptance test.** Slice 6: the TypeScript command line's `init`, `compare` and `pool` write the same bytes as the other two in `conformance/compare.py`, and the package builds a tarball that installs and runs offline, without publishing.

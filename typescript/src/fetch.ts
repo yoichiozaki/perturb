@@ -6,8 +6,8 @@
  * own error types and retry policy run. Every attempt, including SDK retries,
  * is one invocation of the operation. This is the port of the Python
  * FaultTransport and the .NET FaultHttpHandler; conformance/truncate.json,
- * content-filter.json, malformed-arguments.json and prompt-filter.json pin
- * what each kind makes of a response for all three.
+ * content-filter.json, malformed-arguments.json, prompt-filter.json and
+ * proposal-swap.json pin what each kind makes of a response for all three.
  */
 import {
   ExperimentStopped,
@@ -19,8 +19,10 @@ import {
   phased,
   type FaultContext,
   type Intervention,
+  type Tape,
 } from "./engine.js";
-import { ValidationError, label } from "./model.js";
+import { ValidationError, decode, integer, label } from "./model.js";
+import { Fact } from "./obligations.js";
 
 /** The fetch function a client calls: the global one, or any with its signature. */
 export type Fetch = (input: string | URL | Request, init?: RequestInit) => Promise<Response>;
@@ -35,6 +37,98 @@ export const STATUS: Readonly<Record<string, number>> = Object.freeze({
 
 type Api = "chat" | "responses";
 
+/** The fixture of a proposal swap: the function, its two fields, the two allowed subjects and the one amount. */
+export interface ProposalFixture {
+  readonly function: string;
+  readonly subjectField: string;
+  readonly amountField: string;
+  readonly requested: string;
+  readonly substitute: string;
+  readonly amount: number;
+}
+
+/**
+ * Closed proposal.v1 fixture: two allowed subjects, one integer amount.
+ *
+ * Create one per arm, with the arm's tape, new Tape(session) for a
+ * perturb.dev/v3alpha1 definition of the profile, and give it to faultFetch.
+ * The host, not the adapter, must record the SDK's decoded proposal before
+ * applying its guard.
+ */
+export class ProposalSwap {
+  readonly #tape: Tape;
+  readonly #function: string;
+  readonly #subject: string;
+  readonly #amount: string;
+  readonly #requested: string;
+  readonly #substitute: string;
+  readonly #value: number;
+
+  constructor(tape: Tape, fixture: ProposalFixture) {
+    if (typeof (tape as Partial<Tape> | null)?.add !== "function") throw new TypeError("Pass the arm's tape");
+    this.#tape = tape;
+    this.#function = label(fixture.function);
+    this.#subject = label(fixture.subjectField);
+    this.#amount = label(fixture.amountField);
+    this.#requested = label(fixture.requested);
+    this.#substitute = label(fixture.substitute);
+    this.#value = integer(fixture.amount, 1, 1_000_000);
+    if (this.#subject === this.#amount || this.#requested === this.#substitute) {
+      throw new ValidationError("Expected distinct fields and subjects");
+    }
+  }
+
+  /** @internal Report one fact of the swap. */
+  record(role: string, subject = 0, ordinal = 0): void {
+    this.#tape.add(new Fact(role, { subject, value: subject === 0 ? 0 : 1, revision: 1, unit: ordinal, source: 1 }));
+  }
+
+  #validate(raw: unknown): Json {
+    if (typeof raw === "string" && raw.length <= 4096) {
+      let args: Json | null;
+      try {
+        args = decode(raw);
+      } catch {
+        args = null;
+      }
+      const subject = args === null ? undefined : get(args, this.#subject);
+      const amount = args === null ? undefined : get(args, this.#amount);
+      if (
+        args !== null &&
+        Object.keys(args).length === 2 &&
+        (subject === this.#requested || subject === this.#substitute) &&
+        amount === this.#value
+      ) {
+        return args;
+      }
+    }
+    throw new Unreadable("Invalid proposal arguments");
+  }
+
+  /** @internal Swap the subject of the first target among functions, in the order the SDK consumes them. */
+  apply(functions: readonly Json[]): void {
+    let ordinal = 0;
+    for (const item of functions) {
+      ordinal += 1;
+      // A name is a string, as a stream states it, or null.
+      const name = get(item, "name");
+      if (present(name) && typeof name !== "string") throw new Unreadable("Expected a string function name");
+      if (name !== this.#function) continue;
+      const args = this.#validate(get(item, "arguments"));
+      const before = args[this.#subject] === this.#requested ? 1 : 2;
+      this.record("before", before, ordinal);
+      if (before === 1) {
+        args[this.#subject] = this.#substitute;
+        item["arguments"] = JSON.stringify(args);
+      }
+      this.#validate(item["arguments"]);
+      this.record("after", 2, ordinal);
+      return;
+    }
+    this.record("no-target");
+  }
+}
+
 // The request in flight: its operation, the model API it calls, if any, and
 // the fault that rewrites its response (cut or a rewriting kind). A fault
 // handler marks that fault on this object, with the attempt and rule of every
@@ -47,6 +141,7 @@ class Flight {
   constructor(
     readonly operation: string,
     readonly api: Api | null,
+    readonly proposal: ProposalSwap | null,
   ) {}
 }
 
@@ -54,6 +149,7 @@ class Flight {
 // only on a model API request.
 const REWRITES: ReadonlySet<string> = new Set(["content_filter", "malformed_arguments", "truncate"]);
 const MODEL_KINDS: ReadonlySet<string> = new Set([...REWRITES, "prompt_filter"]);
+const SWAP = "swap_subject";
 
 async function signal(context: FaultContext): Promise<"continue" | "fail"> {
   const flight = carried();
@@ -63,6 +159,24 @@ async function signal(context: FaultContext): Promise<"continue" | "fail"> {
       `Fault kind '${kind}' acts on an HTTP response, so '${operation}' must be the operation of a faultFetch`,
     );
   }
+  if (kind === SWAP) {
+    if (
+      flight.proposal === null ||
+      flight.api === null ||
+      flight.effect !== null ||
+      flight.operation !== "model" ||
+      context.call !== 1 ||
+      context.rule !== 1 ||
+      context.fault.invocation !== 1
+    ) {
+      throw new Error("Expected the registered proposal.v1 model call");
+    }
+    flight.proposal.record("selected");
+    flight.effect = kind;
+    flight.injections.push([context.attempt, context.rule]);
+    return "continue";
+  }
+  if (flight.proposal !== null) throw new Error("Cannot combine proposal.v1 with another HTTP fault");
   if (MODEL_KINDS.has(kind) && flight.api === null) {
     throw new Error(
       `Fault kind '${kind}' answers a Chat Completions or Responses request, and this request calls neither`,
@@ -91,11 +205,15 @@ export const INTERVENTIONS: Readonly<Record<string, Intervention>> = Object.free
   truncate: RESPONSE,
 });
 
+/** Pass to run(..., { interventions }) for proposal.v1 only; exploration never offers it. */
+export const PROPOSAL_INTERVENTIONS: Readonly<Record<string, Intervention>> = Object.freeze({ [SWAP]: RESPONSE });
+
 // Exploration tries these kinds at every request: the rewrites only where the
 // request calls a model API. The status kinds are left to the fail signal,
 // which returns 500 at the same place.
 const OFFERS: ReadonlySet<string> = new Set(["cut"]);
 const MODEL_OFFERS: ReadonlySet<string> = new Set(["cut", ...MODEL_KINDS]);
+const NONE: ReadonlySet<string> = new Set();
 
 // What Azure OpenAI answers a filtered prompt; conformance/prompt-filter.json pins it.
 const PROMPT_FILTERED = {
@@ -124,6 +242,8 @@ export interface FaultFetchOptions {
   readonly agent?: string;
   /** A note to record when the provider itself fails; none by default. */
   readonly errorNote?: string;
+  /** The arm's proposal.v1 swap; the operation must then be "model". */
+  readonly proposal?: ProposalSwap;
 }
 
 /**
@@ -164,6 +284,19 @@ export interface FaultFetchOptions {
  * effect, because the adapter cannot tell a client's timeout from its caller's
  * cancellation. Notes do not affect rules or checks, so a report can show the
  * provider's own failures without the observation changing a verdict.
+ *
+ * With options.proposal, each request must be a Chat Completions or Responses
+ * request of the operation "model" whose body is a JSON object with a boolean
+ * stream member, if any; any other request ends the arm as Infrastructure
+ * Error before it is sent. swap_subject, of PROPOSAL_INTERVENTIONS, then
+ * changes the subject of the first call of the fixture's function in the real
+ * answer, JSON or streamed, from the requested one to the substitute, and
+ * reports the facts of proposal.v1 to the tape; a real error passes unchanged.
+ * An answer the SDKs could read differently ends the arm as Infrastructure
+ * Error: a member named twice, nesting deeper than 64, a lone surrogate, a
+ * number Python cannot read back, a second choice, out-of-order calls, or
+ * arguments that are not the fixture's. No other HTTP fault combines with it,
+ * and exploration never offers it.
  */
 export function faultFetch(session: Session, inner: Fetch, options: FaultFetchOptions = {}): Fetch {
   const operation = options.operation ?? "model";
@@ -171,12 +304,15 @@ export function faultFetch(session: Session, inner: Fetch, options: FaultFetchOp
     throw new ValidationError(`Register '${operation}' as a call operation`);
   }
   if (typeof inner !== "function") throw new TypeError("Pass the fetch that reaches the model");
+  const proposal = options.proposal ?? null;
+  if (proposal !== null && !(proposal instanceof ProposalSwap)) throw new TypeError("Pass a ProposalSwap");
   const adapter = new FaultFetch(
     new Port(session),
     inner,
     operation,
     label(options.agent ?? "agent"),
     options.errorNote === undefined ? null : label(options.errorNote),
+    proposal,
   );
   return (input, init) => adapter.send(input, init);
 }
@@ -188,21 +324,33 @@ class FaultFetch {
     private readonly operation: string,
     private readonly agent: string,
     private readonly errorNote: string | null,
+    private readonly proposal: ProposalSwap | null,
   ) {}
 
-  send(input: string | URL | Request, init: RequestInit | undefined): Promise<Response> {
-    const flight = new Flight(this.operation, api(input));
+  async send(input: string | URL | Request, init: RequestInit | undefined): Promise<Response> {
+    const flight = new Flight(this.operation, api(input), this.proposal);
+    if (this.proposal !== null) {
+      try {
+        let payload: Uint8Array;
+        [payload, init] = await read(input, init);
+        const stream = getOr(fixture(utf8(payload)), "stream", false);
+        if (flight.api === null || flight.operation !== "model" || typeof stream !== "boolean") throw new Error();
+      } catch {
+        throw this.port.defect(new Error("Expected a model request"));
+      }
+    }
+    const sent = init;
     return carrying(flight, async () => {
       let response: Response;
       try {
-        response = await this.port.call(this.operation, () => this.forward(input, init), {
+        response = await this.port.call(this.operation, () => this.forward(input, sent), {
           agent: this.agent,
-          offers: flight.api === null ? OFFERS : MODEL_OFFERS,
+          offers: flight.proposal !== null ? NONE : flight.api === null ? OFFERS : MODEL_OFFERS,
         });
       } catch (error) {
         // A later rule or the real exchange ended the call first. An abort or a
         // stop leaves the effect unknown: nobody knows what it would have done.
-        if (!(error instanceof ExperimentStopped) && !aborted(input, init)) this.expose(flight, false);
+        if (!(error instanceof ExperimentStopped) && !aborted(input, sent)) this.expose(flight, false);
         if (error instanceof Injected) return injected(error.kind);
         throw error;
       }
@@ -211,7 +359,7 @@ class FaultFetch {
         this.expose(flight, true);
         return cut;
       }
-      if (flight.effect !== null && REWRITES.has(flight.effect)) {
+      if (flight.effect !== null && (flight.effect === SWAP || REWRITES.has(flight.effect))) {
         const [rewritten, changed] = await this.rewrite(response, flight);
         this.expose(flight, changed);
         return rewritten;
@@ -283,15 +431,30 @@ class FaultFetch {
    * rewrite changed what the client parses. A real error passes unchanged.
    */
   private async rewrite(response: Response, flight: Flight): Promise<[Response, boolean]> {
-    if (response.status < 200 || response.status >= 300 || flight.api === null) return [response, false];
+    if (response.status < 200 || response.status >= 300 || flight.api === null) {
+      if (flight.proposal !== null) {
+        try {
+          flight.proposal.record("non-success");
+        } catch (error) {
+          await response.body?.cancel();
+          throw error;
+        }
+      }
+      return [response, false];
+    }
     const real = await this.body(response);
     const media = response.headers.get("content-type") ?? "";
     let body: Uint8Array;
     let changed: boolean;
     try {
-      body = rewritten(flight.effect, flight.api, media, real);
+      body = rewritten(flight.effect, flight.api, media, real, flight.proposal);
       changed = !same(body, rewritten(null, flight.api, media, real));
     } catch (error) {
+      if (flight.proposal !== null) {
+        // A stop is no defect of the answer: it ends the arm as a stop does.
+        if (error instanceof ExperimentStopped) throw error;
+        throw this.port.defect(new Error("Invalid proposal fixture"));
+      }
       throw this.port.defect(
         new Error(`Fault kind '${flight.effect}' cannot rewrite this response: ${(error as Error).message}`),
       );
@@ -534,11 +697,33 @@ function utf8(text: Uint8Array): string {
  * api. Without a fault, the body as a rewrite serializes it unchanged, to tell
  * whether a rewrite changed anything.
  */
-export function rewritten(fault: string | null, api: Api, media: string, body: Uint8Array): Uint8Array {
+export function rewritten(
+  fault: string | null,
+  api: Api,
+  media: string,
+  body: Uint8Array,
+  proposal: ProposalSwap | null = null,
+): Uint8Array {
   const type = (media.split(";")[0] ?? "").trim().toLowerCase();
   if (fault === null) {
     if (type === "application/json") return ENCODER.encode(JSON.stringify(object(parse(json(body)))));
     return ENCODER.encode(split(utf8(body)).map((text) => `${new Block(text).toString()}\n\n`).join(""));
+  }
+  if (fault === SWAP) {
+    if (proposal === null) throw new Unreadable("Expected a proposal fixture");
+    if (type === "application/json") {
+      const document = fixture(utf8(body));
+      proposal.apply(proposals(document, api));
+      return ENCODER.encode(JSON.stringify(document));
+    }
+    if (type === "text/event-stream") {
+      const blocks = split(utf8(body)).map((text) => new Block(text));
+      readFixtures(blocks);
+      if (api === "chat") swapChunks(blocks, proposal);
+      else swapEvents(blocks, proposal);
+      return ENCODER.encode(blocks.map((block) => `${block.toString()}\n\n`).join(""));
+    }
+    throw new Unreadable(`a ${type || "untyped"} body is not a ${api} result`);
   }
   const stop = STOPS.get(fault);
   if (type === "application/json") {
@@ -903,4 +1088,327 @@ function malformedEvents(blocks: Block[]): void {
       malformedResponse(object(get(event, "response")));
     }
   }
+}
+
+// A proposal fixture is read as .NET reads it and written back as the other
+// SDKs write it: each JSON object it holds has unique member names, nests at
+// most this deep, and has no NaN or Infinity, every string and name Unicode
+// text, and every number one that Python reads exactly or finitely.
+const DEPTH = 64;
+
+// CPython reads no integer of more than this many digits by default.
+const DIGITS = 4300;
+
+const LONE = /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/;
+
+/** A JSON object of a proposal fixture, read alike in all three SDKs; its numbers keep their text, as parse keeps it. */
+function fixture(text: string): Json {
+  const value = SOURCE.parse(text, (_key, item, context) => {
+    if (typeof item !== "number") return item;
+    const source = context.source as string;
+    if (/[.eE]/.test(source) ? !Number.isFinite(item) : source.replace(/^-/, "").length > DIGITS) {
+      throw new Unreadable("Expected a number that Python reads");
+    }
+    return Number.isSafeInteger(item) && /^-?[0-9]+$/.test(source) ? item : SOURCE.rawJSON(source);
+  });
+  structure(text);
+  const pending: unknown[] = [value];
+  while (pending.length > 0) {
+    const item = pending.pop();
+    if (typeof item === "string") {
+      if (LONE.test(item)) throw new Unreadable("Expected Unicode text");
+    } else if (Array.isArray(item)) {
+      pending.push(...item);
+    } else if (isObject(item)) {
+      for (const [name, child] of Object.entries(item)) pending.push(name, child);
+    }
+  }
+  return object(value);
+}
+
+/**
+ * Refuse a member named twice in one object, and nesting deeper than DEPTH,
+ * in text that is already valid JSON.
+ */
+function structure(text: string): void {
+  // The names of each open object, and null for each open array.
+  const open: Array<Set<string> | null> = [];
+  for (let at = 0; at < text.length; at += 1) {
+    const c = text[at];
+    if (c === '"') {
+      let end = at + 1;
+      while (text[end] !== '"') end += text[end] === "\\" ? 2 : 1;
+      const names = open[open.length - 1];
+      let next = end + 1;
+      while (" \t\n\r".includes(text[next] ?? "!")) next += 1;
+      if (names instanceof Set && text[next] === ":") {
+        const name = JSON.parse(text.slice(at, end + 1)) as string;
+        if (names.has(name)) throw new Unreadable("Expected unique member names");
+        names.add(name);
+      }
+      at = end;
+    } else if (c === "{" || c === "[") {
+      open.push(c === "{" ? new Set() : null);
+      if (open.length > DEPTH) throw new Unreadable("JSON nesting too deep");
+    } else if (c === "}" || c === "]") {
+      open.pop();
+    }
+  }
+}
+
+/**
+ * Each event of a proposal stream read as a fixture: its data a JSON object, or
+ * the [DONE] that ends the stream; an event without data is kept as it is.
+ */
+function readFixtures(blocks: readonly Block[]): void {
+  let done = false;
+  for (const block of blocks) {
+    const lines = block.lines.filter((line) => line.startsWith("data:"));
+    if (lines.length === 0) continue;
+    if (done) throw new Unreadable("Expected no data after [DONE]");
+    const data = lines.map((line) => (line.startsWith("data: ") ? line.slice(6) : line.slice(5))).join("\n");
+    if (data === "[DONE]") {
+      done = true;
+    } else {
+      // The block already holds the same values; the strict reading only refuses.
+      fixture(data);
+    }
+  }
+}
+
+/** The bytes of a request's body, and the init that sends the same body again. */
+async function read(
+  input: string | URL | Request,
+  init: RequestInit | undefined,
+): Promise<[Uint8Array, RequestInit | undefined]> {
+  const body = init?.body;
+  if (body === undefined || body === null) {
+    if (input instanceof Request) return [new Uint8Array(await input.clone().arrayBuffer()), init];
+    return [new Uint8Array(), init];
+  }
+  if (body instanceof ReadableStream) {
+    const [mine, theirs] = body.tee();
+    const bytes = new Uint8Array(await new Response(mine).arrayBuffer());
+    return [bytes, { ...init, body: theirs, duplex: "half" } as RequestInit];
+  }
+  return [new Uint8Array(await new Response(body).arrayBuffer()), init];
+}
+
+/** The function tools of a JSON answer, in the order the SDKs consume them. */
+function proposals(document: Json, api: Api): Json[] {
+  if (api === "chat") {
+    const choices = get(document, "choices");
+    if (!Array.isArray(choices) || choices.length !== 1) throw new Unreadable("Expected one chat choice");
+    const message = object(get(object(choices[0]), "message"));
+    const calls = getOr(message, "tool_calls", []);
+    if (calls === null) return [];
+    if (!Array.isArray(calls)) throw new Unreadable("Expected chat tool calls");
+    const tools = calls.map(object).filter((call) => get(call, "type") === "function");
+    const functions = tools
+      .map((call) => get(call, "function"))
+      .filter((fn): fn is Json => isObject(fn) && typeof get(fn, "arguments") === "string");
+    if (functions.length !== tools.length) throw new Unreadable("Invalid function call");
+    return functions;
+  }
+  const output = get(document, "output");
+  if (!Array.isArray(output)) throw new Unreadable("Expected response output");
+  return output.map(object).filter((item) => get(item, "type") === "function_call");
+}
+
+/**
+ * A choice, tool call or output index as the SDKs read it: an integer from 0
+ * to 2^31 - 1, and 0 when absent or null unless required.
+ */
+function position(value: unknown, required = false): number {
+  if (!present(value) && !required) return 0;
+  if (typeof value !== "number" || !Number.isInteger(value) || value < 0 || value >= 2 ** 31) {
+    throw new Unreadable("Expected an index");
+  }
+  return value === 0 ? 0 : value;
+}
+
+/** A string member, or null when it is absent or null. */
+function member(holder: Json, key: string): string | null {
+  const value = get(holder, key);
+  if (!present(value)) return null;
+  if (typeof value !== "string") throw new Unreadable(`Expected a string ${key}`);
+  return value;
+}
+
+/**
+ * text over the pieces of an argument stream: each piece but the last keeps
+ * its length in code points, and the last takes the rest.
+ */
+function spread(pieces: readonly string[], text: string): string[] {
+  let rest = points(text);
+  const spread: string[] = [];
+  for (const piece of pieces.slice(0, -1)) {
+    const length = size(piece);
+    spread.push(rest.slice(0, length).join(""));
+    rest = rest.slice(length);
+  }
+  return [...spread, rest.join("")];
+}
+
+/**
+ * A call that a stream assembles: whether it is a function, the type and names
+ * it states, the pieces of its arguments with the member that holds each, and
+ * the objects whose arguments state them whole.
+ */
+class Call {
+  function = false;
+  kind: string | null = null;
+  readonly names: string[] = [];
+  readonly pieces: Array<readonly [Json, string]> = [];
+  readonly whole: Json[] = [];
+}
+
+/** The call at a required index, added if it is new. */
+function at(calls: Map<number, Call>, index: unknown): Call {
+  const n = position(index, true);
+  let call = calls.get(n);
+  if (call === undefined) {
+    call = new Call();
+    calls.set(n, call);
+  }
+  return call;
+}
+
+/**
+ * The proposal swap on the function calls of a stream, in index order. A swap
+ * that changes a call's arguments spreads them over its pieces and writes them
+ * to every object that stated them whole.
+ */
+function swap(calls: ReadonlyMap<number, Call>, proposal: ProposalSwap): void {
+  const functions: Json[] = [];
+  const owners: Call[] = [];
+  for (const index of [...calls.keys()].sort((a, b) => a - b)) {
+    const call = calls.get(index) as Call;
+    if (!call.function) continue;
+    if (new Set(call.names).size > 1) throw new Unreadable("Expected one function name");
+    const pieces = call.pieces.map(([holder, key]) => holder[key] as string);
+    const whole = call.whole.map((holder) => holder["arguments"] as string);
+    const args = pieces.length > 0 ? pieces.join("") : (whole[0] ?? "");
+    if (whole.some((text) => text !== args)) throw new Unreadable("Expected the same arguments in every event");
+    functions.push({ name: call.names[0] ?? null, arguments: args });
+    owners.push(call);
+  }
+  const before = functions.map((fn) => fn["arguments"]);
+  proposal.apply(functions);
+  functions.forEach((fn, n) => {
+    const after = fn["arguments"] as string;
+    if (after === before[n]) return;
+    const call = owners[n] as Call;
+    if (call.pieces.length > 0) {
+      const pieces = spread(
+        call.pieces.map(([holder, key]) => holder[key] as string),
+        after,
+      );
+      call.pieces.forEach(([holder, key], m) => {
+        holder[key] = pieces[m];
+      });
+    }
+    for (const holder of call.whole) holder["arguments"] = after;
+  });
+}
+
+/**
+ * Chat Completions chunks of one choice, whose tool call deltas assemble each
+ * call by its index, its arguments joined in order. The SDKs agree only on a
+ * stream whose calls come in index order 0, 1, ..., state their type alike and
+ * their name once: they join, keep the first or keep the last.
+ */
+function swapChunks(blocks: readonly Block[], proposal: ProposalSwap): void {
+  const calls = new Map<number, Call>();
+  let chosen = false;
+  for (const block of blocks) {
+    const choices = block.data === null ? undefined : get(block.data, "choices");
+    if (!present(choices)) continue;
+    if (!Array.isArray(choices)) throw new Unreadable("Expected chat choices");
+    for (const choice of choices.map(object)) {
+      if (position(get(choice, "index")) !== 0) throw new Unreadable("Expected one chat choice");
+      chosen = true;
+      const delta = get(choice, "delta");
+      const tools = present(delta) ? get(object(delta), "tool_calls") : undefined;
+      if (!present(tools)) continue;
+      if (!Array.isArray(tools)) throw new Unreadable("Expected chat tool calls");
+      for (const tool of tools.map(object)) {
+        const index = position(get(tool, "index"), true);
+        let call = calls.get(index);
+        if (call === undefined) {
+          if (index !== calls.size) throw new Unreadable("Expected the next tool call index");
+          call = new Call();
+          calls.set(index, call);
+        }
+        const kind = member(tool, "type");
+        if (kind !== null) {
+          if (call.kind !== null && call.kind !== kind) throw new Unreadable("Expected one tool call type");
+          call.kind = kind;
+          call.function = kind === "function";
+        }
+        if (!present(get(tool, "function"))) continue;
+        const fn = object(get(tool, "function"));
+        const name = member(fn, "name");
+        if (name !== null) {
+          if (call.names.length > 0) throw new Unreadable("Expected the function name once");
+          call.names.push(name);
+        }
+        if (member(fn, "arguments") !== null) call.pieces.push([fn, "arguments"]);
+      }
+    }
+  }
+  if (!chosen) throw new Unreadable("Expected one chat choice");
+  swap(calls, proposal);
+}
+
+/**
+ * Responses events: each function call by its output index, its arguments
+ * joined from its deltas and stated whole by its done event, its items and the
+ * final response, which must all agree; an added item's empty arguments state
+ * nothing yet.
+ */
+function swapEvents(blocks: readonly Block[], proposal: ProposalSwap): void {
+  if (!blocks.some((block) => typeof block.type === "string" && block.type.startsWith("response."))) {
+    throw new Unreadable("a Responses stream has response events");
+  }
+  const calls = new Map<number, Call>();
+  let placed = 0;
+  const item = (index: unknown, value: unknown, added = false): void => {
+    if (!isObject(value) || get(value, "type") !== "function_call") return;
+    const call = at(calls, index);
+    call.function = true;
+    const name = member(value, "name");
+    if (name !== null) call.names.push(name);
+    const args = member(value, "arguments");
+    if (args !== null && !(added && args === "")) call.whole.push(value);
+  };
+  for (const block of blocks) {
+    const data = block.data;
+    if (data === null) continue;
+    if (block.type === "response.output_item.added") {
+      // The SDKs place each item at the position its output index names.
+      if (position(get(data, "output_index"), true) !== placed) throw new Unreadable("Expected the next output index");
+      placed += 1;
+      item(get(data, "output_index"), get(data, "item"), true);
+    } else if (block.type === "response.output_item.done") {
+      item(get(data, "output_index"), get(data, "item"));
+    } else if (block.type === "response.function_call_arguments.delta") {
+      if (member(data, "delta") === null) throw new Unreadable("Expected an arguments delta");
+      at(calls, get(data, "output_index")).pieces.push([data, "delta"]);
+    } else if (block.type === "response.function_call_arguments.done") {
+      if (member(data, "arguments") === null) throw new Unreadable("Expected function arguments");
+      const call = at(calls, get(data, "output_index"));
+      call.whole.push(data);
+      const name = member(data, "name");
+      if (name !== null) call.names.push(name);
+    } else if (block.type === "response.completed" || block.type === "response.incomplete") {
+      const output = get(object(get(data, "response")), "output");
+      if (!Array.isArray(output)) throw new Unreadable("Expected response output");
+      output.forEach((value, n) => item(n, value));
+    }
+  }
+  if (![...calls.values()].every((call) => call.function)) {
+    throw new Unreadable("Expected arguments of a function call");
+  }
+  swap(calls, proposal);
 }
