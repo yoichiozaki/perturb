@@ -1151,14 +1151,18 @@ export class Experiment {
         refuse(`Fault ${n + 1} takes down '${f.domain}'; declare it in domains`);
       }
     });
+    // Before any host binds operations: replace needs a read, and
+    // response_loss and a committed check a write.
     const replaced = new Set(faults.filter((f) => f.kind === "replace").map((f) => f.operation));
-    const conflict = faults
-      .filter((f) => f.kind === "response_loss" && replaced.has(f.operation))
-      .map((f) => f.operation)
+    const conflict = [
+      ...faults.filter((f) => f.kind === "response_loss").map((f) => f.operation),
+      ...checks.filter((c) => c.kind === "committed").map((c) => c.operation as string),
+    ]
+      .filter((operation) => replaced.has(operation))
       .sort()[0];
     if (conflict !== undefined) {
       refuse(
-        `Operation '${conflict}' cannot use both replace (read) and response_loss (write)`,
+        `Operation '${conflict}' cannot be both a read (replace) and a write (response_loss or committed)`,
       );
     }
     return new Experiment(
