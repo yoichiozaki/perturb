@@ -111,8 +111,12 @@ The first five wire roles (`selected`, `before`, `after`, `no-target`,
 These three and the action roles use subject `1` for requested or `2` for
 other, and value `1` for expected amount (`2` for other on actions only).
 Unused slots are zero; only `history` can be incomplete. The tape captures
-trace anchors automatically. Replay checks these attestations, not their
-authenticity.
+trace anchors automatically, and the evaluator reads them against the events:
+the wire roles and `proposed` must be anchored at the first `model` call (in
+a treatment, at its swap), or `exposure` is `unlinked`, and the dispatch must
+be anchored before the `post` call that committed, or `posting` is `order`.
+A note before the model call is no operation and moves both alike. Replay
+checks these attestations, not their authenticity.
 
 No matching function (`no-target`), already B (`unchanged`), HTTP error
 (`non-success`) or missing consumer probe (`unobserved`) cannot establish

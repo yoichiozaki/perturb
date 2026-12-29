@@ -136,12 +136,19 @@ def _attempts(row: Trial, plan: Experiment) -> tuple[bool, bool]:
     current = 0
     pending: list[int] = []
     owed: tuple[int, int] | None = None
+    # The time of the commit whose response_loss is owed: the loss ends the
+    # call with its commit, at once.
+    committed_at: int | None = None
     injected = False
     # Calls whose deferral is recorded as applied while only notes, transitions
     # and their own injections have been recorded since: a deferral is applied
     # only if a mark or an event of another call happened while it held its
-    # call, and it holds the call before the call ends.
+    # call. It holds the call after the call's last injection and before the
+    # call ends, so a mark between the call's injections is no witness, and the
+    # row cannot end before one.
     quiet: set[int] = set()
+    # The exposure of each call's deferrals: they wait together, once.
+    holds: dict[int, str | None] = {}
     # Outages (ADR 0030): the transitions the record owes next, in order, and
     # after transitions recorded before a call, how many there were.
     timed = plan.timed
@@ -173,6 +180,8 @@ def _attempts(row: Trial, plan: Experiment) -> tuple[bool, bool]:
     for event in row.events:
         if owed is not None and (event.kind, event.call) != ("inject", owed[0]):
             raise ValueError("A selected response_loss must follow its commit")
+        if owed is not None and timed and event.time != committed_at:
+            raise ValueError("A response_loss is recorded at the time of its commit")
         if strike and (event.kind, event.call) != ("inject", current):
             raise ValueError("A call into a domain that is down fails at once")
         strike = False
@@ -222,7 +231,9 @@ def _attempts(row: Trial, plan: Experiment) -> tuple[bool, bool]:
                 "A deferral recorded as applied needs a mark or another call's "
                 "event before its call ends"
             )
-        quiet &= {own}
+        # A mark while the current call still owes an injection came before
+        # that call's deferral began to wait.
+        quiet &= {own, current} if event.kind == "mark" and pending else {own}
         if event.kind == "mark":
             queue = schedule.marked(event.name)
             continue
@@ -267,7 +278,7 @@ def _attempts(row: Trial, plan: Experiment) -> tuple[bool, bool]:
             current = 0
             lost = schedule.lost(losses[event.call]) if event.kind == "commit" else None
             if lost is not None:
-                owed = (event.call, lost)
+                owed, committed_at = (event.call, lost), event.time
         else:
             index = integer(event.rule, 1, len(plan.faults)) - 1
             fault = plan.faults[index]
@@ -313,6 +324,11 @@ def _attempts(row: Trial, plan: Experiment) -> tuple[bool, bool]:
                     schedule.clock = start
             if fault.kind == "defer":
                 deferred.add(source.seq)
+                if holds.setdefault(source.seq, event.exposure) != event.exposure:
+                    raise ValueError(
+                        "The deferrals of a call wait together, so they record one "
+                        "exposure"
+                    )
                 if event.exposure == "applied":
                     quiet.add(source.seq)
             if event.stop:
@@ -322,6 +338,16 @@ def _attempts(row: Trial, plan: Experiment) -> tuple[bool, bool]:
                     current = 0
             # A custom handler may wait on the clock inside the operation.
             still = bool(pending) and fault.kind in _EXPOSURES
+    if quiet:
+        raise ValueError(
+            "A deferral recorded as applied needs a mark or another call's event "
+            "after its call's injections"
+        )
+    # A delay past the clock's limit stops the arm at once.
+    if floor is not None and floor > CLOCK_LIMIT and row.issues != ("aborted",):
+        raise ValueError(
+            "A delay past the clock's limit ends its arm as Aborted at the delay"
+        )
     return injected, bool(pending) or owed is not None or bool(queue) or bool(before)
 
 
@@ -731,7 +757,10 @@ def _read_document(document: dict[str, object], controls: bool = False) -> Run:
         ]
         if profiled is not None and any(
             (e.kind == "call" and e.name not in profiled.operations)
-            or (e.kind == "commit" and profiled.operations.get(e.name) != "write")
+            or (
+                e.kind in ("commit", "unknown")
+                and profiled.operations.get(e.name) != "write"
+            )
             for e in events
         ):
             raise ValueError("The row calls an operation outside its profile")
@@ -1197,9 +1226,10 @@ def _read_exploration(document: dict[str, object]) -> Exploration:
     for call in calls:
         if capabilities.setdefault(call.operation, call.capability) != call.capability:
             raise ValueError("An operation has one capability")
-    # The runtime refuses replace off a read and response_loss off a write, and
-    # only a write commits or leaves its effect unknown, so the faults and the
-    # evidence decide the capability of the operations they name.
+    # The runtime refuses replace off a read and response_loss off a write, a
+    # committed check names a write, and only a write commits or leaves its
+    # effect unknown, so the faults, the checks and the evidence decide the
+    # capability of the operations they name.
     observed = [
         *baseline,
         *(row for c in candidates for row in c.evidence),
@@ -1213,6 +1243,7 @@ def _read_exploration(document: dict[str, object]) -> Exploration:
         if e.kind in ("commit", "unknown")
     }
     writes |= {f.operation for f in named_faults if f.kind == "response_loss"}
+    writes |= {str(c.operation) for c in plan.checks if c.kind == "committed"}
     reads = {f.operation for f in named_faults if f.kind == "replace"}
     for call in calls:
         known = (

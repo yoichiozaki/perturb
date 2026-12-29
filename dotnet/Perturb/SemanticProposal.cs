@@ -59,8 +59,8 @@ internal static class SemanticProposal
                     return new(null, "unobserved", wire[3], wire[2]);
             }
             int seen = wire[^1];
-            if (wire.Any(i => At(i).Anchor != (control is null ? 1 : 2)) ||
-                dispatches.Concat(postings).Concat(histories).Concat(resolutions).Any(i => i < seen))
+            // Where the wire facts bind is the evaluator's to check: it sees the events (Semantic.Decide).
+            if (dispatches.Concat(postings).Concat(histories).Concat(resolutions).Any(i => i < seen))
                 return new(control is null ? false : null, "unlinked", seen);
             return new(true, "ok", seen, control is null ? 0 : wire[2]);
         }

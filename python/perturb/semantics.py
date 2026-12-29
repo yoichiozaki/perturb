@@ -212,6 +212,8 @@ def _decide(
             ]:
                 raise ValueError("Posting history contradicts commit receipts")
     decisions = spec.judge(case, facts, control)
+    if profile == "proposal.v1":
+        decisions = _proposal(facts, control, events, delivery, decisions)
     if profile == "refund.v1":
         available = [
             f.anchor for f in facts if f.role == "available" and f.subject == 1
@@ -242,6 +244,41 @@ def _decide(
                 *decisions[posting + 1 :],
             )
     return decisions
+
+
+_PROPOSAL_WIRE = ("selected", "before", "after", "no-target", "non-success", "proposed")
+
+
+def _proposal(
+    facts: _Facts,
+    control: _Facts | None,
+    events: tuple[Event, ...],
+    delivery: int | None,
+    decisions: tuple[Decision, ...],
+) -> tuple[Decision, ...]:
+    """Bind the proposal's facts to the events: what the model proposed to the
+    first model call (in a treatment, to its swap), and the dispatch to before
+    the post call that committed. A note is no operation, so a note before the
+    model call moves the call, not the facts' meaning."""
+    exposure, dispatch, posting, disposition = decisions
+    if exposure.passed and any(
+        f.anchor != delivery for f in facts if f.role in _PROPOSAL_WIRE
+    ):
+        exposure = Decision(
+            False if control is None else None, "unlinked", exposure.fact
+        )
+    dispatches = [i for i, f in enumerate(facts, 1) if f.role == "dispatched"]
+    postings = [i for i, f in enumerate(facts, 1) if f.role == "posted"]
+    commits = [e for e in events if e.kind == "commit" and e.name == "post"]
+    if posting.passed and dispatches and len(commits) == 1:
+        owner = commits[0].call or max(
+            e.seq
+            for e in events
+            if e.kind == "call" and e.name == "post" and e.seq < commits[0].seq
+        )
+        if facts[dispatches[0] - 1].anchor >= owner:
+            posting = Decision(False, "order", postings[0], dispatches[0])
+    return exposure, dispatch, posting, disposition
 
 
 def _slot(trial: int, arm: str, i: int) -> int:

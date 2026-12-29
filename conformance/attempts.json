@@ -5848,6 +5848,508 @@
         "verdict": "passed",
         "manifest": {}
       }
+    },
+    {
+      "name": "deferral-applied-with-nothing-after",
+      "valid": false,
+      "reason": "A sole call outside a gather recorded its deferral as applied and nothing followed: a deferral is applied only when a mark or another call's event is recorded while it waits, so the row cannot end before one.",
+      "record": {
+        "apiVersion": "perturb.dev/v3alpha1",
+        "name": "attempts",
+        "target": "ledger",
+        "variant": "custom",
+        "results": [
+          {
+            "trial": 1,
+            "arm": "control",
+            "outcome": "Passed",
+            "issues": [],
+            "metrics": {
+              "postings": 0,
+              "first": 0
+            },
+            "events": [
+              {
+                "seq": 1,
+                "kind": "call",
+                "name": "post",
+                "agent": "worker",
+                "rule": 0
+              }
+            ]
+          },
+          {
+            "trial": 1,
+            "arm": "treatment",
+            "outcome": "Passed",
+            "issues": [],
+            "metrics": {
+              "postings": 0,
+              "first": 0
+            },
+            "events": [
+              {
+                "seq": 1,
+                "kind": "call",
+                "name": "post",
+                "agent": "worker",
+                "rule": 0
+              },
+              {
+                "seq": 2,
+                "kind": "inject",
+                "name": "defer",
+                "agent": "worker",
+                "rule": 1,
+                "call": 1,
+                "stop": false,
+                "exposure": "applied"
+              }
+            ]
+          }
+        ],
+        "design": {
+          "name": "attempts",
+          "target": "ledger",
+          "hypothesis": "redacted",
+          "faults": [
+            {
+              "operation": "post",
+              "kind": "defer",
+              "agent": "worker",
+              "chance": 10000,
+              "start": 1,
+              "end": 256,
+              "limit": 1
+            }
+          ],
+          "checks": [
+            {
+              "kind": "max",
+              "metric": "postings",
+              "limit": 2
+            }
+          ],
+          "trials": 1,
+          "seed": 0,
+          "max_calls": 64,
+          "deadline_ms": 300000,
+          "apiVersion": "perturb.dev/v3alpha1"
+        },
+        "verdict": "passed",
+        "manifest": {}
+      }
+    },
+    {
+      "name": "deferral-witnessed-before-its-last-injection",
+      "valid": false,
+      "reason": "The only mark came between the first call's injections, before its deferral began to wait, so the deferral changed nothing; the call committed with nothing recorded while it waited.",
+      "record": {
+        "apiVersion": "perturb.dev/v3alpha1",
+        "name": "attempts",
+        "target": "ledger",
+        "variant": "custom",
+        "results": [
+          {
+            "trial": 1,
+            "arm": "control",
+            "outcome": "Passed",
+            "issues": [],
+            "metrics": {
+              "postings": 1,
+              "first": 0
+            },
+            "events": [
+              {
+                "seq": 1,
+                "kind": "call",
+                "name": "post",
+                "agent": "worker",
+                "rule": 0,
+                "gather": true
+              },
+              {
+                "seq": 2,
+                "kind": "commit",
+                "name": "post",
+                "agent": "worker",
+                "rule": 0,
+                "call": 1
+              }
+            ]
+          },
+          {
+            "trial": 1,
+            "arm": "treatment",
+            "outcome": "Not Exercised",
+            "issues": [
+              "unexposed-2"
+            ],
+            "metrics": {
+              "postings": 1,
+              "first": 0
+            },
+            "events": [
+              {
+                "seq": 1,
+                "kind": "call",
+                "name": "post",
+                "agent": "worker",
+                "rule": 0,
+                "gather": true
+              },
+              {
+                "seq": 2,
+                "kind": "inject",
+                "name": "defer",
+                "agent": "worker",
+                "rule": 1,
+                "call": 1,
+                "stop": false,
+                "exposure": "applied"
+              },
+              {
+                "seq": 3,
+                "kind": "inject",
+                "name": "throttle",
+                "agent": "worker",
+                "rule": 2,
+                "call": 1,
+                "stop": false,
+                "exposure": "unknown"
+              },
+              {
+                "seq": 4,
+                "kind": "mark",
+                "name": "throttled",
+                "agent": "agent",
+                "rule": 0
+              },
+              {
+                "seq": 5,
+                "kind": "inject",
+                "name": "delay",
+                "agent": "worker",
+                "rule": 3,
+                "call": 1,
+                "stop": false,
+                "exposure": "applied"
+              },
+              {
+                "seq": 6,
+                "kind": "commit",
+                "name": "post",
+                "agent": "worker",
+                "rule": 0,
+                "call": 1
+              }
+            ]
+          }
+        ],
+        "design": {
+          "name": "attempts",
+          "target": "ledger",
+          "hypothesis": "redacted",
+          "faults": [
+            {
+              "operation": "post",
+              "kind": "defer",
+              "agent": "worker",
+              "invocation": 1,
+              "chance": 10000,
+              "start": 1,
+              "end": 256,
+              "limit": 1
+            },
+            {
+              "operation": "post",
+              "kind": "throttle",
+              "invocation": 1,
+              "chance": 10000,
+              "start": 1,
+              "end": 256,
+              "limit": 1
+            },
+            {
+              "operation": "post",
+              "kind": "delay",
+              "invocation": 1,
+              "chance": 10000,
+              "start": 1,
+              "end": 256,
+              "limit": 1,
+              "ms": 1
+            }
+          ],
+          "checks": [
+            {
+              "kind": "max",
+              "metric": "postings",
+              "limit": 2
+            }
+          ],
+          "trials": 1,
+          "seed": 0,
+          "max_calls": 64,
+          "deadline_ms": 300000,
+          "apiVersion": "perturb.dev/v3alpha1"
+        },
+        "verdict": "incomplete",
+        "manifest": {}
+      }
+    },
+    {
+      "name": "deferrals-of-one-call-record-two-exposures",
+      "valid": false,
+      "reason": "The two deferrals of the first call wait together, once, so they cannot record different exposures.",
+      "record": {
+        "apiVersion": "perturb.dev/v3alpha1",
+        "name": "attempts",
+        "target": "ledger",
+        "variant": "custom",
+        "results": [
+          {
+            "trial": 1,
+            "arm": "control",
+            "outcome": "Passed",
+            "issues": [],
+            "metrics": {
+              "postings": 2,
+              "first": 0
+            },
+            "events": [
+              {
+                "seq": 1,
+                "kind": "call",
+                "name": "post",
+                "agent": "worker",
+                "rule": 0,
+                "gather": true
+              },
+              {
+                "seq": 2,
+                "kind": "commit",
+                "name": "post",
+                "agent": "worker",
+                "rule": 0,
+                "call": 1
+              },
+              {
+                "seq": 3,
+                "kind": "call",
+                "name": "post",
+                "agent": "worker",
+                "rule": 0,
+                "gather": true
+              },
+              {
+                "seq": 4,
+                "kind": "commit",
+                "name": "post",
+                "agent": "worker",
+                "rule": 0,
+                "call": 3
+              }
+            ]
+          },
+          {
+            "trial": 1,
+            "arm": "treatment",
+            "outcome": "Not Exercised",
+            "issues": [
+              "unexposed-2"
+            ],
+            "metrics": {
+              "postings": 2,
+              "first": 0
+            },
+            "events": [
+              {
+                "seq": 1,
+                "kind": "call",
+                "name": "post",
+                "agent": "worker",
+                "rule": 0,
+                "gather": true
+              },
+              {
+                "seq": 2,
+                "kind": "inject",
+                "name": "defer",
+                "agent": "worker",
+                "rule": 1,
+                "call": 1,
+                "stop": false,
+                "exposure": "applied"
+              },
+              {
+                "seq": 3,
+                "kind": "inject",
+                "name": "defer",
+                "agent": "worker",
+                "rule": 2,
+                "call": 1,
+                "stop": false,
+                "exposure": "ineffective"
+              },
+              {
+                "seq": 4,
+                "kind": "call",
+                "name": "post",
+                "agent": "worker",
+                "rule": 0,
+                "gather": true
+              },
+              {
+                "seq": 5,
+                "kind": "commit",
+                "name": "post",
+                "agent": "worker",
+                "rule": 0,
+                "call": 4
+              },
+              {
+                "seq": 6,
+                "kind": "commit",
+                "name": "post",
+                "agent": "worker",
+                "rule": 0,
+                "call": 1
+              }
+            ]
+          }
+        ],
+        "design": {
+          "name": "attempts",
+          "target": "ledger",
+          "hypothesis": "redacted",
+          "faults": [
+            {
+              "operation": "post",
+              "kind": "defer",
+              "agent": "worker",
+              "invocation": 1,
+              "chance": 10000,
+              "start": 1,
+              "end": 256,
+              "limit": 1
+            },
+            {
+              "operation": "post",
+              "kind": "defer",
+              "agent": "worker",
+              "invocation": 1,
+              "chance": 10000,
+              "start": 1,
+              "end": 256,
+              "limit": 1
+            }
+          ],
+          "checks": [
+            {
+              "kind": "max",
+              "metric": "postings",
+              "limit": 2
+            }
+          ],
+          "trials": 1,
+          "seed": 0,
+          "max_calls": 64,
+          "deadline_ms": 300000,
+          "apiVersion": "perturb.dev/v3alpha1"
+        },
+        "verdict": "incomplete",
+        "manifest": {}
+      }
+    },
+    {
+      "name": "read-checked-as-a-write",
+      "valid": false,
+      "reason": "The design replaces status, which needs a read, and checks the commits of status, which needs a write: no host registers one operation as both.",
+      "record": {
+        "apiVersion": "perturb.dev/v3alpha1",
+        "name": "attempts",
+        "target": "status",
+        "variant": "custom",
+        "results": [
+          {
+            "trial": 1,
+            "arm": "control",
+            "outcome": "Passed",
+            "issues": [],
+            "metrics": {
+              "bad": 0
+            },
+            "events": [
+              {
+                "seq": 1,
+                "kind": "call",
+                "name": "status",
+                "agent": "agent",
+                "rule": 0
+              }
+            ]
+          },
+          {
+            "trial": 1,
+            "arm": "treatment",
+            "outcome": "Passed",
+            "issues": [],
+            "metrics": {
+              "bad": 0
+            },
+            "events": [
+              {
+                "seq": 1,
+                "kind": "call",
+                "name": "status",
+                "agent": "agent",
+                "rule": 0
+              },
+              {
+                "seq": 2,
+                "kind": "inject",
+                "name": "replace",
+                "agent": "agent",
+                "rule": 1,
+                "call": 1,
+                "stop": true,
+                "exposure": "applied"
+              }
+            ]
+          }
+        ],
+        "design": {
+          "name": "attempts",
+          "target": "status",
+          "hypothesis": "redacted",
+          "faults": [
+            {
+              "operation": "status",
+              "kind": "replace",
+              "chance": 10000,
+              "start": 1,
+              "end": 256,
+              "limit": 1,
+              "value": "stale"
+            }
+          ],
+          "checks": [
+            {
+              "kind": "committed",
+              "operation": "status",
+              "metric": "bad"
+            }
+          ],
+          "trials": 1,
+          "seed": 0,
+          "max_calls": 64,
+          "deadline_ms": 300000,
+          "apiVersion": "perturb.dev/v3alpha1"
+        },
+        "verdict": "passed",
+        "manifest": {}
+      }
     }
   ]
 }

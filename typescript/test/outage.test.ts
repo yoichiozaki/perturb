@@ -209,6 +209,58 @@ describe("outage.json", () => {
     });
   }
 
+  const CLOCK = VECTORS["clock"] as Json;
+  const clockRuns = new Map<string, Promise<Json>>();
+  const clockRun = (name: string): Promise<Json> => {
+    let found = clockRuns.get(name);
+    if (found === undefined) {
+      const c = (CLOCK["runs"] as Json[]).find((r) => r["name"] === name) as Json;
+      const plan = Experiment.parse({ ...(CLOCK["definition"] as Json), ...(c["changes"] as Json) });
+      const script = c["script"] as [string, string | number][];
+      const host: Scenario = async (s) => {
+        let calls = 0;
+        for (const [step, argument] of script) {
+          if (step === "sleep") {
+            await s.clock.sleep(argument as number);
+            continue;
+          }
+          calls += 1;
+          try {
+            if (step === "call") await s.call(argument as string, async () => "ok");
+            else await s.write(argument as string, async () => new Receipt(true, true));
+          } catch (error) {
+            injected(error);
+          }
+        }
+        return { calls };
+      };
+      found = run(plan, host, {
+        target: plan.target,
+        operations: CLOCK["operations"] as Record<string, "read" | "write" | "call">,
+      }).then((result) => plain(result.document()));
+      clockRuns.set(name, found);
+    }
+    return found;
+  };
+
+  for (const c of CLOCK["runs"] as Json[]) {
+    test(`clock ${c["name"] as string}`, async () => {
+      // A delay that reaches the limit, and a release due at it, are recorded;
+      // one past it aborts the arm at the delay; a response_loss keeps its
+      // commit's time even when time passes afterwards (#61).
+      const document = await clockRun(c["name"] as string);
+      assert.deepEqual([document["verdict"], document["results"]], [c["verdict"], c["results"]]);
+      assert.equal(readDocument(plain(document)).verdict, c["verdict"]);
+    });
+  }
+
+  for (const c of CLOCK["forgeries"] as Json[]) {
+    test(`clock forgery ${c["name"] as string}`, async () => {
+      const document = edit(plain(await clockRun(c["run"] as string)), c["edits"] as Json[]);
+      assert.throws(() => readDocument(document), ValidationError, `accepted ${c["name"] as string}`);
+    });
+  }
+
   test("entries are checked in the order they were written, as Python checks them", async () => {
     // JavaScript lists index-like keys first; the messages are Python's for these texts.
     const plan = JSON.stringify(definition({ domains: null })).replace(

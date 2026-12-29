@@ -435,8 +435,13 @@ public sealed class ProfileTests
         var c = Proposal["forgeries"]!.AsArray().Single(f => f!["name"]!.GetValue<string>() == name)!;
         var document = Edit(JsonNode.Parse((await ProposalRun(c["variant"]!.GetValue<string>())).ToJson())!,
             c["edits"]!.AsArray());
+        if (c["accepted"] is { } accepted)
+        {
+            Assert.Equal(accepted["verdict"]!.GetValue<string>(), Read(document.ToJsonString()).Verdict);
+            return;
+        }
         var refused = Assert.Throws<FormatException>(() => Read(document.ToJsonString()));
-        Assert.Contains("delivered at the profile's first call", refused.Message, StringComparison.Ordinal);
+        Assert.Contains(c["refusal"]!.GetValue<string>(), refused.Message, StringComparison.Ordinal);
     }
 
     [Fact]

@@ -174,6 +174,77 @@ public sealed class OutageTests
         Assert.Throws<FormatException>(() => Run.Parse(Encoding.UTF8.GetBytes(document.ToJsonString())));
     }
 
+    private static readonly JsonNode Clock = Vectors["clock"]!;
+    public static TheoryData<string> ClockRuns() => [.. Clock["runs"]!.AsArray().Select(c => c!["name"]!.GetValue<string>())];
+    public static TheoryData<string> ClockForgeries() =>
+        [.. Clock["forgeries"]!.AsArray().Select(c => c!["name"]!.GetValue<string>())];
+
+    private static async Task<JsonNode> ClockRunAsync(string name)
+    {
+        var c = Clock["runs"]!.AsArray().Single(r => r!["name"]!.GetValue<string>() == name)!;
+        var definition = Clock["definition"]!.DeepClone().AsObject();
+        foreach (var (key, value) in c["changes"]!.AsObject()) definition[key] = value!.DeepClone();
+        var script = c["script"]!.AsArray().Select(s => (Step: s![0]!.GetValue<string>(), Argument: s[1]!)).ToArray();
+        var registry = new ScenarioRegistry();
+        registry.Register("clock", Clock["operations"]!.AsObject().ToDictionary(
+            o => o.Key, o => Enum.Parse<OperationKind>(o.Value!.GetValue<string>(), ignoreCase: true)), _ => new Lambda(async (t, _) =>
+        {
+            int calls = 0;
+            foreach (var (step, argument) in script)
+            {
+                if (step == "sleep")
+                {
+                    await t.Clock.SleepAsync(argument.GetValue<int>());
+                    continue;
+                }
+                calls++;
+                try
+                {
+                    if (step == "call") await t.CallAsync(argument.GetValue<string>(), _ => Task.FromResult("ok"));
+                    else await t.WriteAsync(argument.GetValue<string>(), _ => Task.FromResult(new Receipt<bool>(true, true)));
+                }
+                catch (InjectedFault)
+                {
+                }
+            }
+            return Metrics(("calls", calls));
+        }));
+        var runner = new Runner(registry);
+        return JsonNode.Parse((await runner.RunAsync(runner.Parse(definition.ToJsonString()), "custom")).ToJson())!;
+    }
+
+    [Theory]
+    [MemberData(nameof(ClockRuns))]
+    public async Task TheClockStopsAtItsLimit(string name)
+    {
+        // A delay that reaches the limit, and a release due at it, are recorded; one past it aborts the arm at the delay;
+        // a response_loss keeps its commit's time even when time passes afterwards (#61).
+        var c = Clock["runs"]!.AsArray().Single(r => r!["name"]!.GetValue<string>() == name)!;
+        var document = await ClockRunAsync(name);
+        Assert.Equal(c["verdict"]!.GetValue<string>(), document["verdict"]!.GetValue<string>());
+        Assert.True(JsonNode.DeepEquals(c["results"], document["results"]), document["results"]!.ToJsonString());
+        Assert.Equal(c["verdict"]!.GetValue<string>(), Run.Parse(Encoding.UTF8.GetBytes(document.ToJsonString())).Verdict);
+    }
+
+    [Theory]
+    [MemberData(nameof(ClockForgeries))]
+    public async Task ClockForgeryVectors(string name)
+    {
+        var c = Clock["forgeries"]!.AsArray().Single(r => r!["name"]!.GetValue<string>() == name)!;
+        var document = await ClockRunAsync(c["run"]!.GetValue<string>());
+        foreach (var edit in c["edits"]!.AsArray())
+        {
+            var path = edit!["path"]!.AsArray().ToArray();
+            JsonNode node = document;
+            foreach (var key in path[..^1])
+                node = key!.GetValueKind() == JsonValueKind.Number ? node[key.GetValue<int>()]! : node[key.GetValue<string>()]!;
+            var last = path[^1]!;
+            if (last.GetValueKind() == JsonValueKind.Number) node[last.GetValue<int>()] = edit["value"]?.DeepClone();
+            else node[last.GetValue<string>()] = edit["value"]?.DeepClone();
+        }
+        Assert.Throws<FormatException>(() => Run.Parse(Encoding.UTF8.GetBytes(document.ToJsonString())));
+    }
+
     private sealed class Lambda(Func<Trial, CancellationToken, Task<IReadOnlyDictionary<string, int>>> body) : IScenario
     {
         public Task<IReadOnlyDictionary<string, int>> ExecuteAsync(Trial trial, CancellationToken cancellationToken) =>

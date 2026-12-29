@@ -225,6 +225,18 @@ Public API changes, none released: C# `SearchSide` gains `Depth` and `Budget` af
 
 The canonical definition lists `domains` in the ordinal order of their names, whatever order a definition gives them ([#56](https://github.com/yoichiozaki/perturb/issues/56)). A `perturb.dev/v3alpha1` record or `explore.json` of a definition whose domains were not in that order now lists them sorted, and `Experiment.domains` (`Domains` in C#) holds them in that order. Every reader already accepted either order, so records written before this change still verify. `compare` and `pool` in Python and TypeScript, and `compare-search` in TypeScript, now accept two records whose definitions differ only in the order of their domains, as C# did; another member list or another order of the faults is still refused. The public API does not change.
 
+### Records no runtime writes (unreleased)
+
+The readers refuse more `perturb.dev/v3alpha1` records that no runtime writes ([#61](https://github.com/yoichiozaki/perturb/issues/61)). Runs, definitions that run, and the records the SDKs write do not change, and `v1` records read as before. What changes:
+
+- **Deferrals.** A deferral recorded `applied` needs a mark or another call's event after its call's last injection, even when the row ends there, and a call's deferrals record one exposure.
+- **Time.** In a timed record, a `response_loss` has its commit's time, and a delay past 86,400,000 ms ends its arm as Aborted.
+- **Profiles.** A profile row refuses an `unknown` event of an operation that is not a write.
+- **Definitions.** A `committed` check makes its operation a write, so a definition with a `replace` rule on that operation is refused when parsed. The refusal for `replace` with `response_loss` on one operation now reads `Operation 'x' cannot be both a read (replace) and a write (response_loss or committed)` in all three SDKs; it read `cannot use both replace (read) and response_loss (write)`.
+- **Proposals.** The `proposal.v1` evaluator binds the proposal's facts to the events, not to fixed anchors. A run with a note before the first `model` call now passes the `exposure` check, where it decided `unlinked`. A record that an earlier runtime wrote with that `unlinked` decision is refused, because its decisions differ from the ones the reader computes: run it again. A record whose wire facts are not anchored at the first `model` call (or its swap), or whose dispatch is anchored at or after the `post` call that committed, now decides `unlinked` or `order` and is refused if it recorded `ok`.
+
+The public API does not change.
+
 ### A harness reproduces what it states (unreleased)
 
 An attached harness runs a saved finding again only when the definition judges each of its rules as the harness states it ([ADR 0047](adr/0047-reproduce-what-is-stated.md), [#59](https://github.com/yoichiozaki/perturb/issues/59)). What changes for a test that uses it:
@@ -245,6 +257,7 @@ The Python, C# and TypeScript command lines read arguments by one grammar, argpa
 - **Printed lines.** The C# command line prints its statistics and comparisons with `json.dumps`'s spacing, as the other two do. Written to a pipe or a file, Python and .NET write UTF-8 on every system; on Windows they wrote the locale's or the console's code page.
 
 Public API: C# `Run.ToJson()` now writes the record in the Python SDK's form, and the `ToJson()` of `Statistics`, `Pool` and `Comparison` writes Python's floats. No signature changes. Records and their schemas do not change.
+
 ### Output folders claimed before any work (unreleased)
 
 Every writer and command line claims its output folder before it works ([ADR 0045](adr/0045-output-folders.md), [#57](https://github.com/yoichiozaki/perturb/issues/57)). `run`, `report`, `compare`, `pool`, `explore`, `compare-search`, `semantic run` and `semantic explore` now refuse a folder that holds another command's evidence after checking their arguments and before reading their input or running an arm, and exit 2 with the folder untouched; `explore` and `run` used to run every arm first and then refuse it. `run --dry-run` claims nothing. What changes for a folder you reuse:
