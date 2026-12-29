@@ -16,7 +16,7 @@ import {
   label,
   type Capability,
   type Check,
-  type Experiment,
+  Experiment,
   type Fault,
   type JsonObject,
   type Outcome,
@@ -1805,7 +1805,7 @@ export async function run(plan: Experiment, scenario: Scenario, options: RunOpti
 
 /** @internal run; with facts, also appends the facts of each row's calls. */
 export async function runArms(
-  plan: Experiment,
+  given: Experiment,
   scenario: Scenario,
   options: RunOptions,
   facts: ReadonlyMap<number, Facts>[] | null,
@@ -1813,11 +1813,15 @@ export async function runArms(
   const ops = toMap(options.operations, "operations");
   const overrides = toMap(options.interventions, "interventions");
   const judges = toMap(options.evaluators, "evaluators");
-  plan.validate(options.target, ops, {
-    custom: new Set(overrides.keys()),
+  const custom = new Set(overrides.keys());
+  given.validate(options.target, ops, {
+    custom,
     evaluators: new Set(judges.keys()),
     phases: new Map([...overrides].map(([kind, handler]) => [kind, phaseOf(handler)])),
   });
+  // Run the form a parsed definition has, whatever the caller built: a legacy definition records v1, and independent
+  // sampling with a tolerance states its default confidence.
+  const plan = Experiment.parse(given.definition(), { custom });
   const variant = label(options.variant ?? "custom");
   const provenance = { ...environment(), ...checkManifest(options.manifest ?? {}) };
   const stop = options.stop ?? ((): boolean => false);

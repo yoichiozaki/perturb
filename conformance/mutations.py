@@ -724,6 +724,11 @@ def check():
             '_DERIVED = ("comparison.json", "pool.json", "changes.json", "changes.xml")',
             '_DERIVED = ("comparison.json", "pool.json", "changes.xml")',
         ),
+        (
+            "engine.py",
+            "    plan = Experiment.parse(plan.definition(), custom=custom)\n",
+            "",
+        ),
         *(python for _, python, _ in SHARED),
     ]
     tests = [
@@ -2574,6 +2579,11 @@ TYPESCRIPT = [
         "fetch.ts",
         "Object.hasOwn(STATUS, kind) ? (STATUS[kind] as number) : 500",
         "(STATUS[kind] ?? 500)",
+    ),
+    (
+        "engine.ts",
+        "  const plan = Experiment.parse(given.definition(), { custom });",
+        "  const plan = given;",
     ),
     (
         "cli.ts",

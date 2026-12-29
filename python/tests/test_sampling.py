@@ -312,3 +312,43 @@ def test_the_schemas_describe_sampling():
         if records.is_valid(document):
             accepted.add(case["name"])
     assert accepted == CROSS_FIELD
+
+
+def test_a_definition_built_in_code_runs_in_its_parsed_form(tmp_path):
+    # Built without parse, independent sampling with a tolerance still states
+    # the default confidence, and a legacy definition records v1, so the run
+    # has a verdict and its record reads back.
+    from perturb.model import LEGACY, V3, Check, Fault
+
+    async def scenario(session):
+        session.note("checked")
+        try:
+            await session.call("op", lambda: asyncio.sleep(0))
+        except Exception:
+            pass
+        return {"m": 0}
+
+    faults, checks = (Fault("op", "fail"),), (Check("max", "m", 1),)
+    sampled = Experiment(
+        "t",
+        "tgt",
+        "hyp",
+        faults,
+        checks,
+        api_version=V3,
+        sampling="independent",
+        tolerance=500,
+    )
+    legacy = Experiment("t", "tgt", "hyp", faults, checks, api_version=LEGACY)
+    for plan, version, confidence in (
+        (sampled, V3, 9500),
+        (legacy, "perturb.dev/v1", None),
+    ):
+        result = asyncio.run(
+            run(plan, scenario, target="tgt", operations={"op": "call"})
+        )
+        assert (result.api_version, result.design.confidence) == (version, confidence)
+        assert result.verdict in ("passed", "incomplete")
+        path = tmp_path / "run.json"
+        path.write_text(json.dumps(result.document()), encoding="utf-8")
+        assert read_record(path) == result

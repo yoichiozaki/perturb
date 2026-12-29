@@ -73,6 +73,45 @@ test("a gather's members count before their first step, so tasks they spawn stay
   assert.equal(await outcome(255), "Aborted");
 });
 
+test("a definition built in code runs in its parsed form", async () => {
+  // Built without parse, independent sampling with a tolerance still states the default confidence, and a legacy
+  // definition records v1, so the run has a verdict and its record reads back.
+  const scenario = async (s: Session): Promise<{ [key: string]: number }> => {
+    s.note("checked");
+    try {
+      await s.read("lookup", async () => "value");
+    } catch (error) {
+      if (!(error instanceof Injected)) throw error;
+    }
+    return { m: 0 };
+  };
+  const base = plan({ checks: [{ kind: "max", metric: "m", limit: 1 }] });
+  const build = (apiVersion: string, sampling: "independent" | null, tolerance: number | null): Experiment =>
+    new Experiment(
+      base.name,
+      base.target,
+      base.hypothesis,
+      base.faults,
+      base.checks,
+      1,
+      0,
+      undefined,
+      undefined,
+      apiVersion,
+      sampling,
+      tolerance,
+    );
+  for (const [built, version, confidence] of [
+    [build("perturb.dev/v3alpha1", "independent", 500), "perturb.dev/v3alpha1", 9500],
+    [build("perturb.dev/v1alpha1", null, null), "perturb.dev/v1", null],
+  ] as const) {
+    const result = await run(built, scenario, { target: "probe", operations });
+    assert.deepStrictEqual([result.apiVersion, result.design.confidence], [version, confidence]);
+    assert.ok(["passed", "incomplete"].includes(result.verdict));
+    assert.equal(readDocument(result.document()).verdict, result.verdict);
+  }
+});
+
 test("a resilient scenario passes and its record reads back", async () => {
   const result = await run(plan(), resilient, { target: "probe", operations });
   assert.equal(result.verdict, "passed");

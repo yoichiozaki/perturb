@@ -1609,13 +1609,18 @@ async def _run(
     ops = dict(operations)
     overrides = dict(interventions or {})
     judges = dict(evaluators or {})
+    custom = frozenset(overrides)
     plan.validate(
         target,
         ops,
-        custom=frozenset(overrides),
+        custom=custom,
         evaluators=frozenset(judges),
         phases={kind: phase_of(handler) for kind, handler in overrides.items()},
     )
+    # Run the form a parsed definition has, whatever the caller built: a legacy
+    # definition records v1, and independent sampling with a tolerance states
+    # its default confidence.
+    plan = Experiment.parse(plan.definition(), custom=custom)
     label(variant)
     provenance = {**_environment(), **check_manifest(manifest or {})}
     rows: list[Trial] = []
