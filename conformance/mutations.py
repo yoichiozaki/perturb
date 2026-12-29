@@ -167,10 +167,11 @@ SHARED = [
 
 
 def _oracle_tests():
-    """The C# tests check_dotnet selects: 651 written by hand (5 of them
+    """The C# tests check_dotnet selects: 660 written by hand (5 of them
     A2AWireTests, 5 McpWireTests, 33 HarnessTests, 13 SearchComparisonTests
-    and 2 EscapeTests) or read from the other vector files, plus A2AWireTests'
-    case per A2A request, McpWireTests' case per MCP request, and ScriptTests'
+    and 2 EscapeTests) or read from the other vector files (including 9
+    SimLedgerTests), plus A2AWireTests' case per A2A request, McpWireTests'
+    case per MCP request, and ScriptTests'
     record per case, refusal per forgery and refund golden trace. dotnet test
     --list-tests shows a theory whose rows xUnit cannot serialize as one test,
     so count the rows of a trx file instead."""
@@ -178,7 +179,7 @@ def _oracle_tests():
     a2a = json.loads((ROOT / "conformance/a2a-wire.json").read_bytes())["cases"]
     mcp = json.loads((ROOT / "conformance/mcp-wire.json").read_bytes())["cases"]
     return (
-        651
+        660
         + len(a2a)
         + len(mcp)
         + len(cases)
@@ -973,12 +974,35 @@ def check():
             "return tuple(sorted(domains, key=lambda d: d.name))",
             "return tuple(domains)",
         ),
+        # SimLedger: replay, payload, revision, lag and key expiry (#92).
+        (
+            "sim.py",
+            "Receipt(existing, committed=False)",
+            "Receipt(existing, committed=True)",
+        ),
+        (
+            "sim.py",
+            "existing.subject, existing.amount, existing.actor",
+            "existing.subject, existing.amount, actor",
+        ),
+        (
+            "sim.py",
+            "expected_revision != self._revision",
+            "expected_revision != self._revision and key is None",
+        ),
+        ("sim.py", "session.clock.now - self._lag_ms", "session.clock.now"),
+        (
+            "sim.py",
+            "now - entry.committed_at < self._key_ttl_ms",
+            "now - entry.committed_at <= self._key_ttl_ms",
+        ),
         *(python for _, python, _ in SHARED),
     ]
     tests = [
         str(ROOT / "python/tests" / f"test_{name}.py")
         for name in (
             "refund",
+            "sim",
             "semantic_policy",
             "semantic_authority",
             "attempts",
@@ -3008,6 +3032,28 @@ def check_dotnet():
             "return domains.OrderBy(d => d.Name, StringComparer.Ordinal).ToList().AsReadOnly();",
             "return domains.AsReadOnly();",
         ),
+        # SimLedger: replay, payload, revision, lag and key expiry (#92).
+        (
+            "SimLedger.cs",
+            "new Receipt<Entry>(existing, false)",
+            "new Receipt<Entry>(existing, true)",
+        ),
+        (
+            "SimLedger.cs",
+            "existing.Subject, existing.Amount, existing.Actor",
+            "existing.Subject, existing.Amount, actor",
+        ),
+        (
+            "SimLedger.cs",
+            "expectedRevision != Revision",
+            "expectedRevision != Revision && key is null",
+        ),
+        ("SimLedger.cs", "trial.Clock.Now - lagMs", "trial.Clock.Now"),
+        (
+            "SimLedger.cs",
+            "trial.Clock.Now - entry.CommittedAt < keyTtlMs",
+            "trial.Clock.Now - entry.CommittedAt <= keyTtlMs",
+        ),
         *(dotnet for _, _, dotnet in SHARED),
     ]
 
@@ -3043,6 +3089,7 @@ def check_dotnet():
                 "conformance/phases.json",
                 "conformance/boundary.json",
                 "conformance/facts.json",
+                "conformance/sim-ledger.json",
                 "conformance/sampling.json",
                 "conformance/outage.json",
                 "experiments/domains/reconcile.json",
@@ -3083,7 +3130,7 @@ def check_dotnet():
                         "-c",
                         "Release",
                         "--filter",
-                        "FullyQualifiedName~RefundReconcilesAnActualLostAcknowledgement|FullyQualifiedName~WrongPredicateFailsOnlySupportAndQueueDriftFailsOnlyPair|FullyQualifiedName~GlobalApprovalAndOnePostingCannotDistinguishWrongSubject|FullyQualifiedName~AttemptTests|FullyQualifiedName~PhaseTests|FullyQualifiedName~PortTests|FullyQualifiedName~BoundaryTests|FullyQualifiedName~FactsTests|FullyQualifiedName~SamplingTests|FullyQualifiedName~OutageTests|FullyQualifiedName~ProfileTests|FullyQualifiedName~StatisticsTests|FullyQualifiedName~ScriptTests|FullyQualifiedName~A2AWireTests|FullyQualifiedName~McpWireTests|FullyQualifiedName~Perturb.Tests.HarnessTests|FullyQualifiedName~SearchComparisonTests|FullyQualifiedName~EscapeTests|FullyQualifiedName~LatchedTests|FullyQualifiedName~CancellationTests",
+                        "FullyQualifiedName~RefundReconcilesAnActualLostAcknowledgement|FullyQualifiedName~WrongPredicateFailsOnlySupportAndQueueDriftFailsOnlyPair|FullyQualifiedName~GlobalApprovalAndOnePostingCannotDistinguishWrongSubject|FullyQualifiedName~AttemptTests|FullyQualifiedName~PhaseTests|FullyQualifiedName~PortTests|FullyQualifiedName~BoundaryTests|FullyQualifiedName~FactsTests|FullyQualifiedName~SimLedgerTests|FullyQualifiedName~SamplingTests|FullyQualifiedName~OutageTests|FullyQualifiedName~ProfileTests|FullyQualifiedName~StatisticsTests|FullyQualifiedName~ScriptTests|FullyQualifiedName~A2AWireTests|FullyQualifiedName~McpWireTests|FullyQualifiedName~Perturb.Tests.HarnessTests|FullyQualifiedName~SearchComparisonTests|FullyQualifiedName~EscapeTests|FullyQualifiedName~LatchedTests|FullyQualifiedName~CancellationTests",
                         "--logger",
                         "trx;LogFileName=oracle.trx",
                         "--results-directory",
@@ -5814,6 +5861,24 @@ TYPESCRIPT = [
         "return declared.sort((a, b) => (a.name < b.name ? -1 : a.name > b.name ? 1 : 0));",
         "return declared;",
     ),
+    # SimLedger: replay, payload, revision, lag and key expiry (#92).
+    ("sim.ts", "new Receipt(existing, false)", "new Receipt(existing, true)"),
+    ("sim.ts", " || existing.actor !== actor", ""),
+    (
+        "sim.ts",
+        "expectedRevision !== this.current",
+        "expectedRevision !== this.current && key === null",
+    ),
+    (
+        "sim.ts",
+        "this.session.clock.now - this.lagMs",
+        "this.session.clock.now - this.lagMs * 0",
+    ),
+    (
+        "sim.ts",
+        "this.session.clock.now - entry.committedAt < this.keyTtlMs",
+        "this.session.clock.now - entry.committedAt <= this.keyTtlMs",
+    ),
 ]
 
 
@@ -5850,6 +5915,7 @@ def check_typescript():
         "semantic_authority.ts": ("envelope",),
         "semantic_policy.ts": ("envelope",),
         "semantics.ts": ("profiles", "facts"),
+        "sim.ts": ("sim",),
         "targets.ts": ("targets",),
     }
 

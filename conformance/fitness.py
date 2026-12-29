@@ -297,6 +297,7 @@ TS_LAYERS = {
     "model": set(),
     "obligations": {"model"},
     "engine": {"model", "obligations"},
+    "sim": {"model", "engine", "obligations"},
     "exploration": {"model", "engine", "obligations"},
     "reader": {"model", "engine", "obligations", "exploration"},
     "semantic_refund": TS_PROFILE,
@@ -339,6 +340,7 @@ TS_LAYERS = {
         "report",
         "targets",
         "semantics",
+        "sim",
     },
 }
 # The only packages the TypeScript engine has, all to build and test it: the
@@ -501,6 +503,7 @@ def ts_surface(names: list[str]) -> dict[str, list[str]]:
         "model",
         "obligations",
         "engine",
+        "sim",
         "exploration",
         "reader",
         "report",

@@ -703,6 +703,53 @@ perturb replay out/run.json
 
 Wait inside an operation or from the scenario's own task: a wait outside an operation from a gather member or a spawned task, or while one can still run, ends the arm as Infrastructure Error, because the times in the record would then depend on scheduling. The arm's deadline stays on the real clock, and nothing reports virtual time as latency. A domain that names an unregistered operation is refused before any arm runs. Exploration places no outages, but keeps the declared domains, so its candidates run in virtual time.
 
+### SimLedger and ReplicaView
+
+A dictionary answers a status read with the write that just lost its reply. A replica may not have caught up. Create a `SimLedger` **inside each scenario arm**, from that arm's session or trial. It keeps only local, in-memory state. Register the post and reversal operations as writes and the status operation as a read. The ledger calls the session hooks itself; do not wrap it in another operation.
+
+The `refund` definition in [the shared examples](../conformance/sim-ledger.json) declares `domains` for virtual time and loses the reply to `issue_refund` invocation 1. It requires at least one `post` and at most one per `subject`, closed by the `ledger` seal. Run this scenario with the same definition for both variants:
+
+```python
+from perturb import Injected, SimLedger
+
+async def refund(session, *, fixed):
+    ledger = SimLedger(session)
+    replica = ledger.replica(lag_ms=5000)
+    key = "order-1" if fixed else None
+
+    async def issue():
+        return await ledger.post("issue_refund", subject=1, amount=3500, key=key)
+
+    try:
+        await issue()
+    except Injected as fault:
+        if fault.kind != "response_loss":
+            raise
+        if not await replica.read("refund_status", subject=1):
+            await issue()
+    ledger.seal()
+    return {"refunds": ledger.revision}  # only posts in this example
+```
+
+Both treatments see an empty replica and try twice. Without a key the second post violates `count`; with the same key it returns the first entry and the arm passes. A dictionary in place of the replica hides the bug: the broken agent sees the refund and never retries.
+
+| Operation | Python | C# (`Perturb`) | TypeScript (`perturb-agents`) |
+|---|---|---|---|
+| Construct | `SimLedger(session, key_ttl_ms=60000)` | `new SimLedger(trial, keyTtlMs: 60000)` | `new SimLedger(session, { keyTtlMs: 60000 })` |
+| Post | `await ledger.post("post", subject=1, amount=10, key="K", expected_revision=0)` | `await ledger.PostAsync("post", 1, 10, key: "K", expectedRevision: 0)` | `await ledger.post("post", { subject: 1, amount: 10, key: "K", expectedRevision: 0 })` |
+| Reverse | `await ledger.reverse("undo", entry.id)` | `await ledger.ReverseAsync("undo", entry.Id)` | `await ledger.reverse("undo", entry.id)` |
+| Read | `await ledger.replica(5000).read("status", subject=1)` | `await ledger.Replica(5000).ReadAsync("status", subject: 1)` | `await ledger.replica(5000).read("status", { subject: 1 })` |
+| Probe | `ledger.committed("K")` | `ledger.Committed("K")` | `ledger.committed("K")` |
+| Seal | `ledger.seal()` | `ledger.Seal()` | `ledger.seal()` |
+
+- `revision` starts at 0. Each new post or reversal advances it once and returns an immutable `Entry`. The entry keeps its one-based post id, optional key, subject, amount, actor (default 0), **posting** revision and virtual `committed_at` and `reversed_at` times in ms. The reversal time is absent (`None`/`null`) until reversed. The operation's `agent` label (default `"agent"`) is separate from the numeric actor.
+- A post checks `expected_revision` first, raising `RevisionConflict` on a mismatch. A live key with the same subject, amount and actor replays the entry; another payload raises `IdempotencyConflict`. No key means a fresh post. Reversing an unknown or already reversed id raises `AlreadyReversed`. Replays and these failures report `committed=false`: no commit, new fact or revision.
+- A key lives indefinitely unless given a nonnegative integer TTL. It expires exactly at `committed_at + key_ttl_ms`; zero expires immediately. Reversal does not release a key, replay does not renew it and expiry does not erase history. `committed(key)` checks key liveness synchronously, without a call event.
+- `ReplicaView.read` returns a snapshot in posting order, optionally filtered by subject. At virtual time `now`, posts and reversals are visible independently through `now - lag_ms`, inclusive. Lag is a nonnegative integer in ms; zero reads the primary. A `replace` label is not a ledger snapshot and ends the arm as Infrastructure Error.
+- The [facts](#obligations-over-facts) use `post_role="post"`, `reversal_role="reversal"` and `seal_role="ledger"` (`postRole`, `reversalRole`, `sealRole` in C# and TypeScript). Pass `None`/`null` to disable any one. Declare the enabled roles you use: posts and reversals report `subject`, `value` (amount), `actor` and the **new ledger revision**; `seal()` reports a complete seal without slots. Keys never enter these facts. Use synthetic data: the fact slots are recorded. Subject, actor and revision are integers from 0 to 255, amount from 0 to 1,000,000. Invalid slots and writes that would exceed revision 255 are refused before dispatch; the engine's separate 64-fact limit still applies.
+
+The definition can declare narrower ranges. The engine checks them when the ledger reports a fact, **after** the local change, not as a transaction that rolls it back. A rejected fact or a second seal ends the arm as Infrastructure Error even if the scenario catches the exception.
+
 ## Write an adapter
 
 An adapter turns a framework's traffic into operations. Build it on a `Port`, the surface the shipped adapters use ([ADR 0024](adr/0024-port.md)). A port adds what only an adapter knows to the scenario API:
