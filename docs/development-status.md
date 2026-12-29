@@ -1099,18 +1099,34 @@ In the `inflight` fix the four masked findings break another check than their ba
 
 Next test: [#51](https://github.com/yoichiozaki/perturb/issues/51). A tool that posts a refund and then raises leaves a `commit` in a `v3alpha1` record: `conformance/attempts.json` gains `commit-then-error` and `error-without-commit`, a search places `response_loss` on that call, and the same definition in `v1` keeps today's bytes.
 
+### A write that raised keeps its effect (#51)
+
+Problem: the engine read a write's receipt only when its action returned, and every adapter read its commit probe only after the inner call returned. A tool that posted a refund and then raised, as a gateway that answers 502 does, left the single event `call issue_refund`: a `committed` check could not name the attempt that posted, and no search placed `response_loss` on that call, because its site never committed.
+
+Decision (amendment to [ADR 0021](adr/0021-attempt-evidence.md)): a host returns `Receipt.failed(error, committed)` (`Receipt<T>.Failed` in C#), with `committed` true, false or unknown. In `v3alpha1` the call records the commit, nothing or an `unknown` event and then raises `error`; a selected `response_loss` applies after the commit and raises in its place. In `v1` the call raises at once and records nothing, so `v1` records keep their bytes. The tool wrappers (Python `instrument`, C# `PerturbTools`), the Python Agent Framework middleware and the MCP and A2A wire adapters of the three runtimes catch any exception of the inner call but cancellation and Perturb's stop, read the probe once more, and report unknown when that read raises too. The C# harness's `Wiring.Tool` is unchanged: the harness runs `v1`, where a failed write only raises, so no test could see the change; [#72](https://github.com/yoichiozaki/perturb/issues/72), which gives the harness `v3alpha1` searches, must give it the same receipt.
+
+Evidence:
+- [`conformance/attempts.json`](../conformance/attempts.json) gains three records (twelve), whose workload counts the gateway errors reaching the writers in a metric `errors`. In `commit-then-error` the control commits at call 1 with `errors` 1 and the treatment's `response_loss` replaces the error (`errors` 0); `v1` loses nothing (Not Exercised). In `error-without-commit` the second writer commits, and `v1` passes. In `unknown-then-error` the control is Inconclusive (`missing-1`), and `v1` loses nothing.
+- [`mcp-wire.json`](../conformance/mcp-wire.json) and [`a2a-wire.json`](../conformance/a2a-wire.json) gain `drop` and five cases each (53 and 64): the connection drops after the server took a write (commit, and a fault elsewhere is Not Exercised), the same with `response_loss` (Passed), before the server read it (no commit), after it while the ledger is down too (unknown), and after it in `v1` (it only raises). With the old Python adapters, three cases of each fail.
+- Python tests a raising tool through `instrument` and through the Agent Framework middleware, and C# through `PerturbTools`, each after posting, before posting and with the ledger down, in `v3alpha1` and `v1`; with the old adapters the cases after posting and with the ledger down fail. A Python search of `commit-then-error` places `response_loss` on `post` #1 in `v3alpha1` and none in `v1`; with the engine raising first, it places none.
+- Twenty-four mutation controls (ten Python, eight C#, six TypeScript) were each run by hand and caught. In the first run the final raise survived in all three engines, because the attempts workload caught the gateway error and the injected fault alike; the `errors` metric now shows it. Python's `check` also runs `test_tools.py`, and `check_http_dotnet` runs the C# tool test in its scratch copy. The C# oracle count stays 621.
+
+CI: push run [52523242117](https://github.com/yoichiozaki/perturb/actions/runs/52523242117) of `ead92db` passed `compare` on every system, but `mutations-dotnet` failed on every shard before its first mutation: the scratch copy lacked `experiments/compare/canary.json` and `canary-rollout.json`, which #53's `SearchComparisonTests` read. The copy now includes them.
+
+Next test: [#52](https://github.com/yoichiozaki/perturb/issues/52). A scenario that swallows the `ValueError` of `read` (or `write`, `call`, `mark`, `note`, or an operation after its session ended) with an invalid agent label ends the arm as Infrastructure Error in the three engines; a valid label still runs.
+
 ### Progress on the 2.0 issues
 
-Done and pushed, each with tests that failed first in every affected runtime, negative controls, mutation controls and documents: [#47](https://github.com/yoichiozaki/perturb/issues/47) in `502e463`, [#49](https://github.com/yoichiozaki/perturb/issues/49) in `5fc112e`, [#50](https://github.com/yoichiozaki/perturb/issues/50) in `ec6091a` (closed by its commit), and [#53](https://github.com/yoichiozaki/perturb/issues/53) in the commit that adds this section.
+Done and pushed, each with tests that failed first in every affected runtime, negative controls, mutation controls and documents: [#47](https://github.com/yoichiozaki/perturb/issues/47) in `502e463`, [#49](https://github.com/yoichiozaki/perturb/issues/49) in `5fc112e`, [#50](https://github.com/yoichiozaki/perturb/issues/50) in `ec6091a` (closed by its commit), [#53](https://github.com/yoichiozaki/perturb/issues/53) in `93b339e`, and [#51](https://github.com/yoichiozaki/perturb/issues/51) in the commit that adds its section.
 
 Waiting on CI before the issues close:
 - #46 and #47: push run [52507703430](https://github.com/yoichiozaki/perturb/actions/runs/52507703430) passed every job that ran. Its macOS jobs were cancelled because no hosted runner was acquired, and the rerun was cancelled by the next push without starting a job, so the next green push run, which holds their code, closes both.
 - #49 and #50: push run [52515891574](https://github.com/yoichiozaki/perturb/actions/runs/52515891574) of `ec6091a` failed `conformance/compare.py` on every system. `verify_facts` still asserted that `experiments/stock/hold.json` with the fixed agent is incomplete; with #50 it passes (45 passed, 10 ineffective). The assertion now expects `passed`, `ineffective` candidates and `verify-search` exit 0, and `verify_facts` passed alone. #50 was reopened until a push run passes. Every other job of that run passed, and its Website run passed.
-- #53: close it when a push run that holds `93b339e` passes.
+- #53: close it when a push run that holds `93b339e` passes. Run 52523242117 holds it; its `mutations-dotnet` shards failed for the missing scratch files above, fixed with #51.
 
-Remaining, in this order: milestone 1.18 continues with [#51](https://github.com/yoichiozaki/perturb/issues/51), #52, #54, #48, #56, #55 and #57 to #70; then #71 to #96 (milestones 1.19 to 1.24). Each still needs the three runtimes, shared vectors where a record or command line shows the behavior, and a green hosted CI.
+Remaining, in this order: milestone 1.18 continues with [#52](https://github.com/yoichiozaki/perturb/issues/52), #54, #48, #56, #55 and #57 to #70; then #71 to #96 (milestones 1.19 to 1.24). Each still needs the three runtimes, shared vectors where a record or command line shows the behavior, and a green hosted CI.
 
-Next: #51, a write that commits and then raises keeps its commit (see the next test above).
+Next: #52, a refused operation, mark or note latches (see the next test above).
 
 ## Qualification speed
 

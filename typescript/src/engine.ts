@@ -57,19 +57,32 @@ export class ExperimentStopped extends Error {
 }
 
 /**
- * What a write did: its value for the agent and whether it changed state.
- * committed is null when the host cannot tell; only perturb.dev/v3alpha1
- * definitions record that, as an unknown event.
+ * What a write did: its value for the agent, whether it changed state and the
+ * error its action ended in. committed is null when the host cannot tell; only
+ * perturb.dev/v3alpha1 definitions record that, as an unknown event.
  */
 export class Receipt<T> {
   constructor(
     readonly value: T,
     readonly committed: boolean | null,
+    readonly error?: Error,
   ) {}
 
   /** A receipt for a write whose effect the host cannot determine. */
   static unknown<T>(value: T): Receipt<T> {
     return new Receipt(value, null);
+  }
+
+  /**
+   * A receipt for a write whose action threw error, saying whether it changed
+   * state first (null when the host cannot tell). In perturb.dev/v3alpha1 the
+   * call records the commit or the unknown effect and then throws error to the
+   * agent, unless a response_loss selected for the call applies after the
+   * commit and throws in its place. In perturb.dev/v1 the call only throws it.
+   */
+  static failed<T = never>(error: Error, committed: boolean | null): Receipt<T> {
+    if (!(error instanceof Error)) throw new TypeError("Receipt.failed takes the error the write threw");
+    return new Receipt(undefined as T, committed, error);
   }
 }
 
@@ -1520,12 +1533,15 @@ export class Session {
       if (capability === "write") {
         if (
           !(result instanceof Receipt) ||
-          !(result.committed === null || typeof result.committed === "boolean")
+          !(result.committed === null || typeof result.committed === "boolean") ||
+          !(result.error === undefined || result.error instanceof Error)
         ) {
           throw this.fail(
             new TypeError(`The action for write '${name}' must return new Receipt(value, committed)`),
           );
         }
+        // A v1 record cannot say what a failed write did.
+        if (result.error !== undefined && this.plan.apiVersion !== V3) throw result.error;
         if (result.committed === null) {
           if (this.plan.apiVersion !== V3) {
             throw this.fail(
@@ -1543,6 +1559,7 @@ export class Session {
             throw this.raise("response_loss");
           }
         }
+        if (result.error !== undefined) throw result.error;
       }
       return result;
     });

@@ -458,6 +458,26 @@ await trial.WriteAsync("post", async ct =>
 });
 ```
 
+When the write's action raises, return `Receipt.failed(error, committed)` (Python and TypeScript) or `Receipt<T>.Failed(error, committed)` (C#) instead of letting the exception escape, with `committed` saying whether it changed state first (`None`/`null` when the host cannot tell). A `v3alpha1` run records the commit, nothing or an `unknown` event and then raises `error` to the agent, so a gateway that posted and then answered 502 still counts as a commit and a selected `response_loss` applies after it, raising in place of `error`. A `v1` run raises `error` at once and records nothing, as before. The tool wrappers, the Agent Framework middleware and the MCP and A2A wire adapters do this for you: they read the commit probe once more after the error, and a probe that fails too makes the effect unknown.
+
+```python
+async def post():
+    before = ledger.count()
+    try:
+        return Receipt(await gateway.post(order), True)
+    except GatewayError as error:
+        return Receipt.failed(error, ledger.count() != before)
+```
+
+```csharp
+await trial.WriteAsync("post", async ct =>
+{
+    int before = ledger.Count;
+    try { return new Receipt<string?>(await gateway.PostAsync(order, ct), true); }
+    catch (GatewayException error) { return Receipt<string?>.Failed(error, ledger.Count != before); }
+});
+```
+
 ### A fault that changed nothing
 
 A `v3alpha1` injection also states its `exposure`: `applied` when the effect changed what the agent received, `ineffective` when it changed nothing, `unknown` when nobody reported ([ADR 0022](adr/0022-exposure.md)). A treatment whose rule fired but never applied is Not Exercised with `unexposed-N` (exit 3), like a rule that never fired, unless a check failed. The engine attests the built-in kinds; `defer` applies only when a mark or an event of another call (an unknown effect included, but never a note) happened while it waited. The HTTP and MCP adapters report their custom kinds: `malformed_arguments` on an answer without tool calls, or `truncate` on an HTTP 503, is `ineffective`, and of two response effects on one request every one but the last is (in `v3alpha1` such definitions are refused unless a host dropped the phases; see below). `replay` prints any exposure that is not `applied`, and the HTML report shows it on the injection. Exploring a `v3alpha1` definition gives each candidate `exposures` in `explore.json`, one count per rule of the treatments in which it applied, was ineffective or stayed unknown, so an incomplete candidate says why its rule was not exercised; `explore.html` shows them on the candidate.

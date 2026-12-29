@@ -106,10 +106,13 @@ async function bytesOf(init: RequestInit | undefined): Promise<Uint8Array> {
 /**
  * The conformance file's server: every tools/call gets the 'served' result,
  * every other request an empty one, with the request's id, and each call of
- * issue_refund is counted in the ledger. sent records what it read.
+ * issue_refund is counted in the ledger. sent records what it read. With drop,
+ * the connection fails before or after the server handles the request, as
+ * fetch fails.
  */
-function server(ledger: string[], sent: unknown[]): Fetch {
+function server(ledger: string[], sent: unknown[], drop: string | null = null): Fetch {
   return async (_input, init) => {
+    if (drop === "before") throw new TypeError("fetch failed");
     const message = loads(await bytesOf(init));
     sent.push(message);
     const fields = isObject(message) ? message : {};
@@ -119,6 +122,7 @@ function server(ledger: string[], sent: unknown[]): Fetch {
       if (isObject(params) && params["name"] === "issue_refund") ledger.push("refunded");
       result = WIRE["served"];
     }
+    if (drop !== null) throw new TypeError("fetch failed");
     return Response.json({ jsonrpc: "2.0", id: Object.hasOwn(fields, "id") ? fields["id"] : null, result });
   };
 }
@@ -150,8 +154,14 @@ for (const item of WIRE["cases"] as JsonObject[]) {
         : item["echo"] === true
           ? (_label, args) => args
           : null;
-      const send = wireFetch(session, server(ledger, sent), {
-        commits: { issue_refund: () => ledger.length },
+      const drop = (item["drop"] as string | undefined) ?? null;
+      const send = wireFetch(session, server(ledger, sent, drop), {
+        commits: {
+          issue_refund: () => {
+            if (drop === "down" && ledger.length > 0) throw new Error("the ledger is down");
+            return ledger.length;
+          },
+        },
         ...(fixture === null ? {} : { fixtures: { lookup_order: fixture } }),
       });
       const headers: Array<[string, string]> = [["content-type", "application/json"]];
@@ -196,7 +206,8 @@ for (const item of WIRE["cases"] as JsonObject[]) {
     };
     const faults = (item["faults"] ?? [item["fault"]]) as object[];
     // The last arm that ran: the treatment, or a control that failed closed.
-    const result = await execute(plan(faults), scenario, WIRE["operations"] as Record<string, string>);
+    const version = (item["apiVersion"] as string | undefined) ?? "perturb.dev/v1";
+    const result = await execute(plan(faults, version), scenario, WIRE["operations"] as Record<string, string>);
     const treated = result.results.at(-1) as Row;
     assert.equal(treated.outcome, item["outcome"], String(treated.error));
     const seen = got.at(-1) as Seen;

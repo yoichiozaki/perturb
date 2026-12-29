@@ -76,12 +76,14 @@ class ExperimentStopped(BaseException):
 
 @dataclass(frozen=True)
 class Receipt(Generic[T]):
-    """What a write did: its value for the agent and whether it changed state.
-    ``committed`` is None when the host cannot tell; only perturb.dev/v3alpha1
-    definitions record that, as an ``unknown`` event."""
+    """What a write did: its value for the agent, whether it changed state and
+    the exception its action ended in. ``committed`` is None when the host
+    cannot tell; only perturb.dev/v3alpha1 definitions record that, as an
+    ``unknown`` event."""
 
     value: T
     committed: bool | None
+    error: Exception | None = None
 
     @classmethod
     def unknown(cls, value: T) -> Receipt[T]:
@@ -89,6 +91,18 @@ class Receipt(Generic[T]):
         as a request that timed out at a remote service after it may have
         posted."""
         return cls(value, None)
+
+    @staticmethod
+    def failed(error: Exception, committed: bool | None) -> Receipt[Any]:
+        """A receipt for a write whose action raised ``error``, saying whether
+        it changed state first (None when the host cannot tell). In
+        perturb.dev/v3alpha1 the call records the commit or the unknown effect
+        and then raises ``error`` to the agent, unless a ``response_loss``
+        selected for the call applies after the commit and raises in its
+        place. In perturb.dev/v1 the call only raises ``error``."""
+        if not isinstance(error, Exception):
+            raise TypeError("Receipt.failed takes the exception the write raised")
+        return Receipt[Any](None, committed, error)
 
 
 @dataclass(frozen=True)
@@ -1279,8 +1293,10 @@ class Session:
                 await self._defer(member, held, deferrals)
             result = await action()
             if capability == "write":
-                if not isinstance(result, Receipt) or not isinstance(
-                    result.committed, (bool, type(None))
+                if (
+                    not isinstance(result, Receipt)
+                    or not isinstance(result.committed, (bool, type(None)))
+                    or not isinstance(result.error, (Exception, type(None)))
                 ):
                     raise self._fail(
                         TypeError(
@@ -1288,6 +1304,9 @@ class Session:
                             "Receipt(value, committed)"
                         )
                     )
+                # A v1 record cannot say what a failed write did.
+                if result.error is not None and self._plan.api_version != V3:
+                    raise result.error
                 if result.committed is None:
                     if self._plan.api_version != V3:
                         raise self._fail(
@@ -1313,6 +1332,8 @@ class Session:
                             "applied",
                         )
                         raise self._signal("response_loss")
+                if result.error is not None:
+                    raise result.error
             return result
         finally:
             self._executing.reset(token)

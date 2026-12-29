@@ -575,7 +575,13 @@ class Wire {
         name,
         async () => {
           const before = await this.observe(probe);
-          const response = await send();
+          let response: Response;
+          try {
+            response = await send();
+          } catch (error) {
+            if (error instanceof ExperimentStopped || !(error instanceof Error) || aborted(input, init)) throw error;
+            return Receipt.failed<Response>(error, await this.settled(probe, before));
+          }
           return new Receipt(response, !isDeepStrictEqual(await this.observe(probe), before));
         },
         options,
@@ -596,6 +602,16 @@ class Wire {
     } catch (error) {
       if (error instanceof ExperimentStopped) throw error;
       throw this.port.defect(error);
+    }
+  }
+
+  /** Whether a write whose request threw changed state, or null when the probe cannot tell. */
+  private async settled(probe: Probe, before: unknown): Promise<boolean | null> {
+    try {
+      return !isDeepStrictEqual(await probe(), before);
+    } catch (error) {
+      if (error instanceof ExperimentStopped) throw error;
+      return null;
     }
   }
 }

@@ -18,29 +18,46 @@ FORGED = [c for c in CASES if not c["valid"]]
 PAIRS = json.loads((ROOT / "conformance/fault-pairs.json").read_bytes())
 
 
-def _workload(commits: set[int], unknown: frozenset[int] = frozenset()):
+class _Gateway(Exception):
+    """The gateway answered 502, after the write posted or before."""
+
+
+def _workload(
+    commits: set[int],
+    unknown: frozenset[int] = frozenset(),
+    failed: frozenset[int] = frozenset(),
+):
     # Two writers in one gather; each posting records the attempt that made it.
-    # A writer in unknown cannot tell whether it posted.
+    # A writer in unknown cannot tell whether it posted, and one in failed
+    # raises the gateway's error after its posting or its refusal; with any,
+    # the workload counts the gateway errors that reached the writers.
     async def workload(s):
         postings: list[int] = []
+        errors = 0
 
         async def attempt(n: int) -> None:
+            nonlocal errors
+
             async def post():
-                if n in unknown:
+                committed = None if n in unknown else n in commits
+                if committed is not False:
                     postings.append(s.attempt)
-                    return Receipt.unknown(True)
-                if n not in commits:
-                    return Receipt(False, False)
-                postings.append(s.attempt)
-                return Receipt(True, True)
+                if n in failed:
+                    return Receipt.failed(_Gateway("502"), committed)
+                return Receipt(committed is not False, committed)
 
             try:
                 await s.write("post", post, agent="worker")
+            except _Gateway:
+                errors += 1
             except Injected:
                 pass
 
         await s.gather(lambda: attempt(1), lambda: attempt(2))
-        return {"postings": len(postings), "first": postings[0] if postings else 0}
+        metrics = {"postings": len(postings), "first": postings[0] if postings else 0}
+        if failed:
+            metrics["errors"] = errors
+        return metrics
 
     return workload
 
@@ -50,6 +67,7 @@ def _execute(
     commits: list[int],
     effect: str | None,
     unknown: list[int] | None = None,
+    failed: list[int] | None = None,
 ) -> dict:
     async def throttle(_context):
         if effect == "raise":
@@ -62,7 +80,7 @@ def _execute(
     result = asyncio.run(
         run(
             plan,
-            _workload(set(commits), frozenset(unknown or ())),
+            _workload(set(commits), frozenset(unknown or ()), frozenset(failed or ())),
             target="ledger",
             operations={"post": "write"},
             interventions={"throttle": throttle} if effect else None,
@@ -81,8 +99,10 @@ def _accepted(document: dict) -> bool:
 
 @pytest.mark.parametrize("case", VALID, ids=[c["name"] for c in VALID])
 def test_the_runtime_writes_the_shared_record_and_the_reader_accepts_it(case):
-    unknown = case.get("unknown")
-    document = _execute(case["definition"], case["commits"], case["handler"], unknown)
+    unknown, failed = case.get("unknown"), case.get("failed")
+    document = _execute(
+        case["definition"], case["commits"], case["handler"], unknown, failed
+    )
     assert document["apiVersion"] == V3
     assert document["design"] == case["record"]["design"]
     assert document["results"] == case["record"]["results"]
@@ -96,6 +116,7 @@ def test_the_runtime_writes_the_shared_record_and_the_reader_accepts_it(case):
         case["commits"],
         case["handler"],
         unknown,
+        failed,
     )
     losses = sum(e["name"] == "response_loss" for e in old["results"][-1]["events"])
     assert (losses, _accepted(old), old["results"][-1]["outcome"]) == (
@@ -108,6 +129,38 @@ def test_the_runtime_writes_the_shared_record_and_the_reader_accepts_it(case):
 @pytest.mark.parametrize("case", FORGED, ids=[c["name"] for c in FORGED])
 def test_the_reader_refuses_forged_attempts(case):
     assert not _accepted(case["record"])
+
+
+def test_a_search_loses_the_reply_of_a_write_that_posted_and_raised():
+    # The gateway posts the first writer's refund and then raises: in v3alpha1
+    # the call committed, so a search places response_loss on it.
+    case = next(c for c in VALID if c["name"] == "commit-then-error")
+    checks = [{"kind": "max", "metric": "postings", "limit": 2}]
+
+    def losses(version: str) -> list[tuple[str, int]]:
+        plan = Experiment.parse(
+            {**case["definition"], "apiVersion": version, "checks": checks}
+        )
+        found = asyncio.run(
+            explore(
+                plan,
+                _workload({1}, failed=frozenset({1})),
+                target="ledger",
+                operations={"post": "write"},
+                depth=1,
+            )
+        )
+        return [
+            (f.operation, f.start)
+            for c in found.candidates
+            for f in c.faults
+            if f.kind == "response_loss"
+        ]
+
+    assert losses(V3) == [("post", 1)]
+    # Negative control: v1 records nothing for a write that raised, so the
+    # search has no commit to lose.
+    assert losses(VERSION) == []
 
 
 def _pair(capability: str, first: str, second: str, version: str) -> dict:

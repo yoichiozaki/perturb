@@ -219,6 +219,12 @@ Public API changes: the candidate verdict may be `ineffective` (Python `Candidat
 
 Public API changes, none released: C# `SearchSide` gains `Depth` and `Budget` after `Variant`, and `SearchComparison` gains `Masked` and `Unsearched` after `Persisting` and `Lost` after `Unresolved`, all positional; `SearchChange` gains an optional last `By`, and the record `LostCall` is new. Python's `SearchSide` and `SearchComparison` dictionaries gain the same keys, with the new `MaskedChange` and `LostCall`, and TypeScript's interfaces gain them too and export `LostCall`. The built-in registry gains the target `canary`.
 
+### A write that raised (unreleased)
+
+`v1` definitions and records do not change: a write whose action raises still raises at once and records nothing ([#51](https://github.com/yoichiozaki/perturb/issues/51)). In `perturb.dev/v3alpha1`, a write that returns `Receipt.failed(error, committed)` records its commit or unknown effect before the error reaches the agent. A run whose gateway posted and then failed therefore records the commit, and a selected `response_loss` applies there, so a `committed` check may now pass or fail where it was open or wrongly violated, and a treatment that was Not Exercised may now pass or fail. The tool wrappers, the Agent Framework middleware and the MCP and A2A wire adapters return such a receipt themselves, so `v3alpha1` runs through them record these effects without a host change: each reads the commit probe once more after the error, and the effect is `unknown` when the probe raises too. The harness runs `v1` and is unchanged.
+
+Public API changes are additive: Python `Receipt` gains a last field `error` (default `None`) and `Receipt.failed(error, committed)`; C# `Receipt<T>` gains the init-only `Error` and `Receipt<T>.Failed(error, committed)`; TypeScript `Receipt` gains an optional third constructor parameter `error` and `Receipt.failed(error, committed)`. A receipt whose error is not an exception is a host defect.
+
 ## Migrating from 0.1.0
 
 1. Old definitions run unchanged. A `v1alpha1` definition executes under v1 with the default 300,000 ms deadline and produces a v1 record. `perturb validate` marks it as legacy.

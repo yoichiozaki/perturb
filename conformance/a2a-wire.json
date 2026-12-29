@@ -1,5 +1,5 @@
 {
-  "about": "How perturb.adapters.a2a.WireTransport and A2AWireHandler meet one HTTP request of an A2A client. Each case POSTs 'request' (a JSON-RPC body) to the remote agent 'agent' at http://agents.test/<agent>, or to the case's absolute 'url' when it has one, through the adapter, to a server that answers every SendMessage with the 'served' result, every SendStreamingMessage with a stream of the 'streamed' results, and every other request with an empty result, and that counts each message to the refunds agent in the ledger that the write's commit probe reads. A case with 'remote': 'error' has the server answer every message with the JSON-RPC error 'failure' instead, after counting it. A case with an 'answer' has the server answer every message with that text instead, as an event stream for a streaming message; the file states the text in pieces, each a string as it is or a [string, count] pair repeated count times. A case with a 'body', stated in pieces too, POSTs it instead of 'request', one byte per character, and keeps 'request' for the JSON-RPC id. The adapter observes the agents in 'agents', or the case's own 'agents' when it has them; the scenario registers 'operations', injects 'fault' under the case's 'apiVersion' (perturb.dev/v1 when it has none), and passes 'fixture', when given, as lookup_order's fixture: it answers that value for any label. A case with 'echo' true passes, instead, a fixture that answers the message it is given. Both test suites check whether the server received the request ('sent'), what the client got ('status' and the JSON-RPC 'result' or 'rpcError', the results of an event stream as 'stream', the answer unchanged when 'verbatim' is true, or 'error': timeout or response_ended), and the outcome and events of the last arm that ran: the treatment, or the control when it failed closed, with the exposure of each injection ('exposures') and the arm's 'issues' when the case states them. A string in angle brackets in a result stands for an id that the adapter makes up: each must be a non-empty string, the same wherever the same name appears. A case with 'then' sends each of those requests after the first, in order, through the same adapter in the same arm, to http://agents.test/<agent> or to its own absolute 'url'; a string in angle brackets in such a request stands for the id that the first answer bound to that name. A request may give a 'body' in pieces instead, and keeps 'request' for the JSON-RPC id. Each states whether the server received it ('sent'); one that the server did not receive states what the adapter answered: 'status' and the JSON-RPC 'result' or 'rpcError'. The server's own answer to one that it received is not stated.",
+  "about": "How perturb.adapters.a2a.WireTransport and A2AWireHandler meet one HTTP request of an A2A client. Each case POSTs 'request' (a JSON-RPC body) to the remote agent 'agent' at http://agents.test/<agent>, or to the case's absolute 'url' when it has one, through the adapter, to a server that answers every SendMessage with the 'served' result, every SendStreamingMessage with a stream of the 'streamed' results, and every other request with an empty result, and that counts each message to the refunds agent in the ledger that the write's commit probe reads. A case with 'remote': 'error' has the server answer every message with the JSON-RPC error 'failure' instead, after counting it. A case with an 'answer' has the server answer every message with that text instead, as an event stream for a streaming message; the file states the text in pieces, each a string as it is or a [string, count] pair repeated count times. A case with a 'body', stated in pieces too, POSTs it instead of 'request', one byte per character, and keeps 'request' for the JSON-RPC id. The adapter observes the agents in 'agents', or the case's own 'agents' when it has them; the scenario registers 'operations', injects 'fault' under the case's 'apiVersion' (perturb.dev/v1 when it has none), and passes 'fixture', when given, as lookup_order's fixture: it answers that value for any label. A case with 'echo' true passes, instead, a fixture that answers the message it is given. Both test suites check whether the server received the request ('sent'), what the client got ('status' and the JSON-RPC 'result' or 'rpcError', the results of an event stream as 'stream', the answer unchanged when 'verbatim' is true, or 'error': timeout or response_ended), and the outcome and events of the last arm that ran: the treatment, or the control when it failed closed, with the exposure of each injection ('exposures') and the arm's 'issues' when the case states them. A case with 'drop' makes the connection fail with the HTTP library's error for a response that ended early: 'before' fails it before the server reads the message, 'after' after the server has handled it, and 'down' as 'after' while the commit probe raises too, as a ledger that is down with the gateway would. A string in angle brackets in a result stands for an id that the adapter makes up: each must be a non-empty string, the same wherever the same name appears. A case with 'then' sends each of those requests after the first, in order, through the same adapter in the same arm, to http://agents.test/<agent> or to its own absolute 'url'; a string in angle brackets in such a request stands for the id that the first answer bound to that name. A request may give a 'body' in pieces instead, and keeps 'request' for the JSON-RPC id. Each states whether the server received it ('sent'); one that the server did not receive states what the adapter answered: 'status' and the JSON-RPC 'result' or 'rpcError'. The server's own answer to one that it received is not stated.",
   "operations": {
     "lookup_order": "read",
     "issue_refund": "write",
@@ -4181,6 +4181,169 @@
           },
           "sent": true
         }
+      ]
+    },
+    {
+      "about": "A message whose connection drops after the agent took it records the commit in v3alpha1 and raises the HTTP library's error for a response that ended early; the lookup's fault never applies.",
+      "agent": "refunds",
+      "request": {
+        "jsonrpc": "2.0",
+        "id": 7,
+        "method": "SendMessage",
+        "params": {
+          "message": {
+            "messageId": "m-1",
+            "role": "ROLE_USER",
+            "parts": [
+              {
+                "text": "refund order-1"
+              }
+            ]
+          }
+        }
+      },
+      "fault": {
+        "operation": "lookup_order",
+        "kind": "fail"
+      },
+      "apiVersion": "perturb.dev/v3alpha1",
+      "drop": "after",
+      "sent": true,
+      "error": "response_ended",
+      "outcome": "Not Exercised",
+      "events": [
+        ["call", "issue_refund"],
+        ["commit", "issue_refund"]
+      ]
+    },
+    {
+      "about": "response_loss applies after the commit of a message whose connection dropped and raises in place of its error.",
+      "agent": "refunds",
+      "request": {
+        "jsonrpc": "2.0",
+        "id": 7,
+        "method": "SendMessage",
+        "params": {
+          "message": {
+            "messageId": "m-1",
+            "role": "ROLE_USER",
+            "parts": [
+              {
+                "text": "refund order-1"
+              }
+            ]
+          }
+        }
+      },
+      "fault": {
+        "operation": "issue_refund",
+        "kind": "response_loss"
+      },
+      "apiVersion": "perturb.dev/v3alpha1",
+      "drop": "after",
+      "sent": true,
+      "error": "response_ended",
+      "outcome": "Passed",
+      "events": [
+        ["call", "issue_refund"],
+        ["commit", "issue_refund"],
+        ["inject", "response_loss"]
+      ]
+    },
+    {
+      "about": "A message whose connection drops before the agent read it records no commit, so response_loss has nothing to lose.",
+      "agent": "refunds",
+      "request": {
+        "jsonrpc": "2.0",
+        "id": 7,
+        "method": "SendMessage",
+        "params": {
+          "message": {
+            "messageId": "m-1",
+            "role": "ROLE_USER",
+            "parts": [
+              {
+                "text": "refund order-1"
+              }
+            ]
+          }
+        }
+      },
+      "fault": {
+        "operation": "issue_refund",
+        "kind": "response_loss"
+      },
+      "apiVersion": "perturb.dev/v3alpha1",
+      "drop": "before",
+      "sent": false,
+      "error": "response_ended",
+      "outcome": "Not Exercised",
+      "events": [
+        ["call", "issue_refund"]
+      ]
+    },
+    {
+      "about": "A message whose connection drops after the agent took it, while the ledger its probe reads is down too, records an unknown effect, which no response_loss follows.",
+      "agent": "refunds",
+      "request": {
+        "jsonrpc": "2.0",
+        "id": 7,
+        "method": "SendMessage",
+        "params": {
+          "message": {
+            "messageId": "m-1",
+            "role": "ROLE_USER",
+            "parts": [
+              {
+                "text": "refund order-1"
+              }
+            ]
+          }
+        }
+      },
+      "fault": {
+        "operation": "issue_refund",
+        "kind": "response_loss"
+      },
+      "apiVersion": "perturb.dev/v3alpha1",
+      "drop": "down",
+      "sent": true,
+      "error": "response_ended",
+      "outcome": "Not Exercised",
+      "events": [
+        ["call", "issue_refund"],
+        ["unknown", "issue_refund"]
+      ]
+    },
+    {
+      "about": "In v1 a message whose connection drops after the agent took it only raises: v1 cannot record what a failed write did, so response_loss never applies.",
+      "agent": "refunds",
+      "request": {
+        "jsonrpc": "2.0",
+        "id": 7,
+        "method": "SendMessage",
+        "params": {
+          "message": {
+            "messageId": "m-1",
+            "role": "ROLE_USER",
+            "parts": [
+              {
+                "text": "refund order-1"
+              }
+            ]
+          }
+        }
+      },
+      "fault": {
+        "operation": "issue_refund",
+        "kind": "response_loss"
+      },
+      "drop": "after",
+      "sent": true,
+      "error": "response_ended",
+      "outcome": "Not Exercised",
+      "events": [
+        ["call", "issue_refund"]
       ]
     }
   ]

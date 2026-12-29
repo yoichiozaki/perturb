@@ -34,43 +34,48 @@ function plain(document: Json): Json {
   return JSON.parse(JSON.stringify(document)) as Json;
 }
 
+class Gateway extends Error {}
+
 /**
  * Two writers in one gather; each posting records the attempt that made it.
- * A writer in unknown cannot tell whether it posted.
+ * A writer in unknown cannot tell whether it posted, and one in failed throws
+ * the gateway's error after its posting or its refusal; with any, the workload
+ * counts the gateway errors that reached the writers.
  */
 function ledger(
   commits: ReadonlySet<number>,
   unknown: ReadonlySet<number> = new Set(),
   first = true,
+  failed: ReadonlySet<number> = new Set(),
 ) {
   return async (s: Session) => {
     const postings: number[] = [];
+    let errors = 0;
     const attempt = async (n: number): Promise<void> => {
       try {
         await s.write(
           "post",
           async () => {
-            if (unknown.has(n)) {
-              postings.push(s.attempt as number);
-              return Receipt.unknown(true);
-            }
-            if (!commits.has(n)) return new Receipt(false, false);
-            postings.push(s.attempt as number);
-            return new Receipt(true, true);
+            const committed = unknown.has(n) ? null : commits.has(n);
+            if (committed !== false) postings.push(s.attempt as number);
+            if (failed.has(n)) return Receipt.failed<boolean>(new Gateway("502"), committed);
+            return new Receipt(committed !== false, committed);
           },
           { agent: "worker" },
         );
       } catch (error) {
-        if (!(error instanceof Injected)) throw error;
+        if (error instanceof Gateway) errors += 1;
+        else if (!(error instanceof Injected)) throw error;
       }
     };
     await s.gather(
       () => attempt(1),
       () => attempt(2),
     );
+    const counted = failed.size > 0 ? { errors } : {};
     return first
-      ? { postings: postings.length, first: postings[0] ?? 0 }
-      : { postings: postings.length };
+      ? { postings: postings.length, first: postings[0] ?? 0, ...counted }
+      : { postings: postings.length, ...counted };
   };
 }
 
@@ -79,13 +84,14 @@ async function execute(
   commits: number[],
   effect: string | null,
   unknown: number[] = [],
+  failed: number[] = [],
 ): Promise<Json> {
   const throttle: Intervention = async () => {
     if (effect === "raise") throw new Error("the throttle handler failed");
     return effect as "continue" | "fail";
   };
   const plan = Experiment.parse(definition, { custom: new Set(effect ? ["throttle"] : []) });
-  const result = await run(plan, ledger(new Set(commits), new Set(unknown)), {
+  const result = await run(plan, ledger(new Set(commits), new Set(unknown), true, new Set(failed)), {
     target: "ledger",
     operations: { post: "write" },
     ...(effect ? { interventions: { throttle } } : {}),
@@ -100,7 +106,8 @@ describe("v3alpha1 attempt evidence (attempts.json)", () => {
       const definition = c["definition"] as Json;
       const record = c["record"] as Json;
       const unknown = (c["unknown"] as number[] | undefined) ?? [];
-      const document = await execute(definition, c["commits"] as number[], c["handler"] as string | null, unknown);
+      const failed = (c["failed"] as number[] | undefined) ?? [];
+      const document = await execute(definition, c["commits"] as number[], c["handler"] as string | null, unknown, failed);
       assert.equal(document["apiVersion"], V3);
       assert.deepStrictEqual(document["design"], record["design"]);
       assert.deepStrictEqual(document["results"], record["results"]);
@@ -113,6 +120,7 @@ describe("v3alpha1 attempt evidence (attempts.json)", () => {
         c["commits"] as number[],
         c["handler"] as string | null,
         unknown,
+        failed,
       );
       const rows = old["results"] as Json[];
       const last = rows[rows.length - 1] as Json;

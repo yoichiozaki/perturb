@@ -1391,6 +1391,74 @@ public sealed class AdapterTests
         Assert.Equal(new Dictionary<string, int> { ["done"] = 2, ["paid"] = 1 }, treated.Metrics);
     }
 
+    private sealed class GatewayException(string message) : Exception(message);
+
+    [Theory]
+    [InlineData("after", "commit")]
+    [InlineData("before", null)]
+    [InlineData("down", "unknown")]
+    public async Task AToolThatThrowsKeepsWhatItDid(string mode, string? effect)
+    {
+        // The gateway posts and then throws, throws before posting, or posts and takes the ledger down with it, so
+        // the second probe cannot read it.
+        async Task<List<(string Outcome, int Lost, List<(string, string)> Events)>> Outcome(string version)
+        {
+            var run = await Execute(Plan(version, new Fault("pay", "response_loss")),
+                new() { ["pay"] = OperationKind.Write }, async (trial, ct) =>
+                {
+                    List<string> ledger = [];
+                    var pay = AIFunctionFactory.Create((string order) =>
+                    {
+                        if (mode != "before") ledger.Add(order);
+                        throw new GatewayException("502");
+                    }, "pay", "Pay an order.");
+                    var probes = new Dictionary<string, CommitProbe>
+                    {
+                        ["pay"] = _ => mode == "down" && ledger.Count > 0
+                            ? throw new IOException("The ledger is down.")
+                            : new(ledger.Count),
+                    };
+                    var wrapped = Assert.Single(trial.Instrument([pay], probes));
+                    try
+                    {
+                        await wrapped.InvokeAsync(new AIFunctionArguments { ["order"] = "order-1" }, ct);
+                    }
+                    catch (GatewayException)
+                    {
+                        return new Dictionary<string, int> { ["done"] = 1, ["lost"] = 0 };
+                    }
+                    catch (InjectedFault)
+                    {
+                        return new Dictionary<string, int> { ["done"] = 1, ["lost"] = 1 };
+                    }
+                    return new Dictionary<string, int> { ["done"] = 0, ["lost"] = 0 };
+                });
+            return run.Results.Select(r => (r.Outcome, r.Metrics["lost"],
+                r.Events.Select(e => (e.Kind, e.Name)).ToList())).ToList();
+        }
+
+        List<(string, string)> events = effect is null ? [("call", "pay")] : [("call", "pay"), (effect, "pay")];
+        var v3 = await Outcome(Experiment.V3);
+        Assert.Equal(("Passed", 0), (v3[0].Outcome, v3[0].Lost));
+        Assert.Equal(events, v3[0].Events);
+        if (effect == "commit")
+        {
+            // The loss applies after the commit and replaces the gateway's error.
+            Assert.Equal(("Passed", 1), (v3[1].Outcome, v3[1].Lost));
+            Assert.Equal([.. events, ("inject", "response_loss")], v3[1].Events);
+        }
+        else
+        {
+            Assert.Equal(("Not Exercised", 0), (v3[1].Outcome, v3[1].Lost));
+            Assert.Equal(events, v3[1].Events);
+        }
+        // Negative control: v1 cannot say what a failed write did, so the call only throws; no commit is recorded and
+        // the loss never applies.
+        var v1 = await Outcome(Experiment.Version);
+        Assert.Equal([("Passed", 0), ("Not Exercised", 0)], v1.Select(r => (r.Outcome, r.Lost)));
+        Assert.All(v1, r => Assert.Equal([("call", "pay")], r.Events));
+    }
+
     [Fact]
     public async Task UnregisteredToolsAndMissingProbesFailClosed()
     {

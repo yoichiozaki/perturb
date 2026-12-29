@@ -5,17 +5,33 @@ namespace Perturb;
 public enum OperationKind { Read, Write, Call }
 
 /// <summary>
-/// What a write did: its value for the agent and whether it changed state. <see cref="Unknown"/> says the host cannot
-/// tell; only <see cref="Experiment.V3"/> definitions record that, as an <c>unknown</c> event.
+/// What a write did: its value for the agent, whether it changed state and the exception its action ended in.
+/// <see cref="Unknown"/> says the host cannot tell; only <see cref="Experiment.V3"/> definitions record that, as an
+/// <c>unknown</c> event.
 /// </summary>
 public readonly record struct Receipt<T>(T Value, bool Committed)
 {
     /// <summary>The host cannot tell whether the write changed state. <see cref="Committed"/> is then false.</summary>
     public bool IsUnknown { get; init; }
 
+    /// <summary>The exception the write's action ended in, which the call raises to the agent.</summary>
+    public Exception? Error { get; init; }
+
     /// <summary>A receipt for a write whose effect the host cannot determine, such as a request that timed out at a
     /// remote service after it may have posted.</summary>
     public static Receipt<T> Unknown(T value) => new(value, false) { IsUnknown = true };
+
+    /// <summary>
+    /// A receipt for a write whose action threw <paramref name="error"/>, saying whether it changed state first
+    /// (null when the host cannot tell). In <see cref="Experiment.V3"/> the call records the commit or the unknown
+    /// effect and then throws <paramref name="error"/> to the agent, unless a <c>response_loss</c> selected for the call
+    /// applies after the commit and throws in its place. In <see cref="Experiment.Version"/> the call only throws it.
+    /// </summary>
+    public static Receipt<T> Failed(Exception error, bool? committed)
+    {
+        ArgumentNullException.ThrowIfNull(error);
+        return new(default!, committed == true) { IsUnknown = committed is null, Error = error };
+    }
 }
 
 /// <summary>One isolated arm. Await all child operations before returning independent measurements.</summary>

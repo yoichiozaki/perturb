@@ -884,6 +884,29 @@ def check():
             "(later_prefix[v.after], v.operation, v.agent, v.invocation): v.trials",
             "(later_prefix[0], v.operation, v.agent, v.invocation): v.trials",
         ),
+        # A write whose action raised (#51): v1 only raises, v3alpha1 records
+        # the commit or the unknown effect first and then raises, and the tool
+        # adapter probes once more and reads a probe that fails too as unknown.
+        (
+            "engine.py",
+            "if result.error is not None and self._plan.api_version != V3:",
+            "if result.error is not None and False:",
+        ),
+        (
+            "engine.py",
+            "                if result.error is not None:\n                    raise result.error\n",
+            "",
+        ),
+        (
+            "adapters/tools.py",
+            "        return bool(after != before)\n    except Exception:\n        return None\n",
+            "        return bool(after == before)\n    except Exception:\n        return None\n",
+        ),
+        (
+            "adapters/tools.py",
+            "    except Exception:\n        return None\n",
+            "    except Exception:\n        return False\n",
+        ),
         *(python for _, python, _ in SHARED),
     ]
     tests = [
@@ -905,6 +928,7 @@ def check():
             "harness",
             "compare_search",
             "escapes",
+            "tools",
         )
     ]
 
@@ -1090,6 +1114,16 @@ A2A = [
         "    parts = urlsplit(url)\n    port = parts.port\n",
     ),
     ('plain = not any(c <= " " or c == "\\x7f" for c in url)', "plain = True"),
+    # A message that raised after the server took it (#51): the adapter probes
+    # once more, and a probe that fails too leaves the effect unknown.
+    (
+        "        return bool(after != before)\n    except Exception:\n        return None\n",
+        "        return bool(after == before)\n    except Exception:\n        return None\n",
+    ),
+    (
+        "    except Exception:\n        return None\n",
+        "    except Exception:\n        return False\n",
+    ),
 ]
 
 
@@ -1273,6 +1307,16 @@ MCP = [
     (" or (base == 10 and len(digits) > 10)", ""),
     ('host = f"[{ipaddress.IPv6Address(host)}]"', 'host = f"[{host}]"'),
     ('        if "%" in host:\n            return None\n', ""),
+    # A call that raised after the server took it (#51): the adapter probes
+    # once more, and a probe that fails too leaves the effect unknown.
+    (
+        "        return bool(after != before)\n    except Exception:\n        return None\n",
+        "        return bool(after == before)\n    except Exception:\n        return None\n",
+    ),
+    (
+        "    except Exception:\n        return None\n",
+        "    except Exception:\n        return False\n",
+    ),
 ]
 
 # The harness's Agent Framework driver, scripted model and model wiring (ADR
@@ -1289,6 +1333,18 @@ DRIVER = [
     ),
 ]
 SCRIPTED = [("        if isinstance(value, str):\n            return value\n", "")]
+# A tool that raised under the Agent Framework middleware (#51), caught by its
+# own test in test_adapters.py, as tools.py's controls are by test_tools.py.
+RAISED = [
+    (
+        "        return bool(after != before)\n    except Exception:\n        return None\n",
+        "        return bool(after == before)\n    except Exception:\n        return None\n",
+    ),
+    (
+        "    except Exception:\n        return None\n",
+        "    except Exception:\n        return False\n",
+    ),
+]
 MODEL_WIRING = [
     (
         "    if not wiring.faulted(operation):\n        return inner\n",
@@ -1303,6 +1359,7 @@ ADAPTER_CONTROLS = [
     ("adapters/transport.py", "proposal", HTTP),
     ("adapters/transport.py", "rewriting_faults", REWRITE),
     ("adapters/agent_framework.py", "harness", DRIVER),
+    ("adapters/agent_framework.py", "middleware_keeps", RAISED),
     ("adapters/scripted.py", "harness", SCRIPTED),
     ("adapters/transport.py", "harness", MODEL_WIRING),
 ]
@@ -1647,12 +1704,29 @@ def _check_extensions(name, selected, controls):
     _mutate(name, controls, worker)
 
 
+# A tool that threw (#51), the C# half of tools.py's controls.
+TOOLS_DOTNET = [
+    (
+        "try { return !Equals(before, await probe!(token).ConfigureAwait(false)); }",
+        "try { return Equals(before, await probe!(token).ConfigureAwait(false)); }",
+    ),
+    ("catch (Exception) { return null; }", "catch (Exception) { return false; }"),
+]
+
+
 def check_http_dotnet():
-    """Each control of HTTP_DOTNET must fail the proposal or rewrite tests."""
+    """Each control of HTTP_DOTNET must fail the proposal or rewrite tests, and
+    each of TOOLS_DOTNET the tests of a tool that threw; one scratch copy serves
+    both."""
     _check_extensions(
-        "C# HTTP adapter",
-        "FullyQualifiedName~Proposal|FullyQualifiedName~RewritingFaults",
-        [(f"Perturb/{file}", old, new) for file, old, new in HTTP_DOTNET],
+        "C# HTTP adapter and tools",
+        "FullyQualifiedName~Proposal|FullyQualifiedName~RewritingFaults"
+        "|FullyQualifiedName~AToolThatThrowsKeepsWhatItDid",
+        [(f"Perturb/{file}", old, new) for file, old, new in HTTP_DOTNET]
+        + [
+            ("Perturb.Extensions.AI/PerturbTools.cs", old, new)
+            for old, new in TOOLS_DOTNET
+        ],
     )
 
 
@@ -2712,6 +2786,33 @@ def check_dotnet():
             "varied[Site(laterPrefix[v.After], v.Operation",
             "varied[Site(laterPrefix[0], v.Operation",
         ),
+        # A write whose action threw (#51), as in check's Python half; the wire
+        # handlers' controls are caught by McpWireTests and A2AWireTests, and
+        # PerturbTools' by check_http_dotnet.
+        (
+            "Trial.cs",
+            "if (receipt.Error is { } failure && experiment.ApiVersion != Experiment.V3)",
+            'if (receipt.Error is { } failure && experiment.ApiVersion == "none")',
+        ),
+        (
+            "Trial.cs",
+            "if (receipt.Error is { } thrown) ExceptionDispatchInfo.Throw(thrown);",
+            "if (receipt.Error is { } thrown && receipt.IsUnknown) ExceptionDispatchInfo.Throw(thrown);",
+        ),
+        *(
+            (f"Adapters/{handler}", old, new)
+            for handler in ("McpWireHandler.cs", "A2AWireHandler.cs")
+            for old, new in (
+                (
+                    "try { return !Equals(before, await probe(token).ConfigureAwait(false)); }",
+                    "try { return Equals(before, await probe(token).ConfigureAwait(false)); }",
+                ),
+                (
+                    "catch (Exception) { return null; }",
+                    "catch (Exception) { return false; }",
+                ),
+            )
+        ),
         *(dotnet for _, _, dotnet in SHARED),
     ]
 
@@ -2763,6 +2864,8 @@ def check_dotnet():
                 "experiments/attempts/inflight-retry.json",
                 "experiments/attempts/inflight-retry-v1.json",
                 "experiments/explore/refund-gate.json",
+                "experiments/compare/canary.json",
+                "experiments/compare/canary-rollout.json",
             ):
                 (root / resource).parent.mkdir(parents=True, exist_ok=True)
                 shutil.copyfile(ROOT / resource, root / resource)
@@ -5360,6 +5463,31 @@ TYPESCRIPT = [
         "report.ts",
         'site(laterPrefix[v.after] ?? "", v.operation',
         'site(laterPrefix[0] ?? "", v.operation',
+    ),
+    # A write whose action threw (#51), as in check's Python half.
+    (
+        "engine.ts",
+        "if (result.error !== undefined && this.plan.apiVersion !== V3) throw result.error;",
+        'if (result.error !== undefined && this.plan.apiVersion === "none") throw result.error;',
+    ),
+    (
+        "engine.ts",
+        "        if (result.error !== undefined) throw result.error;\n",
+        "",
+    ),
+    *(
+        (adapter, old, new)
+        for adapter in ("mcp.ts", "a2a.ts")
+        for old, new in (
+            (
+                "return !isDeepStrictEqual(await probe(), before);",
+                "return isDeepStrictEqual(await probe(), before);",
+            ),
+            (
+                "      if (error instanceof ExperimentStopped) throw error;\n      return null;\n",
+                "      if (error instanceof ExperimentStopped) throw error;\n      return false;\n",
+            ),
+        )
     ),
 ]
 

@@ -4,6 +4,7 @@ import inspect
 import pytest
 from perturb import Check, Experiment, Fault, Injected, run
 from perturb.adapters.tools import instrument
+from perturb.model import V3, VERSION
 
 OPERATIONS = {"lookup": "read", "pay": "write", "notify": "call"}
 
@@ -150,4 +151,71 @@ def test_synchronous_tools_and_raising_fixtures_fail_closed():
     assert [(r.arm, r.outcome) for r in rows] == [
         ("control", "Passed"),
         ("treatment", "Infrastructure Error"),
+    ]
+
+
+class Gateway(Exception):
+    """The payment gateway answered 502."""
+
+
+@pytest.mark.parametrize(
+    ("mode", "effect"),
+    [("after", "commit"), ("before", None), ("down", "unknown")],
+)
+def test_a_tool_that_raises_keeps_what_it_did(mode, effect):
+    # The gateway posts and then raises, raises before posting, or posts and
+    # takes the ledger down with it, so the second probe cannot read it.
+    async def scenario(session):
+        ledger: list[str] = []
+
+        async def pay(order_id: str) -> str:
+            """Pay an order."""
+            if mode != "before":
+                ledger.append(order_id)
+            raise Gateway("502")
+
+        def probe() -> int:
+            if mode == "down" and ledger:
+                raise ConnectionError("the ledger is down")
+            return len(ledger)
+
+        (wrapped,) = instrument(session, [pay], commits={"pay": probe})
+        try:
+            await wrapped("order-1")
+        except Gateway:
+            return {"done": 1, "lost": 0}
+        except Injected:
+            return {"done": 1, "lost": 1}
+        return {"done": 0, "lost": 0}
+
+    def outcome(version):
+        plan = Experiment(
+            "tools",
+            "tools",
+            "A failed payment keeps its commit.",
+            (Fault("pay", "response_loss"),),
+            (Check("min", "done", 1),),
+            api_version=version,
+        )
+        rows = asyncio.run(
+            run(plan, scenario, target="tools", operations={"pay": "write"})
+        ).results
+        return [
+            (r.outcome, r.metrics["lost"], [(e.kind, e.name) for e in r.events])
+            for r in rows
+        ]
+
+    events = [("call", "pay")] + ([(effect, "pay")] if effect else [])
+    # After a commit the loss applies and replaces the gateway's error.
+    treatment = (
+        ("Passed", 1, [*events, ("inject", "response_loss")])
+        if effect == "commit"
+        else ("Not Exercised", 0, events)
+    )
+    assert outcome(V3) == [("Passed", 0, events), treatment]
+    # Negative control: v1 cannot say what a failed write did, so the call only
+    # raises; no commit is recorded and the loss never applies.
+    assert outcome(VERSION) == [
+        ("Passed", 0, [("call", "pay")]),
+        ("Not Exercised", 0, [("call", "pay")]),
     ]

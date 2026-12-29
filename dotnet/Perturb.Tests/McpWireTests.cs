@@ -54,12 +54,16 @@ public sealed class McpWireTests
 
     // Answers every tools/call with the fixture's served result and anything else with an empty result. A body that it
     // cannot read, such as one with NaN or nested beyond its limit, has no method and no id, and a property whose name
-    // is not Unicode text is none.
-    private sealed class Server(List<string> ledger, List<JsonElement?> sent) : HttpMessageHandler
+    // is not Unicode text is none. With drop, the connection ends early before or after the server handles the request.
+    private sealed class Server(List<string> ledger, List<JsonElement?> sent, string? drop = null) : HttpMessageHandler
     {
+        private static HttpRequestException Dropped() =>
+            new(HttpRequestError.ResponseEnded, "The response ended prematurely.");
+
         protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request,
             CancellationToken cancellationToken)
         {
+            if (drop == "before") throw Dropped();
             JsonElement? message;
             try
             {
@@ -79,6 +83,7 @@ public sealed class McpWireTests
                 if (Text(Member(Member(message, "params"), "name")) == "issue_refund") ledger.Add("refunded");
                 result = JsonNode.Parse(Fixture.GetProperty("served").GetRawText())!;
             }
+            if (drop is not null) throw Dropped();
             var reply = new JsonObject
             {
                 ["jsonrpc"] = "2.0",
@@ -192,10 +197,13 @@ public sealed class McpWireTests
                             ["lookup_order"] = (_, given) => JsonNode.Parse(given.GetRawText()),
                         }
                         : null;
-                using var http = new HttpClient(new McpWireHandler(trial, new Server(ledger, sent),
+                string? drop = @case.TryGetProperty("drop", out var dropped) ? dropped.GetString() : null;
+                using var http = new HttpClient(new McpWireHandler(trial, new Server(ledger, sent, drop),
                     new Dictionary<string, Func<CancellationToken, ValueTask<object?>>>
                     {
-                        ["issue_refund"] = _ => ValueTask.FromResult<object?>(ledger.Count),
+                        ["issue_refund"] = _ => drop == "down" && ledger.Count > 0
+                            ? throw new IOException("The ledger is down.")
+                            : ValueTask.FromResult<object?>(ledger.Count),
                     }, fixtures));
                 using var request = new HttpRequestMessage(HttpMethod.Post,
                     @case.TryGetProperty("url", out var url) ? url.GetString()! : "http://127.0.0.1/mcp")
@@ -239,7 +247,7 @@ public sealed class McpWireTests
                 if (@case.TryGetProperty("then", out var steps))
                     foreach (var step in steps.EnumerateArray())
                         then.Add(await Step(http, step, sent, ct));
-            }, Experiment.Version);
+            }, @case.TryGetProperty("apiVersion", out var apiVersion) ? apiVersion.GetString()! : Experiment.Version);
         // The last arm that ran: the treatment, or a control that failed closed.
         var row = run.Results[^1];
         Assert.Equal(@case.GetProperty("outcome").GetString(), row.Outcome);

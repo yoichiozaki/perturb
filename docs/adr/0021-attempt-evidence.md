@@ -53,6 +53,19 @@ writes that both selected a `limit: 1` rule lost two replies.
   commit event was rejected: a reader that ignores the flag would count the
   effect as a commit. A `v1` run cannot record it and ends the arm as
   Infrastructure Error rather than guessing.
+- **A write that raised keeps its effect (#51).** A host whose action raised
+  returns `Receipt.failed(error, committed)` /
+  `Receipt<T>.Failed(error, committed)`, saying whether the write changed
+  state first. In `v3alpha1` the call records the commit, nothing or the
+  unknown effect and then raises the error; a selected `response_loss` applies
+  after the commit and raises in its place. Before, an exception from the
+  action dropped the commit: a gateway that posted and then answered 502
+  looked like a write that never happened, the record contradicted the system
+  of record, and exploration never placed a `response_loss` on that call.
+  Returning a normal receipt from the host was rejected because the agent
+  would no longer see the error. The adapters that run writes probe once more
+  after the error and report an unknown effect when the probe fails too. In
+  `v1` the call only raises, as before, so `v1` records do not change.
 - **No conversion.** A definition does not convert into or out of
   `v3alpha1`, and v1 and v3 records do not pool or compare, because the same
   definition can lose a different number of replies under the two contracts.

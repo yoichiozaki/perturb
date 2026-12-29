@@ -133,10 +133,25 @@ public static class PerturbTools
                 catch (Exception error) { throw port.Defect(error); }
             }
 
+            // Whether a write whose tool threw changed state, or null when the probe cannot tell.
+            async ValueTask<bool?> Settled(object? before, CancellationToken token)
+            {
+                try { return !Equals(before, await probe!(token).ConfigureAwait(false)); }
+                catch (OperationCanceledException) when (token.IsCancellationRequested) { throw; }
+                catch (ExperimentStoppedException) { throw; }
+                catch (Exception) { return null; }
+            }
+
             async Task<Receipt<object?>> Write(CancellationToken token)
             {
                 var before = await Observe(token).ConfigureAwait(false);
-                var result = await Invoke(token).ConfigureAwait(false);
+                object? result;
+                try { result = await Invoke(token).ConfigureAwait(false); }
+                catch (Exception error) when (error is not ExperimentStoppedException &&
+                    !(error is OperationCanceledException && token.IsCancellationRequested))
+                {
+                    return Receipt<object?>.Failed(error, await Settled(before, token).ConfigureAwait(false));
+                }
                 var after = await Observe(token).ConfigureAwait(false);
                 bool committed;
                 try { committed = !Equals(before, after); }

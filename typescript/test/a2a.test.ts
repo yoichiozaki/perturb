@@ -122,10 +122,18 @@ function pathOf(url: string): string {
  * results, or an empty result, with each message to the refunds agent counted.
  * With remote "error", every message gets the file's JSON-RPC failure, and with
  * an answer, every message gets that text, as an event stream for a streaming
- * message.
+ * message. With drop, the connection fails before or after the server handles
+ * the message, as fetch fails.
  */
-function server(ledger: string[], sent: unknown[], remote: unknown = null, answer: string | null = null): Fetch {
+function server(
+  ledger: string[],
+  sent: unknown[],
+  remote: unknown = null,
+  answer: string | null = null,
+  drop: string | null = null,
+): Fetch {
   return async (input, init) => {
+    if (drop === "before") throw new TypeError("fetch failed");
     // A body that .NET would not parse, such as one with NaN, has no method.
     const message = loads(await bytesOf(init));
     sent.push(message);
@@ -134,6 +142,7 @@ function server(ledger: string[], sent: unknown[], remote: unknown = null, answe
     const sends = method === "SendMessage" || method === "SendStreamingMessage";
     const url = typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
     if (sends && pathOf(url).replace(/\/+$/, "") === "/refunds") ledger.push("refunded");
+    if (drop !== null) throw new TypeError("fetch failed");
     const id = Object.hasOwn(fields, "id") ? fields["id"] : null;
     if (sends && answer !== null) {
       const media = method === "SendStreamingMessage" ? "text/event-stream" : "application/json";
@@ -271,9 +280,15 @@ for (const [n, item] of CASES.entries()) {
           ? (_label, message) => message
           : null;
       const answer = Object.hasOwn(item, "answer") ? text(item["answer"] as unknown[]) : null;
-      const send = wireFetch(session, server(ledger, sent, item["remote"] ?? null, answer), {
+      const drop = (item["drop"] as string | undefined) ?? null;
+      const send = wireFetch(session, server(ledger, sent, item["remote"] ?? null, answer, drop), {
         agents: (item["agents"] ?? A2A["agents"]) as Record<string, string>,
-        commits: { issue_refund: () => ledger.length },
+        commits: {
+          issue_refund: () => {
+            if (drop === "down" && ledger.length > 0) throw new Error("the ledger is down");
+            return ledger.length;
+          },
+        },
         ...(fixture === null ? {} : { fixtures: { lookup_order: fixture } }),
       });
       const body = Object.hasOwn(item, "body") ? latin1(text(item["body"] as unknown[])) : encoded(written["request"]);

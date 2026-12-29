@@ -363,7 +363,14 @@ public sealed class A2AWireHandler : DelegatingHandler
                     var result = await port.WriteAsync(name, async token =>
                     {
                         var before = await ObserveAsync(probe, token).ConfigureAwait(false);
-                        var response = await Send(token).ConfigureAwait(false);
+                        HttpResponseMessage response;
+                        try { response = await Send(token).ConfigureAwait(false); }
+                        catch (Exception error) when (error is not ExperimentStoppedException &&
+                            !(error is OperationCanceledException && token.IsCancellationRequested))
+                        {
+                            return Receipt<HttpResponseMessage>.Failed(error,
+                                await SettledAsync(probe, before, token).ConfigureAwait(false));
+                        }
                         captured = response;
                         var after = await ObserveAsync(probe, token).ConfigureAwait(false);
                         bool committed;
@@ -395,6 +402,16 @@ public sealed class A2AWireHandler : DelegatingHandler
         catch (OperationCanceledException) when (token.IsCancellationRequested) { throw; }
         catch (ExperimentStoppedException) { throw; }
         catch (Exception error) { throw port.Defect(error); }
+    }
+
+    // Whether a write whose request threw changed state, or null when the probe cannot tell.
+    private static async ValueTask<bool?> SettledAsync(Func<CancellationToken, ValueTask<object?>> probe,
+        object? before, CancellationToken token)
+    {
+        try { return !Equals(before, await probe(token).ConfigureAwait(false)); }
+        catch (OperationCanceledException) when (token.IsCancellationRequested) { throw; }
+        catch (ExperimentStoppedException) { throw; }
+        catch (Exception) { return null; }
     }
 
     private static ValueTask<FaultEffect> FailTask(FaultContext context, CancellationToken cancellationToken)

@@ -315,6 +315,18 @@ async def _changed(port: Port, probe: Probe, before: object) -> bool:
         raise port.defect(exc) from None
 
 
+async def _settled(probe: Probe, before: object) -> bool | None:
+    """Whether a write whose action raised changed state, or None when the
+    probe cannot tell, for example because the system it reads is down too."""
+    try:
+        after = probe()
+        if inspect.isawaitable(after):
+            after = await after
+        return bool(after != before)
+    except Exception:
+        return None
+
+
 # The tool call in flight in this async context. The session_lost handler marks
 # it with the injection's attempt and rule, and the transport answers it after
 # the server has run it.
@@ -513,7 +525,10 @@ class WireTransport(Generic[Req, Resp]):
 
             async def write() -> Receipt[Resp]:
                 before = await _observe(port, probe)
-                response = await send()
+                try:
+                    response = await send()
+                except Exception as error:
+                    return Receipt.failed(error, await _settled(probe, before))
                 try:
                     committed = await _changed(port, probe, before)
                 except BaseException:

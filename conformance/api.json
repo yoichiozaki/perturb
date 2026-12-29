@@ -428,7 +428,9 @@
     "Perturb.ProfileCase: System.Object System.IEquatable`1[Perturb.ProfileCase]",
     "Perturb.Receipt`1[T].Boolean Committed read:True write:True",
     "Perturb.Receipt`1[T].Boolean IsUnknown read:True write:True",
+    "Perturb.Receipt`1[T].Perturb.Receipt`1[T] Failed(System.Exception, System.Nullable`1[System.Boolean]) error,committed",
     "Perturb.Receipt`1[T].Perturb.Receipt`1[T] Unknown(T) value",
+    "Perturb.Receipt`1[T].System.Exception Error read:True write:True",
     "Perturb.Receipt`1[T].T Value read:True write:True",
     "Perturb.Receipt`1[T].Void .ctor(T, Boolean) Value,Committed",
     "Perturb.Receipt`1[T]: System.ValueType System.IEquatable`1[Perturb.Receipt`1[T]]",
@@ -895,8 +897,10 @@
     ],
     "Receipt": [
       "value: T",
-      "committed: bool | None"
+      "committed: bool | None",
+      "error: Exception | None = None"
     ],
+    "Receipt.failed": "@staticmethod\ndef failed(error: Exception, committed: bool | None) -> Receipt[Any]",
     "Receipt.unknown": "@classmethod\ndef unknown(cls, value: T) -> Receipt[T]",
     "Run": [
       "name: str",
@@ -1291,7 +1295,7 @@
       "export type Reason = \"failure\" | \"attrition\" | \"no_tolerance\" | \"repeated_seed\" | \"too_few\" | \"uniform\";"
     ],
     "Receipt": [
-      "export declare class Receipt<T> { readonly value: T; readonly committed: boolean | null; constructor(value: T, committed: boolean | null); static unknown<T>(value: T): Receipt<T>; }"
+      "export declare class Receipt<T> { readonly value: T; readonly committed: boolean | null; readonly error?: Error | undefined; constructor(value: T, committed: boolean | null, error?: Error | undefined); static unknown<T>(value: T): Receipt<T>; static failed<T = never>(error: Error, committed: boolean | null): Receipt<T>; }"
     ],
     "Run": [
       "export declare class Run { readonly name: string; readonly target: string; readonly variant: string; readonly results: readonly Trial[]; readonly design: Experiment; readonly manifest: Readonly<Record<string, string>>; readonly apiVersion: string; constructor(name: string, target: string, variant: string, results: readonly Trial[], design: Experiment, manifest?: Readonly<Record<string, string>>, apiVersion?: string); document(): JsonObject; get assurance(): Assurance | null; get verdict(): Verdict; get passed(): boolean; assertPassed(): void; }"

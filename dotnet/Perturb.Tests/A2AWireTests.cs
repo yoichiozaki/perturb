@@ -60,13 +60,18 @@ public sealed class A2AWireTests
 
     // The conformance file's agents: a served task, a stream of the streamed results, or an empty result, with each
     // message to the refunds agent counted. With remote "error", every message gets the file's JSON-RPC failure, and
-    // with an answer, every message gets that text, as an event stream for a streaming message.
-    private sealed class Server(List<string> ledger, List<JsonElement?> sent, string? remote = null, string? answer = null)
-        : HttpMessageHandler
+    // with an answer, every message gets that text, as an event stream for a streaming message. With drop, the
+    // connection ends early before or after the server handles the message.
+    private sealed class Server(List<string> ledger, List<JsonElement?> sent, string? remote = null,
+        string? answer = null, string? drop = null) : HttpMessageHandler
     {
+        private static HttpRequestException Dropped() =>
+            new(HttpRequestError.ResponseEnded, "The response ended prematurely.");
+
         protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request,
             CancellationToken cancellationToken)
         {
+            if (drop == "before") throw Dropped();
             JsonElement? message;
             try
             {
@@ -84,6 +89,7 @@ public sealed class A2AWireTests
             if (method is "SendMessage" or "SendStreamingMessage" &&
                 request.RequestUri!.AbsolutePath.TrimEnd('/') == "/refunds")
                 ledger.Add("refunded");
+            if (drop is not null) throw Dropped();
             var id = Member(message, "id") is { } stated ? JsonNode.Parse(stated.GetRawText()) : null;
             if (method is "SendMessage" or "SendStreamingMessage" && answer is not null)
                 return new HttpResponseMessage(HttpStatusCode.OK)
@@ -296,10 +302,13 @@ public sealed class A2AWireTests
                 var agents = @case.TryGetProperty("agents", out var own)
                     ? own.EnumerateObject().ToDictionary(p => p.Name, p => p.Value.GetString()!)
                     : Agents;
-                using var http = new HttpClient(new A2AWireHandler(trial, new Server(ledger, sent, remote, text), agents,
-                    new Dictionary<string, Func<CancellationToken, ValueTask<object?>>>
+                string? drop = @case.TryGetProperty("drop", out var dropped) ? dropped.GetString() : null;
+                using var http = new HttpClient(new A2AWireHandler(trial, new Server(ledger, sent, remote, text, drop),
+                    agents, new Dictionary<string, Func<CancellationToken, ValueTask<object?>>>
                     {
-                        ["issue_refund"] = _ => ValueTask.FromResult<object?>(ledger.Count),
+                        ["issue_refund"] = _ => drop == "down" && ledger.Count > 0
+                            ? throw new IOException("The ledger is down.")
+                            : ValueTask.FromResult<object?>(ledger.Count),
                     }, fixtures));
                 using var request = new HttpRequestMessage(HttpMethod.Post, Url(@case))
                 {

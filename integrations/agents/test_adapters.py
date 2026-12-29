@@ -44,7 +44,7 @@ from perturb.adapters.transport import (
     ProposalSwap,
     wire_model,
 )
-from perturb.model import V3
+from perturb.model import V3, VERSION
 from perturb.reporting import read_record, report
 from reply_fixture import (
     FIXTURES,
@@ -1519,6 +1519,46 @@ def test_stop_inside_a_tool_is_not_turned_into_a_tool_error():
     assert (control.outcome, control.issues) == ("Aborted", ("aborted",))
 
 
+@pytest.mark.parametrize(
+    ("mode", "effect"),
+    [("after", "commit"), ("before", None), ("down", "unknown")],
+)
+def test_middleware_keeps_what_a_raising_tool_did(mode, effect):
+    # The gateway posts and then raises, raises before posting, or posts and
+    # takes the ledger down with it, so the second probe cannot read it.
+    ledger: list[str] = []
+
+    async def pay(amount: int) -> str:
+        """Pay an amount."""
+        if mode != "before":
+            ledger.append("paid")
+        raise ConnectionError("the gateway answered 502")
+
+    def probe() -> int:
+        if mode == "down" and ledger:
+            raise ConnectionError("the ledger is down")
+        return len(ledger)
+
+    async def scenario(session):
+        ledger.clear()
+        await agent_run(
+            session, [pay], tool_calls("pay", {"amount": 5}), commits={"pay": probe}
+        )
+        return {"done": 1, "paid": len(ledger)}
+
+    def events(version):
+        plan = replace(
+            PLAN, faults=(Fault("pay", "response_loss"),), api_version=version
+        )
+        control = execute(plan, scenario, {"pay": "write", "model": "call"}).results[0]
+        assert control.outcome == "Passed", control.error
+        return [(e.kind, e.name) for e in control.events if e.name == "pay"]
+
+    assert events(V3) == [("call", "pay")] + ([(effect, "pay")] if effect else [])
+    # Negative control: in v1 the call only raises.
+    assert events(VERSION) == [("call", "pay")]
+
+
 WIRE_CASES = json.loads(
     (Path(__file__).parents[2] / "conformance/mcp-wire.json").read_bytes()
 )
@@ -1532,7 +1572,16 @@ def test_wire_faults_meet_mcp_http_requests_as_the_conformance_file_says(case):
     sent: list[object] = []
     got: list[dict[str, object]] = []
 
+    drop = case.get("drop")
+
+    def dropped(request: httpx2.Request) -> httpx2.RemoteProtocolError:
+        return httpx2.RemoteProtocolError(
+            "Server disconnected without sending a response.", request=request
+        )
+
     def server(request: httpx2.Request) -> httpx2.Response:
+        if drop == "before":
+            raise dropped(request)
         # A body that .NET's server would not read, such as one with NaN or nested
         # beyond any reader's limit, has no method and no id.
         try:
@@ -1548,10 +1597,17 @@ def test_wire_faults_meet_mcp_http_requests_as_the_conformance_file_says(case):
             result = WIRE_CASES["served"]
         else:
             result = {}
+        if drop is not None:
+            raise dropped(request)
         rpc_id = message.get("id") if isinstance(message, dict) else None
         return httpx2.Response(
             200, json={"jsonrpc": "2.0", "id": rpc_id, "result": result}
         )
+
+    def probe() -> int:
+        if drop == "down" and ledger:
+            raise ConnectionError("the ledger is down")
+        return len(ledger)
 
     async def scenario(session):
         ledger.clear()
@@ -1566,7 +1622,7 @@ def test_wire_faults_meet_mcp_http_requests_as_the_conformance_file_says(case):
         wire = WireTransport(
             session,
             httpx2.MockTransport(server),
-            commits={"issue_refund": lambda: len(ledger)},
+            commits={"issue_refund": probe},
             fixtures=fixtures,
         )
         headers = [("content-type", "application/json")]
@@ -1614,6 +1670,7 @@ def test_wire_faults_meet_mcp_http_requests_as_the_conformance_file_says(case):
             )
             for f in faults
         ),
+        api_version=case.get("apiVersion", VERSION),
     )
     # The last arm that ran: the treatment, or a control that failed closed.
     treated = asyncio.run(
@@ -1998,14 +2055,23 @@ def a2a_server(
     sent: list[object],
     remote: str | None = None,
     answer: str | None = None,
+    drop: str | None = None,
 ):
     """The conformance file's agents: a served task, a stream of the streamed
     results, or an empty result, with each message to the refunds agent counted.
     With ``remote`` "error", every message gets the file's JSON-RPC failure, and
     with an ``answer``, every message gets that text, as an event stream for a
-    streaming message."""
+    streaming message. With ``drop``, the connection ends early before or after
+    the server handles the message."""
+
+    def dropped(request: httpx.Request) -> httpx.RemoteProtocolError:
+        return httpx.RemoteProtocolError(
+            "Server disconnected without sending a response.", request=request
+        )
 
     def answer_for(request: httpx.Request) -> httpx.Response:
+        if drop == "before":
+            raise dropped(request)
         # A body that .NET would not parse, such as one with NaN, has no method.
         try:
             message = json.loads(request.content, parse_constant=a2a_refuse)
@@ -2017,6 +2083,8 @@ def a2a_server(
             request.url.path.rstrip("/") == "/refunds"
         ):
             ledger.append("refunded")
+        if drop is not None:
+            raise dropped(request)
         rpc_id = message.get("id") if isinstance(message, dict) else None
         if method in ("SendMessage", "SendStreamingMessage") and answer is not None:
             media = (
@@ -2124,6 +2192,13 @@ def test_a2a_wire_faults_meet_agent_messages_as_the_conformance_file_says(case):
             if case.get("echo")
             else None
         )
+        drop = case.get("drop")
+
+        def probe() -> int:
+            if drop == "down" and ledger:
+                raise ConnectionError("the ledger is down")
+            return len(ledger)
+
         wire = A2AWireTransport(
             session,
             httpx.MockTransport(
@@ -2132,10 +2207,11 @@ def test_a2a_wire_faults_meet_agent_messages_as_the_conformance_file_says(case):
                     sent,
                     case.get("remote"),
                     a2a_text(case["answer"]) if "answer" in case else None,
+                    drop,
                 )
             ),
             agents=case.get("agents", A2A_CASES["agents"]),
-            commits={"issue_refund": lambda: len(ledger)},
+            commits={"issue_refund": probe},
             fixtures=fixtures,
         )
         seen: dict[str, object] = {}

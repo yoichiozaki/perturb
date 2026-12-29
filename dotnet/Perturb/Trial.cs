@@ -1,5 +1,6 @@
 using System.Collections.Frozen;
 using System.Diagnostics.CodeAnalysis;
+using System.Runtime.ExceptionServices;
 using System.Text.Json;
 using System.Text.Json.Serialization;
 
@@ -847,6 +848,9 @@ public sealed class Trial
                 await HoldAsync().ConfigureAwait(false);
                 effective.ThrowIfCancellationRequested();
                 var receipt = await invoke(effective).ConfigureAwait(false);
+                // A v1 record cannot say what a failed write did.
+                if (receipt.Error is { } failure && experiment.ApiVersion != Experiment.V3)
+                    ExceptionDispatchInfo.Throw(failure);
                 if (receipt.IsUnknown)
                 {
                     if (receipt.Committed)
@@ -870,6 +874,7 @@ public sealed class Trial
                         }
                     }
                 }
+                if (receipt.Error is { } thrown) ExceptionDispatchInfo.Throw(thrown);
                 return receipt.Value;
             }
             finally

@@ -21,36 +21,46 @@ public sealed class AttemptTests
         return JsonNode.Parse(File.ReadAllBytes(Path.Combine(dir.FullName, "conformance", "attempts.json")))!["cases"]!.AsArray();
     }
 
+    private sealed class GatewayException(string message) : Exception(message);
+
     // Two writers in one gather; each posting records the attempt that made it. A writer in unknown cannot tell
-    // whether it posted.
+    // whether it posted, and one in failed throws the gateway's error after its posting or its refusal; with any, the
+    // workload counts the gateway errors that reached the writers.
     private static async Task<JsonNode> ExecuteAsync(JsonNode definition, IReadOnlySet<int> commits, string? effect,
-        IReadOnlySet<int>? unknown = null)
+        IReadOnlySet<int>? unknown = null, IReadOnlySet<int>? failed = null)
     {
         var registry = new ScenarioRegistry();
         registry.Register("ledger", new Dictionary<string, OperationKind> { ["post"] = OperationKind.Write },
             _ => new Lambda(async (t, ct) =>
             {
                 List<int> postings = [];
+                int errors = 0;
                 async Task Attempt(int n)
                 {
                     try
                     {
                         await t.WriteAsync("post", _ =>
                         {
-                            if (unknown?.Contains(n) == true)
-                            {
-                                lock (postings) postings.Add(t.Attempt!.Value);
-                                return Task.FromResult(Receipt<bool>.Unknown(true));
-                            }
-                            if (!commits.Contains(n)) return Task.FromResult(new Receipt<bool>(false, false));
-                            lock (postings) postings.Add(t.Attempt!.Value);
-                            return Task.FromResult(new Receipt<bool>(true, true));
+                            bool? committed = unknown?.Contains(n) == true ? null : commits.Contains(n);
+                            if (committed != false) lock (postings) postings.Add(t.Attempt!.Value);
+                            if (failed?.Contains(n) == true)
+                                return Task.FromResult(Receipt<bool>.Failed(new GatewayException("502"), committed));
+                            return Task.FromResult(committed is null
+                                ? Receipt<bool>.Unknown(true)
+                                : new Receipt<bool>(committed.Value, committed.Value));
                         }, "worker");
                     }
                     catch (InjectedFault) { }
+                    catch (GatewayException) { Interlocked.Increment(ref errors); }
                 }
                 await t.GatherAsync(_ => Attempt(1), _ => Attempt(2));
-                return new Dictionary<string, int> { ["postings"] = postings.Count, ["first"] = postings.FirstOrDefault() };
+                var metrics = new Dictionary<string, int>
+                {
+                    ["postings"] = postings.Count,
+                    ["first"] = postings.FirstOrDefault(),
+                };
+                if (failed is { Count: > 0 }) metrics["errors"] = errors;
+                return metrics;
             }));
         Dictionary<string, FaultHandler>? handlers = effect is null ? null : new()
         {
@@ -80,14 +90,15 @@ public sealed class AttemptTests
     public async Task TheRuntimeWritesTheSharedRecordsAndTheReaderAcceptsThem()
     {
         var valid = Cases().Where(c => c!["valid"]!.GetValue<bool>()).ToArray();
-        Assert.Equal(9, valid.Length);
+        Assert.Equal(12, valid.Length);
         foreach (var c in valid)
         {
             string name = c!["name"]!.GetValue<string>();
             var commits = c["commits"]!.AsArray().Select(n => n!.GetValue<int>()).ToHashSet();
             var unknown = c["unknown"]?.AsArray().Select(n => n!.GetValue<int>()).ToHashSet();
+            var failed = c["failed"]?.AsArray().Select(n => n!.GetValue<int>()).ToHashSet();
             string? effect = c["handler"]?.GetValue<string>();
-            var document = await ExecuteAsync(c["definition"]!, commits, effect, unknown);
+            var document = await ExecuteAsync(c["definition"]!, commits, effect, unknown, failed);
             Assert.Equal(Experiment.V3, document["apiVersion"]!.GetValue<string>());
             Assert.True(JsonNode.DeepEquals(c["record"]!["design"], document["design"]), name);
             Assert.True(JsonNode.DeepEquals(c["record"]!["results"], document["results"]), name);
@@ -100,7 +111,7 @@ public sealed class AttemptTests
             // v1 has no committed check; the rest of the definition still runs.
             definition["checks"] = new JsonArray([.. definition["checks"]!.AsArray()
                 .Where(k => k!["kind"]!.GetValue<string>() != "committed").Select(k => k!.DeepClone())]);
-            var old = await ExecuteAsync(definition, commits, effect, unknown);
+            var old = await ExecuteAsync(definition, commits, effect, unknown, failed);
             var last = old["results"]!.AsArray()[^1]!;
             int losses = last["events"]!.AsArray().Count(e => e!["name"]!.GetValue<string>() == "response_loss");
             Assert.Equal((c["v1"]!["losses"]!.GetValue<int>(), c["v1"]!["accepted"]!.GetValue<bool>(),

@@ -153,7 +153,10 @@ def _wrap(
 
         async def write() -> Receipt[Any]:
             before = await _observe(port, probe)
-            result = await invoke()
+            try:
+                result = await invoke()
+            except Exception as error:
+                return Receipt.failed(error, await _settled(probe, before))
             committed = await _changed(port, probe, before)
             return Receipt(result, committed)
 
@@ -180,3 +183,15 @@ async def _changed(port: Port, probe: Probe, before: object) -> bool:
         return bool(after != before)
     except Exception as exc:
         raise port.defect(exc) from None
+
+
+async def _settled(probe: Probe, before: object) -> bool | None:
+    """Whether a write whose action raised changed state, or None when the
+    probe cannot tell, for example because the system it reads is down too."""
+    try:
+        after = probe()
+        if inspect.isawaitable(after):
+            after = await after
+        return bool(after != before)
+    except Exception:
+        return None
