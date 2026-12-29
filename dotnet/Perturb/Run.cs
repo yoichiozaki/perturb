@@ -174,7 +174,7 @@ public sealed record Run(string ApiVersion, string Name, string Target, string V
         var lines = new List<string> { $"{Name} ({Variant}) did not pass:" };
         foreach (var r in Results.Where(r => r.Outcome != "Passed"))
             lines.Add($"  trial {r.Trial} {r.Arm}: {r.Outcome} [{string.Join(", ", r.Issues)}]" +
-                (r.Error is { } error ? $" caused by {error.GetType().Name}: {error.Message}" : ""));
+                (r.Error is { } error ? $" caused by {Authored.Cause(error)}" : ""));
         int planned = 2 * Design.GetProperty("trials").GetInt32();
         if (Results.Count < planned)
             lines.Add($"  {Results.Count} of {planned} arms ran; a failed control skips its treatment and a terminal outcome ends the run");

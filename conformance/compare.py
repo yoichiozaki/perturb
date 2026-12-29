@@ -2103,6 +2103,46 @@ def verify_output_claims():
     )
 
 
+def verify_manifest():
+    """The test of #68 at the command lines: run --manifest refuses each
+    credential form of conformance/manifest.json with exit 2, naming the key
+    and never the value, and takes every near miss at once."""
+    vectors = json.loads(Path("conformance/manifest.json").read_bytes())
+
+    def pieces(parts):
+        return "".join(p if isinstance(p, str) else p[0] * p[1] for p in parts)
+
+    definition = ["run", "experiments/refund.json", "--dry-run"]
+    for case in vectors["refused"]:
+        value = pieces(case["value"])
+        for name, cli in THREE:
+            result = subprocess.run(
+                [*cli, *definition, "--manifest", f"{case['key']}={value}"],
+                capture_output=True,
+                timeout=60,
+            )
+            error = result.stderr.decode("utf-8")
+            assert result.returncode == 2, (name, case["why"], result)
+            assert error.startswith(
+                f"perturb: Manifest entry '{case['key']}' looks like a credential"
+            ), (name, case["why"], error)
+            assert value.encode() not in result.stdout + result.stderr, (name, case)
+    accepted = [
+        arg
+        for case in vectors["accepted"]
+        for arg in ("--manifest", f"{case['key']}={pieces(case['value'])}")
+    ]
+    for name, cli in THREE:
+        result = subprocess.run(
+            [*cli, *definition, *accepted], capture_output=True, timeout=60
+        )
+        assert result.returncode == 0, (name, result)
+    print(
+        f"Manifest: the three CLIs refuse {len(vectors['refused'])} credential "
+        f"forms alike and accept {len(vectors['accepted'])} near misses"
+    )
+
+
 def main():
     # A file left by an earlier run would be published as this run's result.
     shutil.rmtree(PASSING, ignore_errors=True)
@@ -2166,6 +2206,7 @@ def main():
     verify_outage()
     verify_domain_order()
     verify_output_claims()
+    verify_manifest()
     verify_profiles()
     verify_cli_text()
     verify_semantic_refund()

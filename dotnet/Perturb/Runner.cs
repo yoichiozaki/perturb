@@ -175,13 +175,20 @@ public sealed partial class Runner
     private static bool LooksSecret(string key, string value) =>
         key.Split('.', '_', '-').Select(part => part.ToLowerInvariant())
             .Any(part => SecretWords.Contains(part) || SecretEndings.Any(end => part.EndsWith(end, StringComparison.Ordinal)))
-        || SecretValue().IsMatch(value);
+        || SecretValue().IsMatch(value)
+        || (HexKeys.Any(word => key.Contains(word, StringComparison.OrdinalIgnoreCase)) && HexValue().IsMatch(value));
+
+    // 32 bare hex digits are an Azure or service key under such keys, and a digest or an identifier elsewhere.
+    private static readonly string[] HexKeys = ["endpoint", "deployment", "resource", "account", "api", "service"];
 
     [GeneratedRegex(@"\A[ -~]{1,128}\z")]
     internal static partial Regex ManifestValue();
 
-    [GeneratedRegex(@"sk-[A-Za-z0-9_-]{16,}|gh[pousr]_[A-Za-z0-9]{20,}|github_pat_|eyJ[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.|AKIA[0-9A-Z]{16}|xox[abprs]-|-----BEGIN|(?i:accountkey=|sharedaccesssignature|sig=|password=|pwd=|bearer )")]
+    [GeneratedRegex(@"sk-[A-Za-z0-9_-]{16,}|gh[pousr]_[A-Za-z0-9]{20,}|github_pat_|eyJ[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.|AKIA[0-9A-Z]{16}|xox[abprs]-|-----BEGIN|(?i:accountkey=|sharedaccesssignature|sig=|password=|pwd=|bearer )|ASIA[0-9A-Z]{16}|AIza[0-9A-Za-z_-]{35}|hf_[A-Za-z0-9]{30,}|[rs]k_(?:live|test)_[0-9A-Za-z]{10,}|glpat-[0-9A-Za-z_-]{20,}|npm_[A-Za-z0-9]{36}|[A-Za-z0-9+/]{86}==|[A-Za-z][A-Za-z0-9+.-]*://[^/?#@ :]*:[^/?#@ ]+@")]
     private static partial Regex SecretValue();
+
+    [GeneratedRegex(@"(?<![0-9A-Fa-f])[0-9A-Fa-f]{32}(?![0-9A-Fa-f])")]
+    private static partial Regex HexValue();
 
     private async Task<Result> ExecuteAsync(Trial trial, Experiment experiment, Func<IScenario> create,
         IReadOnlyList<Fact>? control, CancellationToken token)
@@ -218,13 +225,16 @@ public sealed partial class Runner
             {
                 var measurements = await arm.ConfigureAwait(false);
                 if (measurements.Count > MaxMetrics)
-                    throw new InvalidOperationException($"A scenario returns at most {MaxMetrics} metrics.");
+                    throw Authored.By(new InvalidOperationException($"A scenario returns at most {MaxMetrics} metrics."));
                 var metrics = new Dictionary<string, int>(StringComparer.Ordinal);
                 foreach (var (key, value) in measurements)
                 {
+                    string name;
+                    try { name = Experiment.ValidateLabel(key); }
+                    catch (Exception error) when (error is FormatException or ArgumentNullException) { throw Authored.By(error); }
                     if (value is < 0 or > 1_000_000)
-                        throw new InvalidOperationException($"Metric '{key}' must be an integer from 0 to 1000000.");
-                    metrics.Add(Experiment.ValidateLabel(key), value);
+                        throw Authored.By(new InvalidOperationException($"Metric '{name}' must be an integer from 0 to 1000000."));
+                    metrics.Add(name, value);
                 }
                 var observation = new Observation(trial.Number, trial.Arm, new ReadOnlyDictionary<string, int>(metrics), trial.Events)
                 {

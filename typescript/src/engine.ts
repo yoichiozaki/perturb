@@ -36,6 +36,27 @@ export type Reason =
 /** Bounds what one arm adds to a record, so the largest record stays readable. */
 export const MAX_METRICS = 256;
 
+/** The exceptions whose message the core wrote (ADR 0050). */
+const AUTHORED = new WeakSet<object>();
+
+/** Mark error as one whose message the core wrote: it names labels and limits, never a payload. */
+function markAuthored<E>(error: E): E {
+  if (typeof error === "object" && error !== null) AUTHORED.add(error);
+  return error;
+}
+
+/**
+ * An exception as a summary states it: the message only when the core wrote
+ * it. Any other message can hold a prompt, a reply or customer data that a test
+ * log or a JUnit file would keep, so the row's error holds it in memory. A
+ * thrown value that is no Error is named by its type.
+ */
+function cause(error: unknown): string {
+  if (error instanceof Error && AUTHORED.has(error)) return `${error.name}: ${error.message}`;
+  const name = error instanceof Error ? (Object.getPrototypeOf(error) as object).constructor.name : typeof error;
+  return `${name} (message not shown; read the row's error)`;
+}
+
 /** The signal an injected fault raises in the agent's code. */
 export class Injected extends Error {
   override name = "Injected";
@@ -376,10 +397,7 @@ export class Run {
     for (const r of this.results) {
       if (r.outcome !== "Passed") {
         let line = `  trial ${r.trial} ${r.arm}: ${r.outcome} ${JSON.stringify(r.issues)}`;
-        if (r.error !== undefined) {
-          const error = r.error instanceof Error ? `${r.error.name}: ${r.error.message}` : String(r.error);
-          line += ` caused by ${error}`;
-        }
+        if (r.error !== undefined) line += ` caused by ${cause(r.error)}`;
         lines.push(line);
       }
     }
@@ -1110,15 +1128,17 @@ export class Session {
 
   /**
    * @internal Latch a host or adapter defect: the arm ends as Infrastructure
-   * Error even if a framework swallows the exception.
+   * Error even if a framework swallows the exception. `authored` is false for
+   * an exception the host raised, whose message a summary must not print.
    */
-  fail<E>(error: E): E {
+  fail<E>(error: E, authored = true): E {
+    if (authored) markAuthored(error);
     if (this.failure === null) this.failure = { error };
     return error;
   }
 
   private raise(kind: string): Injected {
-    const signal = new Injected(kind);
+    const signal = markAuthored(new Injected(kind));
     this.signals.add(signal);
     return signal;
   }
@@ -1596,7 +1616,7 @@ export class Session {
               effect = await abortable(Promise.resolve(handler(context)), request);
             } catch (error) {
               // A cancelled request is no defect of the handler.
-              if (!(request?.aborted === true && error === request.reason)) this.fail(error);
+              if (!(request?.aborted === true && error === request.reason)) this.fail(error, false);
               throw error;
             }
             if (effect === "fail") {
@@ -1606,11 +1626,8 @@ export class Session {
               throw this.raise(f.kind);
             }
             if (effect !== "continue") {
-              throw this.fail(
-                new ValidationError(
-                  `The handler for '${f.kind}' must return 'continue' or 'fail', not ${JSON.stringify(effect)}`,
-                ),
-              );
+              // The message never quotes what the handler returned, which can be a payload.
+              throw this.fail(new ValidationError(`The handler for '${f.kind}' must return 'continue' or 'fail'`));
             }
             if (this.schedule.atCommit) {
               this.events[injection] = (this.events[injection] as Event).with({ stop: false });
@@ -1629,7 +1646,7 @@ export class Session {
             try {
               return replacement(f.value);
             } catch (error) {
-              this.fail(error);
+              this.fail(error, false);
               throw error;
             }
           } else {
@@ -1778,10 +1795,11 @@ export class Port {
 
   /**
    * Latch an adapter or host defect and return error to throw: the arm ends
-   * as Infrastructure Error even if a framework swallows it.
+   * as Infrastructure Error even if a framework swallows it. A summary names
+   * its type and not its message, which can hold a payload.
    */
   defect<E>(error: E): E {
-    return this.session.fail(error);
+    return this.session.fail(error, false);
   }
 
   /** session.expose: what a continued effect did. */
@@ -2070,11 +2088,15 @@ export async function runArms(
           throw first.error;
         } else {
           const [observed, events] = first.value;
-          const pairs = entries(observed);
-          if (pairs.length > MAX_METRICS) {
-            throw new ValidationError(`A scenario returns at most ${MAX_METRICS} metrics`);
+          try {
+            const pairs = entries(observed);
+            if (pairs.length > MAX_METRICS) {
+              throw new ValidationError(`A scenario returns at most ${MAX_METRICS} metrics`);
+            }
+            metrics = new Map(pairs.map(([k, v]) => [label(k), integer(v, 0, 1000000)]));
+          } catch (error) {
+            throw error instanceof ValidationError ? markAuthored(error) : error;
           }
-          metrics = new Map(pairs.map(([k, v]) => [label(k), integer(v, 0, 1000000)]));
           reported = session.reported();
           // A treatment follows the passing control of its trial.
           const control = treatment ? (rows[rows.length - 1] as Trial).facts : null;

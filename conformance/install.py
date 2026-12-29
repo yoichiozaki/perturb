@@ -187,6 +187,12 @@ def main():
                     "assert any('agent-framework' in x and 'extra' in x for x in r), r; "
                     "assert any(e.name == 'perturb' for e in m.entry_points(group='pytest11'))",
                 )
+                # No synthetic marker of a prompt, an argument, a reply, an
+                # exception or a hypothesis reaches what the installed package
+                # writes or prints (#68); without pytest here, the test ids are
+                # checked by the adapters' environment and the unit tests.
+                printed = check(scripts / "python", ROOT / "conformance/markers.py")
+                assert b"markers: no marker" in printed, printed
             elif runtime == "dotnet":
                 scripts = root / "tools"
                 check(

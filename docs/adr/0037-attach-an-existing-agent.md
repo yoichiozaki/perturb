@@ -151,3 +151,9 @@ exploration now also reports the model faults that end a request in the
 framework's exception, a group of its own after the tool findings. Reference
 application A's summaries do not change, because its host catches the
 provider's errors.
+
+[ADR 0050](0050-what-a-record-and-a-summary-keep.md) narrows the failed
+control's line: a summary prints an exception's message only when the core
+wrote it, and names the host's exception by its type, since a test log or a CI
+system keeps what a summary prints. `Exploration.baseline` still holds the
+exception.

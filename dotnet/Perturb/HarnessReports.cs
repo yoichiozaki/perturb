@@ -415,11 +415,11 @@ internal static class Narrative
         _ => error.GetType().Name,
     };
 
-    /// <summary>An exception with its message, for a summary only, never a file.</summary>
+    /// <summary>An exception with its message when the core wrote it, for a summary only, never a file (ADR 0050).</summary>
     public static string Described(Exception error)
     {
         string text = Error(error);
-        return text != error.GetType().Name || string.IsNullOrEmpty(error.Message) ? text : $"{text}: {error.Message}";
+        return text != error.GetType().Name ? text : Authored.Cause(error);
     }
 
     public static IReadOnlyList<Violation> Violations(Result row, Experiment design, IReadOnlyList<Rule> rules)

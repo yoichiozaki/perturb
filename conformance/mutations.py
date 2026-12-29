@@ -191,6 +191,7 @@ ORACLE = "|".join(
         "CancellationTests",
         "ClaimTests",
         "ArgumentTests",
+        "PrivacyTests",
     )
 )
 
@@ -1249,6 +1250,63 @@ def check():
             '+ (f", {b.size} past the size limit" if b.size else "")',
             '+ ""',
         ),
+        # The manifest refuses each credential form of conformance/manifest.json
+        # and 32 bare hex digits only under a service key; a summary prints only
+        # the messages the core wrote, and a pytest report's folder drops the
+        # test's parameters (#68, ADR 0050).
+        ("model.py", '"ASIA[0-9A-Z]{16}|AIza', '"AIza'),
+        ("model.py", "|AIza[0-9A-Za-z_-]{35}|", "|"),
+        ("model.py", '|hf_[A-Za-z0-9]{30,}|"', '|"'),
+        ("model.py", '"[rs]k_(?:live|test)_[0-9A-Za-z]{10,}|', '"'),
+        ("model.py", '|glpat-[0-9A-Za-z_-]{20,}|"', '|"'),
+        ("model.py", '"npm_[A-Za-z0-9]{36}|', '"'),
+        ("model.py", "|[A-Za-z0-9+/]{86}==|", "|"),
+        ("model.py", '[^/?#@ ]+@"', '[^/?#@ ]+@@"'),
+        (
+            "model.py",
+            'r"(?<![0-9A-Fa-f])[0-9A-Fa-f]{32}(?![0-9A-Fa-f])"',
+            'r"[0-9A-Fa-f]{32}"',
+        ),
+        ("model.py", "any(word in key.lower() for word in _HEX_KEYS)", "True"),
+        ("model.py", "word in key.lower() for", "word in key for"),
+        ("model.py", '"api", "service")', '"api")'),
+        ("model.py", "and _HEX_VALUE.search(value)", "and False"),
+        (
+            "engine.py",
+            "(context)\n                        except Exception as exc:\n"
+            "                            self._fail(exc, authored=False)",
+            "(context)\n                        except Exception as exc:\n"
+            "                            self._fail(exc)",
+        ),
+        (
+            "engine.py",
+            "replacement(f.value)\n                        except Exception as exc:\n"
+            "                            self._fail(exc, authored=False)",
+            "replacement(f.value)\n                        except Exception as exc:\n"
+            "                            self._fail(exc)",
+        ),
+        (
+            "engine.py",
+            "return self._session._fail(error, authored=False)",
+            "return self._session._fail(error)",
+        ),
+        (
+            "engine.py",
+            'if getattr(error, "_perturb_authored", None) is _AUTHORED:',
+            "if True:",
+        ),
+        ("engine.py", "signal = _authored(Injected(kind))", "signal = Injected(kind)"),
+        ("engine.py", "raise _authored(refused) from None", "raise refused from None"),
+        (
+            "harness.py",
+            "    return _cause(error)\n",
+            '    return f"{type(error).__name__}: {error}"\n',
+        ),
+        (
+            "adapters/pytest_plugin.py",
+            '+ name.partition(\n        "["\n    )[0]',
+            "+ name",
+        ),
         *(python for _, python, _ in SHARED),
     ]
     tests = [
@@ -1275,6 +1333,7 @@ def check():
             "cancellation",
             "claims",
             "arguments",
+            "privacy",
         )
     ]
 
@@ -3832,6 +3891,83 @@ def check_dotnet():
             "Reports.cs",
             "        if (bytes > Experiment.ByteLimit)",
             "        if (bytes < 0)",
+        ),
+        # The manifest refuses each credential form of conformance/manifest.json
+        # and 32 bare hex digits only under a service key; a summary prints only
+        # the messages the core wrote (#68, ADR 0050).
+        ("Runner.cs", "|ASIA[0-9A-Z]{16}|", "|"),
+        ("Runner.cs", "|AIza[0-9A-Za-z_-]{35}|", "|"),
+        ("Runner.cs", "|hf_[A-Za-z0-9]{30,}|", "|"),
+        ("Runner.cs", "|[rs]k_(?:live|test)_[0-9A-Za-z]{10,}|", "|"),
+        ("Runner.cs", "|glpat-[0-9A-Za-z_-]{20,}|", "|"),
+        ("Runner.cs", "|npm_[A-Za-z0-9]{36}|", "|"),
+        ("Runner.cs", "|[A-Za-z0-9+/]{86}==|", "|"),
+        ("Runner.cs", '[^/?#@ ]+@")]', '[^/?#@ ]+@@")]'),
+        (
+            "Runner.cs",
+            '@"(?<![0-9A-Fa-f])[0-9A-Fa-f]{32}(?![0-9A-Fa-f])"',
+            '@"[0-9A-Fa-f]{32}"',
+        ),
+        (
+            "Runner.cs",
+            "HexKeys.Any(word => key.Contains(word, StringComparison.OrdinalIgnoreCase))",
+            "HexKeys.Length > 0",
+        ),
+        (
+            "Runner.cs",
+            "key.Contains(word, StringComparison.OrdinalIgnoreCase)",
+            "key.Contains(word, StringComparison.Ordinal)",
+        ),
+        ("Runner.cs", '"api", "service"]', '"api"]'),
+        ("Runner.cs", "&& HexValue().IsMatch(value));", '&& HexValue().IsMatch(""));'),
+        (
+            "Trial.cs",
+            "return replace!(fault.Value!);\n"
+            "                                }\n"
+            "                                catch (Exception error)\n"
+            "                                {\n"
+            "                                    Fail(error, authored: false);",
+            "return replace!(fault.Value!);\n"
+            "                                }\n"
+            "                                catch (Exception error)\n"
+            "                                {\n"
+            "                                    Fail(error);",
+        ),
+        (
+            "Trial.cs",
+            "when (effective.IsCancellationRequested) { throw; }\n"
+            "                                catch (Exception error)\n"
+            "                                {\n"
+            "                                    Fail(error, authored: false);",
+            "when (effective.IsCancellationRequested) { throw; }\n"
+            "                                catch (Exception error)\n"
+            "                                {\n"
+            "                                    Fail(error);",
+        ),
+        (
+            "Port.cs",
+            "return trial.Fail(error, authored: false);",
+            "return trial.Fail(error);",
+        ),
+        (
+            "Authored.cs",
+            "=> Marked.TryGetValue(error, out _)",
+            "=> !Marked.TryGetValue(error, out _)",
+        ),
+        (
+            "Trial.cs",
+            "var signal = Authored.By(new InjectedFault(kind));",
+            "var signal = new InjectedFault(kind);",
+        ),
+        (
+            "Runner.cs",
+            "throw Authored.By(new InvalidOperationException($\"Metric '{name}' must be an integer from 0 to 1000000.\"));",
+            "throw new InvalidOperationException($\"Metric '{name}' must be an integer from 0 to 1000000.\");",
+        ),
+        (
+            "HarnessReports.cs",
+            "? text : Authored.Cause(error);",
+            '? text : $"{error.GetType().Name}: {error.Message}";',
         ),
         *(dotnet for _, _, dotnet in SHARED),
     ]
@@ -6912,6 +7048,62 @@ TYPESCRIPT = [
         '"outage", "stock", "reconcile", "canary",',
         '"outage", "stock", "canary",',
     ),
+    # The manifest refuses each credential form of conformance/manifest.json and
+    # 32 bare hex digits only under a service key; a summary prints only the
+    # messages the core wrote (#68, ADR 0050).
+    ("model.ts", "|ASIA[0-9A-Z]{16}|", "|"),
+    ("model.ts", "|AIza[0-9A-Za-z_-]{35}|", "|"),
+    ("model.ts", "|hf_[A-Za-z0-9]{30,}|", "|"),
+    ("model.ts", "|[rs]k_(?:live|test)_[0-9A-Za-z]{10,}|", "|"),
+    ("model.ts", "|glpat-[0-9A-Za-z_-]{20,}|", "|"),
+    ("model.ts", "|npm_[A-Za-z0-9]{36}|", "|"),
+    ("model.ts", "|[A-Za-z0-9+/]{86}==|", "|"),
+    ("model.ts", "[^/?#@ ]+@/;", "[^/?#@ ]+@@/;"),
+    (
+        "model.ts",
+        "/(?<![0-9A-Fa-f])[0-9A-Fa-f]{32}(?![0-9A-Fa-f])/",
+        "/[0-9A-Fa-f]{32}/",
+    ),
+    (
+        "model.ts",
+        "HEX_KEYS.some((word) => key.toLowerCase().includes(word))",
+        "HEX_KEYS.length > 0",
+    ),
+    ("model.ts", "key.toLowerCase().includes(word)", "key.includes(word)"),
+    ("model.ts", '"api", "service"]', '"api"]'),
+    ("model.ts", "&& HEX_VALUE.test(value))", '&& HEX_VALUE.test(""))'),
+    (
+        "engine.ts",
+        "request.reason)) this.fail(error, false);",
+        "request.reason)) this.fail(error);",
+    ),
+    (
+        "engine.ts",
+        "return replacement(f.value);\n            } catch (error) {\n"
+        "              this.fail(error, false);",
+        "return replacement(f.value);\n            } catch (error) {\n"
+        "              this.fail(error);",
+    ),
+    (
+        "engine.ts",
+        "return this.session.fail(error, false);",
+        "return this.session.fail(error);",
+    ),
+    (
+        "engine.ts",
+        "if (error instanceof Error && AUTHORED.has(error)) return",
+        "if (error instanceof Error) return",
+    ),
+    (
+        "engine.ts",
+        "const signal = markAuthored(new Injected(kind));",
+        "const signal = new Injected(kind);",
+    ),
+    (
+        "engine.ts",
+        "throw error instanceof ValidationError ? markAuthored(error) : error;",
+        "throw error;",
+    ),
 ]
 
 
@@ -6940,10 +7132,10 @@ def check_typescript():
     # miss still meets every suite, so the order costs time, never a verdict.
     first = {
         "cli.ts": ("arguments", "cli", "claims"),
-        "engine.ts": ("engine", "vectors", "cancellation", "outage"),
+        "engine.ts": ("engine", "vectors", "cancellation", "outage", "privacy"),
         "envelope.ts": ("envelope",),
         "exploration.ts": ("explore", "compare-search"),
-        "model.ts": ("definitions", "outage", "vectors"),
+        "model.ts": ("definitions", "outage", "vectors", "privacy"),
         "obligations.ts": ("facts", "profiles"),
         "reader.ts": ("vectors", "explore", "outage", "profiles"),
         "report.ts": ("statistics", "targets", "explore", "claims"),

@@ -71,8 +71,16 @@ _SECRET_ENDINGS = ("apikey", "accesskey", "accountkey", "token", "secret", "pass
 _SECRET_VALUE = re.compile(
     r"sk-[A-Za-z0-9_-]{16,}|gh[pousr]_[A-Za-z0-9]{20,}|github_pat_|"
     r"eyJ[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.|AKIA[0-9A-Z]{16}|xox[abprs]-|"
-    r"-----BEGIN|(?i:accountkey=|sharedaccesssignature|sig=|password=|pwd=|bearer )"
+    r"-----BEGIN|(?i:accountkey=|sharedaccesssignature|sig=|password=|pwd=|bearer )|"
+    r"ASIA[0-9A-Z]{16}|AIza[0-9A-Za-z_-]{35}|hf_[A-Za-z0-9]{30,}|"
+    r"[rs]k_(?:live|test)_[0-9A-Za-z]{10,}|glpat-[0-9A-Za-z_-]{20,}|"
+    r"npm_[A-Za-z0-9]{36}|[A-Za-z0-9+/]{86}==|"
+    r"[A-Za-z][A-Za-z0-9+.-]*://[^/?#@ :]*:[^/?#@ ]+@"
 )
+# 32 bare hex digits are an Azure or service key under such keys, and a digest
+# or an identifier elsewhere.
+_HEX_KEYS = ("endpoint", "deployment", "resource", "account", "api", "service")
+_HEX_VALUE = re.compile(r"(?<![0-9A-Fa-f])[0-9A-Fa-f]{32}(?![0-9A-Fa-f])")
 
 
 def check_manifest(entries: Mapping[str, str]) -> dict[str, str]:
@@ -85,9 +93,17 @@ def check_manifest(entries: Mapping[str, str]) -> dict[str, str]:
             raise ValueError("The perturb. manifest prefix is reserved")
         text(value, 128)
         parts = [part.lower() for part in re.split(r"[._-]", key)]
-        if any(
-            part in _SECRET_WORDS or part.endswith(_SECRET_ENDINGS) for part in parts
-        ) or _SECRET_VALUE.search(value):
+        if (
+            any(
+                part in _SECRET_WORDS or part.endswith(_SECRET_ENDINGS)
+                for part in parts
+            )
+            or _SECRET_VALUE.search(value)
+            or (
+                any(word in key.lower() for word in _HEX_KEYS)
+                and _HEX_VALUE.search(value)
+            )
+        ):
             raise ValueError(
                 f"Manifest entry {key!r} looks like a credential; records keep "
                 "manifest values verbatim, so leave it out or record fingerprint(value)"

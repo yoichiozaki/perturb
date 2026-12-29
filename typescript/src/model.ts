@@ -98,8 +98,12 @@ const SECRET_ENDINGS = [
   "password",
 ];
 const SECRET_VALUE =
-  /sk-[A-Za-z0-9_-]{16,}|gh[pousr]_[A-Za-z0-9]{20,}|github_pat_|eyJ[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.|AKIA[0-9A-Z]{16}|xox[abprs]-|-----BEGIN/;
+  /sk-[A-Za-z0-9_-]{16,}|gh[pousr]_[A-Za-z0-9]{20,}|github_pat_|eyJ[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.|AKIA[0-9A-Z]{16}|xox[abprs]-|-----BEGIN|ASIA[0-9A-Z]{16}|AIza[0-9A-Za-z_-]{35}|hf_[A-Za-z0-9]{30,}|[rs]k_(?:live|test)_[0-9A-Za-z]{10,}|glpat-[0-9A-Za-z_-]{20,}|npm_[A-Za-z0-9]{36}|[A-Za-z0-9+/]{86}==|[A-Za-z][A-Za-z0-9+.-]*:\/\/[^/?#@ :]*:[^/?#@ ]+@/;
 const SECRET_PHRASE = /accountkey=|sharedaccesssignature|sig=|password=|pwd=|bearer /i;
+// 32 bare hex digits are an Azure or service key under such keys, and a digest
+// or an identifier elsewhere.
+const HEX_KEYS = ["endpoint", "deployment", "resource", "account", "api", "service"];
+const HEX_VALUE = /(?<![0-9A-Fa-f])[0-9A-Fa-f]{32}(?![0-9A-Fa-f])/;
 
 /**
  * Validate host provenance labels. Values are recorded verbatim, so keys and
@@ -123,7 +127,8 @@ export function checkManifest(
           SECRET_ENDINGS.some((ending) => part.endsWith(ending)),
       ) ||
       SECRET_VALUE.test(value) ||
-      SECRET_PHRASE.test(value)
+      SECRET_PHRASE.test(value) ||
+      (HEX_KEYS.some((word) => key.toLowerCase().includes(word)) && HEX_VALUE.test(value))
     ) {
       refuse(
         `Manifest entry '${key}' looks like a credential; records keep manifest ` +

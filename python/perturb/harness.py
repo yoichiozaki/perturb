@@ -39,6 +39,7 @@ from .engine import (
     Session,
     Trial,
     Verdict,
+    _cause,
 )
 from .engine import run as _run
 from .exploration import MAX_BUDGET, MAX_DEPTH, Exploration, _bounded
@@ -1369,12 +1370,12 @@ def _error(error: BaseException) -> str:
 
 
 def _described(error: BaseException) -> str:
-    """An exception with its message, for a summary only, never a file."""
+    """An exception with its message when the core wrote it, for a summary
+    only, never a file (ADR 0050)."""
     text = _error(error)
-    message = str(error)
-    if text != type(error).__name__ or not message:
+    if text != type(error).__name__:
         return text
-    return f"{text}: {message}"
+    return _cause(error)
 
 
 def _signals(error: BaseException) -> bool:

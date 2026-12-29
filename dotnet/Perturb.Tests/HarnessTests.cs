@@ -593,9 +593,12 @@ public sealed class HarnessTests
         Assert.Contains($"    broke: {Answer} (expected an answer, actual the request handler raised " +
             "HttpRequestException)", summary);
         Assert.Contains("    Last steps observed:\n      1. lookup called\n", summary);
-        Assert.Contains("    error: HttpRequestException: cannot reach the CRM at startup", summary);
+        // The agent's message can hold customer data: the summary names its type, and the row keeps it in memory
+        // (ADR 0050).
+        Assert.Contains("    error: HttpRequestException (message not shown; read the row's error)", summary);
+        Assert.DoesNotContain("cannot reach", summary, StringComparison.Ordinal);
         Assert.Contains("  Run the prompt without faults to debug it.", summary);
-        // The message is in the summary only, never in a file.
+        // The message is in no file either.
         string folder = Folder();
         try
         {

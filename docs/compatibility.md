@@ -331,6 +331,17 @@ CI runs every Python minor the package names, the runtimes state one release, an
 
 What a runtime writes, apart from TypeScript's version, and the API's signatures do not change; the value of TypeScript's exported `SDK_VERSION` is the only change to the API snapshot.
 
+### What a record and a summary keep (unreleased)
+
+The manifest refuses more credential forms, summaries print only the exception messages Perturb wrote, and the pytest plugin keeps a test's parameters out of its report folder ([ADR 0050](adr/0050-what-a-record-and-a-summary-keep.md), [#68](https://github.com/yoichiozaki/perturb/issues/68)). What changes:
+
+- **Manifest.** `run` refuses a manifest value that holds an AWS temporary key, a Google, Hugging Face, Stripe, GitLab or npm token, an 86-character base64 string ending `==`, or a URL with a password, and 32 bare hex digits under a key that contains `endpoint`, `deployment`, `resource`, `account`, `api` or `service`. A host that recorded such a value now gets the usual refusal: record `fingerprint(value)` instead. A 40-digit commit, a GUID, a fingerprint, 32 hex digits under `dataset` and an endpoint without credentials still pass.
+- **Summaries.** A run's summary, `assert_passed` and the harness summary name an exception that the scenario, a fault handler, a replacement, `Port.defect` or the host raised as `Type (message not shown; read the row's error)`, where they printed `Type: message`. Injected faults, refused metrics and the defects the core reports keep their message. The row's `error` (`Result.Error` in C#) still holds the exception. A test that matched a host exception's message in `assert_passed` should read the row's error instead.
+- **Handler errors.** A custom handler that returns something other than `continue` or `fail` reads `The handler for 'kind' must return 'continue' or 'fail'`, without the value it returned.
+- **pytest.** A report's folder is the test's id without its parameters, `-` and 8 hex digits of the id's SHA-256 digest; a parametrized test's reports move to new folders.
+
+Records, definitions, schemas and the public API's signatures do not change.
+
 ## Migrating from 0.1.0
 
 1. Old definitions run unchanged. A `v1alpha1` definition executes under v1 with the default 300,000 ms deadline and produces a v1 record. `perturb validate` marks it as legacy.
