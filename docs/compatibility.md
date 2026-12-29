@@ -235,6 +235,19 @@ The readers refuse more `perturb.dev/v3alpha1` records that no runtime writes ([
 
 The public API does not change.
 
+### Search record bounds (unreleased)
+
+A `perturb.dev/v3alpha1` search bounds the records it writes ([ADR 0048](adr/0048-search-record-bounds.md), [#62](https://github.com/yoichiozaki/perturb/issues/62)). What changes:
+
+- **Layout.** A `v3alpha1` `explore.json` is written without whitespace; its JSON values are unchanged, so only a consumer that compares bytes sees it. A `v1` `explore.json` stays indented. `finding-N.json` stays indented unless that would take it past the 65,536 bytes `run` reads; then it is written without whitespace. A finding that does not fit even then is refused before any file is written, where a search used to write a finding that `run` refused. The attached harness writes its findings by the same rule.
+- **Size stop.** The boundary's `omitted` gains `size`, the fault sets left when the next candidate would have taken `explore.json` past 96 MiB; `eligible` adds it. A `v3alpha1` `explore.json` written before this change has no `omitted.size` and is refused: explore the definition again. `Boundary` gains `size` (`Size` in C#, `size` in TypeScript), last and 0 by default; a compiled C# caller of its constructor is rebuilt.
+- **Readers.** Every reader refuses a candidate whose passed and failed treatments exceed its exposed ones, whose exposed and missed treatments exceed its trials, whose issues name a check or rule it lacks or come in another order than its first trial shows them, or, with one trial, whose counts differ from its evidence's. C# checks each count before adding any, so a forged `int.MaxValue` no longer wraps. `varied` may hold up to (1 + extended candidates) × `trials` × `max_calls` entries, so a search whose trials call as other agents reads back.
+- **C# derivation.** C# derives a candidate's and a finding's design without the 64 KiB input bound, as Python and TypeScript do, so a search of a definition near the limit no longer throws `FormatException`.
+
+### The explore report states what the search did (unreleased)
+
+`explore.html` describes every check kind, explains `unexposed-N` and `miss-N` issues, labels outage and release events, shows each event's virtual time and lists the rules a search does not place under "Not searched" ([#63](https://github.com/yoichiozaki/perturb/issues/63)). A decision appears only beside the `count`, `permits` or `attested` check it decides. Only the page's text changes: `explore.json`, the findings and the public API do not. A page saved before this change still opens, and a script that reads a page's text sees the new wording.
+
 ### A harness reproduces what it states (unreleased)
 
 An attached harness runs a saved finding again only when the definition judges each of its rules as the harness states it ([ADR 0047](adr/0047-reproduce-what-is-stated.md), [#59](https://github.com/yoichiozaki/perturb/issues/59)). What changes for a test that uses it:

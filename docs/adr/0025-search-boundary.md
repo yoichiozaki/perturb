@@ -138,7 +138,9 @@ evidence if the reader can derive them.
 - A search does not bound the `explore.json` it writes. With several trials
   the baseline and the later trials of every extended candidate add about
   2 × `trials` rows per extended candidate, so a wide search with many trials
-  can exceed the 96 MiB a reader accepts.
+  can exceed the 96 MiB a reader accepts (amended by
+  [ADR 0048](0048-search-record-bounds.md): the search now stops before that
+  and counts what it left in `omitted.size`).
 
 ## Amendment: call facts are evidence (#42)
 

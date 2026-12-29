@@ -26,10 +26,20 @@ public sealed partial record Exploration
     internal sealed record CallDocument(int After, string Operation, string Agent, int Invocation, string Capability,
         bool Committed, bool Concurrent, string[] Offers);
 
-    internal sealed record OmittedDocument(int Incompatible, int Superset, int Varied, int Budget, int Stopped);
+    internal sealed record OmittedDocument(int Incompatible, int Superset, int Varied, int Budget, int Stopped, int Size);
 
-    [GeneratedRegex(@"\A(?:(?:check|missing|miss|unexposed)-[1-9][0-9]*|unhandled|aborted|deadline|infrastructure)\z")]
+    [GeneratedRegex(@"\A(?:(check|missing|miss|unexposed)-([1-9][0-9]?)|unhandled|aborted|deadline|infrastructure)\z")]
     private static partial Regex IssuePattern();
+
+    // Whether an arm of a candidate with that many checks and rules can show the issue: check-N and missing-N name a
+    // check, miss-N and unexposed-N a rule (#62).
+    private static bool IsIssue(string? issue, int checks, int rules)
+    {
+        if (issue is null || IssuePattern().Match(issue) is not { Success: true } m) return false;
+        if (!m.Groups[1].Success) return true;
+        int bound = m.Groups[1].Value is "check" or "missing" ? checks : rules;
+        return int.Parse(m.Groups[2].Value, System.Globalization.CultureInfo.InvariantCulture) <= bound;
+    }
 
     private static readonly string[] Verdicts = ["passed", "violation", "incomplete"];
 
@@ -121,7 +131,10 @@ public sealed partial record Exploration
             throw new FormatException("The boundary holds the later trials of each candidate it extended, in order.");
         var later = extended.ToDictionary(x => x.After, x => x.Rows);
         int listed = (doc.Budget + 1) * plan.MaxCalls;
-        if (doc.Boundary.Calls.Length > listed || doc.Varied.Length > listed)
+        // Each frontier's arms (a trial each) make at most max_calls calls apiece, and only those of the control and the
+        // candidates extended over several trials can vary (#62).
+        if (doc.Boundary.Calls.Length > listed
+            || doc.Varied.Length > (long)(1 + extended.Length) * plan.Trials * plan.MaxCalls)
             throw new FormatException("More calls than the search can list.");
         var calls = doc.Boundary.Calls.Select(c => ReadCall(c, kinds, plan)).ToArray();
         foreach (var v in doc.Varied)
@@ -211,11 +224,13 @@ public sealed partial record Exploration
         }
         if (ran != candidates.Length) throw new FormatException($"The search proposes no candidate {ran + 1}.");
         bool over = candidates.Length >= doc.Budget;
+        // A stop and the size of the record end a search alike; the document says which (#62).
+        bool sized = !over && doc.Boundary.Omitted is { Size: > 0 };
         var exploration = new Exploration(plan, doc.Variant, doc.Depth, doc.Budget, doc.Control,
             Array.AsReadOnly(candidates), doc.Control == "passed" && pending == 0, Array.AsReadOnly(doc.Varied))
         {
             Boundary = Runner.BoundaryOf(kinds, baseline, extended, calls, candidates, search, doc.Varied.Length,
-                over ? pending : 0, over ? 0 : pending),
+                over ? pending : 0, over || sized ? 0 : pending, sized ? pending : 0),
         };
         if (!JsonElement.DeepEquals(root, JsonElement.Parse(exploration.ToJson())))
             throw new FormatException(
@@ -282,15 +297,22 @@ public sealed partial record Exploration
         if (!CandidateVerdicts.Contains(c.Verdict)) throw new FormatException("Invalid candidate verdict.");
         int trials = plan.Trials;
         var t = c.Treatments ?? throw new FormatException("Invalid treatments.");
-        if (t.Passed < 0 || t.Failed < 0 || t.Missed < 0 || t.Passed + t.Failed + t.Missed > trials
+        // Each count is bounded before they are added, so no sum can wrap (#62).
+        if (t.Passed is < 0 || t.Passed > trials || t.Failed is < 0 || t.Failed > trials || t.Missed is < 0
+            || t.Missed > trials || t.Passed + t.Failed + t.Missed > trials
             || (c.Verdict == "violation") != (t.Failed > 0) || (c.Verdict == "passed") != (t.Passed == trials))
             throw new FormatException("A candidate's treatments must agree with its verdict.");
-        if (c.Exposures.Length != faults.Count || c.Exposures.Any(x => x is null || x.Applied < 0 || x.Ineffective < 0
-            || x.Unknown < 0 || x.Applied + x.Ineffective + x.Unknown > trials))
+        if (c.Exposures.Length != faults.Count || c.Exposures.Any(x => x is null || x.Applied is < 0
+            || x.Applied > trials || x.Ineffective is < 0 || x.Ineffective > trials || x.Unknown is < 0
+            || x.Unknown > trials || x.Applied + x.Ineffective + x.Unknown > trials))
             throw new FormatException("A candidate states one exposure per fault.");
         if (c.Exposed < 0 || c.Exposed > c.Exposures.Min(x => x.Applied))
             throw new FormatException("Invalid exposed count.");
-        if (c.Issues.Length > 128 || c.Issues.Any(i => i is null || !IssuePattern().IsMatch(i))
+        // A treatment that passed or failed had every rule applied, and one that missed a rule did not (#62).
+        if (t.Passed + t.Failed > c.Exposed || c.Exposed + t.Missed > trials)
+            throw new FormatException(
+                "A candidate's exposed treatments must include every one that passed or failed and none that missed.");
+        if (c.Issues.Length > 128 || c.Issues.Any(i => !IsIssue(i, plan.Checks.Count, faults.Count))
             || c.Issues.Distinct(StringComparer.Ordinal).Count() != c.Issues.Length
             || (c.Issues.Length > 0) != (c.Verdict != "passed"))
             throw new FormatException("A candidate lists the issues of its arms that did not pass.");
@@ -325,6 +347,16 @@ public sealed partial record Exploration
             || (c.Verdict == "ineffective" && !unchanged)
             || !shown.All(c.Issues.Contains))
             throw new FormatException("A candidate's evidence must show its verdict.");
+        // The issues are listed as the arms showed them, trial by trial, so the first trial's come first; with one
+        // trial the evidence holds every arm and decides every count (#62).
+        string[] first = [.. shown.Distinct(StringComparer.Ordinal)];
+        if ((evidence.Count > 0 && evidence[0].Trial == 1 && !c.Issues.Take(first.Length).SequenceEqual(first))
+            || (evidence.Count > 0 && trials == 1 && (!c.Issues.SequenceEqual(first)
+                || t != new Treatments(treated.Count(r => r.Outcome == "Passed"),
+                    treated.Count(r => Runner.FailedTreatment(r, size, blockers)), treated.Count(r => Runner.Missed(r, size)))
+                || !Runner.Exposures(treated, size).SequenceEqual(c.Exposures)
+                || Runner.Exposed(treated, size) != c.Exposed)))
+            throw new FormatException("A candidate's counts and issues must be the ones its arms show.");
         foreach (var row in treated)
             for (int rule = 1; rule <= size; rule++)
             {

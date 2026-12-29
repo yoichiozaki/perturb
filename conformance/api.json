@@ -62,6 +62,7 @@
     "Perturb.Boundary.Int32 Incomplete read:True write:True",
     "Perturb.Boundary.Int32 Ineffective read:True write:True",
     "Perturb.Boundary.Int32 Passed read:True write:True",
+    "Perturb.Boundary.Int32 Size read:True write:True",
     "Perturb.Boundary.Int32 Stopped read:True write:True",
     "Perturb.Boundary.Int32 Superset read:True write:True",
     "Perturb.Boundary.Int32 Varied read:True write:True",
@@ -70,7 +71,7 @@
     "Perturb.Boundary.System.Collections.Generic.IReadOnlyList`1[Perturb.Result] Baseline read:True write:True",
     "Perturb.Boundary.System.Collections.Generic.IReadOnlyList`1[Perturb.SearchedCall] Calls read:True write:True",
     "Perturb.Boundary.System.Collections.Generic.IReadOnlyList`1[System.String] Kinds read:True write:True",
-    "Perturb.Boundary.Void .ctor(System.Collections.Generic.IReadOnlyList`1[System.String], System.Collections.Generic.IReadOnlyList`1[Perturb.Result], System.Collections.Generic.IReadOnlyList`1[Perturb.Extension], System.Collections.Generic.IReadOnlyList`1[Perturb.SearchedCall], Int32, Int32, Int32, Int32, Int32, Int32, Int32, Int32, Int32, Int32, Int32, Int32) Kinds,Baseline,Extended,Calls,Eligible,Attempted,Passed,Violation,Incomplete,Ineffective,Exposed,Incompatible,Superset,Varied,Budget,Stopped",
+    "Perturb.Boundary.Void .ctor(System.Collections.Generic.IReadOnlyList`1[System.String], System.Collections.Generic.IReadOnlyList`1[Perturb.Result], System.Collections.Generic.IReadOnlyList`1[Perturb.Extension], System.Collections.Generic.IReadOnlyList`1[Perturb.SearchedCall], Int32, Int32, Int32, Int32, Int32, Int32, Int32, Int32, Int32, Int32, Int32, Int32, Int32) Kinds,Baseline,Extended,Calls,Eligible,Attempted,Passed,Violation,Incomplete,Ineffective,Exposed,Incompatible,Superset,Varied,Budget,Stopped,Size=0",
     "Perturb.Boundary: System.Object System.IEquatable`1[Perturb.Boundary]",
     "Perturb.Candidate.Int32 Exposed read:True write:True",
     "Perturb.Candidate.Perturb.Treatments Treatments read:True write:True",
@@ -738,7 +739,8 @@
       "superset: int",
       "varied: int",
       "budget: int",
-      "stopped: int"
+      "stopped: int",
+      "size: int = 0"
     ],
     "Candidate": [
       "faults: tuple[Fault, ...]",
@@ -1201,7 +1203,7 @@
       "export declare const BUILT_INS: ReadonlySet<string>;"
     ],
     "Boundary": [
-      "export declare class Boundary { readonly kinds: readonly string[]; readonly baseline: readonly Trial[]; readonly extended: readonly Extension[]; readonly calls: readonly SearchedCall[]; readonly eligible: number; readonly attempted: number; readonly passed: number; readonly violation: number; readonly incomplete: number; readonly ineffective: number; readonly exposed: number; readonly incompatible: number; readonly superset: number; readonly varied: number; readonly budget: number; readonly stopped: number; constructor(kinds: readonly string[], baseline: readonly Trial[], extended: readonly Extension[], calls: readonly SearchedCall[], eligible: number, attempted: number, passed: number, violation: number, incomplete: number, ineffective: number, exposed: number, incompatible: number, superset: number, varied: number, budget: number, stopped: number); }"
+      "export declare class Boundary { readonly kinds: readonly string[]; readonly baseline: readonly Trial[]; readonly extended: readonly Extension[]; readonly calls: readonly SearchedCall[]; readonly eligible: number; readonly attempted: number; readonly passed: number; readonly violation: number; readonly incomplete: number; readonly ineffective: number; readonly exposed: number; readonly incompatible: number; readonly superset: number; readonly varied: number; readonly budget: number; readonly stopped: number; readonly size: number; constructor(kinds: readonly string[], baseline: readonly Trial[], extended: readonly Extension[], calls: readonly SearchedCall[], eligible: number, attempted: number, passed: number, violation: number, incomplete: number, ineffective: number, exposed: number, incompatible: number, superset: number, varied: number, budget: number, stopped: number, size?: number); }"
     ],
     "CLOCK_LIMIT": [
       "export declare const CLOCK_LIMIT = 86400000;"

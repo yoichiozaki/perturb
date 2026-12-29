@@ -167,7 +167,7 @@ SHARED = [
 
 
 def _oracle_tests():
-    """The C# tests check_dotnet selects: 794 written by hand (5 of them
+    """The C# tests check_dotnet selects: 805 written by hand (5 of them
     A2AWireTests, 5 McpWireTests, 41 HarnessTests, 13 SearchComparisonTests,
     2 EscapeTests, 13 ClaimTests and 5 ArgumentTests, and 17 StatisticsTests
     rows of Python floats) or read from the other vector files, such as the 32
@@ -181,7 +181,7 @@ def _oracle_tests():
     a2a = json.loads((ROOT / "conformance/a2a-wire.json").read_bytes())["cases"]
     mcp = json.loads((ROOT / "conformance/mcp-wire.json").read_bytes())["cases"]
     return (
-        803
+        814
         + len(a2a)
         + len(mcp)
         + len(cases)
@@ -1187,6 +1187,70 @@ def check():
             "        if any(i < seen for i in dispatches + postings",
             "        if any(f.anchor != (1 if control is None else 2) for _, f in wire)"
             " or any(i < seen for i in dispatches + postings",
+        ),
+        # A candidate's exposed treatments include every one that passed or
+        # failed and none that missed; an issue names a check or rule the
+        # candidate has; the first trial's issues come first and one trial's
+        # are all of them; each trial can vary each call; a search stops
+        # before its record outgrows what a reader reads, and says so; a
+        # finding is compact when indented would not fit, and refused when
+        # even compact would not (#62).
+        (
+            "reporting.py",
+            "treatments.passed + treatments.failed > exposed\n        or ",
+            "",
+        ),
+        ("reporting.py", "\n        or exposed + treatments.missed > trials", ""),
+        (
+            "reporting.py",
+            "return m[1] is None or (len(m[2]) <= 2 and int(m[2]) <= bound)",
+            "return True",
+        ),
+        (
+            "reporting.py",
+            "(evidence and evidence[0].trial == 1 and issues[: len(first)] != first) or (",
+            "False or (",
+        ),
+        (
+            "reporting.py",
+            "            issues != first\n            or treatments",
+            "            treatments",
+        ),
+        (
+            "reporting.py",
+            "(1 + len(extended)) * plan.trials * plan.max_calls",
+            "(1 + len(extended)) * plan.max_calls",
+        ),
+        (
+            "reporting.py",
+            "sized = not over and type(stated) is int and stated > 0",
+            "sized = False",
+        ),
+        (
+            "exploration.py",
+            "            if used + added > RECORD_LIMIT:",
+            "            if False:",
+        ),
+        (
+            "exploration.py",
+            "used = _size(skeleton.document()) - 1 + _DIGITS",
+            "used = _size(skeleton.document()) - 1",
+        ),
+        (
+            "reporting.py",
+            'if len(indented) + indented.count("\\n") * (len(os.linesep) - 1) <= 65536:',
+            "if True:",
+        ),
+        ("reporting.py", "    if len(compact) > 65536:", "    if False:"),
+        (
+            "cli.py",
+            "sized = found.boundary is not None and found.boundary.size > 0",
+            "sized = False",
+        ),
+        (
+            "cli.py",
+            '+ (f", {b.size} past the size limit" if b.size else "")',
+            '+ ""',
         ),
         *(python for _, python, _ in SHARED),
     ]
@@ -3257,7 +3321,7 @@ def check_dotnet():
         ),
         (
             "../Perturb.Cli/Program.cs",
-            'if (args[0] != "run" || !options.Contains("--dry-run")) Reports.Claim(directory, "report");',
+            'if (command != "run" || !options.DryRun) Reports.Claim(directory, "report");',
             "",
         ),
         (
@@ -3558,13 +3622,88 @@ def check_dotnet():
             "            if (dispatches.Concat(postings)",
             "            if (wire.Any(i => At(i).Anchor != (control is null ? 1 : 2)) || dispatches.Concat(postings)",
         ),
+        # A candidate's exposed treatments include every one that passed or failed and none that missed, each count
+        # is bounded before they are added, an issue names a check or rule the candidate has, the first trial's issues
+        # come first and one trial's are all of them, each trial can vary each call, a search stops before its record
+        # outgrows what a reader reads, a derived design is not bounded by what run reads, and a finding is compact
+        # when indented would not fit and refused when even compact would not (#62).
+        (
+            "ExplorationReader.cs",
+            "if (t.Passed + t.Failed > c.Exposed || c.Exposed + t.Missed > trials)",
+            "if (c.Exposed + t.Missed > trials)",
+        ),
+        (
+            "ExplorationReader.cs",
+            "if (t.Passed + t.Failed > c.Exposed || c.Exposed + t.Missed > trials)",
+            "if (t.Passed + t.Failed > c.Exposed)",
+        ),
+        (
+            "ExplorationReader.cs",
+            "if (t.Passed is < 0 || t.Passed > trials || t.Failed is < 0 || t.Failed > trials || t.Missed is < 0\n"
+            "            || t.Missed > trials || t.Passed + t.Failed + t.Missed > trials",
+            "if (t.Passed + t.Failed + t.Missed > trials",
+        ),
+        (
+            "ExplorationReader.cs",
+            "return int.Parse(m.Groups[2].Value, System.Globalization.CultureInfo.InvariantCulture) <= bound;",
+            "return bound >= 0;",
+        ),
+        (
+            "ExplorationReader.cs",
+            "(evidence.Count > 0 && evidence[0].Trial == 1 && !c.Issues.Take(first.Length).SequenceEqual(first))",
+            "(first.Length < 0)",
+        ),
+        (
+            "ExplorationReader.cs",
+            "(!c.Issues.SequenceEqual(first)\n                || t != new Treatments(",
+            "(t != new Treatments(",
+        ),
+        (
+            "ExplorationReader.cs",
+            "(long)(1 + extended.Length) * plan.Trials * plan.MaxCalls",
+            "(long)(1 + extended.Length) * plan.MaxCalls",
+        ),
+        (
+            "ExplorationReader.cs",
+            "bool sized = !over && doc.Boundary.Omitted is { Size: > 0 };",
+            "bool sized = over && doc.Boundary.Omitted is { Size: > 0 };",
+        ),
+        (
+            "Exploration.cs",
+            "                if (used + added > limit)",
+            "                if (used < 0)",
+        ),
+        (
+            "Exploration.cs",
+            "PythonJson.Layout.Compact).Length + Digits;",
+            "PythonJson.Layout.Compact).Length + Digits - Digits;",
+        ),
+        (
+            "Experiment.cs",
+            "ParseElement(JsonSerializer.SerializeToElement(\n            new Document(ApiVersion, name ?? Name",
+            "Parse(JsonSerializer.Serialize(\n            new Document(ApiVersion, name ?? Name",
+        ),
+        (
+            "Reports.cs",
+            "if (System.Text.Encoding.UTF8.GetByteCount(indented) <= Experiment.ByteLimit) return indented;",
+            "if (indented.Length > 0) return indented;",
+        ),
+        (
+            "Reports.cs",
+            "        if (bytes > Experiment.ByteLimit)",
+            "        if (bytes < 0)",
+        ),
         *(dotnet for _, _, dotnet in SHARED),
     ]
 
     @contextmanager
     def worker() -> Iterator[Callable[[Any], str]]:
         with TemporaryDirectory() as scratch:
-            root = Path(scratch)
+            # Resolved, as in the Perturb.Extensions.AI check: macOS reaches its
+            # temporary folders through a link, and restore names the referenced
+            # projects by another path than the test project's, so the command line
+            # a test starts could not load the core.
+            root = Path(scratch).resolve()
             shutil.copytree(
                 ROOT / "dotnet",
                 root / "dotnet",
@@ -3804,8 +3943,8 @@ TYPESCRIPT = [
     ),
     (
         "cli.ts",
-        'if (values.get("--stop-file") === "") {',
-        'if (values.get("--stop-file") === "\\0") {',
+        'if (name === "--stop-file" && BLANK.test(text)) {',
+        'if (name === "--stop-file" && BLANK.test(text + "x")) {',
     ),
     # Facts and the fact checks count and permits (ADR 0026).
     ("obligations.ts", "seen + 1 > c.max", "seen > c.max"),
@@ -5850,8 +5989,8 @@ TYPESCRIPT = [
     ),
     (
         "cli.ts",
-        "if (extra.length > 0) throw",
-        "if (extra.length > 0 && false) throw",
+        "const all = [...unknown, ...extra]",
+        "const all = [...unknown, ...extra.slice(extra.length)]",
     ),
     (
         "cli.ts",
@@ -6510,6 +6649,137 @@ TYPESCRIPT = [
         "    if ([...dispatches, ...postings",
         "    if (wire.some(([, f]) => f.anchor !== (control === null ? 1 : 2)) || [...dispatches, ...postings",
     ),
+    # A candidate's exposed treatments include every one that passed or failed
+    # and none that missed; an issue names a check or rule the candidate has;
+    # the first trial's issues come first and one trial's are all of them; each
+    # trial can vary each call; a search stops before its record outgrows what
+    # a reader reads, and says so; a finding is compact when indented would not
+    # fit, and refused when even compact would not (#62).
+    (
+        "reader.ts",
+        "  if (treatments.passed + treatments.failed > exposed || exposed + treatments.missed > trials) {",
+        "  if (exposed + treatments.missed > trials) {",
+    ),
+    (
+        "reader.ts",
+        "  if (treatments.passed + treatments.failed > exposed || exposed + treatments.missed > trials) {",
+        "  if (treatments.passed + treatments.failed > exposed) {",
+    ),
+    (
+        "reader.ts",
+        "  return (m[2] as string).length <= 2 && Number(m[2]) <= bound;",
+        "  return bound >= 0;",
+    ),
+    (
+        "reader.ts",
+        "!same(issues.slice(0, first.length), first)) ||",
+        "first.length < 0) ||",
+    ),
+    (
+        "reader.ts",
+        "      (!same(issues, first) ||\n        !same(treatments,",
+        "      (!same(treatments,",
+    ),
+    (
+        "reader.ts",
+        "(1 + extended.length) * plan.trials * plan.maxCalls",
+        "(1 + extended.length) * plan.maxCalls",
+    ),
+    (
+        "reader.ts",
+        "const sized = !over && typeof stated",
+        "const sized = over && typeof stated",
+    ),
+    (
+        "exploration.ts",
+        "      if (used + added > SEARCH_LIMIT.bytes) {",
+        "      if (used < 0) {",
+    ),
+    (
+        "exploration.ts",
+        "used = sizeOf(skeleton.document()) - 1 + DIGITS;",
+        "used = sizeOf(skeleton.document()) - 1 + DIGITS - DIGITS;",
+    ),
+    (
+        "report.ts",
+        '  if (indented.length + (indented.split("\\n").length - 1) * (EOL.length - 1) <= 65536) return indented;',
+        "  if (indented.length > 0) return indented;",
+    ),
+    ("report.ts", "  if (compact.length > 65536) {", "  if (compact.length < 0) {"),
+    (
+        "cli.ts",
+        "const sized = found.boundary !== null && found.boundary.size > 0;",
+        "const sized = found.boundary !== null && found.boundary.size < 0;",
+    ),
+    (
+        "cli.ts",
+        '${b.size > 0 ? `, ${b.size} past the size limit` : ""}',
+        "",
+    ),
+    # explore.html, which the three runtimes share, states every check kind,
+    # explains every issue, places no outage, shows timed events and cites a
+    # decision only for the check it decides (#63); its Node suite runs the
+    # template's functions.
+    (
+        "../../python/perturb/explore.html",
+        '    case "committed":\n',
+        '    case "committed-":\n',
+    ),
+    (
+        "../../python/perturb/explore.html",
+        '    case "attested": return',
+        '    case "attested-": return',
+    ),
+    (
+        "../../python/perturb/explore.html",
+        '    case "within": return',
+        '    case "within-": return',
+    ),
+    (
+        "../../python/perturb/explore.html",
+        ", reset by ${check.reset}",
+        "",
+    ),
+    (
+        "../../python/perturb/explore.html",
+        '  if (!row || !row.decisions || !decidedKinds.includes(check.kind)) return "";',
+        '  if (!row || !row.decisions) return "";',
+    ),
+    (
+        "../../python/perturb/explore.html",
+        'const decidedKinds = ["count", "permits", "attested"];',
+        'const decidedKinds = ["count", "permits"];',
+    ),
+    (
+        "../../python/perturb/explore.html",
+        '  if (kind === "unexposed" && fault)',
+        '  if (kind === "unexposed-" && fault)',
+    ),
+    (
+        "../../python/perturb/explore.html",
+        '    if (f.kind === "outage") unplaced.push(',
+        '    if (f.kind === "outage-") unplaced.push(',
+    ),
+    (
+        "../../python/perturb/explore.html",
+        '  if (f.kind !== "outage") return',
+        '  if (f.kind !== "outage-") return',
+    ),
+    (
+        "../../python/perturb/explore.html",
+        ': event.kind === "outage" ? `Outage',
+        ': event.kind === "outage-" ? `Outage',
+    ),
+    (
+        "../../python/perturb/explore.html",
+        "  return event.time != null ?",
+        "  return event.time == null ?",
+    ),
+    (
+        "../../python/perturb/explore.html",
+        '"outage", "stock", "reconcile", "canary",',
+        '"outage", "stock", "canary",',
+    ),
 ]
 
 
@@ -6529,6 +6799,8 @@ def check_typescript():
         "fetch.ts": "dist/test/fetch.test.js",
         "mcp.ts": "dist/test/mcp.test.js",
         "a2a.ts": "dist/test/a2a.test.js",
+        # The shared report template, copied into the package by its build.
+        "../../python/perturb/explore.html": "dist/test/explore-page.test.js",
     }
     # A core mutation runs these suites first and the others only when they all
     # pass: one failing test catches it, and a caught mutation then skips the
