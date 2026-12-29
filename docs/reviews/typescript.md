@@ -516,3 +516,83 @@ python conformance/mutations.py --part typescript
 ```
 
 **Next acceptance test.** Slice 6: the TypeScript command line's `init`, `compare` and `pool` write the same bytes as the other two in `conformance/compare.py`, and the package builds a tarball that installs and runs offline, without publishing.
+
+## Slice 6a: init, compare and pool
+
+**Decisions.**
+- `report.ts` ports `reporting.py`'s `pool`, `comparison`, `report_pool` and the comparison in `report`, and `cli.ts` its `init`, `compare` and `pool` commands. Every guard keeps Python's order, so the first refusal of an input names the same problem: the executable design without the seed (with it, for two single runs), one variant, the host's manifest entries outside `perturb.*` with the smallest differing key named, 1 to 100 runs, the bound and the confidence, and the definition's own sampling. The command line checks the sizes, `--confidence` without `--bound` and the bound before it reads any record, as Python's does.
+- `pool.json` and `comparison.json` are Python's bytes: `repr` floats through the existing `Float` writer and Python's key order. The paired φ denominator is a `BigInt` product converted once with `Number`, which rounds as Python's int-to-float does. McNemar is the exact tail, a `BigInt`, scaled by 2^(1−n) and rounded once to binary64, half to even, through a correctly rounded `scaled(m, e)` that writes the bits, subnormals included.
+- argparse is mirrored where a user can tell: `pool`'s records are the first run of positional values and a later run is "unrecognized arguments"; `--before` takes values up to the next option and may be given once. A `--` joins the run it is in and makes everything after it a value, a later `--` included, and only the first is dropped; left-over arguments are refused by the top-level parser, `perturb: error: unrecognized arguments: -- …`, as argparse refuses them. `init` writes with `wx`, so a second run exits 2; its message is Node's, not Python's errno text.
+- The squares of the unpaired Newcombe interval are products in all three SDKs (see below). The contract now says so; its 1e-12 tolerance stays, because .NET's JSON writes some floats in another form and `compare.py` still compares .NET by value.
+- The API snapshot gained `Change`, `Comparison`, `Paired`, `Pool`, `PoolOptions`, `comparison`, `pool` and `reportPool`, and `report` an optional `before`; Python's and .NET's surfaces did not change. `mcnemar` is `@internal`.
+
+**Real SDK paths and fixtures that ran.** No protocol boundary changed. Python's `reporting.py` and command line, the .NET `Statistics` and `Reports` and its Release command line, and the TypeScript build, all in process or as local subprocesses; `conformance/sampling.json`'s pools and comparisons; the records of `integrations/agents/results` for the bounds; no live model.
+
+**Measured.** On the i7-12700K workstation, Node.js 22.23.2:
+- `node --test`: 1,424 tests in about 12 s with two files at a time, 49 more than slice 5d.
+- Python and TypeScript command lines on 11 compare and pool cases, files and stdout: byte-identical; `init` writes `experiments/refund.json`'s bytes.
+- Differential check against Python, as exact JSON text with refusal messages: seed 1 found one last-digit difference in 300 cases (below). After the fix, seeds 1 and 2 (2,000 cases each) and 3, 4 and 5 (3,000 each) and a sweep of 7,449 McNemar pairs (207 subnormal, 454 zero) found none. With `n / 2` changed to `n / 3` in the build the check reported 24 differences; with the residue at 1,000 it found none until seed 1,007 was added.
+- `compare.py`'s `verify_pools`, `verify_bounds` and `verify_tolerance` in three command lines: passed locally (7 s and 56 s).
+- TypeScript controls, in place, serially, each on the statistics, command line, targets, profiles and report suites until one fails: 1 to 8 s each.
+
+**Found while porting.**
+- The TypeScript `distinct` left out an event's `time`, which Python's dataclass equality and .NET's serialized event compare, so a timed record could count fewer patterns.
+- Python's `** 2` and .NET's `Math.Pow` call the Windows C runtime's `pow`, which is not correctly rounded for about 0.055% of the (k, n) squares; the cancellation in `d − sqrt(…)` moved a Newcombe limit by up to 16 units in the last place. The differential check saw it as a difference between Python and TypeScript on Windows. All three now square by multiplying. The cases 1/3 → 8/20 and 3/7 → 4/38 are tests in each SDK; with `** 2` the Python test fails and with `Math.Pow` the .NET test fails, on Windows.
+- No test in any SDK pooled seeds that agree modulo 1,000 but not 10,000; seed 1,007 now does in all three.
+- A code review of the slice found that `pool a -- b` pooled two records in Python but was refused in TypeScript, which began a new run of positional values at `--`. Python 3.12.16 and 3.14.11 read 15 argument lists with `--` alike; TypeScript now exits as they do on all 15 and prints the same refusals after `error:`. The .NET command line refuses `--` in every command, as before; no document promised it.
+
+**Negative controls.**
+- Fifty-four TypeScript controls, 466 in all: the event's time in a pattern; the pool's size, design, variant and host guards; the residue and the chance below 10,000; `stopped_early` from Infrastructure Error, `attrition` and the worst verdict; a confidence without a bound and a bound with declared sampling; the assurance's arm verdict, its verdict for independent sampling, `repeated` and `distinct`; the rounding, the subnormal floor and the exponent of `scaled`; McNemar's tail and cap; pairing the k-th run of a seed; the continuity correction, both attrition rules and the φ sign and denominator of the paired interval; the seeded and pooled design checks, attrition on both sides, the exact-method rule, the unpaired formula and the attrition rule of the comparison; the before record and `comparison.json` a report writes, the run-record refusal and the stale comparison of a pool report, and the pool's assurance; and the command line's `--before` once and its values, the extra records, `compare`'s arity, both size checks, the confidence and bound checks before reading, `init`'s `wx` and folder, the `Before:` line, the exit code and `compare`'s before; and four for `--`: joining the run it is in, dropping only the first, dropping it from the records and naming the top-level parser in a refusal.
+- Forty of the first fifty were caught at first and ten survived, each a gap that a test now fills: a pool of a violation and an incomplete run; Infrastructure Error as `stopped_early`; attrition on the before side and under the paired interval; one uniform side, which must not choose the exact method; the before record in a report's page; and the command line's size checks for both sides and its bound check, which were tested only with records that exist.
+- Python and .NET controls that restore `** 2` or `Math.Pow` are not in the gate: they are caught on Windows only, and the gate runs on Linux, whose `pow` rounds these squares correctly.
+
+**Open risks.**
+- .NET writes some floats in another form, so its `pool.json` and `comparison.json` are compared by value within 1e-12, not by bytes.
+- The `semantic` commands and the `perturb.dev/v2` envelope are still not ported.
+
+**Commands.**
+
+```powershell
+npm run --prefix typescript build
+node --test --test-reporter=spec typescript/dist/test/statistics.test.js typescript/dist/test/cli.test.js
+python -m pytest python/tests/test_statistics.py -q
+dotnet test dotnet/Perturb.Tests --filter "FullyQualifiedName~StatisticsTests"
+python conformance/fitness.py
+python conformance/mutations.py --part typescript
+.\.venv\Scripts\python scripts\qualify.py --quick
+```
+
+**Next acceptance test.** Slice 6b: `npm pack` builds a tarball that installs into an empty project without the network and runs `perturb init`, `run`, `compare` and `pool` there, without publishing.
+
+## Slice 6b: the npm package
+
+**Decisions.**
+- The `checks` job packs the package with `npm pack ./typescript --pack-destination dist --ignore-scripts`, after the NuGet packages and from the build the TypeScript gates made, so the tarball is what the tests ran. `files` keeps it to `dist/src`; npm adds `package.json`, the README and the license. The package stays `private`, which makes `npm publish` refuse it.
+- `typescript/LICENSE` is a committed copy of the repository's license, as `python/LICENSE` is; the install test compares the packed copy with the root's bytes.
+- `conformance/install.py` installs the tarball as a third runtime into an empty project: `npm install --offline --ignore-scripts`, an empty `npm_config_cache` and `npm_config_registry` at `127.0.0.1:9`, where nothing answers. Only a package with no runtime dependency can install that way. The installed `perturb` (`perturb.cmd` on Windows) runs the steps the wheel and the .NET tool run, except `semantic`, which TypeScript has not ported; the four entry points import from the consumer; and `examples/first-agent.ts`, saved as `first-agent.ts` and run by Node.js's type stripping, must print the output that `typescript/README.md` shows.
+- `pool --before` joins the steps for all three runtimes: a pool of the broken record, with the fixed one before it, exits 1 with `violation` and a `regressed` comparison.
+- `install.py --runtime NAME` (repeatable) tests only those packages and skips the samples that need all three, so the npm part can run on its own.
+
+**Real SDK paths and fixtures that ran.** No protocol boundary changed. npm 10.9.8 and Node.js 22.23.2 packed and installed the tarball on the workstation, with no registry; no SDK other than the package's own code ran in the consumer.
+
+**Measured.** On the i7-12700K workstation, Node.js 22.23.2: the tarball has 40 files, 187.9 kB packed and 691 kB unpacked; `install.py --runtime typescript` from the empty project to the pool took 1.9 s.
+
+**Negative controls.** Each was applied to the package, packed again and run with `install.py --runtime typescript`, then restored, after which the run passed:
+- a runtime dependency (`left-pad`) in `package.json`: the install failed with `ENOTCACHED`, since the registry answered nothing;
+- one byte added to `typescript/LICENSE`: "typescript/LICENSE drifted";
+- one refund count changed in the README's printed output: "typescript/README.md shows other output".
+
+**Open risks.**
+- The full `install.py`, with the wheel, the .NET tool and the samples, runs only in the CI's `checks` job; the workstation ran the npm part.
+- Running the example as `.ts` needs Node.js 22.18 or later; the CI's `'22'` resolves to the newest 22.x.
+- Publishing waits for the owner to reserve `perturb-agents` and set up provenance.
+
+**Commands.**
+
+```powershell
+npm run --prefix typescript build
+npm pack ./typescript --pack-destination dist --ignore-scripts
+python conformance/install.py --runtime typescript
+```
+
+**Next acceptance test.** The `semantic` commands and the `perturb.dev/v2` envelope in TypeScript: `conformance/compare.py` runs its semantic checks in three command lines with Python's bytes from TypeScript, and `install.py` stops skipping `semantic` for the npm package.

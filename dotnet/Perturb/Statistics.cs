@@ -458,9 +458,11 @@ public sealed record Comparison(
             else
             {
                 double[] w0 = Statistics.Wilson(k0, n0), w1 = Statistics.Wilson(k1, n1);
-                double l0 = w0[0], u0 = w0[1], l1 = w1[0], u1 = w1[1];
-                double low = diff - Math.Sqrt(Math.Pow(p1 - l1, 2) + Math.Pow(u0 - p0, 2));
-                double high = diff + Math.Sqrt(Math.Pow(u1 - p1, 2) + Math.Pow(p0 - l0, 2));
+                // Squares are products: IEEE 754 rounds a product correctly on every platform, while the C library's
+                // pow need not, so the interval keeps the same bits everywhere.
+                double dl1 = p1 - w1[0], du0 = w0[1] - p0, du1 = w1[1] - p1, dl0 = p0 - w0[0];
+                double low = diff - Math.Sqrt(dl1 * dl1 + du0 * du0);
+                double high = diff + Math.Sqrt(du1 * du1 + dl0 * dl0);
                 result = new(b, a, diff, Array.AsReadOnly(new[] { low, high }),
                     low > 0 ? "regressed" : high < 0 ? "improved" : "no_detectable_change", "newcombe", cautions);
             }

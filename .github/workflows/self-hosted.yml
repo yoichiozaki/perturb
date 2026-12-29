@@ -50,6 +50,7 @@ jobs:
           path: |
             dist/*.whl
             dist/*.nupkg
+            dist/*.tgz
   python-versions:
     # The supported floor and the newest release, on the Linux machine's uv-managed interpreters.
     runs-on: [self-hosted, Linux, perturb]

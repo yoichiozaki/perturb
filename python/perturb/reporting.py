@@ -1692,8 +1692,12 @@ def comparison(
         else:
             l0, u0 = _wilson(k0, n0)
             l1, u1 = _wilson(k1, n1)
-            low = diff - sqrt((p1 - l1) ** 2 + (u0 - p0) ** 2)
-            high = diff + sqrt((u1 - p1) ** 2 + (p0 - l0) ** 2)
+            # Squares are products: IEEE 754 rounds a product correctly on every
+            # platform, while the C library's pow need not, so the interval keeps
+            # the same bits everywhere.
+            dl1, du0, du1, dl0 = p1 - l1, u0 - p0, u1 - p1, p0 - l0
+            low = diff - sqrt(dl1 * dl1 + du0 * du0)
+            high = diff + sqrt(du1 * du1 + dl0 * dl0)
             method = "newcombe"
             result["newcombe95"] = [low, high]
             result["verdict"] = (

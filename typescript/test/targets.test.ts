@@ -12,13 +12,15 @@ import { describe, test } from "node:test";
 import {
   Experiment,
   Fault,
+  Run,
   ValidationError,
   builtin,
+  comparison,
   decode,
+  pool,
   readDocument,
   run,
   statistics,
-  type Run,
 } from "../src/index.js";
 import { misreads } from "../src/targets.js";
 import { ROOT } from "./support.js";
@@ -147,6 +149,44 @@ describe("sampling.json with the outage target", () => {
       assert.deepEqual(plain(found.document()), plain(document));
     });
   }
+
+  for (const c of SAMPLING["pools"] as Json[]) {
+    test(`pool ${c["name"] as string}`, async () => {
+      const runs = await Promise.all(
+        (c["seeds"] as number[]).map((seed) => execute(c["changes"] as Json, c["variant"] as string, seed)),
+      );
+      if (c["refused"]) {
+        assert.throws(() => pool(runs, { bound: c["bound"] as number }), /without a bound/);
+        return;
+      }
+      const result = pool(runs);
+      assert.equal(result.verdict, c["verdict"]);
+      assert.deepEqual(plain(result)["assurance"] ?? "absent", c["assurance"] === null ? "absent" : c["assurance"]);
+    });
+  }
+
+  for (const c of SAMPLING["comparisons"] as Json[]) {
+    test(`comparison ${c["name"] as string}`, async () => {
+      const changes = c["changes"] as Json;
+      const change = comparison(await execute(changes, "broken"), await execute(changes, "fixed"));
+      assert.deepEqual([change.method, change.verdict, change.paired.verdict], [c["method"], c["verdict"], c["paired"]]);
+    });
+  }
+
+  test("attrition blocks an improvement but never hides a regression", async () => {
+    const changes = { sampling: "scripted", tolerance: null, confidence: null };
+    const before = await execute(changes, "broken");
+    const later = await execute(changes, "fixed");
+    let change = comparison(before, later);
+    assert.deepEqual([change.verdict, change.paired.verdict], ["improved", "improved"]);
+    // The last treatment of the fixed run never ran.
+    const short = new Run(later.name, later.target, later.variant, later.results.slice(0, -1), later.design, later.manifest);
+    change = comparison(before, short);
+    assert.ok(change.warnings.includes("attrition"));
+    assert.deepEqual([change.verdict, change.paired.verdict], ["insufficient", "insufficient"]);
+    change = comparison(short, before);
+    assert.deepEqual([change.verdict, change.paired.verdict], ["regressed", "regressed"]);
+  });
 });
 
 describe("relations.json with the grounded-policy target", () => {

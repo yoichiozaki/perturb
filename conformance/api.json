@@ -1095,11 +1095,17 @@
     "Capability": [
       "export type Capability = \"read\" | \"write\" | \"call\";"
     ],
+    "Change": [
+      "export type Change = \"regressed\" | \"improved\" | \"unchanged\" | \"no_detectable_change\" | \"insufficient\";"
+    ],
     "Check": [
       "export declare class Check { readonly kind: string; readonly metric: string | null; readonly limit: number | null; readonly event: string | null; readonly prior: string | null; readonly reset: string | null; readonly then: string | null; readonly steps: number | null; readonly name: string | null; readonly reference: string | null; readonly operation: string | null; readonly role: string | null; readonly min: number | null; readonly max: number | null; readonly per: readonly Slot[] | null; readonly grant: readonly string[] | null; readonly consume: readonly string[] | null; readonly revoke: readonly string[] | null; readonly scope: readonly Slot[] | null; readonly closed: string | null; constructor(kind: string, metric?: string | null, limit?: number | null, event?: string | null, prior?: string | null, reset?: string | null, then?: string | null, steps?: number | null, name?: string | null, reference?: string | null, operation?: string | null, facts?: FactCheckFields); get roles(): readonly string[]; static parse(item: unknown, legacy?: boolean): Check; document(): JsonObject; }"
     ],
     "Clock": [
       "export declare class Clock { get now(): number; sleep(ms: number): Promise<void>; }"
+    ],
+    "Comparison": [
+      "export interface Comparison { readonly before: Statistics; readonly after: Statistics; readonly difference: number | null; readonly newcombe95: readonly [number, number] | null; readonly verdict: Change; readonly method: \"exact\" | \"newcombe\" | null; readonly warnings: readonly string[]; readonly paired: Paired; }"
     ],
     "DEADLINE_MS": [
       "export declare const DEADLINE_MS = 300000;"
@@ -1191,8 +1197,17 @@
     "Outcome": [
       "export type Outcome = \"Passed\" | \"Failed\" | \"Not Exercised\" | \"Inconclusive\" | \"Aborted\" | \"Infrastructure Error\";"
     ],
+    "Paired": [
+      "export interface Paired { readonly pairs: number; readonly both: number; readonly before_only: number; readonly after_only: number; readonly neither: number; readonly difference: number | null; readonly newcombe95: readonly [number, number] | null; readonly mcnemar_p: number | null; readonly verdict: Change; }"
+    ],
     "Phase": [
       "export type Phase = \"admit\" | \"dispatch\" | \"response\" | \"acknowledge\";"
+    ],
+    "Pool": [
+      "export interface Pool { readonly runs: number; readonly seeds: readonly number[]; readonly verdicts: readonly Verdict[]; readonly verdict: Verdict; readonly statistics: Statistics; readonly warnings: readonly string[]; readonly assurance?: Assurance; }"
+    ],
+    "PoolOptions": [
+      "export interface PoolOptions { readonly bound?: number | null; readonly confidence?: number; }"
     ],
     "Port": [
       "export declare class Port { constructor(session: Session); get operations(): ReadonlyMap<string, Capability>; read<T>(name: string, action: () => Promise<T>, options?: PortReadOptions<T>): Promise<T | string>; call<T>(name: string, action: () => Promise<T>, options?: PortOptions): Promise<T>; write<T>(name: string, action: () => Promise<Receipt<T>>, options?: PortOptions): Promise<T>; defect<E>(error: E): E; expose(attempt: number, rule: number, applied: boolean): void; note(name: string, options?: OperationOptions): void; }"
@@ -1296,6 +1311,9 @@
     "checkManifest": [
       "export declare function checkManifest(entries: Readonly<Record<string, string>>): Record<string, string>;"
     ],
+    "comparison": [
+      "export declare function comparison(before: Run | readonly Run[], after: Run | readonly Run[]): Comparison;"
+    ],
     "decode": [
       "export declare function decode(source: string): JsonObject;"
     ],
@@ -1365,6 +1383,9 @@
     "phased": [
       "export declare function phased(phase: Phase, handler: Intervention): Intervention;"
     ],
+    "pool": [
+      "export declare function pool(runs: readonly Run[], options?: PoolOptions): Pool;"
+    ],
     "readDocument": [
       "export declare function readDocument(document: unknown): Run;"
     ],
@@ -1375,10 +1396,13 @@
       "export declare function readRecord(path: string): Run;"
     ],
     "report": [
-      "export declare function report(after: Run, directory: string): void;"
+      "export declare function report(after: Run, directory: string, before?: Run | null): void;"
     ],
     "reportExploration": [
       "export declare function reportExploration(exploration: Exploration, directory: string): void;"
+    ],
+    "reportPool": [
+      "export declare function reportPool(after: readonly Run[], directory: string, before?: readonly Run[] | null, options?: PoolOptions): Pool;"
     ],
     "run": [
       "export declare function run(plan: Experiment, scenario: Scenario, options: RunOptions): Promise<Run>;"

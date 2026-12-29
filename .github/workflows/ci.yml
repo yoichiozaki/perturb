@@ -56,8 +56,9 @@ jobs:
     name: qualify (${{ matrix.os }}, ${{ matrix.job }})
     strategy:
       fail-fast: false
-      # The jobs of scripts/qualify.py, which together run every gate: adapter-hosts-1 and -2,
-      # mutations-dotnet-1 to -4, adapter-mutations, compare, checks, adapter-tests and mutations-python;
+      # The jobs of scripts/qualify.py, which together run every gate: mutations-typescript-1 and -2,
+      # adapter-hosts-1 and -2, mutations-dotnet-1 to -4, adapter-mutations, compare, checks, adapter-tests
+      # and mutations-python;
       # the hosts job below then checks the host shards' records together. On macOS the same jobs run as
       # qualify.py's groups, whose first gathers the host shards itself. scripts/workflows.py requires
       # scope.py's full matrix to hold every job on every system exactly once. Run as one job, the Windows
@@ -84,12 +85,14 @@ jobs:
       - uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6.1.0
         with:
           dotnet-version: '10.0.x'
-          # The Python mutations restore nothing, and saving a cache folder that does not exist fails the job.
-          cache: ${{ matrix.job != 'mutations-python' }}
+          # The Python and TypeScript mutations restore nothing, and saving a cache folder that does not exist
+          # fails the job.
+          cache: ${{ matrix.job != 'mutations-python' && !startsWith(matrix.job, 'mutations-typescript') }}
           cache-dependency-path: '**/packages.lock.json'
-      # Only checks and compare build the TypeScript engine. npm ci checks each package's integrity hash.
+      # Only checks, compare and the TypeScript mutation shards build the TypeScript engine. npm ci checks
+      # each package's integrity hash.
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
-        if: endsWith(matrix.job, 'checks') || contains(matrix.job, 'compare')
+        if: endsWith(matrix.job, 'checks') || contains(matrix.job, 'compare') || contains(matrix.job, 'typescript')
         with:
           node-version: '22'
           cache: npm
@@ -111,6 +114,7 @@ jobs:
           path: |
             dist/*.whl
             dist/*.nupkg
+            dist/*.tgz
             artifacts/parity/*/report.html
             artifacts/integrations/
   # What the agent host runs of both adapter-hosts shards show together, checked on the system that ran them

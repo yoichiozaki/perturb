@@ -20,8 +20,8 @@ CS = ["dotnet", str(Path("dotnet/Perturb.Cli/bin/Release/net10.0/Perturb.Cli.dll
 # The TypeScript command line, built by qualify.py's TypeScript gates (ADR 0038).
 TS = [shutil.which("node") or "node", str(Path("typescript/dist/src/cli.js"))]
 # Every definition runs in TWO; THREE adds TypeScript for the commands its
-# engine supports so far: every run, replay, exploration and search
-# verification, but not pooling, comparison or the semantic commands.
+# engine supports so far: every run, replay, report, comparison, pool,
+# exploration and search verification, but not the semantic commands.
 TWO = (("python", PY), ("dotnet", CS))
 THREE = (*TWO, ("typescript", TS))
 PLAN = json.loads(Path("spec/experiment.schema.json").read_bytes())
@@ -60,10 +60,12 @@ def evidence(record):
 MANIFEST = re.compile(rb'"manifest":\{[^{}]*\}')
 
 
-def same_files(left, right):
+def same_files(
+    left, right, names=("run.json", "stats.json", "junit.xml", "report.html")
+):
     """The TypeScript writer copies Python's bytes, line endings included (ADR
     0038): the same files on each platform, apart from the manifest."""
-    for name in ("run.json", "stats.json", "junit.xml", "report.html"):
+    for name in names:
         ours, theirs = ((side / name).read_bytes() for side in (left, right))
         assert MANIFEST.sub(b"", ours) == MANIFEST.sub(b"", theirs), (name, right)
 
@@ -385,9 +387,10 @@ def verify_pools():
                 path.write_text(json.dumps(mixed(seed, failing)), encoding="utf-8")
                 paths[side].append(path)
         outputs = []
-        for name, cli in (("python", PY), ("dotnet", CS)):
+        printed = []
+        for name, cli in THREE:
             output = Path(directory) / name
-            invoke(
+            lines = invoke(
                 cli,
                 "pool",
                 *paths["after"],
@@ -397,26 +400,35 @@ def verify_pools():
                 output,
                 expected=1,
             )
+            # The last line names the output folder.
+            printed.append(lines[:-1])
             outputs.append(
                 [
                     json.loads((output / file).read_bytes())
                     for file in ("pool.json", "comparison.json")
                 ]
             )
-    (summary, change), other = outputs
-    assert close(outputs[0], other), outputs
+        # Python and TypeScript write and print the same bytes (ADR 0038).
+        same_files(
+            Path(directory) / "python",
+            Path(directory) / "typescript",
+            ("pool.json", "comparison.json"),
+        )
+        assert printed[0] == printed[2], printed
+    (summary, change), *others = outputs
+    assert all(close(outputs[0], other) for other in others), outputs
     assert summary["seeds"] == [2, 3, 4] and summary["verdict"] == "violation"
     assert summary["statistics"]["evaluated"] == 3 * trials
     assert change["method"] == "newcombe" and change["paired"]["pairs"] == 2 * trials
     assert change["paired"]["newcombe95"] and change["paired"]["mcnemar_p"] < 0.05
     print(
-        "Pooled 3 + 3 records in both CLIs: same pool and comparison, "
+        "Pooled 3 + 3 records in the three CLIs: same pool and comparison, "
         f"{change['paired']['pairs']} pairs, paired verdict {change['paired']['verdict']}"
     )
 
 
 def verify_bounds():
-    """Both CLIs state the same assurance for a bound and exit by its verdict."""
+    """The three CLIs state the same assurance for a bound and exit by its verdict."""
     live = Path("integrations/agents/results")
     cases = [
         ([OUT / "python/refund/fixed/run.json"], (), 3, "incomplete"),
@@ -443,7 +455,8 @@ def verify_bounds():
     with TemporaryDirectory() as directory:
         for n, (records, options, expected, reason) in enumerate(cases):
             documents = []
-            for name, cli in (("python", PY), ("dotnet", CS)):
+            printed = []
+            for name, cli in THREE:
                 output = Path(directory) / f"{n}-{name}"
                 lines = invoke(
                     cli,
@@ -458,13 +471,20 @@ def verify_bounds():
                 )
                 documents.append(json.loads((output / "pool.json").read_bytes()))
                 assert any(line.startswith("Assurance: ") for line in lines), lines
-            left, right = documents
+                printed.append(lines[:-1])
+            same_files(
+                Path(directory) / f"{n}-python",
+                Path(directory) / f"{n}-typescript",
+                ("pool.json", *(("comparison.json",) if "--before" in options else ())),
+            )
+            assert printed[0] == printed[2], printed
+            left, right, _ = documents
             assert close(left, right) and left["assurance"] == right["assurance"]
             assert list(left)[-1] == list(right)[-1] == "assurance"
             assurance = left["assurance"]
             assert reason in (assurance["verdict"], assurance["reason"]), assurance
             print("Bound 5%:", records[0], json.dumps(assurance))
-        for cli in (PY, CS):
+        for _, cli in THREE:
             for bad in (("--bound", "9"), ("--bound", "0.5"), ("--confidence", "9900")):
                 invoke(
                     cli,
@@ -761,9 +781,10 @@ def verify_semantic_profiles():
         {"apiVersion": "perturb.dev/v1"},
     ):
         reject({**refund, **invalid}, "run")
-    for cli in (PY, CS):
+    for _, cli in THREE:
         record = root / "python/run.json"
         invoke(cli, "compare", record, record, "--out", root / "invalid", expected=2)
+        invoke(cli, "pool", record, "--out", root / "invalid", expected=2)
         invoke(cli, "replay", record, expected=2)
     catalog = json.loads(Path("experiments/semantic/pairs.json").read_bytes())
     search = pair(catalog, "broken", "violation", "explore")
@@ -1195,10 +1216,10 @@ def verify_tolerance():
     seeded stand-in retry the refund about one trial in ten. Declared with
     independent sampling and a 5% tolerance at 95% confidence, 59 trials catch
     the broken host and pass the idempotent one, and 20 trials are incomplete
-    for both; the same 20 trials under v1 pass the broken host. Both CLIs write
-    the same records, statistics and replay text, print the same dry run, pool
-    and compare the same way, refuse every forgery in sampling.json; the three
-    CLIs refuse to explore independent trials."""
+    for both; the same 20 trials under v1 pass the broken host. The three CLIs
+    write the same records, statistics and replay text, print the same dry run,
+    pool and compare the same way, refuse every forgery in sampling.json and
+    refuse to explore independent trials."""
     vectors = json.loads(Path("conformance/sampling.json").read_bytes())
     base = json.loads(Path(vectors["base"]).read_bytes())
     exits = {v: k for k, v in VERDICT.items()}
@@ -1257,7 +1278,7 @@ def verify_tolerance():
             path = directory / f"pool-{case['name']}.json"
             path.write_text(json.dumps(definition(case["changes"])), encoding="utf-8")
             made = {}
-            for name, cli in (("python", PY), ("dotnet", CS)):
+            for name, cli in THREE:
                 for seed in case["seeds"]:
                     output = directory / case["name"] / f"{name}-{seed}"
                     produce(
@@ -1272,9 +1293,13 @@ def verify_tolerance():
                         output,
                     )
                     made.setdefault(name, []).append(output / "run.json")
-            # Each CLI pools the other's records, so each reads both SDKs' output.
+            # Each CLI pools another SDK's records, so each reads another's output.
             pools = []
-            for name, cli, own in (("python", PY, "dotnet"), ("dotnet", CS, "python")):
+            for name, cli, own in (
+                ("python", PY, "dotnet"),
+                ("dotnet", CS, "typescript"),
+                ("typescript", TS, "python"),
+            ):
                 output = directory / case["name"] / f"pool-{name}"
                 options = ("--bound", str(case["bound"])) if "bound" in case else ()
                 expected = 2 if case.get("refused") else exits[case["verdict"]]
@@ -1296,13 +1321,21 @@ def verify_tolerance():
                     case["assurance"] is not None
                 )
                 pools.append(document)
-            assert not pools or close(pools[0], pools[1]), pools
+            assert not pools or all(close(pools[0], other) for other in pools[1:]), (
+                pools
+            )
+            if not case.get("refused"):
+                same_files(
+                    directory / case["name"] / "pool-python",
+                    directory / case["name"] / "pool-typescript",
+                    ("pool.json",),
+                )
         for case in vectors["comparisons"]:
             path = directory / f"compare-{case['name']}.json"
             path.write_text(json.dumps(definition(case["changes"])), encoding="utf-8")
             place = directory / f"compare-{case['name']}"
             changes = []
-            for name, cli in (("python", PY), ("dotnet", CS)):
+            for name, cli in THREE:
                 runs = []
                 for variant in ("broken", "fixed"):
                     output = place / f"{name}-{variant}"
@@ -1317,7 +1350,12 @@ def verify_tolerance():
                     change["paired"]["verdict"],
                 ) == (case["method"], case["verdict"], case["paired"]), change
                 changes.append(change)
-            assert close(changes[0], changes[1]), changes
+            assert all(close(changes[0], other) for other in changes[1:]), changes
+            same_files(
+                place / "python-change",
+                place / "typescript-change",
+                ("comparison.json",),
+            )
         # A search enumerates schedules: the three CLIs refuse to explore
         # independent trials and refuse a search record that claims them.
         for _, cli in THREE:
@@ -1351,7 +1389,7 @@ def verify_tolerance():
     refused = sum("accepted" not in c for c in vectors["forgeries"])
     print(
         "Model outage tolerance: 59 trials catch the broken host and pass the "
-        "fixed one, 20 are too few, v1 passes the broken host; both CLIs agree "
+        "fixed one, 20 are too few, v1 passes the broken host; the three CLIs agree "
         f"on {len(vectors['runs'])} runs, {len(vectors['pools'])} pools and "
         f"{len(vectors['comparisons'])} comparisons and refuse {refused} forged "
         "assurances"
@@ -1511,7 +1549,7 @@ def verify_profiles():
         # Profile runs pool and compare like any run; a v2 record does not mix.
         broken = records["refund-broken"]
         fixed = OUT / "dotnet" / "refund-fixed" / "fixed" / "run.json"
-        for name, cli in (("python", PY), ("dotnet", CS)):
+        for name, cli in THREE:
             output = directory / f"compare-{name}"
             produce(cli, "compare", broken, fixed, "--out", output)
             change = json.loads((output / "comparison.json").read_bytes())
@@ -1526,6 +1564,14 @@ def verify_profiles():
                 cli, "compare", semantic, fixed, "--out", directory / "x", expected=2
             )
             invoke(cli, "pool", semantic, broken, "--out", directory / "x", expected=2)
+        for kind in ("compare", "pool"):
+            same_files(
+                directory / f"{kind}-python",
+                directory / f"{kind}-typescript",
+                ("comparison.json", "report.html", "run.json")
+                if kind == "compare"
+                else ("pool.json",),
+            )
     refused = sum("accepted" not in c for c in vectors["forgeries"])
     print(
         f"Semantic profiles: {len(vectors['runs'])} runs and the 65 shared cases "
@@ -1632,13 +1678,23 @@ def main():
                         variant
                     ]
             print(path.stem, variant, len(rows), "identical rows")
-        invoke(
-            PY,
-            "compare",
-            OUT / "python" / path.stem / "broken/run.json",
-            OUT / "dotnet" / path.stem / "fixed/run.json",
-            "--out",
-            OUT / path.stem,
+        changes = []
+        for name, cli in THREE:
+            output = OUT / f"{name}-compare" / path.stem
+            invoke(
+                cli,
+                "compare",
+                OUT / "python" / path.stem / "broken/run.json",
+                OUT / "dotnet" / path.stem / "fixed/run.json",
+                "--out",
+                output,
+            )
+            changes.append(json.loads((output / "comparison.json").read_bytes()))
+        assert all(close(changes[0], other) for other in changes[1:]), changes
+        same_files(
+            OUT / "python-compare" / path.stem,
+            OUT / "typescript-compare" / path.stem,
+            ("comparison.json", "run.json", "stats.json", "junit.xml", "report.html"),
         )
     reject_impossible_records()
     verify_terminal_rules()

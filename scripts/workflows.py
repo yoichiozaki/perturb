@@ -21,9 +21,13 @@ MATRIX = "${{ fromJSON(needs.changes.outputs.matrix) }}"
 HOSTS = {"os": "${{ fromJSON(needs.changes.outputs.hosts) }}"}
 # The jobs that end with checks: checks, and the group that runs it last.
 CHECKSUMS = "endsWith(matrix.job, 'checks')"
-# The jobs that build the TypeScript engine: checks tests it and compare runs
-# its command line beside the other two.
-NODE = "endsWith(matrix.job, 'checks') || contains(matrix.job, 'compare')"
+# The jobs that build the TypeScript engine: checks tests it, compare runs its
+# command line beside the other two and the TypeScript mutation shards build a
+# copy for each control.
+NODE = (
+    "endsWith(matrix.job, 'checks') || contains(matrix.job, 'compare') "
+    "|| contains(matrix.job, 'typescript')"
+)
 GATHER = scope.GATHER
 
 
@@ -48,7 +52,7 @@ def uncovered(grouped=False):
     """The gates of a full run that the jobs do not run, whole or in all parts:
     all three parts of adapters.py, the hosts in shards 1/N to N/N that the
     gathering job then checks together, and mutations.py's Python part and C#
-    shards 1/N to N/N. ``grouped`` checks the groups, which must gather the
+    and TypeScript shards 1/N to N/N. ``grouped`` checks the groups, which must gather the
     shards themselves, instead of the jobs and the gathering job."""
 
     def key(gate):
@@ -76,8 +80,11 @@ def uncovered(grouped=False):
                 and ("--part", "hosts", "--gather", str(len(hosts))) in parts
             )
         elif gate[1:] == ("conformance/mutations.py",):
-            shards = [p[3] for p in parts if p[:2] == ("--part", "dotnet")]
-            whole = ("--part", "python") in parts and complete(shards)
+            shards = [
+                [p[3] for p in parts if p[:2] == ("--part", runtime)]
+                for runtime in ("dotnet", "typescript")
+            ]
+            whole = ("--part", "python") in parts and all(map(complete, shards))
         else:
             whole = False
         if not whole:
@@ -162,11 +169,14 @@ def gathered(jobs):
 def node(steps):
     """Why the qualify job's Node.js setup does not match the jobs that build the
     TypeScript engine, or None. Only the jobs whose names end with checks or
-    contain compare run its gates, and each must get the pinned Node.js rather
-    than the runner's own."""
+    contain compare or typescript run its gates, and each must get the pinned
+    Node.js rather than the runner's own."""
     names = [*JOBS, *(g for g in GROUPS if g not in JOBS)]
     typed = {j for j in names if any(g in TYPESCRIPT for g in gates(j))}
-    if typed != {j for j in names if j.endswith("checks") or "compare" in j}:
+    named = {
+        j for j in names if j.endswith("checks") or "compare" in j or "typescript" in j
+    }
+    if typed != named:
         return f"the TypeScript gates run in {sorted(typed)}"
     setups = [
         step.get("if")

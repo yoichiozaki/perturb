@@ -56,6 +56,29 @@ public sealed class StatisticsTests : IDisposable
         Assert.Equal((low, high), (Math.Round(paired.Newcombe95![0], 4), Math.Round(paired.Newcombe95[1], 4)));
     }
 
+    // The first failures of evaluated treatments fail; a failed control suppresses each later one, so the design stays.
+    private static Run Suppressed(int failures, int evaluated, int total) => new(Experiment.Version, "demo", "demo", "x",
+        Enumerable.Range(1, total).SelectMany(n => n > evaluated
+            ? new[] { new Result(n, "control", "Failed", ["check-1"], new Dictionary<string, int> { ["count"] = 2 }, []) }
+            : new[]
+            {
+                new Result(n, "control", "Passed", [], new Dictionary<string, int> { ["count"] = 0 }, []),
+                new Result(n, "treatment", n <= failures ? "Failed" : "Passed", n <= failures ? ["check-1"] : [],
+                    new Dictionary<string, int> { ["count"] = n % 7 }, [new TraceEvent(1, "inject", "response_loss", "agent", 1)])
+            }).ToArray(), Design(total));
+
+    // The Windows C runtime's pow(x, 2) is not correctly rounded for some of the squares here; with it these limits
+    // moved by up to 16 units in the last place.
+    [Theory]
+    [InlineData(1, 3, 8, 20, 20, -0.42680932993743326, 0.4122751104001815)]
+    [InlineData(3, 7, 4, 38, 38, -0.6505112987949018, -0.020657622066037384)]
+    public void NewcombeSquaresAreProductsRoundedOnce(int k0, int n0, int k1, int n1, int total, double low, double high)
+    {
+        var change = Comparison.Compute(Suppressed(k0, n0, total), Suppressed(k1, n1, total));
+        Assert.Equal("newcombe", change.Method);
+        Assert.Equal([low, high], change.Newcombe95!);
+    }
+
     [Fact]
     public void PairingDetectsAChangeTheUnpairedIntervalCannot()
     {
@@ -167,6 +190,8 @@ public sealed class StatisticsTests : IDisposable
         }
         Assert.Contains("repeated_seed", Pool.Compute([WithChance(7), WithChance(10007)]).Warnings);
         Assert.DoesNotContain("repeated_seed", Pool.Compute([WithChance(7), WithChance(8)]).Warnings);
+        // Nothing coarser than the residue modulo 10,000 repeats the draws.
+        Assert.DoesNotContain("repeated_seed", Pool.Compute([WithChance(7), WithChance(1007)]).Warnings);
         // Exact single rounding into binary64 subnormal range for (7, 1078), matching Python Fraction.
         Run[] beforeLarge = [.. Enumerable.Range(0, 11).Select(k =>
             Record(k < 10 ? Enumerable.Range(1, 100) : Enumerable.Range(1, 78), 100, k + 1))];

@@ -1,10 +1,13 @@
-"""Test both packaged CLIs and the native NuGet API in disposable, feed-isolated consumers."""
+"""Test the three packaged CLIs and the native NuGet and npm APIs in disposable,
+feed-isolated consumers."""
 
+import argparse
 import json
 import os
 import shutil
 import subprocess
 import sys
+import tarfile
 import time
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -14,6 +17,18 @@ from perturb.model import SDK_VERSION
 
 ROOT = Path(__file__).resolve().parents[1]
 DIST = ROOT / "dist"
+NPM = shutil.which("npm") or "npm"
+RUNTIMES = ("python", "dotnet", "typescript")
+# What the npm package holds: its manifest, readme and license, and the build of src.
+PACKED = ("package/package.json", "package/README.md", "package/LICENSE")
+SHIPPED = (
+    "cli.js",
+    "index.js",
+    "index.d.ts",
+    "report.html",
+    "explore.html",
+    "refund.json",
+)
 CONSUMER = """<Project Sdk="Microsoft.NET.Sdk">
   <PropertyGroup>
     <OutputType>Exe</OutputType>
@@ -92,13 +107,43 @@ def isolated_config():
     )
 
 
+def packed_typescript():
+    """The one npm tarball in dist, checked to hold the build of src and nothing else."""
+    tarballs = sorted(DIST.glob("perturb-agents-*.tgz"))
+    assert len(tarballs) == 1, tarballs
+    with tarfile.open(tarballs[0]) as archive:
+        names = archive.getnames()
+        license_text = archive.extractfile("package/LICENSE").read()
+    assert license_text == (ROOT / "LICENSE").read_bytes(), "typescript/LICENSE drifted"
+    assert set(PACKED) <= set(names), names
+    assert all(n in PACKED or n.startswith("package/dist/src/") for n in names), [
+        n for n in names if n not in PACKED and not n.startswith("package/dist/src/")
+    ]
+    assert {f"package/dist/src/{f}" for f in SHIPPED} <= set(names), names
+    return tarballs[0]
+
+
 def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument(
+        "--runtime",
+        action="append",
+        choices=RUNTIMES,
+        help="test only this runtime's package and skip the cross-runtime samples "
+        "(repeatable; default: all three and the samples)",
+    )
+    runtimes = parser.parse_args().runtime or list(RUNTIMES)
     with TemporaryDirectory() as scratch:
         home = Path(scratch)
         env = {
             **os.environ,
             "NUGET_PACKAGES": str(home / "packages"),
             "PYTHONNOUSERSITE": "1",
+            # An empty cache and a registry that does not answer: the package
+            # must install from its tarball alone.
+            "npm_config_cache": str(home / "npm-cache"),
+            "npm_config_registry": "http://127.0.0.1:9/",
+            "npm_config_update_notifier": "false",
         }
         env.pop("PYTHONPATH", None)
 
@@ -110,7 +155,9 @@ def main():
                 raise RuntimeError(args, process.stdout, process.stderr)
             return process.stdout
 
-        for runtime in ("python", "dotnet"):
+        for runtime in RUNTIMES:
+            if runtime not in runtimes:
+                continue
             start = time.monotonic()
             root = home / runtime
             root.mkdir()
@@ -139,7 +186,7 @@ def main():
                     "assert any('agent-framework' in x and 'extra' in x for x in r), r; "
                     "assert any(e.name == 'perturb' for e in m.entry_points(group='pytest11'))",
                 )
-            else:
+            elif runtime == "dotnet":
                 scripts = root / "tools"
                 check(
                     "dotnet",
@@ -153,7 +200,54 @@ def main():
                     "--source",
                     DIST,
                 )
-            cli = scripts / ("perturb.exe" if os.name == "nt" else "perturb")
+            else:
+                (root / "package.json").write_text(
+                    '{"name": "consumer", "private": true, "type": "module"}\n',
+                    encoding="utf-8",
+                )
+                check(
+                    NPM,
+                    "install",
+                    "--offline",
+                    "--ignore-scripts",
+                    "--no-audit",
+                    "--no-fund",
+                    packed_typescript(),
+                    cwd=root,
+                )
+                # Each entry point resolves from the consumer, with its types.
+                check(
+                    "node",
+                    "--input-type=module",
+                    "-e",
+                    "for (const entry of ['', '/fetch', '/mcp', '/a2a']) "
+                    "await import('perturb-agents' + entry); "
+                    "const p = await import('perturb-agents'); "
+                    "if (typeof p.run !== 'function' || typeof p.pool !== 'function') "
+                    "process.exit(1);",
+                    cwd=root,
+                )
+                assert (
+                    root / "node_modules/perturb-agents/dist/src/index.d.ts"
+                ).is_file()
+                # The README's example as a user saves and runs it (Node.js 22.18 or
+                # later strips the types), printing what the README shows.
+                (root / "first-agent.ts").write_bytes(
+                    (ROOT / "typescript/examples/first-agent.ts").read_bytes()
+                )
+                printed = check("node", "first-agent.ts", cwd=root).decode()
+                printed = printed.replace("\r\n", "\n")
+                readme = (ROOT / "typescript/README.md").read_text(encoding="utf-8")
+                assert printed.startswith("broken failed\n"), printed
+                assert f"```text\n{printed}```\n" in readme.replace("\r\n", "\n"), (
+                    "typescript/README.md shows other output",
+                    printed,
+                )
+                scripts = root / "node_modules" / ".bin"
+            names = {"typescript": "perturb.cmd"} if os.name == "nt" else {}
+            cli = scripts / names.get(
+                runtime, "perturb.exe" if os.name == "nt" else "perturb"
+            )
             check(cli, "init", cwd=root)
             check(cli, "validate", "experiments", cwd=root)
             for variant in ("broken", "fixed"):
@@ -199,25 +293,49 @@ def main():
             )
             page = (root / "explored/explore.html").read_bytes()
             assert len(page) > 10000 and b"__PERTURB_DATA__" not in page
+            # Pools of records, with a before pool, in every runtime.
             check(
                 cli,
-                "semantic",
-                "explore",
-                ROOT / "experiments/semantic/pairs.json",
-                "--variant",
-                "broken",
+                "pool",
+                "broken/run.json",
+                "--before",
+                "fixed/run.json",
                 "--out",
-                "drift",
+                "pooled",
                 code=1,
                 cwd=root,
             )
-            check(
-                cli, "semantic", "verify-search", "drift/explore.json", code=1, cwd=root
-            )
-            assert b"route-drift" in (root / "drift/report.html").read_bytes()
+            pooled = json.loads((root / "pooled/pool.json").read_bytes())
+            change = json.loads((root / "pooled/comparison.json").read_bytes())
+            assert (pooled["verdict"], change["verdict"]) == ("violation", "regressed")
+            # TypeScript has not ported the semantic commands of the v2 envelope.
+            if runtime != "typescript":
+                check(
+                    cli,
+                    "semantic",
+                    "explore",
+                    ROOT / "experiments/semantic/pairs.json",
+                    "--variant",
+                    "broken",
+                    "--out",
+                    "drift",
+                    code=1,
+                    cwd=root,
+                )
+                check(
+                    cli,
+                    "semantic",
+                    "verify-search",
+                    "drift/explore.json",
+                    code=1,
+                    cwd=root,
+                )
+                assert b"route-drift" in (root / "drift/report.html").read_bytes()
             elapsed = time.monotonic() - start
             print(runtime, "clean install to comparison (s)", round(elapsed, 2))
             assert elapsed < 300
+        if set(runtimes) != set(RUNTIMES):
+            return
         sample = home / "inventory"
         shutil.copytree(
             ROOT / "samples/dotnet", sample, ignore=shutil.ignore_patterns("bin", "obj")

@@ -4286,6 +4286,261 @@ TYPESCRIPT = [
         "    return SCOPES.run({ scopes, carried: store?.carried }, work);",
         "    return SCOPES.run({ scopes, carried: undefined }, work);",
     ),
+    # Pools, comparisons and init (ADR 0038 slice 6): what may be pooled, the
+    # warnings, the assurance a pool states, the paired and unpaired intervals,
+    # the exact McNemar rounding, the files written and the command line.
+    ("report.ts", "    e.gather,\n    e.time,\n  ]);", "    e.gather,\n  ]);"),
+    (
+        "report.ts",
+        "if (first === undefined || runs.length > MAX_POOL) {",
+        "if (first === undefined || runs.length > MAX_POOL + 1) {",
+    ),
+    (
+        "report.ts",
+        "    if (executable(run) !== design) {",
+        "    if (executable(run) !== design && false) {",
+    ),
+    (
+        "report.ts",
+        "if (run.variant !== first.variant) throw",
+        "if (run.variant !== first.variant && false) throw",
+    ),
+    (
+        "report.ts",
+        ".filter((key) => ours.get(key) !== theirs.get(key))",
+        '.filter((key) => ours.get(key) !== theirs.get(key) && key === "")',
+    ),
+    ("report.ts", "run.design.seed % 10000)).size", "run.design.seed % 1000)).size"),
+    ("report.ts", "f.chance < 10000) ?? false", "f.chance <= 10000) ?? false"),
+    (
+        "report.ts",
+        'r.outcome === "Aborted" || r.outcome === "Infrastructure Error"',
+        'r.outcome === "Aborted"',
+    ),
+    (
+        "report.ts",
+        "if (stats.some((s) => s.evaluated < s.planned)) warnings",
+        "if (stats.some((s) => s.evaluated < s.planned - 1)) warnings",
+    ),
+    (
+        "report.ts",
+        'verdicts.includes("violation") ? "violation" : verdicts.includes("incomplete") ? "incomplete"',
+        'verdicts.includes("incomplete") ? "incomplete" : verdicts.includes("violation") ? "violation"',
+    ),
+    (
+        "report.ts",
+        "if (bound === null && confidence !== 9500) throw",
+        "if (bound === null && confidence !== 9500 && false) throw",
+    ),
+    (
+        "report.ts",
+        "if (plan.sampling !== null && bound !== null) {",
+        "if (plan.sampling !== null && bound !== null && false) {",
+    ),
+    (
+        "report.ts",
+        "      worst(checked.map(arms)),",
+        "      worst(checked.map((run) => (arms(run), run.verdict))),",
+    ),
+    (
+        "report.ts",
+        "return { ...summary, verdict: value.verdict, assurance: value };",
+        "return { ...summary, assurance: value };",
+    ),
+    (
+        "report.ts",
+        "const repeated = residues(checked) < checked.length;",
+        "const repeated = residues(checked) < 0;",
+    ),
+    (
+        "report.ts",
+        "      stats.distinct,\n      summary.verdict,",
+        "      null,\n      summary.verdict,",
+    ),
+    (
+        "report.ts",
+        "if (rest > half || (rest === half && (q & 1n) === 1n)) q += 1n;",
+        "if (rest >= half) q += 1n;",
+    ),
+    (
+        "report.ts",
+        "m.toString(2).length - 53, -1074 - exponent)",
+        "m.toString(2).length - 53, -1075 - exponent)",
+    ),
+    (
+        "report.ts",
+        "for (let i = 0; i <= Math.min(b, c); i += 1) {",
+        "for (let i = 0; i < Math.min(b, c); i += 1) {",
+    ),
+    (
+        "report.ts",
+        "return Math.min(1, scaled(tail, 1 - n));",
+        "return scaled(tail, 1 - n);",
+    ),
+    (
+        "report.ts",
+        "const k = (seen.get(seed) ?? -1) + 1;",
+        "const k = (seen.get(seed) ?? -1) * 0;",
+    ),
+    (
+        "report.ts",
+        "if (numerator > 0) numerator = Math.max(numerator - n / 2, 0);",
+        "if (numerator > 0) numerator = Math.max(numerator, 0);",
+    ),
+    (
+        "report.ts",
+        ': diff < 0 && attrition ? "insufficient" :',
+        ': diff < 0 && false ? "insufficient" :',
+    ),
+    ("report.ts", ": high < 0 && attrition", ": high < 0 && false"),
+    (
+        "report.ts",
+        "Math.max(0, dl1 * dl1 - 2 * phi * dl1 * du2 + du2 * du2)",
+        "Math.max(0, dl1 * dl1 + 2 * phi * dl1 * du2 + du2 * du2)",
+    ),
+    (
+        "report.ts",
+        "BigInt(e + g) * BigInt(f + h))",
+        "BigInt(e + g) * BigInt(f + g))",
+    ),
+    (
+        "report.ts",
+        "if (executable(before, true) !== executable(after, true)) throw",
+        "if (executable(before) !== executable(after)) throw",
+    ),
+    (
+        "report.ts",
+        "if (executable(left[0]) !== executable(right[0])) throw",
+        "if (executable(left[0]) !== executable(right[0]) && false) throw",
+    ),
+    (
+        "report.ts",
+        "const attrition = sampling !== null && [b, a].some(",
+        "const attrition = sampling !== null && [a].some(",
+    ),
+    (
+        "report.ts",
+        "b.distinct <= 1 && a.distinct <= 1 : sampling",
+        "b.distinct <= 1 || a.distinct <= 1 : sampling",
+    ),
+    (
+        "report.ts",
+        "const low = diff - Math.sqrt(dl1 * dl1 + du0 * du0);",
+        "const low = diff - Math.sqrt(dl1 * dl1 + du0 * dl0);",
+    ),
+    (
+        "report.ts",
+        '  if (attrition && verdict === "improved") verdict = "insufficient";\n',
+        "",
+    ),
+    (
+        "report.ts",
+        "      before: before === null ? null : before.document(),",
+        "      before: null,",
+    ),
+    (
+        "report.ts",
+        '  if (change !== null) outputs.set("comparison.json", comparisonJson(change, "indented"));\n  // The',
+        "  // The",
+    ),
+    (
+        "report.ts",
+        '    ["run.json", "a run record"],',
+        '    ["run.jsonl", "a run record"],',
+    ),
+    (
+        "report.ts",
+        'for (const derived of ["comparison.json", "pool.json"])',
+        'for (const derived of ["pool.json"])',
+    ),
+    (
+        "report.ts",
+        "...(summary.assurance === undefined ? {} : { assurance: summary.assurance }),",
+        "...(summary.assurance === undefined ? {} : {}),",
+    ),
+    (
+        "cli.ts",
+        'if (before !== null) throw new UsageError("option --before',
+        'if (before !== null && false) throw new UsageError("option --before',
+    ),
+    (
+        "cli.ts",
+        "      while (equals < 0 && value(args[i + 1])) {",
+        "      while (equals < 0 && value(args[i + 1]) && before.length < 1) {",
+    ),
+    (
+        "cli.ts",
+        "if (extra.length > 0) throw",
+        "if (extra.length > 0 && false) throw",
+    ),
+    (
+        "cli.ts",
+        'command === "compare" ? ["before", "path"] : ["path"];',
+        'command === "compare" ? ["path"] : ["path"];',
+    ),
+    (
+        "cli.ts",
+        "if (sides.some((side) => side.length > MAX_POOL)) throw",
+        "if (sides.some((side) => side.length > MAX_POOL + 1)) throw",
+    ),
+    (
+        "cli.ts",
+        "if (args.confidence !== null && args.bound === null) throw",
+        "if (args.confidence !== null && args.bound === null && false) throw",
+    ),
+    (
+        "cli.ts",
+        'if (bound !== null) assurance(bound, confidence, 0, 0, 0, 0, "passed");',
+        'if (bound !== null && false) assurance(bound, confidence, 0, 0, 0, 0, "passed");',
+    ),
+    ("cli.ts", '{ flag: "wx" }', '{ flag: "w" }'),
+    (
+        "cli.ts",
+        "if (!existsSync(directory) || !statSync(directory).isDirectory()) mkdirSync",
+        "if (!existsSync(directory) && statSync(directory).isDirectory()) mkdirSync",
+    ),
+    (
+        "cli.ts",
+        'print("Before:", statisticsJson(pool(earlier).statistics));',
+        'print("Before:", statisticsJson(pool(after).statistics));',
+    ),
+    (
+        "cli.ts",
+        "return exitCode(summary.assurance ?? summary);",
+        "return exitCode(summary);",
+    ),
+    (
+        "cli.ts",
+        "before = readRecord(args.positional[0] as string);",
+        "before = readRecord(args.positional[1] as string);",
+    ),
+    (
+        "cli.ts",
+        "const sides = args.before === null ? [records] : [records, args.before];",
+        "const sides = [records];",
+    ),
+    # `--` as argparse reads it: it joins the run of positional arguments it is in,
+    # only the first is dropped, and leftovers name the top-level parser.
+    (
+        "cli.ts",
+        "chunk.push(arg, ...args.slice(i + 1));",
+        "chunks.push([...args.slice(i + 1)]);",
+    ),
+    (
+        "cli.ts",
+        "chunk.filter((_, n) => n !== separator.at);",
+        'chunk.filter((value, n) => n !== separator.at && value !== "--");',
+    ),
+    (
+        "cli.ts",
+        "const records = first === undefined ? [] : strip(first);",
+        "const records = first === undefined ? [] : strip([]).concat(first);",
+    ),
+    (
+        "cli.ts",
+        'error.message.startsWith("unrecognized arguments:") ? "perturb"',
+        'error.message.startsWith("unrecognized arguments:") && false ? "perturb"',
+    ),
 ]
 
 
@@ -4327,7 +4582,7 @@ def check_typescript():
             for folder in ("conformance", "experiments"):
                 shutil.copytree(ROOT / folder, root / folder)
             (root / "python/perturb").mkdir(parents=True)
-            for template in ("report.html", "explore.html"):
+            for template in ("report.html", "explore.html", "refund.json"):
                 shutil.copy(ROOT / "python/perturb" / template, root / "python/perturb")
 
             def verify(tests="dist/test/*.test.js"):

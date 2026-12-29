@@ -76,11 +76,19 @@ export { Decision, Fact, type FactSlots } from "./obligations.js";
 export { RECORD_LIMIT, readDocument, readExploration, readRecord } from "./reader.js";
 export {
   MAX_POOL,
+  comparison,
   explain,
   exitCode,
+  pool,
   report,
   reportExploration,
+  reportPool,
   statistics,
+  type Change,
+  type Comparison,
+  type Paired,
+  type Pool,
+  type PoolOptions,
   type Statistics,
 } from "./report.js";
 export { builtin } from "./targets.js";

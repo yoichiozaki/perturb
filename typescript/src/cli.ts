@@ -1,16 +1,17 @@
 #!/usr/bin/env node
 /**
- * The perturb command line of the TypeScript SDK: validate, run, replay and
- * report, with the output and exit codes of the Python and .NET command
- * lines (0 passed, 1 a check was violated, 2 invalid input, 3 evidence
- * incomplete). Commands of later slices of the roadmap are refused.
+ * The perturb command line of the TypeScript SDK: init, validate, run,
+ * replay, report, compare, pool, explore and verify-search, with the output
+ * and exit codes of the Python and .NET command lines (0 passed, 1 a check
+ * was violated, 2 invalid input, 3 evidence incomplete). The semantic
+ * commands, which the TypeScript SDK does not support yet, are refused.
  */
 
-import { existsSync, readdirSync, statSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, readdirSync, statSync, writeFileSync } from "node:fs";
 import { EOL } from "node:os";
 import { parse as parsePath, sep } from "node:path";
 
-import { assuranceText, required, run, type Run } from "./engine.js";
+import { assurance, assuranceText, required, run, type Run } from "./engine.js";
 import { explore, type Candidate, type Exploration } from "./exploration.js";
 import {
   Experiment,
@@ -31,20 +32,25 @@ import { DECIDED } from "./obligations.js";
 import { readExploration, readRecord } from "./reader.js";
 import {
   MAX_POOL,
+  comparison,
+  comparisonJson,
   explain,
   exitCode,
+  pool,
   pythonJson,
   report,
   reportExploration,
+  reportPool,
   statistics,
   statisticsJson,
 } from "./report.js";
 import { builtin } from "./targets.js";
 
-const USAGE = `usage: perturb {validate,run,replay,report,explore,verify-search} ...
+const USAGE = `usage: perturb {init,validate,run,replay,report,compare,pool,explore,verify-search} ...
 
 Run Perturb experiments on the built-in simulations and read records.
 
+  init                   write experiments/refund.json to start from
   validate PATH          check definitions in a file or directory
   run PATH               run a definition against a built-in simulation
       [--variant {fixed,broken}] [--dry-run] [--stop-file PATH]
@@ -52,6 +58,14 @@ Run Perturb experiments on the built-in simulations and read records.
   replay PATH            verify a record and print its trace without re-running
   report PATH [--out DIR]
                          write HTML, JUnit and statistics for a record
+  compare BEFORE PATH [--out DIR]
+                         compare two records of the same definition
+  pool RECORD [RECORD ...] [--before RECORD [RECORD ...]] [--out DIR]
+      [--bound BP] [--confidence BP]
+                         pool records of one definition, optionally against a
+                         before pool; with --bound, exit by whether the pool
+                         rules out that failure rate (10 to 9999 basis points,
+                         at a confidence of 5000 to 9999, default 9500)
   explore PATH           search the faults a definition allows for minimal sets
       [--variant {fixed,broken}] [--depth N] [--budget N] [--out DIR]
                          that violate it
@@ -60,11 +74,24 @@ Run Perturb experiments on the built-in simulations and read records.
 
 Exit codes: 0 passed, 1 a check was violated, 2 invalid input, 3 evidence incomplete.`;
 
-const LATER = new Set(["init", "compare", "pool", "semantic"]);
-const COMMANDS = ["validate", "run", "replay", "report", "explore", "verify-search"];
+const LATER = new Set(["semantic"]);
+const COMMANDS = [
+  "init",
+  "validate",
+  "run",
+  "replay",
+  "report",
+  "compare",
+  "pool",
+  "explore",
+  "verify-search",
+];
 
 interface Options {
+  /** The positional arguments: none for init, before and path for compare, the records for pool, else path. */
+  readonly positional: readonly string[];
   readonly path: string;
+  readonly before: readonly string[] | null;
   readonly variant: string;
   readonly dryRun: boolean;
   readonly stopFile: string | null;
@@ -72,38 +99,53 @@ interface Options {
   readonly seed: string | null;
   readonly depth: string | null;
   readonly budget: string | null;
+  readonly bound: string | null;
+  readonly confidence: string | null;
   readonly out: string | null;
 }
 
 class UsageError extends Error {}
 
+/** Whether argparse reads arg as a value rather than as an option. */
+function value(arg: string | undefined): arg is string {
+  return arg !== undefined && (!arg.startsWith("-") || arg === "-" || /^-[0-9]/.test(arg));
+}
+
 /** Parse a command's arguments as argparse would, refusing a repeated option. */
 function parse(command: string, args: readonly string[]): Options {
   const allowed: Record<string, readonly string[]> = {
+    init: [],
     validate: [],
     replay: [],
     "verify-search": [],
     report: ["--out"],
+    compare: ["--out"],
+    pool: ["--before", "--out", "--bound", "--confidence"],
     run: ["--variant", "--dry-run", "--stop-file", "--manifest", "--seed", "--out"],
     explore: ["--variant", "--depth", "--budget", "--out"],
   };
   const known = allowed[command] ?? [];
   const values = new Map<string, string>();
   const manifest: string[] = [];
-  const positional: string[] = [];
+  let before: string[] | null = null;
+  // Each run of positional arguments between options.
+  const chunks: string[][] = [[]];
+  // The run that the first `--` joins, and its place there: every later argument is positional.
+  let dashes: { chunk: string[]; at: number } | null = null;
   for (let i = 0; i < args.length; i += 1) {
     const arg = args[i] as string;
     if (arg === "--") {
-      positional.push(...args.slice(i + 1));
+      const chunk = chunks[chunks.length - 1] as string[];
+      dashes = { chunk, at: chunk.length };
+      chunk.push(arg, ...args.slice(i + 1));
       break;
     }
     if (!arg.startsWith("--") || arg === "-") {
-      if (arg.startsWith("-") && !/^-[0-9]/.test(arg) && arg !== "-") {
-        throw new UsageError(`unrecognized arguments: ${arg}`);
-      }
-      positional.push(arg);
+      if (!value(arg)) throw new UsageError(`unrecognized arguments: ${arg}`);
+      (chunks[chunks.length - 1] as string[]).push(arg);
       continue;
     }
+    chunks.push([]);
     const equals = arg.indexOf("=");
     const name = equals < 0 ? arg : arg.slice(0, equals);
     if (!known.includes(name)) throw new UsageError(`unrecognized arguments: ${arg}`);
@@ -113,51 +155,80 @@ function parse(command: string, args: readonly string[]): Options {
       values.set(name, "");
       continue;
     }
-    let value: string;
+    if (name === "--before") {
+      // One or more records, up to the next option.
+      if (before !== null) throw new UsageError("option --before specified more than once");
+      before = equals >= 0 ? [arg.slice(equals + 1)] : [];
+      while (equals < 0 && value(args[i + 1])) {
+        before.push(args[i + 1] as string);
+        i += 1;
+      }
+      if (before.length === 0) throw new UsageError("argument --before: expected at least one argument");
+      continue;
+    }
+    let text: string;
     if (equals >= 0) {
-      value = arg.slice(equals + 1);
+      text = arg.slice(equals + 1);
     } else {
       const next = args[i + 1];
-      if (next === undefined || (next.startsWith("-") && !/^-[0-9]/.test(next))) {
-        throw new UsageError(`argument ${name}: expected one argument`);
-      }
-      value = next;
+      if (!value(next)) throw new UsageError(`argument ${name}: expected one argument`);
+      text = next;
       i += 1;
     }
     if (name === "--manifest") {
-      manifest.push(value);
+      manifest.push(text);
       continue;
     }
     if (values.has(name)) throw new UsageError(`option ${name} specified more than once`);
-    values.set(name, value);
+    values.set(name, text);
   }
-  if (positional.length !== 1) {
-    throw new UsageError(
-      positional.length === 0
-        ? "the following arguments are required: path"
-        : `unrecognized arguments: ${positional.slice(1).join(" ")}`,
-    );
+  const separator = dashes;
+  // A run without the first `--`; a later `--` is a value.
+  const strip = (chunk: string[]): string[] =>
+    separator === null || separator.chunk !== chunk ? chunk : chunk.filter((_, n) => n !== separator.at);
+  const groups = chunks.filter((chunk) => chunk.length > 0);
+  let positional: string[];
+  if (command === "pool") {
+    // The records are the first run of positional arguments, which a `--` and everything
+    // after it join; argparse leaves a later run unrecognized, its `--` included.
+    const [first, ...extra] = groups;
+    const records = first === undefined ? [] : strip(first);
+    if (records.length === 0) throw new UsageError("the following arguments are required: RECORD");
+    if (extra.length > 0) throw new UsageError(`unrecognized arguments: ${extra.flat().join(" ")}`);
+    positional = records;
+  } else {
+    const names = command === "init" ? [] : command === "compare" ? ["before", "path"] : ["path"];
+    positional = groups.flatMap(strip);
+    if (positional.length < names.length) {
+      throw new UsageError(`the following arguments are required: ${names.slice(positional.length).join(", ")}`);
+    }
+    if (positional.length > names.length) {
+      throw new UsageError(`unrecognized arguments: ${positional.slice(names.length).join(" ")}`);
+    }
   }
   const variant = values.get("--variant") ?? "fixed";
   if (variant !== "fixed" && variant !== "broken") {
     throw new UsageError(`argument --variant: invalid choice: '${variant}' (choose from fixed, broken)`);
   }
-  const seed = values.get("--seed") ?? null;
-  for (const name of ["--seed", "--depth", "--budget"]) {
-    const value = values.get(name);
-    if (value !== undefined && !/^-?[0-9]+$/.test(value)) {
-      throw new UsageError(`argument ${name}: invalid integer: '${value}'`);
+  for (const name of ["--seed", "--depth", "--budget", "--bound", "--confidence"]) {
+    const text = values.get(name);
+    if (text !== undefined && !/^-?[0-9]+$/.test(text)) {
+      throw new UsageError(`argument ${name}: invalid integer: '${text}'`);
     }
   }
   return {
-    path: positional[0] as string,
+    positional,
+    path: positional[positional.length - 1] ?? "",
+    before,
     variant,
     dryRun: values.has("--dry-run"),
     stopFile: values.get("--stop-file") ?? null,
     manifest,
-    seed,
+    seed: values.get("--seed") ?? null,
     depth: values.get("--depth") ?? null,
     budget: values.get("--budget") ?? null,
+    bound: values.get("--bound") ?? null,
+    confidence: values.get("--confidence") ?? null,
     out: values.get("--out") ?? null,
   };
 }
@@ -403,6 +474,36 @@ async function main(argv: readonly string[]): Promise<number> {
       return 0;
     }
     const args = parse(command, rest);
+    if (command === "init") {
+      const directory = "experiments";
+      const path = child(directory, "refund.json");
+      if (!existsSync(directory) || !statSync(directory).isDirectory()) mkdirSync(directory);
+      writeFileSync(path, readFileSync(new URL("./refund.json", import.meta.url)), { flag: "wx" });
+      print(`Created ${path}`);
+      return 0;
+    }
+    if (command === "pool") {
+      const records = args.positional;
+      const sides = args.before === null ? [records] : [records, args.before];
+      if (sides.some((side) => side.length > MAX_POOL)) throw new ValidationError(`Pool 1 to ${MAX_POOL} records`);
+      if (args.confidence !== null && args.bound === null) throw new ValidationError("--confidence needs --bound");
+      const bound = args.bound === null ? null : Number(args.bound);
+      const confidence = args.confidence === null ? 9500 : Number(args.confidence);
+      if (bound !== null) assurance(bound, confidence, 0, 0, 0, 0, "passed");
+      const after = records.map((path) => readRecord(path));
+      const earlier = (args.before ?? []).map((path) => readRecord(path));
+      const out = args.out ?? "perturb-pool";
+      const summary = reportPool(after, out, earlier.length > 0 ? earlier : null, { bound, confidence });
+      if (earlier.length > 0) {
+        print("Before:", statisticsJson(pool(earlier).statistics));
+        print("Change:", comparisonJson(comparison(earlier, after)));
+      }
+      const first = after[0] as Run;
+      print(first.name, first.variant, `pool of ${summary.runs} runs`, summary.verdict, statisticsJson(summary.statistics));
+      if (summary.assurance !== undefined) print(assuranceText(summary.assurance));
+      print(child(out, "pool.json"));
+      return exitCode(summary.assurance ?? summary);
+    }
     if (command === "explore") {
       const plan = Experiment.load(args.path);
       const [scenario, ops] = builtin(plan.target, args.variant);
@@ -442,6 +543,7 @@ async function main(argv: readonly string[]): Promise<number> {
       return 0;
     }
     let result: Run;
+    let before: Run | null = null;
     if (command === "run") {
       const manifest = checkManifest(
         ordered(
@@ -477,8 +579,14 @@ async function main(argv: readonly string[]): Promise<number> {
         replay(result);
         return exitCode(result);
       }
+      if (command === "compare") {
+        before = readRecord(args.positional[0] as string);
+        const change = comparison(before, result);
+        print("Before:", statisticsJson(statistics(before)));
+        print("Change:", comparisonJson(change));
+      }
     }
-    report(result, args.out ?? "perturb-out");
+    report(result, args.out ?? "perturb-out", before);
     print(
       result.name,
       result.variant,
@@ -494,7 +602,9 @@ async function main(argv: readonly string[]): Promise<number> {
     return exitCode(result);
   } catch (error) {
     if (error instanceof UsageError) {
-      say(process.stderr, `${USAGE}\nperturb ${command}: error: ${error.message}`);
+      // argparse reports arguments left over after every parser from the top-level one.
+      const parser = error.message.startsWith("unrecognized arguments:") ? "perturb" : `perturb ${command}`;
+      say(process.stderr, `${USAGE}\n${parser}: error: ${error.message}`);
       return 2;
     }
     const system = error instanceof Error && typeof (error as { code?: unknown }).code === "string";

@@ -185,6 +185,43 @@ def test_pooled_comparison_pairs_by_seed():
         comparison(before, [replace(after[0], design=replace(other, trials=10))])
 
 
+def suppressed(failures, evaluated, total):
+    """A run whose first ``failures`` of ``evaluated`` treatments fail; a failed
+    control suppresses each later treatment, so the design stays the same."""
+    rows = []
+    for n in range(1, total + 1):
+        if n > evaluated:
+            rows.append(Trial(n, "control", "Failed", ("check-1",), {"count": 2}, ()))
+            continue
+        failed = n <= failures
+        rows += [
+            Trial(n, "control", "Passed", (), {"count": 0}, ()),
+            Trial(
+                n,
+                "treatment",
+                "Failed" if failed else "Passed",
+                ("check-1",) if failed else (),
+                {"count": n % 7},
+                INJECTED,
+            ),
+        ]
+    return Run("demo", "demo", "x", tuple(rows), replace(PLAN, trials=total))
+
+
+@pytest.mark.parametrize(
+    "before, after, limits",
+    [
+        ((1, 3, 20), (8, 20, 20), [-0.42680932993743326, 0.4122751104001815]),
+        ((3, 7, 38), (4, 38, 38), [-0.6505112987949018, -0.020657622066037384]),
+    ],
+)
+def test_newcombe_squares_are_products_rounded_once(before, after, limits):
+    # The Windows C runtime's pow(x, 2) is not correctly rounded for some of the
+    # squares here; with it these limits moved by up to 16 units in the last place.
+    change = comparison(suppressed(*before), suppressed(*after))
+    assert change["method"] == "newcombe" and change["newcombe95"] == limits
+
+
 def test_pool_report_replaces_its_outputs_and_never_mixes_with_a_run(tmp_path):
     runs = [record({1}, 4, seed=s) for s in (1, 2)]
     report_pool(runs, tmp_path, [record({1, 2}, 4, seed=s) for s in (1, 2)])
@@ -210,6 +247,9 @@ def test_seed_modulo_10000_collision_warns_and_subnormal_mcnemar_matches_ieee754
     assert "repeated_seed" in pool([r1, r2])["warnings"]
     r3 = replace(record({1}, 2, seed=8), design=replace(chance_plan, seed=8))
     assert "repeated_seed" not in pool([r1, r3])["warnings"]
+    # Nothing coarser than the residue modulo 10,000 repeats the draws.
+    r4 = replace(record({1}, 2, seed=1007), design=replace(chance_plan, seed=1007))
+    assert "repeated_seed" not in pool([r1, r4])["warnings"]
     # Exact single rounding into binary64 subnormal range for (7, 1078).
     bits = struct.unpack(">Q", struct.pack(">d", _mcnemar(7, 1078)))[0]
     assert bits == 0x000133F309C0CE73

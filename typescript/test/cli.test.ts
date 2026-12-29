@@ -20,7 +20,11 @@ const SCRATCH = mkdtempSync(join(tmpdir(), "perturb-cli-"));
 after(() => rmSync(SCRATCH, { recursive: true, force: true }));
 
 function perturb(...args: string[]): { code: number | null; lines: string[]; error: string } {
-  const result = spawnSync(process.execPath, [CLI, ...args], { cwd: ROOT, encoding: "utf8" });
+  return perturbIn(ROOT, ...args);
+}
+
+function perturbIn(cwd: string, ...args: string[]): { code: number | null; lines: string[]; error: string } {
+  const result = spawnSync(process.execPath, [CLI, ...args], { cwd, encoding: "utf8" });
   // Python and .NET print with the platform's line endings, so splitting at EOL checks them too.
   return { code: result.status, lines: result.stdout.split(EOL).filter(Boolean), error: result.stderr };
 }
@@ -283,12 +287,152 @@ describe("the perturb command line", () => {
     assert.ok(!existsSync(out));
   });
 
-  test("a command of a later slice is refused, not ignored", () => {
-    for (const command of ["compare", "pool", "semantic", "init"]) {
-      const { code, error } = perturb(command, "x");
-      assert.equal(code, 2);
-      assert.match(error, new RegExp(`The ${command} command is not supported by the TypeScript SDK yet`));
+  test("the semantic commands are refused, not ignored", () => {
+    const { code, error } = perturb("semantic", "run", "x");
+    assert.equal(code, 2);
+    assert.match(error, /The semantic command is not supported by the TypeScript SDK yet/);
+  });
+
+  test("init writes the refund definition once", () => {
+    const work = join(SCRATCH, "init");
+    mkdirSync(work);
+    const first = perturbIn(work, "init");
+    assert.equal(first.code, 0);
+    assert.deepEqual(first.lines, [`Created ${join("experiments", "refund.json")}`]);
+    assert.deepEqual(
+      readFileSync(join(work, "experiments", "refund.json")),
+      readFileSync(join(ROOT, "experiments", "refund.json")),
+    );
+    // An existing definition is never overwritten.
+    writeFileSync(join(work, "experiments", "refund.json"), "mine");
+    assert.equal(perturbIn(work, "init").code, 2);
+    assert.equal(readFileSync(join(work, "experiments", "refund.json"), "utf8"), "mine");
+    assert.equal(perturbIn(work, "init", "x").code, 2);
+    // A file where the folder belongs is refused, not replaced.
+    const blocked = join(SCRATCH, "blocked");
+    mkdirSync(blocked);
+    writeFileSync(join(blocked, "experiments"), "");
+    assert.equal(perturbIn(blocked, "init").code, 2);
+  });
+
+  test("compare reports the change between two records and writes comparison.json", () => {
+    const records = ["broken", "fixed"].map((variant) => {
+      const out = join(SCRATCH, `compare-${variant}`);
+      perturb("run", "experiments/refund.json", "--variant", variant, "--out", out);
+      return join(out, "run.json");
+    });
+    const out = join(SCRATCH, "compared");
+    const { code, lines } = perturb("compare", ...(records as [string, string]), "--out", out);
+    assert.equal(code, 0);
+    assert.deepEqual(lines.slice(0, 3), [
+      'Before: {"planned": 3, "treated": 3, "suppressed": 0, "evaluated": 3, "failed": 3, ' +
+        '"excluded": 0, "distinct": 1, "failure_rate": 1.0, "wilson95": null}',
+      'Change: {"before": {"planned": 3, "treated": 3, "suppressed": 0, "evaluated": 3, "failed": 3, ' +
+        '"excluded": 0, "distinct": 1, "failure_rate": 1.0, "wilson95": null}, "after": {"planned": 3, ' +
+        '"treated": 3, "suppressed": 0, "evaluated": 3, "failed": 0, "excluded": 0, "distinct": 1, ' +
+        '"failure_rate": 0.0, "wilson95": null}, "difference": -1.0, "newcombe95": null, "verdict": ' +
+        '"improved", "method": "exact", "warnings": [], "paired": {"pairs": 3, "both": 0, "before_only": 3, ' +
+        '"after_only": 0, "neither": 0, "difference": -1.0, "newcombe95": null, "mcnemar_p": null, ' +
+        '"verdict": "improved"}}',
+      'refund-acknowledgement-loss fixed Passed {"planned": 3, "treated": 3, "suppressed": 0, ' +
+        '"evaluated": 3, "failed": 0, "excluded": 0, "distinct": 1, "failure_rate": 0.0, "wilson95": null}',
+    ]);
+    assert.equal(lines.at(-1), join(out, "report.html"));
+    assert.equal(JSON.parse(readFileSync(join(out, "comparison.json"), "utf8")).verdict, "improved");
+    // Records of different definitions are not compared, and nothing is written.
+    const other = join(SCRATCH, "compare-team");
+    perturb("run", "experiments/team.json", "--out", other);
+    const refused = perturb("compare", records[0] as string, join(other, "run.json"), "--out", join(SCRATCH, "nothing"));
+    assert.equal(refused.code, 2);
+    assert.match(refused.error, /same executable experiment definition/);
+    assert.ok(!existsSync(join(SCRATCH, "nothing")));
+    assert.equal(perturb("compare", records[0] as string).code, 2);
+  });
+
+  test("pool states the pooled statistics and exits by the assurance it is asked for", () => {
+    const record = (variant: string, seed: number): string => {
+      const out = join(SCRATCH, `pool-${variant}-${seed}`);
+      perturb("run", "experiments/refund.json", "--variant", variant, "--seed", String(seed), "--out", out);
+      return join(out, "run.json");
+    };
+    const fixed = [1, 2].map((seed) => record("fixed", seed));
+    const broken = [1, 2].map((seed) => record("broken", seed));
+    const out = join(SCRATCH, "pooled");
+    const pooled = perturb("pool", ...fixed, "--before", ...broken, "--out", out);
+    assert.equal(pooled.code, 0);
+    // Before: states the before pool, every treatment of which failed.
+    assert.equal(
+      pooled.lines[0],
+      'Before: {"planned": 6, "treated": 6, "suppressed": 0, "evaluated": 6, "failed": 6, "excluded": 0, ' +
+        '"distinct": 1, "failure_rate": 1.0, "wilson95": null}',
+    );
+    assert.match(pooled.lines[1] as string, /^Change: \{.*"verdict": "improved", "method": "exact"/);
+    assert.equal(
+      pooled.lines[2],
+      'refund-acknowledgement-loss fixed pool of 2 runs passed {"planned": 6, "treated": 6, ' +
+        '"suppressed": 0, "evaluated": 6, "failed": 0, "excluded": 0, "distinct": 1, ' +
+        '"failure_rate": 0.0, "wilson95": null}',
+    );
+    assert.equal(pooled.lines.at(-1), join(out, "pool.json"));
+    assert.ok(existsSync(join(out, "comparison.json")));
+    // Six clean treatments are too few to rule out 5% failures: incomplete.
+    const bounded = perturb("pool", ...fixed, "--bound", "500", "--out", join(SCRATCH, "bounded"));
+    assert.equal(bounded.code, 3);
+    assert.equal(
+      bounded.lines.at(-2),
+      "Assurance: at most 5.00% failures at 95.00% confidence needs 59 evaluable treatments; " +
+        "6 evaluated, 0 failed: incomplete (too_few)",
+    );
+    assert.equal(perturb("pool", ...broken, "--out", join(SCRATCH, "violated")).code, 1);
+    const one = fixed[0] as string;
+    // The command checks its arguments before it reads a record, as Python's does.
+    const missing = join(SCRATCH, "missing.json");
+    const team = join(SCRATCH, "pool-team");
+    perturb("run", "experiments/team.json", "--out", team);
+    for (const [args, message] of [
+      [[], /the following arguments are required: RECORD/],
+      [[one, "--out", join(SCRATCH, "x"), one], /unrecognized arguments/],
+      [[one, "--before"], /argument --before: expected at least one argument/],
+      [[one, "--before", one, "--before", one], /option --before specified more than once/],
+      [[missing, "--confidence", "9900"], /--confidence needs --bound/],
+      [[missing, "--bound", "9"], /The bound is 10 to 9999 basis points/],
+      [[missing, "--bound", "500", "--confidence", "4999"], /The confidence is 5000 to 9999 basis points/],
+      [[one, "--bound", "0.5"], /argument --bound: invalid integer: '0.5'/],
+      [[one, ...fixed.slice(1).map(() => missing)], /missing\.json/],
+      [Array.from({ length: 101 }, () => missing), /Pool 1 to 100 records/],
+      [[missing, "--before", ...Array.from({ length: 101 }, () => missing)], /Pool 1 to 100 records/],
+      [[one, join(team, "run.json")], /same executable experiment definition/],
+    ] as const) {
+      const given: readonly string[] = args;
+      const refused = perturb("pool", ...given, ...(given.includes("--out") ? [] : ["--out", join(SCRATCH, "refused")]));
+      assert.equal(refused.code, 2, args.join(" "));
+      assert.match(refused.error, message);
     }
+    assert.ok(!existsSync(join(SCRATCH, "refused")));
+    // As argparse reads `--`: it and everything after it join the records, and a later
+    // `--` is a record path; once an option ends the records, a run after it is left over.
+    const dashed = perturb("pool", one, "--", fixed[1] as string, "--out", join(SCRATCH, "dashed"));
+    assert.equal(dashed.code, 2);
+    assert.match(dashed.error, /--out/);
+    assert.ok(!existsSync(join(SCRATCH, "dashed")));
+    const joined = perturb("pool", one, "--", fixed[1] as string, "--", "--out", join(SCRATCH, "joined"));
+    assert.equal(joined.code, 2);
+    assert.match(joined.error, /perturb: ENOENT[^\n]*'[^\n']*--'/);
+    const records = perturb("pool", "--out", join(SCRATCH, "records"), "--", ...fixed);
+    assert.equal(records.code, 0);
+    assert.match(records.lines.at(-2) as string, / pool of 2 runs passed /);
+    for (const [args, left] of [
+      [[one, "--out", join(SCRATCH, "x"), "--", one], "-- " + one],
+      [[one, "--before", one, "--", one], "-- " + one],
+      [[one, "--out", join(SCRATCH, "x"), "--"], "--"],
+    ] as const) {
+      const refused = perturb("pool", ...args);
+      assert.equal(refused.code, 2, args.join(" "));
+      assert.ok(refused.error.includes(`${EOL}perturb: error: unrecognized arguments: ${left}${EOL}`), refused.error);
+    }
+    assert.ok(!existsSync(join(SCRATCH, "x")));
+    // A pool never mixes with a run record.
+    assert.equal(perturb("pool", one, "--out", join(SCRATCH, "pool-fixed-1")).code, 2);
   });
 
   test("explore writes its findings and verify-search replays the search", () => {

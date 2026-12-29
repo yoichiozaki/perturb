@@ -75,7 +75,16 @@ WHEEL = [PY, "-m", "build", "--wheel", "--no-isolation", "--outdir", "dist", "py
 # The agent hosts run in HOST_SHARDS jobs; after every job, ci.yml's hosts job
 # checks their records together on each system (--gather).
 HOST_SHARDS = 2
+# The TypeScript mutation controls, about 4 s each on a Windows runner, in two jobs.
+TYPESCRIPT_SHARDS = 2
 JOBS = {
+    **{
+        f"mutations-typescript-{k}": (
+            "mutations-typescript",
+            f"{k}/{TYPESCRIPT_SHARDS}",
+        )
+        for k in range(1, TYPESCRIPT_SHARDS + 1)
+    },
     **{
         f"adapter-hosts-{k}": ("adapter-hosts", f"{k}/{HOST_SHARDS}")
         for k in range(1, HOST_SHARDS + 1)
@@ -102,13 +111,21 @@ GROUPS = {
         "adapter-tests",
         "checks",
     ),
-    "mutations-dotnet-1-2": ("mutations-dotnet-1", "mutations-dotnet-2"),
+    "mutations-dotnet-1-2-typescript-1": (
+        "mutations-dotnet-1",
+        "mutations-dotnet-2",
+        "mutations-typescript-1",
+    ),
     "mutations-dotnet-3-4-python": (
         "mutations-python",
         "mutations-dotnet-3",
         "mutations-dotnet-4",
     ),
-    "adapter-mutations-compare": ("compare", "adapter-mutations"),
+    "adapter-mutations-compare": (
+        "compare",
+        "mutations-typescript-2",
+        "adapter-mutations",
+    ),
 }
 # Scratch trees a job's mutation gates run side by side, unless PERTURB_JOBS is set:
 # a pytest run uses one core, a dotnet test several. In adapter-mutations the C#
@@ -123,8 +140,8 @@ SETUP = (
 def steps(job=None, quick=False, gather=False):
     """Each gate of ``job`` with the scratch trees of its mutation gates (None for
     PERTURB_JOBS or the default). A group runs its jobs' gates in order, each setup
-    gate once, and gathers the host shards' records after its last shard when it
-    holds them all."""
+    gate and the TypeScript install once, and gathers the host shards' records
+    after its last shard when it holds them all."""
     if job not in GROUPS or job in JOBS:
         trees = TREES.get(job, "2") if job else None
         for gate in gates(job, quick, gather):
@@ -135,7 +152,7 @@ def steps(job=None, quick=False, gather=False):
     ran = []
     for member in members:
         for gate in gates(member):
-            if gate in SETUP and gate in ran:
+            if (gate in SETUP or gate == TYPESCRIPT[0]) and gate in ran:
                 continue
             ran.append(gate)
             yield TREES.get(member, "2"), gate
@@ -280,6 +297,15 @@ def gates(job=None, quick=False, gather=False):
         "-o",
         "dist",
     ]
+    # The TypeScript package that the TypeScript gates built, as npm would publish it.
+    yield [
+        NPM,
+        "pack",
+        "./typescript",
+        "--pack-destination",
+        "dist",
+        "--ignore-scripts",
+    ]
     yield [PY, "conformance/install.py"]
     if group is None:
         yield [PY, "conformance/adapters.py"]
@@ -295,8 +321,10 @@ def split(group, shard):
         yield ["dotnet", "build", "dotnet/Perturb.Cli", "-c", "Release", "--no-restore"]
         yield from TYPESCRIPT[:2]
         yield [PY, "conformance/compare.py"]
-        # Wrong rules in the TypeScript engine; its suite takes a minute or two.
-        yield [PY, "conformance/mutations.py", "--part", "typescript"]
+    elif group == "mutations-typescript":
+        # Wrong rules in the TypeScript engine; each worker builds its own copy.
+        yield TYPESCRIPT[0]
+        yield [PY, "conformance/mutations.py", "--part", "typescript", "--shard", shard]
     elif group == "mutations-python":
         yield [PY, "conformance/mutations.py", "--part", "python"]
     elif group == "mutations-dotnet":

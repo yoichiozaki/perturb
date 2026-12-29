@@ -10,7 +10,16 @@ import { existsSync, mkdirSync, readFileSync, readdirSync, renameSync, rmSync, w
 import { EOL } from "node:os";
 import { join } from "node:path";
 
-import { assuranceText, evaluable, type Run, type Trial, type Verdict } from "./engine.js";
+import {
+  Run,
+  arms,
+  assurance,
+  assuranceText,
+  evaluable,
+  type Assurance,
+  type Trial,
+  type Verdict,
+} from "./engine.js";
 import { orderedDefinition, type Exploration } from "./exploration.js";
 import { ValidationError, type Check, type Experiment, type Fault } from "./model.js";
 import { DECIDED } from "./obligations.js";
@@ -123,6 +132,7 @@ export function wilson(failures: number, n: number): [number, number] {
   ];
 }
 
+/** What makes two evaluated treatments different, ignoring the trial number: every field of every event. */
 function signature(row: Trial): string {
   const metrics = [...row.metrics].sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0));
   const events = row.events.map((e) => [
@@ -135,26 +145,21 @@ function signature(row: Trial): string {
     e.stop,
     e.exposure,
     e.gather,
+    e.time,
   ]);
   return JSON.stringify([events, metrics, row.issues]);
 }
 
-/**
- * Treatment counts and the failure rate among evaluable treatments.
- * suppressed counts planned treatments that never ran; excluded counts
- * treatments that ran but cannot be evaluated. The Wilson interval assumes
- * independent trials: it is reported when the definition declares independent
- * sampling, never when it declares scripted trials, and otherwise when the
- * treatments' traces vary.
- */
-export function statistics(run: Run): Statistics {
-  const rows = run.results.filter((r) => r.arm === "treatment");
+/** The treatment statistics of runs of one design, summed. */
+function summarize(runs: readonly Run[]): Statistics {
+  const rows = runs.flatMap((run) => run.results.filter((r) => r.arm === "treatment"));
   const complete = rows.filter(evaluable);
-  const planned = run.design.trials;
+  const planned = runs.reduce((sum, run) => sum + run.design.trials, 0);
   const n = complete.length;
   const failures = complete.filter((r) => r.outcome === "Failed").length;
   const distinct = new Set(complete.map(signature)).size;
-  const sampling = run.design.sampling;
+  // A Wilson interval describes samples: as the definition declares them (ADR 0027), else when the traces vary.
+  const sampling = runs[0]?.design.sampling ?? null;
   const interval = sampling === null ? distinct > 1 : sampling === "independent" && n > 0;
   return {
     planned,
@@ -169,15 +174,444 @@ export function statistics(run: Run): Statistics {
   };
 }
 
+/**
+ * Treatment counts and the failure rate among evaluable treatments.
+ * suppressed counts planned treatments that never ran; excluded counts
+ * treatments that ran but cannot be evaluated. The Wilson interval assumes
+ * independent trials: it is reported when the definition declares independent
+ * sampling, never when it declares scripted trials, and otherwise when the
+ * treatments' traces vary.
+ */
+export function statistics(run: Run): Statistics {
+  return summarize([run]);
+}
+
+function float(x: number | null): Float | null {
+  return x === null ? null : new Float(x);
+}
+
+function statisticsValue(stats: Statistics): object {
+  return { ...stats, failure_rate: float(stats.failure_rate), wilson95: stats.wilson95?.map((x) => new Float(x)) ?? null };
+}
+
 /** The statistics as Python's json.dumps writes them. */
 export function statisticsJson(stats: Statistics, layout: Layout = "spaced"): string {
+  return pythonJson(statisticsValue(stats), layout);
+}
+
+/**
+ * Runs of one definition pooled into one set of treatment statistics. verdict
+ * is the worst run's, or the assurance's when the definition declares
+ * independent sampling; warnings flags evidence the rates alone hide.
+ */
+export interface Pool {
+  readonly runs: number;
+  readonly seeds: readonly number[];
+  readonly verdicts: readonly Verdict[];
+  readonly verdict: Verdict;
+  readonly statistics: Statistics;
+  readonly warnings: readonly string[];
+  readonly assurance?: Assurance;
+}
+
+export interface PoolOptions {
+  /** A failure rate, in basis points, that the pool should rule out. */
+  readonly bound?: number | null;
+  /** The confidence for bound, in basis points; 9500 by default. */
+  readonly confidence?: number;
+}
+
+/** What a comparison concludes about the treatment failure rate. */
+export type Change = "regressed" | "improved" | "unchanged" | "no_detectable_change" | "insufficient";
+
+/**
+ * Each evaluable treatment paired with the one of the same seed and trial on
+ * the other side: both failed, before_only and after_only are the discordant
+ * pairs, neither failed. newcombe95 is Newcombe's (1998) method 10 interval for
+ * paired data and mcnemar_p the exact two-sided McNemar p-value; both assume
+ * independent pairs and both are null for deterministic runs, whose verdict is
+ * the sign of the difference.
+ */
+export interface Paired {
+  readonly pairs: number;
+  readonly both: number;
+  readonly before_only: number;
+  readonly after_only: number;
+  readonly neither: number;
+  readonly difference: number | null;
+  readonly newcombe95: readonly [number, number] | null;
+  readonly mcnemar_p: number | null;
+  readonly verdict: Change;
+}
+
+/**
+ * The treatment failure-rate change from before to after, with a Newcombe
+ * hybrid score interval that assumes independent trials, and the paired
+ * analysis. method is exact, newcombe or null.
+ */
+export interface Comparison {
+  readonly before: Statistics;
+  readonly after: Statistics;
+  readonly difference: number | null;
+  readonly newcombe95: readonly [number, number] | null;
+  readonly verdict: Change;
+  readonly method: "exact" | "newcombe" | null;
+  readonly warnings: readonly string[];
+  readonly paired: Paired;
+}
+
+/** The executable design as its definition states it, without the seed unless seeded. */
+function executable(run: Run, seeded = false): string {
+  const { seed, ...rest } = run.design.definition();
+  return JSON.stringify(seeded ? { ...rest, seed } : rest);
+}
+
+// The host's entries describe the system under test; perturb.* describe the SDK.
+function host(run: Run): Map<string, string> {
+  return new Map(Object.entries(run.manifest).filter(([key]) => !key.startsWith("perturb.")));
+}
+
+/** The runs, checked to be samples of one system under one plan. */
+function pooled(runs: readonly Run[]): readonly [Run, ...Run[]] {
+  const [first, ...rest] = runs;
+  if (first === undefined || runs.length > MAX_POOL) {
+    throw new ValidationError(`Pool 1 to ${MAX_POOL} records`);
+  }
+  const design = executable(first);
+  const ours = host(first);
+  for (const run of rest) {
+    if (executable(run) !== design) {
+      throw new ValidationError(
+        "Pool records made with the same executable experiment definition; only the seed may differ",
+      );
+    }
+    if (run.variant !== first.variant) throw new ValidationError("Pool records of one variant");
+    const theirs = host(run);
+    const differ = [...new Set([...ours.keys(), ...theirs.keys()])]
+      .filter((key) => ours.get(key) !== theirs.get(key))
+      .sort();
+    if (differ.length > 0) {
+      throw new ValidationError(`Pool records of one system: the manifest entry ${differ[0]} differs`);
+    }
+  }
+  return [first, ...rest];
+}
+
+function residues(runs: readonly Run[]): number {
+  return new Set(runs.map((run) => run.design.seed % 10000)).size;
+}
+
+// Draws depend on seed % 10000, so congruent seeds repeat every chance draw.
+function repeats(runs: readonly Run[]): boolean {
+  return residues(runs) < runs.length && (runs[0]?.design.faults.some((f) => f.chance < 10000) ?? false);
+}
+
+function cautions(sides: readonly (readonly Run[])[], stats: readonly Statistics[]): string[] {
+  const warnings: string[] = [];
+  const stopped = sides.some((side) =>
+    side.some((run) => run.results.some((r) => r.outcome === "Aborted" || r.outcome === "Infrastructure Error")),
+  );
+  if (stopped) warnings.push("stopped_early");
+  if (stats.some((s) => s.evaluated < s.planned)) warnings.push("attrition");
+  if (sides.some(repeats)) warnings.push("repeated_seed");
+  return warnings;
+}
+
+function worst(verdicts: readonly Verdict[]): Verdict {
+  return verdicts.includes("violation") ? "violation" : verdicts.includes("incomplete") ? "incomplete" : "passed";
+}
+
+/**
+ * Pool runs of one definition into one set of treatment statistics.
+ *
+ * The runs must share the executable design apart from the seed, the variant
+ * and the host's manifest entries, so that they sample one system under one
+ * plan. The counts are summed, distinct counts patterns across all runs, and
+ * the Wilson interval treats every evaluable treatment as an independent
+ * trial. verdict is the worst run's. warnings adds repeated_seed when runs
+ * share a seed and a fault fires by chance, because their draws then repeat.
+ * With bound, assurance states whether the pool rules out a failure rate of
+ * bound basis points at confidence basis points, assuming independent trials.
+ * A definition that declares its sampling owns that gate (ADR 0027): bound is
+ * refused, independent trials are judged by the declared tolerance and the
+ * pool's verdict is the assurance's, and scripted trials get none. Runs whose
+ * seeds agree modulo 10,000 repeat their draws, so they never make an
+ * assurance pass.
+ */
+export function pool(runs: readonly Run[], options: PoolOptions = {}): Pool {
+  const bound = options.bound ?? null;
+  const confidence = options.confidence ?? 9500;
+  if (bound === null && confidence !== 9500) throw new ValidationError("A confidence needs a bound");
+  const checked = pooled(runs);
+  const plan = checked[0].design;
+  if (plan.sampling !== null && bound !== null) {
+    throw new ValidationError(
+      `The definition declares ${plan.sampling} sampling and so its own tolerance; pool it without a bound`,
+    );
+  }
+  const stats = summarize(checked);
+  const verdicts = checked.map((run) => run.verdict);
+  const summary: Pool = {
+    runs: checked.length,
+    seeds: checked.map((run) => run.design.seed),
+    verdicts,
+    verdict: worst(verdicts),
+    statistics: stats,
+    warnings: cautions([checked], [stats]),
+  };
+  const repeated = residues(checked) < checked.length;
+  if (plan.sampling === "independent") {
+    const value = assurance(
+      plan.tolerance,
+      plan.confidence,
+      stats.planned,
+      stats.evaluated,
+      stats.failed,
+      null,
+      worst(checked.map(arms)),
+      repeated,
+    );
+    return { ...summary, verdict: value.verdict, assurance: value };
+  }
+  if (bound === null) return summary;
+  return {
+    ...summary,
+    assurance: assurance(
+      bound,
+      confidence,
+      stats.planned,
+      stats.evaluated,
+      stats.failed,
+      stats.distinct,
+      summary.verdict,
+      repeated,
+    ),
+  };
+}
+
+const BINARY64 = new DataView(new ArrayBuffer(8));
+
+/** m * 2^exponent for a positive m, rounded once to binary64, half to even, subnormals included. */
+function scaled(m: bigint, exponent: number): number {
+  // binary64 keeps 53 significant bits, and none below 2^-1074.
+  const shift = Math.max(0, m.toString(2).length - 53, -1074 - exponent);
+  let q = m >> BigInt(shift);
+  if (shift > 0) {
+    const rest = m - (q << BigInt(shift));
+    const half = 1n << BigInt(shift - 1);
+    if (rest > half || (rest === half && (q & 1n) === 1n)) q += 1n;
+  }
+  if (q === 0n) return 0;
+  // The value is q * 2^e exactly, with q at most 2^53 after a carry.
+  const e = exponent + shift;
+  const length = q.toString(2).length;
+  const top = length - 1 + e;
+  if (top < -1022) {
+    BINARY64.setBigUint64(0, q << BigInt(e + 1074));
+  } else {
+    const significand = length > 53 ? q >> BigInt(length - 53) : q << BigInt(53 - length);
+    BINARY64.setBigUint64(0, (BigInt(top + 1023) << 52n) | (significand - (1n << 52n)));
+  }
+  return BINARY64.getFloat64(0);
+}
+
+/** @internal The exact two-sided McNemar p-value: a binomial test on the discordant pairs, rounded once. */
+export function mcnemar(b: number, c: number): number {
+  const n = b + c;
+  let tail = 0n;
+  let term = 1n;
+  for (let i = 0; i <= Math.min(b, c); i += 1) {
+    tail += term;
+    term = (term * BigInt(n - i)) / BigInt(i + 1);
+  }
+  // p = tail * 2^(1 - n), at most 1.
+  return Math.min(1, scaled(tail, 1 - n));
+}
+
+function keyed(runs: readonly Run[]): Map<string, boolean> {
+  const seen = new Map<number, number>();
+  const table = new Map<string, boolean>();
+  for (const run of runs) {
+    const seed = run.design.seed;
+    // The k-th run with a seed pairs with the k-th run with it on the other side.
+    const k = (seen.get(seed) ?? -1) + 1;
+    seen.set(seed, k);
+    for (const row of run.results) {
+      if (evaluable(row)) table.set(`${seed} ${k} ${row.trial}`, row.outcome === "Failed");
+    }
+  }
+  return table;
+}
+
+/**
+ * Pair each evaluable treatment with the one of the same seed and trial. With
+ * attrition an improvement is insufficient, as in the unpaired comparison.
+ */
+function paired(before: readonly Run[], after: readonly Run[], method: string | null, attrition: boolean): Paired {
+  const b = keyed(before);
+  const a = keyed(after);
+  let n = 0;
+  let both = 0;
+  let beforeOnly = 0;
+  let afterOnly = 0;
+  for (const [key, failed] of b) {
+    const other = a.get(key);
+    if (other === undefined) continue;
+    n += 1;
+    if (failed && other) both += 1;
+    else if (failed) beforeOnly += 1;
+    else if (other) afterOnly += 1;
+  }
+  const neither = n - both - beforeOnly - afterOnly;
+  const counts = { pairs: n, both, before_only: beforeOnly, after_only: afterOnly, neither };
+  if (n === 0 || method === null) {
+    return { ...counts, difference: null, newcombe95: null, mcnemar_p: null, verdict: "insufficient" };
+  }
+  const diff = (afterOnly - beforeOnly) / n;
+  if (method === "exact") {
+    const verdict: Change =
+      diff > 0 ? "regressed" : diff < 0 && attrition ? "insufficient" : diff < 0 ? "improved" : "unchanged";
+    return { ...counts, difference: diff, newcombe95: null, mcnemar_p: null, verdict };
+  }
+  // Newcombe (1998), paired data, method 10: the two Wilson intervals combined
+  // with a continuity-corrected phi correlation.
+  const [e, f, g, h] = [both, afterOnly, beforeOnly, neither];
+  const p1 = (e + f) / n;
+  const p2 = (e + g) / n;
+  const [l1, u1] = wilson(e + f, n);
+  const [l2, u2] = wilson(e + g, n);
+  let numerator = e * h - f * g;
+  if (numerator > 0) numerator = Math.max(numerator - n / 2, 0);
+  // The product can pass 2^53, so it is exact before its one rounding, as Python computes it.
+  const denominator = Number(BigInt(e + f) * BigInt(g + h) * BigInt(e + g) * BigInt(f + h));
+  const phi = denominator ? numerator / Math.sqrt(denominator) : 0;
+  const [dl1, du1, dl2, du2] = [p1 - l1, u1 - p1, p2 - l2, u2 - p2];
+  const low = diff - Math.sqrt(Math.max(0, dl1 * dl1 - 2 * phi * dl1 * du2 + du2 * du2));
+  const high = diff + Math.sqrt(Math.max(0, du1 * du1 - 2 * phi * du1 * dl2 + dl2 * dl2));
+  const verdict: Change =
+    low > 0
+      ? "regressed"
+      : high < 0 && attrition
+        ? "insufficient"
+        : high < 0
+          ? "improved"
+          : "no_detectable_change";
+  return { ...counts, difference: diff, newcombe95: [low, high], mcnemar_p: mcnemar(afterOnly, beforeOnly), verdict };
+}
+
+const DIFFERENT = "Compare records made with the same executable experiment definition";
+
+/**
+ * Treatment failure-rate change with a Newcombe hybrid score interval.
+ *
+ * Two runs must come from the same executable design. A side may also be a
+ * pool of runs (see pool); pools on both sides must share the design apart
+ * from the seed. The interval assumes independent trials. paired pairs each
+ * evaluable treatment with the one of the same seed and trial on the other
+ * side and adds Newcombe's paired interval and an exact McNemar test.
+ * warnings flags evidence that the rates alone hide: a run that stopped
+ * early, planned treatments that were never evaluated, or a pool that repeats
+ * a seed. A safety failure in after still fails the gate.
+ */
+export function comparison(before: Run | readonly Run[], after: Run | readonly Run[]): Comparison {
+  let left: readonly [Run, ...Run[]];
+  let right: readonly [Run, ...Run[]];
+  if (before instanceof Run && after instanceof Run) {
+    if (executable(before, true) !== executable(after, true)) throw new ValidationError(DIFFERENT);
+    left = [before];
+    right = [after];
+  } else {
+    left = pooled(before instanceof Run ? [before] : before);
+    right = pooled(after instanceof Run ? [after] : after);
+    if (executable(left[0]) !== executable(right[0])) throw new ValidationError(DIFFERENT);
+  }
+  const b = summarize(left);
+  const a = summarize(right);
+  const sampling = left[0].design.sampling;
+  // A lower rate among fewer treatments than planned is no improvement when
+  // the definition declares how its trials sample (ADR 0027).
+  const attrition = sampling !== null && [b, a].some((s) => s.evaluated < s.planned);
+  let difference: number | null = null;
+  let interval: [number, number] | null = null;
+  let verdict: Change = "insufficient";
+  let method: "exact" | "newcombe" | null = null;
+  const warnings = cautions([left, right], [b, a]);
+  const [n0, k0, n1, k1] = [b.evaluated, b.failed, a.evaluated, a.failed];
+  if (n0 && n1) {
+    const p0 = k0 / n0;
+    const p1 = k1 / n1;
+    const diff = p1 - p0;
+    difference = diff;
+    if (sampling === null ? b.distinct <= 1 && a.distinct <= 1 : sampling === "scripted") {
+      method = "exact";
+      verdict = diff > 0 ? "regressed" : diff < 0 ? "improved" : "unchanged";
+    } else {
+      const [l0, u0] = wilson(k0, n0);
+      const [l1, u1] = wilson(k1, n1);
+      // Squares are products: IEEE 754 rounds a product correctly on every
+      // platform, while a pow need not, so the interval keeps the same bits everywhere.
+      const [dl1, du0, du1, dl0] = [p1 - l1, u0 - p0, u1 - p1, p0 - l0];
+      const low = diff - Math.sqrt(dl1 * dl1 + du0 * du0);
+      const high = diff + Math.sqrt(du1 * du1 + dl0 * dl0);
+      method = "newcombe";
+      interval = [low, high];
+      verdict = low > 0 ? "regressed" : high < 0 ? "improved" : "no_detectable_change";
+    }
+  }
+  if (attrition && verdict === "improved") verdict = "insufficient";
+  return {
+    before: b,
+    after: a,
+    difference,
+    newcombe95: interval,
+    verdict,
+    method,
+    warnings,
+    paired: paired(left, right, method, attrition),
+  };
+}
+
+function comparisonValue(change: Comparison): object {
+  const p = change.paired;
+  return {
+    before: statisticsValue(change.before),
+    after: statisticsValue(change.after),
+    difference: float(change.difference),
+    newcombe95: change.newcombe95?.map((x) => new Float(x)) ?? null,
+    verdict: change.verdict,
+    method: change.method,
+    warnings: change.warnings,
+    paired: {
+      pairs: p.pairs,
+      both: p.both,
+      before_only: p.before_only,
+      after_only: p.after_only,
+      neither: p.neither,
+      difference: float(p.difference),
+      newcombe95: p.newcombe95?.map((x) => new Float(x)) ?? null,
+      mcnemar_p: float(p.mcnemar_p),
+      verdict: p.verdict,
+    },
+  };
+}
+
+/** The comparison as Python's json.dumps writes it. */
+export function comparisonJson(change: Comparison, layout: Layout = "spaced"): string {
+  return pythonJson(comparisonValue(change), layout);
+}
+
+function poolJson(summary: Pool): string {
   return pythonJson(
     {
-      ...stats,
-      failure_rate: stats.failure_rate === null ? null : new Float(stats.failure_rate),
-      wilson95: stats.wilson95 === null ? null : stats.wilson95.map((x) => new Float(x)),
+      runs: summary.runs,
+      seeds: summary.seeds,
+      verdicts: summary.verdicts,
+      verdict: summary.verdict,
+      statistics: statisticsValue(summary.statistics),
+      warnings: summary.warnings,
+      ...(summary.assurance === undefined ? {} : { assurance: summary.assurance }),
     },
-    layout,
+    "indented",
   );
 }
 
@@ -396,11 +830,12 @@ function template(name: string): string {
 }
 
 /**
- * Write report.html, junit.xml, stats.json and run.json for a run. Each file
- * is replaced whole; a stale comparison or pool is removed. A folder that
- * holds an exploration is refused rather than mixed.
+ * Write report.html, junit.xml, stats.json, run.json and, with before,
+ * comparison.json. Each file is replaced whole; a stale comparison or pool is
+ * removed. A folder that holds an exploration is refused rather than mixed.
  */
-export function report(after: Run, directory: string): void {
+export function report(after: Run, directory: string, before: Run | null = null): void {
+  const change = before === null ? null : comparison(before, after);
   if (existsSync(join(directory, "explore.json"))) {
     throw new ValidationError(
       `${directory} holds explore.json; write the report to another folder`,
@@ -410,17 +845,50 @@ export function report(after: Run, directory: string): void {
   const page = template("report.html");
   const document = after.document();
   const embedded = pythonJson(
-    { before: null, after: document, comparison: null },
+    {
+      before: before === null ? null : before.document(),
+      after: document,
+      comparison: change === null ? null : comparisonValue(change),
+    },
     "compact",
   ).replaceAll("<", "\\u003c");
   const outputs = new Map([
     ["report.html", page.replace(PLACEHOLDER, () => embedded)],
     ["junit.xml", junit(after)],
     ["stats.json", statisticsJson(statistics(after), "indented")],
-    // The record goes last: it is the evidence the other files are derived from.
-    ["run.json", pythonJson(document, "compact")],
   ]);
+  if (change !== null) outputs.set("comparison.json", comparisonJson(change, "indented"));
+  // The record goes last: it is the evidence the other files are derived from.
+  outputs.set("run.json", pythonJson(document, "compact"));
   publish(directory, outputs);
+}
+
+/**
+ * Write pool.json for after and, with before, comparison.json for the two
+ * pools. A folder that holds a run record or an exploration is refused rather
+ * than mixed. bound and confidence add the assurance, as in pool.
+ */
+export function reportPool(
+  after: readonly Run[],
+  directory: string,
+  before: readonly Run[] | null = null,
+  options: PoolOptions = {},
+): Pool {
+  const summary = pool(after, options);
+  const change = before === null ? null : comparison(before, after);
+  for (const [evidence, named] of [
+    ["run.json", "a run record"],
+    ["explore.json", "an exploration"],
+  ] as const) {
+    if (existsSync(join(directory, evidence))) {
+      throw new ValidationError(`${directory} holds ${named}; write the pool to another folder`);
+    }
+  }
+  mkdirSync(directory, { recursive: true });
+  const outputs = new Map([["pool.json", poolJson(summary)]]);
+  if (change !== null) outputs.set("comparison.json", comparisonJson(change, "indented"));
+  publish(directory, outputs);
+  return summary;
 }
 
 /**

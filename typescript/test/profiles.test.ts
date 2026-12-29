@@ -12,9 +12,11 @@ import {
   Tape,
   ValidationError,
   builtin,
+  comparison,
   decode,
   explain,
   phased,
+  pool,
   readDocument,
   run,
   type FaultContext,
@@ -181,6 +183,12 @@ describe("profiles.json", () => {
       explain(result.results[1] as Run["results"][number], result.design),
       "trial 1 treatment: Failed check-2 (refund.v1 agrees: truth at fact 4 (reply), after fact 2 (ledger))",
     );
+  });
+
+  test("profile runs pool and compare like any run", async () => {
+    const [broken, fixed] = await Promise.all([vectorRun("refund-broken"), vectorRun("refund-fixed")]);
+    assert.equal(pool([broken]).verdict, "violation");
+    assert.equal(comparison(broken, fixed).verdict, "improved");
   });
 });
 

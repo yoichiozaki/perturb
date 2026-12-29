@@ -5,11 +5,12 @@ ones: the same experiment definitions, the same records and the same verdicts,
 with no Python, .NET, server or account behind it ([ADR 0038](../docs/adr/0038-typescript-engine.md)).
 It is an ES module for Node.js 22 or later and has no runtime dependency.
 
-This is slices 1 to 4 and the three adapters of slice 5 of the [TypeScript track](../ROADMAP.md#typescript--a-third-native-engine):
+This is slices 1 to 6 of the [TypeScript track](../ROADMAP.md#typescript--a-third-native-engine):
 the experiment model, the engine, the record reader, a `perturb` command line
 with the built-in simulations and reports, facts, failure domains, semantic
-profiles, the adapter port, exploration, model faults over `fetch`, and MCP
-tool calls and A2A messages over `fetch`. It is
+profiles, the adapter port, exploration, model faults over `fetch`, MCP
+tool calls and A2A messages over `fetch`, pools and comparisons, and a
+package that installs offline. It is
 not published to npm. A feature of a later slice is refused with an error that
 says so, never ignored.
 
@@ -18,13 +19,22 @@ says so, never ignored.
 ```powershell
 npm ci --prefix typescript --ignore-scripts
 npm run --prefix typescript build
-npm install <path-to-clone>/typescript    # from your own project
+npm pack ./typescript --ignore-scripts                  # writes perturb-agents-0.1.0.tgz
+npm install --offline <path>/perturb-agents-0.1.0.tgz   # from your own project
+npx perturb init
 ```
 
 `npm ci` installs only what the lock file pins for building and testing: the
 TypeScript compiler, the Node.js types, and the OpenAI SDK, the official MCP
 SDK and the A2A JavaScript SDK that the adapter tests drive. It runs with
 `--ignore-scripts`, so no package runs code while it installs.
+
+The tarball holds `package.json`, this README, the license and the build of
+`src`: the four entry points `perturb-agents`, `perturb-agents/fetch`,
+`perturb-agents/mcp` and `perturb-agents/a2a` with their type declarations,
+the `perturb` command and its report templates. It has no runtime dependency
+and no install script, so `npm install --offline` installs it with an empty
+cache.
 
 ## Put your own agent under test
 
@@ -86,7 +96,8 @@ for (const [variant, fixed] of [["broken", false], ["fixed", true]] as const) {
 }
 ```
 
-It prints:
+Saved as `first-agent.ts` in a project with `"type": "module"`, it runs with
+`node first-agent.ts` (Node.js 22.18 or later strips the types). It prints:
 
 ```text
 broken failed
@@ -128,6 +139,9 @@ it.
 | `phased(phase, handler)`, `phaseOf(handler)` | `phased`, `phase_of` | `FaultPhases.Phased`, `FaultPhases.Of` |
 | `readRecord(path)`, `readDocument(value)` | `perturb.reporting.read_record` | `Run.Parse` |
 | `run.verdict`, `run.assurance`, `run.assertPassed()` | `verdict`, `assurance`, `assert_passed()` | `Verdict`, `Assurance`, `AssertPassed()` |
+| `statistics(run)`, `comparison(before, after)` | `statistics`, `comparison` | `Statistics.Compute`, `Comparison.Compute` |
+| `pool(runs, { bound, confidence })`, `reportPool(after, dir, before, options)` | `pool`, `report_pool` | `Pool.Compute`, `Reports.WritePool` |
+| `report(after, dir, before)` | `report(after, dir, before)` | `Reports.Write(after, dir, before)` |
 
 Operations are named with their capability: `"read"`, `"write"` or `"call"`.
 Metrics are integers; a scenario returns them as an object or a `Map`.
@@ -515,15 +529,18 @@ const result = await run(
 
 ## The command line
 
-The package installs a `perturb` command with six of the Python and C#
+The package installs a `perturb` command with nine of the Python and C#
 commands. It runs the definitions in [`experiments/`](../experiments) against
 the same built-in simulations and writes the same files, byte for byte apart
 from the manifest that names the runtime:
 
 ```powershell
+node typescript/dist/src/cli.js init
 node typescript/dist/src/cli.js run experiments/refund.json --variant broken --out out/refund
 node typescript/dist/src/cli.js replay out/refund/run.json
 node typescript/dist/src/cli.js report out/refund/run.json --out out/refund
+node typescript/dist/src/cli.js compare out/refund/run.json out/fixed/run.json --out out/change
+node typescript/dist/src/cli.js pool out/a/run.json out/b/run.json --before out/c/run.json --bound 500
 node typescript/dist/src/cli.js validate experiments
 ```
 
@@ -545,6 +562,16 @@ runtimes wrote. The built-in targets are `refund`, `rag`, `grounded-policy`,
 `finance`, `team`, `cart`, `inflight`, `inflight-retry`, `outage`, `stock`,
 `reconcile`, `refund.v1`, `policy.v1` and `authority.v1`.
 
+`init` writes `experiments/refund.json` and refuses to overwrite it.
+`compare BEFORE AFTER` prints the before statistics and the change, then
+writes the after record's files with `comparison.json`. `pool` sums records of
+one definition that differ only in their seed, pairs them with `--before`
+records by seed and trial, and writes `pool.json` and `comparison.json`;
+`--bound BP` and `--confidence BP` add an assurance that sets the exit code.
+A definition that declares `sampling` refuses them: its independent trials
+are judged by its own tolerance. Python's command line writes the same
+`comparison.json` and `pool.json` bytes.
+
 ## What it covers
 
 Supported: `perturb.dev/v1alpha1`, `perturb.dev/v1` and `perturb.dev/v3alpha1`
@@ -557,10 +584,11 @@ virtual clock; semantic profiles; the `committed`, `agrees`, `changed`, `max`, `
 (`perturb-agents/fetch`);
 MCP tool calls over Streamable HTTP (`perturb-agents/mcp`); A2A messages
 over JSON-RPC (`perturb-agents/a2a`);
-exploration and its boundary; the `validate`, `run`, `replay`, `report`,
-`explore` and `verify-search` commands.
+exploration and its boundary; pools, comparisons and their paired test; the
+`init`, `validate`, `run`, `replay`, `report`, `compare`, `pool`, `explore`
+and `verify-search` commands.
 
-Not yet: the `init`, `compare`, `pool` and `semantic` commands. The
+Not yet: the `semantic` commands. The
 `perturb.dev/v2` semantic envelope is not ported: each of its cases runs as a
 profile definition. The
 [roadmap](../ROADMAP.md#typescript--a-third-native-engine) lists them by
@@ -596,10 +624,14 @@ imports them.
 `python conformance/generate.py --sweep N` runs all three engines on N sampled
 cases. `conformance/fitness.py` checks this package's dependencies and import
 layers, and compares its compiled declarations with `conformance/api.json`.
-`conformance/compare.py` runs every built-in definition and exploration that
-this engine supports in the three command lines, replays each runtime's
-records and searches on another and requires the Python and TypeScript files
-to be the same bytes apart from a run's manifest, and
+`conformance/compare.py` runs every built-in definition, exploration, pool and
+comparison that this engine supports in the three command lines, replays each
+runtime's records and searches on another and requires the Python and
+TypeScript files to be the same bytes apart from a run's manifest, and
 `python conformance/mutations.py --part typescript` checks that the suite
-catches 412 wrong rules, an adapter's on its own suite; both run in the CI's
-`compare` job.
+catches 466 wrong rules, an adapter's on its own suite. The CI runs the first
+in its `compare` job and the second as two jobs, `mutations-typescript-1` and
+`-2`. Its `checks` job packs the package with `npm pack`, and
+`python conformance/install.py --runtime typescript` installs that tarball
+into an empty project without the network and runs the command line, the
+entry points and the example above there.
