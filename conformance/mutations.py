@@ -388,11 +388,10 @@ def check():
             "arms = candidates[n - 1].evidence",
         ),
         ("reporting.py", "_Facts(e.gather, ", "_Facts(False, "),
-        (
-            "reporting.py",
-            'raise ValueError("A candidate\'s exposures must be the ones its arms show")',
-            "pass",
-        ),
+        # Not "A candidate's exposures must be the ones its arms show": only a
+        # candidate that passed every trial is extended, so since #62 it was
+        # exposed in every trial and every fault applied in each; the replay
+        # refuses an arm that shows otherwise. The mutant is equivalent.
         # Fact checks (ADR 0026): an excess fails while the history is open and
         # names the first fact of its group; only a complete seal closes; a
         # revoke withdraws every permit; a use no permit covers is open until
@@ -2438,11 +2437,7 @@ def check_dotnet():
             "new CallFacts(e.Gather == true,",
             "new CallFacts(false,",
         ),
-        (
-            "ExplorationReader.cs",
-            'throw new FormatException("A candidate\'s exposures must be the ones its arms show.");',
-            "{ }",
-        ),
+        # Not the arms' exposures, which are equivalent as in the Python cases.
         # Fact checks (ADR 0026), as in the Python cases.
         (
             "Obligations.cs",
@@ -3966,7 +3961,7 @@ TYPESCRIPT = [
     ),
     ("model.ts", "if (!Number.isSafeInteger(integral))", "if (false)"),
     (
-        "report.ts",
+        "model.ts",
         '${digits.slice(exponent + 1) || "0"}',
         "${digits.slice(exponent + 1)}",
     ),
@@ -4383,8 +4378,8 @@ TYPESCRIPT = [
     ),
     (
         "exploration.ts",
-        "candidates.length + search.superset + budget + stopped,",
-        "candidates.length + search.superset + stopped,",
+        "candidates.length + search.superset + budget + stopped + size,",
+        "candidates.length + search.superset + stopped + size,",
     ),
     (
         "exploration.ts",
@@ -6158,8 +6153,8 @@ TYPESCRIPT = [
     # only the first is dropped, and leftovers name the top-level parser.
     (
         "cli.ts",
-        "chunk.push(arg, ...args.slice(i + 1));",
-        "chunks.push([...args.slice(i + 1)]);",
+        "chunk.push([i, arg], ...args.slice(i + 1).map((rest, k): [number, string] => [i + 1 + k, rest]));",
+        "chunks.push(args.slice(i + 1).map((rest, k): [number, string] => [i + 1 + k, rest]));",
     ),
     (
         "cli.ts",
@@ -6318,7 +6313,7 @@ TYPESCRIPT = [
         "    return this.events.length * 0;\n",
     ),
     (
-        "report.ts",
+        "model.ts",
         'x > 0 ? "Infinity" : "-Infinity";',
         'x > 0 ? "-Infinity" : "Infinity";',
     ),

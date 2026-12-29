@@ -1431,7 +1431,10 @@ Waiting on CI before the issues close:
 - #55, #56 and #48: push runs of `fd438d7` and `f7a90b7` were cancelled by the next push; run [52560100460](https://github.com/yoichiozaki/perturb/actions/runs/52560100460) of `c734503` holds them.
 - #57 and #58: push run [52563343894](https://github.com/yoichiozaki/perturb/actions/runs/52563343894) of `057560e` failed `compare` on Linux and macOS at the stale `truncate` expectation, fixed with #59; run 52573303103 of `66f485d` waits behind it, so the next green push run closes them.
 - #59 and #61: push run [52589324323](https://github.com/yoichiozaki/perturb/actions/runs/52589324323) of `3383737` failed the TypeScript and C# mutation gates on three stale controls of #58's command-line code, and the macOS C# mutation shard on the unresolved scratch path; both fixed in `1c8eadd`.
-- #62, #63 and earlier: push run [52604654226](https://github.com/yoichiozaki/perturb/actions/runs/52604654226) of `a7bf7a3` waited about half an hour for hosted runners, which another repository's runs held. #65 and #66 stay local until it ends, so that a push does not cancel it.
+- #62, #63 and earlier: push run [52604654226](https://github.com/yoichiozaki/perturb/actions/runs/52604654226) of `a7bf7a3` failed four mutation gates and one install, all fixed in the CI repair after #66:
+  - The Python and C# controls that remove "A candidate's exposures must be the ones its arms show" survived. Since #62 a candidate that passed every trial, the only kind the search extends, was exposed in every trial with every fault applied, and the replay refuses an arm that shows otherwise (24 forged exposures of the deep search, each refused with the rule removed). The mutant is equivalent, so both controls are gone; the rule stays.
+  - Four TypeScript controls named text that #58 and #62 had rewritten or moved to `model.ts`; each retargeted mutant fails the TypeScript suite.
+  - Windows `adapter-tests` found no `sse-starlette==4.0.1`, which PyPI serves as a universal wheel; the next run decides whether it was transient.
 
 Remaining, in this order: milestone 1.18 continues with #67 to #69; then #71 to #96 (milestones 1.19 to 1.24, without the delegated #92). Each still needs the three runtimes, shared vectors where a record or command line shows the behavior, and a green hosted CI.
 
