@@ -6,16 +6,21 @@ scripts/qualify.py on every system unless a change is documentation only, and th
 jobs, with the job that checks the agent host shards' records together, must run
 every gate of a full qualification. So must qualify.py's groups, which run every
 job on macOS and gather the host shards themselves. The jobs that build the
-TypeScript engine must set up the pinned Node.js.
+TypeScript engine must set up the pinned Node.js. CI must run exactly the Python
+minors that the package's classifiers name, from the floor of requires-python.
 """
 
 import contextlib
+import copy
 import io
 import json
 import os
+import re
 import sys
+import tomllib
 from pathlib import Path
 
+import cloud
 import scope
 import yaml
 from qualify import GROUPS, JOBS, TYPESCRIPT, gates
@@ -33,6 +38,12 @@ NODE = (
     "|| contains(matrix.job, 'typescript')"
 )
 GATHER = scope.GATHER
+# A Python minor as the package's classifiers name it, and as CI must quote it.
+CLASSIFIER = re.compile(r"Programming Language :: Python :: (3\.[0-9]+)")
+MINOR = re.compile(r"3\.[0-9]+")
+LOOP = re.compile(r"for version in ([0-9. ]+); do")
+# What conformance/compare.py copies for the runs that must pass.
+PASSING = "artifacts/parity/passing/*.xml"
 
 
 class Strict(yaml.SafeLoader):
@@ -240,6 +251,99 @@ def node(steps):
     return None
 
 
+def published(steps):
+    """Why Azure Pipelines would publish other test results than those of runs
+    that must pass, or None: each PublishTestResults task must read only the
+    JUnit files that conformance/compare.py copies for them, and fail on a
+    failed test."""
+    tasks = [
+        s for s in steps if str(s.get("task", "")).startswith("PublishTestResults@")
+    ]
+    files = [(t.get("inputs") or {}).get("testResultsFiles") for t in tasks]
+    if not tasks or files != [PASSING] * len(tasks):
+        return f"the pipeline publishes {files}, not {PASSING}"
+    if not all((t.get("inputs") or {}).get("failTaskOnFailedTests") for t in tasks):
+        return "a published failure does not fail the pipeline"
+    return None
+
+
+def minors(project, jobs, hosted):
+    """What is wrong with the Python minors that CI runs, or None. The
+    python-versions jobs and the other jobs' setup-python together must run
+    exactly the minors that the package's classifiers name, the lowest being
+    the floor of requires-python; each must be a quoted version, which YAML
+    would otherwise read as a number (3.10 as 3.1); and the self-hosted
+    workflow's loop must run the python-versions minors."""
+    declared = {
+        m.group(1)
+        for c in project.get("classifiers", [])
+        if (m := CLASSIFIER.fullmatch(c))
+    }
+    matrix = jobs["python-versions"]["strategy"]["matrix"]["python"]
+    setups = [
+        step.get("with", {}).get("python-version")
+        for name, job in jobs.items()
+        if name != "python-versions"
+        for step in job.get("steps") or []
+        if str(step.get("uses", "")).startswith("actions/setup-python@")
+    ]
+    if not all(isinstance(v, str) and MINOR.fullmatch(v) for v in [*matrix, *setups]):
+        return f"Python versions {matrix} and {setups} are not all quoted minors"
+    tested = {*matrix, *setups}
+    if tested != declared:
+        return (
+            f"the classifiers name {sorted(declared)}, CI runs {sorted(tested)}: "
+            f"untested {sorted(declared - tested)}, undeclared {sorted(tested - declared)}"
+        )
+    floor = project.get("requires-python", "")
+    lowest = min(declared, key=lambda v: tuple(map(int, v.split("."))))
+    if floor != f">={lowest}":
+        return f"requires-python is {floor!r}, not >={lowest}"
+    loops = [
+        m.group(1).split()
+        for step in hosted.get("python-versions", {}).get("steps") or []
+        if (m := LOOP.search(step.get("run", "")))
+    ]
+    if loops != [list(matrix)]:
+        return f"the self-hosted Python loop runs {loops}, not {matrix}"
+    return None
+
+
+def minors_refused(project, jobs, hosted):
+    """Why minors() misses a known fault, or None: the real files pass, and a
+    matrix without a classifier's minor, an unquoted 3.10, an undeclared
+    minor, a raised floor and a self-hosted loop that differs each fail."""
+    problem = minors(project, jobs, hosted)
+    if problem:
+        return problem
+    matrix = jobs["python-versions"]["strategy"]["matrix"]["python"]
+
+    def ci(versions):
+        changed = copy.deepcopy(jobs)
+        changed["python-versions"]["strategy"]["matrix"]["python"] = versions
+        return changed
+
+    faults = {
+        "a classifier's minor left out": (project, ci(matrix[:-1]), hosted),
+        "an unquoted 3.10": (project, ci([*matrix, 3.1]), hosted),
+        "an undeclared minor": (project, ci([*matrix, "3.99"]), hosted),
+        "a raised floor": (
+            {**project, "requires-python": ">=3.12"},
+            jobs,
+            hosted,
+        ),
+    }
+    loop = copy.deepcopy(hosted)
+    for step in loop["python-versions"]["steps"]:
+        if "run" in step:
+            step["run"] = LOOP.sub("for version in 3.11; do", step["run"])
+    faults["a self-hosted loop that differs"] = (project, jobs, loop)
+    for name, args in faults.items():
+        if minors(*args) is None:
+            return f"minors() accepts {name}"
+    return None
+
+
 def main() -> int:
     paths = sorted((ROOT / ".github/workflows").glob("*.yml"))
     paths += sorted(ROOT.glob("*pipelines*.yml"))
@@ -250,6 +354,22 @@ def main() -> int:
             print(f"{path.name}: no jobs, stages or steps", file=sys.stderr)
             return 1
         print(f"{path.relative_to(ROOT)}: {len(jobs)} jobs or stages")
+        if path.name == "azure-pipelines.yml":
+            old = [
+                {
+                    "task": "PublishTestResults@2",
+                    "inputs": {
+                        "testResultsFiles": "artifacts/parity/*/junit.xml",
+                        "failTaskOnFailedTests": True,
+                    },
+                }
+            ]
+            problem = published(jobs) or (
+                None if published(old) else "published() accepts every JUnit file"
+            )
+            if problem:
+                print(f"{path.name}: {problem}", file=sys.stderr)
+                return 1
         if path.name == "ci.yml":
             matrix = jobs["qualify"]["strategy"]["matrix"]
             steps = [step.get("run", "") for step in jobs["changes"]["steps"]]
@@ -278,13 +398,34 @@ def main() -> int:
         print(f"No qualification job runs {missing}", file=sys.stderr)
         print(f"No group of jobs runs {grouped}", file=sys.stderr)
         return 1
+    problem = minors_refused(
+        tomllib.loads((ROOT / "python/pyproject.toml").read_text(encoding="utf-8"))[
+            "project"
+        ],
+        *(
+            yaml.load(
+                (ROOT / ".github/workflows" / name).read_text(encoding="utf-8"),
+                Loader=Strict,
+            )["jobs"]
+            for name in ("ci.yml", "self-hosted.yml")
+        ),
+    )
+    if problem:
+        print(f"Python minors: {problem}", file=sys.stderr)
+        return 1
     problems = scoped()
     if problems:
         print(f"Wrong scope: {problems}", file=sys.stderr)
         return 1
+    # The release receipt's decision on saved runs: full, documentation only,
+    # cancelled, skipped, and controls on its plan, versions and runners.
+    problem = cloud.cases()
+    if problem:
+        print(f"Release receipt: {problem}", file=sys.stderr)
+        return 1
     print(
         f"The {len(JOBS)} qualification jobs, and their {len(GROUPS)} groups, "
-        "run every gate"
+        "run every gate, and CI runs every Python minor the package names"
     )
     return 0
 

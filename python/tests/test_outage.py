@@ -331,6 +331,78 @@ def test_the_schemas_describe_outages():
     assert accepted == CROSS_FIELD
 
 
+def test_the_explore_schema_states_the_row_rules_of_the_run_schema():
+    """#67: a search's rows hold time exactly with domains, and facts and
+    decisions exactly with facts or a profile, as a run's rows do; before,
+    explore.schema.json accepted a search row that run.schema.json refused."""
+    from jsonschema import Draft202012Validator
+    from referencing import Registry, Resource
+
+    names = ("experiment", "run", "explore")
+    schemas = {
+        n: json.loads((ROOT / f"spec/{n}.schema.json").read_bytes()) for n in names
+    }
+    searches = Draft202012Validator(
+        schemas["explore"],
+        registry=Registry().with_resources(
+            (f"{n}.schema.json", Resource.from_contents(schemas[n])) for n in names
+        ),
+    )
+
+    def search(path):
+        # At depth 2 the search extends each candidate that passed to its
+        # later trials, so every kind of row is present.
+        plan = Experiment.load(ROOT / path)
+        workload, operations = builtin(plan.target, "fixed")
+        found = asyncio.run(
+            explore(
+                plan,
+                workload,
+                target=plan.target,
+                operations=operations,
+                variant="fixed",
+                depth=2,
+                budget=4,
+            )
+        )
+        return found.document()
+
+    timed = search("experiments/domains/reconcile.json")
+    factual = search("experiments/stock/hold.json")
+    assert searches.is_valid(timed) and searches.is_valid(factual)
+
+    def rows(document):
+        boundary = document["boundary"]
+        yield from boundary["baseline"]
+        for extension in boundary["extended"]:
+            yield from extension["rows"]
+        for candidate in document["candidates"]:
+            yield from candidate["evidence"]
+
+    def refused(document, change):
+        for n, _ in enumerate(rows(document)):
+            forged = copy.deepcopy(document)
+            change(list(rows(forged))[n])
+            assert not searches.is_valid(forged), n
+
+    refused(timed, lambda row: row["events"][0].pop("time"))
+    refused(timed, lambda row: row.update(facts=[], decisions=[]))
+    refused(factual, lambda row: row["events"][0].update(time=0))
+    refused(factual, lambda row: row.pop("facts"))
+    refused(factual, lambda row: row.pop("decisions"))
+    assert list(factual["boundary"]["extended"]), "no extended rows to check"
+    # The design, as in a run record, states every default the readers require.
+    for change in (
+        lambda d: d["design"].pop("max_calls"),
+        lambda d: d["design"].pop("deadline_ms"),
+        lambda d: d["design"]["faults"][0].pop("chance"),
+        lambda d: d["design"]["faults"][0].pop("limit"),
+    ):
+        forged = copy.deepcopy(timed)
+        change(forged)
+        assert not searches.is_valid(forged)
+
+
 def test_a_delay_advances_virtual_time_without_waiting():
     async def workload(s: Session) -> dict[str, int]:
         await _value(s)

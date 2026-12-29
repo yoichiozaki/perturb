@@ -1,6 +1,6 @@
 {
   "name": "perturb-agents",
-  "version": "0.1.0",
+  "version": "1.0.0-preview",
   "private": true,
   "description": "Chaos engineering for AI agents: the native TypeScript engine of Perturb.",
   "license": "MIT",

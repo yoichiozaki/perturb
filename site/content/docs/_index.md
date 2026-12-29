@@ -36,7 +36,7 @@ cli=./local-tools/perturb
 npm ci --prefix typescript --ignore-scripts
 npm run --prefix typescript build
 npm pack ./typescript --pack-destination dist --ignore-scripts
-npm install --prefix ./local-npm --offline --ignore-scripts ./dist/perturb-agents-0.1.0.tgz
+npm install --prefix ./local-npm --offline --ignore-scripts ./dist/perturb-agents-1.0.0-preview.tgz
 cli=./local-npm/node_modules/.bin/perturb
 ```
 

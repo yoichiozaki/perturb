@@ -4,7 +4,7 @@
   "type":"object","additionalProperties":false,
   "required":["apiVersion","name","target","variant","depth","budget","control","complete","verdict","candidates","findings","varied","design"],
   "properties":{
-    "apiVersion":{"enum":["perturb.dev/v1","perturb.dev/v3alpha1"],"description":"The explored design's apiVersion; a v3alpha1 search records attempt evidence in its rows."},
+    "apiVersion":{"enum":["perturb.dev/v1","perturb.dev/v3alpha1"],"description":"The explored design's apiVersion; a v3alpha1 search records attempt evidence in its rows. Only a v3alpha1 search records a boundary, which the readers and verify-search replay; they refuse a v1 search, which is a report only."},
     "name":{"$ref":"#/$defs/label"},"target":{"$ref":"#/$defs/label"},"variant":{"$ref":"#/$defs/label"},
     "depth":{"type":"integer","minimum":1,"maximum":16,"description":"The most faults one candidate combines."},
     "budget":{"type":"integer","minimum":1,"maximum":10000,"description":"The most candidates the search runs."},
@@ -95,7 +95,7 @@
             "size":{"type":"integer","minimum":0,"description":"Eligible sets the search had found but not recorded when the next candidate would have taken this compact document past the 96 MiB a reader reads; the first of them ran but is not recorded (#62)."}
           }}
       }},
-    "design":{"$ref":"experiment.schema.json","properties":{"hypothesis":{"const":"redacted"}}}
+    "design":{"$ref":"experiment.schema.json","required":["deadline_ms","max_calls"],"description":"The design as a run record states it: every default written out, as the readers require.","properties":{"hypothesis":{"const":"redacted"},"faults":{"items":{"required":["chance","start","end","limit"]}}}}
   },
   "allOf":[
     {"if":{"properties":{"verdict":{"const":"passed"}}},
@@ -117,9 +117,39 @@
          "extended":{"items":{"properties":{"rows":{"items":{"properties":{"events":{"items":{"$ref":"run.schema.json#/$defs/attempt"}}}}}}}}
        }},
        "candidates":{"items":{"required":["exposures","exposed"],"properties":{"evidence":{"items":{"properties":{"events":{"items":{"$ref":"run.schema.json#/$defs/attempt"}}}}}}}}
-     }}}
+     }}},
+    {"description":"As in run.schema.json: each event of each row states the virtual time exactly when the design declares domains, and only then can an outage or release occur.",
+     "if":{"properties":{"design":{"required":["domains"]}}},
+     "then":{"$ref":"#/$defs/timedRows"},
+     "else":{"$ref":"#/$defs/untimedRows"}},
+    {"description":"As in run.schema.json: each row holds facts and decisions exactly when the design declares facts or a profile, and without a profile each decision is an obligation's.",
+     "if":{"properties":{"design":{"anyOf":[{"required":["facts"]},{"required":["profile"]}]}}},
+     "then":{"$ref":"#/$defs/factRows"},
+     "else":{"$ref":"#/$defs/factlessRows"}},
+    {"if":{"properties":{"design":{"required":["profile"]}}},
+     "else":{"$ref":"#/$defs/obligationRows"}}
   ],
   "$defs":{
+    "timedRows":{"properties":{
+      "boundary":{"properties":{"baseline":{"items":{"$ref":"#/$defs/timedRow"}},"extended":{"items":{"properties":{"rows":{"items":{"$ref":"#/$defs/timedRow"}}}}}}},
+      "candidates":{"items":{"properties":{"evidence":{"items":{"$ref":"#/$defs/timedRow"}}}}}}},
+    "timedRow":{"properties":{"events":{"items":{"required":["time"]}}}},
+    "untimedRows":{"properties":{
+      "boundary":{"properties":{"baseline":{"items":{"$ref":"#/$defs/untimedRow"}},"extended":{"items":{"properties":{"rows":{"items":{"$ref":"#/$defs/untimedRow"}}}}}}},
+      "candidates":{"items":{"properties":{"evidence":{"items":{"$ref":"#/$defs/untimedRow"}}}}}}},
+    "untimedRow":{"properties":{"events":{"items":{"not":{"anyOf":[{"required":["time"]},{"required":["kind"],"properties":{"kind":{"enum":["outage","release"]}}}]}}}}},
+    "factRows":{"properties":{
+      "boundary":{"properties":{"baseline":{"items":{"$ref":"#/$defs/factRow"}},"extended":{"items":{"properties":{"rows":{"items":{"$ref":"#/$defs/factRow"}}}}}}},
+      "candidates":{"items":{"properties":{"evidence":{"items":{"$ref":"#/$defs/factRow"}}}}}}},
+    "factRow":{"required":["facts","decisions"]},
+    "factlessRows":{"properties":{
+      "boundary":{"properties":{"baseline":{"items":{"$ref":"#/$defs/factlessRow"}},"extended":{"items":{"properties":{"rows":{"items":{"$ref":"#/$defs/factlessRow"}}}}}}},
+      "candidates":{"items":{"properties":{"evidence":{"items":{"$ref":"#/$defs/factlessRow"}}}}}}},
+    "factlessRow":{"not":{"anyOf":[{"required":["facts"]},{"required":["decisions"]}]}},
+    "obligationRows":{"properties":{
+      "boundary":{"properties":{"baseline":{"items":{"$ref":"#/$defs/obligationRow"}},"extended":{"items":{"properties":{"rows":{"items":{"$ref":"#/$defs/obligationRow"}}}}}}},
+      "candidates":{"items":{"properties":{"evidence":{"items":{"$ref":"#/$defs/obligationRow"}}}}}}},
+    "obligationRow":{"properties":{"decisions":{"items":{"$ref":"run.schema.json#/$defs/obligation"}}}},
     "label":{"type":"string","pattern":"^[A-Za-z][A-Za-z0-9_.-]{0,63}(?!\\n)$"},
     "verdict":{"enum":["passed","violation","incomplete"]},
     "fault":{

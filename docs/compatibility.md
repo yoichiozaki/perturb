@@ -10,6 +10,8 @@ The `perturb-agents` wheel and the `Perturb`, `Perturb.Cli` and `Perturb.Extensi
 
 `conformance/fitness.py` compares the exported API of both SDKs and all adapters with the snapshot on every build, so an unintended change fails CI. The snapshot covers declarations, not every runtime behavior; the conformance vectors and the [compatibility corpus](#compatibility-corpus) cover behavior.
 
+Each runtime states the same release: the version of the newest released heading of [`CHANGELOG.md`](../CHANGELOG.md), with `-preview` in the TypeScript package until it is supported. Completing a milestone raises the SDK constants and package files of all three together with a new heading, and `conformance/fitness.py` fails when one differs ([ADR 0049](adr/0049-release-hygiene.md)). `perturb.version` in a record's manifest is that version.
+
 ## Contract versions
 
 The wire format has its own version, separate from the package version:
@@ -319,6 +321,17 @@ Public API changes are additive: Python `Receipt` gains a last field `error` (de
 ### The SDK guide in task pages (unreleased)
 
 The SDK guide is split by task into the pages of [`docs/guide`](guide/attach.md) ([#66](https://github.com/yoichiozaki/perturb/issues/66)). [`docs/api.md`](api.md) keeps its introduction and lists the pages, so a link to the guide itself still works, but a link to one of its sections, such as `docs/api.md#explore-faults`, now ends at the top of the index: point it at the section's page, here [`docs/guide/explore.md`](guide/explore.md). Section titles and their anchors are the same on the new pages, apart from the two "Adapters for real stacks", now the Python and C# sections of [Tool adapters](guide/tools.md) and the pages on model HTTP, MCP and A2A, and the first "Write an adapter", now "Build an adapter on a port" in [Extend Perturb](guide/extend.md). The code, records, schemas and public API do not change.
+
+### Release hygiene (unreleased)
+
+CI runs every Python minor the package names, the runtimes state one release, and a release relies on a receipt of a full run ([ADR 0049](adr/0049-release-hygiene.md), [#67](https://github.com/yoichiozaki/perturb/issues/67)). What changes:
+
+- **Python 3.14 and 3.15.** The package names them, and CI runs the core on them. The Python command line prints a usage error without color or a "maybe you meant" suggestion on every minor, and an invalid choice as `argument --variant: invalid choice: 'brokn' (choose from broken, fixed)`, choices unquoted; on 3.11 and 3.13 it quoted each choice. A script that matched the quoted form matches the unquoted one.
+- **TypeScript.** An unknown command ends with `perturb: error: argument command: invalid choice: 'rn' (choose from ...)`, where it printed `perturb rn: error: invalid choice: 'rn'`. `perturb --version` and `perturb.version` say `1.0.0-preview`, where they said `0.1.0`, and `npm pack` writes `perturb-agents-1.0.0-preview.tgz`.
+- **Explore schema.** `spec/explore.schema.json` refuses a `perturb.dev/v3alpha1` row without the evidence its run schema requires (times with failure domains, facts and decisions with facts or a profile) and a design without `deadline_ms`, `max_calls`, or a fault's `chance`, `start`, `end` and `limit`. Every reader already refused those documents, and every document a runtime writes still validates.
+- **Azure Pipelines.** The pipeline publishes `artifacts/parity/passing/*.xml`, the JUnit of the runs that must pass; its old pattern matched no file.
+
+What a runtime writes, apart from TypeScript's version, and the API's signatures do not change; the value of TypeScript's exported `SDK_VERSION` is the only change to the API snapshot.
 
 ## Migrating from 0.1.0
 
