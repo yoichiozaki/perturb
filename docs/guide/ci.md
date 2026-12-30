@@ -38,3 +38,17 @@ Every writer and command claims its output folder before it works, and refuses o
 A file is semantic when it parses as a `perturb.dev/v2` envelope within the semantic size limits; one that cannot be read or parsed is not. Call the same check yourself before expensive work: Python `perturb.reporting.claim(directory, output)`, C# `Reports.Claim(directory, output)` (an `ArgumentException`), TypeScript `claim(directory, output)` (a `ValidationError`). Each raises with the message `<folder> holds <evidence>; write the <output> to another folder`.
 
 A harness search of cases claims each case's folder before it writes any, and refuses a folder that holds `run.json`, `pool.json` or `explore.json` of its own ([ADR 0056](../adr/0056-harness-cases.md)). Within one kind, a folder is reused: a report replaces a report, and an exploration removes the finding files of an earlier one.
+
+## Gate an attached agent
+
+The host of an attached agent ([guide](attach.md#a-command-line-for-the-harness)) gates a pull request against the baseline that `accept` wrote, which you keep in the repository. The composite action [`.github/actions/gate`](../../.github/actions/gate/action.yml) runs its `gate`, uploads the folder it wrote even when the gate fails, and fails the step with the gate's exit code ([ADR 0057](../adr/0057-host-command-line.md)):
+
+```yaml
+      - uses: yoichiozaki/perturb/.github/actions/gate@<commit>
+        with:
+          command: python perturb_host.py   # or: dotnet run --project tests/PerturbHost --
+          baseline: perturb-baseline        # the default
+          # out: perturb-gate, variant: the host's first, working-directory: ., artifact: perturb-gate
+```
+
+The step's output `code` is the gate's exit code. When `GITHUB_STEP_SUMMARY` is set, the gate appends its comparison lines to the job summary under `## Perturb gate: <harness> <variant>: <verdict>`, and each case's `changes.xml` is a JUnit file that a test reporter can read. Inputs reach the step's script through the environment, never as text in it, and the action uses only actions pinned to a commit; `scripts/workflows.py` refuses an unpinned `uses` in this repository's workflows and actions. This repository's `checks` job runs the action on the toy agent of `perturb init --agent plain`: the main variant passes, and the broken one fails the step with code 1.

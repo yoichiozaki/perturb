@@ -1,0 +1,15 @@
+"""Explore, accept, gate and reproduce the toy agent's cases with Perturb.
+
+    python perturb_host.py capabilities
+    python perturb_host.py explore
+    python perturb_host.py accept --baseline perturb-baseline
+    python perturb_host.py gate --baseline perturb-baseline
+    python perturb_host.py gate --baseline perturb-baseline --variant broken
+
+Written by perturb init. Keep the baseline in the repository and run gate in CI.
+"""
+
+from perturb.host import main
+from toy_agent import support
+
+raise SystemExit(main(support, variants=("main", "broken")))

@@ -14,7 +14,7 @@ Perturb rejects a fault that the operation cannot express before any trial runs.
 
 ## Tasks
 
-- [Attach an existing agent](guide/attach.md): let the harness write the scenario from your production factory, then explore and reproduce findings.
+- [Attach an existing agent](guide/attach.md): let the harness write the scenario from your production factory, then explore and reproduce findings, from code or from a command line of your own.
 - [Run and write scenarios](guide/scenarios.md): run an experiment and write a scenario in Python, C# and TypeScript; concurrent calls, deadlines and provenance.
 - [Tool adapters](guide/tools.md): put an agent's tools under the experiment with Agent Framework, Microsoft.Extensions.AI and plain functions.
 - [Model HTTP faults](guide/model-http.md): inject the model provider's own failures into its HTTP traffic.
@@ -25,7 +25,7 @@ Perturb rejects a fault that the operation cannot express before any trial runs.
 - [Outages in virtual time](guide/time.md): take a failure domain down and bring it back on a virtual clock.
 - [Explore faults](guide/explore.md): search the faults at every call, verify what a search covered, and gate a pull request on new findings.
 - [Failure rates, comparisons and pools](guide/measure.md): state the failure rate a pass rules out, compare two runs and pool runs.
-- [CI and the command line](guide/ci.md): exit codes, command-line arguments and output folders.
+- [CI and the command line](guide/ci.md): exit codes, command-line arguments, output folders and the gate action.
 - [Extend Perturb](guide/extend.md): write an adapter, add a custom fault or an evaluator, and validate an extension.
 
 ### SimLedger and ReplicaView

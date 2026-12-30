@@ -81,6 +81,45 @@ search.Write("perturb-findings");
 
 [`reference/support`](../../reference/support) is the complete example in both languages, offline, with three policies; both languages print the same summaries, which [`reference/support/expected`](../../reference/support/expected) holds.
 
+In code, `explore` also takes `cases` (only these cases), `stop` (a function polled before each candidate and operation), `minutes` (a time budget above 0 and at most 1,440), `manifest` (labels added to the harness's for this search) and `progress` (called with the case's name and the number of candidates recorded). A stop or the time budget ends the search at the next operation, incomplete; when it ends a control, the summary says `the search was stopped before the control finished` rather than blaming the agent ([ADR 0057](../adr/0057-host-command-line.md)).
+
+## A command line for the harness
+
+A small program of your own hands the harness to the host, which reads the arguments and runs the command ([ADR 0057](../adr/0057-host-command-line.md)). Nothing is loaded by name, so the program imports its harness as a test would:
+
+```python
+# perturb_host.py
+from perturb.host import main
+from tests.support import support  # variant -> Harness
+
+raise SystemExit(main(support, variants=("main",)))
+```
+
+```csharp
+// Program.cs of a console project that references Perturb
+return await PerturbHost.RunAsync(args, variant => Support.Harness(variant), "main");
+```
+
+| Command | What it does |
+|---|---|
+| `capabilities` | Prints the harness's capability report. |
+| `explore` | Searches every case, or each `--case NAME`, and writes one folder per case (default `perturb-explore`). |
+| `accept --baseline DIR` | Searches and writes the search as the baseline, findings included, so the gate fails only on a new one. An incomplete search writes nothing and exits 3, or 1 when a control failed. |
+| `gate --baseline DIR` | Searches, compares each case with its baseline folder and writes `OUT/search/<case>` and `OUT/changes/<case>` (default `perturb-gate`), then prints the comparison lines. A baseline must hold one folder per case and no evidence of its own; a folder of a case the harness no longer states is refused. |
+| `reproduce finding.json` | Runs a finding again with its case's prompt: `refund-finding-1` reproduces the case `refund`. |
+
+`explore`, `accept` and `gate` take `--case`, `--depth`, `--budget`, `--minutes M` (1 to 1,440), `--stop-file PATH` and `--manifest KEY=VALUE`; every command takes `--variant`, one of the program's variants, the first by default. The grammar and the exit codes are the command line's ([CI](ci.md#exit-codes-and-ci)): 0 passed, 1 a violation or a new finding, 2 invalid input, 3 incomplete. Every ten candidates the host prints a line such as `perturb-host: refund: 10 candidates` on standard error, with `, 4.2 minutes left` under `--minutes`; the first Ctrl+C stops the search at the next operation and keeps it, the second cancels it.
+
+`perturb init --agent NAME` writes a toy refund agent with one invariant and one goal, and its host, into the current folder, with the variants `main` and `broken`: the main agent checks a refund's status before it tries again, and the broken one retries blindly, so a lost reply refunds twice. Python writes `toy_agent.py` and `perturb_host.py` for `plain`, `agent-framework`, `openai-agents` or `langgraph`; C# writes `PerturbHost.csproj`, `Program.cs` and `ToyAgent.cs` for `plain` or `extensions-ai`, pinned to the SDK's version. Neither overwrites a file, and C# refuses a folder that holds any `.cs` or `.csproj`, which its project would compile. `python perturb_host.py accept --baseline perturb-baseline` (`dotnet run -- accept ...`) then writes the baseline, and `gate --baseline perturb-baseline --variant broken` exits 1 after printing:
+
+```text
+refund main to broken: violation; 1 new, 0 persisting, 0 masked, 0 unsearched, 0 fixed, 0 unresolved, 0 lost
+  new finding-1: response_loss on issue_refund #1 by refunds (before: passed): check-1
+perturb-gate/changes
+```
+
+The TypeScript host comes with the TypeScript harness ([#89](https://github.com/yoichiozaki/perturb/issues/89)).
+
 ## Retry filters
 
 A host's retry filter must not exclude cancellation by exception type: an injected timeout in C# is a `TaskCanceledException` whose inner exception is a `TimeoutException`. Retry unless the caller's own token is cancelled.

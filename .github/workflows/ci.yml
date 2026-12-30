@@ -105,6 +105,39 @@ jobs:
       - name: Package checksums
         if: endsWith(matrix.job, 'checks')
         run: python -c "import hashlib, pathlib; [print(hashlib.sha256(p.read_bytes()).hexdigest(), p.name) for p in sorted(pathlib.Path('dist').iterdir())]"
+      # The gate action as a team uses it, on the toy agent that perturb init --agent writes into an empty
+      # folder (ADR 0057): the main variant gates clean against the baseline it accepted, and the broken one
+      # fails the step with code 1.
+      - name: Scaffold a host for the gate action
+        if: endsWith(matrix.job, 'checks')
+        shell: bash
+        working-directory: ${{ runner.temp }}
+        run: mkdir perturb-host && cd perturb-host && perturb init --agent plain && python perturb_host.py accept --baseline baseline
+      - uses: ./.github/actions/gate
+        if: endsWith(matrix.job, 'checks')
+        with:
+          command: python perturb_host.py
+          baseline: baseline
+          working-directory: ${{ runner.temp }}/perturb-host
+          artifact: perturb-gate-${{ matrix.os }}
+      - id: broken
+        uses: ./.github/actions/gate
+        if: endsWith(matrix.job, 'checks')
+        continue-on-error: true
+        with:
+          command: python perturb_host.py
+          baseline: baseline
+          out: perturb-gate-broken
+          variant: broken
+          working-directory: ${{ runner.temp }}/perturb-host
+          artifact: perturb-gate-broken-${{ matrix.os }}
+      - name: The gate action fails a new finding
+        if: endsWith(matrix.job, 'checks')
+        shell: bash
+        env:
+          OUTCOME: ${{ steps.broken.outcome }}
+          CODE: ${{ steps.broken.outputs.code }}
+        run: test "$OUTCOME" = failure && test "$CODE" = 1
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: always() && (contains(fromJSON('["checks", "compare"]'), matrix.job) || startsWith(matrix.job, 'adapter-'))
         with:

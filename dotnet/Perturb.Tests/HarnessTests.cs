@@ -5,7 +5,13 @@ using Xunit;
 
 namespace Perturb.Tests;
 
+/// <summary>The tests that build harnesses on this class's shop and so share its count of sent requests; they run one
+/// at a time, so a test that asserts nothing was sent sees only its own requests.</summary>
+[CollectionDefinition(nameof(Harnesses))]
+public sealed class Harnesses;
+
 /// <summary>The harness that attaches Perturb to an existing agent (ADR 0037); the same cases as test_harness.py.</summary>
+[Collection(nameof(Harnesses))]
 public sealed class HarnessTests
 {
     private const string Charged = "A customer is charged at most once";
@@ -64,7 +70,7 @@ public sealed class HarnessTests
             this.think = think;
         }
 
-        public async Task RunAsync(string prompt, CancellationToken cancellationToken)
+        public virtual async Task RunAsync(string prompt, CancellationToken cancellationToken)
         {
             await QuietlyAsync("lookup", new() { ["order"] = "o-1" }, cancellationToken);
             for (int i = 0; i < (retries ? 2 : 1); i++)
@@ -160,6 +166,18 @@ public sealed class HarnessTests
 
     public sealed class AgentCrashedException(string message, Exception inner) : Exception(message, inner);
 
+    /// <summary>A clerk whose request handler raises, so the control fails.</summary>
+    public sealed class Raising : Clerk
+    {
+        internal Raising(IReadOnlyDictionary<string, ToolFunction> tools, bool retries, Func<Task>? think = null)
+            : base(tools, retries, think)
+        {
+        }
+
+        public override Task RunAsync(string prompt, CancellationToken cancellationToken) =>
+            throw new InvalidOperationException("down");
+    }
+
     private const string Answer = "The request gets an answer";
 
     // How many requests the harnesses of these tests sent; a refused reproduction sends none.
@@ -174,10 +192,11 @@ public sealed class HarnessTests
     private static readonly IReadOnlyDictionary<string, Func<Shop, object?>> Probe =
         new Dictionary<string, Func<Shop, object?>> { ["charge"] = env => env.Charges.Count };
 
-    private static Harness<Shop, Clerk> Build(bool retries = true, bool seam = false, bool brittle = false,
+    internal static Harness<Shop, Clerk> Build(bool retries = true, bool seam = false, bool brittle = false,
         IReadOnlyCollection<string>? calls = null, string name = "shop", bool goal = true, bool grouped = false,
         bool crashing = false, bool answers = true, bool boolean = false,
-        IReadOnlyDictionary<string, string>? manifest = null, string? billing = null)
+        IReadOnlyDictionary<string, string>? manifest = null, string? billing = null, bool slow = false,
+        bool raising = false)
     {
         Clerk Agent(Shop env, Wiring<Shop> wiring)
         {
@@ -195,7 +214,9 @@ public sealed class HarnessTests
                 }
             }
             var tools = Toolbox(env, wiring, billing);
-            return brittle ? new Brittle(tools, retries, think)
+            return raising ? new Raising(tools, retries, think)
+                : slow ? new Slow(tools, retries, think)
+                : brittle ? new Brittle(tools, retries, think)
                 : grouped ? new Grouped(tools, retries, think)
                 : crashing ? new Crashing(tools, retries, think) : new Clerk(tools, retries, think);
         }
@@ -398,9 +419,10 @@ public sealed class HarnessTests
         Assert.Contains($"; incomplete: the budget ran out with {pending} candidates pending.", found.Summary());
     }
 
-    private static Harness<Shop, Clerk> Cased(bool retries = true)
+    internal static Harness<Shop, Clerk> Cased(bool retries = true, bool slow = false,
+        IReadOnlyDictionary<string, string>? manifest = null, bool raising = false)
     {
-        var harness = Build(retries);
+        var harness = Build(retries, slow: slow, manifest: manifest, raising: raising);
         harness.Case("charge", "Charge order o-1");
         harness.Case("again", "Charge order o-1 again");
         return harness;
@@ -551,6 +573,83 @@ public sealed class HarnessTests
     }
 
     [Fact]
+    public async Task ASearchOfNamedCasesReportsProgressAndMergesTheManifest()
+    {
+        var harness = Cased(manifest: new Dictionary<string, string> { ["model"] = "scripted" });
+        List<(string, int)> calls = [];
+        var found = await harness.ExploreAsync(cases: ["again", "again"], budget: 3,
+            manifest: new Dictionary<string, string> { ["agent.commit"] = "abc123", ["model"] = "replaced" },
+            progress: (name, ran) => calls.Add((name, ran)));
+        Assert.Equal(["again"], found.Cases.Keys);
+        // Once per recorded candidate, not for the control.
+        Assert.Equal([("again", 1), ("again", 2), ("again", 3)], calls);
+        var manifest = found.Cases["again"].Exploration!.Manifest;
+        Assert.Equal(("replaced", "abc123"), (manifest["model"], manifest["agent.commit"]));
+        // The harness's own labels are unchanged.
+        List<string> prompted = [];
+        var alone = await harness.ExploreAsync("o-1", budget: 1, progress: (name, _) => prompted.Add(name));
+        Assert.Equal(["shop"], prompted);
+        Assert.Equal("scripted", alone.Exploration!.Manifest["model"]);
+        Assert.False(alone.Exploration.Manifest.ContainsKey("agent.commit"));
+        Assert.Contains("reserved", (await Assert.ThrowsAsync<ArgumentException>(() => harness.ExploreAsync(
+            cases: ["again"], manifest: new Dictionary<string, string> { ["perturb.version"] = "0" }))).Message);
+        Assert.Contains("Name at least one case",
+            (await Assert.ThrowsAsync<ArgumentException>(() => harness.ExploreAsync(cases: []))).Message);
+        Assert.Contains("states no case 'other'; its cases are charge, again",
+            (await Assert.ThrowsAsync<ArgumentException>(() => harness.ExploreAsync(cases: ["other"]))).Message);
+        Assert.Contains("not both",
+            (await Assert.ThrowsAsync<ArgumentException>(() => harness.ExploreAsync("o-1", cases: ["again"]))).Message);
+        // The 1.x signature, with the token by position, still binds and searches the prompt.
+        var positional = await harness.ExploreAsync("o-1", 1, 1, null, "earlier", CancellationToken.None);
+        Assert.Equal(("earlier", 1), (positional.Exploration!.Variant, positional.Exploration.Candidates.Count));
+    }
+
+    [Theory]
+    [InlineData(0.0)]
+    [InlineData(-1.0)]
+    [InlineData(1441.0)]
+    [InlineData(double.NaN)]
+    public async Task ATimeBudgetIsAboveZeroAndAtMostADay(double minutes)
+    {
+        var error = await Assert.ThrowsAsync<ArgumentOutOfRangeException>(() =>
+            Build().ExploreAsync("o-1", minutes: minutes));
+        Assert.Contains("minutes must be above 0 and at most 1440", error.Message);
+    }
+
+    /// <summary>A clerk that thinks before its first call, longer than a clock tick.</summary>
+    public sealed class Slow : Clerk
+    {
+        internal Slow(IReadOnlyDictionary<string, ToolFunction> tools, bool retries, Func<Task>? think = null)
+            : base(tools, retries, think)
+        {
+        }
+
+        public override async Task RunAsync(string prompt, CancellationToken cancellationToken)
+        {
+            await Task.Delay(50, cancellationToken);
+            await base.RunAsync(prompt, cancellationToken);
+        }
+    }
+
+    [Fact]
+    public async Task AStoppedSearchSaysItWasStoppedBeforeItsControlFinished()
+    {
+        // A stop that already holds, or a time budget spent before the first call, ends the control as aborted; the
+        // summary names the stop, not the agent.
+        foreach (var (harness, stop, minutes) in new (Harness<Shop, Clerk>, Func<bool>?, double?)[]
+            { (Cased(), () => true, null), (Cased(slow: true), null, 1e-9) })
+        {
+            var found = await harness.ExploreAsync(cases: ["charge"], stop: stop, minutes: minutes);
+            Assert.Equal("incomplete", found.Verdict);
+            Assert.Equal("incomplete", found.Cases["charge"].Control);
+            Assert.Contains("shop, case charge custom: the search was stopped before the control finished, so no " +
+                "fault was explored.", found.Summary());
+        }
+        // Without a stop, an aborted control is the agent's: the engine's limit.
+        Assert.DoesNotContain("was stopped", (await Cased().ExploreAsync(budget: 1)).Summary());
+    }
+
+    [Fact]
     public async Task AVariedCallIsCountedOnce()
     {
         var found = await Build(retries: false, seam: true).ExploreAsync("o-1");
@@ -563,7 +662,7 @@ public sealed class HarnessTests
         object? Field(string name) => typeof(Search).GetField(name, Hidden)!.GetValue(found);
         var search = (Search)typeof(Search).GetConstructors(Hidden)
             .Single(c => c.GetParameters()[2].ParameterType == typeof(Exploration))
-            .Invoke([Field("name"), Field("rules"), e, null]);
+            .Invoke([Field("name"), Field("rules"), e, null, false]);
         Assert.Contains("1 call that only some trials made were not explored.", search.Summary());
     }
 

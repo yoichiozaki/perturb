@@ -433,6 +433,10 @@ test("each effect goes only where it can fire", async () => {
 
 test("a custom fault is explored on its own operation", async () => {
   const stale: Intervention = async () => "fail";
+  const recorded: number[] = [];
+  const progress = (count: number): void => {
+    recorded.push(count);
+  };
   const plan = Experiment.parse(
     {
       apiVersion: "perturb.dev/v1",
@@ -454,7 +458,7 @@ test("a custom fault is explored on its own operation", async () => {
       }
       return { count: 0 };
     },
-    { target: "probe", operations: { get: "read", backup: "read" }, depth: 1, interventions: { stale } },
+    { target: "probe", operations: { get: "read", backup: "read" }, depth: 1, interventions: { stale }, progress },
   );
   assert.deepStrictEqual(short(found), [
     ["passed", "fail get 1"],
@@ -463,6 +467,8 @@ test("a custom fault is explored on its own operation", async () => {
     ["passed", "fail backup 1"],
     ["passed", "timeout backup 1"],
   ]);
+  // The progress hook hears of each recorded candidate, not of the control (#73).
+  assert.deepStrictEqual(recorded, [1, 2, 3, 4, 5]);
 });
 
 // A search of one read with a custom kind that continues; the workload handles

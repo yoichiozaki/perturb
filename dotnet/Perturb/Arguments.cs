@@ -40,6 +40,15 @@ namespace Perturb.Cli
         /// <summary>The last positional argument: the definition, record or later exploration.</summary>
         public string Path => Positional.Count == 0 ? "" : Positional[^1];
 
+        /// <summary>A host's <c>--case</c> names, in the order given.</summary>
+        public IReadOnlyList<string> Cases { get; init; } = [];
+
+        /// <summary>A host's <c>--baseline</c> folder.</summary>
+        public string? Baseline { get; init; }
+
+        /// <summary>The scaffold <c>init --agent</c> writes.</summary>
+        public string? Agent { get; init; }
+
         public int? Integer(string name) => Integers.TryGetValue(name, out int value) ? value : null;
     }
 
@@ -52,9 +61,13 @@ namespace Perturb.Cli
     /// </summary>
     internal static partial class Arguments
     {
+        // What a host's explore, accept and gate read; declared before the table that uses it.
+        private static readonly string[] Searching =
+            ["--variant", "--case", "--depth", "--budget", "--minutes", "--stop-file", "--manifest"];
+
         private static readonly Dictionary<string, string[]> Allowed = new(StringComparer.Ordinal)
         {
-            ["init"] = [],
+            ["init"] = ["--agent"],
             ["validate"] = [],
             ["replay"] = [],
             ["verify-search"] = [],
@@ -67,10 +80,20 @@ namespace Perturb.Cli
             ["semantic run"] = ["--variant", "--out", "--stop-file"],
             ["semantic explore"] = ["--variant", "--out", "--stop-file", "--budget"],
             ["semantic verify"] = [],
-            ["semantic verify-search"] = []
+            ["semantic verify-search"] = [],
+            // The commands of a team's own host (ADR 0057).
+            ["host capabilities"] = ["--variant"],
+            ["host explore"] = [.. Searching, "--out"],
+            ["host accept"] = [.. Searching, "--baseline"],
+            ["host gate"] = [.. Searching, "--baseline", "--out"],
+            ["host reproduce"] = ["--variant", "--out"],
         };
 
-        private static readonly string[] IntegerOptions = ["--seed", "--depth", "--budget", "--bound", "--confidence"];
+        // The scaffolds the .NET command line writes.
+        internal static readonly string[] Agents = ["plain", "extensions-ai"];
+
+        private static readonly string[] IntegerOptions = ["--seed", "--depth", "--budget", "--bound", "--confidence",
+            "--minutes"];
 
         // A negative number, which argparse reads as a value rather than an option (Python 3.11 to 3.13).
         [GeneratedRegex(@"\A(?:-[0-9]+|-[0-9]*\.[0-9]+)\z", RegexOptions.CultureInvariant)]
@@ -91,15 +114,17 @@ namespace Perturb.Cli
         /// <summary>The commands and semantic actions this grammar reads.</summary>
         public static bool Knows(string command) => Allowed.ContainsKey(command);
 
+        /// <param name="variants">A host's variants, the first the default, which its <c>--variant</c> chooses from.</param>
         /// <exception cref="UsageException">The arguments do not fit the command's grammar.</exception>
         /// <exception cref="HelpException">-h or --help came before any error argparse reports at once.</exception>
-        public static Options Parse(string command, IReadOnlyList<string> args)
+        public static Options Parse(string command, IReadOnlyList<string> args, IReadOnlyList<string>? variants = null)
         {
             var known = Allowed[command];
             var values = new Dictionary<string, string>(StringComparer.Ordinal);
             var integers = new Dictionary<string, int>(StringComparer.Ordinal);
             var manifest = new List<string>();
             var alone = new List<string>();
+            var cases = new List<string>();
             List<string>? before = null;
             // Options argparse does not know, with the place each had, for the message at the end.
             var unknown = new List<(int At, string Arg)>();
@@ -157,17 +182,23 @@ namespace Perturb.Cli
                 }
                 if (IntegerOptions.Contains(name, StringComparer.Ordinal) && !Whole().IsMatch(text))
                     throw new UsageException($"argument {name}: invalid integer: '{text}'");
-                if (name == "--variant" && text is not ("fixed" or "broken"))
+                if (name == "--variant" && variants is not null && !variants.Contains(text, StringComparer.Ordinal))
+                    throw new UsageException(
+                        $"argument --variant: invalid choice: '{text}' (choose from {string.Join(", ", variants)})");
+                if (name == "--variant" && variants is null && text is not ("fixed" or "broken"))
                 {
                     // Each parser lists its choices in the order it declares them.
                     string choices = command.StartsWith("semantic ", StringComparison.Ordinal) ? "broken, fixed" : "fixed, broken";
                     throw new UsageException($"argument --variant: invalid choice: '{text}' (choose from {choices})");
                 }
+                if (name == "--agent" && !Agents.Contains(text, StringComparer.Ordinal))
+                    throw new UsageException(
+                        $"argument --agent: invalid choice: '{text}' (choose from {string.Join(", ", Agents)})");
                 if (name == "--stop-file" && Blank().IsMatch(text))
                     throw new UsageException("argument --stop-file: an empty path names no file");
-                if (name is "--manifest" or "--alone")
+                if (name is "--manifest" or "--alone" or "--case")
                 {
-                    (name == "--manifest" ? manifest : alone).Add(text);
+                    (name == "--manifest" ? manifest : name == "--alone" ? alone : cases).Add(text);
                     continue;
                 }
                 if (!values.TryAdd(name, text)) throw new UsageException($"option {name} specified more than once");
@@ -197,15 +228,26 @@ namespace Perturb.Cli
             }
             else
             {
-                string[] names = command == "init" ? [] : command is "compare" or "compare-search" ? ["before", "path"] : ["path"];
+                string[] names = command is "init" or "host capabilities" or "host explore" or "host accept" or "host gate"
+                    ? [] : command is "compare" or "compare-search" ? ["before", "path"] : ["path"];
                 var all = groups.SelectMany(Strip).ToList();
-                if (all.Count < names.Length)
-                    throw new UsageException($"the following arguments are required: {string.Join(", ", names[all.Count..])}");
+                // argparse names the missing positional arguments, then the required options, in one message.
+                string[] missing = [.. names[Math.Min(all.Count, names.Length)..],
+                    .. known.Contains("--baseline") && !values.ContainsKey("--baseline") ? ["--baseline"] : Array.Empty<string>()];
+                if (missing.Length > 0)
+                    throw new UsageException($"the following arguments are required: {string.Join(", ", missing)}");
                 Left(all.Skip(names.Length));
                 positional = [.. all.Select(x => x.Arg)];
             }
-            return new Options(positional, before, values.GetValueOrDefault("--variant", "fixed"), values.ContainsKey("--dry-run"),
-                values.GetValueOrDefault("--stop-file"), manifest, integers, values.GetValueOrDefault("--out"), alone);
+            return new Options(positional, before,
+                values.GetValueOrDefault("--variant", variants is { Count: > 0 } ? variants[0] : "fixed"),
+                values.ContainsKey("--dry-run"), values.GetValueOrDefault("--stop-file"), manifest, integers,
+                values.GetValueOrDefault("--out"), alone)
+            {
+                Cases = cases,
+                Baseline = values.GetValueOrDefault("--baseline"),
+                Agent = values.GetValueOrDefault("--agent"),
+            };
         }
 
         /// <summary>

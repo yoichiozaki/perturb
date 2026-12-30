@@ -747,6 +747,7 @@ async def explore(
     interventions: Mapping[str, Intervention] | None = None,
     manifest: Mapping[str, str] | None = None,
     alone: Iterable[str] = (),
+    progress: Callable[[int], None] | None = None,
 ) -> Exploration:
     """Search the faults ``plan`` allows for minimal sets that violate its checks.
 
@@ -771,6 +772,8 @@ async def explore(
     ``alone``, such as a model an adapter observes, is tried only by itself:
     no candidate adds it to another fault and none that holds it is extended,
     so one search tries the model's faults alone and combines the tools'.
+    ``progress``, if given, is called with the number of candidates recorded
+    after each one, as a command line reports how far a search got.
     """
     provenance = {**_environment(), **check_manifest(manifest or {})}
     if manifest and plan.api_version != V3:
@@ -971,6 +974,8 @@ async def explore(
             extend(faults, every, found, others)
             if later is not None:
                 extended.append(later)
+        if progress is not None:
+            progress(len(candidates))
     boundary = None
     if v3:
         over = len(candidates) >= budget

@@ -40,6 +40,9 @@ namespace Perturb.Cli
                   run, explore: [--variant {broken,fixed}] [--out DIR] [--stop-file PATH]
                   explore: [--budget N]
               init                   write experiments/refund.json to start from
+                  [--agent {plain,extensions-ai}]
+                                     or a toy agent on this framework and the host that
+                                     explores, accepts, gates and reproduces it (ADR 0057)
               validate PATH          check definitions in a file or directory
               run PATH               run a definition against a built-in simulation
                   [--variant {fixed,broken}] [--dry-run] [--stop-file PATH]
@@ -114,6 +117,7 @@ namespace Perturb.Cli
                 {
                     case "init":
                         {
+                            if (options.Agent is { } agent) return Scaffold(agent);
                             var path = Path.Combine("experiments", "refund.json");
                             Directory.CreateDirectory("experiments");
                             using var resource = Resource("refund.json");
@@ -545,6 +549,49 @@ namespace Perturb.Cli
 
         internal static Stream Resource(string name) => typeof(Commands).Assembly.GetManifestResourceStream(name)
             ?? throw new InvalidOperationException("Missing embedded resource; reinstall Perturb.Cli.");
+
+        // What init --agent writes into the current folder (ADR 0057).
+        private static readonly string[] ScaffoldFiles = ["PerturbHost.csproj", "Program.cs", "ToyAgent.cs"];
+
+        /// <summary>
+        /// Write a toy agent on <paramref name="agent"/>'s framework, the console program that explores, accepts, gates
+        /// and reproduces it, and its project, refusing before writing any if one exists or if the folder holds C#
+        /// sources the project would compile.
+        /// </summary>
+        private static int Scaffold(string agent)
+        {
+            byte[] Template(string name)
+            {
+                using var stream = Resource($"scaffold/{name}");
+                using var copy = new MemoryStream();
+                stream.CopyTo(copy);
+                return copy.ToArray();
+            }
+
+            var outputs = new Dictionary<string, byte[]>(StringComparer.Ordinal)
+            {
+                ["PerturbHost.csproj"] = Encoding.UTF8.GetBytes(Encoding.UTF8.GetString(Template($"{agent}.csproj.tmpl"))
+                    .Replace("{version}", Experiment.SdkVersion, StringComparison.Ordinal)),
+                ["Program.cs"] = Template("Program.cs.tmpl"),
+                ["ToyAgent.cs"] = Template($"{agent}.cs.tmpl"),
+            };
+            foreach (string name in ScaffoldFiles)
+                if (Path.Exists(name))
+                    throw new ArgumentException($"{name} exists; run init --agent in another folder.");
+            // A project compiles every C# file under its folder.
+            var options = new EnumerationOptions { RecurseSubdirectories = true, IgnoreInaccessible = true };
+            if (Directory.EnumerateFiles(".", "*.cs", options).Concat(Directory.EnumerateFiles(".", "*.csproj", options))
+                .FirstOrDefault() is { } source)
+                throw new ArgumentException($"The folder holds {Path.GetRelativePath(".", source)}, which the host " +
+                    "project would compile; run init --agent in a new folder.");
+            foreach (string name in ScaffoldFiles)
+            {
+                using (var output = File.Open(name, FileMode.CreateNew, FileAccess.Write)) output.Write(outputs[name]);
+                Console.WriteLine($"Created {name}");
+            }
+            Console.WriteLine("Next: dotnet run -- explore");
+            return 0;
+        }
 
         private static Experiment LoadExperiment(string path, Runner runner)
         {

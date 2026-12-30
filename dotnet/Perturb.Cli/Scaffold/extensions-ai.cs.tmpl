@@ -1,0 +1,122 @@
+// A toy refund agent on Microsoft.Extensions.AI under Perturb, written by perturb init --agent extensions-ai.
+//
+// Replace the agent with your own and keep ToyAgent.Support(variant), which builds the harness: the agent on a fresh
+// system of record for every arm, its model client on a handler Perturb wraps and its tool loop on Perturb's
+// function-invoking chat client, one invariant, one goal and one case. Here the model is scripted, so the agent runs
+// offline; in your agent, wire your own model client the same way. The main variant's instructions say to check a
+// refund's status before trying again; under the broken ones the model retries blindly, so a refund whose reply was
+// lost is issued twice.
+using System.ClientModel;
+using System.ClientModel.Primitives;
+using System.Text.Json.Nodes;
+using Microsoft.Extensions.AI;
+using OpenAI;
+using Perturb;
+using Perturb.Adapters;
+using Perturb.Extensions.AI;
+
+/// <summary>The system of record, fresh for every arm, and the clients to dispose.</summary>
+public sealed class Ledger : IDisposable
+{
+    public List<string> Refunds { get; } = [];
+
+    public List<HttpClient> Clients { get; } = [];
+
+    public void Dispose()
+    {
+        foreach (var client in Clients) client.Dispose();
+    }
+}
+
+/// <summary>The request handler: a failed model call gets an apology, not an error.</summary>
+public sealed class RefundAgent(IChatClient chat, string instructions, IList<AITool> tools)
+{
+    public async Task<string> HandleAsync(string prompt, CancellationToken cancellationToken)
+    {
+        try
+        {
+            var response = await chat.GetResponseAsync(
+                [new ChatMessage(ChatRole.System, instructions), new ChatMessage(ChatRole.User, prompt)],
+                new ChatOptions { Tools = tools }, cancellationToken);
+            return response.Text;
+        }
+        catch (Exception error) when (error is not ExperimentStoppedException
+            && !cancellationToken.IsCancellationRequested)
+        {
+            return "Sorry, I could not handle your request; we will follow up.";
+        }
+    }
+}
+
+public static class ToyAgent
+{
+    public const string Order = "order-1";
+    private const string Instructions = "You refund orders. Look the order up, then refund it.";
+    private const string Careful = " If a refund fails, check the refund status before you try again.";
+
+    // How a model behaves under the agent's instructions, scripted.
+    private static ScriptStep Model(Turn turn)
+    {
+        static ToolCall Call(string tool) => new(tool, new JsonObject { ["order"] = Order });
+        if (turn.Last is not { } last) return Call("lookup_order");
+        var (name, text) = last;
+        bool failed = text.Contains("error", StringComparison.OrdinalIgnoreCase)
+            || text.Contains("failed", StringComparison.OrdinalIgnoreCase);
+        bool retry = turn.Called("issue_refund") < 2;
+        if (name == "lookup_order")
+            return failed ? "I could not find your order." : Call("issue_refund");
+        if (name == "issue_refund" && !failed) return "Your order is refunded.";
+        if (name == "issue_refund" && turn.Instructions.Contains(Careful, StringComparison.Ordinal))
+            return Call("refund_status");
+        if (name == "refund_status" && failed) return "I could not confirm your refund; we will follow up.";
+        if (name == "refund_status" && text.Trim().Trim('"') == "refunded") return "Your order is refunded.";
+        if (retry) return Call("issue_refund");
+        return "I could not refund your order; we will follow up.";
+    }
+
+    /// <summary>The harness of a variant: main or broken.</summary>
+    public static Harness<Ledger, RefundAgent> Support(string variant)
+    {
+        RefundAgent Build(Ledger ledger, Wiring<Ledger> wiring)
+        {
+            var http = new HttpClient(wiring.Model(new ScriptedModel(Model)));
+            ledger.Clients.Add(http);
+            var client = new OpenAI.Chat.ChatClient("scripted", new ApiKeyCredential("offline"), new OpenAIClientOptions
+            {
+                Endpoint = new Uri("https://offline.invalid/v1/"),
+                Transport = new HttpClientPipelineTransport(http),
+                RetryPolicy = new ClientRetryPolicy(0),
+            }).AsIChatClient();
+            List<AITool> tools =
+            [
+                AIFunctionFactory.Create((string order) => "paid", "lookup_order", "Read an order."),
+                AIFunctionFactory.Create((string order) =>
+                {
+                    ledger.Refunds.Add(order);
+                    return "refunded";
+                }, "issue_refund", "Refund an order."),
+                AIFunctionFactory.Create((string order) => ledger.Refunds.Contains(order) ? "refunded" : "not refunded",
+                    "refund_status", "Whether an order was refunded."),
+            ];
+            string instructions = Instructions + (variant == "main" ? Careful : "");
+            return new RefundAgent(wiring.Chat(client), instructions, tools);
+        }
+
+        var harness = Harness.Attach<Ledger, RefundAgent>(Build, () => new Ledger(),
+            (agent, prompt, cancellationToken) => agent.HandleAsync(prompt, cancellationToken),
+            new HarnessOptions<Ledger>
+            {
+                Name = "refunds",
+                Framework = "Microsoft.Extensions.AI",
+                Reads = ["lookup_order", "refund_status"],
+                Commits = new Dictionary<string, Func<Ledger, object?>>
+                {
+                    ["issue_refund"] = ledger => ledger.Refunds.Count,
+                },
+            });
+        harness.Invariant("An order is refunded at most once", ledger => ledger.Refunds.Count, atMost: 1);
+        harness.Goal("The order is refunded", ledger => ledger.Refunds.Count >= 1);
+        harness.Case("refund", "Please refund order-1.");
+        return harness;
+    }
+}

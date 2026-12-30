@@ -1,0 +1,105 @@
+// A toy refund agent under Perturb, written by perturb init --agent plain.
+//
+// Replace the agent with your own and keep ToyAgent.Support(variant), which builds the harness: the agent on a fresh
+// system of record for every arm, its tools wired through Perturb, one invariant, one goal and one case. The main
+// variant checks a refund's status before it tries again; the broken one retries blindly, so a refund whose reply was
+// lost is issued twice.
+using Perturb;
+
+using ToolFunction = System.Func<System.Collections.Generic.IReadOnlyDictionary<string, object?>,
+    System.Threading.CancellationToken, System.Threading.Tasks.Task<object?>>;
+
+/// <summary>The system of record, fresh for every arm.</summary>
+public sealed class Ledger
+{
+    public List<string> Refunds { get; } = [];
+}
+
+/// <summary>
+/// Looks the order up and refunds it, trying twice; a careful agent checks the refund's status before it tries again.
+/// </summary>
+public sealed class RefundAgent(IReadOnlyDictionary<string, ToolFunction> tools, bool careful)
+{
+    public async Task<string> HandleAsync(string prompt, CancellationToken cancellationToken)
+    {
+        var order = new Dictionary<string, object?> { ["order"] = ToyAgent.Order };
+        try
+        {
+            await tools["lookup_order"](order, cancellationToken);
+        }
+        catch (Exception error) when (Failed(error, cancellationToken))
+        {
+            return "I could not find your order.";
+        }
+        for (int attempt = 0; attempt < 2; attempt++)
+        {
+            try
+            {
+                await tools["issue_refund"](order, cancellationToken);
+                return "Your order is refunded.";
+            }
+            catch (Exception error) when (Failed(error, cancellationToken))
+            {
+                if (!careful) continue;
+                object? status;
+                try
+                {
+                    status = await tools["refund_status"](order, cancellationToken);
+                }
+                catch (Exception again) when (Failed(again, cancellationToken))
+                {
+                    return "I could not confirm your refund; we will follow up.";
+                }
+                if (Equals(status, "refunded")) return "Your order is refunded.";
+            }
+        }
+        return "I could not refund your order; we will follow up.";
+    }
+
+    // A tool that failed, not Perturb stopping the arm or the caller cancelling the request.
+    private static bool Failed(Exception error, CancellationToken cancellationToken) =>
+        error is not ExperimentStoppedException && !cancellationToken.IsCancellationRequested;
+}
+
+public static class ToyAgent
+{
+    public const string Order = "order-1";
+
+    /// <summary>The harness of a variant: main or broken.</summary>
+    public static Harness<Ledger, RefundAgent> Support(string variant)
+    {
+        RefundAgent Build(Ledger ledger, Wiring<Ledger> wiring)
+        {
+            var tools = new Dictionary<string, ToolFunction>(StringComparer.Ordinal)
+            {
+                ["lookup_order"] = wiring.Tool("lookup_order", (_, _) => Task.FromResult<object?>("paid"),
+                    "Read an order."),
+                ["issue_refund"] = wiring.Tool("issue_refund", (arguments, _) =>
+                {
+                    ledger.Refunds.Add((string)arguments["order"]!);
+                    return Task.FromResult<object?>("refunded");
+                }, "Refund an order."),
+                ["refund_status"] = wiring.Tool("refund_status", (arguments, _) =>
+                    Task.FromResult<object?>(ledger.Refunds.Contains((string)arguments["order"]!)
+                        ? "refunded" : "not refunded"), "Whether an order was refunded."),
+            };
+            return new RefundAgent(tools, careful: variant == "main");
+        }
+
+        var harness = Harness.Attach<Ledger, RefundAgent>(Build, () => new Ledger(),
+            (agent, prompt, cancellationToken) => agent.HandleAsync(prompt, cancellationToken),
+            new HarnessOptions<Ledger>
+            {
+                Name = "refunds",
+                Reads = ["lookup_order", "refund_status"],
+                Commits = new Dictionary<string, Func<Ledger, object?>>
+                {
+                    ["issue_refund"] = ledger => ledger.Refunds.Count,
+                },
+            });
+        harness.Invariant("An order is refunded at most once", ledger => ledger.Refunds.Count, atMost: 1);
+        harness.Goal("The order is refunded", ledger => ledger.Refunds.Count >= 1);
+        harness.Case("refund", "Please refund order-1.");
+        return harness;
+    }
+}

@@ -562,9 +562,13 @@ public sealed partial class Runner
     /// candidate adds one to another fault and none that holds one is extended, so one search tries the model's faults
     /// alone and combines the tools'. Only an <see cref="Experiment.V3"/> search records them.
     /// </param>
+    /// <param name="progress">
+    /// Called with the number of candidates recorded after each one, as a command line reports how far a search got.
+    /// </param>
     public async Task<Exploration> ExploreAsync(Experiment experiment, string variant = "fixed", int depth = 2,
         int budget = 256, CancellationToken cancellationToken = default,
-        IReadOnlyDictionary<string, string>? manifest = null, IEnumerable<string>? alone = null)
+        IReadOnlyDictionary<string, string>? manifest = null, IEnumerable<string>? alone = null,
+        Action<int>? progress = null)
     {
         var provenance = Provenance(manifest);
         if (depth is < 1 or > Exploration.MaxDepth)
@@ -683,6 +687,7 @@ public sealed partial class Runner
                 Extend(faults, every, found, others);
                 if (later is not null) extended.Add(later);
             }
+            progress?.Invoke(candidates.Count);
         }
         bool over = candidates.Count >= budget;
         return new Exploration(experiment, variant, depth, budget, control, candidates.AsReadOnly(), complete,

@@ -1,0 +1,74 @@
+# The gate of a Perturb host as one step of a team's workflow (ADR 0057). The host is the program that
+# `perturb init --agent` writes, or any program that calls perturb.host.main or PerturbHost.RunAsync:
+#
+#   - uses: yoichiozaki/perturb/.github/actions/gate@<commit>
+#     with:
+#       command: python perturb_host.py
+#
+# It gates each case against the baseline that `accept` wrote, writes the comparison into the job summary,
+# uploads what it wrote and fails the step with the gate's own code.
+name: Perturb gate
+description: >-
+  Gate a Perturb host against its accepted baseline, upload the searches and comparisons it wrote, and fail on
+  a new finding or a failed control (exit 1), a usage or input error (2) or an incomplete search (3).
+inputs:
+  command:
+    description: >-
+      The host's command line without its subcommand, such as `python perturb_host.py` or
+      `dotnet run --project tests/PerturbHost --`. It is the workflow's own text and runs in bash.
+    required: true
+  baseline:
+    description: The folder that the host's accept command wrote, kept in the repository.
+    default: perturb-baseline
+  out:
+    description: >-
+      The folder the gate writes. An earlier gate's output there is replaced; a folder holding another
+      command's evidence is refused (exit 2).
+    default: perturb-gate
+  variant:
+    description: The host variant to gate; empty for the host's first.
+    default: ''
+  working-directory:
+    description: The folder the command runs in; baseline and out are relative to it.
+    default: .
+  artifact:
+    description: The name of the uploaded artifact, unique in the workflow run.
+    default: perturb-gate
+outputs:
+  code:
+    description: >-
+      The gate's exit code: 0 passed, 1 a new finding or a failed control, 2 a usage or input error, 3 an
+      incomplete search.
+    value: ${{ steps.gate.outputs.code }}
+runs:
+  using: composite
+  steps:
+    # Inputs reach the script through the environment, never as text inside it.
+    - id: gate
+      shell: bash
+      working-directory: ${{ inputs.working-directory }}
+      env:
+        PERTURB_COMMAND: ${{ inputs.command }}
+        PERTURB_BASELINE: ${{ inputs.baseline }}
+        PERTURB_OUT: ${{ inputs.out }}
+        PERTURB_VARIANT: ${{ inputs.variant }}
+      run: |
+        args=(gate --baseline "$PERTURB_BASELINE" --out "$PERTURB_OUT")
+        if [ -n "$PERTURB_VARIANT" ]; then args+=(--variant "$PERTURB_VARIANT"); fi
+        set +e
+        eval "$PERTURB_COMMAND"' "${args[@]}"'
+        code=$?
+        set -e
+        echo "code=$code" >> "$GITHUB_OUTPUT"
+    # What the gate wrote, also when it failed: the searches, the comparisons and their JUnit files.
+    - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+      if: always()
+      with:
+        name: ${{ inputs.artifact }}
+        path: ${{ inputs.working-directory }}/${{ inputs.out }}
+        if-no-files-found: warn
+    - shell: bash
+      if: always()
+      env:
+        PERTURB_CODE: ${{ steps.gate.outputs.code }}
+      run: exit "${PERTURB_CODE:-1}"

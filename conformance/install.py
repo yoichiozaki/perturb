@@ -125,6 +125,49 @@ def packed_typescript():
     return tarballs[0]
 
 
+def scaffolds(runtime, cli, scripts, root, check):
+    """``perturb init --agent`` from the installed command line, then the host it
+    writes: the plain toy agent's lines, which both languages must print alike,
+    and in .NET the Microsoft.Extensions.AI one against the packaged adapter. The
+    main variant is accepted and gated; the broken one fails the gate with one
+    new finding, which reproduces (ADR 0057)."""
+    agents = ("plain",) if runtime == "python" else ("plain", "extensions-ai")
+    printed = []
+    for agent in agents:
+        folder = root / f"host-{agent}"
+        folder.mkdir()
+        check(cli, "init", "--agent", agent, cwd=folder)
+        if runtime == "python":
+            host = [scripts / "python", "perturb_host.py"]
+        else:
+            (folder / "nuget.config").write_text(isolated_config(), encoding="utf-8")
+            check("dotnet", "build", "-o", "out", cwd=folder)
+            host = ["dotnet", str(folder / "out" / "PerturbHost.dll")]
+        steps = [
+            (["capabilities"], 0),
+            (["explore"], 0),
+            (["accept", "--baseline", "baseline"], 0),
+            (["gate", "--baseline", "baseline"], 0),
+            (
+                ["gate", "--baseline", "baseline", "--variant", "broken", "--out", "b"],
+                1,
+            ),
+            (["reproduce", "b/search/refund/finding-1.json", "--variant", "broken"], 1),
+        ]
+        outputs = [
+            check(*host, *args, code=code, cwd=folder).replace(b"\r\n", b"\n")
+            for args, code in steps
+        ]
+        if agent == "plain":
+            printed += outputs
+        gated = b"  new finding-1: response_loss on issue_refund #1 by refunds"
+        assert gated in outputs[4], outputs[4]
+        junit = (folder / "b/changes/refund/changes.xml").read_text(encoding="utf-8")
+        assert 'tests="2" failures="1"' in junit, junit
+        print(runtime, agent, "scaffold: main accepted and gated, broken gated out")
+    return printed
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument(
@@ -157,6 +200,7 @@ def main():
                 raise RuntimeError(args, process.stdout, process.stderr)
             return process.stdout
 
+        hosted: dict[str, list[bytes]] = {}
         for runtime in RUNTIMES:
             if runtime not in runtimes:
                 continue
@@ -340,6 +384,12 @@ def main():
             elapsed = time.monotonic() - start
             print(runtime, "clean install to comparison (s)", round(elapsed, 2))
             assert elapsed < 300
+            if runtime != "typescript":
+                hosted[runtime] = scaffolds(runtime, cli, scripts, root, check)
+        if "python" in hosted and "dotnet" in hosted:
+            # One toy agent and one host in both languages print the same lines.
+            assert hosted["python"] == hosted["dotnet"], hosted
+            print("Scaffolded host parity passed")
         if set(runtimes) != set(RUNTIMES):
             return
         sample = home / "inventory"

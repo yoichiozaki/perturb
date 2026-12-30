@@ -1,0 +1,12 @@
+// Explore, accept, gate and reproduce the toy agent's cases with Perturb:
+//
+//   dotnet run -- capabilities
+//   dotnet run -- explore
+//   dotnet run -- accept --baseline perturb-baseline
+//   dotnet run -- gate --baseline perturb-baseline
+//   dotnet run -- gate --baseline perturb-baseline --variant broken
+//
+// Written by perturb init. Keep the baseline in the repository and run gate in CI.
+using Perturb;
+
+return await PerturbHost.RunAsync(args, ToyAgent.Support, "main", "broken");
