@@ -28,6 +28,7 @@ import {
 import {
   Fault,
   MAX_KINDS,
+  RECORD_LIMIT,
   V3,
   ValidationError,
   checkManifest,
@@ -48,7 +49,7 @@ export const MAX_BUDGET = 10000;
  * before a candidate would take its compact explore.json past it (#62); only
  * tests lower it.
  */
-export const SEARCH_LIMIT = { bytes: 96 * 1024 * 1024 };
+export const SEARCH_LIMIT = { bytes: RECORD_LIMIT };
 // Room for the digits of the boundary's fourteen counts, which the size a
 // search tracks takes as zeros.
 const DIGITS = 14 * 9;

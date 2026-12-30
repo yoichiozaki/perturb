@@ -7,10 +7,15 @@ from functools import cache
 from pathlib import Path
 
 import pytest
-from perturb import Check, Experiment, Fault, exploration, explore
+from perturb import Check, Experiment, Fault, exploration, explore, run
 from perturb.cli import _findings
 from perturb.model import V3
-from perturb.reporting import read_exploration, report_exploration
+from perturb.reporting import (
+    read_exploration,
+    read_record,
+    report,
+    report_exploration,
+)
 from perturb.scenarios import builtin
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -207,6 +212,69 @@ def test_a_search_ends_before_its_record_outgrows_what_a_reader_reads(
     assert "the size of explore.json ended the search" in summary[0]
     assert f", {cut.boundary.size} past the size limit;" in summary[-1]
     assert "past the size limit" not in _findings(full)[-1]
+
+
+def _padded(path: Path, size: int) -> None:
+    """Pad a record with spaces to size bytes: its JSON value is unchanged."""
+    with path.open("ab") as stream:
+        missing = size - stream.tell()
+        while missing > 0:
+            stream.write(b" " * min(missing, 1 << 20))
+            missing -= min(missing, 1 << 20)
+
+
+def _refusal(read, path: Path) -> str | None:
+    try:
+        read(path)
+    except ValueError as error:
+        return str(error)
+    return None
+
+
+def test_a_reader_takes_a_record_up_to_its_version_s_limit(tmp_path):
+    # A v1 record may take 96 MiB and a v3alpha1 record 128 MiB, whose densest
+    # form has more values per event (#74). Each is read at its limit and
+    # refused one byte over; the v3alpha1 record is read past 96 MiB.
+    async def scenario(session):
+        return {"count": 0}
+
+    mib = 1024 * 1024
+    for version, limit, refused in (
+        (
+            "perturb.dev/v1",
+            96 * mib,
+            "Record too large: only a perturb.dev/v3alpha1 record may exceed 96 MiB",
+        ),
+        (V3, 128 * mib, "Record too large"),
+    ):
+        plan = Experiment(
+            "demo",
+            "demo",
+            "No extra writes.",
+            (Fault("post", "response_loss"),),
+            (Check("max", "count", 1),),
+            api_version=version,
+        )
+        operations = {"post": "write"}
+        result = asyncio.run(run(plan, scenario, target="demo", operations=operations))
+        report(result, tmp_path)
+        path = tmp_path / "run.json"
+        _padded(path, limit)
+        assert _refusal(read_record, path) is None, version
+        _padded(path, limit + 1)
+        assert _refusal(read_record, path) == refused, version
+        path.unlink()
+
+
+def test_a_reader_takes_an_exploration_up_to_128_mib(tmp_path):
+    # An explore.json is v3alpha1, so it may take what a v3alpha1 record may
+    # (#74).
+    report_exploration(_search("full"), tmp_path)
+    path = tmp_path / "explore.json"
+    _padded(path, 128 * 1024 * 1024)
+    assert _refusal(read_exploration, path) is None
+    _padded(path, 128 * 1024 * 1024 + 1)
+    assert _refusal(read_exploration, path) == "Exploration too large"
 
 
 def test_every_trial_s_varied_calls_are_read_back(tmp_path):

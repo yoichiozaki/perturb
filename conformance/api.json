@@ -212,7 +212,7 @@
     "Perturb.ExperimentStoppedException: System.Exception System.Runtime.Serialization.ISerializable",
     "Perturb.Exploration.Boolean Complete read:True write:True",
     "Perturb.Exploration.Int32 Budget read:True write:True",
-    "Perturb.Exploration.Int32 ByteLimit =100663296",
+    "Perturb.Exploration.Int32 ByteLimit =134217728",
     "Perturb.Exploration.Int32 Depth read:True write:True",
     "Perturb.Exploration.Int32 ExitCode read:True write:",
     "Perturb.Exploration.Int32 MaxBudget =10000",
@@ -529,9 +529,10 @@
     "Perturb.Run.Boolean Equals(Perturb.Run) other",
     "Perturb.Run.Boolean Passed read:True write:",
     "Perturb.Run.Boolean get_Passed()",
-    "Perturb.Run.Int32 ByteLimit =100663296",
+    "Perturb.Run.Int32 ByteLimit =134217728",
     "Perturb.Run.Int32 ExitCode read:True write:",
     "Perturb.Run.Int32 GetHashCode()",
+    "Perturb.Run.Int32 V1ByteLimit =100663296",
     "Perturb.Run.Int32 get_ExitCode()",
     "Perturb.Run.Perturb.Assurance Assurance read:True write:",
     "Perturb.Run.Perturb.Assurance get_Assurance()",
@@ -1225,6 +1226,7 @@
     "phased": "def phased(phase: Phase, handler: Intervention) -> Intervention",
     "reporting.MAX_POOL": "constant",
     "reporting.RECORD_LIMIT": "constant",
+    "reporting.V1_RECORD_LIMIT": "constant",
     "reporting.claim": "def claim(directory: Path, output: Output) -> None",
     "reporting.compare_searches": "def compare_searches(before: Exploration, after: Exploration) -> SearchComparison",
     "reporting.comparison": "def comparison(before: Run | Sequence[Run], after: Run | Sequence[Run]) -> dict[str, object]",
@@ -1516,6 +1518,9 @@
     ],
     "Trial": [
       "export declare class Trial { readonly trial: number; readonly arm: Arm; readonly outcome: Outcome; readonly issues: readonly string[]; readonly metrics: Metrics; readonly events: readonly Event[]; readonly error: unknown; readonly facts: readonly Fact[]; readonly decisions: readonly Decision[]; constructor(trial: number, arm: Arm, outcome: Outcome, issues: readonly string[], metrics: Metrics, events: readonly Event[], error?: unknown, facts?: readonly Fact[], decisions?: readonly Decision[]); }"
+    ],
+    "V1_RECORD_LIMIT": [
+      "export declare const V1_RECORD_LIMIT: number;"
     ],
     "V3": [
       "export declare const V3 = \"perturb.dev/v3alpha1\";"

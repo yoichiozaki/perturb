@@ -48,9 +48,11 @@ CandidateVerdict = Literal["passed", "violation", "incomplete", "ineffective"]
 
 MAX_DEPTH = 16
 MAX_BUDGET = 10000
-# The most a reader reads of a record. A v3alpha1 search stops before a
-# candidate would take its compact explore.json past it (#62).
-RECORD_LIMIT = 96 * 1024 * 1024
+# The most a reader reads of a record: a perturb.dev/v3alpha1 record or
+# explore.json may take all of it, a v1 or v1alpha1 record 96 MiB (#74). A
+# v3alpha1 search stops before a candidate would take its compact
+# explore.json past it (#62).
+RECORD_LIMIT = 128 * 1024 * 1024
 # Room for the digits of the boundary's fourteen counts, which the size a
 # search tracks takes as zeros.
 _DIGITS = 14 * 9

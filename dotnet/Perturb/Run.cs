@@ -41,7 +41,12 @@ public sealed record Result(int Trial, string Arm, string Outcome, IReadOnlyList
 public sealed record Run(string ApiVersion, string Name, string Target, string Variant,
     IReadOnlyList<Result> Results, JsonElement Design)
 {
-    public const int ByteLimit = 96 * 1024 * 1024;
+    /// <summary>The most a reader reads of a record: all of it for an <see cref="Experiment.V3"/> record or exploration,
+    /// <see cref="V1ByteLimit"/> for a v1 or v1alpha1 record (#74).</summary>
+    public const int ByteLimit = 128 * 1024 * 1024;
+
+    /// <summary>The most a reader takes of a v1 or v1alpha1 record, whose densest form has fewer values per event.</summary>
+    public const int V1ByteLimit = 96 * 1024 * 1024;
 
     /// <summary>Provenance: automatic perturb.* entries followed by host entries. Legacy records have none.</summary>
     [JsonIgnore]
@@ -221,9 +226,11 @@ public sealed record Run(string ApiVersion, string Name, string Target, string V
 
     public static Run Parse(ReadOnlySpan<byte> utf8)
     {
-        if (utf8.Length > ByteLimit) throw new FormatException("Run exceeds 96 MiB.");
+        if (utf8.Length > ByteLimit) throw new FormatException("Run exceeds 128 MiB.");
         WithinStructure(utf8);
         var run = JsonSerializer.Deserialize(utf8, Json.Contract<Record>()) ?? throw new FormatException("Expected a run.");
+        if (utf8.Length > V1ByteLimit && run.ApiVersion != Experiment.V3)
+            throw new FormatException($"Only a {Experiment.V3} run may exceed 96 MiB.");
         return FromRecord(run);
     }
 

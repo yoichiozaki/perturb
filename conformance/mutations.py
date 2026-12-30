@@ -1609,6 +1609,18 @@ def check():
             "        if progress is not None:\n            progress(len(candidates))\n",
             "",
         ),
+        # A v3alpha1 record or explore.json may take 128 MiB, a v1 record 96
+        # MiB (#74).
+        (
+            "exploration.py",
+            "RECORD_LIMIT = 128 * 1024 * 1024",
+            "RECORD_LIMIT = 96 * 1024 * 1024",
+        ),
+        (
+            "reporting.py",
+            'if len(data) > V1_RECORD_LIMIT and document.get("apiVersion") != V3:',
+            'if len(data) > RECORD_LIMIT and document.get("apiVersion") != V3:',
+        ),
         (
             "adapters/pytest_plugin.py",
             '+ name.partition(\n        "["\n    )[0]',
@@ -4503,6 +4515,22 @@ def check_dotnet():
             "if (stopped && first is null)",
         ),
         ("Exploration.cs", "            progress?.Invoke(candidates.Count);\n", ""),
+        # A v3alpha1 record or explore.json may take 128 MiB, a v1 record 96 MiB (#74).
+        (
+            "Run.cs",
+            "public const int ByteLimit = 128 * 1024 * 1024;",
+            "public const int ByteLimit = 96 * 1024 * 1024;",
+        ),
+        (
+            "Run.cs",
+            "if (utf8.Length > V1ByteLimit && run.ApiVersion != Experiment.V3)",
+            "if (utf8.Length > ByteLimit && run.ApiVersion != Experiment.V3)",
+        ),
+        (
+            "ExplorationReader.cs",
+            "if (utf8.Length > ByteLimit) throw",
+            "if (utf8.Length > Run.V1ByteLimit) throw",
+        ),
         *(dotnet for _, _, dotnet in SHARED),
     ]
 
@@ -7732,6 +7760,18 @@ TYPESCRIPT = [
     ),
     # A search reports each candidate it recorded to the caller (#73).
     ("exploration.ts", "    options.progress?.(candidates.length);\n", ""),
+    # A v3alpha1 record or explore.json may take 128 MiB, a v1 record 96 MiB
+    # (#74).
+    (
+        "model.ts",
+        "export const RECORD_LIMIT = 128 * 1024 * 1024;",
+        "export const RECORD_LIMIT = 96 * 1024 * 1024;",
+    ),
+    (
+        "reader.ts",
+        'if (data.length > V1_RECORD_LIMIT && get(document, "apiVersion") !== V3) {',
+        'if (data.length > RECORD_LIMIT && get(document, "apiVersion") !== V3) {',
+    ),
 ]
 
 

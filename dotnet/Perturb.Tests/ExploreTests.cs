@@ -646,7 +646,7 @@ public sealed class ExploreTests
     [Fact]
     public async Task ExploreSaysWhenTheSizeOfExploreJsonEndedTheSearch()
     {
-        // The test lowers the size limit of its own flow's search, which 96 MiB of record would otherwise take (#62).
+        // The test lowers the size limit of its own flow's search, which 128 MiB of record would otherwise take (#62).
         string definition = Repository("experiments", "attempts", "inflight.json");
         string directory = Path.Combine(Path.GetTempPath(), $"perturb-sized-{Guid.NewGuid():N}");
         var output = new StringWriter();

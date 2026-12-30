@@ -17,7 +17,7 @@ from pathlib import Path
 
 from perturb import Check, Experiment, Fact, Fault, Injected, Receipt, Session, run
 from perturb.model import V3
-from perturb.reporting import RECORD_LIMIT, read_record, report
+from perturb.reporting import RECORD_LIMIT, V1_RECORD_LIMIT, read_record, report
 from soak import peak_resident
 
 # Every label at its 64-character limit, 100 trials, 256 metrics per arm, and each
@@ -183,7 +183,7 @@ def main() -> None:
             {
                 "sdk": "python",
                 **cost,
-                "limit_bytes": RECORD_LIMIT,
+                "limit_bytes": V1_RECORD_LIMIT if mode == "write" else RECORD_LIMIT,
                 "peak_resident_bytes": peak_resident(),
             }
         )

@@ -39,7 +39,8 @@ candidate's counts, issues and varied calls by what the runs can show
   candidate, with room for nine digits in each of the boundary's thirteen
   counts, plus each recorded candidate, finding number, listed call, varied call
   and extension with its separator. A candidate that would take the bound past
-  96 MiB, the most a reader reads, is not recorded: it and every set the search
+  96 MiB, the most a reader reads (128 MiB since
+  [ADR 0058](0058-record-limit.md)), is not recorded: it and every set the search
   still had to propose are counted in a new `omitted.size`, the search is not
   complete, and `eligible = attempted + superset + budget + stopped + size`.
   The command lines say that the size of `explore.json` ended the search. A

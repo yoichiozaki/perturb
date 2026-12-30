@@ -395,6 +395,14 @@ A team runs its harness from its own program through `perturb.host.main` or `Per
 - **Command line.** `perturb init` takes `--agent NAME` and then writes a toy agent and its host instead of the example definitions; without `--agent` it does what it did. The C# command line's argument reader moved into the core library as an internal type, so the host and the command line share it.
 - **Messages.** A harness search that a stop or a time budget ended during a control now says `the search was stopped before the control finished, so no fault was explored.` instead of reporting that the agent did not pass.
 
+### A 128 MiB limit for v3 records (unreleased)
+
+Every reader reads a `perturb.dev/v3alpha1` record or `explore.json` up to 128 MiB; a `v1` or `v1alpha1` record keeps its 96 MiB limit ([ADR 0058](adr/0058-record-limit.md), [#74](https://github.com/yoichiozaki/perturb/issues/74)). Every record an earlier release wrote reads as before, and no record format changes.
+
+- **Readers.** A record over 96 MiB that is not `v3alpha1` is now refused after decoding with `Record too large: only a perturb.dev/v3alpha1 record may exceed 96 MiB` (C#: `Only a perturb.dev/v3alpha1 run may exceed 96 MiB.`); before, any file over 96 MiB was refused before decoding with `Record too large` (C#: `Run exceeds 96 MiB.`). A file over 128 MiB is refused as before, and C# now says `Run exceeds 128 MiB.` and `Exploration exceeds 128 MiB.`. A 1.x reader refuses a `v3alpha1` record or exploration between 96 and 128 MiB.
+- **Search.** A `v3alpha1` search stops at 128 MiB instead of 96 MiB, so a search that ended with `omitted.size` may now record more candidates.
+- **API.** `RECORD_LIMIT` (Python `perturb.reporting` and `perturb.exploration`, TypeScript) and C#'s `Run.ByteLimit` and `Exploration.ByteLimit` grow from 100,663,296 to 134,217,728. Python adds `perturb.reporting.V1_RECORD_LIMIT`, C# `Run.V1ByteLimit` and TypeScript `V1_RECORD_LIMIT`, each 100,663,296. A compiled C# caller keeps the constant it was compiled with until it is rebuilt.
+
 ## Migrating from 0.1.0
 
 1. Old definitions run unchanged. A `v1alpha1` definition executes under v1 with the default 300,000 ms deadline and produces a v1 record. `perturb validate` marks it as legacy.

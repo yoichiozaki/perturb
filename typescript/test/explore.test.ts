@@ -1151,6 +1151,26 @@ test("a search ends before its record outgrows what a reader reads", async () =>
   }
 });
 
+test("a reader takes an exploration up to 128 MiB", async () => {
+  // An explore.json is v3alpha1, so it may take what a v3alpha1 record may
+  // (#74); spaces after it leave its JSON value unchanged.
+  const full = await boundarySearch("full");
+  const document = new TextEncoder().encode(pythonJson(full.document(), "compact"));
+  const limit = 128 * 1024 * 1024;
+  const padded = new Uint8Array(limit + 1).fill(0x20);
+  padded.set(document);
+  const directory = temporary();
+  try {
+    const path = join(directory, "explore.json");
+    writeFileSync(path, padded.subarray(0, limit));
+    assert.equal(canonical(readExploration(path).document()), canonical(full.document()));
+    writeFileSync(path, padded);
+    assert.throws(() => readExploration(path), (error: Error) => error.message === "Exploration too large");
+  } finally {
+    rmSync(directory, { recursive: true, force: true });
+  }
+});
+
 test("every trial's varied calls are read back", async () => {
   // Each trial's control makes one call as another agent, so the one frontier
   // lists three varied calls: more than budget + 1 times the calls an arm may

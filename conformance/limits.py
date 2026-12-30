@@ -1,14 +1,17 @@
-"""The largest record a run can produce stays within the readers' limits.
+"""The largest record a run can produce stays well within the readers' limits.
 
 Usage: python conformance/limits.py
 
-Each SDK writes that record and its report (benchmarks/large.py and dotnet/Bench
-large): 100 trials, every label at 64 characters, 256 metrics per arm and traces
-within one event of the 2,048-event cap. It then writes the densest
-perturb.dev/v3alpha1 record, whose treatment arms inject on almost every event
-and whose arms report 64 facts each for 31 fact checks.
-Each SDK then reads the other's records, and the two SDKs' records must match apart
-from their provenance manifest. Needs the Release build of dotnet/Bench.
+Each SDK writes that record and its report (benchmarks/large.py, dotnet/Bench
+large and typescript/bench/large.ts): 100 trials, every label at 64 characters,
+256 metrics per arm and traces within one event of the 2,048-event cap. It then
+writes the densest perturb.dev/v3alpha1 record, whose treatment arms inject on
+almost every event and whose arms report 64 facts each for 31 fact checks.
+Each SDK then reads the next one's records, and the three SDKs' records must
+match apart from their provenance manifest. Each record must stay within 90% of
+its version's limit (96 MiB for v1, 128 MiB for v3alpha1), so that a field
+added to every event shows here before a run writes a record no reader takes
+(#74). Needs the Release build of dotnet/Bench and the TypeScript build.
 """
 
 import asyncio
@@ -31,10 +34,13 @@ OUT = Path("artifacts/limits")
 SDKS = {
     "python": [sys.executable, "benchmarks/large.py"],
     "dotnet": ["dotnet", "dotnet/Bench/bin/Release/net10.0/Bench.dll", "large"],
+    "typescript": ["node", "typescript/dist/bench/large.js"],
 }
 # Reading the largest record took about 0.4 GB in Python and 0.3 GB in .NET on the
 # development machine; this catches a reader whose memory grows out of proportion.
 PEAK = 2 * 1024**3
+# The share of its version's limit the densest record may take (#74).
+HEADROOM = 0.9
 EVENTS = 409_500
 EVENTS_V3 = 409_600
 
@@ -114,9 +120,11 @@ def limits(mode, out, events):
     out.mkdir(parents=True, exist_ok=True)
     problems = []
     written = {sdk: cost(sdk, mode, out / sdk) for sdk in SDKS}
+    # Each SDK reads the next one's record, so every reader reads another writer.
+    names = list(SDKS)
     read = {
-        sdk: cost(sdk, "read", out / other / "run.json")
-        for sdk, other in (("python", "dotnet"), ("dotnet", "python"))
+        sdk: cost(sdk, "read", out / names[(n + 1) % len(names)] / "run.json")
+        for n, sdk in enumerate(names)
     }
     documents = []
     for sdk in SDKS:
@@ -124,12 +132,16 @@ def limits(mode, out, events):
         del document["manifest"]
         documents.append(document)
         print(f"{sdk} {mode} {json.dumps(written[sdk])}")
-        print(f"{sdk} read the other record {json.dumps(read[sdk])}")
+        print(f"{sdk} read the next record {json.dumps(read[sdk])}")
         for stage, measured in (("write", written[sdk]), ("read", read[sdk])):
             if measured["events"] != events:
                 problems.append(f"{sdk} {stage}: {measured['events']} events")
         if written[sdk]["record_bytes"] > written[sdk]["limit_bytes"]:
             problems.append(f"{sdk} wrote a record its readers refuse")
+        elif written[sdk]["record_bytes"] > HEADROOM * written[sdk]["limit_bytes"]:
+            problems.append(
+                f"{sdk} wrote a record over {HEADROOM:.0%} of the readers' limit"
+            )
         peak = read[sdk]["peak_resident_bytes"]
         if peak <= 0:
             print(
@@ -137,8 +149,11 @@ def limits(mode, out, events):
             )
         elif peak > PEAK:
             problems.append(f"{sdk} needed more than 2 GiB to read the record")
-    if documents[0] != documents[1]:
-        problems.append("the two SDKs wrote different records")
+    if any(document != documents[0] for document in documents[1:]):
+        problems.append("the SDKs wrote different records")
+    limit = {w["limit_bytes"] for w in written.values()}
+    if len(limit) != 1:
+        problems.append(f"the SDKs state different limits: {sorted(limit)}")
     for problem in problems:
         print("  problem:", problem)
     if problems:
@@ -146,7 +161,7 @@ def limits(mode, out, events):
     largest = max(w["record_bytes"] for w in written.values())
     print(
         f"The largest {documents[0]['apiVersion']} record ({largest / 2**20:.1f} MiB, "
-        f"{largest / written['python']['limit_bytes']:.0%} of the limit) "
+        f"{largest / limit.pop():.0%} of the limit) "
         "round-trips between the SDKs"
     )
     return True

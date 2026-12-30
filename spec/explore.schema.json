@@ -92,7 +92,7 @@
             "alone":{"type":"integer","minimum":0,"description":"Fault sets that would add a fault on an operation of boundary.alone to a candidate that passed; the sets that would extend a candidate holding one are not counted, as those past the depth are not."},
             "budget":{"type":"integer","minimum":0,"description":"Eligible sets the search had found but not run when the budget ended it."},
             "stopped":{"type":"integer","minimum":0,"description":"Eligible sets the search had found but not run when a stop ended it."},
-            "size":{"type":"integer","minimum":0,"description":"Eligible sets the search had found but not recorded when the next candidate would have taken this compact document past the 96 MiB a reader reads; the first of them ran but is not recorded (#62)."}
+            "size":{"type":"integer","minimum":0,"description":"Eligible sets the search had found but not recorded when the next candidate would have taken this compact document past the 128 MiB a reader reads; the first of them ran but is not recorded (#62, #74)."}
           }}
       }},
     "design":{"$ref":"experiment.schema.json","required":["deadline_ms","max_calls"],"description":"The design as a run record states it: every default written out, as the readers require.","properties":{"hypothesis":{"const":"redacted"},"faults":{"items":{"required":["chance","start","end","limit"]}}}},

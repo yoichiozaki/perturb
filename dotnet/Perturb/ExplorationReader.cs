@@ -60,7 +60,7 @@ public sealed partial record Exploration
     /// <exception cref="FormatException">The document is not one the search could have written.</exception>
     public static Exploration Parse(ReadOnlySpan<byte> utf8)
     {
-        if (utf8.Length > ByteLimit) throw new FormatException("Exploration exceeds 96 MiB.");
+        if (utf8.Length > ByteLimit) throw new FormatException("Exploration exceeds 128 MiB.");
         // Every object of a valid exploration takes at least 32 bytes; arrays are a few per candidate, one per searched
         // call and two per row, which takes more than 64 bytes. Reject anything denser before decoding.
         if (utf8.Count((byte)'{') > utf8.Length / 32 + 64

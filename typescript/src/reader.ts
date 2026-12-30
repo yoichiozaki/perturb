@@ -45,6 +45,8 @@ import {
   Experiment,
   JsonFloat,
   LEGACY,
+  RECORD_LIMIT,
+  V1_RECORD_LIMIT,
   V3,
   VERSION,
   ValidationError,
@@ -596,13 +598,17 @@ export function withinStructure(data: Uint8Array): void {
   }
 }
 
-export const RECORD_LIMIT = 96 * 1024 * 1024;
+export { RECORD_LIMIT, V1_RECORD_LIMIT };
 
 /** Read and verify a run.json record. */
 export function readRecord(path: string): Run {
   const data = boundedRead(path, RECORD_LIMIT, "Record");
   withinStructure(data);
-  return readDocument(decode(utf8(data)));
+  const document = decode(utf8(data));
+  if (data.length > V1_RECORD_LIMIT && get(document, "apiVersion") !== V3) {
+    refuse(`Record too large: only a ${V3} record may exceed 96 MiB`);
+  }
+  return readDocument(document);
 }
 
 /** A canonical JSON text with sorted keys, in which true never stands for 1. */

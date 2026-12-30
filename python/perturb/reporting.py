@@ -579,14 +579,17 @@ def _within_structure(data: bytes) -> None:
         raise ValueError("Record has more entries than a valid record can have")
 
 
-# The most a reader reads of a record, which also bounds a search (#62).
+# The most a reader reads of a record, which also bounds a search (#62): all
+# of it for a perturb.dev/v3alpha1 record or explore.json, V1_RECORD_LIMIT for
+# a v1 or v1alpha1 record, whose densest form has fewer values per event (#74).
 RECORD_LIMIT = _SEARCHED
+V1_RECORD_LIMIT = 96 * 1024 * 1024
 
 
 def _bounded_read(path: Path, what: str) -> bytes:
     with path.open("rb") as stream:
-        # Read in chunks: one read of the whole limit would allocate 96 MiB for
-        # every record, however small.
+        # Read in chunks: one read of the whole limit would allocate 128 MiB
+        # for every record, however small.
         buffer = bytearray()
         while chunk := stream.read(min(1 << 20, RECORD_LIMIT + 1 - len(buffer))):
             buffer += chunk
@@ -598,7 +601,10 @@ def _bounded_read(path: Path, what: str) -> bytes:
 def read_record(path: Path) -> Run:
     data = _bounded_read(path, "Record")
     _within_structure(data)
-    return _read_document(decode(data.decode()))
+    document = decode(data.decode())
+    if len(data) > V1_RECORD_LIMIT and document.get("apiVersion") != V3:
+        raise ValueError(f"Record too large: only a {V3} record may exceed 96 MiB")
+    return _read_document(document)
 
 
 def _read_document(
@@ -2825,6 +2831,6 @@ def report(after: Run, directory: Path, before: Run | None = None) -> None:
         outputs["comparison.json"] = json.dumps(change, indent=2)
     # The record goes last: it is the evidence the other files are derived from.
     # It is compact, as the .NET SDK writes it, so that the largest record a run
-    # can produce stays within RECORD_LIMIT.
+    # can produce stays within its version's limit.
     outputs["run.json"] = json.dumps(document, separators=(",", ":"))
     _publish(directory, outputs)

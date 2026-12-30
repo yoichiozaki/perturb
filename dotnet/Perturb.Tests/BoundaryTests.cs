@@ -257,6 +257,53 @@ public sealed class BoundaryTests
         }
     }
 
+    // A v1 record may take 96 MiB and a v3alpha1 record 128 MiB, whose densest form has more values per event (#74).
+    // Each is read at its limit and refused one byte over; the v3alpha1 record is read past 96 MiB. Spaces after a
+    // record leave its JSON value unchanged.
+    [Theory]
+    [InlineData("perturb.dev/v1", 96, "Only a perturb.dev/v3alpha1 run may exceed 96 MiB.")]
+    [InlineData("perturb.dev/v3alpha1", 128, "Run exceeds 128 MiB.")]
+    public async Task AReaderTakesARecordUpToItsVersionsLimit(string version, int mebibytes, string refused)
+    {
+        var registry = new ScenarioRegistry();
+        registry.Register("probe", new Dictionary<string, OperationKind> { ["post"] = OperationKind.Write },
+            _ => new Idle());
+        var runner = new Runner(registry);
+        var run = await runner.RunAsync(runner.Parse($$"""
+            {"apiVersion":"{{version}}","name":"probe","target":"probe","trials":1,"seed":0,
+             "hypothesis":"No extra writes.","faults":[{"operation":"post","kind":"response_loss"}],
+             "checks":[{"kind":"max","metric":"count","limit":1}]}
+            """));
+        byte[] record = Encoding.UTF8.GetBytes(run.ToJson());
+        int limit = mebibytes * 1024 * 1024;
+        var padded = new byte[limit + 1];
+        record.CopyTo(padded, 0);
+        padded.AsSpan(record.Length).Fill((byte)' ');
+        Assert.Equal(run, Run.Parse(padded.AsSpan(0, limit)));
+        Assert.Equal(refused, Assert.Throws<FormatException>(() => Run.Parse(padded)).Message);
+    }
+
+    private sealed class Idle : IScenario
+    {
+        public Task<IReadOnlyDictionary<string, int>> ExecuteAsync(Trial trial, CancellationToken cancellationToken) =>
+            Task.FromResult<IReadOnlyDictionary<string, int>>(new Dictionary<string, int> { ["count"] = 0 });
+    }
+
+    [Fact]
+    public async Task AReaderTakesAnExplorationUpTo128MiB()
+    {
+        // An explore.json is v3alpha1, so it may take what a v3alpha1 record may (#74); spaces after it leave its JSON
+        // value unchanged.
+        var full = await Search("full");
+        byte[] document = Encoding.UTF8.GetBytes(full.ToJson());
+        const int limit = 128 * 1024 * 1024;
+        var padded = new byte[limit + 1];
+        document.CopyTo(padded, 0);
+        padded.AsSpan(document.Length).Fill((byte)' ');
+        Assert.Equal(full.ToJson(), Exploration.Parse(padded.AsSpan(0, limit)).ToJson());
+        Assert.Equal("Exploration exceeds 128 MiB.", Assert.Throws<FormatException>(() => Exploration.Parse(padded)).Message);
+    }
+
     [Fact]
     public async Task EveryTrialsVariedCallsAreReadBack()
     {
