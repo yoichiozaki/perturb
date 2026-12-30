@@ -412,6 +412,15 @@ In `perturb.dev/v3alpha1` a treatment that ended on an unhandled fault after eve
 - **Numbers.** For `v3alpha1` runs whose treatments crash, `stats.json` reports more `evaluated` and `failed` treatments and fewer `excluded` ones, `comparison.json` and its `paired` section count those treatments on both sides, so an improvement that only lost them to crashes is no longer `improved` and `attrition` no longer warns of them, and the `assurance` of a run or a pool counts them as failures. The HTML report's rate follows.
 - **Readers.** A `v3alpha1` record that declares independent sampling, holds such a treatment and was written before this change states a different `assurance`, so a reader now refuses it. Run the definition again.
 
+### Failures that last in the search (unreleased)
+
+A `perturb.dev/v3alpha1` search places the failures that last and the outages that the definition names ([ADR 0061](adr/0061-failures-that-last-in-the-search.md), [#76](https://github.com/yoichiozaki/perturb/issues/76)). `v1` explorations and every record do not change.
+
+- **Candidates.** A `v3alpha1` definition with an `outage` rule, or with a `fail` or `timeout` rule that has no `invocation` and a `limit` above 1, gets more candidates. They come after the earlier ones at each site, so the earlier candidates keep their numbers, but later candidate numbers, findings and `boundary` counts can move. A candidate's fault may now be `{"operation", "kind", "agent", "start", "limit"}` or `{"kind": "outage", "domain", "start", "limit"}` with `ms` and `until` when the rule has them, and its finding file is a definition with that rule.
+- **Documents.** Each entry of `boundary.calls` now has `ordinal`, after `invocation`, which `spec/explore.schema.json` requires. A `v3alpha1` `explore.json` written before this change has none and is refused; explore again. `exposures` now count treatment rows, which for a rule that names one invocation is the number they counted before.
+- **Comparisons.** `compare-search` takes a later finding of a failure that lasts as `masked` by an earlier finding of the single fail it contains, so a comparison that reported it `new` now passes.
+- **API.** `SearchedCall` gains `ordinal` after `invocation`: a Python field, a C# positional parameter and a TypeScript constructor parameter. Code that constructs one must pass it.
+
 ## Migrating from 0.1.0
 
 1. Old definitions run unchanged. A `v1alpha1` definition executes under v1 with the default 300,000 ms deadline and produces a v1 record. `perturb validate` marks it as legacy.

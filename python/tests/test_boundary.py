@@ -7,7 +7,7 @@ from functools import cache
 from pathlib import Path
 
 import pytest
-from perturb import Check, Experiment, Fault, exploration, explore, run
+from perturb import Check, Experiment, Fault, Injected, exploration, explore, run
 from perturb.cli import _findings
 from perturb.model import V3
 from perturb.reporting import (
@@ -305,6 +305,71 @@ def test_every_trial_s_varied_calls_are_read_back(tmp_path):
     ]
     report_exploration(found, tmp_path)
     assert _read_back(tmp_path / "explore.json").varied == found.varied
+
+
+def _lasting(looks, api_version=V3):
+    """A search of trials that look ``looks(n)`` times and then tell, with
+    failures tolerated, for a definition whose fail on tell lasts."""
+
+    async def quiet(s, name):
+        try:
+            await s.call(name, lambda: asyncio.sleep(0))
+        except Injected:
+            pass
+
+    async def scenario(s):
+        for _ in range(looks(s.number)):
+            await quiet(s, "look")
+        await quiet(s, "tell")
+        return {"count": 0}
+
+    plan = Experiment(
+        "lasting",
+        "probe",
+        "A failing tell is tolerated.",
+        (Fault("tell", "fail", limit=2),),
+        (Check("max", "count", 0),),
+        trials=2,
+        api_version=api_version,
+    )
+    return asyncio.run(
+        explore(
+            plan,
+            scenario,
+            target="probe",
+            operations={"look": "call", "tell": "call"},
+            depth=1,
+        )
+    )
+
+
+def test_a_failure_that_lasts_starts_only_where_every_arm_made_the_call(tmp_path):
+    """#76: tell is the second call of trial 1 and the third of trial 2, so
+    the search lists it without an ordinal and places the failure that lasts
+    only from a call every arm made at the same one."""
+    varied = _lasting(lambda n: n)
+    assert varied.boundary is not None
+    assert [(c.operation, c.invocation, c.ordinal) for c in varied.boundary.calls] == [
+        ("look", 1, 1),
+        ("tell", 1, 0),
+    ]
+    placed = [f for c in varied.candidates for f in c.faults]
+    assert Fault("tell", "fail", agent="agent", invocation=1) in placed
+    assert [f for f in placed if f.invocation is None] == []
+    report_exploration(varied, tmp_path)
+    assert read_exploration(tmp_path / "explore.json").document() == varied.document()
+    # Negative control: when every arm tells second, the failure lasts from
+    # call 2.
+    steady = _lasting(lambda n: 1)
+    assert steady.boundary is not None
+    assert [c.ordinal for c in steady.boundary.calls] == [1, 2]
+    assert [f for c in steady.candidates for f in c.faults if f.invocation is None] == [
+        Fault("tell", "fail", agent="agent", start=2, limit=2)
+    ]
+    # A v1 search places only faults at one call, as before.
+    legacy = _lasting(lambda n: 1, "perturb.dev/v1")
+    assert legacy.candidates
+    assert all(f.invocation for c in legacy.candidates for f in c.faults)
 
 
 def _permits(scope, hypothesis, domains=0):

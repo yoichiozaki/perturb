@@ -24,7 +24,7 @@
             "missed":{"type":"integer","minimum":0,"maximum":100,"description":"Treatments with miss-N or unexposed-N issues, or an unhandled signal before every candidate rule was recorded (and, in v3alpha1, applied)."}
           }},
         "exposures":{"type":"array","minItems":1,"maxItems":16,
-          "description":"v3alpha1 only: one entry per fault, in order, counting the treatments in which that rule's injection was applied, ineffective or unknown. A rule targets one call, so it is injected at most once per treatment; the treatments it is missing from never reached that call.",
+          "description":"v3alpha1 only: one entry per fault, in order, counting the treatments in which that rule applied (one injection applied), stayed unknown (none applied and one stayed unknown) or was ineffective (every injection was). A failure that lasts and an outage can inject in many calls of one treatment, which counts once (#76); the treatments a rule is missing from never injected it.",
           "items":{"type":"object","additionalProperties":false,"required":["applied","ineffective","unknown"],
             "properties":{
               "applied":{"type":"integer","minimum":0,"maximum":100},
@@ -65,12 +65,13 @@
           }}},
         "calls":{"type":"array","items":{
           "type":"object","additionalProperties":false,
-          "required":["after","operation","agent","invocation","capability","committed","concurrent","offers"],
+          "required":["after","operation","agent","invocation","ordinal","capability","committed","concurrent","offers"],
           "description":"A call every arm made after its last injection, where the search placed faults; listed by after, then in the order the first arm made them.",
           "properties":{
             "after":{"type":"integer","minimum":0,"maximum":10000,"description":"The candidate whose treatments made the call, or 0 for the control."},
             "operation":{"$ref":"#/$defs/label"},"agent":{"$ref":"#/$defs/label"},
             "invocation":{"type":"integer","minimum":1,"maximum":256},
+            "ordinal":{"type":"integer","minimum":0,"maximum":256,"description":"The call's number among the arm's calls when every arm made it at the same one, else 0; a failure that lasts or an outage starts only at a call with an ordinal (#76). Readers derive it from the arms' call events."},
             "capability":{"enum":["read","write","call"],"description":"The operation's registered capability."},
             "committed":{"type":"boolean","description":"A write that committed in every arm; only there can response_loss act. Readers derive it from the arms' commit events."},
             "concurrent":{"type":"boolean","description":"Made inside a gather with another member in every arm; only there can defer act. Readers derive it from the arms' gather fields."},
@@ -86,7 +87,7 @@
         "exposed":{"type":"integer","minimum":0,"maximum":10000,"description":"Candidates with a treatment in which every rule applied."},
         "omitted":{"type":"object","additionalProperties":false,"required":["incompatible","superset","varied","alone","budget","stopped","size"],
           "properties":{
-            "incompatible":{"type":"integer","minimum":0,"description":"Fault sets that place an effect on a matching call where it cannot act: defer outside a gather, replace off a read, response_loss on a write that did not commit, a kind the adapter did not offer."},
+            "incompatible":{"type":"integer","minimum":0,"description":"Fault sets that place an effect on a matching call where it cannot act: defer outside a gather, replace off a read, response_loss on a write that did not commit, a kind the adapter did not offer, a failure that lasts or an outage on a call the arms made at different ordinals."},
             "superset":{"type":"integer","minimum":0,"description":"Eligible sets skipped because they contain a finding."},
             "varied":{"type":"integer","minimum":0,"description":"Calls only some arms made; the same as the length of varied."},
             "alone":{"type":"integer","minimum":0,"description":"Fault sets that would add a fault on an operation of boundary.alone to a candidate that passed; the sets that would extend a candidate holding one are not counted, as those past the depth are not."},
@@ -154,7 +155,8 @@
     "obligationRow":{"properties":{"decisions":{"items":{"$ref":"run.schema.json#/$defs/obligation"}}}},
     "label":{"type":"string","pattern":"^[A-Za-z][A-Za-z0-9_.-]{0,63}(?!\\n)$"},
     "verdict":{"enum":["passed","violation","incomplete"]},
-    "fault":{
+    "fault":{"oneOf":[{"$ref":"#/$defs/exact"},{"$ref":"#/$defs/lasting"},{"$ref":"#/$defs/outage"}]},
+    "exact":{
       "type":"object","additionalProperties":false,"required":["operation","kind","agent","invocation"],
       "description":"An exact fault: its effect at one call, the invocation-th of operation by agent. Unlisted fields take their definition defaults.",
       "properties":{
@@ -167,6 +169,26 @@
         {"if":{"properties":{"kind":{"const":"delay"}}},"then":{"required":["ms"]},"else":{"not":{"required":["ms"]}}},
         {"if":{"properties":{"kind":{"const":"replace"}}},"then":{"required":["value"]},"else":{"not":{"required":["value"]}}}
       ]
+    },
+    "lasting":{
+      "type":"object","additionalProperties":false,"required":["operation","kind","agent","start","limit"],
+      "description":"v3alpha1 only: a failure that lasts, placed where the definition names a fail or timeout rule with a limit above 1 (#76). It fails up to limit calls of operation by agent from the arm's call start on; start is the ordinal of the call where the search placed it. Unlisted fields take their definition defaults.",
+      "properties":{
+        "operation":{"$ref":"#/$defs/label"},"kind":{"enum":["fail","timeout"]},"agent":{"$ref":"#/$defs/label"},
+        "start":{"type":"integer","minimum":1,"maximum":256},
+        "limit":{"type":"integer","minimum":2,"maximum":256}
+      }
+    },
+    "outage":{
+      "type":"object","additionalProperties":false,"required":["kind","domain","start","limit"],
+      "description":"v3alpha1 only: an outage the definition names, placed from the arm's call start, the ordinal of a call into its domain, with the rule's limit, ms and until (#76). Unlisted fields take their definition defaults.",
+      "properties":{
+        "kind":{"const":"outage"},"domain":{"$ref":"#/$defs/label"},
+        "start":{"type":"integer","minimum":1,"maximum":256},
+        "limit":{"type":"integer","minimum":1,"maximum":256},
+        "ms":{"type":"integer","minimum":1,"maximum":86400000},
+        "until":{"$ref":"#/$defs/label"}
+      }
     }
   }
 }

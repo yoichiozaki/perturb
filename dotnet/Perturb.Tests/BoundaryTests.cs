@@ -330,6 +330,62 @@ public sealed class BoundaryTests
         }
     }
 
+    // A search of trials that look looks(n) times and then tell, with failures tolerated, for a definition whose fail
+    // on tell lasts.
+    private static Task<Exploration> Lasting(Func<int, int> looks, string version = "perturb.dev/v3alpha1")
+    {
+        var registry = new ScenarioRegistry();
+        registry.Register("probe",
+            new Dictionary<string, OperationKind> { ["look"] = OperationKind.Call, ["tell"] = OperationKind.Call },
+            _ => new Body(async trial =>
+            {
+                for (int i = 0; i < looks(trial.Number); i++) await Quiet(trial, "look");
+                await Quiet(trial, "tell");
+                return new Dictionary<string, int> { ["count"] = 0 };
+            }));
+        var runner = new Runner(registry);
+        var plan = runner.Parse($$"""
+            {"apiVersion":"{{version}}","name":"lasting","target":"probe","trials":2,"seed":0,
+             "hypothesis":"A failing tell is tolerated.",
+             "faults":[{"operation":"tell","kind":"fail","limit":2}],"checks":[{"kind":"max","metric":"count","limit":0}]}
+            """);
+        return runner.ExploreAsync(plan, depth: 1);
+
+        static async Task Quiet(Trial trial, string name)
+        {
+            try
+            {
+                await trial.CallAsync(name, _ => Task.FromResult(0));
+            }
+            catch (InjectedFault)
+            {
+            }
+        }
+    }
+
+    [Fact]
+    public async Task AFailureThatLastsStartsOnlyWhereEveryArmMadeTheCall()
+    {
+        // #76: tell is the second call of trial 1 and the third of trial 2, so the search lists it without an ordinal
+        // and places the failure that lasts only from a call every arm made at the same one.
+        var varied = await Lasting(n => n);
+        Assert.Equal([("look", 1, 1), ("tell", 1, 0)],
+            varied.Boundary!.Calls.Select(c => (c.Operation, c.Invocation, c.Ordinal)));
+        var placed = varied.Candidates.SelectMany(c => c.Faults).ToList();
+        Assert.Contains(new Fault("tell", "fail", "agent", Invocation: 1), placed);
+        Assert.DoesNotContain(placed, f => f.Invocation is null);
+        Assert.Equal(varied.ToJson(), Exploration.Parse(Encoding.UTF8.GetBytes(varied.ToJson())).ToJson());
+        // Negative control: when every arm tells second, the failure lasts from call 2.
+        var steady = await Lasting(_ => 1);
+        Assert.Equal([1, 2], steady.Boundary!.Calls.Select(c => c.Ordinal));
+        Assert.Equal([new Fault("tell", "fail", "agent", Start: 2, Limit: 2)],
+            steady.Candidates.SelectMany(c => c.Faults).Where(f => f.Invocation is null));
+        // A v1 search places only faults at one call, as before.
+        var legacy = await Lasting(_ => 1, "perturb.dev/v1");
+        Assert.NotEmpty(legacy.Candidates);
+        Assert.All(legacy.Candidates.SelectMany(c => c.Faults), f => Assert.NotNull(f.Invocation));
+    }
+
     [Fact]
     public async Task AFindingPast64KiBIndentedIsWrittenCompact()
     {

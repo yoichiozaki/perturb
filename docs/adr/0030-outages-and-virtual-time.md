@@ -91,7 +91,9 @@ fit in a test, and a 1 ms delay cost about 13 ms of OS wait
 - `replay` prints `at T`; `--dry-run` states each outage and that virtual time
   applies; `explain` names a missed outage's domain.
 - Exploration places no outage and keeps the declared domains in what it
-  derives, so its candidates run in virtual time.
+  derives, so its candidates run in virtual time. (Since
+  [ADR 0061](0061-failures-that-last-in-the-search.md) a `v3alpha1` search
+  places each outage rule from each call into its domain.)
 - The reference interpreter of ADR 0029 does not cover outages or virtual
   time; the conformance vectors and both readers do.
 

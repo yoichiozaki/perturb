@@ -24,8 +24,8 @@ public sealed partial record Exploration
 
     internal sealed record ExtensionDocument(int After, IReadOnlyList<Run.Row> Rows);
 
-    internal sealed record CallDocument(int After, string Operation, string Agent, int Invocation, string Capability,
-        bool Committed, bool Concurrent, string[] Offers);
+    internal sealed record CallDocument(int After, string Operation, string Agent, int Invocation, int Ordinal,
+        string Capability, bool Committed, bool Concurrent, string[] Offers);
 
     internal sealed record OmittedDocument(int Incompatible, int Superset, int Varied, int Alone, int Budget, int Stopped,
         int Size);
@@ -119,7 +119,7 @@ public sealed partial record Exploration
 
         bool Extends(int n) => n == 0 ? control == "passed"
             : n <= candidates.Length && candidates[n - 1].Verdict == "passed" && candidates[n - 1].Faults.Count < doc.Depth
-                && !candidates[n - 1].Faults.Any(f => single.Contains(f.Operation));
+                && !candidates[n - 1].Faults.Any(f => Runner.Lone(f, plan, single));
 
         if (doc.Boundary.Extended.Length > doc.Budget) throw new FormatException("More extensions than the budget.");
         var extended = doc.Boundary.Extended
@@ -164,10 +164,10 @@ public sealed partial record Exploration
             foreach (var c in listedSites) offers.TryAdd((c.Operation, c.Agent, c.Invocation), c.Offers);
             var (every, some) = Runner.Sites([.. rows.Select(r => new Runner.Arm(r, Shown(r, offers)))],
                 registered.Operations);
-            if (!every.Select(s => SiteKey(n, s.Operation, s.Agent, s.Invocation, s.Capability, s.Committed,
+            if (!every.Select(s => SiteKey(n, s.Operation, s.Agent, s.Invocation, s.Ordinal, s.Capability, s.Committed,
                     s.Concurrent, s.Offers.Order(StringComparer.Ordinal)))
-                .SequenceEqual(listedSites.Select(c => SiteKey(c.After, c.Operation, c.Agent, c.Invocation, c.Capability,
-                    c.Committed, c.Concurrent, c.Offers)))
+                .SequenceEqual(listedSites.Select(c => SiteKey(c.After, c.Operation, c.Agent, c.Invocation, c.Ordinal,
+                    c.Capability, c.Committed, c.Concurrent, c.Offers)))
                 || !some.Select(s => new VariedCall(n, s.Site.Operation, s.Site.Agent, s.Site.Invocation, s.Trials))
                     .SequenceEqual(others.GetValueOrDefault(n, [])))
                 throw new FormatException(n == 0 ? "The calls listed after the control must be the ones it made."
@@ -179,7 +179,7 @@ public sealed partial record Exploration
         {
             if (sites.TryGetValue(n, out var listedSites))
                 search.Add(prefix, [.. listedSites.Select(c => new Runner.Site(c.Operation, c.Agent, c.Invocation,
-                    c.Capability, c.Committed, c.Concurrent, c.Offers.ToHashSet(StringComparer.Ordinal)))]);
+                    c.Capability, c.Committed, c.Concurrent, c.Offers.ToHashSet(StringComparer.Ordinal), c.Ordinal))]);
         }
         if (doc.Control == "passed") Frontier(0, []);
         int ran = 0, pending = 0;
@@ -237,9 +237,9 @@ public sealed partial record Exploration
         return facts;
     }
 
-    private static string SiteKey(int after, string operation, string agent, int invocation, OperationKind capability,
-        bool committed, bool concurrent, IEnumerable<string> offers) =>
-        $"{after} {operation} {agent} {invocation} {capability} {committed} {concurrent} {string.Join(' ', offers)}";
+    private static string SiteKey(int after, string operation, string agent, int invocation, int ordinal,
+        OperationKind capability, bool committed, bool concurrent, IEnumerable<string> offers) =>
+        $"{after} {operation} {agent} {invocation} {ordinal} {capability} {committed} {concurrent} {string.Join(' ', offers)}";
 
     private static Extension ReadExtension(ExtensionDocument? x, Document doc, Experiment plan, Candidate[] candidates,
         HashSet<string> custom, Func<int, bool> extends, Registered registered)
@@ -336,15 +336,17 @@ public sealed partial record Exploration
                 || Runner.Exposed(treated, size) != c.Exposed)))
             throw new FormatException("A candidate's counts and issues must be the ones its arms show.");
         foreach (var row in treated)
+        {
+            var exposures = Runner.ShownExposures(row);
             for (int rule = 1; rule <= size; rule++)
             {
                 var x = c.Exposures[rule - 1];
-                var injected = row.Events.Where(e => e.Kind == "inject" && e.Rule == rule).ToArray();
-                if (injected.Count(e => e.Exposure == "applied") > x.Applied
-                    || injected.Count(e => e.Exposure == "ineffective") > x.Ineffective
-                    || injected.Count(e => e.Exposure == "unknown") > x.Unknown)
+                string? exposure = exposures.GetValueOrDefault(rule);
+                if ((exposure == "applied" && x.Applied < 1) || (exposure == "ineffective" && x.Ineffective < 1)
+                    || (exposure == "unknown" && x.Unknown < 1))
                     throw new FormatException("A candidate's exposures must cover its evidence.");
             }
+        }
         if (Runner.Exposed(treated, size) > c.Exposed)
             throw new FormatException("A candidate's exposures must cover its evidence.");
         return new Candidate(faults, c.Verdict, Array.AsReadOnly(c.Issues), evidence, t)
@@ -374,9 +376,10 @@ public sealed partial record Exploration
         if (!registered.Operations.TryGetValue(operation, out var stated) || stated != capability)
             throw new FormatException("A listed call has its operation's registered capability.");
         if (c.Committed && capability != OperationKind.Write) throw new FormatException("Only a write commits.");
-        if (c.After is < 0 or > MaxBudget || c.Invocation < 1 || c.Invocation > plan.MaxCalls)
+        if (c.After is < 0 or > MaxBudget || c.Invocation < 1 || c.Invocation > plan.MaxCalls
+            || c.Ordinal < 0 || c.Ordinal > plan.MaxCalls)
             throw new FormatException("Invalid searched call.");
         return new SearchedCall(c.After, operation, Experiment.ValidateLabel(c.Agent),
-            c.Invocation, capability, c.Committed, c.Concurrent, Array.AsReadOnly(c.Offers));
+            c.Invocation, c.Ordinal, capability, c.Committed, c.Concurrent, Array.AsReadOnly(c.Offers));
     }
 }

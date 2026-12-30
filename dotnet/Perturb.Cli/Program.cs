@@ -421,8 +421,7 @@ namespace Perturb.Cli
             }
         }
 
-        private static string FaultText(Fault f) =>
-            $"{f.Kind}{(f.Ms is { } ms ? $" {ms} ms" : f.Value is { } value ? $" {value}" : "")} on {f.Operation} #{f.Invocation} by {f.Agent}";
+        private static string FaultText(Fault f) => Exploration.Describe(f);
 
         // The line Python's print of json.dumps writes, so that the three command lines print the same (ADR 0046).
         private static string Spaced(string json) => PythonJson.Write(json, PythonJson.Layout.Spaced);

@@ -20,7 +20,7 @@ import {
   exploreSemantic,
   runSemantic,
 } from "./envelope.js";
-import { explore, type Candidate, type Exploration } from "./exploration.js";
+import { exact, explore, type Candidate, type Exploration } from "./exploration.js";
 import {
   Experiment,
   LEGACY,
@@ -45,6 +45,7 @@ import {
   comparisonJson,
   explain,
   exitCode,
+  named,
   pool,
   pythonJson,
   report,
@@ -504,8 +505,7 @@ function definitions(path: string): string[] {
 }
 
 function faultText(f: Fault): string {
-  const effect = f.ms ? ` ${f.ms} ms` : f.value ? ` ${f.value}` : "";
-  return `${f.kind}${effect} on ${f.operation} #${f.invocation} by ${f.agent}`;
+  return named(exact(f));
 }
 
 /** The exploration in a few lines: its verdict, then each finding's faults. */

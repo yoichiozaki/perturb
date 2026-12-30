@@ -15,6 +15,7 @@ import {
   Experiment,
   Exploration,
   Fault,
+  Injected,
   Registered,
   Treatments,
   VariedCall,
@@ -27,6 +28,7 @@ import {
   searchLines,
   type SearchChange,
 } from "../src/index.js";
+import { exact } from "../src/exploration.js";
 import { ROOT } from "./support.js";
 
 const GATE = join(ROOT, "experiments/explore/refund-gate.json");
@@ -553,4 +555,88 @@ test("an exploration JUnit errs when the search cannot vouch", async () => {
     assert.equal(failures !== "0", e.verdict === "violation", e.verdict);
     assert.equal(errors !== "0", e.verdict === "incomplete", e.verdict);
   }
+});
+
+/**
+ * A search of an agent that looks looks times, then tells, and tells again up
+ * to retries times while telling fails, or shaken times once a look failed,
+ * for a definition whose fail on tell lasts two calls.
+ */
+function told(looks: number, retries: number, shaken = retries): Promise<Exploration> {
+  const design = Experiment.parse({
+    apiVersion: "perturb.dev/v3alpha1",
+    name: "told",
+    target: "probe",
+    hypothesis: "A failed tell is told again.",
+    trials: 1,
+    seed: 0,
+    faults: [
+      { operation: "look", kind: "fail" },
+      { operation: "tell", kind: "fail", limit: 2 },
+    ],
+    checks: [{ kind: "min", metric: "told", limit: 1 }],
+  });
+  const attempt = async (work: () => Promise<unknown>): Promise<boolean> => {
+    try {
+      await work();
+      return true;
+    } catch (error) {
+      if (!(error instanceof Injected)) throw error;
+      return false;
+    }
+  };
+  return explore(
+    design,
+    async (s) => {
+      let tries = retries;
+      for (let i = 0; i < looks; i += 1) {
+        if (!(await attempt(() => s.call("look", async () => undefined)))) tries = shaken;
+      }
+      for (let i = 0; i <= tries; i += 1) {
+        if (await attempt(() => s.call("tell", async () => undefined))) return { told: 1 };
+      }
+      return { told: 0 };
+    },
+    { target: "probe", operations: { look: "call", tell: "call" } },
+  );
+}
+
+test("a failure that lasts is masked by the fail it contains", async () => {
+  // #76: the agent that never tells again fails the fail at its tell, so its
+  // search skips the failure that lasts from that call; the agent that tells
+  // again passes that fail and fails the failure that lasts, which the
+  // comparison takes as masked, not new.
+  const lasting = [new Fault("tell", "fail", "agent", null, null, 10000, 1, 256, 2)];
+  const change = compareSearches(await told(0, 0), await told(0, 1));
+  const masked = change.masked.filter((m) => JSON.stringify(m.faults) === JSON.stringify(lasting.map(exact)));
+  assert.equal(masked.length, 1);
+  assert.deepEqual(masked[0]?.by, [1]);
+  assert.deepEqual(change.new, []);
+  assert.equal(change.verdict, "passed");
+  // Negative control: an earlier agent that looked first listed its tell at
+  // call 2, so it never skipped a failure that lasts from call 1.
+  const moved = compareSearches(await told(1, 0), await told(0, 1));
+  assert.deepEqual(
+    moved.new.map((m) => m.faults),
+    [lasting.map(exact)],
+  );
+  assert.equal(moved.verdict, "violation");
+});
+
+test("a failure that lasts after a fault is masked by the fail it contains", async () => {
+  // #76: after a failed look the earlier agent never tells again, so its
+  // search finds the fail at its tell there and skips the failure that lasts
+  // from that call; the later agent tells once more and fails only the failure
+  // that lasts, found after the same look.
+  const change = compareSearches(await told(1, 2, 0), await told(1, 2, 1));
+  const lasting = exact(new Fault("tell", "fail", "agent", null, null, 10000, 2, 256, 2));
+  assert.deepEqual(
+    change.masked.map((m) => [m.faults, m.by]),
+    [
+      [[exact(new Fault("look", "fail", "agent", null, 1)), lasting], [1]],
+      [[exact(new Fault("look", "timeout", "agent", null, 1)), lasting], [3]],
+    ],
+  );
+  assert.deepEqual(change.new, []);
+  assert.equal(change.verdict, "passed");
 });

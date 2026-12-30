@@ -42,7 +42,7 @@ import {
   ValidationError,
   type Check,
   type Experiment,
-  type Fault,
+  Fault,
   type JsonObject,
   type Layout,
 } from "./model.js";
@@ -1145,7 +1145,11 @@ function side(e: Exploration): SearchSide {
 }
 
 function faultKeys(faults: readonly Fault[]): Set<string> {
-  return new Set(faults.map((f) => JSON.stringify([f.operation, f.kind, f.agent, f.invocation, f.ms, f.value])));
+  return new Set(
+    faults.map((f) =>
+      JSON.stringify([f.operation, f.kind, f.agent, f.invocation, f.ms, f.value, f.start, f.limit, f.domain, f.until]),
+    ),
+  );
 }
 
 function faultSet(faults: readonly Fault[]): string {
@@ -1172,9 +1176,11 @@ function plural(n: number, one: string, many: string): string {
  * persisting when it breaks no check the earlier finding did not, and new
  * otherwise. One whose set before did not run is masked when the set
  * contains earlier findings (by): the earlier search skipped it as their
- * superset. It is unsearched when before could not cover it: the set has more
- * faults than its depth or a kind it did not register, a budget or a stop
- * ended it, or one of its incomplete candidates is the set or a part of it.
+ * superset. A failure that lasts from a call contains the fail at the call
+ * before listed at that ordinal after the same faults (#76). It is unsearched
+ * when before could not cover it: the set has more faults than its depth or a
+ * kind it did not register, a budget or a stop ended it, or one of its
+ * incomplete candidates is the set or a part of it.
  * Any other finding of after is new. A finding of before is fixed when after
  * ran its fault set and passed, and unresolved when after left it incomplete
  * or ineffective or did not run it. A call that before placed faults on after
@@ -1215,6 +1221,26 @@ export function compareSearches(before: Exploration, after: Exploration): Search
   const stalledBefore = before.candidates.filter((c) => c.verdict === "incomplete").map((c) => faultKeys(c.faults));
   const registered = new Set(before.registered?.kinds.keys() ?? []);
   const unregistered = new Set([...(after.registered?.kinds.keys() ?? [])].filter((k) => !registered.has(k)));
+  const numbers = new Map<string, number>();
+  before.candidates.forEach((c, n) => {
+    if (!numbers.has(faultSet(c.faults))) numbers.set(faultSet(c.faults), n + 1);
+  });
+  const listed = before.boundary?.calls ?? [];
+  // The set with the fail each failure that lasts in it contains, where the
+  // earlier search listed the call it starts from.
+  const covered = (c: Candidate): Set<string> => {
+    const held = faultKeys(c.faults);
+    c.faults.forEach((f, i) => {
+      if (f.kind === "outage" || f.invocation !== null) return;
+      const from = i === 0 ? 0 : numbers.get(faultSet(c.faults.slice(0, i)));
+      for (const s of listed) {
+        if (s.after === from && s.operation === f.operation && s.agent === f.agent && s.ordinal === f.start) {
+          for (const key of faultKeys([new Fault(f.operation, f.kind, f.agent, null, s.invocation)])) held.add(key);
+        }
+      }
+    });
+    return held;
+  };
   const uncovered = (set: ReadonlySet<string>, c: Candidate): boolean =>
     c.faults.length > before.depth ||
     !before.complete ||
@@ -1238,7 +1264,8 @@ export function compareSearches(before: Exploration, after: Exploration): Search
         (subset(broken(c), broken(first)) ? persisting : fresh).push(change(i + 1, c, status, "violation"));
         return;
       }
-      const by = first === undefined ? found.filter((f) => subset(f.set, set)).map((f) => f.number) : [];
+      const held = covered(c);
+      const by = first === undefined ? found.filter((f) => subset(f.set, held)).map((f) => f.number) : [];
       if (by.length > 0) {
         const hiddenBy = new Set(found.filter((f) => by.includes(f.number)).flatMap((f) => [...broken(f.candidate)]));
         if (!subset(broken(c), hiddenBy)) hidden += 1;
@@ -1343,16 +1370,33 @@ function stated(registered: Registered | null): Registered {
   return registered ?? new Registered(new Map(), new Map());
 }
 
+/**
+ * A candidate's fault as the command lines print it: an outage of a domain or
+ * a failure that lasts from a call (#76), or an effect at one.
+ */
+export function named(f: JsonObject): string {
+  const limit = (f["limit"] ?? 256) !== 256 ? `, at most ${String(f["limit"])} calls` : "";
+  if (f["kind"] === "outage") {
+    return (
+      `outage of ${String(f["domain"])} from call ${String(f["start"])}` +
+      ("ms" in f ? ` for ${String(f["ms"])} ms` : "") +
+      ("until" in f ? ` until ${String(f["until"])}` : "") +
+      limit
+    );
+  }
+  if (!("invocation" in f)) {
+    return `${String(f["kind"])} on ${String(f["operation"])} from call ${String(f["start"])} by ${String(f["agent"])}${limit}`;
+  }
+  return (
+    String(f["kind"]) +
+    ("ms" in f ? ` ${String(f["ms"])} ms` : "value" in f ? ` ${String(f["value"])}` : "") +
+    ` on ${String(f["operation"])} #${String(f["invocation"])} by ${String(f["agent"])}`
+  );
+}
+
 /** Exact faults as the command lines print them. */
 function trigger(faults: readonly JsonObject[]): string {
-  return faults
-    .map(
-      (f) =>
-        String(f["kind"]) +
-        ("ms" in f ? ` ${String(f["ms"])} ms` : "value" in f ? ` ${String(f["value"])}` : "") +
-        ` on ${String(f["operation"])} #${String(f["invocation"])} by ${String(f["agent"])}`,
-    )
-    .join(" then ");
+  return faults.map(named).join(" then ");
 }
 
 function by(c: SearchChange): string {

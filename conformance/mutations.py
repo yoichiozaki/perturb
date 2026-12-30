@@ -387,8 +387,71 @@ def check():
         # explore.json credits each exposure to the rule that had it.
         (
             "exploration.py",
-            "counts[e.rule - 1][e.exposure] += 1",
-            "counts[0][e.exposure] += 1",
+            "counts[rule - 1][exposure] += 1",
+            "counts[0][exposure] += 1",
+        ),
+        # A v3alpha1 search places the definition's outage from each call into
+        # its domain and a fail or timeout with a limit above 1 as a failure
+        # that lasts from each call of its operation, only from a call every
+        # arm made at the same ordinal; that failure contains the fail at its
+        # call. A treatment counts once per rule in the exposures, which a
+        # reader checks per treatment, and a reader replays the listed
+        # ordinals (#76).
+        (
+            "exploration.py",
+            '        if f.kind == "outage":\n            members = next(',
+            '        if f.kind == "outage-":\n            members = next(',
+        ),
+        (
+            "exploration.py",
+            'elif f.kind in ("fail", "timeout") and f.limit > 1 and f.invocation is None:',
+            'elif f.kind in ("fail", "timeout") and f.limit > 256 and f.invocation is None:',
+        ),
+        (
+            "exploration.py",
+            "    if plan.api_version != V3:\n        return effects\n",
+            "",
+        ),
+        (
+            "exploration.py",
+            "                            if e.lasts\n",
+            "                            if e.lasts and e.limit < 0\n",
+        ),
+        (
+            "exploration.py",
+            "            for rule, exposure in _shown_exposures(row).items():\n",
+            "            for rule, exposure in ((e.rule, e.exposure) for e in row.events"
+            ' if e.kind == "inject" and e.exposure is not None):\n',
+        ),
+        (
+            "exploration.py",
+            "min(ordinals[key]) if len(ordinals[key]) == 1 else 0,",
+            "min(ordinals[key]),",
+        ),
+        (
+            "exploration.py",
+            "            return site.ordinal > 0\n",
+            "            return site.ordinal > 1\n",
+        ),
+        (
+            "exploration.py",
+            "            return not self.members.isdisjoint(alone)\n",
+            "            return site.operation in alone\n",
+        ),
+        (
+            "exploration.py",
+            "d.name == fault.domain and not set(d.operations).isdisjoint(alone)",
+            "d.name == fault.domain and set(d.operations).isdisjoint(alone)",
+        ),
+        (
+            "reporting.py",
+            "int(shown_exposures.get(n) == kind)",
+            'sum(e.kind == "inject" and e.rule == n and e.exposure == kind for e in row.events)',
+        ),
+        (
+            "reporting.py",
+            "                        frozenset(c.offers),\n                        c.ordinal,\n",
+            "                        frozenset(c.offers),\n                        0,\n",
         ),
         # A search reports the eligible sets it left unrun, and a reader checks
         # every frontier's calls against evidence, the control's included.
@@ -470,18 +533,18 @@ def check():
         # ones, each once, in ordinal order (ADR 0054, #72).
         (
             "exploration.py",
-            "and not any(f.operation in lone for f in faults)",
-            "and not any(f.operation in lone and f.invocation < 0 for f in faults)",
+            "and not any(_lone(f, plan, lone) for f in faults)",
+            "and not any(_lone(f, plan, lone) and f.chance < 0 for f in faults)",
         ),
         (
             "exploration.py",
-            "elif prefix and site.operation in self._alone:",
-            "elif prefix and site.operation in self._alone and site.invocation < 0:",
+            "elif prefix and e.lone(site, self._alone):",
+            "elif prefix and e.lone(site, self._alone) and site.invocation < 0:",
         ),
         (
             "reporting.py",
-            "and not any(f.operation in alone for f in candidates[n - 1].faults)",
-            "and not any(f.operation in alone and f.invocation < 0 for f in candidates[n - 1].faults)",
+            "and not any(_lone(f, plan, alone) for f in candidates[n - 1].faults)",
+            "and not any(_lone(f, plan, alone) and f.chance < 0 for f in candidates[n - 1].faults)",
         ),
         (
             "reporting.py",
@@ -924,8 +987,8 @@ def check():
         ),
         (
             "reporting.py",
-            "(f.operation, f.kind, f.agent, f.invocation, f.ms, f.value) for f in faults",
-            "(f.operation, f.agent, f.invocation, f.ms, f.value) for f in faults",
+            "            f.operation,\n            f.kind,\n            f.agent,\n            f.invocation,\n",
+            "            f.operation,\n            f.agent,\n            f.invocation,\n",
         ),
         ("reporting.py", "if design(before) != design(after):", "if False:"),
         (
@@ -1069,13 +1132,26 @@ def check():
         ),
         (
             "reporting.py",
-            "by = [m for m, part, _ in found if part <= key] if first is None else []",
-            "by = [m for m, part, _ in found if part >= key] if first is None else []",
+            "by = [m for m, part, _ in found if part <= held] if first is None else []",
+            "by = [m for m, part, _ in found if part >= held] if first is None else []",
         ),
         (
             "reporting.py",
             "hidden += not _broken(c) <= broken",
             "hidden += not broken",
+        ),
+        # A failure that lasts contains the fail the earlier search listed at
+        # its ordinal after the same faults (#76).
+        ("reporting.py", "held = covered(c)", "held = key"),
+        (
+            "reporting.py",
+            "== (after, f.operation, f.agent, f.start)",
+            "== (after, f.operation, f.agent, s.ordinal)",
+        ),
+        (
+            "reporting.py",
+            "numbers.get(_fault_set(c.faults[:i]))",
+            "numbers.get(_fault_set(c.faults[: i + 1]))",
         ),
         (
             "reporting.py",
@@ -2793,8 +2869,68 @@ def check_dotnet():
         ),
         (
             "Exploration.cs",
-            "counts[e.Rule - 1, exposure switch",
+            "counts[rule - 1, exposure switch",
             "counts[0, exposure switch",
+        ),
+        # A v3alpha1 search places the definition's outage from each call into its domain and a fail or timeout
+        # with a limit above 1 as a failure that lasts from each call of its operation, only from a call every arm
+        # made at the same ordinal; that failure contains the fail at its call. A treatment counts once per rule in
+        # the exposures, which a reader checks per treatment, and a reader replays the listed ordinals (#76).
+        (
+            "Exploration.cs",
+            '            if (f.Kind == "outage")\n                effects.Add(new Effect("outage"',
+            '            if (f.Kind == "outage-")\n                effects.Add(new Effect("outage"',
+        ),
+        (
+            "Exploration.cs",
+            'else if (f.Kind is "fail" or "timeout" && f.Limit > 1 && f.Invocation is null)',
+            'else if (f.Kind is "fail" or "timeout" && f.Limit > 256 && f.Invocation is null)',
+        ),
+        (
+            "Exploration.cs",
+            "        if (experiment.ApiVersion != Experiment.V3) return effects;\n",
+            "",
+        ),
+        (
+            "Exploration.cs",
+            "                            if (effect.Lasts)\n",
+            "                            if (effect.Lasts && effect.Limit < 0)\n",
+        ),
+        (
+            "Exploration.cs",
+            "            foreach (var (rule, exposure) in ShownExposures(row))\n",
+            "            foreach (var (rule, exposure) in row.Events\n"
+            '                .Where(e => e.Kind == "inject" && e.Exposure is not null).Select(e => (e.Rule, e.Exposure!)))\n',
+        ),
+        (
+            "ExplorationReader.cs",
+            '(exposure == "applied" && x.Applied < 1)',
+            '(row.Events.Count(e => e.Kind == "inject" && e.Rule == rule && e.Exposure == "applied") > x.Applied)',
+        ),
+        (
+            "Exploration.cs",
+            "ordinals[key].Count == 1 ? ordinals[key].Single() : 0);",
+            "ordinals[key].Min());",
+        ),
+        (
+            "Exploration.cs",
+            "Lasts || Domain is not null ? site.Ordinal > 0",
+            "Lasts || Domain is not null ? site.Ordinal > 1",
+        ),
+        (
+            "Exploration.cs",
+            "Domain is not null ? Members!.Overlaps(alone) : alone.Contains(site.Operation);",
+            "Domain is not null ? alone.Contains(site.Operation) : alone.Contains(site.Operation);",
+        ),
+        (
+            "Exploration.cs",
+            "? experiment.Domains.Any(d => d.Name == fault.Domain && d.Operations.Any(alone.Contains))",
+            "? experiment.Domains.Any(d => d.Name == fault.Domain && !d.Operations.Any(alone.Contains))",
+        ),
+        (
+            "ExplorationReader.cs",
+            "c.Offers.ToHashSet(StringComparer.Ordinal), c.Ordinal))]);",
+            "c.Offers.ToHashSet(StringComparer.Ordinal), 0))]);",
         ),
         (
             "Exploration.cs",
@@ -2880,18 +3016,18 @@ def check_dotnet():
         # operations, which must be registered ones, each once, in ordinal order (ADR 0054, #72).
         (
             "Exploration.cs",
-            "&& !faults.Any(f => single.Contains(f.Operation));",
-            "&& !faults.Any(f => single.Contains(f.Operation) && f.Invocation < 0);",
+            "&& !faults.Any(f => Lone(f, experiment, single));",
+            "&& !faults.Any(f => Lone(f, experiment, single) && f.Chance < 0);",
         ),
         (
             "Exploration.cs",
-            "else if (frontier.Prefix.Length > 0 && alone.Contains(site.Operation))",
-            "else if (frontier.Prefix.Length > 0 && alone.Contains(site.Operation) && site.Invocation < 0)",
+            "else if (frontier.Prefix.Length > 0 && effect.Lone(site, alone))",
+            "else if (frontier.Prefix.Length > 0 && effect.Lone(site, alone) && site.Invocation < 0)",
         ),
         (
             "ExplorationReader.cs",
-            "&& !candidates[n - 1].Faults.Any(f => single.Contains(f.Operation));",
-            "&& !candidates[n - 1].Faults.Any(f => single.Contains(f.Operation) && f.Invocation < 0);",
+            "&& !candidates[n - 1].Faults.Any(f => Runner.Lone(f, plan, single));",
+            "&& !candidates[n - 1].Faults.Any(f => Runner.Lone(f, plan, single) && f.Chance < 0);",
         ),
         (
             "ExplorationReader.cs",
@@ -3831,14 +3967,21 @@ def check_dotnet():
         ),
         (
             "SearchComparison.cs",
-            "found.Where(f => f.Set.IsSubsetOf(set))",
-            "found.Where(f => f.Set.IsSupersetOf(set))",
+            "found.Where(f => f.Set.IsSubsetOf(held))",
+            "found.Where(f => f.Set.IsSupersetOf(held))",
         ),
         (
             "SearchComparison.cs",
             "if (!Broken(c).IsSubsetOf(broken)) ++hidden;",
             "if (broken.Count < 0) ++hidden;",
         ),
+        (
+            "SearchComparison.cs",
+            "            return held;\n",
+            "            return Set(c.Faults);\n",
+        ),
+        ("SearchComparison.cs", " && s.Ordinal == f.Start)", ")"),
+        ("SearchComparison.cs", "Key(c.Faults.Take(i))", "Key(c.Faults.Take(i + 1))"),
         (
             "SearchComparison.cs",
             "found.Where(f => by.Contains(f.Number))",
@@ -5134,18 +5277,18 @@ TYPESCRIPT = [
     # once, in ordinal order (ADR 0054, #72).
     (
         "exploration.ts",
-        "&& !faults.some((f) => single.has(f.operation));",
-        "&& !faults.some((f) => single.has(f.operation) && (f.invocation ?? 0) < 0);",
+        "!faults.some((f) => triedAlone(f, plan, single));",
+        "!faults.some((f) => triedAlone(f, plan, single) && f.chance < 0);",
     ),
     (
         "exploration.ts",
-        "else if (prefix.length > 0 && this.alone.has(site.operation))",
-        "else if (prefix.length > 0 && this.alone.has(site.operation) && site.invocation < 0)",
+        "else if (prefix.length > 0 && e.lone(site, this.alone))",
+        "else if (prefix.length > 0 && e.lone(site, this.alone) && site.invocation < 0)",
     ),
     (
         "reader.ts",
-        "!candidate.faults.some((f) => single.has(f.operation))",
-        "!candidate.faults.some((f) => single.has(f.operation) && (f.invocation ?? 0) < 0)",
+        "!candidate.faults.some((f) => triedAlone(f, plan, single))",
+        "!candidate.faults.some((f) => triedAlone(f, plan, single) && f.chance < 0)",
     ),
     (
         "reader.ts",
@@ -5364,8 +5507,68 @@ TYPESCRIPT = [
     # reports the eligible sets it left unrun.
     (
         "exploration.ts",
-        "const count = counts[e.rule - 1] as Record<string, number>;",
-        "const count = counts[0] as Record<string, number>;",
+        "const count = counts[rule - 1] as Record<string, number>;",
+        "const count = counts[rule * 0] as Record<string, number>;",
+    ),
+    # A v3alpha1 search places the definition's outage from each call into
+    # its domain and a fail or timeout with a limit above 1 as a failure that
+    # lasts from each call of its operation, only from a call every arm made
+    # at the same ordinal; that failure contains the fail at its call. A
+    # treatment counts once per rule in the exposures, which a reader checks
+    # per treatment, and a reader replays the listed ordinals (#76).
+    (
+        "exploration.ts",
+        '    if (f.kind === "outage") {\n      const members',
+        '    if (f.kind === "outage-") {\n      const members',
+    ),
+    (
+        "exploration.ts",
+        '} else if ((f.kind === "fail" || f.kind === "timeout") && f.limit > 1 && f.invocation === null) {',
+        '} else if ((f.kind === "fail" || f.kind === "timeout") && f.limit > 256 && f.invocation === null) {',
+    ),
+    ("exploration.ts", "  if (plan.apiVersion !== V3) return placed;\n", ""),
+    (
+        "exploration.ts",
+        "if (e.lasts) holds.add(",
+        "if (e.lasts && e.limit < 0) holds.add(",
+    ),
+    (
+        "exploration.ts",
+        "    for (const [rule, exposure] of shownExposures(row)) {\n",
+        "    for (const [rule, exposure] of row.events.flatMap((e) =>\n"
+        '      e.kind === "inject" && e.exposure !== null ? [[e.rule, e.exposure] as const] : [],\n'
+        "    )) {\n",
+    ),
+    (
+        "reader.ts",
+        "for (const kind of kinds) counted.push(Number(byRule.get(n) === kind));",
+        "for (const kind of kinds) counted.push(byRule.size < 0 ? 0 : row.events.filter((e) => e.kind === "
+        '"inject" && e.rule === n && e.exposure === kind).length);',
+    ),
+    (
+        "exploration.ts",
+        "entry.ordinals.size === 1 ? (entry.ordinals.values().next().value as number) : 0,",
+        "Math.min(...entry.ordinals),",
+    ),
+    (
+        "exploration.ts",
+        "if (this.lasts || this.domain !== null) return site.ordinal > 0;",
+        "if (this.lasts || this.domain !== null) return site.ordinal > 1;",
+    ),
+    (
+        "exploration.ts",
+        "if (this.domain !== null) return [...this.members].some((m) => alone.has(m));",
+        "if (this.domain !== null) return alone.has(site.operation);",
+    ),
+    (
+        "exploration.ts",
+        "d.name === fault.domain && d.operations.some((o) => alone.has(o))",
+        "d.name === fault.domain && !d.operations.some((o) => alone.has(o))",
+    ),
+    (
+        "reader.ts",
+        "            new Set(c.offers),\n            c.ordinal,\n",
+        "            new Set(c.offers),\n            0,\n",
     ),
     (
         "exploration.ts",
@@ -7281,8 +7484,8 @@ TYPESCRIPT = [
     ),
     (
         "report.ts",
-        "JSON.stringify([f.operation, f.kind, f.agent, f.invocation, f.ms, f.value])",
-        "JSON.stringify([f.operation, f.agent, f.invocation, f.ms, f.value])",
+        "JSON.stringify([f.operation, f.kind, f.agent, f.invocation, f.ms, f.value, f.start, f.limit, f.domain, f.until])",
+        "JSON.stringify([f.operation, f.agent, f.invocation, f.ms, f.value, f.start, f.limit, f.domain, f.until])",
     ),
     (
         "report.ts",
@@ -7335,13 +7538,20 @@ TYPESCRIPT = [
     ),
     (
         "report.ts",
-        "found.filter((f) => subset(f.set, set))",
-        "found.filter((f) => subset(set, f.set))",
+        "found.filter((f) => subset(f.set, held))",
+        "found.filter((f) => subset(held, f.set))",
     ),
     (
         "report.ts",
         "if (!subset(broken(c), hiddenBy)) hidden += 1;",
         "if (hiddenBy.size < 0) hidden += 1;",
+    ),
+    ("report.ts", "    return held;\n", "    return faultKeys(c.faults);\n"),
+    ("report.ts", " && s.ordinal === f.start) {", ") {"),
+    (
+        "report.ts",
+        "faultSet(c.faults.slice(0, i))",
+        "faultSet(c.faults.slice(0, i + 1))",
     ),
     (
         "report.ts",
@@ -7712,9 +7922,9 @@ TYPESCRIPT = [
         "",
     ),
     # explore.html, which the three runtimes share, states every check kind,
-    # explains every issue, places no outage, shows timed events and cites a
-    # decision only for the check it decides (#63); its Node suite runs the
-    # template's functions.
+    # explains every issue, lists the outage a search places (#76), shows
+    # timed events and cites a decision only for the check it decides (#63);
+    # its Node suite runs the template's functions.
     (
         "../../python/perturb/explore.html",
         '    case "committed":\n',
@@ -7752,8 +7962,8 @@ TYPESCRIPT = [
     ),
     (
         "../../python/perturb/explore.html",
-        '    if (f.kind === "outage") unplaced.push(',
-        '    if (f.kind === "outage-") unplaced.push(',
+        '    if (f.kind === "outage") placed.push(',
+        '    if (f.kind === "outage-") placed.push(',
     ),
     (
         "../../python/perturb/explore.html",

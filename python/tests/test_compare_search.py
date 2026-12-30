@@ -9,8 +9,9 @@ from functools import cache
 from pathlib import Path
 from xml.etree import ElementTree as ET
 
-from perturb import Check, Experiment, Fault, explore
+from perturb import Check, Experiment, Fault, Injected, explore
 from perturb.exploration import Candidate, VariedCall
+from perturb.model import V3
 from perturb.reporting import (
     _exploration_junit,
     compare_searches,
@@ -562,3 +563,81 @@ def test_the_command_line_exits_by_the_comparison(tmp_path):
     assert compare("fixed", "broken").returncode == 1
     assert compare("broken", "fixed").returncode == 0
     assert compare("broken", "broken").returncode == 0
+
+
+_LOOK = {"operation": "look", "kind": "fail", "agent": "agent", "invocation": 1}
+
+
+def _told(looks, retries, shaken=None):
+    """A search of an agent that looks ``looks`` times, then tells, and tells
+    again up to ``retries`` times while telling fails, or ``shaken`` times once
+    a look failed, for a definition whose fail on tell lasts two calls."""
+
+    async def scenario(s):
+        tries = retries
+        for _ in range(looks):
+            try:
+                await s.call("look", lambda: asyncio.sleep(0))
+            except Injected:
+                tries = retries if shaken is None else shaken
+        for _ in range(tries + 1):
+            try:
+                await s.call("tell", lambda: asyncio.sleep(0))
+                return {"told": 1}
+            except Injected:
+                pass
+        return {"told": 0}
+
+    plan = Experiment(
+        "told",
+        "probe",
+        "A failed tell is told again.",
+        (Fault("look", "fail"), Fault("tell", "fail", limit=2)),
+        (Check("min", "told", 1),),
+        trials=1,
+        api_version=V3,
+    )
+    operations = {"look": "call", "tell": "call"}
+    return asyncio.run(explore(plan, scenario, target="probe", operations=operations))
+
+
+def test_a_failure_that_lasts_is_masked_by_the_fail_it_contains():
+    """#76: the agent that never tells again fails the fail at its tell, so
+    its search skips the failure that lasts from that call; the agent that
+    tells again passes that fail and fails the failure that lasts, which the
+    comparison takes as masked, not new."""
+    lasting = [
+        {"operation": "tell", "kind": "fail", "agent": "agent", "start": 1, "limit": 2}
+    ]
+    change = compare_searches(_told(0, 0), _told(0, 1))
+    assert [
+        (m["faults"], m["by"]) for m in change["masked"] if m["faults"] == lasting
+    ] == [(lasting, [1])]
+    assert change["new"] == []
+    assert change["verdict"] == "passed"
+    # Negative control: an earlier agent that looked first listed its tell at
+    # call 2, so it never skipped a failure that lasts from call 1.
+    moved = compare_searches(_told(1, 0), _told(0, 1))
+    assert [n["faults"] for n in moved["new"]] == [lasting]
+    assert moved["verdict"] == "violation"
+
+
+def test_a_failure_that_lasts_after_a_fault_is_masked_by_the_fail_it_contains():
+    """#76: after a failed look the earlier agent never tells again, so its
+    search finds the fail at its tell there and skips the failure that lasts
+    from that call; the later agent tells once more and fails only the failure
+    that lasts, found after the same look."""
+    change = compare_searches(_told(1, 2, 0), _told(1, 2, 1))
+    lasting = {
+        "operation": "tell",
+        "kind": "fail",
+        "agent": "agent",
+        "start": 2,
+        "limit": 2,
+    }
+    assert [(m["faults"], m["by"]) for m in change["masked"]] == [
+        ([{**_LOOK, "kind": kind}, lasting], [by])
+        for kind, by in (("fail", 1), ("timeout", 3))
+    ]
+    assert change["new"] == []
+    assert change["verdict"] == "passed"

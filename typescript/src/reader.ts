@@ -36,8 +36,10 @@ import {
   orderedDefinition,
   sameFaults,
   searched,
+  shownExposures,
   sites,
   treatmentsOf,
+  triedAlone,
   type CandidateVerdict,
 } from "./exploration.js";
 import {
@@ -1213,12 +1215,10 @@ function readCandidate(
   const kinds = ["applied", "ineffective", "unknown"] as const;
   const declared = stated.flatMap((x) => kinds.map((kind) => x[kind]));
   for (const row of treated) {
-    const injected = row.events.filter((e) => e.kind === "inject");
+    const byRule = shownExposures(row);
     const counted: number[] = [];
     for (let n = 1; n <= size; n += 1) {
-      for (const kind of kinds) {
-        counted.push(injected.filter((e) => e.rule === n && e.exposure === kind).length);
-      }
+      for (const kind of kinds) counted.push(Number(byRule.get(n) === kind));
     }
     if (counted.some((a, n) => a > (declared[n] as number))) {
       refuse("A candidate's exposures must cover its evidence");
@@ -1231,7 +1231,7 @@ function readCandidate(
 }
 
 function readCall(raw: unknown, registered: Registered, plan: Experiment): SearchedCall {
-  const obj = fields(raw, "after operation agent invocation capability committed concurrent offers");
+  const obj = fields(raw, "after operation agent invocation ordinal capability committed concurrent offers");
   const kinds = registered.kinds;
   const offers = list(obj["offers"], kinds.size).map(label);
   const capability = choice(obj["capability"], CAPABILITIES);
@@ -1250,6 +1250,7 @@ function readCall(raw: unknown, registered: Registered, plan: Experiment): Searc
     operation,
     label(obj["agent"]),
     integer(obj["invocation"], 1, plan.maxCalls),
+    integer(obj["ordinal"], 0, plan.maxCalls),
     capability,
     committed,
     flag(obj["concurrent"]),
@@ -1329,7 +1330,7 @@ export function readExplorationDocument(document: JsonObject): Exploration {
       candidate !== undefined &&
       candidate.verdict === "passed" &&
       candidate.faults.length < depth &&
-      !candidate.faults.some((f) => single.has(f.operation))
+      !candidate.faults.some((f) => triedAlone(f, plan, single))
     );
   };
 
@@ -1415,7 +1416,17 @@ export function readExplorationDocument(document: JsonObject): Exploration {
     search.add(
       prefix,
       listed.map(
-        (c) => new Site(c.operation, c.agent, c.invocation, c.capability, c.committed, c.concurrent, new Set(c.offers)),
+        (c) =>
+          new Site(
+            c.operation,
+            c.agent,
+            c.invocation,
+            c.capability,
+            c.committed,
+            c.concurrent,
+            new Set(c.offers),
+            c.ordinal,
+          ),
       ),
     );
   };

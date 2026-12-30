@@ -429,4 +429,87 @@ public sealed class SearchComparisonTests
             Directory.Delete(directory, recursive: true);
         }
     }
+
+    private sealed class Body(Func<Trial, Task<IReadOnlyDictionary<string, int>>> body) : IScenario
+    {
+        public Task<IReadOnlyDictionary<string, int>> ExecuteAsync(Trial trial, CancellationToken cancellationToken) =>
+            body(trial);
+    }
+
+    // A search of an agent that looks the given number of times, then tells, and tells again up to retries times while
+    // telling fails, or shaken times once a look failed, for a definition whose fail on tell lasts two calls.
+    private static Task<Exploration> Told(int looks, int retries, int? shaken = null)
+    {
+        var registry = new ScenarioRegistry();
+        registry.Register("probe",
+            new Dictionary<string, OperationKind> { ["look"] = OperationKind.Call, ["tell"] = OperationKind.Call },
+            _ => new Body(async trial =>
+            {
+                int tries = retries;
+                for (int i = 0; i < looks; i++)
+                {
+                    try
+                    {
+                        await trial.CallAsync("look", _ => Task.FromResult(0));
+                    }
+                    catch (InjectedFault)
+                    {
+                        tries = shaken ?? retries;
+                    }
+                }
+                for (int i = 0; i <= tries; i++)
+                {
+                    try
+                    {
+                        await trial.CallAsync("tell", _ => Task.FromResult(0));
+                        return new Dictionary<string, int> { ["told"] = 1 };
+                    }
+                    catch (InjectedFault)
+                    {
+                    }
+                }
+                return new Dictionary<string, int> { ["told"] = 0 };
+            }));
+        var runner = new Runner(registry);
+        return runner.ExploreAsync(runner.Parse("""
+            {"apiVersion":"perturb.dev/v3alpha1","name":"told","target":"probe","trials":1,"seed":0,
+             "hypothesis":"A failed tell is told again.",
+             "faults":[{"operation":"look","kind":"fail"},{"operation":"tell","kind":"fail","limit":2}],"checks":[{"kind":"min","metric":"told","limit":1}]}
+            """));
+    }
+
+    [Fact]
+    public async Task AFailureThatLastsIsMaskedByTheFailItContains()
+    {
+        // #76: the agent that never tells again fails the fail at its tell, so its search skips the failure that lasts
+        // from that call; the agent that tells again passes that fail and fails the failure that lasts, which the
+        // comparison takes as masked, not new.
+        Fault[] lasting = [new("tell", "fail", "agent", Start: 1, Limit: 2)];
+        var change = SearchComparison.Compute(await Told(0, 0), await Told(0, 1));
+        var masked = Assert.Single(change.Masked, m => m.Faults.SequenceEqual(lasting));
+        Assert.Equal([1], masked.By!);
+        Assert.Empty(change.New);
+        Assert.Equal("passed", change.Verdict);
+        // Negative control: an earlier agent that looked first listed its tell at call 2, so it never skipped a failure
+        // that lasts from call 1.
+        var moved = SearchComparison.Compute(await Told(1, 0), await Told(0, 1));
+        Assert.Equal(lasting, Assert.Single(moved.New).Faults);
+        Assert.Equal("violation", moved.Verdict);
+    }
+
+    [Fact]
+    public async Task AFailureThatLastsAfterAFaultIsMaskedByTheFailItContains()
+    {
+        // #76: after a failed look the earlier agent never tells again, so its search finds the fail at its tell there
+        // and skips the failure that lasts from that call; the later agent tells once more and fails only the failure
+        // that lasts, found after the same look.
+        var change = SearchComparison.Compute(await Told(1, 2, 0), await Told(1, 2, 1));
+        var lasting = new Fault("tell", "fail", "agent", Start: 2, Limit: 2);
+        Fault[][] masked = [[new("look", "fail", "agent", Invocation: 1), lasting],
+            [new("look", "timeout", "agent", Invocation: 1), lasting]];
+        Assert.Equal(masked, change.Masked.Select(m => m.Faults));
+        Assert.Equal([1, 3], change.Masked.Select(m => Assert.Single(m.By!)));
+        Assert.Empty(change.New);
+        Assert.Equal("passed", change.Verdict);
+    }
 }
