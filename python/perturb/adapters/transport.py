@@ -504,8 +504,7 @@ def wire_model(
     model's requests are the ``operation`` call of a harness arm and the HTTP
     faults of :class:`FaultTransport` apply; a real error records the
     ``provider_error`` note. Build the model client on the returned transport.
-    While the harness discovers the agent, and in a search stage that leaves the
-    model out, the transport is ``inner`` itself."""
+    While the harness discovers the agent the transport is ``inner`` itself."""
     wiring.seam(operation, INTERVENTIONS)
     if not wiring.faulted(operation):
         return inner

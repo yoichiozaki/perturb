@@ -1902,10 +1902,9 @@ RAISED = [
     ),
 ]
 MODEL_WIRING = [
-    (
-        "    if not wiring.faulted(operation):\n        return inner\n",
-        "    if wiring.discovering:\n        return inner\n",
-    ),
+    # While the harness discovers the agent there is no session to fault with:
+    # the transport must be the inner one itself.
+    ("    if not wiring.faulted(operation):\n        return inner\n", ""),
 ]
 
 # The helpers that the MCP, A2A and HTTP adapters share (ADR 0051), each with
@@ -2300,7 +2299,7 @@ CHAT_DOTNET = [
     (
         "Perturb/Adapters/ModelWiring.cs",
         "return wiring.Faulted(operation)",
-        "return !wiring.Discovering",
+        "return true",
     ),
 ]
 
