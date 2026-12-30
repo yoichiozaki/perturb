@@ -1,0 +1,1611 @@
+{
+  "description": "Parallel tool calls run as a gather (perturb.dev/v3alpha1, ADR 0067). Every run starts from definition and applies changes (a null value removes the field). Its host is a framework's tool loop: each answer of the model in turn, its calls started in the order listed, each in a task of its own, through port.member(turn, index, count, work) of one port, count defaulting to the answer's; a serial answer starts each call after the one before has finished, and an answer with gather runs as the one member of a session.gather. A call's steps run in order: call and write make that operation's call as agent, catching an injected signal, and each action yields once before it returns, so calls that run at once overlap. metrics.calls counts the steps that made a call.",
+  "definition": {
+    "apiVersion": "perturb.dev/v3alpha1",
+    "name": "parallel-calls",
+    "target": "parallel-calls",
+    "hypothesis": "The tool calls of one answer run as a gather.",
+    "trials": 1,
+    "seed": 0,
+    "faults": [
+      {
+        "operation": "never",
+        "kind": "fail"
+      }
+    ],
+    "checks": [
+      {
+        "kind": "max",
+        "metric": "calls",
+        "limit": 64
+      }
+    ]
+  },
+  "operations": {
+    "a": "call",
+    "b": "call",
+    "c": "call",
+    "never": "call",
+    "post": "write"
+  },
+  "runs": [
+    {
+      "name": "in-the-model-order",
+      "changes": {},
+      "answers": [
+        {
+          "turn": 0,
+          "count": 2,
+          "calls": [
+            {
+              "index": 0,
+              "steps": [
+                [
+                  "call",
+                  "a"
+                ]
+              ]
+            },
+            {
+              "index": 1,
+              "steps": [
+                [
+                  "call",
+                  "b"
+                ]
+              ]
+            }
+          ]
+        }
+      ],
+      "verdict": "incomplete",
+      "results": [
+        {
+          "trial": 1,
+          "arm": "control",
+          "outcome": "Passed",
+          "issues": [],
+          "metrics": {
+            "calls": 2
+          },
+          "events": [
+            {
+              "seq": 1,
+              "kind": "call",
+              "name": "a",
+              "agent": "agent",
+              "rule": 0,
+              "gather": true
+            },
+            {
+              "seq": 2,
+              "kind": "call",
+              "name": "b",
+              "agent": "agent",
+              "rule": 0,
+              "gather": true
+            }
+          ]
+        },
+        {
+          "trial": 1,
+          "arm": "treatment",
+          "outcome": "Not Exercised",
+          "issues": [
+            "miss-1"
+          ],
+          "metrics": {
+            "calls": 2
+          },
+          "events": [
+            {
+              "seq": 1,
+              "kind": "call",
+              "name": "a",
+              "agent": "agent",
+              "rule": 0,
+              "gather": true
+            },
+            {
+              "seq": 2,
+              "kind": "call",
+              "name": "b",
+              "agent": "agent",
+              "rule": 0,
+              "gather": true
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "started-in-reverse",
+      "changes": {},
+      "answers": [
+        {
+          "turn": 0,
+          "count": 2,
+          "calls": [
+            {
+              "index": 1,
+              "steps": [
+                [
+                  "call",
+                  "b"
+                ]
+              ]
+            },
+            {
+              "index": 0,
+              "steps": [
+                [
+                  "call",
+                  "a"
+                ]
+              ]
+            }
+          ]
+        }
+      ],
+      "verdict": "incomplete",
+      "results": [
+        {
+          "trial": 1,
+          "arm": "control",
+          "outcome": "Passed",
+          "issues": [],
+          "metrics": {
+            "calls": 2
+          },
+          "events": [
+            {
+              "seq": 1,
+              "kind": "call",
+              "name": "a",
+              "agent": "agent",
+              "rule": 0,
+              "gather": true
+            },
+            {
+              "seq": 2,
+              "kind": "call",
+              "name": "b",
+              "agent": "agent",
+              "rule": 0,
+              "gather": true
+            }
+          ]
+        },
+        {
+          "trial": 1,
+          "arm": "treatment",
+          "outcome": "Not Exercised",
+          "issues": [
+            "miss-1"
+          ],
+          "metrics": {
+            "calls": 2
+          },
+          "events": [
+            {
+              "seq": 1,
+              "kind": "call",
+              "name": "a",
+              "agent": "agent",
+              "rule": 0,
+              "gather": true
+            },
+            {
+              "seq": 2,
+              "kind": "call",
+              "name": "b",
+              "agent": "agent",
+              "rule": 0,
+              "gather": true
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "first-deferred",
+      "changes": {
+        "faults": [
+          {
+            "operation": "a",
+            "kind": "defer"
+          }
+        ]
+      },
+      "answers": [
+        {
+          "turn": 0,
+          "count": 2,
+          "calls": [
+            {
+              "index": 0,
+              "steps": [
+                [
+                  "call",
+                  "a"
+                ]
+              ]
+            },
+            {
+              "index": 1,
+              "steps": [
+                [
+                  "call",
+                  "b"
+                ]
+              ]
+            }
+          ]
+        }
+      ],
+      "verdict": "passed",
+      "results": [
+        {
+          "trial": 1,
+          "arm": "control",
+          "outcome": "Passed",
+          "issues": [],
+          "metrics": {
+            "calls": 2
+          },
+          "events": [
+            {
+              "seq": 1,
+              "kind": "call",
+              "name": "a",
+              "agent": "agent",
+              "rule": 0,
+              "gather": true
+            },
+            {
+              "seq": 2,
+              "kind": "call",
+              "name": "b",
+              "agent": "agent",
+              "rule": 0,
+              "gather": true
+            }
+          ]
+        },
+        {
+          "trial": 1,
+          "arm": "treatment",
+          "outcome": "Passed",
+          "issues": [],
+          "metrics": {
+            "calls": 2
+          },
+          "events": [
+            {
+              "seq": 1,
+              "kind": "call",
+              "name": "a",
+              "agent": "agent",
+              "rule": 0,
+              "gather": true
+            },
+            {
+              "seq": 2,
+              "kind": "inject",
+              "name": "defer",
+              "agent": "agent",
+              "rule": 1,
+              "call": 1,
+              "stop": false,
+              "exposure": "applied"
+            },
+            {
+              "seq": 3,
+              "kind": "call",
+              "name": "b",
+              "agent": "agent",
+              "rule": 0,
+              "gather": true
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "last-deferred",
+      "changes": {
+        "faults": [
+          {
+            "operation": "b",
+            "kind": "defer"
+          }
+        ]
+      },
+      "answers": [
+        {
+          "turn": 0,
+          "count": 2,
+          "calls": [
+            {
+              "index": 0,
+              "steps": [
+                [
+                  "call",
+                  "a"
+                ]
+              ]
+            },
+            {
+              "index": 1,
+              "steps": [
+                [
+                  "call",
+                  "b"
+                ]
+              ]
+            }
+          ]
+        }
+      ],
+      "verdict": "incomplete",
+      "results": [
+        {
+          "trial": 1,
+          "arm": "control",
+          "outcome": "Passed",
+          "issues": [],
+          "metrics": {
+            "calls": 2
+          },
+          "events": [
+            {
+              "seq": 1,
+              "kind": "call",
+              "name": "a",
+              "agent": "agent",
+              "rule": 0,
+              "gather": true
+            },
+            {
+              "seq": 2,
+              "kind": "call",
+              "name": "b",
+              "agent": "agent",
+              "rule": 0,
+              "gather": true
+            }
+          ]
+        },
+        {
+          "trial": 1,
+          "arm": "treatment",
+          "outcome": "Not Exercised",
+          "issues": [
+            "unexposed-1"
+          ],
+          "metrics": {
+            "calls": 2
+          },
+          "events": [
+            {
+              "seq": 1,
+              "kind": "call",
+              "name": "a",
+              "agent": "agent",
+              "rule": 0,
+              "gather": true
+            },
+            {
+              "seq": 2,
+              "kind": "call",
+              "name": "b",
+              "agent": "agent",
+              "rule": 0,
+              "gather": true
+            },
+            {
+              "seq": 3,
+              "kind": "inject",
+              "name": "defer",
+              "agent": "agent",
+              "rule": 1,
+              "call": 2,
+              "stop": false,
+              "exposure": "ineffective"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "first-failed",
+      "changes": {
+        "faults": [
+          {
+            "operation": "a",
+            "kind": "fail"
+          }
+        ]
+      },
+      "answers": [
+        {
+          "turn": 0,
+          "count": 2,
+          "calls": [
+            {
+              "index": 0,
+              "steps": [
+                [
+                  "call",
+                  "a"
+                ],
+                [
+                  "call",
+                  "c"
+                ]
+              ]
+            },
+            {
+              "index": 1,
+              "steps": [
+                [
+                  "call",
+                  "b"
+                ]
+              ]
+            }
+          ]
+        }
+      ],
+      "verdict": "passed",
+      "results": [
+        {
+          "trial": 1,
+          "arm": "control",
+          "outcome": "Passed",
+          "issues": [],
+          "metrics": {
+            "calls": 3
+          },
+          "events": [
+            {
+              "seq": 1,
+              "kind": "call",
+              "name": "a",
+              "agent": "agent",
+              "rule": 0,
+              "gather": true
+            },
+            {
+              "seq": 2,
+              "kind": "call",
+              "name": "c",
+              "agent": "agent",
+              "rule": 0,
+              "gather": true
+            },
+            {
+              "seq": 3,
+              "kind": "call",
+              "name": "b",
+              "agent": "agent",
+              "rule": 0,
+              "gather": true
+            }
+          ]
+        },
+        {
+          "trial": 1,
+          "arm": "treatment",
+          "outcome": "Passed",
+          "issues": [],
+          "metrics": {
+            "calls": 3
+          },
+          "events": [
+            {
+              "seq": 1,
+              "kind": "call",
+              "name": "a",
+              "agent": "agent",
+              "rule": 0,
+              "gather": true
+            },
+            {
+              "seq": 2,
+              "kind": "inject",
+              "name": "fail",
+              "agent": "agent",
+              "rule": 1,
+              "call": 1,
+              "stop": true,
+              "exposure": "applied"
+            },
+            {
+              "seq": 3,
+              "kind": "call",
+              "name": "c",
+              "agent": "agent",
+              "rule": 0,
+              "gather": true
+            },
+            {
+              "seq": 4,
+              "kind": "call",
+              "name": "b",
+              "agent": "agent",
+              "rule": 0,
+              "gather": true
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "two-steps-each",
+      "changes": {
+        "faults": [
+          {
+            "operation": "post",
+            "kind": "defer",
+            "invocation": 1
+          }
+        ]
+      },
+      "answers": [
+        {
+          "turn": 0,
+          "count": 2,
+          "calls": [
+            {
+              "index": 0,
+              "steps": [
+                [
+                  "call",
+                  "a"
+                ],
+                [
+                  "write",
+                  "post"
+                ]
+              ]
+            },
+            {
+              "index": 1,
+              "steps": [
+                [
+                  "call",
+                  "b"
+                ],
+                [
+                  "write",
+                  "post"
+                ]
+              ]
+            }
+          ]
+        }
+      ],
+      "verdict": "passed",
+      "results": [
+        {
+          "trial": 1,
+          "arm": "control",
+          "outcome": "Passed",
+          "issues": [],
+          "metrics": {
+            "calls": 4
+          },
+          "events": [
+            {
+              "seq": 1,
+              "kind": "call",
+              "name": "a",
+              "agent": "agent",
+              "rule": 0,
+              "gather": true
+            },
+            {
+              "seq": 2,
+              "kind": "call",
+              "name": "post",
+              "agent": "agent",
+              "rule": 0,
+              "gather": true
+            },
+            {
+              "seq": 3,
+              "kind": "commit",
+              "name": "post",
+              "agent": "agent",
+              "rule": 0,
+              "call": 2
+            },
+            {
+              "seq": 4,
+              "kind": "call",
+              "name": "b",
+              "agent": "agent",
+              "rule": 0,
+              "gather": true
+            },
+            {
+              "seq": 5,
+              "kind": "call",
+              "name": "post",
+              "agent": "agent",
+              "rule": 0,
+              "gather": true
+            },
+            {
+              "seq": 6,
+              "kind": "commit",
+              "name": "post",
+              "agent": "agent",
+              "rule": 0,
+              "call": 5
+            }
+          ]
+        },
+        {
+          "trial": 1,
+          "arm": "treatment",
+          "outcome": "Passed",
+          "issues": [],
+          "metrics": {
+            "calls": 4
+          },
+          "events": [
+            {
+              "seq": 1,
+              "kind": "call",
+              "name": "a",
+              "agent": "agent",
+              "rule": 0,
+              "gather": true
+            },
+            {
+              "seq": 2,
+              "kind": "call",
+              "name": "post",
+              "agent": "agent",
+              "rule": 0,
+              "gather": true
+            },
+            {
+              "seq": 3,
+              "kind": "inject",
+              "name": "defer",
+              "agent": "agent",
+              "rule": 1,
+              "call": 2,
+              "stop": false,
+              "exposure": "applied"
+            },
+            {
+              "seq": 4,
+              "kind": "call",
+              "name": "b",
+              "agent": "agent",
+              "rule": 0,
+              "gather": true
+            },
+            {
+              "seq": 5,
+              "kind": "call",
+              "name": "post",
+              "agent": "agent",
+              "rule": 0,
+              "gather": true
+            },
+            {
+              "seq": 6,
+              "kind": "commit",
+              "name": "post",
+              "agent": "agent",
+              "rule": 0,
+              "call": 5
+            },
+            {
+              "seq": 7,
+              "kind": "commit",
+              "name": "post",
+              "agent": "agent",
+              "rule": 0,
+              "call": 2
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "a-call-never-arrives",
+      "changes": {},
+      "answers": [
+        {
+          "turn": 0,
+          "count": 3,
+          "calls": [
+            {
+              "index": 0,
+              "steps": [
+                [
+                  "call",
+                  "a"
+                ]
+              ]
+            },
+            {
+              "index": 2,
+              "steps": [
+                [
+                  "call",
+                  "c"
+                ]
+              ]
+            }
+          ]
+        }
+      ],
+      "verdict": "incomplete",
+      "results": [
+        {
+          "trial": 1,
+          "arm": "control",
+          "outcome": "Passed",
+          "issues": [],
+          "metrics": {
+            "calls": 2
+          },
+          "events": [
+            {
+              "seq": 1,
+              "kind": "call",
+              "name": "a",
+              "agent": "agent",
+              "rule": 0,
+              "gather": true
+            },
+            {
+              "seq": 2,
+              "kind": "call",
+              "name": "c",
+              "agent": "agent",
+              "rule": 0,
+              "gather": true
+            }
+          ]
+        },
+        {
+          "trial": 1,
+          "arm": "treatment",
+          "outcome": "Not Exercised",
+          "issues": [
+            "miss-1"
+          ],
+          "metrics": {
+            "calls": 2
+          },
+          "events": [
+            {
+              "seq": 1,
+              "kind": "call",
+              "name": "a",
+              "agent": "agent",
+              "rule": 0,
+              "gather": true
+            },
+            {
+              "seq": 2,
+              "kind": "call",
+              "name": "c",
+              "agent": "agent",
+              "rule": 0,
+              "gather": true
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "one-call-arrives",
+      "changes": {},
+      "answers": [
+        {
+          "turn": 0,
+          "count": 2,
+          "calls": [
+            {
+              "index": 1,
+              "steps": [
+                [
+                  "call",
+                  "b"
+                ]
+              ]
+            }
+          ]
+        }
+      ],
+      "verdict": "incomplete",
+      "results": [
+        {
+          "trial": 1,
+          "arm": "control",
+          "outcome": "Passed",
+          "issues": [],
+          "metrics": {
+            "calls": 1
+          },
+          "events": [
+            {
+              "seq": 1,
+              "kind": "call",
+              "name": "b",
+              "agent": "agent",
+              "rule": 0
+            }
+          ]
+        },
+        {
+          "trial": 1,
+          "arm": "treatment",
+          "outcome": "Not Exercised",
+          "issues": [
+            "miss-1"
+          ],
+          "metrics": {
+            "calls": 1
+          },
+          "events": [
+            {
+              "seq": 1,
+              "kind": "call",
+              "name": "b",
+              "agent": "agent",
+              "rule": 0
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "deferred-alone",
+      "changes": {
+        "faults": [
+          {
+            "operation": "b",
+            "kind": "defer"
+          }
+        ]
+      },
+      "answers": [
+        {
+          "turn": 0,
+          "count": 2,
+          "calls": [
+            {
+              "index": 1,
+              "steps": [
+                [
+                  "call",
+                  "b"
+                ]
+              ]
+            }
+          ]
+        }
+      ],
+      "verdict": "incomplete",
+      "results": [
+        {
+          "trial": 1,
+          "arm": "control",
+          "outcome": "Passed",
+          "issues": [],
+          "metrics": {
+            "calls": 1
+          },
+          "events": [
+            {
+              "seq": 1,
+              "kind": "call",
+              "name": "b",
+              "agent": "agent",
+              "rule": 0
+            }
+          ]
+        },
+        {
+          "trial": 1,
+          "arm": "treatment",
+          "outcome": "Not Exercised",
+          "issues": [
+            "unexposed-1"
+          ],
+          "metrics": {
+            "calls": 1
+          },
+          "events": [
+            {
+              "seq": 1,
+              "kind": "call",
+              "name": "b",
+              "agent": "agent",
+              "rule": 0
+            },
+            {
+              "seq": 2,
+              "kind": "inject",
+              "name": "defer",
+              "agent": "agent",
+              "rule": 1,
+              "call": 1,
+              "stop": false,
+              "exposure": "ineffective"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "count-of-one",
+      "changes": {},
+      "answers": [
+        {
+          "turn": 0,
+          "count": 1,
+          "calls": [
+            {
+              "index": 0,
+              "steps": [
+                [
+                  "call",
+                  "a"
+                ]
+              ]
+            }
+          ]
+        }
+      ],
+      "verdict": "incomplete",
+      "results": [
+        {
+          "trial": 1,
+          "arm": "control",
+          "outcome": "Passed",
+          "issues": [],
+          "metrics": {
+            "calls": 1
+          },
+          "events": [
+            {
+              "seq": 1,
+              "kind": "call",
+              "name": "a",
+              "agent": "agent",
+              "rule": 0
+            }
+          ]
+        },
+        {
+          "trial": 1,
+          "arm": "treatment",
+          "outcome": "Not Exercised",
+          "issues": [
+            "miss-1"
+          ],
+          "metrics": {
+            "calls": 1
+          },
+          "events": [
+            {
+              "seq": 1,
+              "kind": "call",
+              "name": "a",
+              "agent": "agent",
+              "rule": 0
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "one-after-another",
+      "changes": {},
+      "answers": [
+        {
+          "turn": 0,
+          "count": 2,
+          "calls": [
+            {
+              "index": 0,
+              "steps": [
+                [
+                  "call",
+                  "a"
+                ]
+              ]
+            },
+            {
+              "index": 1,
+              "steps": [
+                [
+                  "call",
+                  "b"
+                ]
+              ]
+            }
+          ],
+          "serial": true
+        }
+      ],
+      "verdict": "incomplete",
+      "results": [
+        {
+          "trial": 1,
+          "arm": "control",
+          "outcome": "Passed",
+          "issues": [],
+          "metrics": {
+            "calls": 2
+          },
+          "events": [
+            {
+              "seq": 1,
+              "kind": "call",
+              "name": "a",
+              "agent": "agent",
+              "rule": 0
+            },
+            {
+              "seq": 2,
+              "kind": "call",
+              "name": "b",
+              "agent": "agent",
+              "rule": 0
+            }
+          ]
+        },
+        {
+          "trial": 1,
+          "arm": "treatment",
+          "outcome": "Not Exercised",
+          "issues": [
+            "miss-1"
+          ],
+          "metrics": {
+            "calls": 2
+          },
+          "events": [
+            {
+              "seq": 1,
+              "kind": "call",
+              "name": "a",
+              "agent": "agent",
+              "rule": 0
+            },
+            {
+              "seq": 2,
+              "kind": "call",
+              "name": "b",
+              "agent": "agent",
+              "rule": 0
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "two-answers",
+      "changes": {
+        "faults": [
+          {
+            "operation": "c",
+            "kind": "defer"
+          }
+        ]
+      },
+      "answers": [
+        {
+          "turn": 0,
+          "count": 2,
+          "calls": [
+            {
+              "index": 0,
+              "steps": [
+                [
+                  "call",
+                  "a"
+                ]
+              ]
+            },
+            {
+              "index": 1,
+              "steps": [
+                [
+                  "call",
+                  "b"
+                ]
+              ]
+            }
+          ]
+        },
+        {
+          "turn": 1,
+          "count": 2,
+          "calls": [
+            {
+              "index": 0,
+              "steps": [
+                [
+                  "call",
+                  "c"
+                ]
+              ]
+            },
+            {
+              "index": 1,
+              "steps": [
+                [
+                  "call",
+                  "a"
+                ]
+              ]
+            }
+          ]
+        }
+      ],
+      "verdict": "passed",
+      "results": [
+        {
+          "trial": 1,
+          "arm": "control",
+          "outcome": "Passed",
+          "issues": [],
+          "metrics": {
+            "calls": 4
+          },
+          "events": [
+            {
+              "seq": 1,
+              "kind": "call",
+              "name": "a",
+              "agent": "agent",
+              "rule": 0,
+              "gather": true
+            },
+            {
+              "seq": 2,
+              "kind": "call",
+              "name": "b",
+              "agent": "agent",
+              "rule": 0,
+              "gather": true
+            },
+            {
+              "seq": 3,
+              "kind": "call",
+              "name": "c",
+              "agent": "agent",
+              "rule": 0,
+              "gather": true
+            },
+            {
+              "seq": 4,
+              "kind": "call",
+              "name": "a",
+              "agent": "agent",
+              "rule": 0,
+              "gather": true
+            }
+          ]
+        },
+        {
+          "trial": 1,
+          "arm": "treatment",
+          "outcome": "Passed",
+          "issues": [],
+          "metrics": {
+            "calls": 4
+          },
+          "events": [
+            {
+              "seq": 1,
+              "kind": "call",
+              "name": "a",
+              "agent": "agent",
+              "rule": 0,
+              "gather": true
+            },
+            {
+              "seq": 2,
+              "kind": "call",
+              "name": "b",
+              "agent": "agent",
+              "rule": 0,
+              "gather": true
+            },
+            {
+              "seq": 3,
+              "kind": "call",
+              "name": "c",
+              "agent": "agent",
+              "rule": 0,
+              "gather": true
+            },
+            {
+              "seq": 4,
+              "kind": "inject",
+              "name": "defer",
+              "agent": "agent",
+              "rule": 1,
+              "call": 3,
+              "stop": false,
+              "exposure": "applied"
+            },
+            {
+              "seq": 5,
+              "kind": "call",
+              "name": "a",
+              "agent": "agent",
+              "rule": 0,
+              "gather": true
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "a-turn-again",
+      "changes": {},
+      "answers": [
+        {
+          "turn": 0,
+          "count": 2,
+          "calls": [
+            {
+              "index": 0,
+              "steps": [
+                [
+                  "call",
+                  "a"
+                ]
+              ]
+            },
+            {
+              "index": 1,
+              "steps": [
+                [
+                  "call",
+                  "b"
+                ]
+              ]
+            }
+          ]
+        },
+        {
+          "turn": 0,
+          "count": 2,
+          "calls": [
+            {
+              "index": 1,
+              "steps": [
+                [
+                  "call",
+                  "c"
+                ]
+              ]
+            },
+            {
+              "index": 0,
+              "steps": [
+                [
+                  "call",
+                  "a"
+                ]
+              ]
+            }
+          ]
+        }
+      ],
+      "verdict": "incomplete",
+      "results": [
+        {
+          "trial": 1,
+          "arm": "control",
+          "outcome": "Passed",
+          "issues": [],
+          "metrics": {
+            "calls": 4
+          },
+          "events": [
+            {
+              "seq": 1,
+              "kind": "call",
+              "name": "a",
+              "agent": "agent",
+              "rule": 0,
+              "gather": true
+            },
+            {
+              "seq": 2,
+              "kind": "call",
+              "name": "b",
+              "agent": "agent",
+              "rule": 0,
+              "gather": true
+            },
+            {
+              "seq": 3,
+              "kind": "call",
+              "name": "a",
+              "agent": "agent",
+              "rule": 0,
+              "gather": true
+            },
+            {
+              "seq": 4,
+              "kind": "call",
+              "name": "c",
+              "agent": "agent",
+              "rule": 0,
+              "gather": true
+            }
+          ]
+        },
+        {
+          "trial": 1,
+          "arm": "treatment",
+          "outcome": "Not Exercised",
+          "issues": [
+            "miss-1"
+          ],
+          "metrics": {
+            "calls": 4
+          },
+          "events": [
+            {
+              "seq": 1,
+              "kind": "call",
+              "name": "a",
+              "agent": "agent",
+              "rule": 0,
+              "gather": true
+            },
+            {
+              "seq": 2,
+              "kind": "call",
+              "name": "b",
+              "agent": "agent",
+              "rule": 0,
+              "gather": true
+            },
+            {
+              "seq": 3,
+              "kind": "call",
+              "name": "a",
+              "agent": "agent",
+              "rule": 0,
+              "gather": true
+            },
+            {
+              "seq": 4,
+              "kind": "call",
+              "name": "c",
+              "agent": "agent",
+              "rule": 0,
+              "gather": true
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "inside-a-gather-member",
+      "changes": {},
+      "answers": [
+        {
+          "turn": 0,
+          "count": 2,
+          "calls": [
+            {
+              "index": 0,
+              "steps": [
+                [
+                  "call",
+                  "a"
+                ]
+              ]
+            },
+            {
+              "index": 1,
+              "steps": [
+                [
+                  "call",
+                  "b"
+                ]
+              ]
+            }
+          ],
+          "gather": true
+        }
+      ],
+      "verdict": "incomplete",
+      "results": [
+        {
+          "trial": 1,
+          "arm": "control",
+          "outcome": "Infrastructure Error",
+          "issues": [
+            "infrastructure"
+          ],
+          "metrics": {},
+          "events": [
+            {
+              "seq": 1,
+              "kind": "call",
+              "name": "a",
+              "agent": "agent",
+              "rule": 0
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "an-index-twice",
+      "changes": {},
+      "answers": [
+        {
+          "turn": 0,
+          "count": 2,
+          "calls": [
+            {
+              "index": 0,
+              "steps": [
+                [
+                  "call",
+                  "a"
+                ]
+              ]
+            },
+            {
+              "index": 0,
+              "steps": [
+                [
+                  "call",
+                  "b"
+                ]
+              ]
+            }
+          ]
+        }
+      ],
+      "verdict": "incomplete",
+      "results": [
+        {
+          "trial": 1,
+          "arm": "control",
+          "outcome": "Infrastructure Error",
+          "issues": [
+            "infrastructure"
+          ],
+          "metrics": {},
+          "events": [
+            {
+              "seq": 1,
+              "kind": "call",
+              "name": "a",
+              "agent": "agent",
+              "rule": 0
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "counts-differ",
+      "changes": {},
+      "answers": [
+        {
+          "turn": 0,
+          "count": 2,
+          "calls": [
+            {
+              "index": 0,
+              "steps": [
+                [
+                  "call",
+                  "a"
+                ]
+              ]
+            },
+            {
+              "index": 1,
+              "steps": [
+                [
+                  "call",
+                  "b"
+                ]
+              ],
+              "count": 3
+            }
+          ]
+        }
+      ],
+      "verdict": "incomplete",
+      "results": [
+        {
+          "trial": 1,
+          "arm": "control",
+          "outcome": "Infrastructure Error",
+          "issues": [
+            "infrastructure"
+          ],
+          "metrics": {},
+          "events": [
+            {
+              "seq": 1,
+              "kind": "call",
+              "name": "a",
+              "agent": "agent",
+              "rule": 0
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "index-past-count",
+      "changes": {},
+      "answers": [
+        {
+          "turn": 0,
+          "count": 2,
+          "calls": [
+            {
+              "index": 0,
+              "steps": [
+                [
+                  "call",
+                  "a"
+                ]
+              ]
+            },
+            {
+              "index": 2,
+              "steps": [
+                [
+                  "call",
+                  "b"
+                ]
+              ]
+            }
+          ]
+        }
+      ],
+      "verdict": "incomplete",
+      "results": [
+        {
+          "trial": 1,
+          "arm": "control",
+          "outcome": "Infrastructure Error",
+          "issues": [
+            "infrastructure"
+          ],
+          "metrics": {},
+          "events": [
+            {
+              "seq": 1,
+              "kind": "call",
+              "name": "a",
+              "agent": "agent",
+              "rule": 0
+            }
+          ]
+        }
+      ]
+    }
+  ]
+}

@@ -35,6 +35,8 @@ How the factory wires the agent:
 
 `wiring.discovering` is true while the harness builds the agent to find its tools; there is no session then, and the wired dependencies pass through. In every arm `wiring.faulted(operation)` is true and the adapters wrap their seams. In C#, discovery sends one request, which the chat client stops before it reaches the model. A tool that the agent did not offer during discovery ends any arm that calls it as Infrastructure Error.
 
+When the model asks for several tool calls in one answer and the framework runs them at once, the Agent Framework adapter and `wiring.Chat(client, c => c.AllowConcurrentInvocation = true)` run them as one gather in the model's order, so a search can make one call wait for the others with `defer` ([ADR 0067](../adr/0067-parallel-tool-calls.md)). `capabilities()` says whether the adapter groups them, and a script can answer with several calls: `[ToolCall("release", {"order": 2}), ToolCall("hold", {"order": 1})]`, or an array of `ToolCall` in C#.
+
 A tool that another agent of the host calls, such as a billing agent's `charge`, names it: `wire_tools(wiring, functions, agent="billing")` or `wiring.Tool("charge", call, agent: "billing")`, or `Tool(..., agent="billing")` for an adapter of your own ([ADR 0056](../adr/0056-harness-cases.md)). Its calls are recorded under that agent, so a fault names that agent's call; `capabilities()` shows `by billing` beside the tool, and a finding's trigger says `response_loss on charge #1 by billing`. The name is a label, like an operation's.
 
 ## Explore and reproduce

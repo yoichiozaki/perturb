@@ -314,6 +314,13 @@ def dotnet_layers():
         adapter_groups,
         adapter_types,
     )
+    # A core message may say what an adapter type is named, as "Turn T has N
+    # tool calls" does (ADR 0067); code that names the type is still refused.
+    assert _cs_core_refusals("var turn = new Turn(1);", all_adapter_types)
+    assert not _cs_core_refusals(
+        'throw new ArgumentException($"Turn {turn} has {count} tool calls");',
+        all_adapter_types,
+    )
     for path in CS.rglob("*.cs"):
         if {"bin", "obj"} & set(path.relative_to(CS).parts):
             continue
@@ -325,11 +332,18 @@ def dotnet_layers():
             )
             assert not refused, (path, refused)
         else:
-            assert "Perturb.Adapters" not in code, path
-            for adapter_type in all_adapter_types:
-                assert not re.search(rf"\b{re.escape(adapter_type)}\b", code), (
-                    f"Core file {path} references adapter {adapter_type}"
-                )
+            refused = _cs_core_refusals(code, all_adapter_types)
+            assert not refused, f"Core file {path} references adapter {refused}"
+
+
+def _cs_core_refusals(code: str, adapter_types: set[str]) -> list[str]:
+    """What a core file names of the in-assembly adapters, outside its string
+    literals: their namespace and their types."""
+    code = re.sub(r'"(?:[^"\\\n]|\\.)*"', '""', code)
+    refused = ["Perturb.Adapters"] if "Perturb.Adapters" in code else []
+    return refused + [
+        t for t in sorted(adapter_types) if re.search(rf"\b{re.escape(t)}\b", code)
+    ]
 
 
 def dotnet_contract():
@@ -749,7 +763,8 @@ def check_numbered_rules():
 
 NUMBERS = (
     "zero one two three four five six seven eight nine ten eleven twelve thirteen "
-    "fourteen fifteen sixteen seventeen eighteen nineteen twenty"
+    "fourteen fifteen sixteen seventeen eighteen nineteen twenty twenty-one "
+    "twenty-two twenty-three twenty-four twenty-five"
 ).split()
 
 
@@ -794,7 +809,7 @@ def documented_targets() -> dict[str, tuple[list[str], str | None]]:
     """Each list of built-in targets that a document states, with the number
     it states, if any."""
     security = (ROOT / "SECURITY.md").read_text(encoding="utf-8")
-    stated = re.search(r"registry of (\w+) local targets \(([^)]*)\)", security)
+    stated = re.search(r"registry of ([\w-]+) local targets \(([^)]*)\)", security)
     contract = (ROOT / "spec/contract.md").read_text(encoding="utf-8")
     sentence = re.search(r"run only the built-in targets, [^:]*:(.*?`)\.", contract)
     page = (ROOT / "python/perturb/explore.html").read_text(encoding="utf-8")

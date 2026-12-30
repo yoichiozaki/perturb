@@ -204,6 +204,7 @@ ORACLE = "|".join(
         "HostTests",
         "BudgetTests",
         "ReconciledTests",
+        "ParallelTests",
     )
 )
 
@@ -2490,6 +2491,92 @@ def check():
             "        duplicate = order in orders if fixed else key is not None and key in keys\n",
             "        duplicate = key is not None and key in keys\n",
         ),
+        # Parallel tool calls run as a gather (#83).
+        (
+            "engine.py",
+            '            ("count", count, 256),\n',
+            '            ("count", count, 257),\n',
+        ),
+        (
+            "engine.py",
+            '            low = 1 if name == "count" else 0\n',
+            "            low = 0\n",
+        ),
+        (
+            "engine.py",
+            "            if not isinstance(value, int) or isinstance(value, bool):\n"
+            '                raise self.defect(TypeError(f"A tool call\'s {name} is an integer"))',
+            "            if not isinstance(value, int):\n"
+            '                raise self.defect(TypeError(f"A tool call\'s {name} is an integer"))',
+        ),
+        (
+            "engine.py",
+            "        if count == 1 or session._member.get() is not None:\n            return await work()",
+            "        if count == 1:\n            return await work()",
+        ),
+        (
+            "engine.py",
+            "            batch.positions = {index: n for n, index in enumerate(order)}",
+            "            batch.positions = {index: len(order) - 1 - n for n, index in enumerate(order)}",
+        ),
+        (
+            "engine.py",
+            "        if len(order) > 1:\n            batch.group = _Group(",
+            "        if len(order) > 2:\n            batch.group = _Group(",
+        ),
+        (
+            "engine.py",
+            "        elif batch.count != count:\n            raise self.defect(",
+            "        elif False:\n            raise self.defect(",
+        ),
+        (
+            "engine.py",
+            "        if index in batch.arrived:\n            raise self.defect(",
+            "        if False:\n            raise self.defect(",
+        ),
+        (
+            "engine.py",
+            "            token = session._member.set((group, batch.positions[index]))",
+            "            token = session._member.set(None)",
+        ),
+        (
+            "engine.py",
+            "                batch.arrived.discard(index)\n",
+            "                pass\n",
+        ),
+        (
+            "engine.py",
+            "            if batch.started:\n                self._finish(turn, batch, index)\n            else:",
+            "            if False:\n                self._finish(turn, batch, index)\n            else:",
+        ),
+        (
+            "engine.py",
+            "                if not batch.arrived and self._batches.get(turn) is batch:\n"
+            "                    del self._batches[turn]",
+            "                if False:\n                    del self._batches[turn]",
+        ),
+        (
+            "engine.py",
+            "            if self._batches.get(turn) is batch:\n"
+            "                del self._batches[turn]\n\n    def defect",
+            "            if False:\n                del self._batches[turn]\n\n    def defect",
+        ),
+        (
+            "scenarios.py",
+            "    def call(actor: int) -> Callable[[], Awaitable[None]]:\n"
+            '        async def level() -> int:\n            return ledger["stock"]\n\n'
+            "        async def hold() -> Receipt[bool]:\n"
+            '            if fixed and ledger["stock"] <= 0:',
+            "    def call(actor: int) -> Callable[[], Awaitable[None]]:\n"
+            '        async def level() -> int:\n            return ledger["stock"]\n\n'
+            "        async def hold() -> Receipt[bool]:\n"
+            '            if fixed and ledger["stock"] < 0:',
+        ),
+        (
+            "scenarios.py",
+            "        asyncio.create_task(port.member(turn, index, len(calls), call))",
+            "        asyncio.create_task(port.member(turn, 0, 1, call))",
+        ),
         *(python for _, python, _ in SHARED),
     ]
     tests = [
@@ -2527,6 +2614,7 @@ def check():
             "late",
             "concurrent",
             "redeliver",
+            "parallel",
         )
     ]
 
@@ -2901,6 +2989,30 @@ WIRE = [
     ("            pending.extend(item.keys())\n", ""),
 ]
 
+# Parallel tool calls through Agent Framework (#83): the answers' middleware
+# places each call of an answer and the tool middleware runs it as a member; the
+# scripted model gives each call of one answer its own id.
+GATHER = [
+    ("            context.stream_result_hooks.append(place)", "            _ = place"),
+    (
+        '        place = self._answers.placed.pop(str(context.metadata.get("call_id")), None)',
+        "        place = None",
+    ),
+    (
+        "            self.placed[call] = (self._turn, index, len(calls))",
+        "            self.placed[call] = (self._turn, 0, 1)",
+    ),
+    ("        self._turn += 1\n", ""),
+    ("    wiring.gather()\n", ""),
+]
+SCRIPTED_GATHER = [
+    ('"id": f"call_{len(results) + 1 + n}",', '"id": f"call_{len(results) + 1}",'),
+    (
+        '"call_id": f"call_{len(turn.results) + 1 + n}",',
+        '"call_id": f"call_{len(turn.results) + 1}",',
+    ),
+]
+
 # Each Python adapter's controls, with the adapter tests that must catch them.
 ADAPTER_CONTROLS = [
     ("adapters/a2a.py", "a2a or task_failed", A2A),
@@ -2916,6 +3028,8 @@ ADAPTER_CONTROLS = [
     ("adapters/agent_framework.py", "middleware_keeps", RAISED),
     ("adapters/scripted.py", "harness", SCRIPTED),
     ("adapters/transport.py", "harness", MODEL_WIRING),
+    ("adapters/agent_framework.py", "parallel_calls", GATHER),
+    ("adapters/scripted.py", "parallel_calls", SCRIPTED_GATHER),
 ]
 
 
@@ -3323,6 +3437,43 @@ def _check_extensions(
     _mutate(name, controls, worker)
 
 
+# Parallel tool calls through Microsoft.Extensions.AI (#83), the C# half of
+# GATHER and SCRIPTED_GATHER.
+GATHER_DOTNET = [
+    (
+        "Perturb.Extensions.AI/PerturbChat.cs",
+        "            if (!AllowConcurrentInvocation)\n",
+        "            if (AllowConcurrentInvocation)\n",
+    ),
+    (
+        "Perturb.Extensions.AI/PerturbChat.cs",
+        "foreach (var call in calls) answers.AddOrUpdate(call, calls);",
+        "foreach (var call in calls) answers.AddOrUpdate(call, [call]);",
+    ),
+    ("Perturb.Extensions.AI/PerturbChat.cs", "        wiring.Gather();\n", ""),
+    (
+        "Perturb.Extensions.AI/PerturbChat.cs",
+        "return await port.MemberAsync(context.Iteration, index, count,",
+        "return await port.MemberAsync(context.Iteration, index, 1,",
+    ),
+    (
+        "Perturb.Extensions.AI/PerturbChat.cs",
+        "return (members.FindIndex(c => ReferenceEquals(c, context.CallContent)), members.Count);",
+        "return (members.Count - 1 - members.FindIndex(c => ReferenceEquals(c, context.CallContent)), members.Count);",
+    ),
+    (
+        "Perturb/Adapters/ScriptedModel.cs",
+        '["id"] = $"call_{results.Length + 1 + n}",',
+        '["id"] = $"call_{results.Length + 1}",',
+    ),
+    (
+        "Perturb/Adapters/ScriptedModel.cs",
+        '["call_id"] = $"call_{turn.Results.Count + 1 + n}",',
+        '["call_id"] = $"call_{turn.Results.Count + 1}",',
+    ),
+]
+
+
 # A tool that threw (#51), the C# half of tools.py's controls.
 TOOLS_DOTNET = [
     (
@@ -3350,11 +3501,13 @@ def check_http_dotnet():
 
 
 def check_chat_dotnet():
-    """Each control of CHAT_DOTNET must fail the harness tests."""
+    """Each control of CHAT_DOTNET and GATHER_DOTNET must fail the harness tests,
+    the parallel tool calls' among them."""
     _check_extensions(
         "C# chat wiring",
-        "FullyQualifiedName~Perturb.Extensions.AI.Tests.HarnessTests",
-        CHAT_DOTNET,
+        "FullyQualifiedName~Perturb.Extensions.AI.Tests.HarnessTests"
+        "|FullyQualifiedName~ParallelHarnessTests",
+        CHAT_DOTNET + GATHER_DOTNET,
     )
 
 
@@ -6445,6 +6598,103 @@ def check_dotnet():
             "Additional.cs",
             "bool duplicate = byOrder ? orders.Contains(order) :",
             "bool duplicate = byOrder ? key is not null && keys.Contains(key) :",
+        ),
+        # Parallel tool calls (#83): the port's checks and batches, the target
+        # and the scripted model's answers of several calls.
+        ("Port.cs", '("count", count, 256)', '("count", count, 257)'),
+        (
+            "Port.cs",
+            'int low = name == "count" ? 1 : 0;',
+            'int low = name == "count" ? 0 : 0;',
+        ),
+        ("Port.cs", '("index", index, count - 1)', '("index", index, count)'),
+        ("Port.cs", '("turn", turn, int.MaxValue)', '("turn", turn - 1, int.MaxValue)'),
+        (
+            "Port.cs",
+            "if (count == 1 || trial.Membership is not null) return",
+            "if (count == 1) return",
+        ),
+        (
+            "Port.cs",
+            "else if (batch.Count != count)",
+            "else if (batch.Count != count && index < 0)",
+        ),
+        (
+            "Port.cs",
+            "if (batch.IsStarted) alone = true;",
+            "if (batch.IsStarted && index < 0) alone = true;",
+        ),
+        (
+            "Port.cs",
+            "else if (!batch.Arrived.Add(index))",
+            "else if (!batch.Arrived.Add(index) && index < 0)",
+        ),
+        (
+            "Port.cs",
+            "var order = batch.Arrived.Order().ToArray();",
+            "var order = batch.Arrived.ToArray();",
+        ),
+        ("Port.cs", "if (order.Length > 1)", "if (order.Length > 2)"),
+        (
+            "Port.cs",
+            "batch.Positions[order[n]] = n;",
+            "batch.Positions[order[n]] = order.Length - 1 - n;",
+        ),
+        (
+            "Port.cs",
+            "if (batch.Group is { } group) group.Finish(batch.Positions[index]);",
+            "if (batch.Group is { } group && index < 0) group.Finish(batch.Positions[index]);",
+        ),
+        (
+            "Port.cs",
+            "if (batches.GetValueOrDefault(turn) == batch) batches.Remove(turn);\n        }",
+            "if (batches.GetValueOrDefault(turn) == batch && index < 0) batches.Remove(turn);\n        }",
+        ),
+        ("Port.cs", "batch.Arrived.Remove(index);", "_ = index;"),
+        (
+            "Port.cs",
+            "if (batch.Group is { } group) trial.Membership = new(group, batch.Positions[index]);",
+            "if (batch.Group is { } group) _ = group;",
+        ),
+        (
+            "Additional.cs",
+            "tasks[index] = port.MemberAsync(turn, index, calls.Length, calls[index]);",
+            "tasks[index] = calls[index](default);",
+        ),
+        (
+            "Additional.cs",
+            'variant => new ParallelScenario(variant == "fixed")',
+            'variant => new ParallelScenario(variant == "broken")',
+        ),
+        (
+            "Additional.cs",
+            'hold nothing.\n                int? available = await trial.ReadAsync<int?>("stock", _ => Task.FromResult<int?>(stock), _ => null);\n                if (available is > 0 && await trial.WriteAsync("hold", _ =>\n                    {\n                        if (reconcile && stock <= 0)',
+            'hold nothing.\n                int? available = await trial.ReadAsync<int?>("stock", _ => Task.FromResult<int?>(stock), _ => null);\n                if (available is > 0 && await trial.WriteAsync("hold", _ =>\n                    {\n                        if (reconcile && stock < 0)',
+        ),
+        (
+            "Additional.cs",
+            'hold nothing.\n                int? available = await trial.ReadAsync<int?>("stock", _ => Task.FromResult<int?>(stock), _ => null);\n                if (available is > 0 && await trial.WriteAsync("hold", _ =>\n                    {\n                        if (reconcile && stock <= 0)',
+            'hold nothing.\n                int? available = await trial.ReadAsync<int?>("stock", _ => Task.FromResult<int?>(stock), _ => null);\n                if (available is >= 0 && await trial.WriteAsync("hold", _ =>\n                    {\n                        if (reconcile && stock <= 0)',
+        ),
+        (
+            "Additional.cs",
+            'Call(2));\n        trial.Observe(new Fact("ledger"));\n        return new Dictionary<string, int> { ["held"] = holds.Count, ["short"] = Math.Max(0, -stock) };',
+            'Call(2));\n        trial.Observe(new Fact("ledger"));\n        return new Dictionary<string, int> { ["held"] = holds.Count, ["short"] = 0 };',
+        ),
+        (
+            "Adapters/ScriptedModel.cs",
+            '["parallel_tool_calls"] = output.Length > 1,',
+            '["parallel_tool_calls"] = false,',
+        ),
+        (
+            "Adapters/ScriptedModel.cs",
+            '["id"] = n == 0 ? $"fc_{number}" : $"fc_{number}_{n + 1}",',
+            '["id"] = $"fc_{number}",',
+        ),
+        (
+            "Adapters/ScriptedModel.cs",
+            "if (step.Calls.Count == 0 && step.Answer is null)",
+            "if (step.Calls.Count < 0 && step.Answer is null)",
         ),
     ]
 
@@ -10416,6 +10666,95 @@ TYPESCRIPT = [
         "const duplicate = fixed ? orders.has(order)",
         "const duplicate = fixed && false ? orders.has(order)",
     ),
+    # Parallel tool calls (#83): the port's checks and batches, and the target.
+    (
+        "engine.ts",
+        'if (typeof value !== "number" || !Number.isInteger(value)) {\n        throw this.defect(new TypeError(`A tool call',
+        'if (typeof value !== "number") {\n        throw this.defect(new TypeError(`A tool call',
+    ),
+    ("engine.ts", "if (value < low || value > top) {", "if (value < low) {"),
+    ("engine.ts", '["count", count, 256],', '["count", count, 257],'),
+    (
+        "engine.ts",
+        '["index", index, (Number.isInteger(count) ? count : 1) - 1],',
+        '["index", index, Number.isInteger(count) ? count : 1],',
+    ),
+    (
+        "engine.ts",
+        "if (count === 1 || session.gathered) return await work();",
+        "if (count === 1) return await work();",
+    ),
+    (
+        "engine.ts",
+        "if (count === 1 || session.gathered) return await work();",
+        "if (session.gathered) return await work();",
+    ),
+    (
+        "engine.ts",
+        "} else if (batch.count !== count) {",
+        "} else if (batch.count !== batch.count) {",
+    ),
+    (
+        "engine.ts",
+        "if (batch.started) return await work();",
+        "if (false) return await work();",
+    ),
+    ("engine.ts", "if (batch.arrived.has(index)) {", "if (false) {"),
+    ("engine.ts", "if (seen === batch.count) {", "if (seen < 0) {"),
+    (
+        "engine.ts",
+        "        await turnOf(request);\n        await turnOf(request);\n",
+        "        await turnOf(request);\n",
+    ),
+    (
+        "engine.ts",
+        "if (!batch.started && batch.arrived.size === seen) this.start(batch);",
+        "if (!batch.started) this.start(batch);",
+    ),
+    ("engine.ts", "        batch.arrived.delete(index);\n", "        void index;\n"),
+    (
+        "engine.ts",
+        "if (batch.arrived.size === 0 && this.batches.get(turn) === batch) this.batches.delete(turn);",
+        "void turn;",
+    ),
+    (
+        "engine.ts",
+        "const order = [...batch.arrived].sort((a, b) => a - b);",
+        "const order = [...batch.arrived];",
+    ),
+    ("engine.ts", "if (batch.running === 0) {", "if (batch.running === 1) {"),
+    ("engine.ts", "    batch.running -= 1;\n", "\n"),
+    (
+        "engine.ts",
+        "return await session.enlist(group, batch.positions.get(index) as number, work);",
+        "return await work();",
+    ),
+    (
+        "engine.ts",
+        "      clearImmediate(timer);\n      reject(request.reason);",
+        "      void timer;",
+    ),
+    ("engine.ts", "    return this.context.member !== null;", "    return false;"),
+    (
+        "targets.ts",
+        "const tasks = calls.map((call, index) => port.member(turn, index, calls.length, call));",
+        "const tasks = calls.map((call) => port.member(turn, 0, 1, call));",
+    ),
+    (
+        "targets.ts",
+        '["parallel", [(s, fixed) => parallel(s, fixed), ',
+        '["parallel", [(s, fixed) => parallel(s, !fixed), ',
+    ),
+    (
+        "targets.ts",
+        "  const port = new Port(s);\n  const ledger = { stock: 1 };",
+        "  const port = new Port(s);\n  const ledger = { stock: 2 };",
+    ),
+    (
+        "targets.ts",
+        '    if (result.status === "rejected") throw result.reason;\n  }\n  return done.map(',
+        "    void result;\n  }\n  return done.map(",
+    ),
 ]
 
 
@@ -10446,6 +10785,7 @@ def check_typescript():
     first = {
         "cli.ts": ("arguments", "cli", "claims", "reconciled", "late", "redeliver"),
         "engine.ts": (
+            "parallel",
             "engine",
             "vectors",
             "cancellation",
@@ -10496,6 +10836,7 @@ def check_typescript():
         "semantics.ts": ("profiles", "facts"),
         "sim.ts": ("sim",),
         "targets.ts": (
+            "parallel",
             "targets",
             "budgets",
             "reconciled",

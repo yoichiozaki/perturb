@@ -871,6 +871,41 @@ class Group {
   }
 }
 
+/**
+ * The tool calls of one model answer that an adapter runs at once (ADR 0067):
+ * the indexes that have arrived, and once the batch started, the gather its
+ * members run in, by index, or null for a member alone.
+ */
+class Batch {
+  readonly arrived = new Set<number>();
+  started = false;
+  group: Group | null = null;
+  positions = new Map<number, number>();
+  running = 0;
+
+  constructor(readonly count: number) {}
+}
+
+/** One turn of the event loop, or the request's reason as soon as it aborts. */
+function turnOf(request: AbortSignal | null): Promise<void> {
+  if (request === null) return pause();
+  return new Promise((resolve, reject) => {
+    if (request.aborted) {
+      reject(request.reason);
+      return;
+    }
+    const onAbort = (): void => {
+      clearImmediate(timer);
+      reject(request.reason);
+    };
+    const timer = setImmediate(() => {
+      request.removeEventListener("abort", onAbort);
+      resolve();
+    });
+    request.addEventListener("abort", onAbort, { once: true });
+  });
+}
+
 /** A first-in, first-out lock: release hands it to the oldest waiter. */
 class Lock {
   private held = false;
@@ -1253,6 +1288,29 @@ export class Session {
       if (outcome.status === "rejected") throw outcome.reason;
     }
     return settled.map((s) => (s as PromiseFulfilledResult<T>).value);
+  }
+
+  /** @internal Whether the running code is a member of a gather. */
+  get gathered(): boolean {
+    return this.context.member !== null;
+  }
+
+  /** @internal Open the gather of a port's batch of tool calls (ADR 0067). */
+  assemble(size: number): Group {
+    const group = new Group(size, (target) => this.wake(target));
+    this.groups.push(group);
+    this.active.push(group);
+    return group;
+  }
+
+  /** @internal The last member of a batch's gather has finished. */
+  disband(group: Group): void {
+    this.active.splice(this.active.indexOf(group), 1);
+  }
+
+  /** @internal Run work as member position of group. */
+  enlist<T>(group: Group, position: number, work: () => Promise<T>): Promise<T> {
+    return this.within({ ...this.context, member: [group, position] }, work);
   }
 
   /** Abort the arm and raise ExperimentStopped. */
@@ -2148,6 +2206,8 @@ export interface PortReadOptions<T> extends ReadOptions<T> {
  */
 export class Port {
   private readonly session: Session;
+  /** The open batches of this port's model answers, by turn (ADR 0067). */
+  private readonly batches = new Map<number, Batch>();
 
   constructor(session: Session) {
     if (!(session instanceof Session)) throw new TypeError("A port drives a Session");
@@ -2207,6 +2267,112 @@ export class Port {
       options.signal ?? null,
     )) as Receipt<T>;
     return receipt.value;
+  }
+
+  /**
+   * Run work, the adapter's call of tool call index of the count that the
+   * model asked for in its answer turn, as a member of one gather with the
+   * other calls of that answer that the framework runs at once (ADR 0067).
+   * turn numbers the answers this port sees, from 0; index is the call's place
+   * among the count calls of the answer that the adapter routes, from 0.
+   *
+   * The first call to arrive opens the answer's batch. The batch starts when
+   * count calls have arrived, or when no call arrived during two turns of the
+   * event loop; a call that never arrives is left out. Then each call that
+   * arrived runs work: two or more run as the members of one gather, in index
+   * order, as session.gather runs its members, and their calls record gather;
+   * a call alone, a call that arrives after its batch started and a call with
+   * count 1 run work as an ordinary call. Inside a member of a gather, work
+   * runs as it is. options.signal takes a call that still waits out of its
+   * batch, with its reason. A turn, index or count out of range, a count that
+   * differs from the one the batch opened with, and an index that arrives
+   * twice are adapter defects.
+   */
+  async member<T>(
+    turn: number,
+    index: number,
+    count: number,
+    work: () => Promise<T>,
+    options: { readonly signal?: AbortSignal | null } = {},
+  ): Promise<T> {
+    const session = this.session;
+    session.guard();
+    const limits: ReadonlyArray<readonly [string, unknown, number]> = [
+      ["turn", turn, 2 ** 31 - 1],
+      ["count", count, 256],
+      ["index", index, (Number.isInteger(count) ? count : 1) - 1],
+    ];
+    for (const [name, value, top] of limits) {
+      const low = name === "count" ? 1 : 0;
+      if (typeof value !== "number" || !Number.isInteger(value)) {
+        throw this.defect(new TypeError(`A tool call's ${name} is an integer`));
+      }
+      if (value < low || value > top) {
+        throw this.defect(new ValidationError(`A tool call's ${name} is ${low} to ${top}, not ${value}`));
+      }
+    }
+    const request = options.signal ?? null;
+    request?.throwIfAborted();
+    if (count === 1 || session.gathered) return await work();
+    let batch = this.batches.get(turn);
+    if (batch === undefined) {
+      batch = new Batch(count);
+      this.batches.set(turn, batch);
+    } else if (batch.count !== count) {
+      throw this.defect(new ValidationError(`Turn ${turn} has ${batch.count} tool calls, not ${count}`));
+    }
+    // The batch started without this call, which runs alone.
+    if (batch.started) return await work();
+    if (batch.arrived.has(index)) {
+      throw this.defect(new ValidationError(`Tool call ${index} of turn ${turn} arrived twice`));
+    }
+    batch.arrived.add(index);
+    try {
+      while (!batch.started) {
+        const seen = batch.arrived.size;
+        if (seen === batch.count) {
+          this.start(batch);
+          break;
+        }
+        await turnOf(request);
+        await turnOf(request);
+        if (!batch.started && batch.arrived.size === seen) this.start(batch);
+      }
+    } catch (error) {
+      if (batch.started) {
+        this.finish(turn, batch, index);
+      } else {
+        batch.arrived.delete(index);
+        if (batch.arrived.size === 0 && this.batches.get(turn) === batch) this.batches.delete(turn);
+      }
+      throw error;
+    }
+    const group = batch.group;
+    try {
+      if (group === null) return await work();
+      return await session.enlist(group, batch.positions.get(index) as number, work);
+    } finally {
+      this.finish(turn, batch, index);
+    }
+  }
+
+  private start(batch: Batch): void {
+    batch.started = true;
+    const order = [...batch.arrived].sort((a, b) => a - b);
+    batch.running = order.length;
+    if (order.length > 1) {
+      batch.group = this.session.assemble(order.length);
+      batch.positions = new Map(order.map((index, n) => [index, n]));
+    }
+  }
+
+  private finish(turn: number, batch: Batch, index: number): void {
+    if (batch.group !== null) batch.group.finish(batch.positions.get(index) as number);
+    batch.running -= 1;
+    if (batch.running === 0) {
+      if (batch.group !== null) this.session.disband(batch.group);
+      if (this.batches.get(turn) === batch) this.batches.delete(turn);
+    }
   }
 
   /**

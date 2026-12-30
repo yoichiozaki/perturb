@@ -713,6 +713,31 @@ public sealed class Trial
         })).ToArray());
     }
 
+    // What a port needs to run the tool calls of one model answer as a gather (ADR 0067): the arm's lock, the running
+    // code's membership, and a group that joins the gathers running now.
+    internal object Sync => events;
+
+    internal Membership? Membership
+    {
+        get => member.Value;
+        set => member.Value = value;
+    }
+
+    internal Group Join(int size)
+    {
+        lock (events)
+        {
+            var group = new Group(size, events, cancellation, Wake);
+            groups.Add(group);
+            return group;
+        }
+    }
+
+    internal void Leave(Group group)
+    {
+        lock (events) groups.Remove(group);
+    }
+
     private async Task<T> MemberAsync<T>(Group group, int index, Func<CancellationToken, Task<T>> work)
     {
         member.Value = new(group, index);

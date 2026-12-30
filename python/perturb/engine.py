@@ -807,6 +807,22 @@ class _Group:
         self._pump()
 
 
+class _Batch:
+    """The tool calls of one model answer that an adapter runs at once (ADR
+    0067): the indexes that have arrived, and once the batch started, the
+    gather its members run in, by index, or None for a member alone."""
+
+    __slots__ = ("count", "arrived", "started", "group", "positions", "running")
+
+    def __init__(self, count: int) -> None:
+        self.count = count
+        self.arrived: set[int] = set()
+        self.started = False
+        self.group: _Group | None = None
+        self.positions: dict[int, int] = {}
+        self.running = 0
+
+
 class Clock:
     """An arm's virtual clock, in milliseconds from the start of the arm (ADR
     0030). Waiting on it advances it at once instead of waiting in real time,
@@ -1827,12 +1843,14 @@ class Port:
     for an outcome of the exchange.
     """
 
-    __slots__ = ("_session",)
+    __slots__ = ("_session", "_batches")
 
     def __init__(self, session: Session) -> None:
         if not isinstance(session, Session):
             raise TypeError("A port drives a Session")
         self._session = session
+        # The open batches of this port's model answers, by turn (ADR 0067).
+        self._batches: dict[int, _Batch] = {}
 
     @property
     def operations(self) -> Mapping[str, Capability]:
@@ -1886,6 +1904,107 @@ class Port:
             name, agent, action, "write", offers=self._offers(offers)
         )
         return receipt.value
+
+    async def member(
+        self, turn: int, index: int, count: int, work: Callable[[], Awaitable[T]]
+    ) -> T:
+        """Run ``work``, the adapter's call of tool call ``index`` of the
+        ``count`` that the model asked for in its answer ``turn``, as a member
+        of one gather with the other calls of that answer that the framework
+        runs at once (ADR 0067). ``turn`` numbers the answers this port sees,
+        from 0; ``index`` is the call's place among the ``count`` calls of the
+        answer that the adapter routes, from 0.
+
+        The first call to arrive opens the answer's batch. The batch starts
+        when ``count`` calls have arrived, or when no call arrived during two
+        turns of the event loop; a call that never arrives is left out. Then
+        each call that arrived runs ``work``: two or more run as the members of
+        one gather, in index order, as ``session.gather`` runs its members, and
+        their calls record ``gather``; a call alone, a call that arrives after
+        its batch started and a call with ``count`` 1 run ``work`` as an
+        ordinary call. Inside a member of a gather, ``work`` runs as it is. A
+        turn, index or count out of range, a count that differs from the one
+        the batch opened with, and an index that arrives twice are adapter
+        defects."""
+        session = self._session
+        session._guard()
+        for name, value, top in (
+            ("turn", turn, 2**31 - 1),
+            ("count", count, 256),
+            ("index", index, (count if isinstance(count, int) else 1) - 1),
+        ):
+            low = 1 if name == "count" else 0
+            if not isinstance(value, int) or isinstance(value, bool):
+                raise self.defect(TypeError(f"A tool call's {name} is an integer"))
+            if not low <= value <= top:
+                raise self.defect(
+                    ValueError(f"A tool call's {name} is {low} to {top}, not {value}")
+                )
+        if count == 1 or session._member.get() is not None:
+            return await work()
+        batch = self._batches.get(turn)
+        if batch is None:
+            batch = self._batches[turn] = _Batch(count)
+        elif batch.count != count:
+            raise self.defect(
+                ValueError(f"Turn {turn} has {batch.count} tool calls, not {count}")
+            )
+        if batch.started:
+            # The batch started without this call, which runs alone.
+            return await work()
+        if index in batch.arrived:
+            raise self.defect(
+                ValueError(f"Tool call {index} of turn {turn} arrived twice")
+            )
+        batch.arrived.add(index)
+        try:
+            while not batch.started:
+                seen = len(batch.arrived)
+                if seen == batch.count:
+                    self._start(batch)
+                    break
+                await asyncio.sleep(0)
+                await asyncio.sleep(0)
+                if not batch.started and len(batch.arrived) == seen:
+                    self._start(batch)
+        except BaseException:
+            if batch.started:
+                self._finish(turn, batch, index)
+            else:
+                batch.arrived.discard(index)
+                if not batch.arrived and self._batches.get(turn) is batch:
+                    del self._batches[turn]
+            raise
+        group = batch.group
+        try:
+            if group is None:
+                return await work()
+            token = session._member.set((group, batch.positions[index]))
+            try:
+                return await work()
+            finally:
+                session._member.reset(token)
+        finally:
+            self._finish(turn, batch, index)
+
+    def _start(self, batch: _Batch) -> None:
+        batch.started = True
+        order = sorted(batch.arrived)
+        batch.running = len(order)
+        if len(order) > 1:
+            batch.group = _Group(len(order), self._session._wake)
+            batch.positions = {index: n for n, index in enumerate(order)}
+            self._session._groups.append(batch.group)
+
+    def _finish(self, turn: int, batch: _Batch, index: int) -> None:
+        if batch.group is not None:
+            batch.group.finish(batch.positions[index])
+        batch.running -= 1
+        if batch.running == 0:
+            if batch.group is not None:
+                self._session._groups.remove(batch.group)
+            if self._batches.get(turn) is batch:
+                del self._batches[turn]
 
     def defect(self, error: BaseException) -> BaseException:
         """Latch an adapter or host defect and return ``error`` to raise: the

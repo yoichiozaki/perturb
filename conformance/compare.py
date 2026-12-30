@@ -2446,6 +2446,86 @@ def verify_delivery():
     )
 
 
+def verify_parallel():
+    """The exit test of #83. A model asks in one answer to hold the last unit
+    for two orders, and the framework runs both tool calls at once: all three
+    CLIs print the same dry run, run the calls as one gather in the model's
+    order, write the same record and replay it alike. When the first hold
+    waits until the other call is done, the broken ledger posts both holds
+    (exit 1) and the fixed one backorders the second (exit 0). Each refuses a
+    record whose deferral claims it changed nothing or whose holds commit each
+    other's calls. A depth-1 search finds the deferred hold in the broken
+    ledger only."""
+    folder = Path("experiments/parallel")
+    records = {}
+    with TemporaryDirectory() as directory:
+        work = Path(directory)
+        source = folder / "hold.json"
+        Draft202012Validator(PLAN).validate(json.loads(source.read_bytes()))
+        path = work / "parallel-hold.json"
+        shutil.copyfile(source, path)
+        dry = [invoke(cli, "run", path, "--dry-run") for _, cli in THREE]
+        assert dry[0] == dry[1] == dry[2], dry
+        for variant, expected in (("broken", 1), ("fixed", 0)):
+            rows = compare(path, variant, expected, THREE)
+            for row in rows:
+                calls = [e for e in row["events"] if e["kind"] == "call"]
+                assert calls and all(e.get("gather") for e in calls), row
+            treatment = rows[-1]
+            assert treatment["metrics"]["held"] == 1 + expected, treatment
+            record = OUT / "python" / path.stem / variant / "run.json"
+            records[variant] = json.loads(record.read_bytes())
+            replays = [
+                invoke(cli, "replay", record, expected=expected) for _, cli in THREE
+            ]
+            assert replays[0] == replays[1] == replays[2], variant
+        broken = records["broken"]
+        events = broken["results"][1]["events"]
+        defer = next(i for i, e in enumerate(events) if e["kind"] == "inject")
+        first, second = (i for i, e in enumerate(events) if e["kind"] == "commit")
+        for edits in (
+            [
+                {
+                    "path": ["results", 1, "events", defer, "exposure"],
+                    "value": "ineffective",
+                }
+            ],
+            [
+                {
+                    "path": ["results", 1, "events", first, "call"],
+                    "value": events[second]["call"],
+                },
+                {
+                    "path": ["results", 1, "events", second, "call"],
+                    "value": events[first]["call"],
+                },
+            ],
+        ):
+            forged = work / "parallel-forged.json"
+            forged.write_text(json.dumps(_edited(broken, edits)), encoding="utf-8")
+            for _, cli in THREE:
+                invoke(cli, "replay", forged, expected=2)
+    definition = folder / "hold.json"
+    searched, folders = explore_all(definition, "broken", "--depth", "1")
+    found = [c for c in searched["candidates"] if c["verdict"] == "violation"]
+    assert [
+        [(f["kind"], f["operation"], f["invocation"]) for f in c["faults"]]
+        for c in found
+    ] == [[("defer", "hold", 1)]], found
+    for cli, other in across(folders):
+        invoke(cli, "verify-search", other / "explore.json", expected=1)
+    searched, folders = explore_all(definition, "fixed", "--depth", "1")
+    assert searched["verdict"] == "passed", searched["verdict"]
+    for cli, other in across(folders):
+        invoke(cli, "verify-search", other / "explore.json", expected=0)
+    print(
+        "Parallel tool calls: all three CLIs run the two holds of one answer as a "
+        "gather, fail the ledger that posts the deferred hold without a unit and "
+        "pass the one that backorders it, refuse 2 forgeries and find the "
+        "deferred hold by search"
+    )
+
+
 def verify_concurrent():
     """The exit test of #81. Two workers in one gather share a lease on a
     refund: worker 1's refund stalls 15,000 virtual ms past its 10,000 ms
@@ -2995,6 +3075,7 @@ def main():
     verify_late()
     verify_concurrent()
     verify_delivery()
+    verify_parallel()
     verify_domain_order()
     verify_output_claims()
     verify_manifest()

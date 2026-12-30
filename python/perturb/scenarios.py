@@ -1,16 +1,27 @@
 """Deterministic local business workloads. No external effects."""
 
+import asyncio
 import hashlib
 from collections.abc import Awaitable, Callable
 from contextvars import ContextVar
 from functools import partial
-from typing import Any, Literal, NamedTuple
+from typing import Any, Literal, NamedTuple, TypeVar, cast
 
-from .engine import FaultContext, Injected, Intervention, Receipt, Scenario, Session
+from .engine import (
+    FaultContext,
+    Injected,
+    Intervention,
+    Port,
+    Receipt,
+    Scenario,
+    Session,
+)
 from .evidence import Tape
 from .model import Capability
 from .obligations import Fact
 from .semantics import _profile
+
+T = TypeVar("T")
 
 
 async def refund(s: Session, *, fixed: bool) -> dict[str, int]:
@@ -797,8 +808,74 @@ async def delivery(s: Session, *, fixed: bool) -> dict[str, int]:
     return {"refunds": refunds}
 
 
+async def _answer(
+    port: Port, turn: int, calls: list[Callable[[], Awaitable[T]]]
+) -> list[T]:
+    """Run the tool calls of one model answer as a framework does: each in a
+    task of its own, started in the model's order, each through the adapter's
+    port (ADR 0067). Every call runs to its end; then the first exception, in
+    the model's order, is raised."""
+    tasks = [
+        asyncio.create_task(port.member(turn, index, len(calls), call))
+        for index, call in enumerate(calls)
+    ]
+    done = await asyncio.gather(*tasks, return_exceptions=True)
+    for result in done:
+        if isinstance(result, BaseException):
+            raise result
+    return cast(list[T], done)
+
+
+async def parallel(s: Session, *, fixed: bool) -> dict[str, int]:
+    """A model asks in one answer to hold the last unit for two orders, and
+    the framework runs the two tool calls at once (ADR 0067).
+
+    Each call reads the stock and then posts a hold. An adapter that knows the
+    answer runs the calls through its port as one gather, in the model's
+    order, so without a fault the first order holds the unit and the second
+    backorders. When the first hold waits until the other call is done, the
+    second reads the unit too and holds it, and the broken ledger then posts
+    the first hold without a unit; the fixed ledger refuses it, and that order
+    backorders. The ledger reports what it holds as facts, as the stock
+    target's does."""
+    port = Port(s)
+    ledger = {"stock": 1}
+    holds: list[int] = []
+    s.observe(Fact("unit", subject=1))
+
+    def call(actor: int) -> Callable[[], Awaitable[None]]:
+        async def level() -> int:
+            return ledger["stock"]
+
+        async def hold() -> Receipt[bool]:
+            if fixed and ledger["stock"] <= 0:
+                return Receipt(False, False)
+            ledger["stock"] -= 1
+            holds.append(actor)
+            s.observe(Fact("hold", subject=1, actor=actor))
+            return Receipt(True, True)
+
+        async def tool() -> None:
+            try:
+                available = await s.read("stock", level)
+                if isinstance(available, int) and available > 0:
+                    if await s.write("hold", hold) is True:
+                        s.mark("held")
+                        return
+            except Injected:
+                pass
+            s.mark("backorder")
+
+        return tool
+
+    await _answer(port, 0, [call(1), call(2)])
+    s.observe(Fact("ledger"))
+    return {"held": len(holds), "short": max(0, -ledger["stock"])}
+
+
 _TARGETS: dict[str, tuple[Workload, dict[str, Capability]]] = {
     "delivery": (delivery, {"send_refund": "write"}),
+    "parallel": (parallel, {"stock": "read", "hold": "write"}),
     "refund": (refund, {"lookup": "read", "status": "read", "issue_refund": "write"}),
     "late-refund": (late_refund, {"status": "read", "issue_refund": "write"}),
     "lease": (

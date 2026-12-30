@@ -88,6 +88,11 @@ public sealed partial class ScenarioRegistry
         {
             ["send_refund"] = OperationKind.Write
         }, variant => new DeliveryScenario(variant == "fixed"));
+        registry.Register("parallel", new Dictionary<string, OperationKind>
+        {
+            ["stock"] = OperationKind.Read,
+            ["hold"] = OperationKind.Write
+        }, variant => new ParallelScenario(variant == "fixed"));
     }
 
     /// <summary>
@@ -165,6 +170,66 @@ internal sealed class DeliveryScenario(bool byOrder) : IScenario
             Lost.Value = outer;
         }
         return new Dictionary<string, int> { ["refunds"] = refunds };
+    }
+}
+
+/// <summary>
+/// A model asks in one answer to hold the last unit for two orders, and the framework runs the two tool calls at once
+/// (ADR 0067). Each call reads the stock and then posts a hold. An adapter that knows the answer runs the calls through
+/// its port as one gather, in the model's order, so without a fault the first order holds the unit and the second
+/// backorders. When the first hold waits until the other call is done, the second reads the unit too and holds it, and
+/// the broken ledger then posts the first hold without a unit; the fixed ledger refuses it, and that order backorders.
+/// The ledger reports what it holds as facts, as the stock target's does.
+/// </summary>
+internal sealed class ParallelScenario(bool reconcile) : IScenario
+{
+    /// <summary>
+    /// Run the tool calls of one model answer as a framework does: each started in the model's order, each through the
+    /// adapter's port. Every call runs to its end; then the first exception, in the model's order, is thrown.
+    /// </summary>
+    private static async Task Answer(Port port, int turn, params Func<CancellationToken, Task>[] calls)
+    {
+        var tasks = new Task[calls.Length];
+        for (int index = 0; index < calls.Length; index++)
+            tasks[index] = port.MemberAsync(turn, index, calls.Length, calls[index]);
+        try { await Task.WhenAll(tasks).ConfigureAwait(false); }
+        catch (Exception) { }
+        foreach (var task in tasks) await task.ConfigureAwait(false);
+    }
+
+    public async Task<IReadOnlyDictionary<string, int>> ExecuteAsync(Trial trial, CancellationToken cancellationToken)
+    {
+        var port = new Port(trial);
+        int stock = 1;
+        List<int> holds = [];
+        trial.Observe(new Fact("unit", Subject: 1));
+
+        Func<CancellationToken, Task> Call(int actor) => async _ =>
+        {
+            try
+            {
+                // A replaced read says nothing about the stock: hold nothing.
+                int? available = await trial.ReadAsync<int?>("stock", _ => Task.FromResult<int?>(stock), _ => null);
+                if (available is > 0 && await trial.WriteAsync("hold", _ =>
+                    {
+                        if (reconcile && stock <= 0) return Task.FromResult(new Receipt<bool>(false, false));
+                        stock--;
+                        holds.Add(actor);
+                        trial.Observe(new Fact("hold", Subject: 1, Actor: actor));
+                        return Task.FromResult(new Receipt<bool>(true, true));
+                    }))
+                {
+                    trial.Mark("held");
+                    return;
+                }
+            }
+            catch (InjectedFault) { }
+            trial.Mark("backorder");
+        };
+
+        await Answer(port, 0, Call(1), Call(2));
+        trial.Observe(new Fact("ledger"));
+        return new Dictionary<string, int> { ["held"] = holds.Count, ["short"] = Math.Max(0, -stock) };
     }
 }
 

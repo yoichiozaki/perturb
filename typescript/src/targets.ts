@@ -8,6 +8,7 @@ import { createHash } from "node:crypto";
 
 import {
   Injected,
+  Port,
   Receipt,
   Tape,
   carried,
@@ -854,8 +855,72 @@ async function delivery(s: Session, fixed: boolean): Promise<MetricsLike> {
   return new Map([["refunds", refunds]]);
 }
 
+/**
+ * Run the tool calls of one model answer as a framework does: each started in
+ * the model's order, each through the adapter's port (ADR 0067). Every call
+ * runs to its end; then the first exception, in the model's order, is raised.
+ */
+export async function answer<T>(port: Port, turn: number, calls: ReadonlyArray<() => Promise<T>>): Promise<T[]> {
+  const tasks = calls.map((call, index) => port.member(turn, index, calls.length, call));
+  const done = await Promise.allSettled(tasks);
+  for (const result of done) {
+    if (result.status === "rejected") throw result.reason;
+  }
+  return done.map((result) => (result as PromiseFulfilledResult<T>).value);
+}
+
+/**
+ * A model asks in one answer to hold the last unit for two orders, and the
+ * framework runs the two tool calls at once (ADR 0067).
+ *
+ * Each call reads the stock and then posts a hold. An adapter that knows the
+ * answer runs the calls through its port as one gather, in the model's order,
+ * so without a fault the first order holds the unit and the second
+ * backorders. When the first hold waits until the other call is done, the
+ * second reads the unit too and holds it, and the broken ledger then posts the
+ * first hold without a unit; the fixed ledger refuses it, and that order
+ * backorders. The ledger reports what it holds as facts, as the stock
+ * target's does. through runs the answer, for a test's framework.
+ */
+export async function parallel(s: Session, fixed: boolean, through = answer): Promise<MetricsLike> {
+  const port = new Port(s);
+  const ledger = { stock: 1 };
+  const holds: number[] = [];
+  s.observe(new Fact("unit", { subject: 1 }));
+
+  const call = (actor: number) => async (): Promise<void> => {
+    try {
+      const available = await s.read("stock", async () => ledger["stock"]);
+      if (typeof available === "number" && available > 0) {
+        const held = await s.write("hold", async () => {
+          if (fixed && ledger["stock"] <= 0) return new Receipt(false, false);
+          ledger["stock"] -= 1;
+          holds.push(actor);
+          s.observe(new Fact("hold", { subject: 1, actor }));
+          return new Receipt(true, true);
+        });
+        if (held === true) {
+          s.mark("held");
+          return;
+        }
+      }
+    } catch (error) {
+      rethrow(error);
+    }
+    s.mark("backorder");
+  };
+
+  await through(port, 0, [call(1), call(2)]);
+  s.observe(new Fact("ledger"));
+  return new Map([
+    ["held", holds.length],
+    ["short", Math.max(0, -ledger["stock"])],
+  ]);
+}
+
 const TARGETS = new Map<string, readonly [Workload, Readonly<Record<string, Capability>>]>([
   ["delivery", [delivery, { send_refund: "write" }]],
+  ["parallel", [(s, fixed) => parallel(s, fixed), { stock: "read", hold: "write" }]],
   ["refund", [refund, { lookup: "read", status: "read", issue_refund: "write" }]],
   ["late-refund", [lateRefund, { status: "read", issue_refund: "write" }]],
   ["lease", [lease, { acquire: "write", status: "read", issue_refund: "write" }]],

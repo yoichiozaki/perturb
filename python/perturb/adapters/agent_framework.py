@@ -9,6 +9,9 @@ from typing import Any, TypeVar
 
 from agent_framework import (
     Agent,
+    ChatContext,
+    ChatMiddleware,
+    ChatResponse,
     FunctionInvocationContext,
     FunctionMiddleware,
     FunctionTool,
@@ -49,6 +52,8 @@ def attach(
     offers, adds a :class:`PerturbMiddleware` to ``agent.middleware`` in each arm,
     and runs ``send(agent, prompt)``, by default ``agent.run(prompt)``, such as
     the production host's own request handler; the agent's code is not changed.
+    The tool calls of one model answer that the framework runs at once are one
+    gather, whose order a search can change (ADR 0067).
     See :func:`perturb.attach` for the other arguments."""
     return _attach(
         agent,
@@ -89,6 +94,7 @@ def _instrument(agent: Agent, wiring: Wiring[Any]) -> None:
         if isinstance(t, FunctionTool)
     ]
     wiring.offer(Tool(t.name, t.description or "", t.parameters()) for t in tools)
+    wiring.gather()
     if wiring.discovering:
         return
     middleware = PerturbMiddleware(
@@ -97,7 +103,7 @@ def _instrument(agent: Agent, wiring: Wiring[Any]) -> None:
         fixtures=wiring.fixtures(),
         agent=wiring.agent,
     )
-    agent.middleware = [*(agent.middleware or []), middleware]
+    agent.middleware = [*(agent.middleware or []), middleware, middleware.answers]
 
 
 class PerturbMiddleware(FunctionMiddleware):
@@ -116,6 +122,11 @@ class PerturbMiddleware(FunctionMiddleware):
     with the tool's result parser, as it would parse a real return value, so the
     model sees a realistic stale or wrong result. A fixture that raises is a host
     defect: the arm ends as Infrastructure Error.
+
+    Add :attr:`answers` to the agent's middleware too, as :func:`attach` does:
+    the framework then runs the tool calls of one model answer that it runs at
+    once as one gather, through :meth:`Port.member`, so a ``defer`` can change
+    their order (ADR 0067). Without it, the calls run unordered.
     """
 
     def __init__(
@@ -131,6 +142,7 @@ class PerturbMiddleware(FunctionMiddleware):
         self._commits = dict(commits or {})
         self._fixtures = dict(fixtures or {})
         self._agent = label(agent)
+        self._answers = _Answers()
         missing = sorted(
             name
             for name, kind in session.operations.items()
@@ -144,7 +156,27 @@ class PerturbMiddleware(FunctionMiddleware):
                 state = "is not registered" if kind is None else f"is a {kind}"
                 raise ValueError(f"A fixture needs a read operation; {name!r} {state}")
 
+    @property
+    def answers(self) -> ChatMiddleware:
+        """The chat middleware that numbers the model's answers and places each
+        tool call among the calls of its answer that the framework runs at once."""
+        return self._answers
+
     async def process(
+        self,
+        context: FunctionInvocationContext,
+        call_next: Callable[[], Awaitable[None]],
+    ) -> None:
+        place = self._answers.placed.pop(str(context.metadata.get("call_id")), None)
+        if place is None:
+            await self._route(context, call_next)
+        else:
+            turn, index, count = place
+            await self._port.member(
+                turn, index, count, lambda: self._route(context, call_next)
+            )
+
+    async def _route(
         self,
         context: FunctionInvocationContext,
         call_next: Callable[[], Awaitable[None]],
@@ -189,6 +221,56 @@ class PerturbMiddleware(FunctionMiddleware):
                 return Receipt(result, committed)
 
             context.result = await self._session.write(name, write, agent=self._agent)
+
+
+class _Answers(ChatMiddleware):
+    """Number each answer of the model that asks for tool calls, and place each
+    call that the framework will run among them: (turn, index, count), by its
+    call id (ADR 0067). The framework runs a call when it is a function call
+    the client runs itself and names a function tool of the request that needs
+    no approval. A client whose ``allow_concurrent_invocation`` is off starts
+    each call once the one before has finished, so each runs alone."""
+
+    def __init__(self) -> None:
+        self._turn = -1
+        self.placed: dict[str, tuple[int, int, int]] = {}
+
+    async def process(
+        self, context: ChatContext, call_next: Callable[[], Awaitable[None]]
+    ) -> None:
+        await call_next()
+        if context.stream:
+
+            def place(response: ChatResponse[Any]) -> None:
+                self._place(context, response)
+
+            context.stream_result_hooks.append(place)
+        elif isinstance(context.result, ChatResponse):
+            self._place(context, context.result)
+
+    def _place(self, context: ChatContext, response: ChatResponse[Any]) -> None:
+        tools = {
+            t.name
+            for t in (context.options or {}).get("tools") or ()
+            if isinstance(t, FunctionTool)
+            and not t.declaration_only
+            and t.approval_mode != "always_require"
+        }
+        calls = [
+            c.call_id
+            for message in response.messages
+            for c in message.contents
+            if c.type == "function_call"
+            and not c.informational_only
+            and not c.hosted
+            and c.name in tools
+            and c.call_id is not None
+        ]
+        if not calls:
+            return
+        self._turn += 1
+        for index, call in enumerate(calls):
+            self.placed[call] = (self._turn, index, len(calls))
 
 
 async def _observe(port: Port, probe: Probe) -> object:

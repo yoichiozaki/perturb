@@ -3163,6 +3163,158 @@ def test_harness_a_tool_not_offered_when_discovered_ends_the_arm():
     assert {row.outcome for row in result.run.results} == {"Infrastructure Error"}
 
 
+# Parallel tool calls (ADR 0067): the model asks in one answer to release the
+# unit that order 2 holds and to hold one for order 1, and the framework runs
+# both calls at once. The adapter runs them as one gather in the model's order,
+# so a search can make the release wait until the hold is done. The same cases
+# as the parallel harness tests in Perturb.Extensions.AI.Tests.
+
+OVERSOLD = "No unit is held without stock"
+
+
+class Stock:
+    def __init__(self) -> None:
+        self.units = 0
+        self.held = {2}
+        self.releases = 0
+        self.holds = 0
+        self.oversold = 0
+        self.clients: list[openai.AsyncOpenAI] = []
+
+    async def aclose(self) -> None:
+        for client in self.clients:
+            await client.close()
+
+
+def release_and_hold(turn: Turn) -> list[ToolCall] | str:
+    if not turn.results:
+        return [ToolCall("release", {"order": 2}), ToolCall("hold", {"order": 1})]
+    return "Order 1 is held."
+
+
+class Streamed:
+    """The scripted model, streaming its answer when the request asks for it."""
+
+    def __init__(self, api):
+        self._api = api
+        self._model = ScriptedModel(release_and_hold)
+
+    async def handle_async_request(self, request):
+        response = await self._model.handle_async_request(request)
+        if not json.loads(await request.aread()).get("stream"):
+            return response
+        return httpx2.Response(
+            200,
+            content=as_stream(self._api, json.loads(response.content)),
+            headers={"content-type": "text/event-stream"},
+            request=request,
+        )
+
+    async def aclose(self):
+        return None
+
+
+async def send_streamed(agent, prompt):
+    return (await agent.run(prompt, stream=True).get_final_response()).text
+
+
+def stock(api="chat", *, fixed=False, concurrent=True, stream=False):
+    def build(env, wiring):
+        client = openai.AsyncOpenAI(
+            base_url="https://scripted.invalid/v1",
+            api_key="offline",
+            max_retries=0,
+            http_client=httpx2.AsyncClient(transport=wire_model(wiring, Streamed(api))),
+        )
+        env.clients.append(client)
+        kind = OpenAIChatCompletionClient if api == "chat" else OpenAIChatClient
+
+        async def release(order: int) -> str:
+            """Release the unit an order holds."""
+            if order not in env.held:
+                return "not held"
+            env.held.remove(order)
+            env.units += 1
+            env.releases += 1
+            return "released"
+
+        async def hold(order: int) -> str:
+            """Hold a unit for an order."""
+            # The broken ledger trusts the model to release before it holds.
+            if fixed and env.units < 1:
+                return "backorder"
+            env.units -= 1
+            env.oversold += env.units < 0
+            env.held.add(order)
+            env.holds += 1
+            return "held"
+
+        configuration = {"allow_concurrent_invocation": concurrent}
+        return Agent(
+            kind(
+                "m",
+                async_client=client,
+                function_invocation_configuration=configuration,
+            ),
+            "You hold stock for orders.",
+            tools=[release, hold],
+        )
+
+    harness = attach_agent(
+        build,
+        environment=Stock,
+        send=send_streamed if stream else None,
+        name="stock",
+        commits={"release": lambda env: env.releases, "hold": lambda env: env.holds},
+    )
+    harness.invariant(OVERSOLD, lambda env: env.oversold, at_most=0)
+    harness.goal("Order 1 is held", lambda env: 1 in env.held)
+    return harness
+
+
+@pytest.mark.parametrize("stream", [False, True])
+@pytest.mark.parametrize("api", ["chat", "responses"])
+def test_harness_parallel_calls_run_as_a_gather_that_a_search_reorders(api, stream):
+    found = asyncio.run(stock(api, stream=stream).explore("Hold a unit for order 1"))
+    assert found.verdict == "violation"
+    e = found.exploration
+    assert e is not None
+    (control,) = [t for t in e.baseline if t.arm == "control"]
+    calls = [(ev.name, ev.gather) for ev in control.events if ev.kind == "call"]
+    assert ("release", True) in calls and ("hold", True) in calls, calls
+    group = {g.title: g for g in found.groups}[f"{OVERSOLD}, after a fault on release"]
+    assert "defer on release #1" in [f.trigger for f in group.findings]
+    # Deferring the hold changes nothing: the release has gone first.
+    violated = {
+        (f.kind, f.operation)
+        for c in e.candidates
+        if c.verdict == "violation"
+        for f in c.faults
+    }
+    assert ("defer", "release") in violated and ("defer", "hold") not in violated
+    # A failed model call still leaves the request without an answer.
+    fixed = asyncio.run(
+        stock(api, fixed=True, stream=stream).explore("Hold a unit for order 1")
+    )
+    assert [g.title for g in fixed.groups] == [
+        "The request gets an answer, after a fault on model"
+    ]
+    assert "supported when the framework runs" in str(
+        asyncio.run(stock(api).capabilities())
+    )
+
+
+def test_harness_parallel_calls_run_one_after_another_offer_no_defer():
+    # The negative control: a client that runs an answer's calls one after
+    # another gives the search nothing to reorder.
+    found = asyncio.run(stock(concurrent=False).explore("Hold a unit for order 1"))
+    e = found.exploration
+    assert e is not None
+    (control,) = [t for t in e.baseline if t.arm == "control"]
+    assert not any(ev.gather for ev in control.events)
+    assert "defer" not in {f.kind for c in e.candidates for f in c.faults}
+
+
 def test_harness_scripted_model_reads_a_json_string_result_as_the_string():
     seen = []
 

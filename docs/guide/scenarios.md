@@ -223,6 +223,20 @@ await trial.GatherAsync(ct => Add("tea", ct), ct => Add("milk", ct));
 
 The built-in `cart` scenario and [`experiments/cart.json`](../../experiments/cart.json) are a complete example: the broken agent saves blindly and loses an item; the fixed agent saves only if the cart is still the version it loaded and otherwise loads again. [ADR 0011](../adr/0011-concurrent-calls.md) records the design.
 
+### Tool calls a framework runs at once
+
+A framework runs the tool calls of one model answer at once, each in a task of its own, so an adapter cannot hand them to a gather. It runs each call through its port instead ([ADR 0067](../adr/0067-parallel-tool-calls.md)):
+
+```python
+await port.member(turn, index, count, lambda: port.write("hold", hold))
+```
+
+```csharp
+await port.MemberAsync(turn, index, count, ct => port.WriteAsync("hold", Hold, cancellationToken: ct));
+```
+
+`turn` numbers the model's answers from 0, and `index` is the call's place among the `count` calls of the answer that the adapter routes. The calls of one turn wait for each other and then run as the members of one gather, in index order, so the rules above apply and their calls record `gather`. A call runs alone when its count is 1, when no other call of its answer arrives within a quiet period (two event-loop turns in Python and TypeScript, 100 ms in C#), when it arrives after its answer started, or when it is made inside a gather member. A turn, index or count out of range, a count that differs between the calls of one turn, and an index that arrives twice end the arm as Infrastructure Error. The Agent Framework adapter in Python and `wiring.Chat` in C# do this for you. The built-in target `parallel` and [`experiments/parallel/hold.json`](../../experiments/parallel/hold.json) show a hold that oversells when the first of two calls waits for the other.
+
 ## Deadline and stop
 
 Each arm has a wall-clock limit, `deadline_ms` in the definition (default 300,000 ms; allowed range 100 to 3,600,000 ms). The limit covers the scenario and the joining of its managed children, including the children that a fault escaping the scenario cancelled, and in .NET also disposing the scenario. A child that the arm cancels finishes its cleanup before the arm is judged; one that stops in its cleanup aborts the arm. Checks and evaluators run after the limit, under your cancellation only. When it elapses, Perturb cancels the arm and its children, waits at most one second, records the arm as **Aborted** with the issue `deadline`, and ends the run. A deadline is a harness safety stop, so it never counts as Passed or Failed. Set it above the slowest healthy arm you have measured. The reference agents on live Azure OpenAI models averaged 5 to 45 seconds per arm, depending on the model and on rate limiting.

@@ -471,7 +471,17 @@ A `perturb.dev/v3alpha1` definition may deliver a write's request twice with the
 - **Searches.** A `v3alpha1` search whose last fault continued its call, such as a `defer` inside a gather or a custom kind that continues, now lists that call again in `boundary.calls` with `phase` and may run more candidates and report more findings. Four of the shared boundary searches count more `incompatible` placements and run the same candidates. A `v3alpha1` `explore.json` written before this change whose search continued a call no longer verifies: explore again. `spec/explore.schema.json` admits `phase` on a call.
 - **Command lines.** `run`, `validate` and `explore` read a definition of a built-in target with the custom kinds its host registers; only `delivery` registers one, `lost_key`.
 - **Built-in targets.** The registry gains `delivery`.
-- **API.** Python `SearchedCall.phase` (last field, default `None`) and `perturb.scenarios.kinds(target)`; C# `SearchedCall.Phase` (init-only, default `null`) and `ScenarioRegistry.Kinds(target)`; TypeScript `SearchedCall.phase` (last constructor parameter, optional) and `kinds(target)` of the command line's targets module.
+
+### Parallel tool calls (1.21.0)
+
+Adapters run the tool calls that a framework runs at once for one model answer as one gather ([ADR 0067](adr/0067-parallel-tool-calls.md), [#83](https://github.com/yoichiozaki/perturb/issues/83)). Definitions, records and readers do not change.
+
+- **Agent Framework (Python).** `attach` adds `PerturbMiddleware.answers`, a chat middleware, beside the tool middleware. The calls of one answer now record `gather`, in `v1` records too, and a `defer` on one of them acts where it used to be `ineffective`, so a run or a search of an agent whose model answers with several tool calls can change. A tool of such an answer that starts a gather or runs two operations at once now ends the arm as Infrastructure Error. A host that builds `PerturbMiddleware` itself keeps the old behaviour until it adds `middleware.answers` to the agent.
+- **Microsoft.Extensions.AI (C#).** `wiring.Chat(inner, configure)` is a new overload whose callback sets the tool loop's options; `wiring.Chat(inner)` stays, for compiled callers too. With `AllowConcurrentInvocation` on, the calls of one answer run as a gather; it is off by default, as in `FunctionInvokingChatClient`, and then nothing changes.
+- **Capabilities.** `capabilities()` prints one more row, "Reordered parallel tool calls (defer)". Python `Capabilities` gains a trailing field `gathers` that defaults to false, and C# an init-only property `Gathers`, so the C# constructor and `Deconstruct` keep their signatures; `Wiring` gains `gather()` / `Gather()`.
+- **Scripted model.** A script may return several tool calls for one answer: a list in Python, an array in C#. A Responses answer then has one `function_call` item per call and `parallel_tool_calls` true.
+- **Built-in targets.** The registry gains `parallel`.
+- **API.** Python `Port.member`, `Wiring.gather`, `Capabilities.gathers` and `PerturbMiddleware.answers`; C# `Port.MemberAsync` (with and without a result), `Wiring.Gather`, `Capabilities.Gathers`, the `PerturbChat.Chat` overload with `configure`, `ScriptStep.Calls` and an implicit conversion from `ToolCall[]` (`ScriptStep.Call` is the first call); TypeScript `Port.member`, whose optional last argument `{ signal }` takes a waiting call out of its answer.
 
 ## Migrating from 0.1.0
 

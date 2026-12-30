@@ -210,6 +210,9 @@ class Capabilities:
     stale: tuple[str, ...]
     goals: int
     invariants: int
+    # Whether the adapter runs the tool calls of one model answer through
+    # Port.member, so a search can reorder them (ADR 0067).
+    gathers: bool = False
 
     @property
     def operations(self) -> dict[str, Capability]:
@@ -252,6 +255,14 @@ class Capabilities:
                 "supported on Chat Completions and Responses"
                 if model
                 else "model not wired through Perturb",
+            ),
+            (
+                "Reordered parallel tool calls (defer)",
+                "no tools"
+                if not tools
+                else "supported when the framework runs an answer's tool calls at once"
+                if self.gathers
+                else "unordered: the adapter does not group an answer's tool calls",
             ),
         ]
         return tuple(rows)
@@ -323,6 +334,7 @@ class Wiring(Generic[E]):
         self._session = session
         self.offered: list[Tool] = []
         self.seams: dict[str, Mapping[str, Intervention]] = {}
+        self.gathers = False
 
     @property
     def environment(self) -> E:
@@ -356,6 +368,12 @@ class Wiring(Generic[E]):
         it; a tool that is not offered is not registered, so calling it ends the
         arm as Infrastructure Error."""
         self.offered.extend(tools)
+
+    def gather(self) -> None:
+        """Report that the adapter runs the tool calls of one model answer
+        through :meth:`Port.member`, so the calls a framework runs at once are
+        one gather whose order a search can change (ADR 0067)."""
+        self.gathers = True
 
     def seam(
         self, operation: str, interventions: Mapping[str, Intervention] | None = None
@@ -1025,6 +1043,7 @@ class Harness(Generic[E, A]):
             stale=tuple(n for n in tools if n in self.stale),
             goals=sum(r.goal for r in self.rules),
             invariants=sum(not r.goal for r in self.rules),
+            gathers=wiring.gathers,
         )
         return self._capabilities
 
