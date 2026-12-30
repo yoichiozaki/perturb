@@ -730,7 +730,7 @@ export function exitCode(result: { readonly verdict: Verdict }): number {
  * Files a writer removes when its own set lacks them, so a folder reused for
  * another kind of output keeps no stale comparison.
  */
-const DERIVED = ["comparison.json", "pool.json", "changes.json", "changes.xml"];
+const DERIVED = ["comparison.json", "pool.json", "changes.json", "changes.xml", "changes.html"];
 
 const PLACEHOLDER = "__PERTURB_DATA__";
 
@@ -1032,12 +1032,13 @@ function findingJson(plan: Experiment, number: number): string {
 }
 
 /**
- * Write explore.json, a standalone explore.html and finding-N.json, one
- * minimal definition that reproduces each finding. Each file is replaced whole
- * and finding files of an earlier exploration are removed. A folder that holds
- * a run record, a pool or a semantic search is refused rather than mixed, and
- * a finding that run could not read is refused before anything is written. A
- * perturb.dev/v3alpha1 explore.json is compact (#62).
+ * Write explore.json, a standalone explore.html, junit.xml, a JUnit report in
+ * which each finding fails, and finding-N.json, one minimal definition that
+ * reproduces each finding. Each file is replaced whole and finding files of an
+ * earlier exploration are removed. A folder that holds a run record, a pool or
+ * a semantic search is refused rather than mixed, and a finding that run could
+ * not read is refused before anything is written. A perturb.dev/v3alpha1
+ * explore.json is compact (#62).
  */
 export function reportExploration(exploration: Exploration, directory: string): void {
   claim(directory, "exploration");
@@ -1047,6 +1048,7 @@ export function reportExploration(exploration: Exploration, directory: string): 
   const document = exploration.document();
   const compact = pythonJson(document, "compact");
   outputs.set("explore.html", page.replace(PLACEHOLDER, () => compact.replaceAll("<", "\\u003c")));
+  outputs.set("junit.xml", explorationJunit(exploration));
   outputs.set("explore.json", exploration.design.apiVersion === V3 ? compact : pythonJson(document, "indented"));
   const stale = readdirSync(directory)
     .filter((name) => /^finding-[0-9]+\.json$/.test(name) && !outputs.has(name))
@@ -1424,16 +1426,68 @@ function searchJunit(change: SearchComparison): string {
   for (const call of change.lost) {
     cases.push([place(call), ["error", "lost", `made in only ${plural(call.trials, "later trial", "later trials")}`]]);
   }
+  return suite(change.name, change.target, cases);
+}
+
+/**
+ * Why one search cannot vouch for what it did not find: the reasons
+ * compareSearches states for a later search, and the size of explore.json
+ * where the command lines name it.
+ */
+function explorationReasons(e: Exploration): string[] {
+  if (e.control !== "passed") return [`the control is ${e.control}: the control must pass to explore`];
+  const reasons: string[] = [];
+  if (e.candidates.length === 0) reasons.push("the search ran no candidate");
+  else if (e.candidates.every((c) => c.verdict === "ineffective")) reasons.push("every candidate changed nothing");
+  if (!e.complete) {
+    const sized = (e.boundary?.size ?? 0) > 0;
+    reasons.push(sized ? "the size of explore.json ended the search" : "the budget or a stop ended the search");
+  }
+  const stalled = e.candidates.filter((c) => c.verdict === "incomplete").length;
+  if (stalled > 0) reasons.push(`${stalled} candidate${stalled !== 1 ? "s" : ""} did not finish with evidence`);
+  return reasons;
+}
+
+/**
+ * An exploration's junit.xml (#72): one testcase for the search and one
+ * failing testcase per finding. The search fails when the control violated a
+ * check and is an error when it cannot vouch for what it did not find, so the
+ * report fails exactly when the command lines exit 1 and holds an error
+ * whenever they exit 3.
+ */
+function explorationJunit(e: Exploration): string {
+  const reasons = explorationReasons(e);
+  const text = reasons.join("; ");
+  const cases: [string, [string, string, string] | null][] = [
+    [
+      "search",
+      e.control === "violation"
+        ? ["failure", "violation", text]
+        : reasons.length > 0
+          ? ["error", "incomplete", text]
+          : null,
+    ],
+  ];
+  e.candidates
+    .filter((c) => c.verdict === "violation")
+    .forEach((c, i) => {
+      cases.push([trigger(c.faults.map(exact)), ["failure", `finding-${i + 1}.json`, c.issues.join(" ")]]);
+    });
+  return suite(e.design.name, e.design.target, cases);
+}
+
+/** A JUnit suite of named testcases, each passed or with its tag, message and text. */
+function suite(name: string, target: string, cases: readonly [string, [string, string, string] | null][]): string {
   const tags = cases.flatMap(([, outcome]) => (outcome === null ? [] : [outcome[0]]));
   const count = (tag: string): string => String(tags.filter((t) => t === tag).length);
   let body = "";
-  for (const [name, outcome] of cases) {
+  for (const [caseName, outcome] of cases) {
     const inner = outcome === null ? "" : element(outcome[0], [["message", outcome[1]]], outcome[2]);
     body += element(
       "testcase",
       [
-        ["classname", change.target],
-        ["name", name],
+        ["classname", target],
+        ["name", caseName],
       ],
       "",
       inner,
@@ -1444,7 +1498,7 @@ function searchJunit(change: SearchComparison): string {
     element(
       "testsuite",
       [
-        ["name", change.name],
+        ["name", name],
         ["tests", String(cases.length)],
         ["failures", count("failure")],
         ["errors", count("error")],
@@ -1457,19 +1511,23 @@ function searchJunit(change: SearchComparison): string {
 }
 
 /**
- * Write changes.json, the compareSearches document, and changes.xml, a JUnit
- * report in which a new finding fails. A folder that holds a run record, a
- * pool or an exploration is refused rather than mixed.
+ * Write changes.json, the compareSearches document, changes.xml, a JUnit
+ * report in which a new finding fails, and changes.html, a standalone page
+ * that states what the command lines print. A folder that holds a run record,
+ * a pool or an exploration is refused rather than mixed.
  */
 export function reportSearchComparison(before: Exploration, after: Exploration, directory: string): SearchComparison {
   const change = compareSearches(before, after);
   claim(directory, "comparison");
+  const page = template("changes.html");
   mkdirSync(directory, { recursive: true });
+  const compact = pythonJson(change, "compact");
   publish(
     directory,
     new Map([
       ["changes.json", pythonJson(change, "indented")],
       ["changes.xml", searchJunit(change)],
+      ["changes.html", page.replace(PLACEHOLDER, () => compact.replaceAll("<", "\\u003c"))],
     ]),
   );
   return change;

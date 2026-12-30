@@ -374,6 +374,10 @@ C# `Experiment.Create` gains an overload whose last optional parameters are `sam
 
 `SimLedger`, `ReplicaView`, `Entry` and the errors `RevisionConflict`, `IdempotencyConflict` and `AlreadyReversed` are new public names in the three runtimes ([#92](https://github.com/yoichiozaki/perturb/issues/92), [API](api.md#simledger-and-replicaview)). They are host-side library code over the existing session hooks: nothing a runtime writes, reads or refuses changes, and existing records verify as before. A scenario that already defines a name `SimLedger` or `ReplicaView` and imports the package's names with a wildcard now shadows or is shadowed by them; import them explicitly.
 
+### Exploration JUnit and comparison page (unreleased)
+
+`explore` and the exploration writers now also write `junit.xml`, and `compare-search` and the comparison writers also write `changes.html` ([ADR 0055](adr/0055-search-reports.md), [#72](https://github.com/yoichiozaki/perturb/issues/72)). No definition, record, `explore.json` or `changes.json` changes, and no public API changes. Two behaviors change for a folder you reuse: writing an exploration replaces a `junit.xml` there, and writing a run, a pool or an exploration removes a `changes.html`, as it already removed `changes.json` and `changes.xml`. A harness stage folder may now hold `junit.xml`. A CI job that uploads the output folder as test results now sees one failed testcase per finding; a job that reads only `explore.json` sees no change.
+
 ## Migrating from 0.1.0
 
 1. Old definitions run unchanged. A `v1alpha1` definition executes under v1 with the default 300,000 ms deadline and produces a v1 record. `perturb validate` marks it as legacy.

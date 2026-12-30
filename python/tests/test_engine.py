@@ -294,7 +294,7 @@ def test_replay_rejects_truncation_changed_metrics_and_incompatible_comparison(
 
 
 def test_report_scripts_permitted_and_init_in_sync():
-    for name in ("report.html", "explore.html"):
+    for name in ("report.html", "explore.html", "changes.html"):
         template = (ROOT / "python/perturb" / name).read_text(encoding="utf-8")
         assert template.count("__PERTURB_DATA__") == 1
         blocks = re.findall(

@@ -10,14 +10,14 @@ A published package pulls in the following only when you choose it. The licenses
 | agent-framework-core | `perturb-agents[agent-framework]` | >=1.29,<2 (tested 1.29.0) | MIT |
 | httpx2 | `perturb-agents[http]` | >=2.18,<3 (tested 2.18.1) | BSD-3-Clause |
 
-The HTML report template, `python/perturb/report.html`, ships in the wheel and is embedded in the `Perturb` assembly, which the `Perturb` and `Perturb.Cli` packages contain. It holds values and icon paths copied from two Microsoft projects. The packages do not depend on these projects, and a report downloads nothing when it opens.
+The HTML templates in `python/perturb` (`report.html`, `explore.html` and `changes.html`) ship in the wheel and the npm package and are embedded in the `Perturb` assembly, which the `Perturb` and `Perturb.Cli` packages contain. They hold values and icon paths copied from two Microsoft projects; `changes.html` holds only theme values. The packages do not depend on these projects, and a report downloads nothing when it opens.
 
 | Component | Copied into the template | Version | License |
 | --- | --- | --- | --- |
 | @fluentui/tokens | Web light and dark theme values: colors, font families, corner radii, strokes, shadows and motion | 1.0.0-alpha.25 | MIT |
 | Fluent UI System Icons | Eight icon paths: info, warning, error, success, a chevron and three arrows | commit `acc9fdaa` | MIT |
 
-The template's header comment carries both copyright notices and the MIT license text. The report names the Segoe UI font but does not include it; a browser without the font uses the next font in the template's list.
+Each template's header comment carries the copyright notices of what it copies and the MIT license text. The reports name the Segoe UI font but do not include it; a browser without the font uses the next font in the template's list.
 
 The integration hosts, tests and benchmarks are not shipped in any package. They also use the following:
 

@@ -347,13 +347,57 @@ public sealed record SearchComparison(string Name, string Target, SearchSide Bef
         cases.AddRange(Lost.Select(call => (Place(call),
             ((string, string, string)?)("error", "lost",
                 $"made in only {Plural(call.Trials, "later trial", "later trials")}"))));
+        return Suite(Name, Target, cases);
+    }
+
+    /// <summary>
+    /// Why one search cannot vouch for what it did not find: the reasons <see cref="Compute"/> states for a later
+    /// search, and the size of explore.json where the command lines name it.
+    /// </summary>
+    internal static List<string> ExplorationReasons(Exploration e)
+    {
+        if (e.Control != "passed") return [$"the control is {e.Control}: the control must pass to explore"];
+        var reasons = new List<string>();
+        if (e.Candidates.Count == 0) reasons.Add("the search ran no candidate");
+        else if (e.Candidates.All(c => c.Verdict == "ineffective")) reasons.Add("every candidate changed nothing");
+        if (!e.Complete)
+            reasons.Add(e.Boundary is { Size: > 0 } ? "the size of explore.json ended the search"
+                : "the budget or a stop ended the search");
+        int stalled = e.Candidates.Count(c => c.Verdict == "incomplete");
+        if (stalled > 0) reasons.Add($"{stalled} candidate{(stalled != 1 ? "s" : "")} did not finish with evidence");
+        return reasons;
+    }
+
+    /// <summary>
+    /// An exploration's <c>junit.xml</c> (#72): one testcase for the search and one failing testcase per finding. The
+    /// search fails when the control violated a check and is an error when it cannot vouch for what it did not find, so
+    /// the report fails exactly when the command lines exit 1 and holds an error whenever they exit 3.
+    /// </summary>
+    internal static string ExplorationJUnit(Exploration e)
+    {
+        var reasons = ExplorationReasons(e);
+        string text = string.Join("; ", reasons);
+        var cases = new List<(string Name, (string Tag, string Message, string Text)? Outcome)>
+        {
+            ("search", e.Control == "violation" ? ("failure", "violation", text)
+                : reasons.Count > 0 ? ("error", "incomplete", text) : null)
+        };
+        cases.AddRange(e.Candidates.Where(c => c.Verdict == "violation").Select((c, i) => (Trigger(c.Faults),
+            ((string, string, string)?)("failure", $"finding-{i + 1}.json", string.Join(' ', c.Issues)))));
+        return Suite(e.Design.Name, e.Design.Target, cases);
+    }
+
+    // A JUnit suite of named testcases, each passed or with its tag, message and text.
+    private static string Suite(string name, string target,
+        List<(string Name, (string Tag, string Message, string Text)? Outcome)> cases)
+    {
         int Count(string tag) => cases.Count(c => c.Outcome?.Tag == tag);
         var xml = new StringBuilder("<?xml version='1.0' encoding='utf-8'?>").Append(Environment.NewLine)
-            .Append($"<testsuite name=\"{Attribute(Name)}\" tests=\"{cases.Count}\" failures=\"{Count("failure")}\" ")
+            .Append($"<testsuite name=\"{Attribute(name)}\" tests=\"{cases.Count}\" failures=\"{Count("failure")}\" ")
             .Append($"errors=\"{Count("error")}\" skipped=\"{Count("skipped")}\">");
-        foreach (var (name, outcome) in cases)
+        foreach (var (caseName, outcome) in cases)
         {
-            xml.Append($"<testcase classname=\"{Attribute(Target)}\" name=\"{Attribute(name)}\"");
+            xml.Append($"<testcase classname=\"{Attribute(target)}\" name=\"{Attribute(caseName)}\"");
             if (outcome is not { } o)
             {
                 xml.Append(" />");

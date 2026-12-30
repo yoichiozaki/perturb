@@ -317,9 +317,9 @@ public sealed class Search
     }
 
     /// <summary>
-    /// Write one finding-N.json per finding and, for each stage, explore.json and explore.html in <c>stage-N</c>.
-    /// Finding files and stage folders of an earlier search are removed; a stage folder that holds anything else is
-    /// left alone. Every folder is claimed before anything is written.
+    /// Write one finding-N.json per finding and, for each stage, explore.json, explore.html and junit.xml in
+    /// <c>stage-N</c>. Finding files and stage folders of an earlier search are removed; a stage folder that holds
+    /// anything else is left alone. Every folder is claimed before anything is written.
     /// </summary>
     public string Write(string directory)
     {
@@ -357,7 +357,7 @@ public sealed class Search
         return directory;
     }
 
-    private static bool OwnStageFile(string name) => name is "explore.json" or "explore.html"
+    private static bool OwnStageFile(string name) => name is "explore.json" or "explore.html" or "junit.xml"
         || (name.StartsWith("finding-", StringComparison.Ordinal) && name.EndsWith(".json", StringComparison.Ordinal)
             && name.Length > 13 && name[8..^5].All(char.IsAsciiDigit));
 }

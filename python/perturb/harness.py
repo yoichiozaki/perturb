@@ -753,10 +753,11 @@ class Search:
             raise AssertionError(self.summary())
 
     def write(self, directory: str | Path) -> Path:
-        """Write one finding-N.json per finding and, for each stage, explore.json
-        and explore.html in ``stage-N``. Finding files and stage folders of an
-        earlier search are removed; a stage folder that holds anything else is
-        left alone. Every folder is claimed before anything is written."""
+        """Write one finding-N.json per finding and, for each stage,
+        explore.json, explore.html and junit.xml in ``stage-N``. Finding files
+        and stage folders of an earlier search are removed; a stage folder that
+        holds anything else is left alone. Every folder is claimed before
+        anything is written."""
         path = Path(directory)
         for evidence in ("run.json", "pool.json", "explore.json"):
             if (path / evidence).exists():
@@ -790,7 +791,8 @@ class Search:
             if files and all(
                 f.is_file()
                 and re.fullmatch(
-                    r"explore\.json|explore\.html|finding-[0-9]+\.json", f.name
+                    r"explore\.json|explore\.html|junit\.xml|finding-[0-9]+\.json",
+                    f.name,
                 )
                 for f in files
             ):

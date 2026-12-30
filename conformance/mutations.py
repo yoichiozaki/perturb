@@ -499,6 +499,60 @@ def check():
         ),
         ("exploration.py", "if lone - set(operations):", "if False:"),
         ("exploration.py", "_DIGITS = 14 * 9", "_DIGITS = 13 * 9"),
+        # An exploration's junit.xml fails each finding and the failing
+        # control, and states why a search cannot vouch for what it did not
+        # find; changes.html embeds the comparison, and a reused folder keeps
+        # no stale page or stage report (#72).
+        (
+            "reporting.py",
+            'outputs["junit.xml"] = _exploration_junit(exploration)',
+            'outputs["junit.txt"] = _exploration_junit(exploration)',
+        ),
+        (
+            "reporting.py",
+            '("failure", f"finding-{n}.json", " ".join(c.issues))',
+            '("skipped", f"finding-{n}.json", " ".join(c.issues))',
+        ),
+        (
+            "reporting.py",
+            'return [f"the control is {e.control}: the control must pass to explore"]',
+            "return []",
+        ),
+        (
+            "reporting.py",
+            'reasons.append("the search ran no candidate")',
+            "pass",
+        ),
+        (
+            "reporting.py",
+            'reasons.append("every candidate changed nothing")',
+            "pass",
+        ),
+        (
+            "reporting.py",
+            "sized = e.boundary is not None and e.boundary.size > 0",
+            "sized = False",
+        ),
+        (
+            "reporting.py",
+            'stalled = sum(c.verdict == "incomplete" for c in e.candidates)',
+            "stalled = 0",
+        ),
+        (
+            "reporting.py",
+            '"changes.html": template.replace(',
+            '"changes.htm": template.replace(',
+        ),
+        (
+            "reporting.py",
+            '    "changes.xml",\n    "changes.html",\n',
+            '    "changes.xml",\n',
+        ),
+        (
+            "harness.py",
+            r'r"explore\.json|explore\.html|junit\.xml|finding-[0-9]+\.json",',
+            r'r"explore\.json|explore\.html|finding-[0-9]+\.json",',
+        ),
         # A record states which calls were in a gather, and a reader rebuilds
         # every frontier from all of its arms: the definition's controls and an
         # extended candidate's later trials, with their gathers and commits.
@@ -841,8 +895,8 @@ def check():
         ),
         (
             "reporting.py",
-            '_DERIVED = ("comparison.json", "pool.json", "changes.json", "changes.xml")',
-            '_DERIVED = ("comparison.json", "pool.json", "changes.xml")',
+            '    "changes.json",\n    "changes.xml",\n',
+            '    "changes.xml",\n',
         ),
         (
             "engine.py",
@@ -2676,6 +2730,54 @@ def check_dotnet():
             "private const int Digits = 14 * 9;",
             "private const int Digits = 13 * 9;",
         ),
+        # An exploration's junit.xml and changes.html, as in the Python cases
+        # (#72).
+        (
+            "Reports.cs",
+            'outputs.Add(("junit.xml", SearchComparison.ExplorationJUnit(exploration)));',
+            'outputs.Add(("junit.txt", SearchComparison.ExplorationJUnit(exploration)));',
+        ),
+        (
+            "SearchComparison.cs",
+            '("failure", $"finding-{i + 1}.json", string.Join(\' \', c.Issues))',
+            '("skipped", $"finding-{i + 1}.json", string.Join(\' \', c.Issues))',
+        ),
+        (
+            "SearchComparison.cs",
+            '("search", e.Control == "violation" ? ("failure", "violation", text)',
+            '("search", e.Control == "violation-" ? ("failure", "violation", text)',
+        ),
+        (
+            "SearchComparison.cs",
+            'reasons.Add("the search ran no candidate");',
+            "reasons.Clear();",
+        ),
+        (
+            "SearchComparison.cs",
+            'reasons.Add("every candidate changed nothing");',
+            "reasons.Clear();",
+        ),
+        (
+            "SearchComparison.cs",
+            "e.Boundary is { Size: > 0 }",
+            "e.Boundary is { Size: < 0 }",
+        ),
+        (
+            "SearchComparison.cs",
+            'int stalled = e.Candidates.Count(c => c.Verdict == "incomplete");',
+            "int stalled = 0;",
+        ),
+        ("Reports.cs", '("changes.html", page)', '("changes.htm", page)'),
+        (
+            "Reports.cs",
+            '"changes.xml", "changes.html"];',
+            '"changes.xml"];',
+        ),
+        (
+            "HarnessReports.cs",
+            'name is "explore.json" or "explore.html" or "junit.xml"',
+            'name is "explore.json" or "explore.html"',
+        ),
         (
             "Exploration.cs",
             "if (manifest is { Count: > 0 } && experiment.ApiVersion != Experiment.V3)",
@@ -3484,8 +3586,8 @@ def check_dotnet():
         ),
         (
             "Reports.cs",
-            'Derived = ["comparison.json", "pool.json", "changes.json", "changes.xml"]',
-            'Derived = ["comparison.json", "pool.json", "changes.xml"]',
+            '"pool.json", "changes.json", "changes.xml", "changes.html"]',
+            '"pool.json", "changes.xml", "changes.html"]',
         ),
         # What the earlier search could not see (#53), as in check's Python half.
         (
@@ -3538,9 +3640,9 @@ def check_dotnet():
             "varied[Site(laterPrefix[v.After], v.Operation",
             "varied[Site(laterPrefix[0], v.Operation",
         ),
-        # A write whose action threw (#51), as in check's Python half; the wire
-        # handlers' controls are caught by McpWireTests and A2AWireTests, and
-        # PerturbTools' by check_http_dotnet.
+        # A write whose action threw (#51), as in check's Python half; Wire.cs's
+        # probe, which both wire handlers call (ADR 0051), is caught by
+        # McpWireTests and A2AWireTests, and PerturbTools' by check_http_dotnet.
         (
             "Trial.cs",
             "if (receipt.Error is { } failure && experiment.ApiVersion != Experiment.V3)",
@@ -3551,19 +3653,15 @@ def check_dotnet():
             "if (receipt.Error is { } thrown) ExceptionDispatchInfo.Throw(thrown);",
             "if (receipt.Error is { } thrown && receipt.IsUnknown) ExceptionDispatchInfo.Throw(thrown);",
         ),
-        *(
-            (f"Adapters/{handler}", old, new)
-            for handler in ("McpWireHandler.cs", "A2AWireHandler.cs")
-            for old, new in (
-                (
-                    "try { return !Equals(before, await probe(token).ConfigureAwait(false)); }",
-                    "try { return Equals(before, await probe(token).ConfigureAwait(false)); }",
-                ),
-                (
-                    "catch (Exception) { return null; }",
-                    "catch (Exception) { return false; }",
-                ),
-            )
+        (
+            "Adapters/Wire.cs",
+            "try { return !Equals(before, await probe(token).ConfigureAwait(false)); }",
+            "try { return Equals(before, await probe(token).ConfigureAwait(false)); }",
+        ),
+        (
+            "Adapters/Wire.cs",
+            "catch (Exception) { return null; }",
+            "catch (Exception) { return false; }",
         ),
         # A refused label or work on an ended trial latches (#52), as in check's Python half.
         (
@@ -4151,6 +4249,7 @@ def check_dotnet():
                 "experiments/semantic/refund.json",
                 "python/perturb/report.html",
                 "python/perturb/explore.html",
+                "python/perturb/changes.html",
                 "python/perturb/semantic.html",
                 "conformance/semantic-authority.json",
                 "conformance/semantic-policy.json",
@@ -4670,6 +4769,74 @@ TYPESCRIPT = [
         "const unknown = lone.find((name) => name.length < 0);",
     ),
     ("exploration.ts", "const DIGITS = 14 * 9;", "const DIGITS = 13 * 9;"),
+    # An exploration's junit.xml and changes.html, as in the Python cases (#72).
+    (
+        "report.ts",
+        'outputs.set("junit.xml", explorationJunit(exploration));',
+        'outputs.set("junit.txt", explorationJunit(exploration));',
+    ),
+    (
+        "report.ts",
+        '["failure", `finding-${i + 1}.json`, c.issues.join(" ")]',
+        '["skipped", `finding-${i + 1}.json`, c.issues.join(" ")]',
+    ),
+    (
+        "report.ts",
+        'e.control === "violation"\n        ? ["failure", "violation", text]',
+        'e.control === "incomplete"\n        ? ["failure", "violation", text]',
+    ),
+    (
+        "report.ts",
+        'reasons.push("the search ran no candidate")',
+        "reasons.slice()",
+    ),
+    (
+        "report.ts",
+        'reasons.push("every candidate changed nothing")',
+        "reasons.slice()",
+    ),
+    (
+        "report.ts",
+        "const sized = (e.boundary?.size ?? 0) > 0;",
+        "const sized = (e.boundary?.size ?? 0) < 0;",
+    ),
+    (
+        "report.ts",
+        'const stalled = e.candidates.filter((c) => c.verdict === "incomplete").length;',
+        "const stalled: number = 0;",
+    ),
+    ("report.ts", '["changes.html", page.replace(', '["changes.htm", page.replace('),
+    (
+        "report.ts",
+        '"changes.xml", "changes.html"];',
+        '"changes.xml"];',
+    ),
+    # changes.html states each line the command lines print, in its section.
+    (
+        "../../python/perturb/changes.html",
+        '    ...c.reasons.map((reason) => ["reasons", reason]),\n',
+        "",
+    ),
+    (
+        "../../python/perturb/changes.html",
+        '${m.before || "(none)"}',
+        "${m.before}",
+    ),
+    (
+        "../../python/perturb/changes.html",
+        "`registered: ${side} ${what} ${name}",
+        "`registered: ${what} ${name}",
+    ),
+    (
+        "../../python/perturb/changes.html",
+        "(by ${by(x)} before)",
+        "(by ${by(x)})",
+    ),
+    (
+        "../../python/perturb/changes.html",
+        '...c.fixed.map((x) => ["fixed",',
+        '...c.fixed.map((x) => ["unresolved",',
+    ),
     (
         "exploration.ts",
         "if (Object.keys(options.manifest ?? {}).length > 0 && plan.apiVersion !== V3) {",
@@ -6397,8 +6564,8 @@ TYPESCRIPT = [
     ),
     (
         "report.ts",
-        'const DERIVED = ["comparison.json", "pool.json", "changes.json", "changes.xml"];',
-        'const DERIVED = ["pool.json", "changes.json", "changes.xml"];',
+        'const DERIVED = ["comparison.json", "pool.json", "changes.json", "changes.xml", "changes.html"];',
+        'const DERIVED = ["pool.json", "changes.json", "changes.xml", "changes.html"];',
     ),
     (
         "report.ts",
@@ -6735,8 +6902,8 @@ TYPESCRIPT = [
     ),
     (
         "report.ts",
-        'const DERIVED = ["comparison.json", "pool.json", "changes.json", "changes.xml"];',
-        'const DERIVED = ["comparison.json", "pool.json", "changes.xml"];',
+        'const DERIVED = ["comparison.json", "pool.json", "changes.json", "changes.xml", "changes.html"];',
+        'const DERIVED = ["comparison.json", "pool.json", "changes.xml", "changes.html"];',
     ),
     # Only a signal this arm raised, alone or as every leaf of an AggregateError,
     # is an unhandled fault, and the scenario's own exception survives the join
@@ -7293,6 +7460,7 @@ def check_typescript():
         "a2a.ts": "dist/test/a2a.test.js",
         # The shared report template, copied into the package by its build.
         "../../python/perturb/explore.html": "dist/test/explore-page.test.js",
+        "../../python/perturb/changes.html": "dist/test/changes-page.test.js",
     }
     # A core mutation runs these suites first and the others only when they all
     # pass: one failing test catches it, and a caught mutation then skips the
@@ -7340,6 +7508,7 @@ def check_typescript():
             for template in (
                 "report.html",
                 "explore.html",
+                "changes.html",
                 "semantic.html",
                 "refund.json",
             ):

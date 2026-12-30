@@ -74,10 +74,11 @@ public static class Reports
     }
 
     /// <summary>
-    /// Writes explore.json, a standalone explore.html and finding-N.json, one minimal definition that reproduces each
-    /// finding. Each file is replaced whole and finding files of an earlier exploration are removed. A directory that
-    /// holds a run record, a pool or a semantic search is refused rather than mixed, and a finding that <c>run</c> could
-    /// not read is refused before anything is written. An <see cref="Experiment.V3"/> explore.json is compact (#62).
+    /// Writes explore.json, a standalone explore.html, junit.xml, a JUnit report in which each finding fails, and
+    /// finding-N.json, one minimal definition that reproduces each finding. Each file is replaced whole and finding files
+    /// of an earlier exploration are removed. A directory that holds a run record, a pool or a semantic search is refused
+    /// rather than mixed, and a finding that <c>run</c> could not read is refused before anything is written. An
+    /// <see cref="Experiment.V3"/> explore.json is compact (#62).
     /// </summary>
     /// <exception cref="ArgumentException">The directory holds run.json, pool.json or a semantic explore.json, or a
     /// finding takes more than 65,536 bytes even compact.</exception>
@@ -93,6 +94,7 @@ public static class Reports
         string page = Template("explore.html").ReplaceLineEndings()
             .Replace(Placeholder, compact.Replace("<", "\\u003c", StringComparison.Ordinal), StringComparison.Ordinal);
         outputs.Add(("explore.html", page));
+        outputs.Add(("junit.xml", SearchComparison.ExplorationJUnit(exploration)));
         outputs.Add(("explore.json", exploration.Design.ApiVersion == Experiment.V3 ? compact : exploration.ToJson()));
         var staleFindings = new List<string>();
         if (Directory.Exists(directory))
@@ -107,8 +109,9 @@ public static class Reports
 
     /// <summary>
     /// Writes changes.json, the <see cref="SearchComparison"/> of <paramref name="after"/> against
-    /// <paramref name="before"/>, and changes.xml, a JUnit report in which a new finding fails. A directory that holds a
-    /// run record, a pool or an exploration is refused rather than mixed.
+    /// <paramref name="before"/>, changes.xml, a JUnit report in which a new finding fails, and changes.html, a
+    /// standalone page that states what the command lines print. A directory that holds a run record, a pool or an
+    /// exploration is refused rather than mixed.
     /// </summary>
     /// <exception cref="ArgumentException">
     /// The explorations come from different executable definitions, or the directory holds run.json, pool.json or
@@ -119,7 +122,12 @@ public static class Reports
         ArgumentException.ThrowIfNullOrEmpty(directory);
         var comparison = SearchComparison.Compute(before, after);
         Claim(directory, "comparison");
-        Publish(directory, [("changes.json", comparison.ToJson()), ("changes.xml", comparison.JUnit())]);
+        string compact = PythonJson.Write(comparison.ToJson(), PythonJson.Layout.Compact);
+        // Python writes text with the platform's line endings, so the page has them too and the files are identical.
+        string page = Template("changes.html").ReplaceLineEndings()
+            .Replace(Placeholder, compact.Replace("<", "\\u003c", StringComparison.Ordinal), StringComparison.Ordinal);
+        Publish(directory,
+            [("changes.json", comparison.ToJson()), ("changes.xml", comparison.JUnit()), ("changes.html", page)]);
         return comparison;
     }
 
@@ -198,7 +206,8 @@ public static class Reports
 
     // Files a writer removes when its own set lacks them, so a folder reused for another kind of output keeps no stale
     // comparison.
-    private static readonly string[] Derived = ["comparison.json", "pool.json", "changes.json", "changes.xml"];
+    private static readonly string[] Derived =
+        ["comparison.json", "pool.json", "changes.json", "changes.xml", "changes.html"];
 
     private static string Template(string name)
     {

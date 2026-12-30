@@ -27,6 +27,7 @@ SHIPPED = (
     "index.d.ts",
     "report.html",
     "explore.html",
+    "changes.html",
     "semantic.html",
     "refund.json",
 )

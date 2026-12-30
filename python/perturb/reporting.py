@@ -2313,7 +2313,6 @@ def _search_junit(change: SearchComparison) -> str:
     call: a new finding fails, a persisting, masked or unresolved one is
     skipped, an unsearched finding and a lost call are errors, and a fixed
     finding passes."""
-    target = change["target"]
     cases: list[tuple[str, tuple[str, str, str] | None]] = []
     reasons = "; ".join(change["reasons"])
     if change["after"]["control"] == "violation":
@@ -2345,19 +2344,81 @@ def _search_junit(change: SearchComparison) -> str:
     for call in change["lost"]:
         text = f"made in only {_plural(call['trials'], 'later trial', 'later trials')}"
         cases.append((_lost(call), ("error", "lost", text)))
+    return _junit(change["name"], change["target"], cases)
+
+
+def _exploration_reasons(e: Exploration) -> list[str]:
+    """Why one search cannot vouch for what it did not find: the reasons
+    :func:`compare_searches` states for a later search, and the size of
+    explore.json where the command lines name it."""
+    if e.control != "passed":
+        return [f"the control is {e.control}: the control must pass to explore"]
+    reasons = []
+    if not e.candidates:
+        reasons.append("the search ran no candidate")
+    elif all(c.verdict == "ineffective" for c in e.candidates):
+        reasons.append("every candidate changed nothing")
+    if not e.complete:
+        sized = e.boundary is not None and e.boundary.size > 0
+        reasons.append(
+            "the size of explore.json ended the search"
+            if sized
+            else "the budget or a stop ended the search"
+        )
+    stalled = sum(c.verdict == "incomplete" for c in e.candidates)
+    if stalled:
+        reasons.append(
+            f"{stalled} candidate{'s' * (stalled != 1)} did not finish with evidence"
+        )
+    return reasons
+
+
+def _exploration_junit(e: Exploration) -> str:
+    """One testcase for the search and one failing testcase per finding
+    (#72). The search fails when the control violated a check and is an error
+    when it cannot vouch for what it did not find, so the report fails exactly
+    when the command lines exit 1 and holds an error whenever they exit 3."""
+    reasons = _exploration_reasons(e)
+    text = "; ".join(reasons)
+    cases: list[tuple[str, tuple[str, str, str] | None]] = [
+        (
+            "search",
+            ("failure", "violation", text)
+            if e.control == "violation"
+            else ("error", "incomplete", text)
+            if reasons
+            else None,
+        )
+    ]
+    findings = (c for c in e.candidates if c.verdict == "violation")
+    for n, c in enumerate(findings, 1):
+        cases.append(
+            (
+                _trigger([_exact(f) for f in c.faults]),
+                ("failure", f"finding-{n}.json", " ".join(c.issues)),
+            )
+        )
+    return _junit(e.design.name, e.design.target, cases)
+
+
+def _junit(
+    name: str, target: str, cases: list[tuple[str, tuple[str, str, str] | None]]
+) -> str:
+    """A JUnit suite of named testcases, each passed or with its tag, message
+    and text."""
     tags = [outcome[0] for _, outcome in cases if outcome is not None]
     suite = ET.Element(
         "testsuite",
         {
-            "name": change["name"],
+            "name": name,
             "tests": str(len(cases)),
             "failures": str(tags.count("failure")),
             "errors": str(tags.count("error")),
             "skipped": str(tags.count("skipped")),
         },
     )
-    for name, outcome in cases:
-        case = ET.SubElement(suite, "testcase", classname=target, name=name)
+    for case_name, outcome in cases:
+        case = ET.SubElement(suite, "testcase", classname=target, name=case_name)
         if outcome is not None:
             tag, message, text = outcome
             ET.SubElement(case, tag, message=message).text = text
@@ -2480,7 +2541,13 @@ def exit_code(run: Run | Exploration) -> int:
 
 # Files a writer removes when its own set lacks them, so a folder reused for
 # another kind of output keeps no stale comparison.
-_DERIVED = ("comparison.json", "pool.json", "changes.json", "changes.xml")
+_DERIVED = (
+    "comparison.json",
+    "pool.json",
+    "changes.json",
+    "changes.xml",
+    "changes.html",
+)
 
 
 def _publish(
@@ -2633,12 +2700,13 @@ def _finding(plan: Experiment, number: int) -> str:
 
 
 def report_exploration(exploration: Exploration, directory: Path) -> None:
-    """Write explore.json, a standalone explore.html and finding-N.json, one
-    minimal definition that reproduces each finding. Each file is replaced whole
-    and finding files of an earlier exploration are removed. A folder that holds
-    a run record, a pool or a semantic search is refused rather than mixed, and
-    a finding that ``run`` could not read is refused before anything is
-    written. A perturb.dev/v3alpha1 explore.json is compact (#62)."""
+    """Write explore.json, a standalone explore.html, junit.xml, a JUnit report
+    in which each finding fails, and finding-N.json, one minimal definition
+    that reproduces each finding. Each file is replaced whole and finding files
+    of an earlier exploration are removed. A folder that holds a run record, a
+    pool or a semantic search is refused rather than mixed, and a finding that
+    ``run`` could not read is refused before anything is written. A
+    perturb.dev/v3alpha1 explore.json is compact (#62)."""
     claim(directory, "exploration")
     template = files("perturb").joinpath("explore.html").read_text(encoding="utf-8")
     if template.count("__PERTURB_DATA__") != 1:
@@ -2653,6 +2721,7 @@ def report_exploration(exploration: Exploration, directory: Path) -> None:
     outputs["explore.html"] = template.replace(
         "__PERTURB_DATA__", compact.replace("<", r"\u003c")
     )
+    outputs["junit.xml"] = _exploration_junit(exploration)
     outputs["explore.json"] = (
         compact
         if exploration.design.api_version == V3
@@ -2670,18 +2739,25 @@ def report_exploration(exploration: Exploration, directory: Path) -> None:
 def report_search_comparison(
     before: Exploration, after: Exploration, directory: Path
 ) -> SearchComparison:
-    """Write changes.json, the :func:`compare_searches` document, and
-    changes.xml, a JUnit report in which a new finding fails. A folder that
-    holds a run record, a pool or an exploration is refused rather than
-    mixed."""
+    """Write changes.json, the :func:`compare_searches` document, changes.xml,
+    a JUnit report in which a new finding fails, and changes.html, a standalone
+    page that states what the command lines print. A folder that holds a run
+    record, a pool or an exploration is refused rather than mixed."""
     change = compare_searches(before, after)
     claim(directory, "comparison")
+    template = files("perturb").joinpath("changes.html").read_text(encoding="utf-8")
+    if template.count("__PERTURB_DATA__") != 1:
+        raise ValueError("Report template is incomplete; reinstall Perturb")
     directory.mkdir(parents=True, exist_ok=True)
+    compact = json.dumps(change, separators=(",", ":"))
     _publish(
         directory,
         {
             "changes.json": json.dumps(change, indent=2),
             "changes.xml": _search_junit(change),
+            "changes.html": template.replace(
+                "__PERTURB_DATA__", compact.replace("<", r"\u003c")
+            ),
         },
     )
     return change

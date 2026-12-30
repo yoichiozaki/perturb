@@ -608,6 +608,18 @@ def explore_all(path, variant, *options):
         # name the SDK that wrote it (ADR 0052).
         files = {p.name: MANIFEST.sub(b"", p.read_bytes()) for p in folder.glob("*.*")}
         assert b"__PERTURB_DATA__" not in files["explore.html"]
+        # junit.xml fails each finding and the failing control, and errs when
+        # the search cannot vouch for what it did not find (#72).
+        suite = ET.fromstring(files["junit.xml"])
+        findings = sum(c["verdict"] == "violation" for c in document["candidates"])
+        messages = [f.get("message") for f in suite.findall("testcase/failure")]
+        assert messages == ["violation"] * (document["control"] == "violation") + [
+            f"finding-{n}.json" for n in range(1, findings + 1)
+        ], messages
+        assert bool(messages) == (verdict == "violation"), (path, verdict)
+        errors = suite.findall("testcase/error")
+        assert verdict != "incomplete" or errors, (path, verdict)
+        assert verdict != "passed" or not errors, (path, verdict)
         outputs.append((lines[:-1], files))
         folders.append(folder)
     assert outputs[0] == outputs[1] == outputs[2], (path, variant, options)
@@ -1427,6 +1439,11 @@ def verify_search_comparison():
                 len(suite.findall("testcase/skipped[@message='masked']")) == counts[2]
             )
             assert len(suite.findall("testcase/error[@message='lost']")) == counts[6]
+            # changes.html embeds the document it states (#72).
+            page = (output / "changes.html").read_text(encoding="utf-8")
+            marker = '<script type="application/json" id="perturb-data">'
+            start = page.index(marker) + len(marker)
+            assert json.loads(page[start : page.index("</script>", start)]) == document
             files = {p.name: p.read_bytes() for p in output.glob("*.*")}
             outputs.append((lines[:-1], files))
         assert outputs[0] == outputs[1] == outputs[2], (label_, outputs)

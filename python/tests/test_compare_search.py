@@ -12,6 +12,7 @@ from xml.etree import ElementTree as ET
 from perturb import Check, Experiment, Fault, explore
 from perturb.exploration import Candidate, VariedCall
 from perturb.reporting import (
+    _exploration_junit,
     compare_searches,
     read_exploration,
     report_exploration,
@@ -427,6 +428,114 @@ def test_the_report_fails_a_new_finding_in_junit_and_never_mixes_folders(tmp_pat
     report_exploration(_search("broken"), tmp_path / "changes")
     assert not (tmp_path / "changes" / "changes.json").exists()
     assert not (tmp_path / "changes" / "changes.xml").exists()
+    assert not (tmp_path / "changes" / "changes.html").exists()
+
+
+def _suite(text):
+    """A JUnit report's counts, then each testcase's name and outcome."""
+    suite = ET.fromstring(text.encode("utf-8"))
+    counts = tuple(suite.get(k) for k in ("tests", "failures", "errors", "skipped"))
+    cases = [
+        (case.get("name"), *((o.tag, o.get("message"), o.text) for o in case))
+        for case in suite.findall("testcase")
+    ]
+    return counts, cases
+
+
+def test_an_exploration_report_fails_each_finding_in_junit(tmp_path):
+    report_exploration(_search("broken"), tmp_path / "broken")
+    written = tmp_path / "broken" / "junit.xml"
+    assert written.exists()
+    assert _suite(written.read_text(encoding="utf-8")) == (
+        ("2", "1", "0", "0"),
+        [
+            ("search",),
+            (
+                "response_loss on issue_refund #1 by agent",
+                ("failure", "finding-1.json", "check-1"),
+            ),
+        ],
+    )
+    # Negative control: the fixed agent passes every candidate, and nothing fails.
+    report_exploration(_search("fixed"), tmp_path / "fixed")
+    written = tmp_path / "fixed" / "junit.xml"
+    assert written.exists()
+    assert _suite(written.read_text(encoding="utf-8")) == (
+        ("1", "0", "0", "0"),
+        [("search",)],
+    )
+
+
+def test_an_exploration_junit_errs_when_the_search_cannot_vouch():
+    def search(e):
+        (_, failures, errors, _), cases = _suite(_exploration_junit(e))
+        return failures, errors, cases[0]
+
+    fixed = _search("fixed")
+    cut = _search("broken", budget=2)
+    assert search(cut) == (
+        "0",
+        "1",
+        ("search", ("error", "incomplete", "the budget or a stop ended the search")),
+    )
+    assert fixed.boundary is not None
+    sized = replace(fixed, complete=False, boundary=replace(fixed.boundary, size=1))
+    still = _edited(fixed, lambda c: replace(c, verdict="ineffective"))
+    stalled = _edited(fixed, lambda c: replace(c, verdict="incomplete"))
+    empty = replace(fixed, candidates=())
+    count = len(fixed.candidates)
+    for e, reason in (
+        (sized, "the size of explore.json ended the search"),
+        (still, "every candidate changed nothing"),
+        (stalled, f"{count} candidates did not finish with evidence"),
+        (empty, "the search ran no candidate"),
+    ):
+        assert search(e) == ("0", "1", ("search", ("error", "incomplete", reason)))
+    strict = replace(Experiment.load(GATE), checks=(Check("max", "refunds", limit=0),))
+    failing = _search("fixed", plan=strict)
+    assert search(failing) == (
+        "1",
+        "0",
+        (
+            "search",
+            (
+                "failure",
+                "violation",
+                "the control is violation: the control must pass to explore",
+            ),
+        ),
+    )
+    # Negative control: a complete search vouches, and the report fails exactly
+    # when the command lines exit 1 and errs whenever they exit 3.
+    assert search(fixed) == ("0", "0", ("search",))
+    for e in (_search("broken"), fixed, cut, sized, still, stalled, empty, failing):
+        _, failures, errors, _ = _suite(_exploration_junit(e))[0]
+        assert (failures != "0") == (e.verdict == "violation"), e.verdict
+        assert (errors != "0") == (e.verdict == "incomplete"), e.verdict
+
+
+def test_the_comparison_page_embeds_the_document_it_states(tmp_path):
+    change = report_search_comparison(
+        _search("fixed"), _search("broken"), tmp_path / "changes"
+    )
+    written = tmp_path / "changes" / "changes.html"
+    assert written.exists()
+    page = written.read_text(encoding="utf-8")
+    marker = '<script type="application/json" id="perturb-data">'
+    assert page.count(marker) == 1 and "__PERTURB_DATA__" not in page
+    start = page.index(marker) + len(marker)
+    embedded = json.loads(page[start : page.index("</script>", start)])
+    assert embedded == json.loads(json.dumps(change))
+    # Negative control: another comparison embeds another document.
+    other = report_search_comparison(
+        _search("broken"), _search("fixed"), tmp_path / "other"
+    )
+    assert other != change
+    page = (tmp_path / "other" / "changes.html").read_text(encoding="utf-8")
+    start = page.index(marker) + len(marker)
+    assert json.loads(page[start : page.index("</script>", start)]) == json.loads(
+        json.dumps(other)
+    )
 
 
 def test_the_command_line_exits_by_the_comparison(tmp_path):
