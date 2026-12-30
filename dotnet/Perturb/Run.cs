@@ -337,7 +337,8 @@ public sealed record Run(string ApiVersion, string Name, string Target, string V
             return row;
         }
         if (row.Issues == null || row.Events == null) throw new FormatException("Invalid row.");
-        bool terminal = row.Outcome is "Aborted" or "Infrastructure Error" || row.Issues is ["unhandled"];
+        bool terminal = row.Outcome is "Aborted" or "Infrastructure Error" || row.Issues is ["unhandled"]
+            || row.Issues is [.., "exhausted"];
         var facts = Obligations.ReadFacts(plan, raw.Facts, row.Events.Count);
         if (terminal && facts.Count != 0) throw new FormatException("A row that ended without a decision keeps no facts.");
         var expected = terminal ? [] : Obligations.Decide(plan, facts, control, row.Events);
@@ -358,6 +359,18 @@ public sealed record Run(string ApiVersion, string Name, string Target, string V
         if (row.Events.Count > 2048) throw new FormatException("Too many events.");
         var (injected, unfinished) = plan.ApiVersion == Experiment.V3 ? Attempts(row, plan) : Trace(row, plan, legacy);
 
+        if (row.Issues is [.., "exhausted"])
+        {
+            // The call cap stopped the arm after it broke the calls checks its issues name (#77): the record shows the
+            // cap, max_calls calls or more than 2,028 events, and owes nothing it could not finish.
+            if (row.Outcome != "Failed" || row.Metrics.Count != 0 || row.Issues.Count < 2
+                || !row.Issues.Take(row.Issues.Count - 1).SequenceEqual(Runner.Exhausted(plan, row.Events))
+                || (row.Events.Count(e => e.Kind == "call") != plan.MaxCalls && row.Events.Count <= 2028))
+                throw new FormatException(
+                    "An exhausted arm is Failed for the calls checks it broke, without metrics, after the call cap " +
+                    "stopped it.");
+            return;
+        }
         if (row.Issues is ["aborted"] or ["deadline"] or ["infrastructure"] or ["unhandled"])
         {
             string outcome = row.Issues[0] switch
@@ -416,7 +429,7 @@ public sealed record Run(string ApiVersion, string Name, string Target, string V
         var reads = plan.Faults.Where(f => f.Kind == "replace").Select(f => f.Operation).ToFrozenSet(StringComparer.Ordinal);
         // An arm that ended early can leave a custom handler unresolved: its injection still claims to stop the call,
         // and nobody knows what it did.
-        bool ended = row.Issues is ["aborted"] or ["deadline"] or ["infrastructure"];
+        bool ended = row.Issues is ["aborted"] or ["deadline"] or ["infrastructure"] or [.., "exhausted"];
         var calls = new Dictionary<int, (TraceEvent Event, List<int> Losses)>();
         // A call may commit while it is eligible: it is current or deferred, it has recorded every selected injection,
         // no injection ended it and it has not committed yet. The current call holds the arm's gate; it ends when

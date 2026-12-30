@@ -423,6 +423,15 @@ A `perturb.dev/v3alpha1` search places the failures that last and the outages th
 - **Comparisons.** `compare-search` takes a later finding of a failure that lasts as `masked` by an earlier finding of the single fail it contains, so a comparison that reported it `new` now passes.
 - **API.** `SearchedCall` gains `ordinal` after `invocation`: a Python field, a C# positional parameter and a TypeScript constructor parameter. Code that constructs one must pass it.
 
+### Call budgets (unreleased)
+
+A `perturb.dev/v3alpha1` definition may state a `calls` check, and a `v3alpha1` arm that the call cap stops after it broke one is `Failed` with the issue `exhausted` ([ADR 0062](adr/0062-call-budgets.md), [#77](https://github.com/yoichiozaki/perturb/issues/77)). `v1` definitions and records do not change, and a definition without a `calls` check runs and reads as before.
+
+- **Definitions.** A `v1` or `v1alpha1` definition with a `calls` check is refused, and so is a `calls` check whose operation the host did not register. The error lists of unknown check kinds name `calls`.
+- **Records.** `spec/run.schema.json` and `spec/explore.schema.json` accept the issue `exhausted`. A 1.19 reader refuses a record or search with it, and with a `calls` check, as an unknown issue and check kind.
+- **Built-in targets.** The registry gains `search`.
+- **API.** Python `Check` gains `agent` as its last field and C# `Check` the init property `Agent`; TypeScript `Check` gains `agent` and `FactCheckFields` an optional `agent`. The Python `Harness` gains `limit(operation, *, at_most)` and `limits`, and the C# `Harness` gains `Limit(operation, atMost)`.
+
 ## Migrating from 0.1.0
 
 1. Old definitions run unchanged. A `v1alpha1` definition executes under v1 with the default 300,000 ms deadline and produces a v1 record. `perturb validate` marks it as legacy.

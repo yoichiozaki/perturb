@@ -16,6 +16,7 @@ Then you register the tools and state the rules:
 | `calls` / `Calls` | Tools that are opaque calls. |
 | `invariant(text, measure)` | A rule that holds in every arm. `measure` reads the environment, never the answer, and returns a boolean, or with `at_most`/`at_least` a count; `None` makes the arm Inconclusive, and a count without a bound makes it Infrastructure Error. |
 | `goal(text, measure)` | A rule that every control must satisfy, such as "the plan changes". Treatments are not judged by it, so an agent that stops safely under a fault is not penalized. |
+| `limit(tool, at_most)` | A call budget: every arm calls the tool at most `at_most` times, from 0 to 256 (`Limit(tool, atMost)` in C#). The rule reads "search is called at most 3 times", and an agent that loops until the call cap stops it fails the rule instead of ending the search ([ADR 0062](../adr/0062-call-budgets.md)). |
 | `id` | A rule's id names its metric. By default it is the text's ASCII words, `[A-Za-z0-9]+`, with only ASCII letters lowered, joined by hyphens up to 48 characters, with `rule-` before a leading digit; every other character, such as `İ` or the Kelvin sign, separates words. A text without an ASCII word needs an `id`. |
 | `answers` / `Answers` | On by default: every arm must also satisfy "The request gets an answer", that is, `send` returns rather than raises. A request handler that raises its own exception after a fault, however its framework wraps the fault, is then a finding with the exception's type; turn it off for a handler that may raise by design. |
 

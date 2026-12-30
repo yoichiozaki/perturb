@@ -605,6 +605,32 @@ async function canary(s: Session, fixed: boolean): Promise<MetricsLike> {
   return new Map([["refunds", ledger.length]]);
 }
 
+/**
+ * A search agent with a retry budget (#77). It searches and tries again when a
+ * search fails. The broken agent tries until a search answers, so with the
+ * search service down it loops until the call cap stops it. The fixed agent
+ * gives up after three tries and escalates. Either way it hands off what it
+ * has: the results, or the request.
+ */
+async function search(s: Session, fixed: boolean): Promise<MetricsLike> {
+  const query = async (): Promise<string> => "results";
+  let tries = 0;
+  let answered = false;
+  while (!answered && (!fixed || tries < 3)) {
+    tries += 1;
+    try {
+      await s.read("search", query);
+      s.mark("answered");
+      answered = true;
+    } catch (error) {
+      rethrow(error);
+    }
+  }
+  if (!answered) s.mark("escalated");
+  s.mark("handoff");
+  return new Map([["retries", tries - 1]]);
+}
+
 const TARGETS = new Map<string, readonly [Workload, Readonly<Record<string, Capability>>]>([
   ["refund", [refund, { lookup: "read", status: "read", issue_refund: "write" }]],
   ["rag", [rag, { search: "read", reason: "call" }]],
@@ -621,6 +647,7 @@ const TARGETS = new Map<string, readonly [Workload, Readonly<Record<string, Capa
   ["stock", [stock, { stock: "read", hold: "write", release: "write" }]],
   ["reconcile", [reconcile, { issue_refund: "write", refund_status: "read", notify: "call" }]],
   ["canary", [canary, { issue_refund: "write", refund_v2: "write", notify: "call" }]],
+  ["search", [search, { search: "read" }]],
 ]);
 
 /** The targets whose simulations run a semantic profile (ADR 0028): the case comes from the definition. */

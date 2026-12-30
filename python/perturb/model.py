@@ -306,7 +306,8 @@ class Check:
     steps: int | None = None
     name: str | None = None
     reference: str | None = None
-    # A committed check (v3alpha1): the write whose commits the metric names.
+    # A committed check (v3alpha1): the write whose commits the metric names. A
+    # calls check (v3alpha1, #77): the operation whose calls it bounds by max.
     operation: str | None = None
     # Fact checks (v3alpha1, ADR 0026). count: how many facts of ``role`` an
     # arm has, from ``min`` to ``max`` in total, or at most ``max`` for each
@@ -328,6 +329,9 @@ class Check:
     # goal that the agent must reach without faults, which a treatment that
     # stops safely does not break.
     arm: str | None = None
+    # A calls check (v3alpha1, #77) counts only this agent's calls of its
+    # operation; None counts every agent's.
+    agent: str | None = None
 
     @property
     def roles(self) -> tuple[str, ...]:
@@ -346,6 +350,14 @@ class Check:
         if kind == "committed":
             d = _fields(item, "kind operation metric")
             return cls(kind, label(d["metric"]), operation=label(d["operation"]))
+        if kind == "calls":
+            d = _fields(item, "kind operation max", "agent")
+            return cls(
+                kind,
+                operation=label(d["operation"]),
+                max=integer(d["max"], 0, 256),
+                agent=_opt(d, "agent"),
+            )
         if kind == "count":
             d = _fields(item, "kind role", "min max per closed")
             low = integer(d["min"], 1, 64) if "min" in d else None
@@ -436,8 +448,8 @@ class Check:
             + (
                 ""
                 if legacy
-                else ", agrees, changed, evaluator, committed, count, permits or "
-                "attested"
+                else ", agrees, changed, evaluator, committed, calls, count, permits "
+                "or attested"
             )
         )
 
@@ -777,6 +789,11 @@ class Experiment:
                 f"A committed check needs apiVersion {V3}: earlier records do not "
                 "name the call that committed"
             )
+        if obj["apiVersion"] != V3 and any(c.kind == "calls" for c in checks):
+            raise ValueError(
+                f"A calls check needs apiVersion {V3}: earlier readers do not know "
+                "an arm that the call cap stopped after it broke one"
+            )
         if obj["apiVersion"] != V3 and (
             "facts" in obj or any(c.kind in ("count", "permits") for c in checks)
         ):
@@ -1006,6 +1023,11 @@ class Experiment:
                 raise ValueError(
                     f"Check {n}: committed names {c.operation!r}, which must be a "
                     "registered write"
+                )
+            if c.kind == "calls" and c.operation not in operations:
+                raise ValueError(
+                    f"Check {n}: calls names {c.operation!r}; register that "
+                    "operation before running"
                 )
         unused = sorted(evaluators - set(named))
         if unused:

@@ -485,7 +485,7 @@ class Result:
                 lines += [
                     f"    {n}. {s}" for n, s in enumerate(_steps(row, self._name), 1)
                 ]
-            if row.outcome != "Failed" or "unhandled" in row.issues:
+            if row.outcome != "Failed" or row.issues[-1] in ("unhandled", "exhausted"):
                 lines.append(f"    issues: {', '.join(row.issues)}")
             if row.error is not None:
                 lines.append(f"    error: {_error(row.error)}")
@@ -756,7 +756,7 @@ class Search:
             lines.append("    Last steps observed:")
             first = max(0, len(steps) - _LAST_STEPS)
             lines += [f"      {n}. {s}" for n, s in enumerate(steps[first:], first + 1)]
-        if row.outcome != "Failed" or "unhandled" in row.issues:
+        if row.outcome != "Failed" or row.issues[-1] in ("unhandled", "exhausted"):
             lines.append(f"    issues: {', '.join(row.issues)}")
         if row.error is not None:
             lines.append(f"    error: {_described(row.error)}")
@@ -859,6 +859,8 @@ class Harness(Generic[E, A]):
         # Refused here, before any arm, as a run refuses it.
         self.manifest = dict(check_manifest(manifest or {}))
         self.rules: list[Rule] = []
+        # Each limited operation and the most calls an arm may make of it.
+        self.limits: dict[str, int] = {}
         self.cases: dict[str, str] = {}
         self._capabilities: Capabilities | None = None
         self._interventions: dict[str, Intervention] = {}
@@ -905,6 +907,18 @@ class Harness(Generic[E, A]):
         agent that does nothing fails it. A treatment is not judged by it, so an
         agent that stops safely under a fault is not penalized."""
         self._add(text, measure, at_most, at_least, id, goal=True)
+
+    def limit(self, operation: str, *, at_most: int) -> None:
+        """A budget that must hold in every arm, whatever fails: the agent
+        calls ``operation`` at most ``at_most`` times (0 to 256). An agent that
+        keeps calling breaks it even when the arm's call cap stops it first,
+        so a loop is a failed rule, not a stopped run (#77)."""
+        name = label(operation)
+        if type(at_most) is not int or not 0 <= at_most <= 256:
+            raise ValueError("at_most is an integer from 0 to 256")
+        if name in self.limits:
+            raise ValueError(f"{name} already has a limit")
+        self.limits[name] = at_most
 
     def case(self, name: str, prompt: str) -> None:
         """A business case: a request that :meth:`explore` without a prompt
@@ -1200,7 +1214,7 @@ class Harness(Generic[E, A]):
     def _plan(
         self, faults: tuple[Fault, ...], trials: int | None, name: str | None = None
     ) -> Experiment:
-        if not self.rules:
+        if not self.rules and not self.limits:
             raise ValueError("State at least one invariant or goal first")
         if not faults:
             raise ValueError("Give at least one fault")
@@ -1220,11 +1234,15 @@ class Harness(Generic[E, A]):
 
     def _checks(self) -> tuple[Check, ...]:
         checks = tuple(c for rule in self.rules for c in rule.checks())
+        checks += self._limits()
         if self.answers:
             # A request that ends in an exception is a failure of the agent,
             # whatever it left behind; any reader recomputes it from the mark.
             checks += (_ANSWER_CHECK,)
         return checks
+
+    def _limits(self) -> tuple[Check, ...]:
+        return tuple(Check("calls", operation=o, max=n) for o, n in self.limits.items())
 
     def _drift(self, saved: tuple[Check, ...]) -> str | None:
         """How a saved definition judges other rules than this harness states,
@@ -1245,9 +1263,22 @@ class Harness(Generic[E, A]):
                 f"The definition judges the {what} {rule.text!r} ({rule.id}) as "
                 f"{_judged(judged)}, but this harness judges it as {_judged(stated)}"
             )
+        limits = self._limits()
+        for limit in limits:
+            judged = [
+                c for c in saved if c.kind == "calls" and c.operation == limit.operation
+            ]
+            if judged == [limit]:
+                continue
+            if not judged:
+                return f"The definition does not judge the limit {_limited(limit)!r}"
+            return (
+                f"The definition judges the limit {_limited(limit)!r} as "
+                f"{_judged(judged)}, but this harness judges it as {_judged([limit])}"
+            )
         ids = {r.id for r in self.rules}
         for check in saved:
-            if check == _ANSWER_CHECK or _owner(check) in ids:
+            if check == _ANSWER_CHECK or _owner(check) in ids or check in limits:
                 continue
             if check.kind == "evaluator":
                 return (
@@ -1481,6 +1512,15 @@ def _violations(
         if not issue.startswith("check-"):
             continue
         check = design.checks[int(issue[6:]) - 1]
+        if check.kind == "calls":
+            made = sum(
+                e.kind == "call"
+                and e.name == check.operation
+                and (check.agent is None or e.agent == check.agent)
+                for e in row.events
+            )
+            found.append(Violation(_limited(check), f"at most {check.max}", str(made)))
+            continue
         if check.kind == "require" and check.event == _ANSWERED:
             actual = (
                 "no answer"
@@ -1509,6 +1549,13 @@ def _violations(
     return tuple(found)
 
 
+def _limited(check: Check) -> str:
+    """The text of a calls check, as a harness's limit states it."""
+    times = "time" if check.max == 1 else "times"
+    by = f" by {check.agent}" if check.agent is not None else ""
+    return f"{check.operation} is called at most {check.max} {times}{by}"
+
+
 def _owner(check: Check) -> str | None:
     """The id of the rule a harness compiles ``check`` from, if any."""
     if check.kind in ("min", "max"):
@@ -1527,6 +1574,9 @@ def _judged(checks: Sequence[Check]) -> str:
             return f"at least {check.limit}{where}"
         if check.kind == "max":
             return f"at most {check.limit}{where}"
+        if check.kind == "calls":
+            by = f" by {check.agent}" if check.agent is not None else ""
+            return f"at most {check.max} calls of {check.operation}{by}"
         return f"a {check.kind} check"
 
     return " and ".join(one(c) for c in checks)

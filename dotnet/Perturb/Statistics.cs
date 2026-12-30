@@ -50,10 +50,11 @@ public sealed record Statistics(
     private static bool Interval(IReadOnlyList<Run> runs, int distinct, int n) =>
         runs.Count > 0 && runs[0].Sampling is { } sampling ? sampling == "independent" && n > 0 : distinct > 1;
 
-    // Passed or Failed, injected, and with only check issues. In v3alpha1 a treatment that ended on an unhandled fault
-    // after every rule applied counts too, as a failure (ADR 0060); v1 leaves it out.
+    // Passed or Failed, injected, and with only check issues. In v3alpha1 a treatment that ended on an unhandled fault,
+    // or that the call cap stopped after it broke a calls check, after every rule applied counts too, as a failure
+    // (ADR 0060, ADR 0062); v1 leaves it out.
     internal static bool Evaluable(Run run, Result r) => r.Arm == "treatment" && r.Events.Any(e => e.Rule != 0)
-        && (r.Issues is ["unhandled"] && run.ApiVersion == Experiment.V3
+        && ((r.Issues is ["unhandled"] || r.Issues is [.., "exhausted"]) && run.ApiVersion == Experiment.V3
             ? r.Events.Where(e => e.Kind == "inject" && e.Exposure is null or "applied").Select(e => e.Rule).Distinct()
                 .Count() == run.Design.GetProperty("faults").GetArrayLength()
             : r.Outcome is "Passed" or "Failed" && r.Issues.All(i => i.StartsWith("check-", StringComparison.Ordinal)));

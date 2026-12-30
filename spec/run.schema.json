@@ -94,7 +94,7 @@
         "trial":{"type":"integer","minimum":1,"maximum":100},
         "arm":{"enum":["control","treatment"]},
         "outcome":{"enum":["Passed","Failed","Aborted","Not Exercised","Inconclusive","Infrastructure Error"]},
-        "issues":{"type":"array","items":{"type":"string","pattern":"^((check|missing|miss|unexposed)-[1-9][0-9]*|unhandled|aborted|deadline|infrastructure)(?!\\n)$","description":"unexposed-N (v3alpha1 only): rule N fired but none of its injections applied"}},
+        "issues":{"type":"array","items":{"type":"string","pattern":"^((check|missing|miss|unexposed)-[1-9][0-9]*|unhandled|aborted|deadline|infrastructure|exhausted)(?!\\n)$","description":"unexposed-N (v3alpha1 only): rule N fired but none of its injections applied. exhausted (v3alpha1 only, ADR 0062) ends the issues of a Failed row without metrics or facts that the call cap stopped: it follows the check-N of every calls check the row breaks, and the row has max_calls calls or more than 2,028 events."}},
         "metrics":{"type":"object","maxProperties":256,"propertyNames":{"$ref":"#/$defs/label"},"additionalProperties":{"type":"integer","minimum":0,"maximum":1000000}},
         "events":{"type":"array","maxItems":2048,"items":{
           "type":"object","additionalProperties":false,"required":["seq","kind","name","agent","rule"],
@@ -113,7 +113,7 @@
             "time":{"type":"integer","minimum":0,"maximum":86400000,"description":"v3alpha1 with domains only, on every event (ADR 0030): the arm's virtual clock, in milliseconds since the arm started, when the event was recorded. Delays and host waits advance it; it never runs backwards."}
           }
         }},
-        "facts":{"type":"array","maxItems":64,"items":{"$ref":"#/$defs/fact"},"description":"v3alpha1 only, in every row when the design declares facts (ADR 0026): the facts the host reported, as the runtime admitted them. Empty in an Aborted or Infrastructure Error row and in a row whose agent raised."},
+        "facts":{"type":"array","maxItems":64,"items":{"$ref":"#/$defs/fact"},"description":"v3alpha1 only, in every row when the design declares facts (ADR 0026): the facts the host reported, as the runtime admitted them. Empty in an Aborted or Infrastructure Error row, in a row whose agent raised and in an exhausted row."},
         "decisions":{"type":"array","maxItems":32,"items":{"$ref":"#/$defs/decision"},"description":"One per count, permits or attested check, in check order, recomputed by readers from the facts (and for a treatment of a profile, the facts of its trial's control); empty when facts is."}
       }
     },

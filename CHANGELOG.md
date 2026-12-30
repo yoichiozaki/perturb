@@ -1,5 +1,11 @@
 # Change log
 
+## Unreleased
+
+### Added
+
+- Call budgets ([#77](https://github.com/yoichiozaki/perturb/issues/77), [ADR 0062](docs/adr/0062-call-budgets.md)). A `perturb.dev/v3alpha1` check `{"kind": "calls", "operation": O, "max": N}`, with an optional `agent`, bounds how often an arm calls a registered operation, from 0 to 256 times. When the call cap stops an arm that already breaks such a check, the arm is `Failed` with its broken checks and the issue `exhausted` instead of `Aborted`, so an agent that retries for ever fails its budget (exit 1) and the run goes on, instead of ending `incomplete` (exit 3). Readers hold such a row to the cap and to the checks its events break; the search counts it as a violation and the statistics as a failure when every rule applied. The Python and C# harnesses add `limit(operation, at_most)` / `Limit(operation, atMost)`. The built-in target `search` and [`experiments/budget/search-down.json`](experiments/budget/search-down.json) are the exit test: the broken agent fails, the fixed one escalates after three tries and passes, and the `v1` definition that states the bound as a metric passes both. [`conformance/budgets.json`](conformance/budgets.json) holds canonical forms, 12 refused definitions, 7 runs and 14 forged records, which the three suites and, through the three command lines, `conformance/compare.py` check.
+
 ## 1.19.0 — 2026-12-30
 
 ### Fixed

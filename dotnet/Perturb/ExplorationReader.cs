@@ -30,7 +30,7 @@ public sealed partial record Exploration
     internal sealed record OmittedDocument(int Incompatible, int Superset, int Varied, int Alone, int Budget, int Stopped,
         int Size);
 
-    [GeneratedRegex(@"\A(?:(check|missing|miss|unexposed)-([1-9][0-9]?)|unhandled|aborted|deadline|infrastructure)\z")]
+    [GeneratedRegex(@"\A(?:(check|missing|miss|unexposed)-([1-9][0-9]?)|unhandled|aborted|deadline|infrastructure|exhausted)\z")]
     private static partial Regex IssuePattern();
 
     // Whether an arm of a candidate with that many checks and rules can show the issue: check-N and missing-N name a

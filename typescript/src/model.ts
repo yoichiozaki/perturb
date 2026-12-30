@@ -672,6 +672,8 @@ export interface FactCheckFields {
    * its fault, neither breaks nor misses (ADR 0053). Null judges every arm.
    */
   readonly arm?: "control" | null;
+  /** calls: only this agent's calls (v3alpha1, #77); null counts every agent's. */
+  readonly agent?: string | null;
 }
 
 export class Check {
@@ -685,6 +687,7 @@ export class Check {
   readonly scope: readonly Slot[] | null;
   readonly closed: string | null;
   readonly arm: "control" | null;
+  readonly agent: string | null;
 
   constructor(
     readonly kind: string,
@@ -697,7 +700,10 @@ export class Check {
     readonly steps: number | null = null,
     readonly name: string | null = null,
     readonly reference: string | null = null,
-    /** A committed check (v3alpha1): the write whose commits the metric names. */
+    /**
+     * A committed check (v3alpha1): the write whose commits the metric names. A calls check (v3alpha1, #77): the
+     * operation whose calls it bounds by max.
+     */
     readonly operation: string | null = null,
     facts: FactCheckFields = {},
   ) {
@@ -711,6 +717,7 @@ export class Check {
     this.scope = facts.scope ?? null;
     this.closed = facts.closed ?? null;
     this.arm = facts.arm ?? null;
+    this.agent = facts.agent ?? null;
   }
 
   /** The fact roles a fact check reads, apart from its seal. */
@@ -728,6 +735,13 @@ export class Check {
     if (kind === "committed") {
       const d = fields(item, "kind operation metric");
       return new Check(kind, label(d["metric"]), null, null, null, null, null, null, null, null, label(d["operation"]));
+    }
+    if (kind === "calls") {
+      const d = fields(item, "kind operation max", "agent");
+      return new Check(kind, null, null, null, null, null, null, null, null, null, label(d["operation"]), {
+        max: integer(d["max"], 0, 256),
+        agent: opt(d, "agent"),
+      });
     }
     if (kind === "count") {
       const d = fields(item, "kind role", "min max per closed");
@@ -814,7 +828,7 @@ export class Check {
       "Expected max, min, require, before, within" +
         (legacy
           ? ""
-          : ", agrees, changed, evaluator, committed, count, permits or attested"),
+          : ", agrees, changed, evaluator, committed, calls, count, permits or attested"),
     );
   }
 
@@ -841,6 +855,7 @@ export class Check {
       ["scope", this.scope],
       ["closed", this.closed],
       ["arm", this.arm],
+      ["agent", this.agent],
     ];
     for (const [key, value] of entries) {
       if (value !== null) doc[key] = Array.isArray(value) ? [...value] : value;
@@ -1195,6 +1210,12 @@ export class Experiment {
           "the call that committed",
       );
     }
+    if (version !== V3 && checks.some((c) => c.kind === "calls")) {
+      refuse(
+        `A calls check needs apiVersion ${V3}: earlier readers do not know an arm ` +
+          "that the call cap stopped after it broke one",
+      );
+    }
     if (version !== V3 && (has(obj, "facts") || checks.some((c) => c.kind === "count" || c.kind === "permits"))) {
       refuse(`Facts and fact checks need apiVersion ${V3}: earlier records keep no facts`);
     }
@@ -1437,6 +1458,9 @@ export class Experiment {
         refuse(
           `Check ${n}: committed names '${c.operation}', which must be a registered write`,
         );
+      }
+      if (c.kind === "calls" && !operations.has(String(c.operation))) {
+        refuse(`Check ${n}: calls names '${c.operation}'; register that operation before running`);
       }
     });
     const unused = [...evaluators].filter((e) => !named.has(e)).sort()[0];

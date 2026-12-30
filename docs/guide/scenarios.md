@@ -229,6 +229,26 @@ Each arm has a wall-clock limit, `deadline_ms` in the definition (default 300,00
 
 The CLIs stop cooperatively on the first Ctrl+C, or when the path given by `--stop-file` exists, whether it is a file or a folder. The run then ends with an Aborted arm and still writes its record. A `--stop-file` that is empty or holds only white space is a usage error (exit 2), because it names nothing; `run`, `explore`, `semantic run` and `semantic explore` all take one. A second Ctrl+C exits at once without a record.
 
+## Call budgets
+
+An agent that retries for ever is a defect, but the call cap (`max_calls`) used to stop it like a cooperative stop: the arm was Aborted and the run incomplete (exit 3). A `perturb.dev/v3alpha1` definition can state the budget as a check that counts the calls of a registered operation, by one agent when it names `agent` ([ADR 0062](../adr/0062-call-budgets.md)):
+
+```json
+"checks": [
+  {"kind": "calls", "operation": "search", "max": 3},
+  {"kind": "require", "event": "handoff"}
+]
+```
+
+When the call cap stops an arm that already breaks such a check, the arm is Failed with its broken checks and the issue `exhausted`, for example `["check-1", "exhausted"]`, and the next trial runs. It keeps no metrics, facts or decisions, because the scenario never returned. A host defect that latched in the arm keeps it Aborted. With the search service down, the built-in `search` agents show the difference on [`experiments/budget/search-down.json`](../../experiments/budget/search-down.json):
+
+```sh
+perturb run experiments/budget/search-down.json --variant broken   # exit 1: check-1 exhausted
+perturb run experiments/budget/search-down.json --variant fixed    # exit 0: three tries, then it escalates
+```
+
+`Check("calls", operation="search", max=3)` in Python, `new Check("calls") { Operation = "search", Max = 3 }` in C# and `new Check("calls", null, null, null, null, null, null, null, null, null, "search", { max: 3 })` in TypeScript build one in code. `max` runs from 0 to 256, and a `v1` definition with the check is refused.
+
 ## Provenance manifest
 
 A run records what produced it. The SDK writes `perturb.sdk`, `perturb.version`, `perturb.runtime` and `perturb.os`. The host may add up to 32 entries: labels outside the `perturb.` prefix, with values of 1 to 128 printable ASCII characters. Record the model deployment, the API, retry settings and framework versions. `fingerprint(text)` in Python and `Experiment.Fingerprint(text)` in C# return `sha256:` plus 16 hex digits, so you can identify a prompt or tool list without storing it.

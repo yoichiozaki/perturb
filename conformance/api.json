@@ -108,6 +108,7 @@
     "Perturb.Check.System.Nullable`1[System.Int32] Max read:True write:True",
     "Perturb.Check.System.Nullable`1[System.Int32] Min read:True write:True",
     "Perturb.Check.System.Nullable`1[System.Int32] Steps read:True write:True",
+    "Perturb.Check.System.String Agent read:True write:True",
     "Perturb.Check.System.String Arm read:True write:True",
     "Perturb.Check.System.String Closed read:True write:True",
     "Perturb.Check.System.String Event read:True write:True",
@@ -386,6 +387,7 @@
     "Perturb.Harness`2[TEnv,TAgent].Void Invariant(System.String, System.Func`2[TEnv,System.Nullable`1[System.Int32]], System.Nullable`1[System.Int32], System.Nullable`1[System.Int32], System.String) text,count,atMost=,atLeast=,id=",
     "Perturb.Harness`2[TEnv,TAgent].Void Invariant(System.String, System.Func`3[TEnv,System.Threading.CancellationToken,System.Threading.Tasks.ValueTask`1[System.Nullable`1[System.Boolean]]], System.String) text,holds,id=",
     "Perturb.Harness`2[TEnv,TAgent].Void Invariant(System.String, System.Func`3[TEnv,System.Threading.CancellationToken,System.Threading.Tasks.ValueTask`1[System.Nullable`1[System.Int32]]], System.Nullable`1[System.Int32], System.Nullable`1[System.Int32], System.String) text,count,atMost=,atLeast=,id=",
+    "Perturb.Harness`2[TEnv,TAgent].Void Limit(System.String, Int32) operation,atMost",
     "Perturb.Harness`2[TEnv,TAgent]: System.Object ",
     "Perturb.IScenario.System.Threading.Tasks.Task`1[System.Collections.Generic.IReadOnlyDictionary`2[System.String,System.Int32]] ExecuteAsync(Perturb.Trial, System.Threading.CancellationToken) trial,cancellationToken",
     "Perturb.IScenario:  System.IAsyncDisposable",
@@ -816,7 +818,8 @@
       "revoke: tuple[str, ...] | None = None",
       "scope: tuple[str, ...] | None = None",
       "closed: str | None = None",
-      "arm: str | None = None"
+      "arm: str | None = None",
+      "agent: str | None = None"
     ],
     "Check.parse": "@classmethod\ndef parse(cls, item: object, legacy: bool=False) -> Self",
     "Check.roles": "@property\ndef roles(self) -> tuple[str, ...]",
@@ -959,6 +962,7 @@
     "Harness.explore": "async def explore(self, prompt: str | None=None, *, budget: int=256, depth: int=2, trials: int | None=None, variant: str='custom', cases: Iterable[str] | None=None, stop: Callable[[], bool] | None=None, minutes: float | None=None, manifest: Mapping[str, str] | None=None, progress: Callable[[str, int], None] | None=None) -> Search",
     "Harness.goal": "def goal(self, text: str, measure: Callable[[E], object], *, at_most: int | None=None, at_least: int | None=None, id: str | None=None) -> None",
     "Harness.invariant": "def invariant(self, text: str, measure: Callable[[E], object], *, at_most: int | None=None, at_least: int | None=None, id: str | None=None) -> None",
+    "Harness.limit": "def limit(self, operation: str, *, at_most: int) -> None",
     "Harness.reproduce": "async def reproduce(self, definition: str | Path | Experiment, prompt: str, *, variant: str='custom', historical: bool=False) -> Result",
     "Harness.run": "async def run(self, prompt: str, *, faults: Iterable[Fault], trials: int | None=None, variant: str='custom') -> Result",
     "HarnessError": [],
@@ -1279,7 +1283,7 @@
       "export type Change = \"regressed\" | \"improved\" | \"unchanged\" | \"no_detectable_change\" | \"insufficient\";"
     ],
     "Check": [
-      "export declare class Check { readonly kind: string; readonly metric: string | null; readonly limit: number | null; readonly event: string | null; readonly prior: string | null; readonly reset: string | null; readonly then: string | null; readonly steps: number | null; readonly name: string | null; readonly reference: string | null; readonly operation: string | null; readonly role: string | null; readonly min: number | null; readonly max: number | null; readonly per: readonly Slot[] | null; readonly grant: readonly string[] | null; readonly consume: readonly string[] | null; readonly revoke: readonly string[] | null; readonly scope: readonly Slot[] | null; readonly closed: string | null; readonly arm: \"control\" | null; constructor(kind: string, metric?: string | null, limit?: number | null, event?: string | null, prior?: string | null, reset?: string | null, then?: string | null, steps?: number | null, name?: string | null, reference?: string | null, operation?: string | null, facts?: FactCheckFields); get roles(): readonly string[]; static parse(item: unknown, legacy?: boolean): Check; document(): JsonObject; }"
+      "export declare class Check { readonly kind: string; readonly metric: string | null; readonly limit: number | null; readonly event: string | null; readonly prior: string | null; readonly reset: string | null; readonly then: string | null; readonly steps: number | null; readonly name: string | null; readonly reference: string | null; readonly operation: string | null; readonly role: string | null; readonly min: number | null; readonly max: number | null; readonly per: readonly Slot[] | null; readonly grant: readonly string[] | null; readonly consume: readonly string[] | null; readonly revoke: readonly string[] | null; readonly scope: readonly Slot[] | null; readonly closed: string | null; readonly arm: \"control\" | null; readonly agent: string | null; constructor(kind: string, metric?: string | null, limit?: number | null, event?: string | null, prior?: string | null, reset?: string | null, then?: string | null, steps?: number | null, name?: string | null, reference?: string | null, operation?: string | null, facts?: FactCheckFields); get roles(): readonly string[]; static parse(item: unknown, legacy?: boolean): Check; document(): JsonObject; }"
     ],
     "Clock": [
       "export declare class Clock { get now(): number; sleep(ms: number): Promise<void>; }"
@@ -1336,7 +1340,7 @@
       "export declare class Fact { readonly role: string; readonly subject: number; readonly value: number; readonly revision: number; readonly actor: number; readonly unit: number; readonly source: number; readonly complete: boolean; readonly anchor: number; constructor(role: string, slots?: FactSlots); document(): JsonObject; }"
     ],
     "FactCheckFields": [
-      "export interface FactCheckFields { readonly role?: string | null; readonly min?: number | null; readonly max?: number | null; readonly per?: readonly Slot[] | null; readonly grant?: readonly string[] | null; readonly consume?: readonly string[] | null; readonly revoke?: readonly string[] | null; readonly scope?: readonly Slot[] | null; readonly closed?: string | null; readonly arm?: \"control\" | null; }"
+      "export interface FactCheckFields { readonly role?: string | null; readonly min?: number | null; readonly max?: number | null; readonly per?: readonly Slot[] | null; readonly grant?: readonly string[] | null; readonly consume?: readonly string[] | null; readonly revoke?: readonly string[] | null; readonly scope?: readonly Slot[] | null; readonly closed?: string | null; readonly arm?: \"control\" | null; readonly agent?: string | null; }"
     ],
     "FactSlots": [
       "export interface FactSlots { readonly subject?: number; readonly value?: number; readonly revision?: number; readonly actor?: number; readonly unit?: number; readonly source?: number; readonly complete?: boolean; readonly anchor?: number; }"

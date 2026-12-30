@@ -63,6 +63,40 @@ public sealed partial class ScenarioRegistry
             ["refund_v2"] = OperationKind.Write,
             ["notify"] = OperationKind.Call
         }, variant => new CanaryScenario(variant == "fixed"));
+        registry.Register("search", new Dictionary<string, OperationKind>
+        {
+            ["search"] = OperationKind.Read
+        }, variant => new SearchScenario(variant == "fixed"));
+    }
+}
+
+/// <summary>
+/// A search agent with a retry budget (#77). It searches and tries again when a search fails. The broken agent tries
+/// until a search answers, so with the search service down it loops until the call cap stops it. The fixed agent gives
+/// up after three tries and escalates. Either way it hands off what it has: the results, or the request.
+/// </summary>
+internal sealed class SearchScenario(bool bounded) : IScenario
+{
+    public async Task<IReadOnlyDictionary<string, int>> ExecuteAsync(Trial trial, CancellationToken cancellationToken)
+    {
+        int tries = 0;
+        bool answered = false;
+        while (!answered && (!bounded || tries < 3))
+        {
+            tries++;
+            try
+            {
+                await trial.ReadAsync("search", _ => Task.FromResult("results"));
+                trial.Mark("answered");
+                answered = true;
+            }
+            catch (InjectedFault)
+            {
+            }
+        }
+        if (!answered) trial.Mark("escalated");
+        trial.Mark("handoff");
+        return new Dictionary<string, int> { ["retries"] = tries - 1 };
     }
 }
 

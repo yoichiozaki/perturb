@@ -2084,6 +2084,95 @@ def verify_outage():
     )
 
 
+def verify_budgets():
+    """The exit test of #77. With the search service down the broken agent
+    loops until the call cap stops it: all three CLIs write the same record, in
+    which the treatment is Failed with check-1 and exhausted (exit 1), and the
+    fixed agent passes; the v1 definition, which states the bound as a metric,
+    aborts the broken agent (exit 3). All three write the runs of budgets.json
+    exactly, print the same replay and refuse every forgery in it. They
+    explore the same candidates: the failure that lasts from the first search
+    is a finding for the broken agent, the fixed agent passes, and one failure
+    per call does not find the loop of the v1 definition at depth 3."""
+    vectors = json.loads(Path("conformance/budgets.json").read_bytes())
+    base = json.loads(Path(vectors["base"]).read_bytes())
+    exits = {v: k for k, v in VERDICT.items()}
+    folder = Path("experiments/budget")
+    for name, variant, expected in (
+        ("search-down", "broken", 1),
+        ("search-down", "fixed", 0),
+        ("search-down-v1", "broken", 3),
+        ("search-down-v1", "fixed", 0),
+    ):
+        path = folder / f"{name}.json"
+        Draft202012Validator(PLAN).validate(json.loads(path.read_bytes()))
+        rows = compare(path, variant, expected, THREE)
+        if expected:
+            last = rows[-1]
+            assert (last["outcome"], last["issues"], last["metrics"]) == (
+                ("Failed", ["check-1", "exhausted"], {})
+                if expected == 1
+                else ("Aborted", ["aborted"], {})
+            ), (name, last["outcome"], last["issues"])
+    records = {}
+    with TemporaryDirectory() as directory:
+        work = Path(directory)
+        for case in vectors["runs"]:
+            definition = deepcopy(base)
+            for key, value in case["changes"].items():
+                if value is None:
+                    definition.pop(key, None)
+                else:
+                    definition[key] = value
+            path = work / f"budget-{case['name']}.json"
+            path.write_text(json.dumps(definition), encoding="utf-8")
+            expected = exits[case["verdict"]]
+            assert compare(path, case["variant"], expected, THREE) == case["results"]
+            record = OUT / "python" / path.stem / case["variant"] / "run.json"
+            records[case["name"]] = json.loads(record.read_bytes())
+            replays = [
+                invoke(cli, "replay", record, expected=expected) for _, cli in THREE
+            ]
+            assert replays[0] == replays[1] == replays[2], case["name"]
+        for case in vectors["forgeries"]:
+            forged = work / f"forged-{case['name']}.json"
+            forged.write_text(
+                json.dumps(_edited(records[case["run"]], case["edits"])),
+                encoding="utf-8",
+            )
+            for _, cli in THREE:
+                invoke(cli, "replay", forged, expected=2)
+    down = folder / "search-down.json"
+    lasting = {
+        "operation": "search",
+        "kind": "fail",
+        "agent": "agent",
+        "start": 1,
+        "limit": 256,
+    }
+    searched, folders = explore_all(down, "broken", "--depth", "1")
+    found = [c for c in searched["candidates"] if c["verdict"] == "violation"]
+    assert [c["faults"] for c in found] == [[lasting]], found
+    assert found[0]["evidence"][-1]["issues"] == ["check-1", "exhausted"]
+    assert found[0]["treatments"] == {"passed": 0, "failed": 1, "missed": 0}
+    for cli, other in across(folders):
+        invoke(cli, "verify-search", other / "explore.json", expected=1)
+    searched, folders = explore_all(down, "fixed", "--depth", "2")
+    assert searched["verdict"] == "passed", searched["verdict"]
+    for cli, other in across(folders):
+        invoke(cli, "verify-search", other / "explore.json", expected=0)
+    # Negative control: the v1 definition places no failure that lasts, and
+    # three failures in a row leave the broken agent within its metric.
+    searched, _ = explore_all(folder / "search-down-v1.json", "broken", "--depth", "3")
+    assert searched["verdict"] == "passed", searched["verdict"]
+    print(
+        "Call budgets: all three CLIs fail the looping search agent with "
+        f"exhausted, write the same {len(vectors['runs'])} runs, refuse "
+        f"{len(vectors['forgeries'])} forgeries and find the loop only with the "
+        "calls check and a failure that lasts"
+    )
+
+
 def verify_domain_order():
     """The test of #56. compare, pool and compare-search in each command line
     take two definitions that differ only in the order of their domains as one
@@ -2537,6 +2626,7 @@ def main():
     verify_facts()
     verify_tolerance()
     verify_outage()
+    verify_budgets()
     verify_domain_order()
     verify_output_claims()
     verify_manifest()

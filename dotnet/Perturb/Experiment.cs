@@ -37,7 +37,8 @@ public sealed record Check(string Kind, string? Metric = null, int? Limit = null
 
     /// <summary>
     /// The write of a committed check (<see cref="Experiment.V3"/> only): its <see cref="Metric"/> names the call that
-    /// committed this operation, or 0 when none did.
+    /// committed this operation, or 0 when none did. The operation whose calls a <c>calls</c> check
+    /// (<see cref="Experiment.V3"/>, #77) bounds by <see cref="Max"/>.
     /// </summary>
     public string? Operation { get; init; }
 
@@ -47,7 +48,10 @@ public sealed record Check(string Kind, string? Metric = null, int? Limit = null
     /// <summary>The fewest facts of <see cref="Role"/> a <c>count</c> check accepts once its history is closed.</summary>
     public int? Min { get; init; }
 
-    /// <summary>The most facts of <see cref="Role"/> a <c>count</c> check accepts, in each group of <see cref="Per"/>.</summary>
+    /// <summary>
+    /// The most facts of <see cref="Role"/> a <c>count</c> check accepts, in each group of <see cref="Per"/>; the most
+    /// calls of <see cref="Operation"/> a <c>calls</c> check accepts.
+    /// </summary>
     public int? Max { get; init; }
 
     /// <summary>The slots that group the facts a <c>count</c> check bounds with <see cref="Max"/>.</summary>
@@ -77,6 +81,11 @@ public sealed record Check(string Kind, string? Metric = null, int? Limit = null
     /// every arm.
     /// </summary>
     public string? Arm { get; init; }
+
+    /// <summary>
+    /// The agent whose calls a <c>calls</c> check (<see cref="Experiment.V3"/>, #77) counts; null counts every agent's.
+    /// </summary>
+    public string? Agent { get; init; }
 }
 
 /// <summary>
@@ -326,6 +335,10 @@ public sealed partial class Experiment
         if (version != V3 && Checks.Any(c => c.Kind == "committed"))
             throw new FormatException(
                 $"A committed check needs apiVersion {V3}: earlier records do not name the call that committed.");
+        if (version != V3 && Checks.Any(c => c.Kind == "calls"))
+            throw new FormatException(
+                $"A calls check needs apiVersion {V3}: earlier readers do not know an arm that the call cap stopped " +
+                "after it broke one.");
         if (version != V3 && (root.TryGetProperty("facts", out _) || Checks.Any(Obligations.Reads)))
             throw new FormatException($"Facts and fact checks need apiVersion {V3}: earlier records keep no facts.");
         Facts = root.TryGetProperty("facts", out _)
@@ -583,6 +596,14 @@ public sealed partial class Experiment
             case "committed":
                 Fields(item, "kind", "operation", "metric");
                 return new(kind, Label(item, "metric")) { Operation = Label(item, "operation") };
+            case "calls":
+                Fields(item, "kind", "operation", "max", "agent");
+                return new(kind)
+                {
+                    Operation = Label(item, "operation"),
+                    Max = Number(item, "max", 0, 256),
+                    Agent = OptionalLabel(item, "agent")
+                };
             case "count":
                 {
                     Fields(item, "kind", "role", "min", "max", "per", "closed");
@@ -622,7 +643,7 @@ public sealed partial class Experiment
                 }
             default:
                 throw new FormatException(
-                    $"Unknown check kind '{kind}': use max, min, require, before, within, agrees, changed, evaluator, committed, count, permits or attested.");
+                    $"Unknown check kind '{kind}': use max, min, require, before, within, agrees, changed, evaluator, committed, calls, count, permits or attested.");
         }
     }
 

@@ -208,12 +208,14 @@ export interface Assurance {
 /**
  * A treatment whose outcome the statistics count: Passed or Failed, with
  * injection evidence and only check issues. In perturb.dev/v3alpha1 a
- * treatment that ended on an unhandled fault after every rule applied counts
- * too, as a failure (ADR 0060); v1 leaves it out.
+ * treatment that ended on an unhandled fault, or that the call cap stopped
+ * after it broke a calls check, after every rule applied counts too, as a
+ * failure (ADR 0060, ADR 0062); v1 leaves it out.
  */
 export function evaluable(run: Run, row: Trial): boolean {
   if (row.arm !== "treatment" || !row.events.some((e) => e.rule !== 0)) return false;
-  if (row.issues.length === 1 && row.issues[0] === "unhandled" && run.apiVersion === V3) {
+  const stopped = (row.issues.length === 1 && row.issues[0] === "unhandled") || row.issues.at(-1) === "exhausted";
+  if (stopped && run.apiVersion === V3) {
     const applied = new Set(
       row.events
         .filter((e) => e.kind === "inject" && (e.exposure === null || e.exposure === "applied"))
@@ -1005,6 +1007,8 @@ export class Session {
   private readonly observed: Fact[] = [];
   private closed = false;
   private aborted = false;
+  /** The call cap stopped the arm (R-SCHED-10), not the host (#77). */
+  private cap = false;
   /** A cancelled request left its call owing an injection (#48). */
   private interrupted = false;
   private failure: { error: unknown } | null = null;
@@ -1207,6 +1211,11 @@ export class Session {
   /** @internal The defect latched in this arm, if any. */
   latched(): { error: unknown } | null {
     return this.failure;
+  }
+
+  /** @internal Whether the call cap stopped this arm (#77). */
+  capped(): boolean {
+    return this.cap;
   }
 
   /** @internal The facts of each call the arm made, by the seq of its call event. */
@@ -1605,7 +1614,10 @@ export class Session {
     request: AbortSignal | null,
   ): Promise<T | string> {
     this.guard();
-    if (this.schedule.calls >= this.plan.maxCalls || this.events.length > 2028) this.stop();
+    if (this.schedule.calls >= this.plan.maxCalls || this.events.length > 2028) {
+      this.cap = true;
+      this.stop();
+    }
     this.transitions(this.schedule.entering());
     const call = this.events.length + 1;
     return this.within({ ...this.context, executing: call }, async () => {
@@ -1868,6 +1880,11 @@ function check(c: Check, events: readonly Event[], metrics: Metrics, treatment: 
     if (c.kind === "changed" && treatment) return equal ? null : true;
     return equal;
   }
+  if (c.kind === "calls") {
+    // Every call the arm recorded counts, also one that a fault or an outage
+    // ended; the call that the cap refused was never recorded.
+    return callsMade(c, events) <= (c.max ?? 0);
+  }
   if (c.kind === "committed") {
     // The metric names the attempt that changed state: a commit's call, or 0
     // when no call committed the operation. A call whose effect is unknown
@@ -1902,6 +1919,23 @@ function check(c: Check, events: readonly Event[], metrics: Metrics, treatment: 
     if (mark === c.reset) ready = false;
   }
   return true;
+}
+
+/** The calls of a calls check's operation that events recorded, by its agent if it names one (#77). */
+export function callsMade(c: Check, events: readonly Event[]): number {
+  return events.filter(
+    (e) => e.kind === "call" && e.name === c.operation && (c.agent === null || e.agent === c.agent),
+  ).length;
+}
+
+/**
+ * The check-N issues of the calls checks that events break, in order: what an
+ * arm that the call cap stopped shows (#77).
+ */
+export function exhausted(plan: Experiment, events: readonly Event[]): string[] {
+  return plan.checks.flatMap((c, index) =>
+    c.kind === "calls" && !check(c, events, new Map(), false) ? [`check-${index + 1}`] : [],
+  );
 }
 
 /**
@@ -2182,12 +2216,21 @@ export async function runArms(
         issues = ["infrastructure"];
         metrics = new Map();
         error = latched.error;
+      } else if (latched === null && session.capped() && issues.length === 1 && issues[0] === "aborted") {
+        // The cap stopped an agent that had already called too often: the loop
+        // is the agent's failure, and the run goes on (#77).
+        const broken = exhausted(plan, events);
+        if (broken.length > 0) {
+          outcome = "Failed";
+          issues = [...broken, "exhausted"];
+        }
       }
       // A row that ended without a decision keeps no facts, as no metrics.
       const decisive =
         outcome !== "Aborted" &&
         outcome !== "Infrastructure Error" &&
-        !(issues.length === 1 && issues[0] === "unhandled");
+        !(issues.length === 1 && issues[0] === "unhandled") &&
+        issues[issues.length - 1] !== "exhausted";
       rows.push(
         new Trial(
           number,

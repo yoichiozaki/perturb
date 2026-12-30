@@ -563,6 +563,31 @@ async def canary(s: Session, *, fixed: bool) -> dict[str, int]:
     return {"refunds": len(ledger)}
 
 
+async def search(s: Session, *, fixed: bool) -> dict[str, int]:
+    """A search agent with a retry budget (#77). It searches and tries again
+    when a search fails. The broken agent tries until a search answers, so
+    with the search service down it loops until the call cap stops it. The
+    fixed agent gives up after three tries and escalates. Either way it hands
+    off what it has: the results, or the request."""
+
+    async def query() -> str:
+        return "results"
+
+    tries = 0
+    while not fixed or tries < 3:
+        tries += 1
+        try:
+            await s.read("search", query)
+            s.mark("answered")
+            break
+        except Injected:
+            pass
+    else:
+        s.mark("escalated")
+    s.mark("handoff")
+    return {"retries": tries - 1}
+
+
 _TARGETS: dict[str, tuple[Workload, dict[str, Capability]]] = {
     "refund": (refund, {"lookup": "read", "status": "read", "issue_refund": "write"}),
     "rag": (rag, {"search": "read", "reason": "call"}),
@@ -585,6 +610,7 @@ _TARGETS: dict[str, tuple[Workload, dict[str, Capability]]] = {
         canary,
         {"issue_refund": "write", "refund_v2": "write", "notify": "call"},
     ),
+    "search": (search, {"search": "read"}),
 }
 
 

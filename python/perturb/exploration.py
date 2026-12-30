@@ -445,9 +445,10 @@ def _row(row: Trial, attempts: bool = False, facts: bool = False) -> dict[str, o
 
 def _missed(row: Trial, size: int) -> bool:
     # A rule that did not fire, or in v3alpha1 never applied, cannot be credited
-    # with a failure. An unhandled signal ends the arm before evaluation can add
-    # miss-N or unexposed-N issues.
-    if row.issues == ("unhandled",):
+    # with a failure. An unhandled signal, or the call cap after a broken calls
+    # check (#77), ends the arm before evaluation can add miss-N or unexposed-N
+    # issues.
+    if row.issues == ("unhandled",) or row.issues[-1:] == ("exhausted",):
         applied = {
             e.rule
             for e in row.events
@@ -722,12 +723,12 @@ def _lone(fault: Fault, plan: Experiment, alone: Iterable[str]) -> bool:
 
 def _blockers(plan: Experiment) -> frozenset[str]:
     """Issues that keep a failure from being attributed to the faults: a
-    declared change that left no evidence, and then an unhandled signal, which
-    bypasses all probes."""
+    declared change that left no evidence, and then an unhandled signal or the
+    call cap's stop, which bypass all probes."""
     blockers = frozenset(
         f"missing-{n}" for n, c in enumerate(plan.checks, 1) if c.kind == "changed"
     )
-    return blockers.union(("unhandled",)) if blockers else blockers
+    return blockers.union(("unhandled", "exhausted")) if blockers else blockers
 
 
 def _effects(plan: Experiment, kinds: Sequence[str]) -> list[_Effect]:

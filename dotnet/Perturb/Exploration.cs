@@ -518,13 +518,17 @@ public sealed partial class Runner
     }
 
     // Issues that keep a failure from being attributed to the faults: a declared change that left no evidence, and
-    // then an unhandled signal, which bypasses all probes.
+    // then an unhandled signal or the call cap's stop, which bypass all probes.
     internal static HashSet<string> Blockers(Experiment experiment)
     {
         var blockers = new HashSet<string>(StringComparer.Ordinal);
         for (int i = 0; i < experiment.Checks.Count; i++)
             if (experiment.Checks[i].Kind == "changed") blockers.Add($"missing-{i + 1}");
-        if (blockers.Count > 0) blockers.Add("unhandled");
+        if (blockers.Count > 0)
+        {
+            blockers.Add("unhandled");
+            blockers.Add("exhausted");
+        }
         return blockers;
     }
 
@@ -895,9 +899,10 @@ public sealed partial class Runner
         static int Rank(string exposure) => exposure switch { "applied" => 0, "unknown" => 1, _ => 2 };
     }
 
-    // A rule that did not fire, or in v3alpha1 never applied, cannot be credited with a failure. An unhandled signal
-    // ends the arm before evaluation can add miss-N or unexposed-N issues.
-    internal static bool Missed(Result row, int size) => row.Issues is ["unhandled"]
+    // A rule that did not fire, or in v3alpha1 never applied, cannot be credited with a failure. An unhandled signal,
+    // or the call cap after a broken calls check (#77), ends the arm before evaluation can add miss-N or unexposed-N
+    // issues.
+    internal static bool Missed(Result row, int size) => row.Issues is ["unhandled"] or [.., "exhausted"]
         ? row.Events.Where(e => e.Kind == "inject" && e.Exposure is null or "applied").Select(e => e.Rule).Distinct().Count() < size
         : row.Issues.Any(i => i.StartsWith("miss-", StringComparison.Ordinal)
             || i.StartsWith("unexposed-", StringComparison.Ordinal));

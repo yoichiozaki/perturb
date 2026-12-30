@@ -8,6 +8,7 @@ import {
   Schedule,
   Trial,
   evaluate,
+  exhausted,
   type Arm,
   type Transition,
   type Verdict,
@@ -124,6 +125,24 @@ const INCOMPLETE: ReadonlyMap<string, Outcome> = new Map([
 
 function verify(row: Trial, plan: Experiment, legacy: boolean, control: readonly Fact[] | null): void {
   const [injected, unfinished] = (plan.apiVersion === V3 ? attempts : trace)(row, plan);
+  if (row.issues.at(-1) === "exhausted") {
+    // The call cap stopped the arm after it broke the calls checks its issues
+    // name (#77): the record shows the cap, max_calls calls or more than 2,028
+    // events, and owes nothing it could not finish.
+    const named = row.issues.slice(0, -1);
+    const broken = exhausted(plan, row.events);
+    if (
+      row.outcome !== "Failed" ||
+      row.metrics.size > 0 ||
+      named.length === 0 ||
+      named.length !== broken.length ||
+      named.some((i, n) => i !== broken[n]) ||
+      (row.events.filter((e) => e.kind === "call").length !== plan.maxCalls && row.events.length <= 2028)
+    ) {
+      refuse("An exhausted arm is Failed for the calls checks it broke, without metrics, after the call cap stopped it");
+    }
+    return;
+  }
   const only = row.issues.length === 1 ? (row.issues[0] as string) : undefined;
   const incomplete = only === undefined ? undefined : INCOMPLETE.get(only);
   if (incomplete !== undefined) {
@@ -155,7 +174,8 @@ function attempts(row: Trial, plan: Experiment): [boolean, boolean] {
   // An arm that ended early can leave a custom handler unresolved: its
   // injection still claims to stop the call, and nobody knows what it did.
   const ended =
-    row.issues.length === 1 && ["aborted", "deadline", "infrastructure"].includes(row.issues[0] as string);
+    (row.issues.length === 1 && ["aborted", "deadline", "infrastructure"].includes(row.issues[0] as string)) ||
+    row.issues.at(-1) === "exhausted";
   const calls = new Map<number, Event>();
   const losses = new Map<number, [number, Fault][]>();
   // A call may commit while it is eligible: it is current or deferred, it has
@@ -769,7 +789,9 @@ function readRun(document: unknown, controls: boolean, given: Registered | null)
       issues.some(
         (i: unknown) =>
           typeof i !== "string" ||
-          !/^(?:(?:check|missing|miss|unexposed)-[1-9][0-9]*|unhandled|aborted|deadline|infrastructure)$/.test(i),
+          !/^(?:(?:check|missing|miss|unexposed)-[1-9][0-9]*|unhandled|aborted|deadline|infrastructure|exhausted)$/.test(
+            i,
+          ),
       ) ||
       (issues.length > 0) === (status === "Passed")
     ) {
@@ -783,7 +805,8 @@ function readRun(document: unknown, controls: boolean, given: Registered | null)
     const terminal =
       status === "Aborted" ||
       status === "Infrastructure Error" ||
-      (issues.length === 1 && issues[0] === "unhandled");
+      (issues.length === 1 && issues[0] === "unhandled") ||
+      issues[issues.length - 1] === "exhausted";
     // A profile's operations are the registered ones, so this holds a
     // profiled row to its profile too.
     if (
@@ -984,7 +1007,7 @@ function choice<T extends string>(value: unknown, choices: readonly T[]): T {
 const VERDICTS: readonly Verdict[] = ["passed", "violation", "incomplete"];
 const CANDIDATE_VERDICTS: readonly CandidateVerdict[] = [...VERDICTS, "ineffective"];
 const CAPABILITIES: readonly Capability[] = ["read", "write", "call"];
-const ISSUE = /^(?:(check|missing|miss|unexposed)-([1-9][0-9]*)|unhandled|aborted|deadline|infrastructure)$/;
+const ISSUE = /^(?:(check|missing|miss|unexposed)-([1-9][0-9]*)|unhandled|aborted|deadline|infrastructure|exhausted)$/;
 
 /**
  * Whether an arm of a candidate with that many checks and rules can show the
