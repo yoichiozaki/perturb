@@ -115,11 +115,15 @@ public sealed class Search
     private readonly bool goals;
     private readonly IReadOnlyList<Rule> rules;
     private string? written;
+    // Whether the caller's stop or time budget held when the search ended.
+    private readonly bool stopped;
 
-    internal Search(string name, IReadOnlyList<Rule> rules, Exploration exploration, string? @case = null)
+    internal Search(string name, IReadOnlyList<Rule> rules, Exploration exploration, string? @case = null,
+        bool stopped = false)
     {
         this.name = name;
         this.rules = [.. rules];
+        this.stopped = stopped;
         goals = rules.Any(r => r.Goal);
         Exploration = exploration;
         Case = @case;
@@ -232,6 +236,14 @@ public sealed class Search
         List<string> lines = [];
         if (Control != "passed")
         {
+            var first = e.Baseline.FirstOrDefault(r => r.Arm == "control" && r.Outcome != "Passed");
+            if (stopped && first is { Issues: ["aborted"] })
+            {
+                // A stop or a time budget, not the agent, ended the control.
+                lines.Add($"{subject} {e.Variant}: the search was stopped before the control finished, so no fault " +
+                    "was explored.");
+                return string.Join("\n", lines);
+            }
             lines.Add($"{subject} {e.Variant}: the agent did not pass without faults ({Control}), so no fault was explored.");
             lines.AddRange(FailedControl(e));
             return string.Join("\n", lines);

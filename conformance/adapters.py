@@ -416,7 +416,8 @@ def sdk_tests(python):
 
 def tests_only():
     """sdk_tests in an agents' environment of its own, without the hosts, beside
-    the hosts' type checks against each Python stack's vendors."""
+    the hosts' type checks and the scaffolded toy agents on each Python stack's
+    vendors."""
     with TemporaryDirectory() as scratch:
         stacks = python_stacks()
 
@@ -448,7 +449,8 @@ def python_stacks():
 
 def type_check(folder, python, scratch):
     """A stack's Python hosts, and in the agents' stack the core with its
-    adapters, type-checked against the stack's vendors with ``python``."""
+    adapters, type-checked against the stack's vendors with ``python``; then the
+    toy agent that ``perturb init --agent`` writes on the stack's framework."""
     config = ["--config-file", ROOT / "python/pyproject.toml"]
     base = ROOT / "integrations" / folder
     scripts = [e for f, e, _ in HOSTS.values() if f == folder and e.endswith(".py")]
@@ -460,6 +462,54 @@ def type_check(folder, python, scratch):
     cache = ["--cache-dir", Path(scratch).with_name(f"{folder}.mypy_cache")]
     for check in checks:
         subprocess.run([python, "-m", "mypy", *cache, *check], check=True)
+    scaffolded(folder, python, scratch)
+
+
+# The framework whose toy agent perturb init --agent writes, by Python stack.
+SCAFFOLDS = {
+    "agents": "agent-framework",
+    "langgraph": "langgraph",
+    "openai_agents": "openai-agents",
+}
+
+
+def scaffolded(folder, python, scratch):
+    """``perturb init --agent`` on the stack's framework, in an empty folder as a
+    team would run it: the toy agent and its host type-check strictly against the
+    vendors, the main variant is accepted and gated, and the broken one fails the
+    gate with a new finding that reproduces (ADR 0057)."""
+    agent = SCAFFOLDS.get(folder)
+    if agent is None:
+        return
+    host = Path(scratch).with_name(f"{folder}.scaffold")
+    host.mkdir()
+    cli = Path(python).with_name("perturb.exe" if os.name == "nt" else "perturb")
+
+    def run(*args, code=0):
+        process = subprocess.run(args, cwd=host, capture_output=True, timeout=300)
+        if process.returncode != code:
+            raise RuntimeError(args, process.returncode, process.stdout, process.stderr)
+        return process.stdout
+
+    run(cli, "init", "--agent", agent)
+    cache = Path(scratch).with_name(f"{folder}.scaffold_cache")
+    run(python, "-m", "mypy", "--cache-dir", cache, "--strict", "toy_agent.py")
+    run(python, "-m", "mypy", "--cache-dir", cache, "--strict", "perturb_host.py")
+    host_py = [python, "perturb_host.py"]
+    run(*host_py, "accept", "--baseline", "baseline")
+    run(*host_py, "gate", "--baseline", "baseline")
+    gated = run(
+        *host_py, "gate", "--baseline", "baseline", "--variant", "broken", code=1
+    )
+    assert b"  new finding-1: " in gated, gated
+    run(
+        *host_py,
+        "reproduce",
+        "perturb-gate/search/refund/finding-1.json",
+        "--variant",
+        "broken",
+        code=1,
+    )
 
 
 def agents(with_tests=True, typed=True, shard=None):

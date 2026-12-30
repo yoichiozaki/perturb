@@ -68,6 +68,61 @@ public sealed class ArgumentTests : IDisposable
                 error.TrimEnd('\r', '\n').Split('\n')[^1].TrimEnd('\r'));
     }
 
+    // init writes into the current folder; this collection runs alone, so the test may move the process there.
+    private static async Task<(int Code, string Output, string Error)> PerturbIn(string folder, params string[] args)
+    {
+        string previous = Directory.GetCurrentDirectory();
+        Directory.CreateDirectory(folder);
+        Directory.SetCurrentDirectory(folder);
+        try
+        {
+            var (code, output, error) = await Perturb(args);
+            return (code, output.ReplaceLineEndings("\n"), error.ReplaceLineEndings("\n"));
+        }
+        finally
+        {
+            Directory.SetCurrentDirectory(previous);
+        }
+    }
+
+    [Theory]
+    [InlineData("plain")]
+    [InlineData("extensions-ai")]
+    public async Task InitWritesAToyAgentAndItsHost(string agent)
+    {
+        string folder = Path.Combine(root, agent);
+        var (code, output, error) = await PerturbIn(folder, "init", "--agent", agent);
+        Assert.True(code == 0, error);
+        Assert.Equal("Created PerturbHost.csproj\nCreated Program.cs\nCreated ToyAgent.cs\n" +
+            "Next: dotnet run -- explore\n", output);
+        Assert.Contains($"Version=\"[{Experiment.SdkVersion}]\"",
+            File.ReadAllText(Path.Combine(folder, "PerturbHost.csproj")), StringComparison.Ordinal);
+        Assert.Contains("PerturbHost.RunAsync(args, ToyAgent.Support, \"main\", \"broken\")",
+            File.ReadAllText(Path.Combine(folder, "Program.cs")), StringComparison.Ordinal);
+        string toy = File.ReadAllText(Path.Combine(folder, "ToyAgent.cs"));
+        Assert.Contains($"perturb init --agent {agent}", toy, StringComparison.Ordinal);
+        Assert.Contains("harness.Case(\"refund\", \"Please refund order-1.\");", toy, StringComparison.Ordinal);
+        // Nothing is overwritten, and nothing is written when one file exists.
+        File.Delete(Path.Combine(folder, "ToyAgent.cs"));
+        (code, _, error) = await PerturbIn(folder, "init", "--agent", agent);
+        Assert.Equal(2, code);
+        Assert.Contains("PerturbHost.csproj exists; run init --agent in another folder", error, StringComparison.Ordinal);
+        Assert.False(File.Exists(Path.Combine(folder, "ToyAgent.cs")));
+    }
+
+    [Fact]
+    public async Task InitRefusesAFolderWhoseSourcesTheHostWouldCompile()
+    {
+        string folder = Path.Combine(root, "repository");
+        Directory.CreateDirectory(Path.Combine(folder, "src"));
+        File.WriteAllText(Path.Combine(folder, "src", "Agent.cs"), "class Agent;");
+        var (code, _, error) = await PerturbIn(folder, "init", "--agent", "plain");
+        Assert.Equal(2, code);
+        Assert.Contains($"The folder holds {Path.Combine("src", "Agent.cs")}, which the host project would compile",
+            error, StringComparison.Ordinal);
+        Assert.Equal(["src"], Directory.GetFileSystemEntries(folder).Select(Path.GetFileName));
+    }
+
     [Fact]
     public async Task ValidateReadsTheFilesOfAFolderInCodePointOrder()
     {
@@ -95,6 +150,21 @@ public sealed class ArgumentTests : IDisposable
         Assert.True(code == 3, $"{output}\n{error}");
         var document = JsonNode.Parse(File.ReadAllBytes(Path.Combine(found, "explore.json")))!;
         Assert.Equal((false, "incomplete"), (document["complete"]!.GetValue<bool>(), document["verdict"]!.GetValue<string>()));
+    }
+
+    [Fact]
+    public async Task ExploreRefusesATargetThatIsNotBuiltIn()
+    {
+        // A team's own agent runs through its host (ADR 0057); the command line runs only the built-in simulations and
+        // loads nothing that a definition names.
+        var definition = JsonNode.Parse(File.ReadAllBytes(Repository("experiments", "explore", "refund.json")))!;
+        definition["target"] = "toy-agent";
+        string path = Path.Combine(root, "toy.json"), found = Path.Combine(root, "found");
+        File.WriteAllText(path, definition.ToJsonString());
+        var (code, _, error) = await Perturb("explore", path, "--out", found);
+        Assert.True(code == 2, error);
+        Assert.Contains("Target 'toy-agent' is not registered", error, StringComparison.Ordinal);
+        Assert.False(Path.Exists(found));
     }
 
     [Fact]

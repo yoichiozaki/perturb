@@ -49,6 +49,29 @@ from .semantics import LIMIT, SemanticPlan, SemanticRun, _profile, run_semantic
 T = TypeVar("T")
 EXIT = {"passed": 0, "violation": 1, "incomplete": 3}
 _INT = re.compile(r"\A-?[0-9]+\Z")
+# The toy agents perturb init --agent writes, one per framework (ADR 0057).
+SCAFFOLDS = ("plain", "agent-framework", "openai-agents", "langgraph")
+_SCAFFOLD_FILES = ("toy_agent.py", "perturb_host.py")
+
+
+def _scaffold(agent: str) -> int:
+    """Write a toy agent on ``agent``'s framework and the host that explores,
+    accepts, gates and reproduces it, refusing before writing either if one
+    exists."""
+    source = files("perturb").joinpath("scaffold")
+    outputs = {
+        "toy_agent.py": source.joinpath(f"{agent}.py.tmpl").read_bytes(),
+        "perturb_host.py": source.joinpath("perturb_host.py.tmpl").read_bytes(),
+    }
+    for name in _SCAFFOLD_FILES:
+        if Path(name).exists():
+            raise ValueError(f"{name} exists; run init --agent in another folder")
+    for name in _SCAFFOLD_FILES:
+        with Path(name).open("xb") as stream:
+            stream.write(outputs[name])
+        print(f"Created {name}")
+    print("Next: python perturb_host.py explore")
+    return 0
 
 
 def _strict_int(text: str) -> int:
@@ -161,8 +184,17 @@ def main() -> int:
             sub.add_argument("--stop-file", type=_stop_path, action=_Once)
         if action == "explore":
             sub.add_argument("--budget", type=_strict_int, action=_Once, default=2)
-    commands.add_parser(
-        "init", allow_abbrev=False, help="write experiments/refund.json to start from"
+    initializing = commands.add_parser(
+        "init",
+        allow_abbrev=False,
+        help="write experiments/refund.json to start from, or with --agent a toy "
+        "agent and its host",
+    )
+    initializing.add_argument(
+        "--agent",
+        action=_Once,
+        choices=SCAFFOLDS,
+        help="write toy_agent.py on this framework and perturb_host.py (ADR 0057)",
     )
     helps = {
         "validate": "check definitions in a file or directory",
@@ -393,6 +425,8 @@ def main() -> int:
                 return EXIT[summary["assurance"]["verdict"]]
             return EXIT[summary["verdict"]]
         if args.command == "init":
+            if args.agent is not None:
+                return _scaffold(args.agent)
             path = Path("experiments/refund.json")
             path.parent.mkdir(exist_ok=True)
             with path.open("xb") as stream:

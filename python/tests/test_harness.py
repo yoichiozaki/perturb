@@ -410,6 +410,79 @@ def test_the_manifest_labels_every_record(tmp_path):
     assert "reserved" in _rejected(lambda: shop(manifest={"perturb.version": "0"}))
 
 
+def test_a_search_of_named_cases_reports_progress_and_merges_the_manifest():
+    harness = _cased(manifest={"model": "scripted"})
+    calls = []
+    found = asyncio.run(
+        harness.explore(
+            cases=["again", "again"],
+            budget=3,
+            manifest={"agent.commit": "abc123", "model": "replaced"},
+            progress=lambda case, ran: calls.append((case, ran)),
+        )
+    )
+    assert list(found.cases) == ["again"]
+    # Once per recorded candidate, not for the control.
+    assert calls == [("again", 1), ("again", 2), ("again", 3)]
+    exploration = found.cases["again"].exploration
+    assert exploration is not None
+    assert (exploration.manifest["model"], exploration.manifest["agent.commit"]) == (
+        "replaced",
+        "abc123",
+    )
+    # The harness's own labels are unchanged.
+    prompted = []
+    alone = asyncio.run(
+        harness.explore("o-1", budget=1, progress=lambda c, n: prompted.append(c))
+    )
+    assert prompted == ["shop"]
+    assert alone.exploration is not None
+    assert alone.exploration.manifest["model"] == "scripted"
+    assert "agent.commit" not in alone.exploration.manifest
+    assert "reserved" in _refused(
+        harness.explore(cases=["again"], manifest={"perturb.version": "0"})
+    )
+    assert "Name at least one case" in _refused(harness.explore(cases=[]))
+    assert "states no case 'other'; its cases are charge, again" in _refused(
+        harness.explore(cases=["other"])
+    )
+    assert "not both" in _refused(harness.explore("o-1", cases=["again"]))
+
+
+@pytest.mark.parametrize("minutes", [0, -1, 1441, True, "5"])
+def test_a_time_budget_is_above_zero_and_at_most_a_day(minutes):
+    assert "minutes must be above 0 and at most 1440" in _refused(
+        shop().explore("o-1", minutes=minutes)
+    )
+
+
+class Slow(Clerk):
+    """A clerk that thinks before its first call, longer than a clock tick."""
+
+    async def run(self, prompt):
+        await asyncio.sleep(0.05)
+        await super().run(prompt)
+
+
+def test_a_stopped_search_says_it_was_stopped_before_its_control_finished():
+    # A stop that already holds, or a time budget spent before the first call,
+    # ends the control as aborted; the summary names the stop, not the agent.
+    for harness, options in (
+        (_cased(), {"stop": lambda: True}),
+        (_cased(agent=Slow), {"minutes": 1e-9}),
+    ):
+        found = asyncio.run(harness.explore(cases=["charge"], **options))
+        assert found.verdict == "incomplete"
+        search = found.cases["charge"]
+        assert search.control == "incomplete"
+        assert (
+            "shop, case charge custom: the search was stopped before the control "
+            "finished, so no fault was explored."
+        ) in found.summary()
+    # Without a stop, an aborted control is the agent's: the engine's limit.
+    assert "was stopped" not in asyncio.run(_cased().explore(budget=1)).summary()
+
+
 def test_a_varied_call_is_counted_once():
     harness = shop(retries=False, seam=True)
     found = asyncio.run(harness.explore("o-1"))

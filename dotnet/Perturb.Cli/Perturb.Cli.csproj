@@ -11,5 +11,7 @@
     <ProjectReference Include="..\Perturb\Perturb.csproj" />
     <None Include="..\README.md" Pack="true" PackagePath="\" />
     <EmbeddedResource Include="..\..\experiments\refund.json" LogicalName="refund.json" />
+    <!-- Not a Czech satellite resource: ".cs" in plain.cs.tmpl is the file's language, not a culture. -->
+    <EmbeddedResource Include="Scaffold\*.tmpl" LogicalName="scaffold/%(Filename)%(Extension)" WithCulture="false" />
   </ItemGroup>
 </Project>

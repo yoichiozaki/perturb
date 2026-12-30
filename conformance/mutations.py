@@ -197,6 +197,7 @@ ORACLE = "|".join(
         "ClaimTests",
         "ArgumentTests",
         "PrivacyTests",
+        "HostTests",
     )
 )
 
@@ -830,7 +831,7 @@ def check():
         ("harness.py", "alone=sorted(capabilities.seams),", "alone=(),"),
         (
             "harness.py",
-            "                manifest=self.manifest,\n                alone=",
+            "                manifest=labels,\n                alone=",
             "                alone=",
         ),
         (
@@ -1566,6 +1567,62 @@ def check():
             "    return _cause(error)\n",
             '    return f"{type(error).__name__}: {error}"\n',
         ),
+        # The host command line: progress every tenth candidate, accept only a
+        # complete search, a baseline that matches the cases, a gate that
+        # compares each named case once and publishes its lines, a finding that
+        # reproduces its case within 64 KiB, init --agent that overwrites
+        # nothing, and a search the harness bounds by a time budget, narrows to
+        # the named cases and labels with the caller's manifest (#73, ADR 0057).
+        ("host.py", "        if ran % PROGRESS:\n            return\n", ""),
+        ("host.py", "        if not found.complete:", "        if False:"),
+        (
+            "host.py",
+            'EXIT["violation" if found.control == "violation" else "incomplete"]',
+            'EXIT["incomplete"]',
+        ),
+        ("host.py", "        if (baseline / evidence).exists():", "        if False:"),
+        (
+            "host.py",
+            ".is_file() and folder.name not in harness.cases:",
+            ".is_file() and False:",
+        ),
+        ("host.py", "            if not path.is_file():", "            if False:"),
+        ("host.py", "list(dict.fromkeys(args.case))", "list(args.case)"),
+        (
+            "host.py",
+            'f"## Perturb gate: {name} {variant}: {verdict}"',
+            'f"## Perturb gate: {name}: {verdict}"',
+        ),
+        ("host.py", "name = found.group(1) if found else None", "name = None"),
+        ("host.py", "if len(data) > _DEFINITION_LIMIT:", "if False:"),
+        (
+            "host.py",
+            "not 1 <= args.minutes <= 1440",
+            "not 1 <= args.minutes <= 1441",
+        ),
+        ("cli.py", "        if Path(name).exists():\n", "        if False:\n"),
+        ("harness.py", "and 0 < minutes <= MAX_MINUTES", "and 0 < minutes"),
+        (
+            "harness.py",
+            "deadline is not None and time.monotonic() >= deadline",
+            "False",
+        ),
+        ("harness.py", "if chosen is None or name in chosen:", "if True:"),
+        (
+            "harness.py",
+            "{**self.manifest, **(manifest or {})}",
+            "{**(manifest or {}), **self.manifest}",
+        ),
+        (
+            "harness.py",
+            'if self._stopped and failed is not None and failed.issues == ("aborted",):',
+            "if False:",
+        ),
+        (
+            "exploration.py",
+            "        if progress is not None:\n            progress(len(candidates))\n",
+            "",
+        ),
         (
             "adapters/pytest_plugin.py",
             '+ name.partition(\n        "["\n    )[0]',
@@ -1602,6 +1659,7 @@ def check():
             "claims",
             "arguments",
             "privacy",
+            "host",
         )
     ]
 
@@ -3506,8 +3564,8 @@ def check_dotnet():
         ),
         (
             "Harness.cs",
-            "cancellationToken, manifest, alone)",
-            "cancellationToken, null, alone)",
+            "cancellationToken, labels, alone,",
+            "cancellationToken, null, alone,",
         ),
         (
             "Harness.cs",
@@ -3988,38 +4046,38 @@ def check_dotnet():
         # One command-line grammar and the same bytes in the three command
         # lines (#58, ADR 0046).
         (
-            "../Perturb.Cli/Arguments.cs",
+            "Arguments.cs",
             '@"\\A(?:-[0-9]+|-[0-9]*\\.[0-9]+)\\z"',
             '@"\\A-[0-9]+\\z"',
         ),
-        ("../Perturb.Cli/Arguments.cs", " || arg.Contains(' ')", ""),
+        ("Arguments.cs", " || arg.Contains(' ')", ""),
         (
-            "../Perturb.Cli/Arguments.cs",
+            "Arguments.cs",
             '                if (arg is "-h" or "--help") throw new HelpException();\n',
             "",
         ),
         (
-            "../Perturb.Cli/Arguments.cs",
+            "Arguments.cs",
             "                    unknown.Add((i, arg));\n                    continue;\n",
             '                    throw new UsageException($"unrecognized arguments: {arg}");\n',
         ),
         (
-            "../Perturb.Cli/Arguments.cs",
+            "Arguments.cs",
             "!Whole().IsMatch(text))",
             "!Whole().IsMatch(text.TrimStart('+')))",
         ),
         (
-            "../Perturb.Cli/Arguments.cs",
+            "Arguments.cs",
             '@"\\A[ \\t\\n\\v\\f\\r]*\\z"',
             '@"\\A\\z"',
         ),
         (
-            "../Perturb.Cli/Arguments.cs",
+            "Arguments.cs",
             "if (a != b) return a < b ? -1 : 1;",
             "if (x[i] != y[j]) return x[i] < y[j] ? -1 : 1;",
         ),
         (
-            "../Perturb.Cli/Arguments.cs",
+            "Arguments.cs",
             '"--budget", "--out", "--stop-file", "--manifest", "--alone"],',
             '"--budget", "--out", "--manifest", "--alone"],',
         ),
@@ -4373,6 +4431,92 @@ def check_dotnet():
             "? text : Authored.Cause(error);",
             '? text : $"{error.GetType().Name}: {error.Message}";',
         ),
+        # The host command line, as in Python: progress every tenth candidate,
+        # accept only a complete search, a baseline that matches the cases, a
+        # gate that compares each named case once and publishes its lines, a
+        # finding that reproduces its case within 64 KiB, init --agent that
+        # refuses a folder it would overwrite or compile, and a search the
+        # harness bounds by a time budget, narrows to the named cases and
+        # labels with the caller's manifest (#73, ADR 0057).
+        ("Host.cs", "if (ran % Progress != 0) return;", "if (ran < 0) return;"),
+        (
+            "Host.cs",
+            "            if (!found.Complete)\n",
+            "            if (found.Complete && !found.Complete)\n",
+        ),
+        (
+            "Host.cs",
+            'return Exit(found.Control == "violation" ? "violation" : "incomplete");',
+            'return Exit("incomplete");',
+        ),
+        (
+            "Host.cs",
+            "if (Path.Exists(Path.Combine(baseline, evidence)))",
+            "if (evidence.Length < 0)",
+        ),
+        (
+            "Host.cs",
+            '"explore.json")) && !harness.Cases.ContainsKey(folder))',
+            '"explore.json")) && folder.Length < 0)',
+        ),
+        (
+            "Host.cs",
+            "                if (!File.Exists(path))\n",
+            "                if (path.Length < 0)\n",
+        ),
+        (
+            "Host.cs",
+            "[.. options.Cases.Distinct(StringComparer.Ordinal)]",
+            "[.. options.Cases]",
+        ),
+        (
+            "Host.cs",
+            '[$"## Perturb gate: {name} {variant}: {verdict}"',
+            '[$"## Perturb gate: {name}: {verdict}"',
+        ),
+        (
+            "Host.cs",
+            "? match.Groups[1].Value : null;",
+            "? match.Groups[0].Value : null;",
+        ),
+        ("Host.cs", "if (read > DefinitionLimit)", "if (read > DefinitionLimit + 1)"),
+        (
+            "Host.cs",
+            "if (minutes is < 1 or > Harness.MaxMinutes)",
+            "if (minutes is < 1 or > Harness.MaxMinutes + 1)",
+        ),
+        (
+            "../Perturb.Cli/Program.cs",
+            "                if (Path.Exists(name))\n",
+            "                if (name.Length < 0)\n",
+        ),
+        (
+            "../Perturb.Cli/Program.cs",
+            ".FirstOrDefault() is { } source)",
+            ".FirstOrDefault(_ => false) is { } source)",
+        ),
+        ("Harness.cs", "!(m > 0 && m <= Harness.MaxMinutes)", "!(m > 0)"),
+        (
+            "Harness.cs",
+            "&& System.Diagnostics.Stopwatch.GetTimestamp() >= end);",
+            "&& end < 0);",
+        ),
+        (
+            "Harness.cs",
+            "if (chosen is null || chosen.Contains(name, StringComparer.Ordinal))",
+            "if (chosen is null || chosen.Length > 0)",
+        ),
+        (
+            "Harness.cs",
+            "new Dictionary<string, string>()) labels[key] = value;",
+            "new Dictionary<string, string>()) labels.TryAdd(key, value);",
+        ),
+        (
+            "HarnessReports.cs",
+            'if (stopped && first is { Issues: ["aborted"] })',
+            "if (stopped && first is null)",
+        ),
+        ("Exploration.cs", "            progress?.Invoke(candidates.Count);\n", ""),
         *(dotnet for _, _, dotnet in SHARED),
     ]
 
@@ -4403,6 +4547,7 @@ def check_dotnet():
                 "conformance/cancellation.json",
                 "conformance/claims.json",
                 "conformance/arguments.json",
+                "conformance/host.json",
                 "conformance/rule-ids.json",
                 "experiments/refund.json",
                 "experiments/explore/refund.json",
@@ -7599,6 +7744,8 @@ TYPESCRIPT = [
         "throw error instanceof ValidationError ? markAuthored(error) : error;",
         "throw error;",
     ),
+    # A search reports each candidate it recorded to the caller (#73).
+    ("exploration.ts", "    options.progress?.(candidates.length);\n", ""),
 ]
 
 

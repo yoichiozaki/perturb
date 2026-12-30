@@ -1,0 +1,137 @@
+{
+  "description": "One host command line in Python and C# (#73, ADR 0057): perturb.host.main and PerturbHost.ExecuteAsync read these arguments with the shop harness of each suite's harness tests, its cases charge (\"Charge order o-1\") and again (\"Charge order o-1 again\"), and the variants naive (the clerk retries a failed charge) and fixed. Each suite checks the exit code. stdout, when given, must occur in what the host printed; error, when given, must occur in its standard error, and with parser the last line of standard error must be '<parser>: error: <error>'. No case writes a file.",
+  "variants": ["naive", "fixed"],
+  "cases": [
+    {
+      "name": "a command is required",
+      "args": [],
+      "exit": 2,
+      "parser": "perturb-host",
+      "error": "the following arguments are required: command"
+    },
+    {
+      "name": "an unknown command",
+      "args": ["run"],
+      "exit": 2,
+      "parser": "perturb-host",
+      "error": "argument command: invalid choice: 'run' (choose from capabilities, explore, accept, gate, reproduce)"
+    },
+    {
+      "name": "help",
+      "args": ["-h"],
+      "exit": 0,
+      "stdout": "usage: perturb-host"
+    },
+    {
+      "name": "help after a command",
+      "args": ["gate", "--help"],
+      "exit": 0,
+      "stdout": "usage: perturb-host"
+    },
+    {
+      "name": "the variants are the host's",
+      "args": ["explore", "--variant", "fixed2"],
+      "exit": 2,
+      "parser": "perturb-host explore",
+      "error": "argument --variant: invalid choice: 'fixed2' (choose from naive, fixed)"
+    },
+    {
+      "name": "the first variant is the default",
+      "args": ["capabilities"],
+      "exit": 0,
+      "stdout": "Agent: shop\n"
+    },
+    {
+      "name": "gate needs a baseline",
+      "args": ["gate", "--case", "charge"],
+      "exit": 2,
+      "parser": "perturb-host gate",
+      "error": "the following arguments are required: --baseline"
+    },
+    {
+      "name": "accept needs a baseline",
+      "args": ["accept"],
+      "exit": 2,
+      "parser": "perturb-host accept",
+      "error": "the following arguments are required: --baseline"
+    },
+    {
+      "name": "reproduce needs a path",
+      "args": ["reproduce", "--variant", "fixed"],
+      "exit": 2,
+      "parser": "perturb-host reproduce",
+      "error": "the following arguments are required: path"
+    },
+    {
+      "name": "explore takes no path",
+      "args": ["explore", "finding-1.json"],
+      "exit": 2,
+      "parser": "perturb-host",
+      "error": "unrecognized arguments: finding-1.json"
+    },
+    {
+      "name": "capabilities takes no search option",
+      "args": ["capabilities", "--budget", "4"],
+      "exit": 2,
+      "parser": "perturb-host",
+      "error": "unrecognized arguments: --budget 4"
+    },
+    {
+      "name": "a budget is an integer",
+      "args": ["explore", "--budget", "4.5"],
+      "exit": 2,
+      "parser": "perturb-host explore",
+      "error": "argument --budget: invalid integer: '4.5'"
+    },
+    {
+      "name": "a time budget is given once",
+      "args": ["explore", "--minutes", "5", "--minutes=6"],
+      "exit": 2,
+      "parser": "perturb-host explore",
+      "error": "option --minutes specified more than once"
+    },
+    {
+      "name": "a time budget is at least a minute",
+      "args": ["explore", "--minutes", "0"],
+      "exit": 2,
+      "error": "perturb-host: --minutes must be from 1 to 1440"
+    },
+    {
+      "name": "a time budget is at most a day",
+      "args": ["accept", "--baseline", "unused", "--minutes", "1441"],
+      "exit": 2,
+      "error": "perturb-host: --minutes must be from 1 to 1440"
+    },
+    {
+      "name": "a case the harness states",
+      "args": ["explore", "--case", "charge", "--case", "refund"],
+      "exit": 2,
+      "error": "perturb-host: The harness states no case 'refund'; its cases are charge, again"
+    },
+    {
+      "name": "a manifest entry is KEY=VALUE",
+      "args": ["explore", "--manifest", "model"],
+      "exit": 2,
+      "error": "perturb-host: Use --manifest KEY=VALUE"
+    },
+    {
+      "name": "a manifest key of the runtime is refused",
+      "args": ["explore", "--manifest", "perturb.version=0"],
+      "exit": 2,
+      "error": "reserved"
+    },
+    {
+      "name": "a stop file is a path",
+      "args": ["explore", "--stop-file", " "],
+      "exit": 2,
+      "parser": "perturb-host explore",
+      "error": "argument --stop-file: an empty path names no file"
+    },
+    {
+      "name": "a missing finding",
+      "args": ["reproduce", "missing-finding.json"],
+      "exit": 2,
+      "error": "missing-finding.json"
+    }
+  ]
+}

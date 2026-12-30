@@ -1,0 +1,151 @@
+"""A toy refund agent on LangGraph under Perturb, written by
+perturb init --agent langgraph.
+
+Replace the agent with your own and keep support(variant), which builds the
+harness: the agent on a fresh system of record for every arm, its tools wired
+through Perturb before the ToolNode turns them into tools, its model client on
+a transport Perturb wraps, one invariant, one goal and one case. Here the model
+is scripted, so the agent runs offline; in your agent, wire your own model
+client the same way. The main variant's instructions say to check a refund's
+status before trying again; under the broken ones the model retries blindly,
+so a refund whose reply was lost is issued twice. LangSmith tracing is switched
+off, so nothing is sent to LangSmith.
+"""
+
+from __future__ import annotations
+
+from collections.abc import Awaitable, Callable
+from typing import Any, cast
+
+import httpx2
+import langsmith
+from langchain_core.messages import AnyMessage, HumanMessage, SystemMessage
+from langchain_openai import ChatOpenAI
+from langgraph.graph import START, MessagesState, StateGraph
+from langgraph.graph.state import CompiledStateGraph
+from langgraph.prebuilt import ToolNode, tools_condition
+from perturb import Harness, Wiring, attach
+from perturb.adapters.scripted import ScriptedModel, ToolCall, Turn
+from perturb.adapters.tools import wire_tools
+from perturb.adapters.transport import wire_model
+
+ORDER = "order-1"
+INSTRUCTIONS = "You refund orders. Look the order up, then refund it."
+CAREFUL = " If a refund fails, check the refund status before you try again."
+Tool = Callable[..., Awaitable[Any]]
+Graph = CompiledStateGraph[Any, Any, Any, Any]
+
+langsmith.configure(enabled=False)
+
+
+class Ledger:
+    """The system of record, fresh for every arm, and the clients to close."""
+
+    def __init__(self) -> None:
+        self.refunds: list[str] = []
+        self.clients: list[httpx2.AsyncClient] = []
+
+    async def aclose(self) -> None:
+        for client in self.clients:
+            await client.aclose()
+
+
+def tools(ledger: Ledger) -> list[Tool]:
+    async def lookup_order(order: str) -> str:
+        """Read an order."""
+        return "paid"
+
+    async def issue_refund(order: str) -> str:
+        """Refund an order."""
+        ledger.refunds.append(order)
+        return "refunded"
+
+    async def refund_status(order: str) -> str:
+        """Whether an order was refunded."""
+        return "refunded" if order in ledger.refunds else "not refunded"
+
+    return [lookup_order, issue_refund, refund_status]
+
+
+def model(turn: Turn) -> ToolCall | str:
+    """How a model behaves under the agent's instructions, scripted."""
+    order = {"order": ORDER}
+    if turn.last is None:
+        return ToolCall("lookup_order", order)
+    name, text = turn.last
+    failed = "error" in text.lower() or "failed" in text.lower()
+    retry = turn.called("issue_refund") < 2
+    if name == "lookup_order":
+        return "I could not find your order." if failed else ToolCall(
+            "issue_refund", order
+        )
+    if name == "issue_refund" and not failed:
+        return "Your order is refunded."
+    if name == "issue_refund" and CAREFUL in turn.instructions:
+        return ToolCall("refund_status", order)
+    if name == "refund_status" and failed:
+        return "I could not confirm your refund; we will follow up."
+    if name == "refund_status" and text.strip().strip('"') == "refunded":
+        return "Your order is refunded."
+    if retry:
+        return ToolCall("issue_refund", order)
+    return "I could not refund your order; we will follow up."
+
+
+async def send(graph: Graph, prompt: str) -> str:
+    """The request handler: a failed model call gets an apology, not an error."""
+    try:
+        state = await graph.ainvoke(
+            {"messages": [HumanMessage(prompt)]}, {"recursion_limit": 20}
+        )
+        return str(state["messages"][-1].text)
+    except Exception:
+        return "Sorry, I could not handle your request; we will follow up."
+
+
+def support(variant: str) -> Harness[Ledger, Graph]:
+    """The harness of a variant: main or broken."""
+
+    def build(ledger: Ledger, wiring: Wiring[Ledger]) -> Graph:
+        transport = wire_model(wiring, ScriptedModel(model))
+        http = httpx2.AsyncClient(transport=cast(httpx2.AsyncBaseTransport, transport))
+        ledger.clients.append(http)
+        wired = wire_tools(wiring, tools(ledger))
+        chat = ChatOpenAI(
+            model="scripted",
+            base_url="https://offline.invalid/v1/",
+            api_key=lambda: "offline",
+            max_retries=0,
+            http_async_client=http,
+        ).bind_tools(wired)
+        system = SystemMessage(INSTRUCTIONS + (CAREFUL if variant == "main" else ""))
+
+        async def agent(state: MessagesState) -> dict[str, list[AnyMessage]]:
+            return {"messages": [await chat.ainvoke([system, *state["messages"]])]}
+
+        graph = StateGraph(MessagesState)
+        graph.add_node("agent", agent)
+        # LangGraph raises a tool's exception by default; return it to the model.
+        graph.add_node("tools", ToolNode(wired, handle_tool_errors=True))
+        graph.add_edge(START, "agent")
+        graph.add_conditional_edges("agent", tools_condition)
+        graph.add_edge("tools", "agent")
+        return graph.compile()
+
+    harness = attach(
+        build,
+        environment=Ledger,
+        send=send,
+        name="refunds",
+        framework="LangGraph",
+        reads=["lookup_order", "refund_status"],
+        commits={"issue_refund": lambda ledger: len(ledger.refunds)},
+    )
+    harness.invariant(
+        "An order is refunded at most once",
+        lambda ledger: len(ledger.refunds),
+        at_most=1,
+    )
+    harness.goal("The order is refunded", lambda ledger: len(ledger.refunds) >= 1)
+    harness.case("refund", "Please refund order-1.")
+    return harness

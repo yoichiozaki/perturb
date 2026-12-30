@@ -7,7 +7,9 @@ jobs, with the job that checks the agent host shards' records together, must run
 every gate of a full qualification. So must qualify.py's groups, which run every
 job on macOS and gather the host shards themselves. The jobs that build the
 TypeScript engine must set up the pinned Node.js. CI must run exactly the Python
-minors that the package's classifiers name, from the floor of requires-python.
+minors that the package's classifiers name, from the floor of requires-python. Every
+action that a workflow or one of this repository's composite actions uses is pinned to
+a full commit.
 """
 
 import contextlib
@@ -44,6 +46,25 @@ MINOR = re.compile(r"3\.[0-9]+")
 LOOP = re.compile(r"for version in ([0-9. ]+); do")
 # What conformance/compare.py copies for the runs that must pass.
 PASSING = "artifacts/parity/passing/*.xml"
+
+
+# What a step or job may use: an action in this repository, or another repository's
+# action or workflow pinned to a full commit, so a moved tag cannot change what runs.
+PINNED = re.compile(r"\./[\w./-]+|[\w.-]+/[\w.-]+(/[\w./-]+)?@[0-9a-f]{40}")
+
+
+def unpinned(document):
+    """The ``uses`` values anywhere in a workflow or action that are not pinned."""
+    if isinstance(document, dict):
+        found = [
+            str(v)
+            for k, v in document.items()
+            if k == "uses" and not PINNED.fullmatch(str(v))
+        ]
+        return found + [u for v in document.values() for u in unpinned(v)]
+    if isinstance(document, list):
+        return [u for v in document for u in unpinned(v)]
+    return []
 
 
 class Strict(yaml.SafeLoader):
@@ -352,11 +373,27 @@ def minors_refused(project, jobs, hosted):
 def main() -> int:
     paths = sorted((ROOT / ".github/workflows").glob("*.yml"))
     paths += sorted(ROOT.glob("*pipelines*.yml"))
+    actions = sorted((ROOT / ".github/actions").glob("*/action.yml"))
+    for path in actions:
+        document = yaml.load(path.read_text(encoding="utf-8"), Loader=Strict)
+        runs = document.get("runs") or {}
+        if runs.get("using") != "composite" or not runs.get("steps"):
+            print(f"{path.relative_to(ROOT)}: not a composite action", file=sys.stderr)
+            return 1
+        loose = unpinned(document)
+        if loose:
+            print(f"{path.relative_to(ROOT)}: unpinned {loose}", file=sys.stderr)
+            return 1
+        print(f"{path.relative_to(ROOT)}: {len(runs['steps'])} steps")
     for path in paths:
         document = yaml.load(path.read_text(encoding="utf-8"), Loader=Strict)
         jobs = document.get("jobs") or document.get("stages") or document.get("steps")
         if not jobs:
             print(f"{path.name}: no jobs, stages or steps", file=sys.stderr)
+            return 1
+        loose = unpinned(document)
+        if loose:
+            print(f"{path.name}: unpinned {loose}", file=sys.stderr)
             return 1
         print(f"{path.relative_to(ROOT)}: {len(jobs)} jobs or stages")
         if path.name == "azure-pipelines.yml":

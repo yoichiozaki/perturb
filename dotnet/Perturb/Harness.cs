@@ -395,6 +395,9 @@ public static class Harness
     internal const string Answer = "The request gets an answer";
     internal const string DiscoveryPrompt = "Perturb is discovering the agent's tools; no model receives this request.";
 
+    /// <summary>The longest time budget of a search, a day, in minutes.</summary>
+    public const int MaxMinutes = 1440;
+
     /// <summary>
     /// Attach Perturb to an existing agent. <paramref name="agent"/> builds the agent, as production builds it, on the
     /// arm's fresh environment from <paramref name="environment"/>; it builds the model client on
@@ -706,18 +709,35 @@ public sealed class Harness<TEnv, TAgent> where TEnv : notnull where TAgent : no
         return new HarnessResult(Name, rules, run, plan);
     }
 
+    /// <summary>The 1.x signature, kept for callers that pass the token by position.</summary>
+    public Task<Search> ExploreAsync(string? prompt, int budget, int depth, int? trials, string variant,
+        CancellationToken cancellationToken) =>
+        ExploreAsync(prompt, budget, depth, trials, variant, null, null, null, null, null, cancellationToken);
+
     /// <summary>
     /// Run the request once without faults, then try faults at the calls the agent made, at most
     /// <paramref name="budget"/> candidates, and report each minimal fault set that broke a rule. Without
-    /// <paramref name="prompt"/>, explore every case the harness states, one search each, every one with its own
-    /// <paramref name="budget"/>. Each search is one <see cref="Experiment.V3"/> search, breadth before depth, with
-    /// one control and one boundary. It tries every fault alone at every call, including the kinds a seam adds, such
-    /// as a model's malformed tool arguments, and combines the tools' faults, where business effects happen, up to
-    /// <paramref name="depth"/> per candidate. A seam's faults are tried only alone, and the boundary counts the sets
-    /// that would have combined one.
+    /// <paramref name="prompt"/>, explore every case the harness states, or only <paramref name="cases"/>, one search
+    /// each, every one with its own <paramref name="budget"/>. Each search is one <see cref="Experiment.V3"/> search,
+    /// breadth before depth, with one control and one boundary. It tries every fault alone at every call, including
+    /// the kinds a seam adds, such as a model's malformed tool arguments, and combines the tools' faults, where
+    /// business effects happen, up to <paramref name="depth"/> per candidate. A seam's faults are tried only alone, and
+    /// the boundary counts the sets that would have combined one.
     /// </summary>
+    /// <param name="stop">
+    /// Polled before each candidate and each operation; once it returns true, or <paramref name="minutes"/> after the
+    /// call, the search ends incomplete and counts the candidates it left as stopped, and a case not yet started ends
+    /// without its control.
+    /// </param>
+    /// <param name="manifest">Labels added to the harness's <see cref="HarnessOptions{TEnv}.Manifest"/> for this search.</param>
+    /// <param name="progress">
+    /// Called with the name of the case (the harness's name for a prompt) and the number of candidates recorded after
+    /// each one.
+    /// </param>
     public async Task<Search> ExploreAsync(string? prompt = null, int budget = 256, int depth = 2, int? trials = null,
-        string variant = "custom", CancellationToken cancellationToken = default)
+        string variant = "custom", IEnumerable<string>? cases = null, Func<bool>? stop = null, double? minutes = null,
+        IReadOnlyDictionary<string, string>? manifest = null, Action<string, int>? progress = null,
+        CancellationToken cancellationToken = default)
     {
         var found = await CapabilitiesAsync(cancellationToken).ConfigureAwait(false);
         var operations = found.Operations;
@@ -729,24 +749,48 @@ public sealed class Harness<TEnv, TAgent> where TEnv : notnull where TAgent : no
         if (budget is < 1 or > Exploration.MaxBudget)
             throw new ArgumentOutOfRangeException(nameof(budget), $"budget must be from 1 to {Exploration.MaxBudget}.");
         Experiment.ValidateLabel(variant);
-        if (prompt is null && cases.Count == 0)
+        var labels = new Dictionary<string, string>(this.manifest, StringComparer.Ordinal);
+        foreach (var (key, value) in manifest ?? new Dictionary<string, string>()) labels[key] = value;
+        _ = Perturb.Runner.Provenance(labels);
+        if (prompt is null && this.cases.Count == 0)
             throw new InvalidOperationException("Give a prompt, or state a case with Case(name, prompt) first.");
+        string[]? chosen = cases is null ? null : [.. cases];
+        if (chosen is not null)
+        {
+            if (prompt is not null) throw new ArgumentException("Give a prompt or cases, not both.", nameof(cases));
+            if (chosen.Length == 0) throw new ArgumentException("Name at least one case.", nameof(cases));
+            foreach (string? n in chosen)
+                if (n is null || !this.cases.ContainsKey(n))
+                    throw new ArgumentException($"The harness states no case '{n}'; its cases are " +
+                        $"{string.Join(", ", this.cases.Keys)}.", nameof(cases));
+        }
+        if (minutes is { } m && !(m > 0 && m <= Harness.MaxMinutes))
+            throw new ArgumentOutOfRangeException(nameof(minutes),
+                $"minutes must be above 0 and at most {Harness.MaxMinutes}.");
+        long? deadline = minutes is { } budgeted
+            ? System.Diagnostics.Stopwatch.GetTimestamp() + (long)(budgeted * 60 * System.Diagnostics.Stopwatch.Frequency)
+            : null;
+        bool Stopped() => stop?.Invoke() == true
+            || (deadline is { } end && System.Diagnostics.Stopwatch.GetTimestamp() >= end);
         // A search needs one fault to start from; a stale fixture adds the replace effect with its value.
         Fault[] faults =
             [new(operations.Keys.First(), "fail"), .. found.Stale.Select(n => new Fault(n, "replace", Value: Harness.Stale))];
         string[] alone = [.. found.Seams.Order(StringComparer.Ordinal)];
 
-        async Task<Exploration> SearchAsync(string name, string request)
+        async Task<Search> SearchAsync(string name, string request, string? @case)
         {
             var plan = Plan(faults, trials, name);
-            return await Runner(request, operations, interventions, plan)
-                .ExploreAsync(plan, variant, depth, budget, cancellationToken, manifest, alone).ConfigureAwait(false);
+            var exploration = await Runner(request, operations, interventions, plan, Stopped)
+                .ExploreAsync(plan, variant, depth, budget, cancellationToken, labels, alone,
+                    progress is null ? null : ran => progress(name, ran)).ConfigureAwait(false);
+            return new Search(Name, rules, exploration, @case, Stopped());
         }
 
-        if (prompt is not null) return new Search(Name, rules, await SearchAsync(Name, prompt).ConfigureAwait(false));
+        if (prompt is not null) return await SearchAsync(Name, prompt, null).ConfigureAwait(false);
         var searches = new List<(string Name, Search Search)>();
-        foreach (var (name, request) in cases)
-            searches.Add((name, new Search(Name, rules, await SearchAsync(name, request).ConfigureAwait(false), name)));
+        foreach (var (name, request) in this.cases)
+            if (chosen is null || chosen.Contains(name, StringComparer.Ordinal))
+                searches.Add((name, await SearchAsync(name, request, name).ConfigureAwait(false)));
         return new Search(Name, rules, searches);
     }
 
@@ -819,7 +863,7 @@ public sealed class Harness<TEnv, TAgent> where TEnv : notnull where TAgent : no
     }
 
     private Runner Runner(string prompt, IReadOnlyDictionary<string, OperationKind> operations,
-        IReadOnlyDictionary<string, FaultHandler>? handlers, Experiment plan)
+        IReadOnlyDictionary<string, FaultHandler>? handlers, Experiment plan, Func<bool>? stop = null)
     {
         ArgumentNullException.ThrowIfNull(prompt);
         var registry = new ScenarioRegistry();
@@ -830,7 +874,7 @@ public sealed class Harness<TEnv, TAgent> where TEnv : notnull where TAgent : no
                 ValueTask.FromResult<bool?>(observation.Arm == "treatment" ? true
                     : observation.Metrics.TryGetValue(r.Id, out int value) ? r.Holds(value) : null)),
                 StringComparer.Ordinal);
-        return new Runner(registry, handlers, evaluators);
+        return new Runner(registry, handlers, evaluators, stop);
     }
 
     private sealed class Scenario(Harness<TEnv, TAgent> harness, string prompt) : IScenario

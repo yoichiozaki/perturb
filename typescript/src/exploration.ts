@@ -853,6 +853,8 @@ export interface ExploreOptions {
    * none that holds one is extended (perturb.dev/v3alpha1 searches).
    */
   readonly alone?: readonly string[];
+  /** Called with the number of candidates recorded after each one, as a command line reports how far a search got. */
+  readonly progress?: (recorded: number) => void;
   /** Cancels the search: the current arm stops and explore rejects with the signal's reason. */
   readonly signal?: AbortSignal;
 }
@@ -1060,6 +1062,7 @@ export async function explore(plan: Experiment, scenario: Scenario, options: Exp
       extend(faults, every, found, others);
       if (later !== null) extended.push(later);
     }
+    options.progress?.(candidates.length);
   }
   const over = candidates.length >= budget;
   const boundary = v3

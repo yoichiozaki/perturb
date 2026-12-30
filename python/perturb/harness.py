@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import inspect
 import re
+import time
 import weakref
 from collections.abc import (
     AsyncIterator,
@@ -54,6 +55,8 @@ A = TypeVar("A")
 
 # The largest metric a record holds.
 MAX_METRIC = 1_000_000
+# The longest time budget of a search, a day, in minutes.
+MAX_MINUTES = 1440
 # A rule's id is a metric name; a goal of a perturb.dev/v1 finding, judged as
 # saved, was an evaluator that adds "goal." to it.
 _ID_LENGTH = 48
@@ -519,12 +522,15 @@ class Search:
         *,
         cases: Mapping[str, Search] | None = None,
         case: str | None = None,
+        stopped: bool = False,
     ) -> None:
         if (exploration is None) == (not cases):
             raise ValueError("A search has an exploration or cases, not both")
         self.exploration = exploration
         self.cases: dict[str, Search] = dict(cases or {})
         self.case = case
+        # Whether the caller's stop or time budget held when the search ended.
+        self._stopped = stopped
         self._name = harness.name
         self._rules = harness.rules
         self._goals = any(r.goal for r in harness.rules)
@@ -635,6 +641,17 @@ class Search:
         subject = self._name if self.case is None else f"{self._name}, case {self.case}"
         lines = []
         if self.control != "passed":
+            failed = next(
+                (r for r in e.baseline if r.arm == "control" and r.outcome != "Passed"),
+                None,
+            )
+            if self._stopped and failed is not None and failed.issues == ("aborted",):
+                # A stop or a time budget, not the agent, ended the control.
+                lines.append(
+                    f"{subject} {e.variant}: the search was stopped before the "
+                    "control finished, so no fault was explored."
+                )
+                return "\n".join(lines)
             lines.append(
                 f"{subject} {e.variant}: the agent did not pass without faults "
                 f"({self.control}), so no fault was explored."
@@ -1079,11 +1096,17 @@ class Harness(Generic[E, A]):
         depth: int = 2,
         trials: int | None = None,
         variant: str = "custom",
+        cases: Iterable[str] | None = None,
+        stop: Callable[[], bool] | None = None,
+        minutes: float | None = None,
+        manifest: Mapping[str, str] | None = None,
+        progress: Callable[[str, int], None] | None = None,
     ) -> Search:
         """Run the request once without faults, then try faults at the calls
         the agent made, at most ``budget`` candidates, and report each minimal
         fault set that broke a rule. Without ``prompt``, explore every case the
-        harness states, one search each, every one with its own ``budget``.
+        harness states, or only ``cases``, one search each, every one with its
+        own ``budget``.
 
         Each search is one ``perturb.dev/v3alpha1`` search, breadth before
         depth, with one control and one boundary. It tries every fault alone
@@ -1091,7 +1114,15 @@ class Harness(Generic[E, A]):
         malformed tool arguments, and combines the tools' faults, where
         business effects happen, up to ``depth`` per candidate. A seam's faults
         are tried only alone (``alone``), and the boundary counts the sets that
-        would have combined one."""
+        would have combined one.
+
+        ``stop`` is polled before each candidate and each operation; once it
+        returns true, or ``minutes`` after the call, the search ends
+        incomplete and counts the candidates it left as stopped, and a case
+        not yet started ends without its control. ``manifest`` adds labels to
+        the harness's for this search. ``progress`` is called with the name of
+        the case (the harness's name for a prompt) and the number of
+        candidates recorded after each one."""
         capabilities = await self.capabilities()
         operations = capabilities.operations
         if not operations:
@@ -1102,10 +1133,36 @@ class Harness(Generic[E, A]):
         depth = _bounded("depth", depth, MAX_DEPTH)
         budget = _bounded("budget", budget, MAX_BUDGET)
         variant = label(variant)
+        labels = dict(check_manifest({**self.manifest, **(manifest or {})}))
         if prompt is None and not self.cases:
             raise ValueError(
                 "Give a prompt, or state a case with case(name, prompt) first"
             )
+        chosen = None if cases is None else list(cases)
+        if chosen is not None:
+            if prompt is not None:
+                raise ValueError("Give a prompt or cases, not both")
+            if not chosen:
+                raise ValueError("Name at least one case")
+            unknown = [n for n in chosen if n not in self.cases]
+            if unknown:
+                raise ValueError(
+                    f"The harness states no case {unknown[0]!r}; its cases are "
+                    f"{', '.join(self.cases)}"
+                )
+        if minutes is not None and not (
+            isinstance(minutes, int | float)
+            and not isinstance(minutes, bool)
+            and 0 < minutes <= MAX_MINUTES
+        ):
+            raise ValueError(f"minutes must be above 0 and at most {MAX_MINUTES}")
+        deadline = None if minutes is None else time.monotonic() + float(minutes) * 60
+
+        def stopped() -> bool:
+            return (stop is not None and bool(stop())) or (
+                deadline is not None and time.monotonic() >= deadline
+            )
+
         # A search needs one fault to start from; a stale fixture adds the
         # replace effect with its value.
         faults = (
@@ -1113,9 +1170,9 @@ class Harness(Generic[E, A]):
             *(Fault(n, "replace", value=_STALE) for n in capabilities.stale),
         )
 
-        async def search(name: str, request: str) -> Exploration:
+        async def search(name: str, request: str, case: str | None) -> Search:
             plan = self._plan(faults, trials, name)
-            return await _explore(
+            found = await _explore(
                 plan,
                 self._scenario(request),
                 target=self.name,
@@ -1123,18 +1180,22 @@ class Harness(Generic[E, A]):
                 variant=variant,
                 depth=depth,
                 budget=budget,
+                stop=stopped,
                 evaluators=self._evaluators(plan),
                 interventions=self._interventions or None,
-                manifest=self.manifest,
+                manifest=labels,
                 alone=sorted(capabilities.seams),
+                progress=None if progress is None else lambda ran: progress(name, ran),
             )
+            return Search(self, found, case=case, stopped=stopped())
 
         if prompt is not None:
-            return Search(self, await search(self.name, prompt))
-        cases = {}
+            return await search(self.name, prompt, None)
+        searches = {}
         for name, request in self.cases.items():
-            cases[name] = Search(self, await search(name, request), case=name)
-        return Search(self, cases=cases)
+            if chosen is None or name in chosen:
+                searches[name] = await search(name, request, name)
+        return Search(self, cases=searches)
 
     def _plan(
         self, faults: tuple[Fault, ...], trials: int | None, name: str | None = None
