@@ -65,7 +65,9 @@ jobs:
       # gates took 68 minutes, two thirds of them in mutation testing. The longest jobs are created first.
       matrix: ${{ fromJSON(needs.changes.outputs.matrix) }}
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 45
+    # A macOS job runs a group of qualify.py's jobs on runners GitHub reports as short of capacity: its
+    # groups took 20 to 36 minutes when they passed and were cancelled at 45, so macOS gets 90.
+    timeout-minutes: ${{ matrix.os == 'macos-latest' && 90 || 45 }}
     env:
       # Lines reach the log when they are printed, so its timestamps show where a job spends its time.
       # qualify.py sets each job's scratch trees for the mutation gates (PERTURB_JOBS).
