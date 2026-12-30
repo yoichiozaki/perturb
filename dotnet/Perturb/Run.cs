@@ -776,6 +776,9 @@ public sealed record Run(string ApiVersion, string Name, string Target, string V
                 }
                 if (rule.Kind == "defer")
                 {
+                    // Only another member of its gather can go first (R-GATHER-2).
+                    if (e.Exposure == "applied" && calls[source].Event.Gather != true)
+                        throw new FormatException("A defer is applied only at a call in a gather.");
                     deferred.Add(source);
                     if (!holds.TryAdd(source, e.Exposure) && holds[source] != e.Exposure)
                         throw new FormatException("The deferrals of a call wait together, so they record one exposure.");

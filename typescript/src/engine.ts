@@ -788,6 +788,14 @@ class Group {
     this.busy = Array.from({ length: size }, () => false);
   }
 
+  /**
+   * Whether every other member has finished, so that a deferral of this
+   * member has nothing to let go first (#106).
+   */
+  alone(member: number): boolean {
+    return this.state.every((s, i) => i === member || s === "done");
+  }
+
   /** The earliest time a sleeping member wakes up. */
   earliest(): number | null {
     let first: number | null = null;
@@ -1770,7 +1778,9 @@ export class Session {
 
   /**
    * Let the other members of the group go first, releasing the lock so that
-   * they can. The deferral is applied when any event but a note was recorded
+   * they can. Outside a gather, and in one whose other members have all
+   * finished, the call keeps the lock, so that a spawned task cannot go first
+   * either (R-GATHER-2, #106). The deferral is applied when any event but a note was recorded
    * while it waited: a mark or an event of another call, an unknown effect
    * included. Notes never count, so observing cannot change exposure; a
    * transition counts through the mark or call that caused it.
@@ -1781,7 +1791,7 @@ export class Session {
     deferrals: readonly number[],
     request: AbortSignal | null,
   ): Promise<void> {
-    if (member === null || deferrals.length === 0) return;
+    if (member === null || deferrals.length === 0 || member[0].alone(member[1])) return;
     this.lock.release();
     held.value = false;
     const start = this.events.length;

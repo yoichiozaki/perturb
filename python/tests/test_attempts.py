@@ -764,3 +764,93 @@ def test_an_unknown_effect_of_another_call_applies_a_deferral():
     events[4]["seq"] = 5
     with pytest.raises(ValueError, match="needs a mark or another call's event"):
         _read_document(document)
+
+
+def _alone(members: int) -> dict:
+    # A gather member's call is deferred and delayed; meanwhile a spawned task
+    # queues a call of its own. With members=2 the other member waits for its
+    # turn until the deferred call lets it go first.
+    plan = Experiment.parse(
+        {
+            **VALID[0]["definition"],
+            "faults": [
+                {"operation": "hold", "kind": "defer", "agent": "member"},
+                {"operation": "hold", "kind": "delay", "ms": 200, "agent": "member"},
+            ],
+            "checks": [{"kind": "max", "metric": "postings", "limit": 3}],
+        }
+    )
+
+    async def workload(s):
+        order: list[str] = []
+
+        def effect(name: str):
+            async def call():
+                order.append(name)
+                return Receipt(True, True)
+
+            return call
+
+        async def child():
+            await asyncio.sleep(0.02)
+            await s.write("post", effect("post"), agent="child")
+
+        task = s.spawn(child)
+        await s.gather(
+            lambda: s.write("hold", effect("hold"), agent="member"),
+            *[lambda: s.write("other", effect("other"), agent="other")] * (members - 1),
+        )
+        await task
+        return {"postings": len(order), "first": order.index("hold") + 1}
+
+    result = asyncio.run(
+        run(
+            plan,
+            workload,
+            target="ledger",
+            operations={"hold": "write", "post": "write", "other": "write"},
+        )
+    )
+    return json.loads(json.dumps(result.document()))
+
+
+def test_a_deferral_with_no_member_to_go_first_keeps_its_call_whole():
+    # R-GATHER-2 (#106): in a gather of one no other member can go first, so
+    # the deferred call keeps the lock and the spawned call waits for it; the
+    # deferral changes nothing and is ineffective.
+    def trace(document):
+        return [
+            (e["kind"], e["name"], e.get("exposure"), e.get("gather"))
+            for e in document["results"][1]["events"]
+        ]
+
+    alone = _alone(1)
+    assert trace(alone) == [
+        ("call", "hold", None, None),
+        ("inject", "defer", "ineffective", None),
+        ("inject", "delay", "applied", None),
+        ("commit", "hold", None, None),
+        ("call", "post", None, None),
+        ("commit", "post", None, None),
+    ]
+    assert _accepted(alone)
+    # Negative control: while the other member of a gather of two has not
+    # finished, the deferral lets the queued calls go first.
+    pair = _alone(2)
+    assert trace(pair) == [
+        ("call", "hold", None, True),
+        ("inject", "defer", "applied", None),
+        ("inject", "delay", "applied", None),
+        ("call", "post", None, None),
+        ("commit", "post", None, None),
+        ("call", "other", None, True),
+        ("commit", "other", None, None),
+        ("commit", "hold", None, None),
+    ]
+    assert _accepted(pair)
+    # The reader refuses the same deferral at a call outside a gather.
+    del pair["results"][1]["events"][0]["gather"]
+    with pytest.raises(
+        ValueError, match="A defer is applied only at a call in a gather"
+    ):
+        _read_document(pair)

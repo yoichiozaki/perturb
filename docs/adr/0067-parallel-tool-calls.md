@@ -110,10 +110,12 @@ records and readers are unchanged.
 - A client that runs calls one after another pays two event-loop turns per
   call in Python and nothing in C#, where the adapter does not group them.
 - The record format does not change, so the readers accept these records
-  without a new rule. They also accept an applied `defer` at a call without
-  `gather`, which an engine can write in a gather of one member whose
-  deferral lets a spawned task's call go first;
-  [#106](https://github.com/yoichiozaki/perturb/issues/106) closes that gap
-  for gathers of either kind.
+  without a new rule. An engine could still write an applied `defer` at a
+  call without `gather`: in a gather of one member, the deferral let a
+  spawned task's call go first.
+  [#106](https://github.com/yoichiozaki/perturb/issues/106) closed that gap
+  for gathers of either kind: a deferral now waits only while another member
+  of its gather is unfinished, and the readers refuse an applied `defer` at a
+  call without `gather`.
 - Other frameworks' scaffolds (OpenAI Agents SDK, LangGraph) do not group
   calls: their capabilities say "unordered".

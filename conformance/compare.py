@@ -2453,9 +2453,9 @@ def verify_parallel():
     order, write the same record and replay it alike. When the first hold
     waits until the other call is done, the broken ledger posts both holds
     (exit 1) and the fixed one backorders the second (exit 0). Each refuses a
-    record whose deferral claims it changed nothing or whose holds commit each
-    other's calls. A depth-1 search finds the deferred hold in the broken
-    ledger only."""
+    record whose deferral claims it changed nothing, whose holds commit each
+    other's calls, or whose deferred hold is not a gather member's call (#106).
+    A depth-1 search finds the deferred hold in the broken ledger only."""
     folder = Path("experiments/parallel")
     records = {}
     with TemporaryDirectory() as directory:
@@ -2505,6 +2505,21 @@ def verify_parallel():
             forged.write_text(json.dumps(_edited(broken, edits)), encoding="utf-8")
             for _, cli in THREE:
                 invoke(cli, "replay", forged, expected=2)
+        # Only another member of its gather can go first (R-GATHER-2, #106).
+        held = next(
+            i for i, e in enumerate(events) if e["seq"] == events[defer]["call"]
+        )
+        forged = work / "parallel-outside.json"
+        outside = [{"path": ["results", 1, "events", held, "gather"], "remove": True}]
+        forged.write_text(json.dumps(_edited(broken, outside)), encoding="utf-8")
+        for _, cli in THREE:
+            result = subprocess.run(
+                [*cli, "replay", forged], capture_output=True, timeout=60
+            )
+            assert result.returncode == 2, result
+            assert b"A defer is applied only at a call in a gather" in result.stderr, (
+                result
+            )
     definition = folder / "hold.json"
     searched, folders = explore_all(definition, "broken", "--depth", "1")
     found = [c for c in searched["candidates"] if c["verdict"] == "violation"]
@@ -2521,7 +2536,7 @@ def verify_parallel():
     print(
         "Parallel tool calls: all three CLIs run the two holds of one answer as a "
         "gather, fail the ledger that posts the deferred hold without a unit and "
-        "pass the one that backorders it, refuse 2 forgeries and find the "
+        "pass the one that backorders it, refuse 3 forgeries and find the "
         "deferred hold by search"
     )
 

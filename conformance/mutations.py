@@ -2283,6 +2283,23 @@ def check():
             "                pending.clear()\n                deferred.add(source.seq)\n",
             "                pending.clear()\n",
         ),
+        # #106: a deferral releases the lock only while another member of its
+        # gather is unfinished, and a reader refuses one applied elsewhere.
+        (
+            "engine.py",
+            "if member is None or not deferrals or member[0].alone(member[1]):",
+            "if member is None or not deferrals:",
+        ),
+        (
+            "engine.py",
+            'return all(s == "done" for i, s in enumerate(self.state) if i != member)',
+            'return all(s != "running" for i, s in enumerate(self.state) if i != member)',
+        ),
+        (
+            "reporting.py",
+            'if event.exposure == "applied" and not source.gather:',
+            'if event.exposure == "unknown" and not source.gather:',
+        ),
         (
             "reporting.py",
             "                parked[source.seq] = (wake, pending[:])\n",
@@ -6404,6 +6421,23 @@ def check_dotnet():
             "pending.Clear();\n                    deferred.Add(source);\n                    if (current == source) current = 0;",
             "pending.Clear();\n                    if (current == source) current = 0;",
         ),
+        # #106: a deferral releases the gate only while another member of its
+        # gather is unfinished, and the reader refuses one applied elsewhere.
+        (
+            "Trial.cs",
+            "if (deferrals.Count == 0 || membership is not { } later || later.Group.Alone(later.Index)) return;",
+            "if (deferrals.Count == 0 || membership is not { } later) return;",
+        ),
+        (
+            "Trial.cs",
+            "if (i != member && state[i] != State.Done) return false;",
+            "if (i != member && state[i] == State.Running) return false;",
+        ),
+        (
+            "Run.cs",
+            'if (e.Exposure == "applied" && calls[source].Event.Gather != true)',
+            'if (e.Exposure == "applied" && calls[source].Event.Gather == false)',
+        ),
         (
             "Run.cs",
             "parked[source] = (wake, [.. pending]);\n                    beyond |= wake > Experiment.ClockLimit;\n                    pending.Clear();",
@@ -10482,6 +10516,23 @@ TYPESCRIPT = [
         "reader.ts",
         "        deferred.add(source.seq);\n        if (current === source.seq) current = 0;",
         "        if (current === source.seq) current = 0;",
+    ),
+    # #106: a deferral releases the lock only while another member of its
+    # gather is unfinished, and the reader refuses one applied elsewhere.
+    (
+        "engine.ts",
+        "if (member === null || deferrals.length === 0 || member[0].alone(member[1])) return;",
+        "if (member === null || deferrals.length === 0) return;",
+    ),
+    (
+        "engine.ts",
+        'return this.state.every((s, i) => i === member || s === "done");',
+        'return this.state.every((s, i) => i === member || s !== "running");',
+    ),
+    (
+        "reader.ts",
+        'if (event.exposure === "applied" && source.gather !== true) {',
+        'if (event.exposure === "unknown" && source.gather !== true) {',
     ),
     (
         "reader.ts",

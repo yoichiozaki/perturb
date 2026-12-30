@@ -748,6 +748,11 @@ class _Group:
         self._sleeping: dict[int, tuple[int, int]] = {}
         self._advance = advance
 
+    def alone(self, member: int) -> bool:
+        """Whether every other member has finished, so that a deferral of
+        this member has nothing to let go first (#106)."""
+        return all(s == "done" for i, s in enumerate(self.state) if i != member)
+
     def earliest(self) -> int | None:
         """The earliest time a sleeping member wakes up."""
         return min((w for w, _ in self._sleeping.values()), default=None)
@@ -1406,12 +1411,14 @@ class Session:
         self, member: tuple[_Group, int] | None, held: list[bool], deferrals: list[int]
     ) -> None:
         """Let the other members of the group go first, releasing the lock so
-        that they can. Outside a gather nothing else is in flight. The deferral
-        is applied when any event but a note or an outage transition was
-        recorded while it waited: a mark or an event of another call, an
-        unknown effect included. Notes never count, so observing cannot change
-        exposure; a transition counts through the mark or call that caused it."""
-        if member is None or not deferrals:
+        that they can. Outside a gather, and in one whose other members have
+        all finished, the call keeps the lock, so that a spawned task cannot
+        go first either (R-GATHER-2, #106). The deferral is applied when any
+        event but a note or an outage transition was recorded while it
+        waited: a mark or an event of another call, an unknown effect
+        included. Notes never count, so observing cannot change exposure; a
+        transition counts through the mark or call that caused it."""
+        if member is None or not deferrals or member[0].alone(member[1]):
             return
         self._lock.release()
         held[0] = False

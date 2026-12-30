@@ -298,6 +298,17 @@ internal sealed class Group(int size, object sync, CancellationToken arm, Action
         lock (sync) busy[member] = false;
     }
 
+    // Whether every other member has finished, so that a deferral of this member has nothing to let go first (#106).
+    internal bool Alone(int member)
+    {
+        lock (sync)
+        {
+            for (int i = 0; i < state.Length; i++)
+                if (i != member && state[i] != State.Done) return false;
+            return true;
+        }
+    }
+
     // The earliest time a sleeping member wakes up.
     internal int? Earliest()
     {
@@ -896,13 +907,14 @@ public sealed class Trial
             // replacement or its injected failure.
             List<int> deferrals = [];
 
-            // Let the other members of the group go first, releasing the gate so that they can. Outside a gather
-            // nothing else is in flight. The deferral is applied when any event but a note or an outage transition was
+            // Let the other members of the group go first, releasing the gate so that they can. Outside a gather, and
+            // in one whose other members have all finished, the call keeps the gate, so that a spawned task cannot go
+            // first either (R-GATHER-2, #106). The deferral is applied when any event but a note or an outage transition was
             // recorded while it waited: a mark or an event of another call, an unknown effect included. Notes never
             // count, so observing cannot change exposure; a transition counts through the mark or call that caused it.
             async Task HoldAsync()
             {
-                if (deferrals.Count == 0 || membership is not { } later) return;
+                if (deferrals.Count == 0 || membership is not { } later || later.Group.Alone(later.Index)) return;
                 // Count from before the release: a waiter on the gate may record its call at once.
                 int start;
                 lock (events) start = events.Count;

@@ -483,6 +483,13 @@ Adapters run the tool calls that a framework runs at once for one model answer a
 - **Built-in targets.** The registry gains `parallel`.
 - **API.** Python `Port.member`, `Wiring.gather`, `Capabilities.gathers` and `PerturbMiddleware.answers`; C# `Port.MemberAsync` (with and without a result), `Wiring.Gather`, `Capabilities.Gathers`, the `PerturbChat.Chat` overload with `configure`, `ScriptStep.Calls` and an implicit conversion from `ToolCall[]` (`ScriptStep.Call` is the first call); TypeScript `Port.member`, whose optional last argument `{ signal }` takes a waiting call out of its answer.
 
+### Deferrals outside a gather (1.21.0)
+
+A `defer` waits only while another member of its gather is unfinished, and the readers refuse an applied `defer` at a call that does not state `gather` (R-GATHER-2, [#106](https://github.com/yoichiozaki/perturb/issues/106)). Definitions do not change.
+
+- **Runs.** In a gather whose other members have all finished, a gather of one included, a deferred call keeps its place: a spawned task's call, or any other call queued meanwhile, no longer goes first, and the deferral is `ineffective`. A run that relied on that reordering can go from Failed to Not Exercised. A gather with another unfinished member, and the tool calls of one model answer, behave as before.
+- **Records.** A `v3alpha1` record with an applied `defer` at a call without `gather` is refused with `A defer is applied only at a call in a gather`, so `replay` of such a record, which only the case above could produce, exits 2. `v1` records state no exposure and read as before.
+
 ## Migrating from 0.1.0
 
 1. Old definitions run unchanged. A `v1alpha1` definition executes under v1 with the default 300,000 ms deadline and produces a v1 record. `perturb validate` marks it as legacy.

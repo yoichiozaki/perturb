@@ -123,7 +123,7 @@ public sealed class AttemptTests
     public void TheReaderRefusesForgedAttempts()
     {
         var forged = Cases().Where(c => !c!["valid"]!.GetValue<bool>()).ToArray();
-        Assert.Equal(30, forged.Length);
+        Assert.Equal(31, forged.Length);
         foreach (var c in forged)
             Assert.False(Accepted(c!["record"]!), c["name"]!.GetValue<string>());
     }
@@ -504,6 +504,76 @@ public sealed class AttemptTests
         events[4]!["seq"] = 5;
         var error = Assert.Throws<FormatException>(() => Run.Parse(Encoding.UTF8.GetBytes(document.ToJsonString())));
         Assert.Contains("needs a mark or another call's event", error.Message);
+    }
+
+    // A gather member's call is deferred and delayed; meanwhile a forked task queues a call of its own. With two
+    // members the other member waits for its turn until the deferred call lets it go first.
+    private static async Task<JsonNode> AloneAsync(int members)
+    {
+        var definition = Cases().First(c => c!["valid"]!.GetValue<bool>())!["definition"]!.DeepClone();
+        definition["faults"] = JsonNode.Parse("""
+            [{"operation":"hold","kind":"defer","agent":"member"},
+             {"operation":"hold","kind":"delay","ms":200,"agent":"member"}]
+            """);
+        definition["checks"] = JsonNode.Parse("""[{"kind":"max","metric":"postings","limit":3}]""");
+        var registry = new ScenarioRegistry();
+        registry.Register("ledger", new Dictionary<string, OperationKind>
+        {
+            ["hold"] = OperationKind.Write,
+            ["post"] = OperationKind.Write,
+            ["other"] = OperationKind.Write,
+        },
+            _ => new Lambda(async (t, ct) =>
+            {
+                List<string> order = [];
+                Func<CancellationToken, Task<Receipt<bool>>> Effect(string name) => _ =>
+                {
+                    lock (order) order.Add(name);
+                    return Task.FromResult(new Receipt<bool>(true, true));
+                };
+                var child = t.Fork(async token =>
+                {
+                    await Task.Delay(20, token);
+                    await t.WriteAsync("post", Effect("post"), "child");
+                });
+                List<Func<CancellationToken, Task>> works = [_ => t.WriteAsync("hold", Effect("hold"), "member")];
+                for (int i = 1; i < members; i++) works.Add(_ => t.WriteAsync("other", Effect("other"), "other"));
+                await t.GatherAsync([.. works]);
+                await child;
+                return new Dictionary<string, int> { ["postings"] = order.Count, ["first"] = order.IndexOf("hold") + 1 };
+            }));
+        var runner = new Runner(registry);
+        var run = await runner.RunAsync(runner.Parse(definition.ToJsonString()), "custom");
+        return JsonNode.Parse(run.ToJson())!;
+    }
+
+    [Fact]
+    public async Task ADeferralWithNoMemberToGoFirstKeepsItsCallWhole()
+    {
+        // R-GATHER-2 (#106): in a gather of one no other member can go first, so the deferred call keeps the gate and
+        // the forked call waits for it; the deferral changes nothing and is ineffective.
+        static IEnumerable<(string, string, string?, bool?)> Trace(JsonNode document) =>
+            document["results"]![1]!["events"]!.AsArray().Select(e => (e!["kind"]!.GetValue<string>(),
+                e["name"]!.GetValue<string>(), e["exposure"]?.GetValue<string>(), e["gather"]?.GetValue<bool>()));
+        var alone = await AloneAsync(1);
+        Assert.Equal(
+            [("call", "hold", null, null), ("inject", "defer", "ineffective", null), ("inject", "delay", "applied", null),
+             ("commit", "hold", null, null), ("call", "post", null, null), ("commit", "post", null, null)],
+            Trace(alone));
+        Assert.True(Accepted(alone));
+        // Negative control: while the other member of a gather of two has not finished, the deferral lets the queued
+        // calls go first.
+        var pair = await AloneAsync(2);
+        Assert.Equal(
+            [("call", "hold", null, true), ("inject", "defer", "applied", null), ("inject", "delay", "applied", null),
+             ("call", "post", null, null), ("commit", "post", null, null), ("call", "other", null, true),
+             ("commit", "other", null, null), ("commit", "hold", null, null)],
+            Trace(pair));
+        Assert.True(Accepted(pair));
+        // The reader refuses the same deferral at a call outside a gather.
+        pair["results"]![1]!["events"]![0]!.AsObject().Remove("gather");
+        var error = Assert.Throws<FormatException>(() => Run.Parse(Encoding.UTF8.GetBytes(pair.ToJsonString())));
+        Assert.Contains("A defer is applied only at a call in a gather", error.Message);
     }
 
     // A custom kind that continues: the workload stands in for its adapter.

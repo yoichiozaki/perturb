@@ -13,6 +13,10 @@
 
 - CI runs the Python core's mutation controls as two jobs, `mutations-python-1` and `-2`, and the TypeScript ones as three, `mutations-typescript-1` to `-3`. At 404 Python and 757 TypeScript controls, those jobs ran out of their 45 minutes on Windows and Linux in the push runs of `07dc86e` and `c54dcb1`. On macOS the groups are now `adapter-hosts-tests-python-2-checks`, `mutations-dotnet-1-3-typescript-1`, `mutations-dotnet-2-4-typescript-2` and `adapter-mutations-python-1-compare`: the group with the first two C# shards and the first TypeScript shard had taken 86 of its 90 minutes. Every control still runs once, which `scripts/workflows.py` checks.
 
+### Fixed
+
+- A deferral could let a call outside its gather go first ([#106](https://github.com/yoichiozaki/perturb/issues/106)). In a gather whose other members had all finished, a gather of one included, `defer` released the lock while its call waited, so a spawned task's call queued meanwhile went first, and the record showed an applied `defer` at a call without `gather`, which R-GATHER-2 rules out. The three engines now keep the lock unless another member of the gather is unfinished, and the three readers refuse an applied `defer` at a call without `gather` (`A defer is applied only at a call in a gather`). [`conformance/attempts.json`](conformance/attempts.json) gains that forgery (31 forgeries); its 11 hand-made forgeries with an applied deferral now state `gather` on the deferred call, so each is still refused for its own reason. `verify_parallel()` has the three command lines refuse the parallel hold's record without `gather`. With the old engines the new test in each SDK fails, and nine mutation controls, three per SDK, are caught.
+
 ## 1.20.0 — 2026-12-31
 
 ### Added

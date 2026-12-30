@@ -574,6 +574,10 @@ function attempts(row: Trial, plan: Experiment): [boolean, boolean] {
         }
       }
       if (fault.kind === "defer") {
+        // Only another member of its gather can go first (R-GATHER-2).
+        if (event.exposure === "applied" && source.gather !== true) {
+          refuse("A defer is applied only at a call in a gather");
+        }
         deferred.add(source.seq);
         if (!holds.has(source.seq)) holds.set(source.seq, event.exposure);
         else if (holds.get(source.seq) !== event.exposure) {

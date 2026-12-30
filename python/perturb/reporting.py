@@ -523,6 +523,9 @@ def _attempts(row: Trial, plan: Experiment) -> tuple[bool, bool]:
                         queue.append(schedule.lapse(*due))
                     schedule.clock = start
             if fault.kind == "defer":
+                # Only another member of its gather can go first (R-GATHER-2).
+                if event.exposure == "applied" and not source.gather:
+                    raise ValueError("A defer is applied only at a call in a gather")
                 deferred.add(source.seq)
                 if holds.setdefault(source.seq, event.exposure) != event.exposure:
                     raise ValueError(
