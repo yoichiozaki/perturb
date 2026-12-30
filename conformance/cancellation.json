@@ -73,12 +73,12 @@
         "faults": [
           {"operation": "x", "kind": "defer", "invocation": 1},
           {"operation": "x", "kind": "fail", "invocation": 1},
-          {"operation": "y", "kind": "delay", "ms": 2000, "invocation": 1}
+          {"operation": "y", "kind": "delay", "ms": 3000, "invocation": 1}
         ],
         "checks": [{"kind": "max", "metric": "errors", "limit": 2}]
       },
       "kinds": [],
-      "steps": [{"gather": [{"call": "x", "bound": 300}, {"call": "y"}]}],
+      "steps": [{"gather": [{"call": "x", "bound": 1000}, {"call": "y"}]}],
       "rows": ["Passed", "Infrastructure Error"],
       "events": ["call x", "inject defer applied", "inject fail applied", "call y", "inject delay applied"]
     },

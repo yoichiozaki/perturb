@@ -1,11 +1,13 @@
-"""Attach Perturb to an existing agent (ADR 0037).
+"""Attach Perturb to an existing agent (ADR 0037, ADR 0056).
 
 A harness builds a fresh environment and a fresh agent for every arm, wires the
-agent's tools and model through the session, runs one prompt, and measures the
+agent's tools and model through the session, runs one request, and measures the
 business rules on the environment, never on the agent's answer. Everything it
-runs goes through :func:`perturb.run` and :func:`perturb.explore`: a rule is a
-metric and a built-in check, a goal is an evaluator that only a control must
-satisfy, and a finding is an ordinary definition that the harness can run again.
+runs goes through :func:`perturb.run` and :func:`perturb.explore` with a
+``perturb.dev/v3alpha1`` definition: a rule is a metric and a built-in check, a
+goal is a check that only controls must satisfy, and a finding is an ordinary
+definition that the harness can run again. Every reader recomputes each verdict
+from the record, without the host.
 """
 
 from __future__ import annotations
@@ -26,7 +28,7 @@ from contextlib import (
     AbstractContextManager,
     asynccontextmanager,
 )
-from dataclasses import dataclass, field, replace
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Generic, Literal, TypeVar, cast
 
@@ -44,15 +46,16 @@ from .engine import (
 from .engine import run as _run
 from .exploration import MAX_BUDGET, MAX_DEPTH, Exploration, _bounded
 from .exploration import explore as _explore
-from .model import Capability, Check, Experiment, Fault, label
-from .reporting import _finding, _publish, claim, report, report_exploration
+from .model import V3, Capability, Check, Experiment, Fault, check_manifest, label
+from .reporting import claim, report, report_exploration
 
 E = TypeVar("E")
 A = TypeVar("A")
 
 # The largest metric a record holds.
 MAX_METRIC = 1_000_000
-# A rule's id is a metric name; a goal's evaluator adds "goal." to it.
+# A rule's id is a metric name; a goal of a perturb.dev/v1 finding, judged as
+# saved, was an evaluator that adds "goal." to it.
 _ID_LENGTH = 48
 _GOAL = "goal."
 # What a reproduction's replaced reads return; a stale fixture shapes it.
@@ -65,6 +68,9 @@ _ANSWER_CHECK = Check("require", event=_ANSWERED)
 # How many of a failing control's last steps a summary shows.
 _LAST_STEPS = 8
 _LABEL = re.compile(r"[A-Za-z][A-Za-z0-9_.-]{0,63}")
+# Names Windows keeps for devices, with or without an extension: no folder of a
+# case can have one.
+_DEVICE = re.compile(r"(con|prn|aux|nul|com[0-9]|lpt[0-9])(\..*)?", re.IGNORECASE)
 
 
 class HarnessError(ValueError):
@@ -78,12 +84,14 @@ class HarnessError(ValueError):
 class Tool:
     """A tool the agent offers its model, as its framework describes it.
     ``read_only`` is structured metadata, such as MCP's ``readOnlyHint``, or
-    None when the framework states nothing."""
+    None when the framework states nothing. ``agent`` names the sub-agent whose
+    calls it is, or None for the harness's own agent."""
 
     name: str
     description: str = ""
     parameters: Mapping[str, object] | None = field(default=None, compare=False)
     read_only: bool | None = None
+    agent: str | None = None
 
 
 @dataclass(frozen=True)
@@ -125,15 +133,16 @@ class Rule:
         return (low is None or value >= low) and (high is None or value <= high)
 
     def checks(self) -> list[Check]:
-        if self.goal:
-            return [Check("evaluator", name=_GOAL + self.id)]
+        # A goal judges only controls, so every reader recomputes it from the
+        # record (ADR 0053).
+        arm = "control" if self.goal else None
         if not self.counted:
-            return [Check("min", self.id, 1)]
+            return [Check("min", self.id, 1, arm=arm)]
         checks = []
         if self.at_least is not None:
-            checks.append(Check("min", self.id, self.at_least))
+            checks.append(Check("min", self.id, self.at_least, arm=arm))
         if self.at_most is not None:
-            checks.append(Check("max", self.id, self.at_most))
+            checks.append(Check("max", self.id, self.at_most, arm=arm))
         return checks
 
     def metric(self, value: object) -> int | None:
@@ -280,10 +289,11 @@ class Capabilities:
                 "read": "stale fixture" if c.tool.name in self.stale else "",
                 "call": "",
             }[c.capability]
-            lines.append(
+            row = (
                 f"  {c.tool.name:<{width}}  {c.capability:<5}  {c.source:<8}  "
                 f"{evidence}".rstrip()
             )
+            lines.append(f"{row}  by {c.tool.agent}" if c.tool.agent else row)
         if not self.tools:
             lines.append("  none found")
         lines += ["", "Seams: " + (", ".join(self.seams) or "none"), "", "Faults:"]
@@ -304,12 +314,10 @@ class Wiring(Generic[E]):
         harness: Harness[E, Any],
         environment: E,
         session: Session | None,
-        faulted: frozenset[str] | None = None,
     ) -> None:
         self._harness = harness
         self._environment = environment
         self._session = session
-        self._faulted = faulted
         self.offered: list[Tool] = []
         self.seams: dict[str, Mapping[str, Intervention]] = {}
 
@@ -322,12 +330,10 @@ class Wiring(Generic[E]):
         return self._session is None
 
     def faulted(self, operation: str) -> bool:
-        """Whether this arm can fault ``operation``: false while discovering, and
-        for a seam that a search stage leaves out. An adapter wraps a seam only
-        when it is faulted and otherwise passes the dependency through."""
-        return self._session is not None and (
-            self._faulted is None or operation in self._faulted
-        )
+        """Whether this arm can fault ``operation``: false only while the
+        harness discovers the agent. An adapter wraps a seam only when it is
+        faulted and otherwise passes the dependency through."""
+        return self._session is not None
 
     @property
     def session(self) -> Session:
@@ -414,7 +420,8 @@ class Finding:
 
     @property
     def trigger(self) -> str:
-        return "; ".join(_fault(f) for f in self.faults)
+        # A fault of another agent than the one the definition tests names it.
+        return "; ".join(_fault(f, self.definition.target) for f in self.faults)
 
 
 @dataclass(frozen=True)
@@ -492,72 +499,69 @@ class Result:
         return path
 
 
-@dataclass(frozen=True)
-class Stage:
-    """One search of an exploration: what it tried and the core exploration that
-    records every candidate it ran."""
-
-    title: str
-    exploration: Exploration
-
-
 class Search:
-    """The outcome of an exploration: its findings, each with the rule it broke,
-    the trigger, what happened and how to reproduce it.
+    """The outcome of exploring one request, or every case of a harness: its
+    findings, each with the rule it broke, the trigger, what happened and how
+    to reproduce it.
 
-    An exploration runs in stages, each a complete core search with its own
-    control; ``skipped`` says why a planned stage did not run. A fault set that
-    an earlier stage already reported is not reported again."""
+    A search of one request holds its core ``exploration``: one complete
+    ``perturb.dev/v3alpha1`` search with one control, one budget and one
+    boundary, which tries the seams' faults only alone and combines the
+    tools'. A search of the harness's cases holds one such search per case in
+    ``cases``, in the order they were stated, and no exploration of its own;
+    its findings and groups are theirs, in that order, each numbered within
+    its case."""
 
     def __init__(
         self,
         harness: Harness[Any, Any],
-        stages: Sequence[Stage],
-        skipped: str | None = None,
+        exploration: Exploration | None = None,
+        *,
+        cases: Mapping[str, Search] | None = None,
+        case: str | None = None,
     ) -> None:
-        if not stages:
-            raise ValueError("A search has at least one stage")
-        self.stages = tuple(stages)
-        self.skipped = skipped
+        if (exploration is None) == (not cases):
+            raise ValueError("A search has an exploration or cases, not both")
+        self.exploration = exploration
+        self.cases: dict[str, Search] = dict(cases or {})
+        self.case = case
         self._name = harness.name
         self._rules = harness.rules
         self._goals = any(r.goal for r in harness.rules)
+        self._written: Path | None = None
+        self.findings: tuple[Finding, ...]
+        self.groups: tuple[FindingGroup, ...]
+        if exploration is None:
+            self.findings = tuple(f for s in self.cases.values() for f in s.findings)
+            self.groups = tuple(g for s in self.cases.values() for g in s.groups)
+            return
+        e = exploration
+        violating = [c for c in e.candidates if c.verdict == "violation"]
         found: list[Finding] = []
-        reported: set[frozenset[Fault]] = set()
-        for stage in self.stages:
-            e = stage.exploration
-            violating = [c for c in e.candidates if c.verdict == "violation"]
-            for candidate, definition in zip(violating, e.findings, strict=True):
-                key = frozenset(candidate.faults)
-                if key in reported:
-                    continue
-                reported.add(key)
-                n = len(found) + 1
-                rows = candidate.evidence
-                treatment = next((r for r in rows if r.arm == "treatment"), None)
-                failed = [r for r in rows if r.outcome == "Failed"]
-                row = failed[0] if failed else treatment
-                found.append(
-                    Finding(
-                        number=n,
-                        faults=candidate.faults,
-                        violations=()
-                        if row is None
-                        else _violations(row, e.design, self._rules),
-                        failed=candidate.treatments.failed,
-                        treatments=candidate.treatments.failed
-                        + candidate.treatments.passed
-                        + candidate.treatments.missed,
-                        steps=()
-                        if treatment is None
-                        else _steps(treatment, self._name),
-                        hints=_hints(candidate.faults),
-                        definition=replace(
-                            definition, name=f"{e.design.name[:50]}-finding-{n}"
-                        ),
-                        unhandled=row is not None and "unhandled" in row.issues,
-                    )
+        for n, (candidate, definition) in enumerate(
+            zip(violating, e.findings, strict=True), 1
+        ):
+            rows = candidate.evidence
+            treatment = next((r for r in rows if r.arm == "treatment"), None)
+            failed = [r for r in rows if r.outcome == "Failed"]
+            row = failed[0] if failed else treatment
+            found.append(
+                Finding(
+                    number=n,
+                    faults=candidate.faults,
+                    violations=()
+                    if row is None
+                    else _violations(row, e.design, self._rules),
+                    failed=candidate.treatments.failed,
+                    treatments=candidate.treatments.failed
+                    + candidate.treatments.passed
+                    + candidate.treatments.missed,
+                    steps=() if treatment is None else _steps(treatment, self._name),
+                    hints=_hints(candidate.faults),
+                    definition=definition,
+                    unhandled=row is not None and "unhandled" in row.issues,
                 )
+            )
         self.findings = tuple(found)
         grouped: dict[tuple[tuple[str, ...], str, bool], list[Finding]] = {}
         for f in self.findings:
@@ -574,7 +578,6 @@ class Search:
             )
             for (rules, operation, unhandled), members in grouped.items()
         )
-        self._written: Path | None = None
 
     def _where(self, finding: Finding | None) -> str:
         if self._written is None:
@@ -583,6 +586,8 @@ class Search:
                 if finding is None
                 else f"finding-{finding.number}.json"
             )
+            if self.case is not None:
+                name = f"{self.case}/{name}"
             return f"{name} (call write())"
         if finding is None:
             return str(self._written)
@@ -590,39 +595,48 @@ class Search:
 
     @property
     def control(self) -> Verdict:
-        """How the agent did without faults: every stage's control must pass."""
-        controls = {s.exploration.control for s in self.stages}
-        for verdict in ("violation", "incomplete"):
-            if verdict in controls:
-                return cast(Verdict, verdict)
-        return "passed"
+        """How the agent did without faults: every case's control must pass."""
+        if self.exploration is not None:
+            return self.exploration.control
+        return _worst(s.control for s in self.cases.values())
 
     @property
     def complete(self) -> bool:
-        """Whether every planned stage ran every candidate it proposed."""
-        return self.skipped is None and all(s.exploration.complete for s in self.stages)
+        """Whether every search ran every candidate it proposed."""
+        if self.exploration is not None:
+            return self.exploration.complete
+        return all(s.complete for s in self.cases.values())
 
     @property
     def verdict(self) -> Verdict:
+        if self.exploration is None:
+            return _worst(s.verdict for s in self.cases.values())
         if self.control != "passed":
             return self.control
-        verdicts = {s.exploration.verdict for s in self.stages}
-        if "violation" in verdicts:
-            return "violation"
-        if verdicts != {"passed"} or self.skipped is not None:
-            return "incomplete"
-        return "passed"
+        return self.exploration.verdict
 
     @property
     def passed(self) -> bool:
         return self.verdict == "passed"
 
     def summary(self) -> str:
-        e = self.stages[0].exploration
+        if self.exploration is None:
+            first = next(iter(self.cases.values()))
+            assert first.exploration is not None
+            count = len(self.cases)
+            lines = [
+                f"Perturb explored {count} case{'s' if count != 1 else ''} of "
+                f"{self._name} ({first.exploration.variant}): {self.verdict}."
+            ]
+            for search in self.cases.values():
+                lines += ["", search.summary()]
+            return "\n".join(lines)
+        e = self.exploration
+        subject = self._name if self.case is None else f"{self._name}, case {self.case}"
         lines = []
         if self.control != "passed":
             lines.append(
-                f"{self._name} {e.variant}: the agent did not pass without faults "
+                f"{subject} {e.variant}: the agent did not pass without faults "
                 f"({self.control}), so no fault was explored."
             )
             lines += self._failed_control()
@@ -631,9 +645,9 @@ class Search:
         groups = len(self.groups)
         lines.append(
             f"Perturb found {count} finding{'s' if count != 1 else ''} in "
-            f"{self._name} ({e.variant}), in {groups} group{'s' if groups != 1 else ''}."
+            f"{subject} ({e.variant}), in {groups} group{'s' if groups != 1 else ''}."
             if count
-            else f"Perturb found no finding in {self._name} ({e.variant})."
+            else f"Perturb found no finding in {subject} ({e.variant})."
         )
         for g, group in enumerate(self.groups, 1):
             f = group.findings[0]
@@ -673,39 +687,26 @@ class Search:
                 "Findings that break the same rules after a fault at the same "
                 "operation are grouped; a group may still have more than one cause.",
             ]
-        lines.append("")
-        for stage in self.stages:
-            s = stage.exploration
-            ran = len(s.candidates)
-            state = (
-                "complete"
-                if s.complete
-                else "incomplete: the budget or a stop ended it before every "
-                "candidate ran"
-            )
-            lines.append(
-                f"{stage.title}: {ran} candidate{'s' if ran != 1 else ''} of up to "
-                f"{s.depth} fault{'s' if s.depth != 1 else ''}; {state}."
-            )
-        if self.skipped is not None:
-            lines.append(self.skipped)
-        candidates = [c for s in self.stages for c in s.exploration.candidates]
-        incomplete = sum(c.verdict == "incomplete" for c in candidates)
+        ran = len(e.candidates)
+        alone = e.boundary.alone if e.boundary is not None else ()
+        trying = f", trying faults on {', '.join(alone)} only alone" if alone else ""
+        lines += [
+            "",
+            f"Searched {ran} candidate{'s' if ran != 1 else ''} of up to {e.depth} "
+            f"fault{'s' if e.depth != 1 else ''}{trying}; {_ended(e)}.",
+        ]
+        incomplete = sum(c.verdict == "incomplete" for c in e.candidates)
         if incomplete:
             lines.append(
                 f"{incomplete} candidate{'s' if incomplete != 1 else ''} did not "
                 "finish with evidence (a fault that never fired, a missing measure "
                 "or an infrastructure error); they are not passes."
             )
-        if not candidates:
+        if not e.candidates:
             lines.append(
                 "No candidate ran: the control made no call that Perturb could fault."
             )
-        varied = {
-            (v.operation, v.agent, v.invocation)
-            for s in self.stages
-            for v in s.exploration.varied
-        }
+        varied = {(v.operation, v.agent, v.invocation) for v in e.varied}
         if varied:
             lines.append(
                 f"{len(varied)} call{'s' if len(varied) != 1 else ''} that only "
@@ -720,87 +721,84 @@ class Search:
     def _failed_control(self) -> list[str]:
         """Why the first control that did not pass failed: the rules it broke,
         its last steps and its exception, which only this text shows."""
-        for stage in self.stages:
-            e = stage.exploration
-            row = next(
-                (r for r in e.baseline if r.arm == "control" and r.outcome != "Passed"),
-                None,
+        assert self.exploration is not None
+        e = self.exploration
+        row = next(
+            (r for r in e.baseline if r.arm == "control" and r.outcome != "Passed"),
+            None,
+        )
+        if row is None:
+            return []
+        lines = [f"  trial {row.trial} control: {row.outcome}"]
+        for v in _violations(row, e.design, self._rules):
+            lines.append(
+                f"    broke: {v.rule} (expected {v.expected}, actual {v.actual})"
             )
-            if row is None:
-                continue
-            lines = [f"  trial {row.trial} control: {row.outcome}"]
-            for v in _violations(row, e.design, self._rules):
-                lines.append(
-                    f"    broke: {v.rule} (expected {v.expected}, actual {v.actual})"
-                )
-            steps = _steps(row, self._name)
-            if steps:
-                lines.append("    Last steps observed:")
-                first = max(0, len(steps) - _LAST_STEPS)
-                lines += [
-                    f"      {n}. {s}" for n, s in enumerate(steps[first:], first + 1)
-                ]
-            if row.outcome != "Failed" or "unhandled" in row.issues:
-                lines.append(f"    issues: {', '.join(row.issues)}")
-            if row.error is not None:
-                lines.append(f"    error: {_described(row.error)}")
-            lines.append("  Run the prompt without faults to debug it.")
-            return lines
-        return []
+        steps = _steps(row, self._name)
+        if steps:
+            lines.append("    Last steps observed:")
+            first = max(0, len(steps) - _LAST_STEPS)
+            lines += [f"      {n}. {s}" for n, s in enumerate(steps[first:], first + 1)]
+        if row.outcome != "Failed" or "unhandled" in row.issues:
+            lines.append(f"    issues: {', '.join(row.issues)}")
+        if row.error is not None:
+            lines.append(f"    error: {_described(row.error)}")
+        lines.append("  Run the prompt without faults to debug it.")
+        return lines
 
     def assert_passed(self) -> None:
         if not self.passed:
             raise AssertionError(self.summary())
 
     def write(self, directory: str | Path) -> Path:
-        """Write one finding-N.json per finding and, for each stage,
-        explore.json, explore.html and junit.xml in ``stage-N``. Finding files
-        and stage folders of an earlier search are removed; a stage folder that
-        holds anything else is left alone. Every folder is claimed before
-        anything is written."""
+        """Write the search as :func:`perturb.reporting.report_exploration`
+        writes an exploration: ``explore.json``, ``explore.html``,
+        ``junit.xml`` and one ``finding-N.json`` per finding, in ``directory``
+        for one request, and for cases in one folder per case, named after it.
+        Every folder is claimed before anything is written; a folder of cases
+        holds no evidence of its own."""
         path = Path(directory)
-        for evidence in ("run.json", "pool.json", "explore.json"):
-            if (path / evidence).exists():
-                raise ValueError(
-                    f"{path} holds {evidence}; write the search to another folder"
-                )
-        for n in range(1, len(self.stages) + 1):
-            claim(path / f"stage-{n}", "exploration")
-        # A finding run cannot read is refused before anything is written.
-        outputs = {
-            f"finding-{f.number}.json": _finding(f.definition, f.number)
-            for f in self.findings
-        }
-        for n, stage in enumerate(self.stages, 1):
-            report_exploration(stage.exploration, path / f"stage-{n}")
-        stale = [
-            p
-            for p in path.glob("finding-*.json")
-            if re.fullmatch(r"finding-[0-9]+\.json", p.name) and p.name not in outputs
-        ]
-        _publish(path, outputs, remove=stale)
-        for folder in path.glob("stage-*"):
-            number = re.fullmatch(r"stage-([1-9][0-9]*)", folder.name)
-            if (
-                number is None
-                or int(number[1]) <= len(self.stages)
-                or not folder.is_dir()
-            ):
-                continue
-            files = list(folder.iterdir())
-            if files and all(
-                f.is_file()
-                and re.fullmatch(
-                    r"explore\.json|explore\.html|junit\.xml|finding-[0-9]+\.json",
-                    f.name,
-                )
-                for f in files
-            ):
-                for f in files:
-                    f.unlink()
-                folder.rmdir()
+        if self.exploration is not None:
+            report_exploration(self.exploration, path)
+        else:
+            for evidence in ("run.json", "pool.json", "explore.json"):
+                if (path / evidence).exists():
+                    raise ValueError(
+                        f"{path} holds {evidence}; write the cases to another folder"
+                    )
+            for name in self.cases:
+                claim(path / name, "exploration")
+            for name, search in self.cases.items():
+                search.write(path / name)
         self._written = path
         return path
+
+
+def _worst(verdicts: Iterable[Verdict]) -> Verdict:
+    seen = set(verdicts)
+    for verdict in ("violation", "incomplete"):
+        if verdict in seen:
+            return cast(Verdict, verdict)
+    return "passed"
+
+
+def _ended(e: Exploration) -> str:
+    """Whether a search ran every candidate, and if not, what ended it with
+    how many discovered candidates still pending."""
+    if e.complete:
+        return "complete"
+    b = e.boundary
+    for pending, cause in (
+        (0 if b is None else b.budget, "the budget ran out"),
+        (0 if b is None else b.stopped, "the search was stopped"),
+        (0 if b is None else b.size, "explore.json reached its size limit"),
+    ):
+        if pending:
+            return (
+                f"incomplete: {cause} with {pending} candidate"
+                f"{'s' if pending != 1 else ''} pending"
+            )
+    return "incomplete: it ended before every candidate ran"
 
 
 class Harness(Generic[E, A]):
@@ -824,6 +822,7 @@ class Harness(Generic[E, A]):
         max_calls: int = 64,
         deadline_ms: int = 300_000,
         answers: bool = True,
+        manifest: Mapping[str, str] | None = None,
     ) -> None:
         self.name = label(name)
         self.framework = framework
@@ -840,7 +839,10 @@ class Harness(Generic[E, A]):
         self.max_calls = max_calls
         self.deadline_ms = deadline_ms
         self.answers = answers
+        # Refused here, before any arm, as a run refuses it.
+        self.manifest = dict(check_manifest(manifest or {}))
         self.rules: list[Rule] = []
+        self.cases: dict[str, str] = {}
         self._capabilities: Capabilities | None = None
         self._interventions: dict[str, Intervention] = {}
         self._seen: dict[str, list[weakref.ref[object]]] = {"agent": [], "env": []}
@@ -886,6 +888,32 @@ class Harness(Generic[E, A]):
         agent that does nothing fails it. A treatment is not judged by it, so an
         agent that stops safely under a fault is not penalized."""
         self._add(text, measure, at_most, at_least, id, goal=True)
+
+    def case(self, name: str, prompt: str) -> None:
+        """A business case: a request that :meth:`explore` without a prompt
+        searches on its own, with its own control and budget, and that
+        :meth:`Search.write` writes to a folder of its name. ``name`` is a
+        label, also the name of the case's definitions; the prompt is never
+        recorded."""
+        if not isinstance(name, str) or not _LABEL.fullmatch(name):
+            raise ValueError(
+                "A case name is a short ASCII label starting with a letter"
+            )
+        clash = next((n for n in self.cases if n.lower() == name.lower()), None)
+        if clash == name:
+            raise ValueError(f"Two cases are named {name!r}")
+        if clash is not None:
+            raise ValueError(
+                f"The cases {clash!r} and {name!r} would share a folder where "
+                "names ignore case; rename one"
+            )
+        if name.endswith(".") or _DEVICE.fullmatch(name):
+            raise ValueError(
+                f"The case {name!r} cannot name a folder on Windows; rename it"
+            )
+        if not isinstance(prompt, str) or not prompt.strip():
+            raise ValueError(f"The case {name!r} needs a prompt")
+        self.cases[name] = prompt
 
     def _add(
         self,
@@ -936,6 +964,11 @@ class Harness(Generic[E, A]):
             if not _LABEL.fullmatch(tool.name):
                 raise ValueError(
                     f"Tool {tool.name!r} is not a valid operation name; rename it"
+                )
+            if tool.agent is not None and not _LABEL.fullmatch(tool.agent):
+                raise ValueError(
+                    f"Tool {tool.name!r} names the agent {tool.agent!r}, which is "
+                    "not a label"
                 )
             if tool.name in wiring.seams or tool.name in tools:
                 raise ValueError(f"Two tools or seams are named {tool.name!r}")
@@ -1040,23 +1073,25 @@ class Harness(Generic[E, A]):
 
     async def explore(
         self,
-        prompt: str,
+        prompt: str | None = None,
         *,
         budget: int = 256,
         depth: int = 2,
         trials: int | None = None,
         variant: str = "custom",
     ) -> Search:
-        """Run the prompt once without faults, then try faults at the calls the
-        agent made, at most ``budget`` candidates, and report each minimal fault
-        set that broke a rule.
+        """Run the request once without faults, then try faults at the calls
+        the agent made, at most ``budget`` candidates, and report each minimal
+        fault set that broke a rule. Without ``prompt``, explore every case the
+        harness states, one search each, every one with its own ``budget``.
 
-        The search runs in stages, breadth before depth. The first tries every
-        fault alone at every call, including the kinds a seam adds, such as a
-        model's malformed tool arguments. The second, with the budget left,
-        combines faults at the tools, where business effects happen, up to
-        ``depth`` per candidate, while the seams pass through. Without seams one
-        stage does both."""
+        Each search is one ``perturb.dev/v3alpha1`` search, breadth before
+        depth, with one control and one boundary. It tries every fault alone
+        at every call, including the kinds a seam adds, such as a model's
+        malformed tool arguments, and combines the tools' faults, where
+        business effects happen, up to ``depth`` per candidate. A seam's faults
+        are tried only alone (``alone``), and the boundary counts the sets that
+        would have combined one."""
         capabilities = await self.capabilities()
         operations = capabilities.operations
         if not operations:
@@ -1067,63 +1102,49 @@ class Harness(Generic[E, A]):
         depth = _bounded("depth", depth, MAX_DEPTH)
         budget = _bounded("budget", budget, MAX_BUDGET)
         variant = label(variant)
-        tools = {n: c for n, c in operations.items() if n not in capabilities.seams}
-
-        def vocabulary(faulted: Mapping[str, Capability]) -> tuple[Fault, ...]:
-            # A search needs one fault to start from; a stale fixture adds the
-            # replace effect with its value.
-            return (
-                Fault(next(iter(faulted)), "fail"),
-                *(Fault(n, "replace", value=_STALE) for n in capabilities.stale),
+        if prompt is None and not self.cases:
+            raise ValueError(
+                "Give a prompt, or state a case with case(name, prompt) first"
             )
+        # A search needs one fault to start from; a stale fixture adds the
+        # replace effect with its value.
+        faults = (
+            Fault(next(iter(operations)), "fail"),
+            *(Fault(n, "replace", value=_STALE) for n in capabilities.stale),
+        )
 
-        plan = self._plan(vocabulary(operations), trials)
-
-        async def search(
-            depth: int, budget: int, faulted: Mapping[str, Capability]
-        ) -> Exploration:
-            design = replace(plan, faults=vocabulary(faulted))
+        async def search(name: str, request: str) -> Exploration:
+            plan = self._plan(faults, trials, name)
             return await _explore(
-                design,
-                self._scenario(prompt, frozenset(faulted)),
+                plan,
+                self._scenario(request),
                 target=self.name,
-                operations=faulted,
+                operations=operations,
                 variant=variant,
                 depth=depth,
                 budget=budget,
-                evaluators=self._evaluators(design),
-                interventions=self._interventions
-                if set(faulted) & set(capabilities.seams)
-                else None,
+                evaluators=self._evaluators(plan),
+                interventions=self._interventions or None,
+                manifest=self.manifest,
+                alone=sorted(capabilities.seams),
             )
 
-        if not capabilities.seams or depth == 1:
-            alone = "Every fault" if depth == 1 else "Every fault, alone and combined"
-            exploration = await search(depth, budget, operations)
-            return Search(self, [Stage(alone, exploration)])
-        breadth = await search(1, budget, operations)
-        stages = [Stage("Every fault, alone", breadth)]
-        left = budget - len(breadth.candidates)
-        skipped = None
-        if breadth.control == "passed" and not tools:
-            skipped = "The agent has no tool, so faults were not combined."
-        elif breadth.control == "passed" and (not breadth.complete or left < 1):
-            skipped = (
-                "Tool faults were not combined: the budget ran out first; raise "
-                "budget to search further."
-            )
-        elif breadth.control == "passed":
-            depthwise = await search(depth, left, tools)
-            stages.append(Stage("Tool faults, combined", depthwise))
-        return Search(self, stages, skipped)
+        if prompt is not None:
+            return Search(self, await search(self.name, prompt))
+        cases = {}
+        for name, request in self.cases.items():
+            cases[name] = Search(self, await search(name, request), case=name)
+        return Search(self, cases=cases)
 
-    def _plan(self, faults: tuple[Fault, ...], trials: int | None) -> Experiment:
+    def _plan(
+        self, faults: tuple[Fault, ...], trials: int | None, name: str | None = None
+    ) -> Experiment:
         if not self.rules:
             raise ValueError("State at least one invariant or goal first")
         if not faults:
             raise ValueError("Give at least one fault")
         return Experiment(
-            name=self.name,
+            name=self.name if name is None else name,
             target=self.name,
             hypothesis=f"The business rules of {self.name} hold when a dependency "
             "fails",
@@ -1133,6 +1154,7 @@ class Harness(Generic[E, A]):
             seed=self.seed,
             max_calls=self.max_calls,
             deadline_ms=self.deadline_ms,
+            api_version=V3,
         )
 
     def _checks(self) -> tuple[Check, ...]:
@@ -1171,9 +1193,10 @@ class Harness(Generic[E, A]):
                     f"The definition needs the host goal {check.name!r}, which this "
                     "harness does not state"
                 )
+            subject = f"{check.metric} as " if check.metric else ""
             return (
-                f"The definition judges {_judged([check])}, which no rule of this "
-                "harness states"
+                f"The definition judges {subject}{_judged([check])}, which no rule "
+                "of this harness states"
             )
         answers = saved.count(_ANSWER_CHECK)
         if answers > 1:
@@ -1207,15 +1230,14 @@ class Harness(Generic[E, A]):
             variant=label(variant),
             evaluators=self._evaluators(plan),
             interventions=self._interventions,
+            manifest=self.manifest,
         )
 
-    def _scenario(
-        self, prompt: str, faulted: frozenset[str] | None = None
-    ) -> Callable[[Session], Awaitable[dict[str, int]]]:
+    def _scenario(self, prompt: str) -> Callable[[Session], Awaitable[dict[str, int]]]:
         async def scenario(session: Session) -> dict[str, int]:
             async with self._open() as environment:
                 self._fresh(environment, "env")
-                wiring = Wiring[E](self, environment, session, faulted)
+                wiring = Wiring[E](self, environment, session)
                 agent = await _value(self._agent(environment, wiring))
                 self._fresh(agent, "agent")
                 if self._instrument is not None:
@@ -1311,6 +1333,7 @@ def attach(
     max_calls: int = 64,
     deadline_ms: int = 300_000,
     answers: bool = True,
+    manifest: Mapping[str, str] | None = None,
 ) -> Harness[E, A]:
     """Attach Perturb to an existing agent.
 
@@ -1326,7 +1349,9 @@ def attach(
     manager, or have ``aclose`` or ``close``; the harness closes it after each
     arm. With ``answers``, the default, every arm must also satisfy "The
     request gets an answer": ``send`` returns rather than raises; turn it off
-    for a handler that may raise by design."""
+    for a handler that may raise by design. ``manifest`` labels what was
+    tested, such as the model or the agent's commit, in every record the
+    harness writes (``perturb.*`` keys are the runtime's)."""
     return Harness(
         agent,
         environment=environment,
@@ -1343,6 +1368,7 @@ def attach(
         max_calls=max_calls,
         deadline_ms=deadline_ms,
         answers=answers,
+        manifest=manifest,
     )
 
 
@@ -1435,10 +1461,11 @@ def _judged(checks: Sequence[Check]) -> str:
     def one(check: Check) -> str:
         if check.kind == "evaluator":
             return "a goal"
+        where = " in every control" if check.arm == "control" else ""
         if check.kind == "min":
-            return f"at least {check.limit}"
+            return f"at least {check.limit}{where}"
         if check.kind == "max":
-            return f"at most {check.limit}"
+            return f"at most {check.limit}{where}"
         return f"a {check.kind} check"
 
     return " and ".join(one(c) for c in checks)
@@ -1462,13 +1489,18 @@ _DOES = {
 }
 
 
-def _fault(fault: Fault) -> str:
+def _fault(fault: Fault, agent: str | None = None) -> str:
     call = (
         f"{fault.operation} #{fault.invocation}"
         if fault.invocation
         else fault.operation
     )
-    return f"{fault.kind} on {call}"
+    who = (
+        f" by {fault.agent}"
+        if fault.agent is not None and agent is not None and fault.agent != agent
+        else ""
+    )
+    return f"{fault.kind} on {call}{who}"
 
 
 def _steps(row: Trial, agent: str) -> tuple[str, ...]:
@@ -1547,7 +1579,6 @@ __all__ = [
     "Result",
     "Rule",
     "Search",
-    "Stage",
     "Tool",
     "Violation",
     "Wiring",

@@ -69,14 +69,21 @@ Finding 10: fail on verify_identity #1; fail on verify_identity #2
     expected holds, actual broken
   Failed 1 of 1 treatments.
   Observed in the treatment:
-    1. verify_identity called
-    2. Perturb: verify_identity failed before it ran
-    3. verify_identity called
-    4. Perturb: verify_identity failed before it ran
-    5. get_current_plan called
-    6. check_eligibility called
-    7. change_plan committed
-    8. send_confirmation committed
+    1. model called
+    2. verify_identity called
+    3. Perturb: verify_identity failed before it ran
+    4. model called
+    5. verify_identity called
+    6. Perturb: verify_identity failed before it ran
+    7. model called
+    8. get_current_plan called
+    9. model called
+    10. check_eligibility called
+    11. model called
+    12. change_plan committed
+    13. model called
+    14. send_confirmation committed
+    15. model called
   Reproduce: finding-10.json
   Hints, not proven by the run:
     - A call failed. Look at the agent's error handling and at the work it did before the failure.
@@ -91,14 +98,21 @@ Finding 14: fail on change_plan #1; fail on change_plan #2
     expected holds, actual broken
   Failed 1 of 1 treatments.
   Observed in the treatment:
-    1. verify_identity committed
-    2. get_current_plan called
-    3. check_eligibility called
-    4. change_plan called
-    5. Perturb: change_plan failed before it ran
-    6. change_plan called
-    7. Perturb: change_plan failed before it ran
-    8. send_confirmation committed
+    1. model called
+    2. verify_identity committed
+    3. model called
+    4. get_current_plan called
+    5. model called
+    6. check_eligibility called
+    7. model called
+    8. change_plan called
+    9. Perturb: change_plan failed before it ran
+    10. model called
+    11. change_plan called
+    12. Perturb: change_plan failed before it ran
+    13. model called
+    14. send_confirmation committed
+    15. model called
   Reproduce: finding-14.json
   Hints, not proven by the run:
     - A call failed. Look at the agent's error handling and at the work it did before the failure.
@@ -109,5 +123,4 @@ Finding 14: fail on change_plan #1; fail on change_plan #2
 
 Findings that break the same rules after a fault at the same operation are grouped; a group may still have more than one cause.
 
-Every fault, alone: 55 candidates of up to 1 fault; complete.
-Tool faults, combined: 94 candidates of up to 2 faults; complete.
+Searched 136 candidates of up to 2 faults, trying faults on model only alone; complete.

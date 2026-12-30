@@ -173,7 +173,7 @@ The search rediscovers the hand-written experiment, a lost reply after the first
 
 ## Attach the agent you already have
 
-You do not need to rewrite an agent for Perturb. Give the harness the factory that production uses to build the agent, a function that builds a fresh system of record, and the request handler; then state your business rules as measures of that system of record. Perturb builds a new environment and agent for every arm, finds the tools the agent offers, runs the request once without faults, and then tries every fault alone and then combinations of tool faults. It reports each minimal set of faults that broke a rule, grouped by rule and operation, with the steps it observed and a definition that reproduces it.
+You do not need to rewrite an agent for Perturb. Give the harness the factory that production uses to build the agent, a function that builds a fresh system of record, and the request handler; then state your business rules as measures of that system of record. Perturb builds a new environment and agent for every arm, finds the tools the agent offers, runs the request once without faults, and then, in one search, tries every fault alone and combinations of tool faults. It reports each minimal set of faults that broke a rule, grouped by rule and operation, with the steps it observed and a definition that reproduces it. `perturb compare-search` gates a pull request on two such searches, and `case(name, prompt)` explores each business request of a product in its own search.
 
 ```mermaid
 flowchart LR

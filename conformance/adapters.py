@@ -223,14 +223,35 @@ def adapter_tests(tests, output):
         )
 
 
+# What each policy's search of the reference application verifies to, and what
+# compare-search makes of a change of policy: the guarded agent fixes the naive
+# agent's findings, going back is a regression, and an unchanged agent is no
+# change (#72).
+SEARCHES = {"naive": 1, "guarded": 1, "enforced": 0}
+CHANGES = (
+    ("naive", "guarded", 0),
+    ("guarded", "naive", 1),
+    ("enforced", "enforced", 0),
+)
+
+
 def reference(python):
     """The reference application's Perturb tests in both languages, the Python
     ones with ``python``, an interpreter with the agents' locked stack. The
     applications do not use Perturb; each language's tests must find the same
-    groups and print the summaries in reference/support/expected."""
+    groups and print the summaries in reference/support/expected. Each also
+    writes its searches, which the three command lines then verify and compare
+    (``searched``)."""
+    with TemporaryDirectory() as scratch:
+        tested(python, Path(scratch))
+        searched(Path(scratch))
+
+
+def tested(python, out):
     support = ROOT / "reference/support"
     paths = os.pathsep.join(str(support / "python" / p) for p in ("", "tests"))
-    env = {**os.environ, "PYTHONPATH": paths, "MYPYPATH": paths}
+    written = {**os.environ, "PERTURB_REFERENCE_OUT": str(out)}
+    env = {**written, "PYTHONPATH": paths, "MYPYPATH": paths}
     subprocess.run(
         [
             python,
@@ -280,8 +301,73 @@ def reference(python):
         )
     subprocess.run(
         ["dotnet", "test", tests, "-c", "Release", "--no-restore"],
+        env=written,
         check=True,
         timeout=900,
+    )
+
+
+def searched(out):
+    """Every search the reference tests wrote in ``out`` verifies in the three
+    command lines with its verdict's exit code, and compare-search judges each
+    change of policy alike in all three, within a language and across the two:
+    a search's definition is the harness's, whichever language ran it."""
+    node = shutil.which("node") or "node"
+    cli = {
+        "python": [sys.executable, "-m", "perturb.cli"],
+        "dotnet": [
+            "dotnet",
+            ROOT / "dotnet/Perturb.Cli/bin/Release/net10.0/Perturb.Cli.dll",
+        ],
+        "typescript": [node, ROOT / "typescript/dist/src/cli.js"],
+    }
+
+    def run(command, expected, what):
+        process = subprocess.run(command, stdout=subprocess.PIPE, timeout=300)
+        if process.returncode != expected:
+            raise RuntimeError(what, process.returncode, process.stdout[-2000:])
+        return process.stdout.decode("utf-8").splitlines()
+
+    for writer in ("python", "dotnet"):
+        for policy, expected in SEARCHES.items():
+            path = out / writer / policy / "explore.json"
+            printed = [
+                run([*command, "verify-search", path], expected, (writer, policy, name))
+                for name, command in cli.items()
+            ]
+            assert printed[0] == printed[1] == printed[2], (writer, policy)
+    pairs = [
+        (writer, writer, before, after, expected)
+        for writer in ("python", "dotnet")
+        for before, after, expected in CHANGES
+    ]
+    pairs += [("python", "dotnet", "naive", "guarded", 0)]
+    pairs += [("dotnet", "python", "guarded", "naive", 1)]
+    for first, second, before, after, expected in pairs:
+        printed = []
+        for name, command in cli.items():
+            with TemporaryDirectory() as changes:
+                lines = run(
+                    [
+                        *command,
+                        "compare-search",
+                        out / first / before / "explore.json",
+                        out / second / after / "explore.json",
+                        "--out",
+                        Path(changes) / "changes",
+                    ],
+                    expected,
+                    (first, before, second, after, name),
+                )
+            # The last line is the folder the comparison was written to.
+            printed.append(lines[:-1])
+        assert printed[0] == printed[1] == printed[2], (first, before, second, after)
+    print(
+        "reference searches:",
+        2 * len(SEARCHES),
+        "verified and",
+        len(pairs),
+        "policy changes compared in three command lines",
     )
 
 

@@ -141,6 +141,7 @@ passed.
 - The attach harness ([ADR 0037](0037-attach-an-existing-agent.md)) writes
   each stage's `explore.json` from `v1` experiments, so `compare-search`
   refuses them. Moving the harness to `v3alpha1` would let the same gate run
-  on an existing agent.
+  on an existing agent. (Done in [ADR 0056](0056-harness-cases.md).)
 - There is no HTML view of a comparison; the JUnit file and the terminal lines
-  are the review surface.
+  are the review surface. (Done in [ADR 0055](0055-search-reports.md):
+  `changes.html`.)

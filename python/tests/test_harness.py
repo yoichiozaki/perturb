@@ -8,7 +8,7 @@ from perturb import Fault, FaultContext, Injected, Port, Tool, attach
 from perturb.adapters.tools import wire_tools
 from perturb.exploration import VariedCall
 from perturb.harness import Search, slug
-from perturb.model import Experiment
+from perturb.model import V3, Experiment
 
 CHARGED = "A customer is charged at most once"
 RULE_IDS = json.loads(
@@ -180,7 +180,8 @@ def test_exploration_finds_a_lost_reply_and_its_finding_is_a_regression_test(
     before = Shop.closed
     found = asyncio.run(shop().explore("Charge order o-1", variant="retrying"))
     assert found.verdict == "violation"
-    assert [s.title for s in found.stages] == ["Every fault, alone and combined"]
+    assert found.exploration is not None
+    assert found.exploration.design.api_version == V3
     (group,) = found.groups
     assert group.operation == "charge"
     assert group.rules == (CHARGED,)
@@ -191,15 +192,19 @@ def test_exploration_finds_a_lost_reply_and_its_finding_is_a_regression_test(
     # The harness's mark of the answer is not one of the agent's steps.
     assert finding.steps[-1] == "notify called"
     # Every arm and the discovery closed their environment.
-    arms = sum(len(c.evidence) for s in found.stages for c in s.exploration.candidates)
+    arms = sum(len(c.evidence) for c in found.exploration.candidates)
     assert Shop.closed - before > arms
     found.write(tmp_path)
     path = tmp_path / f"finding-{finding.number}.json"
-    assert json.loads(path.read_text())["faults"][0]["kind"] == "response_loss"
-    assert (tmp_path / "stage-1" / "explore.json").exists()
+    saved = json.loads(path.read_text())
+    assert saved["apiVersion"] == V3
+    assert saved["faults"][0]["kind"] == "response_loss"
+    assert json.loads((tmp_path / "explore.json").read_bytes())["apiVersion"] == V3
     summary = found.summary()
     assert f"Reproduce: {path}" in summary
     assert "Violated rule: A customer is charged at most once" in summary
+    ran = len(found.exploration.candidates)
+    assert summary.endswith(f"Searched {ran} candidates of up to 2 faults; complete.")
     # The finding fails the retrying agent and passes one that does not retry.
     assert asyncio.run(shop().reproduce(path, "Charge order o-1")).verdict == (
         "violation"
@@ -207,94 +212,213 @@ def test_exploration_finds_a_lost_reply_and_its_finding_is_a_regression_test(
     asyncio.run(shop(retries=False).reproduce(path, "Charge order o-1")).assert_passed()
 
 
-def test_a_seam_is_tried_alone_and_left_out_when_tools_are_combined():
+def test_a_seam_is_tried_only_alone_while_the_tools_combine():
     found = asyncio.run(shop(retries=False, seam=True).explore("Charge order o-1"))
-    first, second = found.stages
-    assert first.title == "Every fault, alone"
-    assert second.title == "Tool faults, combined"
-    kinds = {f.kind for c in first.exploration.candidates for f in c.faults}
-    assert "garble" in kinds
-    combined = [c.faults for c in second.exploration.candidates]
-    assert all(f.operation != "model" for faults in combined for f in faults)
-    assert any(len(faults) == 2 for faults in combined)
+    e = found.exploration
+    assert e is not None and e.boundary is not None
+    assert e.boundary.alone == ("model",)
+    assert e.boundary.combined > 0
+    sets = [c.faults for c in e.candidates]
+    assert any(f.kind == "garble" for faults in sets for f in faults)
+    assert all(
+        len(faults) == 1
+        for faults in sets
+        if any(f.operation == "model" for f in faults)
+    )
+    assert any(len(faults) == 2 for faults in sets)
+    assert ", trying faults on model only alone; complete." in found.summary()
     found.assert_passed()
+
+
+def test_an_adapter_wraps_its_seam_in_every_arm_but_not_while_discovering():
+    # Wiring.faulted tells an adapter whether to wrap a seam: there is no
+    # session to fault with while Perturb discovers the agent.
+    seen = []
+
+    def build(env, wiring):
+        seen.append((wiring.discovering, wiring.faulted("lookup")))
+        return Clerk(wire_tools(wiring, toolbox(env)), False, None)
+
+    harness = attach(
+        build,
+        environment=Shop,
+        send=lambda clerk, prompt: clerk.run(prompt),
+        name="shop",
+        reads=["lookup"],
+    )
+    harness.goal("The order is charged", lambda env: len(env.charges) >= 1)
+    asyncio.run(harness.run("o-1", faults=[Fault("lookup", "fail")], trials=1))
+    assert seen[0] == (True, False)
+    assert len(seen) == 3 and set(seen[1:]) == {(False, True)}
 
 
 def test_a_budget_that_runs_out_leaves_the_search_incomplete():
     found = asyncio.run(shop(retries=False, seam=True).explore("o-1", budget=3))
-    assert len(found.stages) == 1
+    e = found.exploration
+    assert e is not None and e.boundary is not None
+    assert len(e.candidates) == 3
     assert found.verdict == "incomplete"
-    assert "the budget ran out" in found.summary()
+    pending = e.boundary.budget
+    assert pending > 1
+    assert (
+        f"; incomplete: the budget ran out with {pending} candidates pending."
+    ) in found.summary()
 
 
-def test_the_stages_share_the_budget():
-    full = asyncio.run(shop(retries=False, seam=True).explore("o-1"))
-    alone = len(full.stages[0].exploration.candidates)
-    assert len(full.stages[1].exploration.candidates) > 2
-    found = asyncio.run(shop(retries=False, seam=True).explore("o-1", budget=alone + 2))
-    assert [len(s.exploration.candidates) for s in found.stages] == [alone, 2]
-    assert found.verdict == "incomplete"
+def _cased(**options):
+    harness = shop(**options)
+    harness.case("charge", "Charge order o-1")
+    harness.case("again", "Charge order o-1 again")
+    return harness
 
 
-def test_a_fault_set_is_reported_once_across_stages():
-    found = asyncio.run(shop(seam=True).explore("o-1"))
-    # Both stages find the lost reply on their own; the search reports it once.
-    for stage in found.stages:
-        assert any(
-            c.verdict == "violation"
-            and [(f.kind, f.operation, f.invocation) for f in c.faults]
-            == [("response_loss", "charge", 1)]
-            for c in stage.exploration.candidates
-        )
-    triggers = [f.trigger for f in found.findings]
-    assert triggers.count("response_loss on charge #1") == 1
-    assert [f.number for f in found.findings] == list(range(1, len(triggers) + 1))
-
-
-def test_a_later_search_removes_the_stage_folders_it_lacks(tmp_path):
-    two = asyncio.run(shop(retries=False, seam=True).explore("o-1"))
-    one = asyncio.run(shop(retries=False, seam=True).explore("o-1", budget=3))
-    assert (len(two.stages), len(one.stages)) == (2, 1)
-    two.write(tmp_path)
-    assert (tmp_path / "stage-2" / "explore.json").exists()
-    # A stage folder that holds anything else is not this writer's to remove.
-    kept = tmp_path / "stage-3"
-    kept.mkdir()
-    (kept / "explore.json").write_bytes(
-        (tmp_path / "stage-2/explore.json").read_bytes()
+def test_each_case_is_one_search_with_its_own_budget_and_folder(tmp_path):
+    budgeted = asyncio.run(_cased().explore(budget=4))
+    assert list(budgeted.cases) == ["charge", "again"]
+    assert budgeted.exploration is None
+    for name, search in budgeted.cases.items():
+        assert search.case == name
+        assert search.exploration is not None
+        # Each case gets the whole budget, and its definition is named after it.
+        assert len(search.exploration.candidates) == 4
+        assert search.exploration.design.name == name
+        assert search.exploration.design.target == "shop"
+    assert budgeted.verdict == "incomplete"
+    assert budgeted.summary().startswith(
+        "Perturb explored 2 cases of shop (custom): incomplete.\n\n"
+        "Perturb found no finding in shop, case charge (custom).\n"
     )
-    (kept / "notes.txt").write_text("mine", encoding="utf-8")
-    one.write(tmp_path)
-    assert sorted(p.name for p in tmp_path.iterdir() if p.is_dir()) == [
-        "stage-1",
-        "stage-3",
+    found = asyncio.run(_cased().explore())
+    assert found.verdict == "violation"
+    assert found.findings == tuple(f for s in found.cases.values() for f in s.findings)
+    assert [f.number for f in found.cases["again"].findings][:1] == [1]
+    summary = found.summary()
+    assert "in shop, case again (custom)" in summary
+    assert "Reproduce: again/finding-1.json (call write())" in summary
+    found.write(tmp_path)
+    for name in found.cases:
+        assert (tmp_path / name / "explore.json").is_file()
+        written = json.loads((tmp_path / name / "explore.json").read_bytes())
+        assert written["name"] == name
+    assert not (tmp_path / "explore.json").exists()
+    assert f"Reproduce: {tmp_path / 'again' / 'finding-1.json'}" in found.summary()
+
+
+def test_a_case_stops_nothing_but_its_own_search():
+    harness = shop(retries=False)
+    harness.case("charge", "Charge order o-1")
+    found = asyncio.run(harness.explore())
+    assert found.verdict == "passed"
+    assert found.summary().startswith("Perturb explored 1 case of shop (custom)")
+    found.assert_passed()
+
+
+def _rejected(call):
+    """The message of the ValueError that ``call()`` raises; fails by
+    assertion when it raises none."""
+    try:
+        call()
+    except ValueError as error:
+        return str(error)
+    raise AssertionError("not refused")
+
+
+def test_cases_are_validated():
+    harness = shop()
+    assert "state a case" in _refused(harness.explore())
+    harness.case("charge", "o-1")
+    assert "Two cases are named 'charge'" in _rejected(
+        lambda: harness.case("charge", "o-2")
+    )
+    assert "label" in _rejected(lambda: harness.case("Charge it", "o-1"))
+    assert "needs a prompt" in _rejected(lambda: harness.case("empty", " "))
+    assert "share a folder" in _rejected(lambda: harness.case("Charge", "o-1"))
+    for name in ("aux", "COM1", "nul.txt", "refund."):
+        assert "cannot name a folder on Windows" in _rejected(
+            lambda name=name: harness.case(name, "o-1")
+        )
+    harness.case("auxiliary", "o-1")
+    assert list(harness.cases) == ["charge", "auxiliary"]
+
+
+def test_a_folder_of_cases_holds_no_evidence_of_its_own(tmp_path):
+    found = asyncio.run(_cased(retries=False).explore(budget=2))
+    (tmp_path / "explore.json").write_text("{}", encoding="utf-8")
+    assert "holds explore.json" in _rejected(lambda: found.write(tmp_path))
+    assert not (tmp_path / "charge").exists()
+    (tmp_path / "explore.json").unlink()
+    # Every case folder is claimed before any is written.
+    (tmp_path / "again").mkdir()
+    (tmp_path / "again" / "run.json").write_text("{}", encoding="utf-8")
+    assert "run.json" in _rejected(lambda: found.write(tmp_path))
+    assert not (tmp_path / "charge").exists()
+
+
+def test_a_tool_of_another_agent_is_shown_and_faulted_by_its_agent():
+    def build(env, wiring):
+        lookup, charge, notify = toolbox(env)
+        tools = wire_tools(wiring, [lookup, notify])
+        tools += wire_tools(wiring, [charge], agent="billing")
+        return Clerk(tools, retries=True)
+
+    harness = attach(
+        build,
+        environment=Shop,
+        send=lambda clerk, prompt: clerk.run(prompt),
+        name="shop",
+        reads=["lookup"],
+        commits={"charge": lambda env: len(env.charges)},
+    )
+    harness.invariant(CHARGED, lambda env: len(env.charges), at_most=1)
+    harness.goal("The order is charged", lambda env: len(env.charges) >= 1)
+    capabilities = asyncio.run(harness.capabilities())
+    assert "  charge  write  declared  commit probe  by billing" in str(capabilities)
+    assert "  lookup  read   declared\n" in str(capabilities)
+    found = asyncio.run(harness.explore("o-1"))
+    (group,) = found.groups
+    assert group.findings[0].trigger == "response_loss on charge #1 by billing"
+    assert "billing: charge committed" in group.findings[0].steps
+
+
+def test_a_tool_agent_must_be_a_label():
+    def build(env, wiring):
+        return Clerk(wire_tools(wiring, toolbox(env), agent="Billing desk"), False)
+
+    harness = attach(
+        build,
+        environment=Shop,
+        send=lambda clerk, prompt: clerk.run(prompt),
+        commits={"charge": lambda env: len(env.charges)},
+    )
+    assert "names the agent 'Billing desk'" in _refused(harness.capabilities())
+
+
+def test_the_manifest_labels_every_record(tmp_path):
+    harness = shop(manifest={"model": "scripted", "agent.commit": "abc123"})
+    found = asyncio.run(harness.explore("o-1", budget=2))
+    found.write(tmp_path / "search")
+    manifest = json.loads((tmp_path / "search" / "explore.json").read_bytes())[
+        "manifest"
     ]
-    assert sorted(p.name for p in kept.iterdir()) == ["explore.json", "notes.txt"]
+    assert (manifest.get("model"), manifest.get("agent.commit")) == (
+        "scripted",
+        "abc123",
+    )
+    assert any(key.startswith("perturb.") for key in manifest)
+    result = asyncio.run(harness.run("o-1", faults=[Fault("charge", "fail")]))
+    assert result.run.manifest.get("model") == "scripted"
+    assert "reserved" in _rejected(lambda: shop(manifest={"perturb.version": "0"}))
 
 
-def test_a_search_claims_every_stage_folder_before_writing(tmp_path):
-    two = asyncio.run(shop(retries=False, seam=True).explore("o-1"))
-    (tmp_path / "stage-2").mkdir()
-    (tmp_path / "stage-2" / "run.json").write_text("{}", encoding="utf-8")
-    with pytest.raises(ValueError, match="stage-2 holds run.json"):
-        two.write(tmp_path)
-    assert not (tmp_path / "stage-1").exists()
-
-
-def test_a_varied_call_is_counted_once_across_stages():
+def test_a_varied_call_is_counted_once():
     harness = shop(retries=False, seam=True)
     found = asyncio.run(harness.explore("o-1"))
+    assert found.exploration is not None
     calls = (
-        (VariedCall(0, "notify", "shop", 1, 1),),
-        (VariedCall(0, "notify", "shop", 1, 2), VariedCall(3, "notify", "shop", 1, 1)),
+        VariedCall(0, "notify", "shop", 1, 1),
+        VariedCall(3, "notify", "shop", 1, 2),
     )
-    search = Search(
-        harness,
-        [
-            replace(s, exploration=replace(s.exploration, varied=v))
-            for s, v in zip(found.stages, calls, strict=True)
-        ],
-    )
+    search = Search(harness, replace(found.exploration, varied=calls))
     assert "1 call that only some trials made were not explored." in search.summary()
 
 
@@ -388,9 +512,8 @@ def test_without_answers_an_agent_that_raises_is_judged_by_its_rules():
     )
     assert found.verdict == "passed"
     assert "Perturb found no finding" in found.summary()
-    assert all(
-        c.kind != "require" for s in found.stages for c in s.exploration.design.checks
-    )
+    assert found.exploration is not None
+    assert all(c.kind != "require" for c in found.exploration.design.checks)
 
 
 def test_a_failing_control_names_the_broken_rule_or_the_exception(tmp_path):
@@ -521,7 +644,10 @@ def test_a_finding_for_another_agent_or_goal_is_refused(tmp_path):
         asyncio.run(other.reproduce(path, "o-1"))
     goalless = shop()
     goalless.rules[:] = [r for r in goalless.rules if not r.goal]
-    with pytest.raises(ValueError, match="needs the host goal"):
+    with pytest.raises(
+        ValueError,
+        match="judges the-order-is-charged as at least 1 in every control, which no",
+    ):
         asyncio.run(goalless.reproduce(path, "o-1"))
 
 
@@ -580,7 +706,7 @@ _RULE = f"'{CHARGED}' (a-customer-is-charged-at-most-once)"
             lambda d: d["checks"].insert(
                 2, {"kind": "min", "metric": "refunds", "limit": 0}
             ),
-            "judges at least 0, which no rule of this harness states",
+            "judges refunds as at least 0, which no rule of this harness states",
         ),
         (
             lambda d: d["checks"].pop(),
@@ -599,7 +725,7 @@ def test_reproduce_refuses_a_definition_whose_rules_drifted(tmp_path, edit, mess
     _, document = _lost_reply(tmp_path)
     assert document["checks"] == [
         {"kind": "max", "metric": "a-customer-is-charged-at-most-once", "limit": 1},
-        {"kind": "evaluator", "name": "goal.the-order-is-charged"},
+        {"kind": "min", "metric": "the-order-is-charged", "limit": 1, "arm": "control"},
         {"kind": "require", "event": "answered"},
     ]
     edit(document)
@@ -649,6 +775,27 @@ def test_historical_replay_judges_the_checks_as_saved(tmp_path):
     )
     # The violation states the bound that judged it, not the harness's.
     assert f"broke: {CHARGED} (expected at most 0, actual 1)" in failed.summary()
+
+
+def test_a_v1_finding_reproduces_only_as_saved(tmp_path):
+    # Before #72 a finding was perturb.dev/v1 and its goal the host's
+    # evaluator; the goal is now a check of the controls, so the old file is a
+    # drift unless it is judged as saved, by the goal's evaluator.
+    _, document = _lost_reply(tmp_path)
+    document["apiVersion"] = "perturb.dev/v1"
+    document["checks"][1] = {"kind": "evaluator", "name": "goal.the-order-is-charged"}
+    path = _saved(tmp_path, document, "v1.json")
+    assert (
+        "judges the goal 'The order is charged' (the-order-is-charged) as a goal, "
+        "but this harness judges it as at least 1 in every control"
+    ) in _refused(shop().reproduce(path, "Charge order o-1"))
+    old = asyncio.run(shop().reproduce(path, "Charge order o-1", historical=True))
+    assert old.verdict == "violation"
+    assert old.run.design.api_version == "perturb.dev/v1"
+    fixed = shop(retries=False)
+    asyncio.run(
+        fixed.reproduce(path, "Charge order o-1", historical=True)
+    ).assert_passed()
 
 
 def test_a_finding_file_is_read_as_a_definition(tmp_path):

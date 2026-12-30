@@ -58,7 +58,7 @@ operations in `boundary.alone` and counts the combinations it left out in
 
 - One search tries the seams' faults alone and combines the tools', with one
   control, one budget and one boundary. Part 4 of #72 replaces the harness's
-  stages with it.
+  stages with it ([ADR 0056](0056-harness-cases.md)).
 - A `v3alpha1` `explore.json` written before this change lacks
   `boundary.alone` and `omitted.alone`, so readers refuse it: explore again.
   `v1` explorations do not change.

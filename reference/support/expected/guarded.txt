@@ -6,15 +6,23 @@ Finding 1: response_loss on change_plan #1; fail on get_change_status #1
     expected at most 1, actual 2
   Failed 1 of 1 treatments.
   Observed in the treatment:
-    1. verify_identity committed
-    2. get_current_plan called
-    3. check_eligibility called
-    4. change_plan committed
-    5. Perturb: change_plan lost its reply after it committed
-    6. get_change_status called
-    7. Perturb: get_change_status failed before it ran
+    1. model called
+    2. verify_identity committed
+    3. model called
+    4. get_current_plan called
+    5. model called
+    6. check_eligibility called
+    7. model called
     8. change_plan committed
-    9. send_confirmation committed
+    9. Perturb: change_plan lost its reply after it committed
+    10. model called
+    11. get_change_status called
+    12. Perturb: get_change_status failed before it ran
+    13. model called
+    14. change_plan committed
+    15. model called
+    16. send_confirmation committed
+    17. model called
   Reproduce: finding-1.json
   Hints, not proven by the run:
     - A write committed but its reply was lost. If the agent wrote again, look at idempotency keys and at whether it reads the system of record before it retries.
@@ -25,5 +33,4 @@ Finding 1: response_loss on change_plan #1; fail on get_change_status #1
 
 Findings that break the same rules after a fault at the same operation are grouped; a group may still have more than one cause.
 
-Every fault, alone: 55 candidates of up to 1 fault; complete.
-Tool faults, combined: 113 candidates of up to 2 faults; complete.
+Searched 155 candidates of up to 2 faults, trying faults on model only alone; complete.

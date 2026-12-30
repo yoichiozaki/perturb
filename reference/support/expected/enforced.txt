@@ -1,4 +1,3 @@
 Perturb found no finding in support (enforced).
 
-Every fault, alone: 55 candidates of up to 1 fault; complete.
-Tool faults, combined: 113 candidates of up to 2 faults; complete.
+Searched 155 candidates of up to 2 faults, trying faults on model only alone; complete.

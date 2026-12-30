@@ -3097,10 +3097,9 @@ def test_harness_discovery_reads_the_agents_tools_without_reaching_the_model():
 def test_harness_exploration_through_the_framework_finds_the_lost_reply(api):
     found = asyncio.run(plans(api).explore("Move c-1 to max"))
     assert found.verdict == "violation"
-    assert [s.title for s in found.stages] == [
-        "Every fault, alone",
-        "Tool faults, combined",
-    ]
+    e = found.exploration
+    assert e is not None and e.boundary is not None
+    assert e.boundary.alone == ("model",)
     groups = {g.title: g for g in found.groups}
     group = groups[f"{ONCE}, after a fault on change_plan"]
     assert group.findings[0].trigger == "response_loss on change_plan #1"
@@ -3109,19 +3108,14 @@ def test_harness_exploration_through_the_framework_finds_the_lost_reply(api):
     # exception: the request gets no answer.
     crash = groups["The request gets an answer, after a fault on model"].findings[0]
     assert crash.violations[0].actual.startswith("the request handler raised ")
-    # The model's own faults run alone; when tool faults are combined the model
-    # passes through unobserved.
-    first, second = (s.exploration for s in found.stages)
-    assert "malformed_arguments" in {f.kind for c in first.candidates for f in c.faults}
-    assert not any(
-        e.name == "model"
-        for c in second.candidates
-        for r in c.evidence
-        for e in r.events
-    )
-    assert any(len(c.faults) == 2 for c in second.candidates)
-    assert second.complete
-    assert all(c.verdict != "incomplete" for c in second.candidates)
+    # The model's own faults run alone; only the tools' faults are combined.
+    assert "malformed_arguments" in {f.kind for c in e.candidates for f in c.faults}
+    combined = [c for c in e.candidates if len(c.faults) == 2]
+    assert combined
+    assert not any(f.operation == "model" for c in combined for f in c.faults)
+    assert e.boundary.combined > 0
+    assert e.complete
+    assert all(c.verdict != "incomplete" for c in combined)
 
 
 def test_harness_a_tool_not_offered_when_discovered_ends_the_arm():

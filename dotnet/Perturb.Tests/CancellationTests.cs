@@ -12,6 +12,15 @@ public sealed class CancellationTests
 {
     private static readonly JsonNode Vectors = Load();
 
+    // A gather hands each member its turn through the thread pool while a request bound runs in real time; a pool
+    // starved at the start of a parallel mutation baseline delayed a turn past the bound, and the arm was Not
+    // Exercised. Threads up to this floor start at once instead of at the pool's injection rate.
+    static CancellationTests()
+    {
+        ThreadPool.GetMinThreads(out int workers, out int completion);
+        ThreadPool.SetMinThreads(Math.Max(workers, 64), completion);
+    }
+
     private static JsonNode Load()
     {
         var dir = new DirectoryInfo(AppContext.BaseDirectory);

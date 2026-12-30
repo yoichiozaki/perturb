@@ -25,12 +25,13 @@ public sealed class HarnessTests
     internal delegate Task<object?> ToolFunction(IReadOnlyDictionary<string, object?> arguments,
         CancellationToken cancellationToken);
 
-    private static Dictionary<string, ToolFunction> Toolbox(Shop shop, Wiring<Shop> wiring)
+    private static Dictionary<string, ToolFunction> Toolbox(Shop shop, Wiring<Shop> wiring, string? billing = null)
     {
         var tools = new Dictionary<string, ToolFunction>(StringComparer.Ordinal);
         void Add(string name, string description, Func<IReadOnlyDictionary<string, object?>, object?> body)
         {
-            var wired = wiring.Tool(name, (arguments, _) => Task.FromResult(body(arguments)), description);
+            var wired = wiring.Tool(name, (arguments, _) => Task.FromResult(body(arguments)), description,
+                name == "charge" ? billing : null);
             tools[name] = (arguments, token) => wired(arguments, token);
         }
         Add("lookup", "Read an order.", _ => "open");
@@ -175,7 +176,8 @@ public sealed class HarnessTests
 
     private static Harness<Shop, Clerk> Build(bool retries = true, bool seam = false, bool brittle = false,
         IReadOnlyCollection<string>? calls = null, string name = "shop", bool goal = true, bool grouped = false,
-        bool crashing = false, bool answers = true, bool boolean = false)
+        bool crashing = false, bool answers = true, bool boolean = false,
+        IReadOnlyDictionary<string, string>? manifest = null, string? billing = null)
     {
         Clerk Agent(Shop env, Wiring<Shop> wiring)
         {
@@ -192,7 +194,7 @@ public sealed class HarnessTests
                     think = () => port.CallAsync("model", _ => Task.FromResult("ok"), wiring.Agent, offers: Garble);
                 }
             }
-            var tools = Toolbox(env, wiring);
+            var tools = Toolbox(env, wiring, billing);
             return brittle ? new Brittle(tools, retries, think)
                 : grouped ? new Grouped(tools, retries, think)
                 : crashing ? new Crashing(tools, retries, think) : new Clerk(tools, retries, think);
@@ -205,6 +207,7 @@ public sealed class HarnessTests
             Commits = Probe,
             Calls = calls ?? [],
             Answers = answers,
+            Manifest = manifest,
         });
         if (boolean) harness.Invariant(Charged, env => env.Charges.Count <= 1);
         else harness.Invariant(Charged, env => env.Charges.Count, atMost: 1);
@@ -313,7 +316,8 @@ public sealed class HarnessTests
         int before = Volatile.Read(ref Shop.Closed);
         var found = await Build().ExploreAsync("Charge order o-1", variant: "retrying");
         Assert.Equal("violation", found.Verdict);
-        Assert.Equal(["Every fault, alone and combined"], found.Stages.Select(s => s.Title));
+        var e = found.Exploration!;
+        Assert.Equal(Experiment.V3, e.Design.ApiVersion);
         var group = Assert.Single(found.Groups);
         Assert.Equal("charge", group.Operation);
         Assert.Equal([Charged], group.Rules);
@@ -324,18 +328,22 @@ public sealed class HarnessTests
         // The harness's own mark of an answer is not one of the agent's steps.
         Assert.Equal("notify called", finding.Steps[^1]);
         // Every arm and the discovery closed their environment.
-        int arms = found.Stages.Sum(s => s.Exploration.Candidates.Sum(c => c.Evidence.Count));
+        int arms = e.Candidates.Sum(c => c.Evidence.Count);
         Assert.True(Volatile.Read(ref Shop.Closed) - before > arms);
         string folder = Folder();
         try
         {
             found.Write(folder);
             string path = Path.Combine(folder, $"finding-{finding.Number}.json");
-            Assert.Equal("response_loss", (string?)JsonNode.Parse(File.ReadAllText(path))!["faults"]![0]!["kind"]);
-            Assert.True(File.Exists(Path.Combine(folder, "stage-1", "explore.json")));
+            var saved = JsonNode.Parse(File.ReadAllText(path))!;
+            Assert.Equal(Experiment.V3, (string?)saved["apiVersion"]);
+            Assert.Equal("response_loss", (string?)saved["faults"]![0]!["kind"]);
+            Assert.Equal(Experiment.V3,
+                (string?)JsonNode.Parse(File.ReadAllBytes(Path.Combine(folder, "explore.json")))!["apiVersion"]);
             string summary = found.Summary();
             Assert.Contains($"Reproduce: {path}", summary);
             Assert.Contains("Violated rule: A customer is charged at most once", summary);
+            Assert.EndsWith($"Searched {e.Candidates.Count} candidates of up to 2 faults; complete.", summary);
             // The finding fails the retrying agent and passes one that does not retry.
             Assert.Equal("violation", (await Build().ReproduceAsync(path, "Charge order o-1")).Verdict);
             (await Build(retries: false).ReproduceAsync(path, "Charge order o-1")).AssertPassed();
@@ -347,61 +355,93 @@ public sealed class HarnessTests
     }
 
     [Fact]
-    public async Task ASeamIsTriedAloneAndLeftOutWhenToolsAreCombined()
+    public async Task ASeamIsTriedOnlyAloneWhileTheToolsCombine()
     {
         var found = await Build(retries: false, seam: true).ExploreAsync("Charge order o-1");
-        Assert.Equal(2, found.Stages.Count);
-        var (first, second) = (found.Stages[0], found.Stages[1]);
-        Assert.Equal("Every fault, alone", first.Title);
-        Assert.Equal("Tool faults, combined", second.Title);
-        Assert.Contains("garble", first.Exploration.Candidates.SelectMany(c => c.Faults).Select(f => f.Kind));
-        var combined = second.Exploration.Candidates.Select(c => c.Faults).ToArray();
-        Assert.All(combined.SelectMany(f => f), f => Assert.NotEqual("model", f.Operation));
-        Assert.Contains(combined, faults => faults.Count == 2);
+        var e = found.Exploration!;
+        Assert.Equal(["model"], e.Boundary!.Alone);
+        Assert.True(e.Boundary.Combined > 0);
+        var sets = e.Candidates.Select(c => c.Faults).ToArray();
+        Assert.Contains("garble", sets.SelectMany(f => f).Select(f => f.Kind));
+        Assert.All(sets.Where(faults => faults.Any(f => f.Operation == "model")), faults => Assert.Single(faults));
+        Assert.Contains(sets, faults => faults.Count == 2);
+        Assert.Contains(", trying faults on model only alone; complete.", found.Summary());
         found.AssertPassed();
+    }
+
+    [Fact]
+    public async Task AnAdapterWrapsItsSeamInEveryArmButNotWhileDiscovering()
+    {
+        // Wiring.Faulted tells an adapter whether to wrap a seam: there is no trial to fault with while Perturb
+        // discovers the agent.
+        var seen = new List<(bool Discovering, bool Faulted)>();
+        var harness = Harness.Attach<Shop, Clerk>((env, wiring) =>
+        {
+            seen.Add((wiring.Discovering, wiring.Faulted("lookup")));
+            return new Clerk(Toolbox(env, wiring), false, null);
+        }, () => new Shop(), Send, new HarnessOptions<Shop> { Name = "shop", Reads = ["lookup"] });
+        harness.Goal("The order is charged", env => env.Charges.Count >= 1);
+        await harness.RunAsync("o-1", [new Fault("lookup", "fail")], trials: 1);
+        Assert.Equal((true, false), seen[0]);
+        Assert.Equal([(false, true), (false, true)], seen.Skip(1));
     }
 
     [Fact]
     public async Task ABudgetThatRunsOutLeavesTheSearchIncomplete()
     {
         var found = await Build(retries: false, seam: true).ExploreAsync("o-1", budget: 3);
-        Assert.Single(found.Stages);
+        var e = found.Exploration!;
+        Assert.Equal(3, e.Candidates.Count);
         Assert.Equal("incomplete", found.Verdict);
-        Assert.Contains("the budget ran out", found.Summary());
+        int pending = e.Boundary!.Budget;
+        Assert.True(pending > 1);
+        Assert.Contains($"; incomplete: the budget ran out with {pending} candidates pending.", found.Summary());
+    }
+
+    private static Harness<Shop, Clerk> Cased(bool retries = true)
+    {
+        var harness = Build(retries);
+        harness.Case("charge", "Charge order o-1");
+        harness.Case("again", "Charge order o-1 again");
+        return harness;
     }
 
     [Fact]
-    public async Task TheStagesShareTheBudget()
+    public async Task EachCaseIsOneSearchWithItsOwnBudgetAndFolder()
     {
-        var full = await Build(retries: false, seam: true).ExploreAsync("o-1");
-        int alone = full.Stages[0].Exploration.Candidates.Count;
-        Assert.True(full.Stages[1].Exploration.Candidates.Count > 2);
-        var found = await Build(retries: false, seam: true).ExploreAsync("o-1", budget: alone + 2);
-        Assert.Equal([alone, 2], found.Stages.Select(s => s.Exploration.Candidates.Count));
-        Assert.Equal("incomplete", found.Verdict);
-    }
-
-    [Fact]
-    public async Task ALaterSearchRemovesTheStageFoldersItLacks()
-    {
-        var two = await Build(retries: false, seam: true).ExploreAsync("o-1");
-        var one = await Build(retries: false, seam: true).ExploreAsync("o-1", budget: 3);
-        Assert.Equal((2, 1), (two.Stages.Count, one.Stages.Count));
+        var budgeted = await Cased().ExploreAsync(budget: 4);
+        Assert.Equal(["charge", "again"], budgeted.Cases.Keys);
+        Assert.Null(budgeted.Exploration);
+        foreach (var (name, search) in budgeted.Cases)
+        {
+            Assert.Equal(name, search.Case);
+            // Each case gets the whole budget, and its definition is named after it.
+            Assert.Equal(4, search.Exploration!.Candidates.Count);
+            Assert.Equal(name, search.Exploration.Design.Name);
+            Assert.Equal("shop", search.Exploration.Design.Target);
+        }
+        Assert.Equal("incomplete", budgeted.Verdict);
+        Assert.StartsWith("Perturb explored 2 cases of shop (custom): incomplete.\n\n" +
+            "Perturb found no finding in shop, case charge (custom).\n", budgeted.Summary());
+        var found = await Cased().ExploreAsync();
+        Assert.Equal("violation", found.Verdict);
+        Assert.Equal(found.Cases.Values.SelectMany(s => s.Findings), found.Findings);
+        Assert.Equal(1, found.Cases["again"].Findings[0].Number);
+        string summary = found.Summary();
+        Assert.Contains("in shop, case again (custom)", summary);
+        Assert.Contains("Reproduce: again/finding-1.json (call Write())", summary);
         string folder = Folder();
         try
         {
-            two.Write(folder);
-            Assert.True(File.Exists(Path.Combine(folder, "stage-2", "explore.json")));
-            // A stage folder that holds anything else is not this writer's to remove.
-            string kept = Path.Combine(folder, "stage-3");
-            Directory.CreateDirectory(kept);
-            File.Copy(Path.Combine(folder, "stage-2", "explore.json"), Path.Combine(kept, "explore.json"));
-            File.WriteAllText(Path.Combine(kept, "notes.txt"), "mine");
-            one.Write(folder);
-            Assert.Equal(["stage-1", "stage-3"],
-                Directory.GetDirectories(folder).Select(Path.GetFileName).Order(StringComparer.Ordinal));
-            Assert.Equal(["explore.json", "notes.txt"],
-                Directory.GetFiles(kept).Select(Path.GetFileName).Order(StringComparer.Ordinal));
+            found.Write(folder);
+            foreach (var name in found.Cases.Keys)
+            {
+                Assert.True(File.Exists(Path.Combine(folder, name, "explore.json")));
+                Assert.Equal(name, (string?)JsonNode.Parse(
+                    File.ReadAllBytes(Path.Combine(folder, name, "explore.json")))!["name"]);
+            }
+            Assert.False(File.Exists(Path.Combine(folder, "explore.json")));
+            Assert.Contains($"Reproduce: {Path.Combine(folder, "again", "finding-1.json")}", found.Summary());
         }
         finally
         {
@@ -410,17 +450,51 @@ public sealed class HarnessTests
     }
 
     [Fact]
-    public async Task ASearchClaimsEveryStageFolderBeforeWriting()
+    public async Task ACaseStopsNothingButItsOwnSearch()
     {
-        var two = await Build(retries: false, seam: true).ExploreAsync("o-1");
+        var harness = Build(retries: false);
+        harness.Case("charge", "Charge order o-1");
+        var found = await harness.ExploreAsync();
+        Assert.Equal("passed", found.Verdict);
+        Assert.StartsWith("Perturb explored 1 case of shop (custom)", found.Summary());
+        found.AssertPassed();
+    }
+
+    [Fact]
+    public async Task CasesAreValidated()
+    {
+        var harness = Build();
+        Assert.Contains("state a case", (await Assert.ThrowsAsync<InvalidOperationException>(() =>
+            harness.ExploreAsync())).Message);
+        harness.Case("charge", "o-1");
+        string Refused(string name, string prompt = "o-1") =>
+            Assert.Throws<ArgumentException>(() => harness.Case(name, prompt)).Message;
+        Assert.Contains("Two cases are named 'charge'", Refused("charge", "o-2"));
+        Assert.Contains("label", Refused("Charge it"));
+        Assert.Contains("needs a prompt", Refused("empty", " "));
+        Assert.Contains("share a folder", Refused("Charge"));
+        foreach (var name in new[] { "aux", "COM1", "nul.txt", "refund." })
+            Assert.Contains("cannot name a folder on Windows", Refused(name));
+        harness.Case("auxiliary", "o-1");
+        Assert.Equal(["charge", "auxiliary"], harness.Cases.Keys);
+    }
+
+    [Fact]
+    public async Task AFolderOfCasesHoldsNoEvidenceOfItsOwn()
+    {
+        var found = await Cased(retries: false).ExploreAsync(budget: 2);
         string folder = Folder();
         try
         {
-            Directory.CreateDirectory(Path.Combine(folder, "stage-2"));
-            File.WriteAllText(Path.Combine(folder, "stage-2", "run.json"), "{}");
-            var error = Assert.Throws<ArgumentException>(() => two.Write(folder));
-            Assert.Contains("stage-2 holds run.json", error.Message);
-            Assert.False(Directory.Exists(Path.Combine(folder, "stage-1")));
+            File.WriteAllText(Path.Combine(folder, "explore.json"), "{}");
+            Assert.Contains("holds explore.json", Assert.Throws<ArgumentException>(() => found.Write(folder)).Message);
+            Assert.False(Directory.Exists(Path.Combine(folder, "charge")));
+            File.Delete(Path.Combine(folder, "explore.json"));
+            // Every case folder is claimed before any is written.
+            Directory.CreateDirectory(Path.Combine(folder, "again"));
+            File.WriteAllText(Path.Combine(folder, "again", "run.json"), "{}");
+            Assert.Contains("run.json", Assert.Throws<ArgumentException>(() => found.Write(folder)).Message);
+            Assert.False(Directory.Exists(Path.Combine(folder, "charge")));
         }
         finally
         {
@@ -429,36 +503,68 @@ public sealed class HarnessTests
     }
 
     [Fact]
-    public async Task AVariedCallIsCountedOnceAcrossStages()
+    public async Task AToolOfAnotherAgentIsShownAndFaultedByItsAgent()
+    {
+        var harness = Build(billing: "billing");
+        var capabilities = await harness.CapabilitiesAsync();
+        Assert.Contains("  charge  write  declared  commit probe  by billing", capabilities.ToString());
+        Assert.Contains("  lookup  read   declared\n", capabilities.ToString());
+        var found = await harness.ExploreAsync("o-1");
+        var group = Assert.Single(found.Groups);
+        Assert.Equal("response_loss on charge #1 by billing", group.Findings[0].Trigger);
+        Assert.Contains("billing: charge committed", group.Findings[0].Steps);
+    }
+
+    [Fact]
+    public async Task AToolAgentMustBeALabel()
+    {
+        var error = await Assert.ThrowsAsync<ArgumentException>(() =>
+            Build(billing: "Billing desk").CapabilitiesAsync());
+        Assert.Contains("names the agent 'Billing desk'", error.Message);
+    }
+
+    [Fact]
+    public async Task TheManifestLabelsEveryRecord()
+    {
+        var harness = Build(manifest: new Dictionary<string, string>
+        {
+            ["model"] = "scripted",
+            ["agent.commit"] = "abc123",
+        });
+        var found = await harness.ExploreAsync("o-1", budget: 2);
+        string folder = Folder();
+        try
+        {
+            found.Write(folder);
+            var manifest = JsonNode.Parse(File.ReadAllBytes(Path.Combine(folder, "explore.json")))!["manifest"]!;
+            Assert.Equal(("scripted", "abc123"), ((string?)manifest["model"], (string?)manifest["agent.commit"]));
+            Assert.Contains(manifest.AsObject(), p => p.Key.StartsWith("perturb.", StringComparison.Ordinal));
+        }
+        finally
+        {
+            Directory.Delete(folder, recursive: true);
+        }
+        var result = await harness.RunAsync("o-1", [new Fault("charge", "fail")]);
+        Assert.Equal("scripted", result.Run.Manifest.GetValueOrDefault("model"));
+        Assert.Contains("reserved", Assert.Throws<ArgumentException>(() =>
+            Build(manifest: new Dictionary<string, string> { ["perturb.version"] = "0" })).Message);
+    }
+
+    [Fact]
+    public async Task AVariedCallIsCountedOnce()
     {
         var found = await Build(retries: false, seam: true).ExploreAsync("o-1");
-        IReadOnlyList<VariedCall>[] calls =
-        [
-            [new VariedCall(0, "notify", "shop", 1, 1)],
-            [new VariedCall(0, "notify", "shop", 1, 2), new VariedCall(3, "notify", "shop", 1, 1)],
-        ];
-        var stages = found.Stages.Select((s, i) => s with { Exploration = s.Exploration with { Varied = calls[i] } })
-            .ToList();
-        // Only the harness builds a search, so the test builds one from changed stages through its constructor.
+        var e = found.Exploration! with
+        {
+            Varied = [new VariedCall(0, "notify", "shop", 1, 1), new VariedCall(3, "notify", "shop", 1, 2)],
+        };
+        // Only the harness builds a search, so the test builds one from a changed exploration through its constructor.
         const BindingFlags Hidden = BindingFlags.NonPublic | BindingFlags.Instance;
         object? Field(string name) => typeof(Search).GetField(name, Hidden)!.GetValue(found);
-        var search = (Search)typeof(Search).GetConstructors(Hidden).Single()
-            .Invoke([Field("name"), Field("rules"), stages, null]);
+        var search = (Search)typeof(Search).GetConstructors(Hidden)
+            .Single(c => c.GetParameters()[2].ParameterType == typeof(Exploration))
+            .Invoke([Field("name"), Field("rules"), e, null]);
         Assert.Contains("1 call that only some trials made were not explored.", search.Summary());
-    }
-
-    [Fact]
-    public async Task AFaultSetIsReportedOnceAcrossStages()
-    {
-        var found = await Build(seam: true).ExploreAsync("o-1");
-        // Both stages find the lost reply on their own; the search reports it once.
-        foreach (var stage in found.Stages)
-            Assert.Contains(stage.Exploration.Candidates, c => c.Verdict == "violation"
-                && c.Faults.Select(f => (f.Kind, f.Operation, f.Invocation)).SequenceEqual(
-                    [("response_loss", "charge", (int?)1)]));
-        var triggers = found.Findings.Select(f => f.Trigger).ToArray();
-        Assert.Single(triggers, t => t == "response_loss on charge #1");
-        Assert.Equal(Enumerable.Range(1, triggers.Length), found.Findings.Select(f => f.Number));
     }
 
     [Theory]
@@ -559,7 +665,7 @@ public sealed class HarnessTests
         var found = await Build(retries: false, crashing: true, answers: false).ExploreAsync("o-1");
         Assert.Equal("passed", found.Verdict);
         Assert.Contains("Perturb found no finding", found.Summary());
-        Assert.All(found.Stages.SelectMany(s => s.Exploration.Design.Checks), c => Assert.NotEqual("require", c.Kind));
+        Assert.All(found.Exploration!.Design.Checks, c => Assert.NotEqual("require", c.Kind));
     }
 
     [Fact]
@@ -670,7 +776,7 @@ public sealed class HarnessTests
             Assert.Contains("tests 'shop'", other.Message);
             var goalless = await Assert.ThrowsAsync<ArgumentException>(() =>
                 Build(goal: false).ReproduceAsync(path, "o-1"));
-            Assert.Contains("needs the host goal", goalless.Message);
+            Assert.Contains("judges the-order-is-charged as at least 1 in every control, which no", goalless.Message);
         }
         finally
         {
@@ -700,7 +806,7 @@ public sealed class HarnessTests
     {
         { "weaker-bound", $"judges the rule {ChargedRule} as at most 2, but this harness judges it as at most 1" },
         { "omitted-goal", "does not judge the goal 'The order is charged' (the-order-is-charged)" },
-        { "unknown-rule", "judges at least 0, which no rule of this harness states" },
+        { "unknown-rule", "judges refunds as at least 0, which no rule of this harness states" },
         { "no-answer", "does not require an answer, but this harness does" },
         { "two-answers", "requires an answer more than once" },
     };
@@ -717,7 +823,8 @@ public sealed class HarnessTests
             var (_, document) = await LostReplyAsync(folder);
             var checks = document["checks"]!.AsArray();
             Assert.Equal("""[{"kind":"max","metric":"a-customer-is-charged-at-most-once","limit":1},""" +
-                """{"kind":"evaluator","name":"goal.the-order-is-charged"},{"kind":"require","event":"answered"}]""",
+                """{"kind":"min","metric":"the-order-is-charged","limit":1,"arm":"control"},""" +
+                """{"kind":"require","event":"answered"}]""",
                 checks.ToJsonString());
             switch (edit)
             {
@@ -786,6 +893,33 @@ public sealed class HarnessTests
             var failed = await Build().ReproduceAsync(stricter, "Charge order o-1", historical: true);
             // The violation states the bound that judged it, not the harness's.
             Assert.Contains($"broke: {Charged} (expected at most 0, actual 1)", failed.Summary());
+        }
+        finally
+        {
+            Directory.Delete(folder, recursive: true);
+        }
+    }
+
+    [Fact]
+    public async Task AV1FindingReproducesOnlyAsSaved()
+    {
+        // Before #72 a finding was perturb.dev/v1 and its goal the host's evaluator; the goal is now a check of the
+        // controls, so the old file is a drift unless it is judged as saved, by the goal's evaluator.
+        string folder = Folder();
+        try
+        {
+            var (_, document) = await LostReplyAsync(folder);
+            document["apiVersion"] = "perturb.dev/v1";
+            document["checks"]![1] = new JsonObject { ["kind"] = "evaluator", ["name"] = "goal.the-order-is-charged" };
+            string path = Saved(folder, document, "v1.json");
+            var refused = await Assert.ThrowsAsync<ArgumentException>(() =>
+                Build().ReproduceAsync(path, "Charge order o-1"));
+            Assert.Contains("judges the goal 'The order is charged' (the-order-is-charged) as a goal, but this " +
+                "harness judges it as at least 1 in every control", refused.Message);
+            var old = await Build().ReproduceAsync(path, "Charge order o-1", historical: true);
+            Assert.Equal("violation", old.Verdict);
+            Assert.Equal("perturb.dev/v1", old.Design.ApiVersion);
+            (await Build(retries: false).ReproduceAsync(path, "Charge order o-1", historical: true)).AssertPassed();
         }
         finally
         {
