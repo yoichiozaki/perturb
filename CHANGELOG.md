@@ -129,6 +129,7 @@
 - The unpaired Newcombe interval of a comparison could differ in its last digits between platforms. Python squared with `** 2` and .NET with `Math.Pow`, and on Windows both call the C runtime's `pow`, which is not correctly rounded for about 0.055% of the squares; the cancellation in the interval moved a limit by up to 16 units in the last place. That stayed within the contract's 1e-12, so no verdict changed, but `comparison.json` was not the same bytes on every platform. Both SDKs, and the TypeScript engine, now square by multiplying, which IEEE 754 rounds correctly everywhere; a test in each holds the two cases found ([ADR 0038](docs/adr/0038-typescript-engine.md#slice-6a-init-compare-and-pool)). Comparing the TypeScript pools with Python's found it.
 - The TypeScript engine counted a timed record's distinct treatment patterns without each event's virtual time, which Python and .NET include, so `distinct` could be lower and a Wilson interval left out. It now includes the time.
 - The .NET mutation gate failed every shard on its baseline after the Newcombe test gained two theory rows: it expects a hand-counted number of oracle tests (876), and the run found 878. The count now includes the two rows.
+- The cancellation vectors bounded a request at 50 ms of real time, measured from before the port records the call, so a loaded runner could cancel the request before its faults applied and report `Not Exercised` (once, in a C# mutation baseline). The bound is now 300 ms, and the deferral case's other member waits 2,000 ms.
 
 ### Planned
 

@@ -17,7 +17,7 @@
         "checks": [{"kind": "max", "metric": "errors", "limit": 2}]
       },
       "kinds": [],
-      "steps": [{"call": "x", "bound": 50}, {"call": "x"}],
+      "steps": [{"call": "x", "bound": 300}, {"call": "x"}],
       "rows": ["Passed", "Infrastructure Error"],
       "events": ["call x", "inject delay applied"],
       "forged": {"outcome": "Not Exercised", "issues": ["miss-2"], "metrics": {"errors": 2}}
@@ -38,7 +38,7 @@
         "checks": [{"kind": "max", "metric": "errors", "limit": 2}]
       },
       "kinds": [],
-      "steps": [{"call": "x", "bound": 50}, {"call": "x"}],
+      "steps": [{"call": "x", "bound": 300}, {"call": "x"}],
       "rows": ["Passed", "Infrastructure Error"],
       "events": ["call x", "inject delay"],
       "forged": {"outcome": "Not Exercised", "issues": ["miss-2"], "metrics": {"errors": 2}}
@@ -56,7 +56,7 @@
         "checks": [{"kind": "max", "metric": "errors", "limit": 2}]
       },
       "kinds": ["hang"],
-      "steps": [{"call": "x", "bound": 50}, {"call": "x"}],
+      "steps": [{"call": "x", "bound": 300}, {"call": "x"}],
       "rows": ["Passed", "Infrastructure Error"],
       "events": ["call x", "inject hang unknown"],
       "forged": {"outcome": "Passed", "issues": [], "metrics": {"errors": 1}}
@@ -73,12 +73,12 @@
         "faults": [
           {"operation": "x", "kind": "defer", "invocation": 1},
           {"operation": "x", "kind": "fail", "invocation": 1},
-          {"operation": "y", "kind": "delay", "ms": 1000, "invocation": 1}
+          {"operation": "y", "kind": "delay", "ms": 2000, "invocation": 1}
         ],
         "checks": [{"kind": "max", "metric": "errors", "limit": 2}]
       },
       "kinds": [],
-      "steps": [{"gather": [{"call": "x", "bound": 50}, {"call": "y"}]}],
+      "steps": [{"gather": [{"call": "x", "bound": 300}, {"call": "y"}]}],
       "rows": ["Passed", "Infrastructure Error"],
       "events": ["call x", "inject defer applied", "inject fail applied", "call y", "inject delay applied"]
     },
@@ -95,7 +95,7 @@
         "checks": [{"kind": "max", "metric": "errors", "limit": 2}]
       },
       "kinds": [],
-      "steps": [{"call": "x", "bound": 50}, {"call": "x"}],
+      "steps": [{"call": "x", "bound": 300}, {"call": "x"}],
       "rows": ["Passed", "Passed"],
       "events": ["call x", "inject delay applied", "call x"],
       "forged": {"outcome": "Passed", "issues": [], "metrics": {"errors": 1}, "events": 1}
