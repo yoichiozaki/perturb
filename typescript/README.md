@@ -704,8 +704,8 @@ TypeScript files to be the same bytes apart from a run's manifest, and
 `python conformance/mutations.py --part typescript` checks that the suite
 catches every wrong rule that file lists for it (`TYPESCRIPT`), an adapter's
 on its own suite. The CI runs the first
-in its `compare` job and the second as two jobs, `mutations-typescript-1` and
-`-2`. Its `checks` job packs the package with `npm pack`, and
+in its `compare` job and the second as three jobs, `mutations-typescript-1` to
+`-3`. Its `checks` job packs the package with `npm pack`, and
 `python conformance/install.py --runtime typescript` installs that tarball
 into an empty project without the network and runs the command line, the
 entry points and the example above there.

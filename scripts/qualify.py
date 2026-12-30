@@ -75,9 +75,13 @@ WHEEL = [PY, "-m", "build", "--wheel", "--no-isolation", "--outdir", "dist", "py
 # The agent hosts run in HOST_SHARDS jobs; after every job, ci.yml's hosts job
 # checks their records together on each system (--gather).
 HOST_SHARDS = 2
-# The TypeScript mutation controls in two jobs; conformance/mutations.py runs a core
-# mutation's likeliest suites first and the others only if they all pass.
-TYPESCRIPT_SHARDS = 2
+# The TypeScript mutation controls in three jobs; conformance/mutations.py runs a core
+# mutation's likeliest suites first and the others only if they all pass. In two
+# jobs, a Windows shard ran out of its 45 minutes at 757 controls.
+TYPESCRIPT_SHARDS = 3
+# The Python core's mutation controls in two jobs: each reruns the core's suite, and
+# at 404 controls one job took 41 minutes of its 45 on Windows.
+PYTHON_SHARDS = 2
 JOBS = {
     **{
         f"mutations-typescript-{k}": (
@@ -85,6 +89,10 @@ JOBS = {
             f"{k}/{TYPESCRIPT_SHARDS}",
         )
         for k in range(1, TYPESCRIPT_SHARDS + 1)
+    },
+    **{
+        f"mutations-python-{k}": ("mutations-python", f"{k}/{PYTHON_SHARDS}")
+        for k in range(1, PYTHON_SHARDS + 1)
     },
     **{
         f"adapter-hosts-{k}": ("adapter-hosts", f"{k}/{HOST_SHARDS}")
@@ -95,43 +103,46 @@ JOBS = {
     "compare": ("compare", None),
     "checks": ("checks", None),
     "adapter-tests": ("adapter-tests", None),
-    "mutations-python": ("mutations-python", None),
 }
 # On macOS, CI runs the jobs as these four groups, each on one runner, one job after
 # another. An account runs at most five macOS jobs at once, shared with its other
 # repositories, and GitHub cancels a job that no macOS runner took within 15 to 35
 # minutes: of eleven macOS jobs of 4 to 9.5 minutes each, most waited and some never
-# ran. The group with every host shard gathers their records itself, so macOS needs
+# ran. A group has 90 minutes; with two TypeScript shards, the group of the first
+# took 86 (C# 28 and 24, TypeScript 32), so the first two C# shards are in separate
+# groups. The group with every host shard gathers their records itself, so macOS needs
 # no hosts job. A group runs each setup gate once and its jobs in the order of a full
 # run, except that checks comes last and its group's name ends with it: the group
 # uploads the packages that checks built, and ci.yml prints their checksums.
 # scripts/workflows.py requires both, and the groups to hold every job once.
 GROUPS = {
-    "adapter-hosts-tests-checks": (
+    "adapter-hosts-tests-python-2-checks": (
         *(f"adapter-hosts-{k}" for k in range(1, HOST_SHARDS + 1)),
+        "mutations-python-2",
         "adapter-tests",
         "checks",
     ),
-    "mutations-dotnet-1-2-typescript-1": (
+    "mutations-dotnet-1-3-typescript-1": (
         "mutations-dotnet-1",
-        "mutations-dotnet-2",
+        "mutations-dotnet-3",
         "mutations-typescript-1",
     ),
-    "mutations-dotnet-3-4-python": (
-        "mutations-python",
-        "mutations-dotnet-3",
+    "mutations-dotnet-2-4-typescript-2": (
+        "mutations-dotnet-2",
         "mutations-dotnet-4",
-    ),
-    "adapter-mutations-compare": (
-        "compare",
         "mutations-typescript-2",
+    ),
+    "adapter-mutations-python-1-compare": (
+        "compare",
+        "mutations-typescript-3",
+        "mutations-python-1",
         "adapter-mutations",
     ),
 }
 # Scratch trees a job's mutation gates run side by side, unless PERTURB_JOBS is set:
 # a pytest run uses one core, a dotnet test several. In adapter-mutations the C#
 # half ended three minutes before the Python half with two each.
-TREES = {"mutations-python": "4", "adapter-mutations": "3"}
+TREES = {"mutations-python-1": "4", "mutations-python-2": "4", "adapter-mutations": "3"}
 SETUP = (
     [*PIP, "--require-hashes", "-r", "python/dev.lock", "-r", "python/build.lock"],
     [*PIP, "--no-deps", "-e", "python"],
@@ -334,7 +345,7 @@ def split(group, shard):
         yield TYPESCRIPT[0]
         yield [PY, "conformance/mutations.py", "--part", "typescript", "--shard", shard]
     elif group == "mutations-python":
-        yield [PY, "conformance/mutations.py", "--part", "python"]
+        yield [PY, "conformance/mutations.py", "--part", "python", "--shard", shard]
     elif group == "mutations-dotnet":
         yield [PY, "conformance/mutations.py", "--part", "dotnet", "--shard", shard]
     elif group == "gather":

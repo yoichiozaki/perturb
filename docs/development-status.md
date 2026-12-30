@@ -1911,6 +1911,14 @@ Found by CI: push run [52652367967](https://github.com/yoichiozaki/perturb/actio
 
 Next test: the push run of this fix, with every mutation shard past its baseline and no surviving control.
 
+### Python and TypeScript mutations in more jobs
+
+Found by CI: the push runs of `07dc86e` and `c54dcb1` were cancelled at the 45-minute job limit in `mutations-python` (Linux, and both systems in the second) and in one or both `mutations-typescript` shards on Windows. Each Python control reruns the core's suite on one of four scratch trees: 404 controls took 41 minutes on Windows in the run of `18dfe27`, about 24 s each, and 757 TypeScript controls in two shards took up to 42. On macOS the group `mutations-dotnet-1-2-typescript-1` took 86 of its 90 minutes (C# shards 28 and 24, the TypeScript shard 32).
+
+Decision: `mutations-python` is two jobs, `mutations-python-1` and `-2` (`mutations.py --part python --shard K/2`), and the TypeScript controls are three, `mutations-typescript-1` to `-3`. On macOS the four groups are `adapter-hosts-tests-python-2-checks`, `mutations-dotnet-1-3-typescript-1`, `mutations-dotnet-2-4-typescript-2` and `adapter-mutations-python-1-compare`; by the measured times the longest should take about 62 minutes. `scripts/workflows.py` now requires every Python shard as it requires every C# and TypeScript shard, and the saved receipt that checks an old full run against today's plan names the renamed jobs. No control is dropped or weakened.
+
+Next test: a push run in which every `mutations-python` and `mutations-typescript` shard and every macOS group ends inside its limit.
+
 ## TypeScript engine
 
 Slice 1 of the [TypeScript track](../ROADMAP.md#typescript--a-third-native-engine) adds a third native engine in `typescript/` ([ADR 0038](adr/0038-typescript-engine.md)): the model, the engine and the record reader for `v1alpha1`, `v1` and `v3alpha1` without facts, profiles, failure domains or timed events. Slice 2 adds its command line, and slice 3a its facts. It has no runtime dependency, and a feature of a later slice is refused, never ignored.
