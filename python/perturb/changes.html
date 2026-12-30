@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <!-- CSP hashes cover the literal contents of the two executable scripts and style, with LF line endings. -->
-<meta http-equiv="Content-Security-Policy" content="default-src 'none'; base-uri 'none'; form-action 'none'; script-src 'sha256-sFb337aMZWuXnQCEek4c/nhZdYHvZafjKHGC+geaiig=' 'sha256-AnelDetbN1vmtU6Bzfus1dKQgx+/5oCjgSMsBU/4GAo='; style-src 'sha256-+Sz0W60Vypf+K5wXMO4XH1D3LmcTzxxui03G6cpW2EA='">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; base-uri 'none'; form-action 'none'; script-src 'sha256-sFb337aMZWuXnQCEek4c/nhZdYHvZafjKHGC+geaiig=' 'sha256-ir8TvT1UJlXbNitoMmSBmN0HKorbyWyQPQLp7L6L67Y='; style-src 'sha256-+Sz0W60Vypf+K5wXMO4XH1D3LmcTzxxui03G6cpW2EA='">
 <title>Search changes · Perturb</title>
 <!--
 The colors, font families and corner radii follow the Fluent 2 design system (https://fluent2.microsoft.design/):
@@ -146,6 +146,7 @@ const data = JSON.parse($("perturb-data").textContent);
 const SECTIONS = [
   ["new", "New findings", "Fault sets that break a check the earlier search did not break. Each fails the comparison."],
   ["persisting", "Persisting findings", "Findings the earlier search also found, breaking no other check."],
+  ["moved", "Moved findings", "Earlier findings at corresponding calls in the later control, breaking no other check."],
   ["masked", "Masked findings", "Fault sets the earlier search skipped as supersets of its own findings."],
   ["unsearched", "Unsearched findings", "Findings the earlier search could not reach: a deeper set, a kind it did not register, a search cut short or a part that did not finish."],
   ["fixed", "Fixed findings", "Earlier findings whose fault set the later search ran and passed."],
@@ -183,7 +184,7 @@ function place(call) {
 
 function head(c) {
   return `${c.name} ${c.before.variant} to ${c.after.variant}: ${c.verdict}; `
-    + `${c.new.length} new, ${c.persisting.length} persisting, ${c.masked.length} masked, `
+    + `${c.new.length} new, ${c.persisting.length} persisting, ${c.moved.length} moved, ${c.masked.length} masked, `
     + `${c.unsearched.length} unsearched, ${c.fixed.length} fixed, ${c.unresolved.length} unresolved, `
     + `${c.lost.length} lost`;
 }
@@ -198,6 +199,8 @@ function entries(c) {
       `new finding-${x.finding}: ${trigger(x.faults)} (before: ${x.before}): ${x.issues.join(" ")}`]),
     ...c.persisting.map((x) => ["persisting",
       `persisting finding-${x.finding}: ${trigger(x.faults)}: ${x.issues.join(" ")}`]),
+    ...c.moved.map((x) => ["moved",
+      `moved finding-${x.finding}: ${trigger(x.faults)} (from finding-${x.earlier.finding}: ${trigger(x.earlier.faults)}): ${x.issues.join(" ")}`]),
     ...c.masked.map((x) => ["masked",
       `masked finding-${x.finding}: ${trigger(x.faults)} (by ${by(x)} before): ${x.issues.join(" ")}`]),
     ...c.unsearched.map((x) => ["unsearched",

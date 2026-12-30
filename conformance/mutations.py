@@ -313,6 +313,28 @@ def _caught(verify, caught):
 
 def check():
     cases = [
+        # A moved finding needs one control alignment, identity precedence, no
+        # newly broken checks, and an unclaimed later finding (#87).
+        (
+            "reporting.py",
+            "return alignment.supports(sorted(anchors))",
+            "return bool(anchors)",
+        ),
+        (
+            "reporting.py",
+            "if source_n in exact_sources or known.get(key) is not source:",
+            "if known.get(key) is not source:",
+        ),
+        (
+            "reporting.py",
+            "or not _broken(candidate) <= _broken(source)",
+            "or not _broken(candidate) <= _broken(candidate)",
+        ),
+        (
+            "reporting.py",
+            "later_n in claimed_later",
+            "later_n in ()",
+        ),
         (
             "semantic_search.py",
             'json.dumps(r, separators=(",", ":")).encode()',
@@ -2626,6 +2648,27 @@ def check_reference_dotnet():
 
 def check_dotnet():
     cases = [
+        # Moved findings must satisfy alignment, precedence, subset and claiming.
+        (
+            "SearchComparison.cs",
+            "return common == wholeLcs;",
+            "return common == wholeLcs || wholeLcs >= 0;",
+        ),
+        (
+            "SearchComparison.cs",
+            "if (matchedEarlier.Contains(earlier.Number)) continue;",
+            "if (matchedEarlier.Contains(earlier.Number) && laterFindings.Count == 0) continue;",
+        ),
+        (
+            "SearchComparison.cs",
+            "!Broken(later.Candidate).IsSubsetOf(Broken(earlier.Candidate))",
+            "!Broken(later.Candidate).IsSubsetOf(Broken(later.Candidate))",
+        ),
+        (
+            "SearchComparison.cs",
+            "if (claimedLater.Contains(later.Finding)",
+            "if (claimedLater.Contains(-later.Finding)",
+        ),
         ("Experiment.cs", "Facts: facts,", "Facts: null,"),
         ("Experiment.cs", "Profile: profile,", "Profile: null,"),
         ("Experiment.cs", "Sampling: sampling,", "Sampling: null,"),
@@ -4642,6 +4685,27 @@ def check_dotnet():
 # The package compiles with noUnusedLocals and noUnusedParameters, so a mutant
 # keeps every symbol it disables referenced.
 TYPESCRIPT = [
+    # Moved findings must satisfy alignment, precedence, subset and claiming.
+    (
+        "report.ts",
+        "return covered + tail === alignment.longest;",
+        "return covered + tail <= alignment.longest;",
+    ),
+    (
+        "report.ts",
+        "if (exactFindings.has(earlierKey)) continue;",
+        "if (exactFindings.has(earlierKey) && laterViolations.length === 0) continue;",
+    ),
+    (
+        "report.ts",
+        "!subset(broken(later.candidate), broken(earlier.candidate))",
+        "!subset(broken(later.candidate), broken(later.candidate))",
+    ),
+    (
+        "report.ts",
+        "claimedLater.has(later.index) ||",
+        "claimedLater.has(-later.index - 1) ||",
+    ),
     # A fault meant for one agent applies to every agent, yet the parameter stays
     # read, as the compiler requires.
     (

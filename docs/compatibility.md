@@ -212,9 +212,17 @@ A `v3alpha1` `explore.json` now has `boundary.ineffective`, after `incomplete`, 
 
 Public API changes: the candidate verdict may be `ineffective` (Python `CandidateVerdict`, a `Literal` that `Candidate.verdict` now uses; TypeScript `CandidateVerdict`; C# `Candidate.Verdict` stays a string). `Boundary` gains `ineffective` (`Ineffective`) after `incomplete`, a positional parameter in all three runtimes, so code that constructs a `Boundary` positionally must add it; `Boundary` has not been released.
 
+### Findings that moved (unreleased)
+
+`compare-search` now recognizes a finding that shifted to a corresponding call instead of treating the shifted fault set as new ([#87](https://github.com/yoichiozaki/perturb/issues/87), [ADR 0059](adr/0059-moved-findings.md)). An exact earlier finding takes priority, but an earlier passed candidate alone does not prevent a move. Any LCS alignment can establish correspondence, but one alignment must cover all faults in the finding. Each sequence contains `(operation, agent)` for every `kind=call` event of the first control trial in that search's `boundary.baseline`, in event order. Earlier findings are claimed once, in before order, and eligible claims use the smallest invocation tuple in the later candidate's existing fault order. The later finding's broken checks must be a subset of the earlier finding's broken checks.
+
+No moved finding is inferred when either search has no boundary. A moved finding persists, does not fail the gate, and `changes.json` names both sides: the later `finding` and `faults` and the earlier `earlier.finding` and `earlier.faults`. JUnit reports a moved finding as skipped. If the later finding breaks an additional check, it is not moved. For example, an unchanged exact finding can persist while a shifted finding breaks another check and is new, making the comparison exit 1.
+
+`changes.json` gains `moved`; `changes.xml` gains a skipped `moved` testcase. The public API's `SearchComparison` gains the moved list and the move item gains `earlier`. Records, definitions and `explore.json` do not change. A moved finding is not fixed or unresolved.
+
 ### What the earlier search could not see (unreleased)
 
-`compare-search` now sorts each later finding into four kinds and reports the calls the later search stopped covering ([#53](https://github.com/yoichiozaki/perturb/issues/53), [ADR 0039](adr/0039-search-comparison.md)). For the same two explorations, four outcomes change:
+This change sorted each later finding into four kinds and reported the calls the later search stopped covering ([#53](https://github.com/yoichiozaki/perturb/issues/53), [ADR 0039](adr/0039-search-comparison.md)); the later moved-findings change adds a fifth kind. For the same two explorations, four outcomes changed:
 
 - A later finding whose fault set contains baseline findings, so that the baseline never ran it, was `new` and exited 1. It is now `masked`, with `by` naming those findings, and exits 0, or 3 when it breaks a check none of them broke. `experiments/compare/canary.json` broken to fixed exits 0 with 4 masked and 2 fixed.
 - A later finding the baseline could not have covered was `new` and exited 1: more faults than the baseline's `depth`, a kind the baseline did not register, a baseline cut by its budget or a stop, or an unfinished baseline candidate inside the set. It is now `unsearched` and exits 3: explore the baseline again with the same depth, budget and kinds.

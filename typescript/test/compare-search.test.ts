@@ -12,11 +12,13 @@ import { test } from "node:test";
 import {
   Boundary,
   Candidate,
+  Event,
   Experiment,
   Exploration,
   Fault,
   Registered,
   Treatments,
+  Trial,
   VariedCall,
   builtin,
   compareSearches,
@@ -25,6 +27,7 @@ import {
   reportExploration,
   reportSearchComparison,
   searchLines,
+  type SearchComparison,
   type SearchChange,
 } from "../src/index.js";
 import { ROOT } from "./support.js";
@@ -68,6 +71,8 @@ function rebuilt(
     depth?: number;
     varied?: readonly VariedCall[];
     kinds?: readonly string[];
+    baseline?: readonly Trial[];
+    boundary?: Boundary | null;
   },
 ): Exploration {
   const stated = e.registered as Registered;
@@ -84,11 +89,70 @@ function rebuilt(
     parts.candidates ?? e.candidates,
     e.complete,
     parts.varied ?? e.varied,
-    e.boundary,
-    e.baseline,
+    parts.boundary === undefined ? e.boundary : parts.boundary,
+    parts.baseline ?? e.baseline,
     registered,
     e.manifest,
   );
+}
+
+function shifted(e: Exploration, issues: readonly string[], addedDefect = false): Exploration {
+  const source = e.candidates.find((c) => c.verdict === "violation");
+  assert.ok(source);
+  const old = new Candidate(
+    [new Fault("issue_refund", "response_loss", "agent", null, 1)],
+    addedDefect ? "violation" : "passed",
+    addedDefect ? [...issues] : [],
+    source.evidence,
+    source.treatments,
+    source.exposures,
+    source.exposed,
+  );
+  const moved = new Candidate(
+    [new Fault("issue_refund", "response_loss", "agent", null, 2)],
+    "violation",
+    [...issues],
+    source.evidence,
+    source.treatments,
+    source.exposures,
+    source.exposed,
+  );
+  assert.ok(e.boundary);
+  const baseline = e.boundary.baseline.map(
+    (row) => {
+      const events = [...row.events];
+      const at = events.findIndex((event) => event.kind === "call" && event.name === "issue_refund");
+      assert.notEqual(at, -1);
+      const original = events[at] as Event;
+      events.splice(at, 0, new Event(original.seq, "call", original.name, original.agent));
+      return new Trial(row.trial, row.arm, row.outcome, row.issues, row.metrics, events, row.error, row.facts, row.decisions);
+    },
+  );
+  const b = e.boundary;
+  const boundary = new Boundary(
+    baseline,
+    b.extended,
+    b.calls,
+    b.eligible,
+    b.attempted,
+    b.passed,
+    b.violation,
+    b.incomplete,
+    b.ineffective,
+    b.exposed,
+    b.incompatible,
+    b.superset,
+    b.varied,
+    b.budget,
+    b.stopped,
+    b.size,
+    b.alone,
+    b.combined,
+  );
+  return rebuilt(e, {
+    boundary,
+    candidates: [old, moved],
+  });
 }
 
 function edited(
@@ -104,6 +168,58 @@ function edited(
     c.exposures,
     c.exposed,
   );
+}
+
+function candidate(
+  source: Candidate,
+  faults: readonly Fault[],
+  verdict: "passed" | "violation",
+  issues: readonly string[],
+): Candidate {
+  return new Candidate(faults, verdict, issues, source.evidence, source.treatments, source.exposures, source.exposed);
+}
+
+function controlled(
+  e: Exploration,
+  candidates: readonly Candidate[],
+  calls: readonly (readonly [string, string])[],
+): Exploration {
+  assert.ok(e.boundary);
+  const original = e.boundary.baseline[0];
+  assert.ok(original);
+  const row = new Trial(
+    original.trial,
+    original.arm,
+    original.outcome,
+    original.issues,
+    original.metrics,
+    calls.map(([operation, agent], i) => new Event(i + 1, "call", operation, agent)),
+    original.error,
+    original.facts,
+    original.decisions,
+  );
+  const b = e.boundary;
+  const boundary = new Boundary(
+    [row, ...b.baseline.slice(1)],
+    b.extended,
+    b.calls,
+    b.eligible,
+    b.attempted,
+    b.passed,
+    b.violation,
+    b.incomplete,
+    b.ineffective,
+    b.exposed,
+    b.incompatible,
+    b.superset,
+    b.varied,
+    b.budget,
+    b.stopped,
+    b.size,
+    b.alone,
+    b.combined,
+  );
+  return rebuilt(e, { candidates, boundary });
 }
 
 function verified(exploration: Exploration, directory: string): Exploration {
@@ -150,6 +266,373 @@ test("a known finding does not fail the comparison", async () => {
   );
   // The later search still fails on its own.
   assert.equal(known.after.verdict, "violation");
+});
+
+test("an invocation moved by a harmless earlier call persists without failing", async () => {
+  const before = await search("broken");
+  const after = shifted(before, ["check-1"]);
+  const change = compareSearches(before, after);
+  const moved = (change as SearchComparison & { moved?: SearchChange[] }).moved;
+  assert.deepEqual(moved, [
+    {
+      finding: 1,
+      faults: [{ ...LOST, invocation: 2 }],
+      issues: ["check-1"],
+      before: "violation",
+      after: "violation",
+      earlier: { finding: 1, faults: [LOST] },
+    },
+  ]);
+  assert.deepEqual([change.new, change.persisting, change.fixed, change.unresolved], [[], [], [], []]);
+  assert.equal(change.verdict, "passed");
+  assert.deepEqual(searchLines(change).slice(0, 3), [
+    "refund-gate broken to broken: passed; 0 new, 0 persisting, 1 moved, 0 masked, 0 unsearched, 0 fixed, 0 unresolved, 0 lost",
+    "  moved finding-1: response_loss on issue_refund #2 by agent (from finding-1: response_loss on issue_refund #1 by agent): check-1",
+  ]);
+  const directory = scratch();
+  try {
+    reportSearchComparison(before, after, directory);
+    const json = JSON.parse(readFileSync(join(directory, "changes.json"), "utf8")) as {
+      moved: unknown[];
+    };
+    assert.deepEqual(json.moved, moved);
+    const xml = readFileSync(join(directory, "changes.xml"), "utf8");
+    assert.match(
+      xml,
+      /<skipped message="moved">from finding-1: response_loss on issue_refund #1 by agent; check-1<\/skipped>/,
+    );
+  } finally {
+    rmSync(directory, { recursive: true, force: true });
+  }
+});
+
+test("the shared moved-finding vector agrees with compareSearches", async () => {
+  const fixture = JSON.parse(readFileSync(join(ROOT, "conformance/moved-findings.json"), "utf8")) as {
+    searches: Record<
+      string,
+      {
+        control: readonly { operation: string; agent: string }[];
+        findings: readonly {
+          faults: readonly {
+            operation: string;
+            kind: string;
+            agent: string;
+            invocation: number;
+            ms?: number;
+            value?: string;
+          }[];
+          issues: readonly string[];
+        }[];
+      }
+    >;
+    comparisons: readonly {
+      name: string;
+      before: string;
+      after: string;
+      counts: Record<string, number>;
+      moved: readonly SearchChange[];
+    }[];
+  };
+  const vector = fixture.comparisons.find((item) => item.name === "harmless-shift");
+  assert.ok(vector);
+  const base = await search("broken");
+  const source = base.candidates.find((c) => c.verdict === "violation");
+  assert.ok(source);
+  const create = (item: (typeof fixture.searches)[string]["findings"][number]): Candidate =>
+    candidate(
+      source,
+      item.faults.map(
+        (fault) =>
+          new Fault(
+            fault.operation,
+            fault.kind,
+            fault.agent,
+            null,
+            fault.invocation,
+            10000,
+            1,
+            256,
+            1,
+            fault.ms ?? null,
+            fault.value ?? null,
+          ),
+      ),
+      "violation",
+      item.issues,
+    );
+  const earlier = fixture.searches[vector.before];
+  const later = fixture.searches[vector.after];
+  assert.ok(earlier && later);
+  const before = controlled(
+    base,
+    [create(earlier.findings[0] as (typeof earlier.findings)[number])],
+    earlier.control.map(({ operation, agent }) => [operation, agent] as const),
+  );
+  const after = controlled(
+    before,
+    [create(later.findings[0] as (typeof later.findings)[number])],
+    later.control.map(({ operation, agent }) => [operation, agent] as const),
+  );
+  const change = compareSearches(before, after);
+  assert.deepEqual(change.moved, vector.moved);
+  assert.deepEqual(
+    {
+      new: change.new.length,
+      persisting: change.persisting.length,
+      moved: change.moved.length,
+      masked: change.masked.length,
+      unsearched: change.unsearched.length,
+      fixed: change.fixed.length,
+      unresolved: change.unresolved.length,
+    },
+    vector.counts,
+  );
+});
+
+test("a defect in both the added and shifted call remains new beside the old identity", async () => {
+  const before = await search("broken");
+  const change = compareSearches(before, shifted(before, ["check-1"], true));
+  assert.deepEqual([change.new.length, change.persisting.length], [1, 1]);
+  assert.equal((change as SearchComparison & { moved?: SearchChange[] }).moved?.length, 0);
+  assert.equal(change.verdict, "violation");
+});
+
+test("a moved finding only carries issues it already broke", async () => {
+  const before = await search("broken");
+  const source = before.candidates.find((c) => c.verdict === "violation");
+  assert.ok(source);
+  const withMoreIssues = rebuilt(before, {
+    candidates: [
+      edited(source, { issues: ["check-1", "check-2"] }),
+    ],
+  });
+  const after = shifted(withMoreIssues, ["check-1"]);
+  const change = compareSearches(withMoreIssues, after);
+  assert.equal((change as SearchComparison & { moved?: SearchChange[] }).moved?.length, 1);
+  assert.deepEqual(change.new, []);
+
+  const expanded = compareSearches(before, shifted(before, ["check-1", "check-2"]));
+  assert.deepEqual(expanded.moved, []);
+  assert.equal(expanded.new.length, 1);
+});
+
+test("an exact finding identity takes precedence over a possible moved match", async () => {
+  const before = await search("broken");
+  const unchanged = compareSearches(before, before);
+  assert.deepEqual((unchanged as SearchComparison & { moved?: SearchChange[] }).moved, []);
+  assert.deepEqual(unchanged.persisting.map((c) => c.faults), [[LOST]]);
+});
+
+test("moved matching keeps operation and agent identity", async () => {
+  const base = await search("broken");
+  const source = base.candidates.find((c) => c.verdict === "violation");
+  assert.ok(source);
+  const after = controlled(
+    base,
+    [
+      candidate(
+        source,
+        [new Fault("issue_refund", "response_loss", "other-agent", null, 1)],
+        "violation",
+        ["check-1"],
+      ),
+    ],
+    [["issue_refund", "other-agent"], ["lookup", "agent"], ["issue_refund", "agent"]],
+  );
+  const change = compareSearches(base, after);
+  assert.deepEqual(change.moved, []);
+  assert.equal(change.new.length, 1);
+});
+
+test("an unrelated additional fault cannot be claimed as moved", async () => {
+  const before = await search("broken");
+  const shiftedOnce = shifted(before, ["check-1"]);
+  const source = shiftedOnce.candidates.find((c) => c.verdict === "violation");
+  assert.ok(source);
+  const extra = candidate(
+    source,
+    [
+      new Fault("issue_refund", "response_loss", "agent", null, 2),
+      new Fault("issue_refund", "timeout", "agent", null, 2),
+    ],
+    "violation",
+    ["check-1"],
+  );
+  const change = compareSearches(before, rebuilt(shiftedOnce, { candidates: [extra] }));
+  assert.deepEqual(change.moved, []);
+  assert.equal(change.new.length, 1);
+});
+
+test("distinct faults on one call share one LCS position pair", async () => {
+  const base = await search("broken");
+  const source = base.candidates.find((c) => c.verdict === "violation");
+  assert.ok(source);
+  const earlier = candidate(
+    source,
+    [
+      new Fault("issue_refund", "response_loss", "agent", null, 1),
+      new Fault("issue_refund", "timeout", "agent", null, 1),
+    ],
+    "violation",
+    ["check-1"],
+  );
+  const later = candidate(
+    source,
+    [
+      new Fault("issue_refund", "response_loss", "agent", null, 2),
+      new Fault("issue_refund", "timeout", "agent", null, 2),
+    ],
+    "violation",
+    ["check-1"],
+  );
+  const before = controlled(base, [earlier], [["lookup", "agent"], ["issue_refund", "agent"]]);
+  const after = controlled(
+    before,
+    [later],
+    [["lookup", "agent"], ["issue_refund", "agent"], ["issue_refund", "agent"]],
+  );
+  assert.equal(compareSearches(before, after).moved.length, 1);
+});
+
+test("multiple moved faults must fit one full LCS alignment", async () => {
+  const base = await search("broken");
+  const source = base.candidates.find((c) => c.verdict === "violation");
+  assert.ok(source);
+  const earlier = candidate(
+    source,
+    [
+      new Fault("refund", "response_loss", "agent", null, 1),
+      new Fault("refund", "timeout", "agent", null, 2),
+    ],
+    "violation",
+    ["check-1"],
+  );
+  const later = candidate(
+    source,
+    [
+      new Fault("refund", "response_loss", "agent", null, 2),
+      new Fault("refund", "timeout", "agent", null, 3),
+    ],
+    "violation",
+    ["check-1"],
+  );
+  const before = controlled(base, [earlier], [["refund", "agent"], ["between", "agent"], ["refund", "agent"]]);
+  const after = controlled(
+    before,
+    [later],
+    [["refund", "agent"], ["between", "agent"], ["refund", "agent"], ["refund", "agent"]],
+  );
+  const change = compareSearches(before, after);
+  assert.deepEqual(change.moved, []);
+  assert.equal(change.new.length, 1);
+});
+
+test("one earlier finding claims the smallest later invocation tuple only once", async () => {
+  const base = await search("broken");
+  const source = base.candidates.find((c) => c.verdict === "violation");
+  assert.ok(source);
+  const earlier = candidate(
+    source,
+    [new Fault("issue_refund", "response_loss", "agent", null, 1)],
+    "violation",
+    ["check-1"],
+  );
+  const before = controlled(base, [earlier], [["issue_refund", "agent"]]);
+  const laterThree = candidate(
+    source,
+    [new Fault("issue_refund", "response_loss", "agent", null, 3)],
+    "violation",
+    ["check-1"],
+  );
+  const laterTwo = candidate(
+    source,
+    [new Fault("issue_refund", "response_loss", "agent", null, 2)],
+    "violation",
+    ["check-1"],
+  );
+  const after = controlled(
+    before,
+    [laterThree, laterTwo],
+    [["issue_refund", "agent"], ["issue_refund", "agent"], ["issue_refund", "agent"]],
+  );
+  const change = compareSearches(before, after);
+  assert.deepEqual(change.moved.map((item) => [item.finding, item.faults[0]?.["invocation"]]), [[2, 2]]);
+  assert.deepEqual(change.new.map((item) => item.finding), [1]);
+});
+
+test("two earlier findings cannot claim the same later candidate", async () => {
+  const base = await search("broken");
+  const source = base.candidates.find((c) => c.verdict === "violation");
+  assert.ok(source);
+  const earlierTwo = candidate(
+    source,
+    [new Fault("issue_refund", "response_loss", "agent", null, 2)],
+    "violation",
+    ["check-1"],
+  );
+  const earlierThree = candidate(
+    source,
+    [new Fault("issue_refund", "response_loss", "agent", null, 3)],
+    "violation",
+    ["check-1"],
+  );
+  const before = controlled(
+    base,
+    [earlierTwo, earlierThree],
+    [["issue_refund", "agent"], ["issue_refund", "agent"], ["issue_refund", "agent"]],
+  );
+  const later = candidate(
+    source,
+    [new Fault("issue_refund", "response_loss", "agent", null, 1)],
+    "violation",
+    ["check-1"],
+  );
+  const after = controlled(before, [later], [["issue_refund", "agent"]]);
+  const change = compareSearches(before, after);
+  assert.deepEqual(change.moved.map((item) => item.earlier?.finding), [1]);
+  assert.equal(change.unresolved.length, 1);
+});
+
+test("moved matching requires both boundaries and uses the first control trial", async () => {
+  const before = await search("broken");
+  const after = shifted(before, ["check-1"]);
+  assert.equal((compareSearches(before, after) as SearchComparison & { moved?: SearchChange[] }).moved?.length, 1);
+
+  const noBoundary = rebuilt(before, { boundary: null });
+  assert.deepEqual(
+    (compareSearches(noBoundary, after) as SearchComparison & { moved?: SearchChange[] }).moved,
+    [],
+  );
+  assert.deepEqual(
+    (compareSearches(before, rebuilt(after, { boundary: null })) as SearchComparison & { moved?: SearchChange[] }).moved,
+    [],
+  );
+
+  const b = after.boundary;
+  assert.ok(b);
+  assert.ok(before.boundary);
+  const secondOnly = new Boundary(
+    [b.baseline[0] as Trial, before.boundary.baseline[0] as Trial],
+    b.extended,
+    b.calls,
+    b.eligible,
+    b.attempted,
+    b.passed,
+    b.violation,
+    b.incomplete,
+    b.ineffective,
+    b.exposed,
+    b.incompatible,
+    b.superset,
+    b.varied,
+    b.budget,
+    b.stopped,
+    b.size,
+    b.alone,
+    b.combined,
+  );
+  const firstTrial = rebuilt(after, { boundary: secondOnly });
+  assert.equal((compareSearches(before, firstTrial) as SearchComparison & { moved?: SearchChange[] }).moved?.length, 1);
 });
 
 test("a finding a cut earlier search never ran is unsearched", async () => {

@@ -28,6 +28,12 @@ Perturb rejects a fault that the operation cannot express before any trial runs.
 - [CI and the command line](guide/ci.md): exit codes, command-line arguments, output folders and the gate action.
 - [Extend Perturb](guide/extend.md): write an adapter, add a custom fault or an evaluator, and validate an extension.
 
+### Moved findings (unreleased)
+
+`compareSearches` / `perturb.reporting.compare_searches` / `SearchComparison.Compute` add a `moved` result for a later finding that corresponds to an earlier finding after control calls shift. An exact earlier finding takes priority; an earlier passed candidate alone does not prevent a move. A moved result does not change the verdict and carries the later finding plus the earlier finding and faults it claims ([ADR 0059](adr/0059-moved-findings.md), [#87](https://github.com/yoichiozaki/perturb/issues/87)).
+
+The result requires a boundary on both searches. Each sequence contains `(operation, agent)` for every `kind=call` event of the first control trial in `boundary.baseline`, in event order. Any longest-common-subsequence alignment may establish correspondence, but one alignment must cover every fault. The comparison claims earlier findings once and in before order, and chooses the smallest eligible invocation tuple. A later issue set must be a subset of the earlier issue set. There is no move when a boundary is absent. A moved finding persists; a finding that breaks another check cannot be moved and follows the remaining classification rules.
+
 ### SimLedger and ReplicaView
 
 A dictionary answers a status read with the write that just lost its reply. A replica may not have caught up. Create a `SimLedger` **inside each scenario arm**, from that arm's session or trial. It keeps only local, in-memory state. Register the post and reversal operations as writes and the status operation as a read. The ledger calls the session hooks itself; do not wrap it in another operation.
