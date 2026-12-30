@@ -106,6 +106,7 @@ def test_the_runtime_writes_the_shared_record_and_the_reader_accepts_it(case):
     assert document["apiVersion"] == V3
     assert document["design"] == case["record"]["design"]
     assert document["results"] == case["record"]["results"]
+    assert document["registered"] == case["record"]["registered"]
     assert _read_document(case["record"]).api_version == V3
     # Negative control: the same definition under v1 loses a reply past the
     # rule's limit or writes a record its own reader refuses.
@@ -394,8 +395,9 @@ def test_a_placement_that_changed_nothing_is_ineffective_not_a_pass():
 
 def test_a_committed_check_names_a_write_that_never_commits():
     # The write posts nothing in any arm, so no event and no fault shows that it
-    # is a write: only the committed check does. A boundary that lists its call
-    # as a plain call is a document no host could produce (#61).
+    # is a write: only the committed check and the registrations do. A boundary
+    # that lists its call as a plain call is a document no host could produce
+    # (#61, #71).
     async def workload(s):
         async def refused():
             return Receipt(0, False)
@@ -432,7 +434,7 @@ def test_a_committed_check_names_a_write_that_never_commits():
     try:
         _read_exploration(document)
     except ValueError as error:
-        assert "capability must be the one its evidence" in str(error)
+        assert "registered capability" in str(error)
     else:
         raise AssertionError("accepted a write listed as a call")
 

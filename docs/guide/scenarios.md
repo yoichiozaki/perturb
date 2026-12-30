@@ -223,7 +223,9 @@ A run records what produced it. The SDK writes `perturb.sdk`, `perturb.version`,
 
 The manifest is stored verbatim. The SDKs refuse keys such as `api_key`, `token` or `password`, and values that look like credentials, such as `sk-…`, a JWT, `AccountKey=`, a Google, Hugging Face, Stripe, GitLab or npm token, a URL with a password, and 32 bare hex digits under a key such as `endpoint` or `deployment`; the [contract](../../spec/contract.md) lists the patterns, and `conformance/manifest.json` holds the values each runtime must refuse and accept. No pattern recognizes every secret or any customer data, so never put either in it.
 
-The manifest is excluded from record equality, so a Python and a C# run of the same experiment compare equal when their evidence matches.
+The manifest is excluded from record equality, so a Python and a C# run of the same experiment compare equal when their evidence matches. A `perturb.dev/v3alpha1` exploration records a manifest too ([Explore faults](explore.md#what-a-search-covered)).
+
+A `perturb.dev/v3alpha1` run also records what you registered, after its design: `registered` lists each operation with its capability and each custom kind with the phase its handler declares ([ADR 0052](../adr/0052-what-a-record-registered.md)). Register at most 256 operations and 64 custom kinds for such a definition. A reader refuses a record whose events call an operation that was not registered, or commit one that was not registered as a write. Registrations do not change record equality; `compare` names what they added or removed, and `pool` refuses records whose registrations differ.
 
 ## Compare two observations
 

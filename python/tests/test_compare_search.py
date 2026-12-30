@@ -262,12 +262,14 @@ def test_a_finding_the_earlier_search_could_not_reach_is_unsearched():
             else c
             for c in deep.candidates
         ),
-        boundary=replace(deep.boundary, kinds=("cut",)),
+        registered=replace(deep.registered, kinds={"cut": "response"}),
     )
     assert _sets(compare_searches(deeper, cut)["unsearched"]) == [
         "fail refund 1 + cut refund 2"
     ]
-    known = replace(deeper, boundary=replace(deeper.boundary, kinds=("cut",)))
+    known = replace(
+        deeper, registered=replace(deeper.registered, kinds={"cut": "response"})
+    )
     assert compare_searches(known, cut)["unsearched"] == []
 
 

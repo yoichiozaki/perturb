@@ -235,7 +235,7 @@
     {
       "name": "kinds-out-of-order",
       "search": "full",
-      "edits": [{"path": ["boundary", "kinds"], "value": ["gate", "cut"]}]
+      "edits": [{"path": ["registered", "kinds"], "value": {"gate": "admit", "cut": "admit"}}]
     },
     {
       "name": "unknown-field",

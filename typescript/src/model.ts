@@ -38,6 +38,12 @@ export type Capability = "read" | "write" | "call";
  * before the call is sent; at most one effect acts in each later phase.
  */
 export type Phase = "admit" | "dispatch" | "response" | "acknowledge";
+/** The phases a custom kind can declare (ADR 0023). */
+export type CustomPhase = "admit" | "dispatch" | "response";
+/** The most operations a perturb.dev/v3alpha1 record registers (ADR 0052). */
+export const MAX_OPERATIONS = 256;
+/** The most custom kinds a perturb.dev/v3alpha1 record registers (ADR 0052). */
+export const MAX_KINDS = 64;
 export type Sampling = "scripted" | "independent";
 export type Outcome =
   | "Passed"
@@ -75,6 +81,37 @@ export function text(value: unknown, maximum: number): string {
     refuse(`Expected 1..${maximum} printable ASCII characters`);
   }
   return value;
+}
+
+function byKey<V>(a: readonly [string, V], b: readonly [string, V]): number {
+  return a[0] < b[0] ? -1 : a[0] > b[0] ? 1 : 0;
+}
+
+/**
+ * What the host registered for a perturb.dev/v3alpha1 run or search
+ * (ADR 0052): the capability of each operation and the phase of each custom
+ * kind. A record lists them in ordinal order; they are declarations, which
+ * readers hold the design and the evidence to.
+ */
+export class Registered {
+  readonly operations: ReadonlyMap<string, Capability>;
+  readonly kinds: ReadonlyMap<string, CustomPhase>;
+
+  constructor(operations: ReadonlyMap<string, Capability>, kinds: ReadonlyMap<string, CustomPhase>) {
+    this.operations = new Map([...operations].sort(byKey));
+    this.kinds = new Map([...kinds].sort(byKey));
+  }
+
+  document(): JsonObject {
+    return { operations: Object.fromEntries(this.operations), kinds: Object.fromEntries(this.kinds) };
+  }
+
+  /** The same operations with the same capabilities and the same kinds with the same phases. */
+  equals(other: Registered): boolean {
+    const same = <V>(a: ReadonlyMap<string, V>, b: ReadonlyMap<string, V>): boolean =>
+      a.size === b.size && [...a].every(([key, value]) => b.has(key) && b.get(key) === value);
+    return same(this.operations, other.operations) && same(this.kinds, other.kinds);
+  }
 }
 
 /** Stable identifier for a prompt or schema without recording its content. */
@@ -1315,6 +1352,11 @@ export class Experiment {
       if (capability !== "read" && capability !== "write" && capability !== "call") {
         refuse(`Declare '${name}' as read, write or call`);
       }
+    }
+    if (this.apiVersion === V3 && (operations.size > MAX_OPERATIONS || custom.size > MAX_KINDS)) {
+      refuse(
+        `Register at most ${MAX_OPERATIONS} operations and ${MAX_KINDS} custom kinds, the most a record lists`,
+      );
     }
     if (this.profile !== null) {
       const fixed = profileOf(this.profile.name).operations;

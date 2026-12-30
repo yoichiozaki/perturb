@@ -21,6 +21,8 @@ import {
   type JsonObject,
   type Outcome,
   type Phase,
+  Registered,
+  type CustomPhase,
 } from "./model.js";
 import { DECIDED, Fact, admit, decide, type Decision } from "./obligations.js";
 
@@ -326,6 +328,11 @@ export class Run {
     /** Provenance differs by SDK and host. */
     readonly manifest: Readonly<Record<string, string>> = {},
     readonly apiVersion: string = VERSION,
+    /**
+     * What the host registered (ADR 0052), stated by perturb.dev/v3alpha1
+     * records only; a declaration, not evidence.
+     */
+    readonly registered: Registered | null = null,
   ) {}
 
   document(): JsonObject {
@@ -350,6 +357,10 @@ export class Run {
       })),
       design: this.design.definition(this.apiVersion),
     };
+    if (attempts) {
+      if (this.registered === null) throw new ValidationError(`A ${V3} record states what the host registered`);
+      doc["registered"] = this.registered.document();
+    }
     if (this.apiVersion !== LEGACY) {
       doc["verdict"] = this.verdict;
       const value = this.assurance;
@@ -477,6 +488,28 @@ export function phased(phase: Phase, handler: Intervention): Intervention {
 /** The phase phased declared for handler, else admit. */
 export function phaseOf(handler: Intervention): Phase {
   return PHASES.get(handler) ?? "admit";
+}
+
+/**
+ * What a perturb.dev/v3alpha1 record states the host registered: each
+ * operation's capability and each custom kind's phase (ADR 0052).
+ */
+export function registrations(
+  operations: ReadonlyMap<string, Capability>,
+  interventions: ReadonlyMap<string, Intervention> = new Map(),
+): Registered {
+  return new Registered(
+    operations,
+    new Map([...interventions].map(([kind, handler]): [string, CustomPhase] => [kind, customPhase(handler)])),
+  );
+}
+
+function customPhase(handler: Intervention): CustomPhase {
+  const phase = phaseOf(handler);
+  if (phase !== "admit" && phase !== "dispatch" && phase !== "response") {
+    throw new ValidationError("A custom kind acts in admit, dispatch or response");
+  }
+  return phase;
 }
 
 /** @internal Whether PERTURB_STOP=1 asks every arm to stop. */
@@ -1987,7 +2020,8 @@ export interface RunOptions {
   readonly signal?: AbortSignal;
 }
 
-function environment(): Record<string, string> {
+/** @internal The perturb.* manifest entries every record carries. */
+export function environment(): Record<string, string> {
   const system = process.platform;
   return {
     "perturb.sdk": "typescript",
@@ -2036,8 +2070,9 @@ export async function runArms(
   caller?.throwIfAborted();
   const rows: Trial[] = [];
   const design = plan.withHypothesis("redacted");
+  const stated = plan.apiVersion === V3 ? registrations(ops, overrides) : null;
   const finished = (): Run =>
-    new Run(plan.name, options.target, variant, [...rows], design, provenance, plan.apiVersion);
+    new Run(plan.name, options.target, variant, [...rows], design, provenance, plan.apiVersion, stated);
 
   for (let number = 1; number <= plan.trials; number += 1) {
     for (const treatment of controls ? [false] : [false, true]) {

@@ -644,7 +644,8 @@ public sealed class AttemptTests
     public async Task ACommittedCheckNamesAWriteThatNeverCommits()
     {
         // The write posts nothing in any arm, so no event and no fault shows that it is a write: only the committed
-        // check does. A boundary that lists its call as a plain call is a document no host could produce (#61).
+        // check and the registrations do. A boundary that lists its call as a plain call is a document no host could
+        // produce (#61, #71).
         var registry = new ScenarioRegistry();
         registry.Register("zero", new Dictionary<string, OperationKind> { ["post"] = OperationKind.Write },
             _ => new Lambda(async (t, ct) =>
@@ -683,6 +684,6 @@ public sealed class AttemptTests
             (Exploration.Parse(Encoding.UTF8.GetBytes(document.ToJsonString())).Verdict, found.Verdict));
         document["boundary"]!["calls"]![0]!["capability"] = "call";
         var error = Assert.Throws<FormatException>(() => Exploration.Parse(Encoding.UTF8.GetBytes(document.ToJsonString())));
-        Assert.Contains("capability must be the one its evidence", error.Message);
+        Assert.Contains("registered capability", error.Message);
     }
 }

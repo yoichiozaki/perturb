@@ -5,13 +5,13 @@ from __future__ import annotations
 import json
 import os
 import re
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import replace
 from fractions import Fraction
 from importlib.resources import files
 from math import comb, sqrt
 from pathlib import Path
-from typing import Literal, NotRequired, TypedDict
+from typing import Literal, NotRequired, TypedDict, cast
 from xml.etree import ElementTree as ET
 
 from .engine import (
@@ -58,17 +58,17 @@ from .exploration import (
 )
 from .exploration import RECORD_LIMIT as _SEARCHED
 from .model import (
-    _PROFILES,
-    BUILT_INS,
     CLOCK_LIMIT,
     LEGACY,
     V3,
     VERSION,
     Capability,
     Check,
+    CustomPhase,
     Experiment,
     Fault,
     Outcome,
+    Registered,
     _fields,
     _items,
     decode,
@@ -601,9 +601,14 @@ def read_record(path: Path) -> Run:
     return _read_document(decode(data.decode()))
 
 
-def _read_document(document: dict[str, object], controls: bool = False) -> Run:
+def _read_document(
+    document: dict[str, object],
+    controls: bool = False,
+    registered: Registered | None = None,
+) -> Run:
     """Read a run record; with ``controls``, one of control arms only, as an
-    exploration's baseline holds (#54)."""
+    exploration's baseline holds (#54). An exploration's rows pass the
+    ``registered`` it read and fitted to its design."""
     version = document.get("apiVersion")
     if version not in (VERSION, LEGACY, V3):
         raise ValueError("Unsupported record version")
@@ -613,19 +618,28 @@ def _read_document(document: dict[str, object], controls: bool = False) -> Run:
     obj = _fields(
         document,
         "apiVersion name target variant results design"
-        + ("" if legacy else " manifest"),
+        + ("" if legacy else " manifest")
+        + (" registered" if attempts and registered is None else ""),
         "" if legacy else "verdict" + (" assurance" if attempts else ""),
     )
+    fit = attempts and registered is None
+    if fit:
+        registered = _read_registered(obj["registered"])
     design = _fields(
         obj["design"],
         "apiVersion name target hypothesis seed trials faults checks max_calls"
         + ("" if legacy else " deadline_ms"),
         "facts profile sampling tolerance confidence domains" if attempts else "",
     )
-    kinds = frozenset(
-        label(f.get("kind"))
-        for f in _items(design["faults"], 16)
-        if isinstance(f, dict)
+    # A v3alpha1 design may name only the custom kinds its record registered.
+    kinds = (
+        frozenset(registered.kinds)
+        if registered is not None
+        else frozenset(
+            label(f.get("kind"))
+            for f in _items(design["faults"], 16)
+            if isinstance(f, dict)
+        )
     )
     plan = Experiment.parse(design, custom=kinds)
     if plan.definition(version) != design or (
@@ -638,18 +652,14 @@ def _read_document(document: dict[str, object], controls: bool = False) -> Run:
         "redacted",
     ):
         raise ValueError("Record and design must match")
-    provenance: dict[str, str] = {}
-    if not legacy:
-        entries = obj["manifest"]
-        if not isinstance(entries, dict) or len(entries) > 40:
-            raise ValueError("Invalid manifest")
-        provenance = {label(k): text(v, 128) for k, v in entries.items()}
+    if fit and registered is not None:
+        _fits(plan, registered)
+    provenance = {} if legacy else _read_manifest(obj["manifest"])
     rows: list[Trial] = []
     arm: Literal["control", "treatment"] = "control"
     number = 1
     # Rows keep facts for declared facts or a profile (ADR 0026, ADR 0028).
     evidence = bool(plan.facts) or plan.profile is not None
-    profiled = _PROFILES[plan.profile.name] if plan.profile is not None else None
     for raw in _items(obj["results"], 200):
         row = _fields(
             raw,
@@ -758,15 +768,20 @@ def _read_document(document: dict[str, object], controls: bool = False) -> Run:
         terminal = status in ("Aborted", "Infrastructure Error") or issues == [
             "unhandled"
         ]
-        if profiled is not None and any(
-            (e.kind == "call" and e.name not in profiled.operations)
+        # A profile's operations are the registered ones, so this holds a
+        # profiled row to its profile too.
+        if registered is not None and any(
+            (e.kind == "call" and e.name not in registered.operations)
             or (
                 e.kind in ("commit", "unknown")
-                and profiled.operations.get(e.name) != "write"
+                and registered.operations.get(e.name) != "write"
             )
             for e in events
         ):
-            raise ValueError("The row calls an operation outside its profile")
+            raise ValueError(
+                "A row calls only registered operations, and only a registered "
+                "write commits or leaves its effect unknown"
+            )
         facts = read_facts(plan, row["facts"], len(events)) if evidence else ()
         if terminal and facts:
             raise ValueError("A row that ended without a decision keeps no facts")
@@ -809,6 +824,7 @@ def _read_document(document: dict[str, object], controls: bool = False) -> Run:
         plan,
         provenance,
         version,
+        registered,
     )
     if "verdict" in obj and obj["verdict"] != record.verdict:
         raise ValueError("The recorded verdict does not match the evidence")
@@ -821,6 +837,51 @@ def _read_document(document: dict[str, object], controls: bool = False) -> Run:
     ):
         raise ValueError("The recorded assurance does not match the evidence")
     return record
+
+
+def _read_manifest(raw: object) -> dict[str, str]:
+    if not isinstance(raw, dict) or len(raw) > 40:
+        raise ValueError("Invalid manifest")
+    return {label(k): text(v, 128) for k, v in raw.items()}
+
+
+def _read_registered(raw: object) -> Registered:
+    """What a perturb.dev/v3alpha1 record says the host registered, in ordinal
+    order (ADR 0052). :func:`_fits` then checks each name, capability, phase
+    and count as the runtime checked them when it ran."""
+    obj = _fields(raw, "operations kinds")
+    operations, kinds = obj["operations"], obj["kinds"]
+    if not isinstance(operations, dict) or not isinstance(kinds, dict):
+        raise ValueError("Registrations map operations and kinds")
+    if list(operations) != sorted(operations) or list(kinds) != sorted(kinds):
+        raise ValueError("Registrations are listed in ordinal order")
+    return Registered(
+        cast(dict[str, Capability], operations), cast(dict[str, CustomPhase], kinds)
+    )
+
+
+def _fits(plan: Experiment, registered: Registered) -> None:
+    """Refuse registrations the runtime would have refused (a name that is not
+    a label, an unknown capability or phase, a built-in kind, more than 256
+    operations or 64 kinds) and a design they could not have run: a fault on
+    an operation that was not registered, replace off a read, response_loss or
+    a committed check off a write, a domain member or a custom kind that was
+    not registered, a profile's operations other than the registered ones, or
+    two rules in one later phase of a call."""
+    try:
+        plan.validate(
+            plan.target,
+            registered.operations,
+            custom=frozenset(registered.kinds),
+            evaluators=frozenset(
+                str(c.name) for c in plan.checks if c.kind == "evaluator"
+            ),
+            phases=registered.kinds,
+        )
+    except ValueError as refused:
+        raise ValueError(
+            f"The design does not fit what the record registered: {refused}"
+        ) from None
 
 
 def _within_exploration(data: bytes) -> None:
@@ -846,8 +907,9 @@ def read_exploration(path: Path) -> Exploration:
     findings must be the ones it derives. The calls each frontier lists must be
     those its arms made, with the gathers and commits their events show: the
     definition's controls for the first, an extended candidate's treatments
-    (its evidence and its later trials) for the others. Only the registered
-    kinds and the offers at each call are taken as the host declared them."""
+    (its evidence and its later trials) for the others. Only the registrations
+    and the offers at each call are taken as the host declared them; the
+    design, every row and every listed call must fit the registrations."""
     data = _bounded_read(path, "Exploration")
     _within_exploration(data)
     return _read_exploration(decode(data.decode()))
@@ -919,6 +981,7 @@ def _read_extension(
     candidates: Sequence[Candidate],
     variant: str,
     extends: Callable[[int], bool],
+    registered: Registered,
 ) -> Extension:
     obj = _fields(raw, "after rows")
     after = integer(obj["after"], 1, MAX_BUDGET)
@@ -945,7 +1008,8 @@ def _read_extension(
             "design": replace(
                 plan, faults=candidate.faults, trials=plan.trials - 1
             ).definition(),
-        }
+        },
+        registered=registered,
     )
     later = tuple(replace(row, trial=row.trial + 1) for row in record.results)
     if any(row.outcome != "Passed" for row in later):
@@ -984,6 +1048,7 @@ def _read_candidate(
     custom: frozenset[str],
     variant: str,
     depth: int,
+    registered: Registered,
 ) -> Candidate:
     obj = _fields(raw, "faults verdict treatments exposures exposed issues evidence")
     faults = Experiment.parse(
@@ -1071,7 +1136,8 @@ def _read_candidate(
                     {**row, "trial": 1} for row in rows if isinstance(row, dict)
                 ],
                 "design": replace(plan, faults=faults, trials=1).definition(),
-            }
+            },
+            registered=registered,
         )
         evidence = tuple(replace(row, trial=trial) for row in record.results)
     size, blockers = len(faults), _blockers(plan)
@@ -1124,21 +1190,25 @@ def _read_candidate(
     )
 
 
-def _read_call(raw: object, kinds: tuple[str, ...], plan: Experiment) -> SearchedCall:
+def _read_call(raw: object, registered: Registered, plan: Experiment) -> SearchedCall:
     obj = _fields(
         raw,
         "after operation agent invocation capability committed concurrent offers",
     )
+    kinds = registered.kinds
     offers = tuple(label(k) for k in _list(obj["offers"], len(kinds)))
     capability = _CAPABILITIES[_choice(obj["capability"], tuple(_CAPABILITIES))]
     committed = _flag(obj["committed"])
+    operation = label(obj["operation"])
     if list(offers) != sorted(set(offers)) or not set(offers) <= set(kinds):
         raise ValueError("A call offers registered kinds, in ordinal order")
+    if registered.operations.get(operation) != capability:
+        raise ValueError("A listed call has its operation's registered capability")
     if committed and capability != "write":
         raise ValueError("Only a write commits")
     return SearchedCall(
         integer(obj["after"], 0, MAX_BUDGET),
-        label(obj["operation"]),
+        operation,
         label(obj["agent"]),
         integer(obj["invocation"], 1, plan.max_calls),
         capability,
@@ -1156,20 +1226,17 @@ def _read_exploration(document: dict[str, object]) -> Exploration:
     obj = _fields(
         document,
         "apiVersion name target variant depth budget control complete verdict "
-        "candidates findings varied boundary design",
+        "candidates findings varied boundary design registered manifest",
     )
+    registered = _read_registered(obj["registered"])
+    kinds = tuple(registered.kinds)
     design = _fields(
         obj["design"],
         "apiVersion name target hypothesis seed trials faults checks max_calls "
         "deadline_ms",
         "facts profile sampling tolerance confidence domains",
     )
-    named = frozenset(
-        label(f.get("kind"))
-        for f in _items(design["faults"], 16)
-        if isinstance(f, dict)
-    )
-    plan = Experiment.parse(design, custom=named - BUILT_INS)
+    plan = Experiment.parse(design, custom=frozenset(kinds))
     if plan.sampling == "independent":
         raise ValueError(_SAMPLED)
     if plan.profile is not None:
@@ -1181,16 +1248,13 @@ def _read_exploration(document: dict[str, object]) -> Exploration:
         != (obj["name"], obj["target"], "redacted")
     ):
         raise ValueError("Exploration and design must match")
+    _fits(plan, registered)
+    manifest = _read_manifest(obj["manifest"])
     boundary = _fields(
         obj["boundary"],
-        "kinds baseline extended calls eligible attempted passed violation "
+        "baseline extended calls eligible attempted passed violation "
         "incomplete ineffective exposed omitted",
     )
-    kinds = tuple(label(k) for k in _list(boundary["kinds"], 64))
-    if list(kinds) != sorted(set(kinds)) or set(kinds) & BUILT_INS:
-        raise ValueError("Registered kinds are distinct custom kinds in ordinal order")
-    if not named - BUILT_INS <= set(kinds):
-        raise ValueError("The design names a kind that was not registered")
     variant = label(obj["variant"])
     depth = integer(obj["depth"], 1, MAX_DEPTH)
     budget = integer(obj["budget"], 1, MAX_BUDGET)
@@ -1209,6 +1273,7 @@ def _read_exploration(document: dict[str, object]) -> Exploration:
                 "design": plan.definition(),
             },
             controls=True,
+            registered=registered,
         ).results
     controls = [row for row in baseline if row.arm == "control"]
     outcomes = {row.outcome for row in controls}
@@ -1223,7 +1288,7 @@ def _read_exploration(document: dict[str, object]) -> Exploration:
         raise ValueError("The baseline must show the control's verdict")
     custom = frozenset(kinds)
     candidates = tuple(
-        _read_candidate(c, design, plan, custom, variant, depth)
+        _read_candidate(c, design, plan, custom, variant, depth, registered)
         for c in _list(obj["candidates"], budget)
     )
 
@@ -1237,7 +1302,7 @@ def _read_exploration(document: dict[str, object]) -> Exploration:
         )
 
     extended = tuple(
-        _read_extension(x, plan, candidates, variant, extends)
+        _read_extension(x, plan, candidates, variant, extends, registered)
         for x in _list(boundary["extended"], budget)
     )
     later = {x.after: x.rows for x in extended}
@@ -1248,7 +1313,7 @@ def _read_exploration(document: dict[str, object]) -> Exploration:
             "The boundary holds the later trials of each candidate it extended, in order"
         )
     calls = tuple(
-        _read_call(c, kinds, plan)
+        _read_call(c, registered, plan)
         for c in _list(boundary["calls"], (budget + 1) * plan.max_calls)
     )
     varied = []
@@ -1266,40 +1331,6 @@ def _read_exploration(document: dict[str, object]) -> Exploration:
                 integer(entry["trials"], 1, plan.trials - 1),
             )
         )
-    capabilities: dict[str, Capability] = {}
-    for call in calls:
-        if capabilities.setdefault(call.operation, call.capability) != call.capability:
-            raise ValueError("An operation has one capability")
-    # The runtime refuses replace off a read and response_loss off a write, a
-    # committed check names a write, and only a write commits or leaves its
-    # effect unknown, so the faults, the checks and the evidence decide the
-    # capability of the operations they name.
-    observed = [
-        *baseline,
-        *(row for c in candidates for row in c.evidence),
-        *(row for x in extended for row in x.rows),
-    ]
-    named_faults = [*plan.faults, *(f for c in candidates for f in c.faults)]
-    writes = {
-        e.name
-        for row in observed
-        for e in row.events
-        if e.kind in ("commit", "unknown")
-    }
-    writes |= {f.operation for f in named_faults if f.kind == "response_loss"}
-    writes |= {str(c.operation) for c in plan.checks if c.kind == "committed"}
-    reads = {f.operation for f in named_faults if f.kind == "replace"}
-    for call in calls:
-        known = (
-            "write"
-            if call.operation in writes
-            else "read"
-            if call.operation in reads
-            else call.capability
-        )
-        if known != call.capability:
-            raise ValueError("A call's capability must be the one its evidence shows")
-
     afters = [c.after for c in calls]
     varied_afters = [v.after for v in varied]
     if (
@@ -1332,13 +1363,9 @@ def _read_exploration(document: dict[str, object]) -> Exploration:
             (c.operation, c.agent, c.invocation): frozenset(c.offers)
             for c in sites.get(n, [])
         }
-        operations = {
-            e.name: capabilities.get(e.name, "call")
-            for row in rows
-            for e in row.events
-            if e.kind == "call"
-        }
-        every, some = _sites([(r, _shown(r, offers)) for r in rows], operations)
+        every, some = _sites(
+            [(r, _shown(r, offers)) for r in rows], registered.operations
+        )
         if [
             SearchedCall(
                 n,
@@ -1414,7 +1441,6 @@ def _read_exploration(document: dict[str, object]) -> Exploration:
         control == "passed" and not pending,
         tuple(varied),
         _boundary_of(
-            kinds,
             baseline,
             extended,
             calls,
@@ -1425,6 +1451,8 @@ def _read_exploration(document: dict[str, object]) -> Exploration:
             0 if over or sized else pending,
             pending if sized else 0,
         ),
+        registered=registered,
+        manifest=manifest,
     )
     # Compare the serialized documents, not their values: 7.0, true and 7 are
     # equal as Python values but not as the integers the contract requires.
@@ -1555,7 +1583,49 @@ def _pooled(runs: Sequence[Run]) -> tuple[Run, ...]:
             raise ValueError(
                 f"Pool records of one system: the manifest entry {key} differs"
             )
+        if run.registered != runs[0].registered:
+            raise ValueError("Pool records of one system: the registrations differ")
     return runs
+
+
+class Registrations(TypedDict):
+    """Operations by capability and custom kinds by phase (ADR 0052)."""
+
+    operations: dict[str, str]
+    kinds: dict[str, str]
+
+
+class RegisteredChange(TypedDict):
+    """What the later side registered that the earlier did not (``added``)
+    and the reverse (``removed``); a changed capability or phase is both."""
+
+    added: Registrations
+    removed: Registrations
+
+
+def _registered_change(before: Registered, after: Registered) -> RegisteredChange:
+    def only(a: Mapping[str, str], b: Mapping[str, str]) -> dict[str, str]:
+        return {k: v for k, v in sorted(a.items()) if b.get(k) != v}
+
+    return {
+        "added": {
+            "operations": only(after.operations, before.operations),
+            "kinds": only(after.kinds, before.kinds),
+        },
+        "removed": {
+            "operations": only(before.operations, after.operations),
+            "kinds": only(before.kinds, after.kinds),
+        },
+    }
+
+
+def _registered_lines(change: RegisteredChange) -> list[str]:
+    return [
+        f"  registered: {side} {what} {name} ({value})"
+        for side in ("added", "removed")
+        for what, field in (("operation", "operations"), ("kind", "kinds"))
+        for name, value in change[side][field].items()  # type: ignore[literal-required]
+    ]
 
 
 def _host(run: Run) -> dict[str, str]:
@@ -1836,6 +1906,10 @@ def comparison(
     if attrition and result["verdict"] == "improved":
         result["verdict"] = "insufficient"
     result["paired"] = _paired(left, right, method, attrition)
+    if left[0].registered is not None and right[0].registered is not None:
+        result["registered"] = _registered_change(
+            left[0].registered, right[0].registered
+        )
     return result
 
 
@@ -1886,8 +1960,20 @@ class LostCall(TypedDict):
     trials: int
 
 
+class ManifestChange(TypedDict):
+    """A host's manifest entry that differs between two searches; None where
+    one side has no such entry. The perturb.* entries describe the SDK, not
+    the system, and are never compared."""
+
+    entry: str
+    before: str | None
+    after: str | None
+
+
 class SearchComparison(TypedDict):
-    """What changed between two searches of one definition (ADR 0039)."""
+    """What changed between two searches of one definition (ADR 0039), with
+    what their hosts registered and recorded differently (ADR 0052), which
+    never decides the verdict."""
 
     name: str
     target: str
@@ -1902,6 +1988,8 @@ class SearchComparison(TypedDict):
     unresolved: list[SearchChange]
     lost: list[LostCall]
     reasons: list[str]
+    registered: RegisteredChange
+    manifest: list[ManifestChange]
 
 
 def _side(e: Exploration) -> SearchSide:
@@ -1996,8 +2084,8 @@ def compare_searches(before: Exploration, after: Exploration) -> SearchCompariso
     stalled_before = [
         _fault_set(c.faults) for c in before.candidates if c.verdict == "incomplete"
     ]
-    registered = set(before.boundary.kinds if before.boundary else ())
-    unregistered = set(after.boundary.kinds if after.boundary else ()) - registered
+    registered = set(before.registered.kinds if before.registered else ())
+    unregistered = set(after.registered.kinds if after.registered else ()) - registered
 
     def uncovered(key: frozenset[tuple[object, ...]], c: Candidate) -> bool:
         return (
@@ -2122,7 +2210,24 @@ def compare_searches(before: Exploration, after: Exploration) -> SearchCompariso
         "unresolved": unresolved,
         "lost": lost,
         "reasons": reasons,
+        "registered": _registered_change(
+            _stated(before.registered), _stated(after.registered)
+        ),
+        "manifest": [
+            {
+                "entry": k,
+                "before": before.manifest.get(k),
+                "after": after.manifest.get(k),
+            }
+            for k in sorted(before.manifest.keys() | after.manifest.keys())
+            if not k.startswith("perturb.")
+            and before.manifest.get(k) != after.manifest.get(k)
+        ],
     }
+
+
+def _stated(registered: Registered | None) -> Registered:
+    return registered if registered is not None else Registered({}, {})
 
 
 def _trigger(faults: Sequence[dict[str, object]]) -> str:
@@ -2184,6 +2289,11 @@ def search_lines(change: SearchComparison) -> list[str]:
             f"{_plural(call['trials'], 'later trial', 'later trials')})"
         )
     lines += [f"  {reason}" for reason in change["reasons"]]
+    lines += _registered_lines(change["registered"])
+    lines += [
+        f"  manifest {m['entry']}: {m['before'] or '(none)'} to {m['after'] or '(none)'}"
+        for m in change["manifest"]
+    ]
     return lines
 
 

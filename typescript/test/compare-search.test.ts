@@ -10,11 +10,11 @@ import { join } from "node:path";
 import { test } from "node:test";
 
 import {
-  Boundary,
   Candidate,
   Experiment,
   Exploration,
   Fault,
+  Registered,
   Treatments,
   VariedCall,
   builtin,
@@ -69,28 +69,11 @@ function rebuilt(
     kinds?: readonly string[];
   },
 ): Exploration {
-  const b = e.boundary as Boundary;
-  const boundary =
+  const stated = e.registered as Registered;
+  const registered =
     parts.kinds === undefined
-      ? b
-      : new Boundary(
-          parts.kinds,
-          b.baseline,
-          b.extended,
-          b.calls,
-          b.eligible,
-          b.attempted,
-          b.passed,
-          b.violation,
-          b.incomplete,
-          b.ineffective,
-          b.exposed,
-          b.incompatible,
-          b.superset,
-          b.varied,
-          b.budget,
-          b.stopped,
-        );
+      ? stated
+      : new Registered(stated.operations, new Map(parts.kinds.map((k) => [k, "response"] as const)));
   return new Exploration(
     e.design,
     e.variant,
@@ -100,8 +83,10 @@ function rebuilt(
     parts.candidates ?? e.candidates,
     e.complete,
     parts.varied ?? e.varied,
-    boundary,
+    e.boundary,
     e.baseline,
+    registered,
+    e.manifest,
   );
 }
 

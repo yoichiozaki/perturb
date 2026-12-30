@@ -51,11 +51,9 @@
       }
     }},
     "boundary":{"type":"object","additionalProperties":false,
-      "required":["kinds","baseline","extended","calls","eligible","attempted","passed","violation","incomplete","ineffective","exposed","omitted"],
-      "description":"v3alpha1 only: the space the search covered and what it left out. eligible = attempted + omitted.superset + omitted.budget + omitted.stopped + omitted.size; omitted.incompatible and omitted.varied are not eligible. A reader replays the search from kinds, baseline, extended, calls and the candidates' verdicts and refuses a document whose sites, counts, completeness, verdict or findings differ from the replay.",
+      "required":["baseline","extended","calls","eligible","attempted","passed","violation","incomplete","ineffective","exposed","omitted"],
+      "description":"v3alpha1 only: the space the search covered and what it left out. eligible = attempted + omitted.superset + omitted.budget + omitted.stopped + omitted.size; omitted.incompatible and omitted.varied are not eligible. A reader replays the search from the registrations, baseline, extended, calls and the candidates' verdicts and refuses a document whose sites, counts, completeness, verdict or findings differ from the replay.",
       "properties":{
-        "kinds":{"type":"array","maxItems":64,"uniqueItems":true,"items":{"$ref":"#/$defs/label"},
-          "description":"The registered custom kinds, in ordinal order: the effects an adapter may offer at a call."},
         "baseline":{"type":"array","maxItems":200,"items":{"$ref":"run.schema.json#/$defs/row"},
           "description":"The definition's control arms, one row per trial in order; no treatment row. They made the calls the search starts from; the definition's own treatments are not candidates and do not run."},
         "extended":{"type":"array","maxItems":10000,"items":{
@@ -73,10 +71,10 @@
             "after":{"type":"integer","minimum":0,"maximum":10000,"description":"The candidate whose treatments made the call, or 0 for the control."},
             "operation":{"$ref":"#/$defs/label"},"agent":{"$ref":"#/$defs/label"},
             "invocation":{"type":"integer","minimum":1,"maximum":256},
-            "capability":{"enum":["read","write","call"]},
+            "capability":{"enum":["read","write","call"],"description":"The operation's registered capability."},
             "committed":{"type":"boolean","description":"A write that committed in every arm; only there can response_loss act. Readers derive it from the arms' commit events."},
             "concurrent":{"type":"boolean","description":"Made inside a gather with another member in every arm; only there can defer act. Readers derive it from the arms' gather fields."},
-            "offers":{"type":"array","uniqueItems":true,"items":{"$ref":"#/$defs/label"},"description":"The registered kinds the adapter offered there in every arm, in ordinal order. A host declaration, like kinds: no record shows it."}
+            "offers":{"type":"array","uniqueItems":true,"items":{"$ref":"#/$defs/label"},"description":"The registered kinds the adapter offered there in every arm, in ordinal order. A host declaration, like the registrations: no record shows it."}
           }}},
         "eligible":{"type":"integer","minimum":0,"description":"Fault sets the search found that could act at their calls."},
         "attempted":{"type":"integer","minimum":0,"maximum":10000,"description":"The candidates that ran."},
@@ -95,7 +93,9 @@
             "size":{"type":"integer","minimum":0,"description":"Eligible sets the search had found but not recorded when the next candidate would have taken this compact document past the 96 MiB a reader reads; the first of them ran but is not recorded (#62)."}
           }}
       }},
-    "design":{"$ref":"experiment.schema.json","required":["deadline_ms","max_calls"],"description":"The design as a run record states it: every default written out, as the readers require.","properties":{"hypothesis":{"const":"redacted"},"faults":{"items":{"required":["chance","start","end","limit"]}}}}
+    "design":{"$ref":"experiment.schema.json","required":["deadline_ms","max_calls"],"description":"The design as a run record states it: every default written out, as the readers require.","properties":{"hypothesis":{"const":"redacted"},"faults":{"items":{"required":["chance","start","end","limit"]}}}},
+    "registered":{"$ref":"run.schema.json#/$defs/registered","description":"v3alpha1 only: what the host registered, as a run record states it (ADR 0052). Its custom kinds are the ones a search could offer."},
+    "manifest":{"$ref":"run.schema.json#/properties/manifest","description":"v3alpha1 only: provenance, as in a run record."}
   },
   "allOf":[
     {"if":{"properties":{"verdict":{"const":"passed"}}},
@@ -106,11 +106,11 @@
        "candidates":{"minItems":1,"contains":{"properties":{"verdict":{"const":"passed"}}},"items":{"properties":{"verdict":{"enum":["passed","ineffective"]}}}}
      }}},
     {"if":{"properties":{"apiVersion":{"const":"perturb.dev/v1"}}},
-     "then":{"not":{"required":["boundary"]},"properties":{
+     "then":{"not":{"anyOf":[{"required":["boundary"]},{"required":["registered"]},{"required":["manifest"]}]},"properties":{
        "design":{"properties":{"apiVersion":{"const":"perturb.dev/v1"}}},
        "candidates":{"items":{"not":{"anyOf":[{"required":["exposures"]},{"required":["exposed"]}]},"properties":{"verdict":{"not":{"const":"ineffective"}},"evidence":{"items":{"not":{"anyOf":[{"required":["facts"]},{"required":["decisions"]}]},"properties":{"events":{"items":{"not":{"anyOf":[{"required":["call"]},{"required":["stop"]},{"required":["exposure"]},{"required":["gather"]},{"required":["kind"],"properties":{"kind":{"const":"unknown"}}}]}}}}}}}}}
      }},
-     "else":{"required":["boundary"],"properties":{
+     "else":{"required":["boundary","registered","manifest"],"properties":{
        "design":{"properties":{"apiVersion":{"const":"perturb.dev/v3alpha1"}}},
        "boundary":{"properties":{
          "baseline":{"items":{"properties":{"events":{"items":{"$ref":"run.schema.json#/$defs/attempt"}}}}},

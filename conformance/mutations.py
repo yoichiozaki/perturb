@@ -187,6 +187,7 @@ ORACLE = "|".join(
         "McpWireTests",
         "Perturb.Tests.HarnessTests",
         "SearchComparisonTests",
+        "RegisteredTests",
         "EscapeTests",
         "LatchedTests",
         "CancellationTests",
@@ -389,7 +390,55 @@ def check():
         ),
         ("exploration.py", "pending = {frozenset(proposal)}", "pending = set()"),
         ("reporting.py", "if not extends(n):", "if n == 0 or not extends(n):"),
-        ("reporting.py", "if known != call.capability:", "if False:"),
+        # A record states what its host registered, and a reader holds every
+        # row and listed call to it and fits its design through the runtime's
+        # own validation (ADR 0052).
+        (
+            "reporting.py",
+            "if registered.operations.get(operation) != capability:",
+            "if False:",
+        ),
+        (
+            "reporting.py",
+            '(e.kind == "call" and e.name not in registered.operations)',
+            "False",
+        ),
+        (
+            "reporting.py",
+            'and registered.operations.get(e.name) != "write"',
+            "and e.name not in registered.operations",
+        ),
+        (
+            "reporting.py",
+            "if list(operations) != sorted(operations) or list(kinds) != sorted(kinds):",
+            "if False:",
+        ),
+        (
+            "reporting.py",
+            "if fit and registered is not None:\n        _fits(plan, registered)",
+            "if False:\n        _fits(plan, registered)",
+        ),
+        (
+            "reporting.py",
+            "if run.registered != runs[0].registered:",
+            "if False:",
+        ),
+        (
+            "reporting.py",
+            "return {k: v for k, v in sorted(a.items()) if b.get(k) != v}",
+            "return {k: v for k, v in sorted(a.items()) if k not in b}",
+        ),
+        (
+            "reporting.py",
+            'if not k.startswith("perturb.")\n            and before.manifest',
+            "if before.manifest",
+        ),
+        (
+            "model.py",
+            "len(operations) > MAX_OPERATIONS or",
+            "len(operations) > MAX_OPERATIONS + 1 or",
+        ),
+        ("exploration.py", "if manifest and plan.api_version != V3:", "if False:"),
         # A record states which calls were in a gather, and a reader rebuilds
         # every frontier from all of its arms: the definition's controls and an
         # extended candidate's later trials, with their gathers and commits.
@@ -502,11 +551,6 @@ def check():
             "reporting.py",
             "evidence = bool(plan.facts) or plan.profile is not None",
             "evidence = bool(plan.facts)",
-        ),
-        (
-            "reporting.py",
-            'raise ValueError("The row calls an operation outside its profile")',
-            "pass",
         ),
         (
             "reporting.py",
@@ -805,7 +849,6 @@ def check():
             'if event.kind == "mark" and event.name == _ANSWERED and not who:',
             'if event.kind == "mark" and event.name == _ANSWERED and who:',
         ),
-        ("harness.py", '    return f"{text}: {message}"', "    return text"),
         # A placement that changed nothing is ineffective, neither a pass nor
         # a gap; an unknown exposure is a gap, and a search passes only when a
         # candidate passed (#50).
@@ -962,8 +1005,8 @@ def check():
         ),
         (
             "reporting.py",
-            "            },\n            controls=True,\n        ).results",
-            "            },\n        ).results",
+            "            controls=True,\n            registered=registered,\n        ).results",
+            "            registered=registered,\n        ).results",
         ),
         # A request cancelled while its call owes an injection ends its arm (#48).
         (
@@ -1092,10 +1135,12 @@ def check():
             "cli.py",
             "                    budget=args.budget,\n"
             "                    stop=stop,\n"
+            "                    manifest=manifest,\n"
             "                ),\n"
             "                args.stop_file,\n",
             "                    budget=args.budget,\n"
             "                    stop=stop,\n"
+            "                    manifest=manifest,\n"
             "                ),\n"
             "                None,\n",
         ),
@@ -1180,13 +1225,8 @@ def check():
         ),
         (
             "reporting.py",
-            'e.kind in ("commit", "unknown")\n                and profiled',
-            'e.kind == "commit"\n                and profiled',
-        ),
-        (
-            "reporting.py",
-            '    writes |= {str(c.operation) for c in plan.checks if c.kind == "committed"}\n',
-            "",
+            'e.kind in ("commit", "unknown")\n                and registered',
+            'e.kind == "commit"\n                and registered',
         ),
         (
             "model.py",
@@ -1351,6 +1391,7 @@ def check():
             "oracle",
             "harness",
             "compare_search",
+            "registered",
             "escapes",
             "tools",
             "latched",
@@ -2352,8 +2393,8 @@ def check_dotnet():
         ("Trial.cs", "else if (receipt.Committed)", "else if (!receipt.Committed)"),
         (
             "Exploration.cs",
-            "if (handlers.Count > MaxKinds)",
-            "if (handlers.Count > MaxKinds + 1)",
+            "if (handlers.Count > Registered.MaxKinds)",
+            "if (handlers.Count > Registered.MaxKinds + 1)",
         ),
         (
             "Statistics.cs",
@@ -2453,10 +2494,58 @@ def check_dotnet():
             "if (!Extends(n)) continue;",
             "if (n == 0 || !Extends(n)) continue;",
         ),
+        # A record states what its host registered, and a reader holds every
+        # row and listed call to it and fits its design through the runtime's
+        # own validation (ADR 0052).
         (
             "ExplorationReader.cs",
-            "if (known != call.Capability)",
-            "if (known != call.Capability && plan.Trials < 0)",
+            "|| stated != capability)\n",
+            "|| stated != capability && plan.Trials < 0)\n",
+        ),
+        (
+            "Run.cs",
+            "&& !registered.Operations.ContainsKey(e.Name)\n",
+            "&& registered.Operations.Count < 0\n",
+        ),
+        (
+            "Run.cs",
+            "|| capability != OperationKind.Write)))",
+            "|| !Enum.IsDefined(capability))))",
+        ),
+        (
+            "Run.cs",
+            "if (fit) registered!.Fits(plan);",
+            "if (fit && plan.Trials < 0) registered!.Fits(plan);",
+        ),
+        (
+            "Registered.cs",
+            "if (!names.SequenceEqual(names.Order(StringComparer.Ordinal))",
+            "if (names.Length < 0",
+        ),
+        (
+            "Registered.cs",
+            "if (!y.TryGetValue(key, out var other) || other != value)",
+            "if (!y.TryGetValue(key, out var other) || other is null)",
+        ),
+        (
+            "Statistics.cs",
+            "if (!Equals(run.Registered, first.Registered))",
+            "if (!Equals(run.Registered, first.Registered) && runs.Count < 0)",
+        ),
+        (
+            "SearchComparison.cs",
+            '.Where(k => !k.StartsWith("perturb.", StringComparison.Ordinal))',
+            ".Where(k => k.Length > 0)",
+        ),
+        (
+            "Runner.cs",
+            "target.Operations.Count > Registered.MaxOperations",
+            "target.Operations.Count > Registered.MaxOperations + 1",
+        ),
+        (
+            "Exploration.cs",
+            "if (manifest is { Count: > 0 } && experiment.ApiVersion != Experiment.V3)",
+            "if (manifest is { Count: > 0 } && experiment.ApiVersion.Length < 0)",
         ),
         (
             "Trial.cs",
@@ -2628,12 +2717,6 @@ def check_dotnet():
             "Run.cs",
             "if (plan.Facts.Count == 0 && plan.Profile is null)",
             "if (plan.Facts.Count == 0)",
-        ),
-        (
-            "Run.cs",
-            'throw new FormatException("The row calls an operation outside its '
-            'profile.");',
-            "{ }",
         ),
         (
             "Run.cs",
@@ -3391,8 +3474,8 @@ def check_dotnet():
         ),
         (
             "ExplorationReader.cs",
-            'JsonElement.Parse("{}")), controls: true).Results',
-            'JsonElement.Parse("{}"))).Results',
+            'JsonElement.Parse("{}")), controls: true, registered).Results',
+            'JsonElement.Parse("{}")), given: registered).Results',
         ),
         # A request cancelled while its call owes an injection ends its arm (#48).
         (
@@ -3545,8 +3628,8 @@ def check_dotnet():
         ),
         (
             "../Perturb.Cli/Arguments.cs",
-            '"--budget", "--out", "--stop-file"],',
-            '"--budget", "--out"],',
+            '"--budget", "--out", "--stop-file", "--manifest"],',
+            '"--budget", "--out", "--manifest"],',
         ),
         (
             "../Perturb.Cli/Program.cs",
@@ -3605,8 +3688,8 @@ def check_dotnet():
         ),
         (
             "Run.cs",
-            '"design", "verdict", "assurance", "manifest"];',
-            '"design", "manifest", "verdict", "assurance"];',
+            '"design", "registered", "verdict", "assurance", "manifest"];',
+            '"design", "registered", "manifest", "verdict", "assurance"];',
         ),
         (
             "Run.cs",
@@ -3727,13 +3810,8 @@ def check_dotnet():
         ),
         (
             "Run.cs",
-            'e is { Kind: "commit" or "unknown" } && (!operations',
-            'e is { Kind: "commit" } && (!operations',
-        ),
-        (
-            "ExplorationReader.cs",
-            '        writes.UnionWith(plan.Checks.Where(c => c.Kind == "committed").Select(c => c.Operation!));\n',
-            "",
+            'e is { Kind: "commit" or "unknown" }\n                    && (!registered',
+            'e is { Kind: "commit" }\n                    && (!registered',
         ),
         (
             "Experiment.cs",
@@ -3948,6 +4026,7 @@ def check_dotnet():
                 "conformance/boundary.json",
                 "conformance/facts.json",
                 "conformance/sim-ledger.json",
+                "conformance/registered.json",
                 "conformance/sampling.json",
                 "conformance/outage.json",
                 "experiments/domains/reconcile.json",
@@ -4104,8 +4183,8 @@ TYPESCRIPT = [
     # The definition's rows stay in memory with the search (#49).
     (
         "exploration.ts",
-        "complete, varied, boundary, baseline);",
-        "complete, varied, boundary, baseline.slice(1));",
+        "    boundary,\n    baseline,\n    stated,\n    v3 ? provenance : {},\n",
+        "    boundary,\n    baseline.slice(1),\n    stated,\n    v3 ? provenance : {},\n",
     ),
     # A placement that changed nothing is ineffective, neither a pass nor a
     # gap, as in Python and C# (#50).
@@ -4330,7 +4409,11 @@ TYPESCRIPT = [
         "  const declared = inOrder(value).map(",
         "  const declared = Object.entries(value).map(",
     ),
-    ("reader.ts", "of inOrder(entries)) {", "of Object.entries(entries)) {"),
+    (
+        "reader.ts",
+        "of inOrder(raw)) provenance[label(key)]",
+        "of Object.entries(raw)) provenance[label(key)]",
+    ),
     ("reader.ts", "of inOrder(metrics)) {", "of Object.entries(metrics)) {"),
     ("model.ts", "  WRITTEN.set(obj, [...new Set(pairs.map(([key]) => key))]);\n", ""),
     # Semantic profiles (ADR 0028): what a profile fixes in a definition, its
@@ -4349,10 +4432,53 @@ TYPESCRIPT = [
         '    if (scope(item).split(",").slice(3).join() !== wanted.split(",").slice(3).join()) continue;',
     ),
     # The reader: the row's operations and the control a treatment pairs with.
+    # A record states what its host registered, and a reader holds every row
+    # and listed call to it and fits its design through the runtime's own
+    # validation (ADR 0052).
     (
         "reader.ts",
-        'refuse("The row calls an operation outside its profile");',
-        "",
+        '(e.kind === "call" && !registered.operations.has(e.name)) ||',
+        '(e.kind === "call" && registered.operations.size < 0) ||',
+    ),
+    (
+        "reader.ts",
+        'registered.operations.get(e.name) !== "write"),',
+        "!registered.operations.has(e.name)),",
+    ),
+    (
+        "reader.ts",
+        "if (listed.some((pairs) => !same(pairs.map(([k]) => k), pairs.map(([k]) => k).sort(byName)))) {",
+        "if (listed.length < 0) {",
+    ),
+    (
+        "reader.ts",
+        "if (fit && registered !== null) fits(plan, registered);",
+        "if (fit && registered !== null && plan.trials < 0) fits(plan, registered);",
+    ),
+    (
+        "report.ts",
+        "if (!sameRegistrations(run.registered, first.registered)) {",
+        "if (!sameRegistrations(run.registered, first.registered) && runs.length < 0) {",
+    ),
+    (
+        "report.ts",
+        "filter(([key, value]) => b.get(key) !== value)",
+        "filter(([key]) => !b.has(key))",
+    ),
+    (
+        "report.ts",
+        '.filter((key) => !key.startsWith("perturb.") && entry(',
+        ".filter((key) => entry(",
+    ),
+    (
+        "model.ts",
+        "operations.size > MAX_OPERATIONS ||",
+        "operations.size > MAX_OPERATIONS + 1 ||",
+    ),
+    (
+        "exploration.ts",
+        "if (Object.keys(options.manifest ?? {}).length > 0 && plan.apiVersion !== V3) {",
+        "if (Object.keys(options.manifest ?? {}).length > 0 && plan.apiVersion.length < 0) {",
     ),
     (
         "reader.ts",
@@ -4544,8 +4670,8 @@ TYPESCRIPT = [
     ),
     (
         "reader.ts",
-        "    if (known !== call.capability) refuse(",
-        "    if (known !== call.capability && calls.length < 0) refuse(",
+        "  if (registered.operations.get(operation) !== capability) {",
+        "  if (registered.operations.get(operation) !== capability && offers.length < 0) {",
     ),
     (
         "reader.ts",
@@ -6549,8 +6675,8 @@ TYPESCRIPT = [
     ),
     (
         "reader.ts",
-        "rowsOf(plan, variant, first, plan, true)",
-        "rowsOf(plan, variant, first, plan)",
+        "rowsOf(plan, variant, first, plan, registered, true)",
+        "rowsOf(plan, variant, first, plan, registered)",
     ),
     # A request cancelled while its call owes an injection ends its arm, the
     # arm joins the work it cancels, and the request's own signal reaches the
@@ -6692,8 +6818,8 @@ TYPESCRIPT = [
     ("cli.ts", "const BLANK = /^[ \\t\\n\\v\\f\\r]*$/;", "const BLANK = /^$/;"),
     (
         "cli.ts",
-        'explore: ["--variant", "--depth", "--budget", "--out", "--stop-file"],',
-        'explore: ["--variant", "--depth", "--budget", "--out"],',
+        'explore: ["--variant", "--depth", "--budget", "--out", "--stop-file", "--manifest"],',
+        'explore: ["--variant", "--depth", "--budget", "--out", "--manifest"],',
     ),
     (
         "cli.ts",
@@ -6734,13 +6860,8 @@ TYPESCRIPT = [
     ),
     (
         "reader.ts",
-        '((e.kind === "commit" || e.kind === "unknown") && profiled',
-        '(e.kind === "commit" && profiled',
-    ),
-    (
-        "reader.ts",
-        '  for (const c of plan.checks) if (c.kind === "committed") writes.add(c.operation as string);\n',
-        "",
+        '((e.kind === "commit" || e.kind === "unknown") && registered',
+        '(e.kind === "commit" && registered',
     ),
     (
         "model.ts",

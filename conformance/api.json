@@ -70,8 +70,7 @@
     "Perturb.Boundary.System.Collections.Generic.IReadOnlyList`1[Perturb.Extension] Extended read:True write:True",
     "Perturb.Boundary.System.Collections.Generic.IReadOnlyList`1[Perturb.Result] Baseline read:True write:True",
     "Perturb.Boundary.System.Collections.Generic.IReadOnlyList`1[Perturb.SearchedCall] Calls read:True write:True",
-    "Perturb.Boundary.System.Collections.Generic.IReadOnlyList`1[System.String] Kinds read:True write:True",
-    "Perturb.Boundary.Void .ctor(System.Collections.Generic.IReadOnlyList`1[System.String], System.Collections.Generic.IReadOnlyList`1[Perturb.Result], System.Collections.Generic.IReadOnlyList`1[Perturb.Extension], System.Collections.Generic.IReadOnlyList`1[Perturb.SearchedCall], Int32, Int32, Int32, Int32, Int32, Int32, Int32, Int32, Int32, Int32, Int32, Int32, Int32) Kinds,Baseline,Extended,Calls,Eligible,Attempted,Passed,Violation,Incomplete,Ineffective,Exposed,Incompatible,Superset,Varied,Budget,Stopped,Size=0",
+    "Perturb.Boundary.Void .ctor(System.Collections.Generic.IReadOnlyList`1[Perturb.Result], System.Collections.Generic.IReadOnlyList`1[Perturb.Extension], System.Collections.Generic.IReadOnlyList`1[Perturb.SearchedCall], Int32, Int32, Int32, Int32, Int32, Int32, Int32, Int32, Int32, Int32, Int32, Int32, Int32) Baseline,Extended,Calls,Eligible,Attempted,Passed,Violation,Incomplete,Ineffective,Exposed,Incompatible,Superset,Varied,Budget,Stopped,Size=0",
     "Perturb.Boundary: System.Object System.IEquatable`1[Perturb.Boundary]",
     "Perturb.Candidate.Int32 Exposed read:True write:True",
     "Perturb.Candidate.Perturb.Treatments Treatments read:True write:True",
@@ -128,6 +127,7 @@
     "Perturb.Comparison.Perturb.Comparison Compute(Perturb.Run, Perturb.Run) before,after",
     "Perturb.Comparison.Perturb.Comparison Compute(System.Collections.Generic.IReadOnlyList`1[Perturb.Run], System.Collections.Generic.IReadOnlyList`1[Perturb.Run]) before,after",
     "Perturb.Comparison.Perturb.Paired Paired read:True write:True",
+    "Perturb.Comparison.Perturb.RegisteredChange Registered read:True write:True",
     "Perturb.Comparison.Perturb.Statistics After read:True write:True",
     "Perturb.Comparison.Perturb.Statistics Before read:True write:True",
     "Perturb.Comparison.System.Collections.Generic.IReadOnlyList`1[System.Double] Newcombe95 read:True write:True",
@@ -217,6 +217,8 @@
     "Perturb.Exploration.Perturb.Boundary Boundary read:True write:True",
     "Perturb.Exploration.Perturb.Experiment Design read:True write:True",
     "Perturb.Exploration.Perturb.Exploration Parse(System.ReadOnlySpan`1[System.Byte]) utf8",
+    "Perturb.Exploration.Perturb.Registered Registered read:True write:True",
+    "Perturb.Exploration.System.Collections.Generic.IReadOnlyDictionary`2[System.String,System.String] Manifest read:True write:True",
     "Perturb.Exploration.System.Collections.Generic.IReadOnlyList`1[Perturb.Candidate] Candidates read:True write:True",
     "Perturb.Exploration.System.Collections.Generic.IReadOnlyList`1[Perturb.Experiment] Findings read:True write:",
     "Perturb.Exploration.System.Collections.Generic.IReadOnlyList`1[Perturb.Experiment] get_Findings()",
@@ -388,6 +390,11 @@
     "Perturb.LostCall.System.String Operation read:True write:True",
     "Perturb.LostCall.Void .ctor(System.Collections.Generic.IReadOnlyList`1[Perturb.Fault], System.String, System.String, Int32, Int32) Faults,Operation,Agent,Invocation,Trials",
     "Perturb.LostCall: System.Object System.IEquatable`1[Perturb.LostCall]",
+    "Perturb.ManifestChange.System.String After read:True write:True",
+    "Perturb.ManifestChange.System.String Before read:True write:True",
+    "Perturb.ManifestChange.System.String Entry read:True write:True",
+    "Perturb.ManifestChange.Void .ctor(System.String, System.String, System.String) Entry,Before,After",
+    "Perturb.ManifestChange: System.Object System.IEquatable`1[Perturb.ManifestChange]",
     "Perturb.Observation.Int32 Trial read:True write:True",
     "Perturb.Observation.System.Collections.Generic.IReadOnlyDictionary`2[System.String,System.Int32] Metrics read:True write:True",
     "Perturb.Observation.System.Collections.Generic.IReadOnlyList`1[Perturb.Fact] Facts read:True write:True",
@@ -449,6 +456,23 @@
     "Perturb.Receipt`1[T].T Value read:True write:True",
     "Perturb.Receipt`1[T].Void .ctor(T, Boolean) Value,Committed",
     "Perturb.Receipt`1[T]: System.ValueType System.IEquatable`1[Perturb.Receipt`1[T]]",
+    "Perturb.Registered.Boolean Equals(Perturb.Registered) other",
+    "Perturb.Registered.Boolean Equals(System.Object) obj",
+    "Perturb.Registered.Int32 GetHashCode()",
+    "Perturb.Registered.Int32 MaxKinds =64",
+    "Perturb.Registered.Int32 MaxOperations =256",
+    "Perturb.Registered.System.Collections.Generic.IReadOnlyDictionary`2[System.String,Perturb.FaultPhase] Kinds read:True write:",
+    "Perturb.Registered.System.Collections.Generic.IReadOnlyDictionary`2[System.String,Perturb.OperationKind] Operations read:True write:",
+    "Perturb.Registered.Void .ctor(System.Collections.Generic.IReadOnlyDictionary`2[System.String,Perturb.OperationKind], System.Collections.Generic.IReadOnlyDictionary`2[System.String,Perturb.FaultPhase]) operations,kinds",
+    "Perturb.Registered: System.Object System.IEquatable`1[Perturb.Registered]",
+    "Perturb.RegisteredChange.Perturb.Registrations Added read:True write:True",
+    "Perturb.RegisteredChange.Perturb.Registrations Removed read:True write:True",
+    "Perturb.RegisteredChange.Void .ctor(Perturb.Registrations, Perturb.Registrations) Added,Removed",
+    "Perturb.RegisteredChange: System.Object System.IEquatable`1[Perturb.RegisteredChange]",
+    "Perturb.Registrations.System.Collections.Generic.IReadOnlyDictionary`2[System.String,System.String] Kinds read:True write:True",
+    "Perturb.Registrations.System.Collections.Generic.IReadOnlyDictionary`2[System.String,System.String] Operations read:True write:True",
+    "Perturb.Registrations.Void .ctor(System.Collections.Generic.IReadOnlyDictionary`2[System.String,System.String], System.Collections.Generic.IReadOnlyDictionary`2[System.String,System.String]) Operations,Kinds",
+    "Perturb.Registrations: System.Object System.IEquatable`1[Perturb.Registrations]",
     "Perturb.ReplicaView.System.Threading.Tasks.Task`1[System.Collections.Generic.IReadOnlyList`1[Perturb.Entry]] ReadAsync(System.String, System.Nullable`1[System.Int32], System.String) name,subject=,agent=agent",
     "Perturb.ReplicaView: System.Object ",
     "Perturb.Reports.Perturb.Pool WritePool(System.Collections.Generic.IReadOnlyList`1[Perturb.Run], System.String, System.Collections.Generic.IReadOnlyList`1[Perturb.Run]) after,directory,before=",
@@ -496,6 +520,7 @@
     "Perturb.Run.Int32 get_ExitCode()",
     "Perturb.Run.Perturb.Assurance Assurance read:True write:",
     "Perturb.Run.Perturb.Assurance get_Assurance()",
+    "Perturb.Run.Perturb.Registered Registered read:True write:True",
     "Perturb.Run.Perturb.Run Parse(System.ReadOnlySpan`1[System.Byte]) utf8",
     "Perturb.Run.System.Collections.Generic.IReadOnlyDictionary`2[System.String,System.String] Manifest read:True write:True",
     "Perturb.Run.System.Collections.Generic.IReadOnlyList`1[Perturb.Result] Results read:True write:True",
@@ -511,7 +536,7 @@
     "Perturb.Run.Void AssertPassed()",
     "Perturb.Run: System.Object System.IEquatable`1[Perturb.Run]",
     "Perturb.Runner.Perturb.Experiment Parse(System.String) json",
-    "Perturb.Runner.System.Threading.Tasks.Task`1[Perturb.Exploration] ExploreAsync(Perturb.Experiment, System.String, Int32, Int32, System.Threading.CancellationToken) experiment,variant=fixed,depth=2,budget=256,cancellationToken=",
+    "Perturb.Runner.System.Threading.Tasks.Task`1[Perturb.Exploration] ExploreAsync(Perturb.Experiment, System.String, Int32, Int32, System.Threading.CancellationToken, System.Collections.Generic.IReadOnlyDictionary`2[System.String,System.String]) experiment,variant=fixed,depth=2,budget=256,cancellationToken=,manifest=",
     "Perturb.Runner.System.Threading.Tasks.Task`1[Perturb.Run] RunAsync(Perturb.Experiment, System.String, System.Threading.CancellationToken, System.Collections.Generic.IReadOnlyDictionary`2[System.String,System.String]) experiment,variant=fixed,cancellationToken=,manifest=",
     "Perturb.Runner.Void .ctor(Perturb.ScenarioRegistry, System.Collections.Generic.IReadOnlyDictionary`2[System.String,Perturb.FaultHandler], System.Collections.Generic.IReadOnlyDictionary`2[System.String,Perturb.Evaluator], System.Func`1[System.Boolean]) registry,faults=,evaluators=,stop=",
     "Perturb.Runner.Void Validate(Perturb.Experiment) experiment",
@@ -546,10 +571,12 @@
     "Perturb.SearchChange: System.Object System.IEquatable`1[Perturb.SearchChange]",
     "Perturb.SearchComparison.Int32 ExitCode read:True write:",
     "Perturb.SearchComparison.Int32 get_ExitCode()",
+    "Perturb.SearchComparison.Perturb.RegisteredChange Registered read:True write:True",
     "Perturb.SearchComparison.Perturb.SearchComparison Compute(Perturb.Exploration, Perturb.Exploration) before,after",
     "Perturb.SearchComparison.Perturb.SearchSide After read:True write:True",
     "Perturb.SearchComparison.Perturb.SearchSide Before read:True write:True",
     "Perturb.SearchComparison.System.Collections.Generic.IReadOnlyList`1[Perturb.LostCall] Lost read:True write:True",
+    "Perturb.SearchComparison.System.Collections.Generic.IReadOnlyList`1[Perturb.ManifestChange] Manifest read:True write:True",
     "Perturb.SearchComparison.System.Collections.Generic.IReadOnlyList`1[Perturb.SearchChange] Fixed read:True write:True",
     "Perturb.SearchComparison.System.Collections.Generic.IReadOnlyList`1[Perturb.SearchChange] Masked read:True write:True",
     "Perturb.SearchComparison.System.Collections.Generic.IReadOnlyList`1[Perturb.SearchChange] New read:True write:True",
@@ -724,7 +751,6 @@
   "python": {
     "AlreadyReversed": [],
     "Boundary": [
-      "kinds: tuple[str, ...]",
       "baseline: tuple[Trial, ...]",
       "extended: tuple[Extension, ...]",
       "calls: tuple[SearchedCall, ...]",
@@ -857,7 +883,9 @@
       "complete: bool",
       "varied: tuple[VariedCall, ...] = ()",
       "boundary: Boundary | None = None",
-      "baseline: tuple[Trial, ...] = field(default=(), compare=False, repr=False)"
+      "baseline: tuple[Trial, ...] = field(default=(), compare=False, repr=False)",
+      "registered: Registered | None = field(default=None, compare=False)",
+      "manifest: Mapping[str, str] = field(default_factory=dict, compare=False)"
     ],
     "Exploration.document": "def document(self) -> dict[str, object]",
     "Exploration.findings": "@property\ndef findings(self) -> tuple[Experiment, ...]",
@@ -943,6 +971,11 @@
     ],
     "Receipt.failed": "@staticmethod\ndef failed(error: Exception, committed: bool | None) -> Receipt[Any]",
     "Receipt.unknown": "@classmethod\ndef unknown(cls, value: T) -> Receipt[T]",
+    "Registered": [
+      "operations: Mapping[str, Capability]",
+      "kinds: Mapping[str, CustomPhase]"
+    ],
+    "Registered.document": "def document(self) -> dict[str, object]",
     "ReplicaView": [],
     "ReplicaView.read": "async def read(self, name: str, *, subject: int | None=None, agent: str='agent') -> tuple[Entry, ...]",
     "RevisionConflict": [],
@@ -953,7 +986,8 @@
       "results: tuple[Trial, ...]",
       "design: Experiment",
       "manifest: Mapping[str, str] = field(default_factory=dict, compare=False)",
-      "api_version: str = VERSION"
+      "api_version: str = VERSION",
+      "registered: Registered | None = field(default=None, compare=False)"
     ],
     "Run.assert_passed": "def assert_passed(self) -> None",
     "Run.assurance": "@property\ndef assurance(self) -> Assurance | None",
@@ -1108,7 +1142,7 @@
     "adapters.transport.wire_model": "def wire_model(wiring: Wiring[Any], inner: AsyncTransport[Req, Resp], *, operation: str='model') -> AsyncTransport[Req, Resp]",
     "attach": "def attach(agent: Factory[E, A], *, environment: Callable[[], object], send: Send[A], instrument: Instrument[A, E] | None=None, name: str='agent', framework: str='custom', reads: Iterable[str]=(), commits: Mapping[str, Callable[[E], object]] | None=None, stale: Mapping[str, Callable[[E, Mapping[str, Any]], object]] | None=None, calls: Iterable[str]=(), trials: int=1, seed: int=0, max_calls: int=64, deadline_ms: int=300000, answers: bool=True) -> Harness[E, A]",
     "evaluate": "def evaluate(plan: Experiment, events: tuple[Event, ...], metrics: Mapping[str, int], *, treatment: bool, trial: int=1, evaluators: Mapping[str, Evaluator] | None=None, facts: tuple[Fact, ...]=(), control: tuple[Fact, ...] | None=None) -> tuple[Outcome, tuple[str, ...]]",
-    "explore": "async def explore(plan: Experiment, scenario: Scenario, *, target: str, operations: Mapping[str, Capability], variant: str='custom', depth: int=2, budget: int=256, stop: Callable[[], bool]=lambda: False, evaluators: Mapping[str, Evaluator] | None=None, interventions: Mapping[str, Intervention] | None=None) -> Exploration",
+    "explore": "async def explore(plan: Experiment, scenario: Scenario, *, target: str, operations: Mapping[str, Capability], variant: str='custom', depth: int=2, budget: int=256, stop: Callable[[], bool]=lambda: False, evaluators: Mapping[str, Evaluator] | None=None, interventions: Mapping[str, Intervention] | None=None, manifest: Mapping[str, str] | None=None) -> Exploration",
     "explore_semantic": "async def explore_semantic(data: bytes, *, variant: str='fixed', budget: int=2, stop: Callable[[], bool]=lambda: False) -> SemanticSearch",
     "exports": [
       "AlreadyReversed",
@@ -1139,6 +1173,7 @@
       "Port",
       "ProfileCase",
       "Receipt",
+      "Registered",
       "ReplicaView",
       "RevisionConflict",
       "Run",
@@ -1203,7 +1238,7 @@
       "export declare const BUILT_INS: ReadonlySet<string>;"
     ],
     "Boundary": [
-      "export declare class Boundary { readonly kinds: readonly string[]; readonly baseline: readonly Trial[]; readonly extended: readonly Extension[]; readonly calls: readonly SearchedCall[]; readonly eligible: number; readonly attempted: number; readonly passed: number; readonly violation: number; readonly incomplete: number; readonly ineffective: number; readonly exposed: number; readonly incompatible: number; readonly superset: number; readonly varied: number; readonly budget: number; readonly stopped: number; readonly size: number; constructor(kinds: readonly string[], baseline: readonly Trial[], extended: readonly Extension[], calls: readonly SearchedCall[], eligible: number, attempted: number, passed: number, violation: number, incomplete: number, ineffective: number, exposed: number, incompatible: number, superset: number, varied: number, budget: number, stopped: number, size?: number); }"
+      "export declare class Boundary { readonly baseline: readonly Trial[]; readonly extended: readonly Extension[]; readonly calls: readonly SearchedCall[]; readonly eligible: number; readonly attempted: number; readonly passed: number; readonly violation: number; readonly incomplete: number; readonly ineffective: number; readonly exposed: number; readonly incompatible: number; readonly superset: number; readonly varied: number; readonly budget: number; readonly stopped: number; readonly size: number; constructor(baseline: readonly Trial[], extended: readonly Extension[], calls: readonly SearchedCall[], eligible: number, attempted: number, passed: number, violation: number, incomplete: number, ineffective: number, exposed: number, incompatible: number, superset: number, varied: number, budget: number, stopped: number, size?: number); }"
     ],
     "CLOCK_LIMIT": [
       "export declare const CLOCK_LIMIT = 86400000;"
@@ -1227,7 +1262,10 @@
       "export declare class Clock { get now(): number; sleep(ms: number): Promise<void>; }"
     ],
     "Comparison": [
-      "export interface Comparison { readonly before: Statistics; readonly after: Statistics; readonly difference: number | null; readonly newcombe95: readonly [number, number] | null; readonly verdict: Change; readonly method: \"exact\" | \"newcombe\" | null; readonly warnings: readonly string[]; readonly paired: Paired; }"
+      "export interface Comparison { readonly before: Statistics; readonly after: Statistics; readonly difference: number | null; readonly newcombe95: readonly [number, number] | null; readonly verdict: Change; readonly method: \"exact\" | \"newcombe\" | null; readonly warnings: readonly string[]; readonly paired: Paired; readonly registered?: RegisteredChange; }"
+    ],
+    "CustomPhase": [
+      "export type CustomPhase = \"admit\" | \"dispatch\" | \"response\";"
     ],
     "DEADLINE_MS": [
       "export declare const DEADLINE_MS = 300000;"
@@ -1260,10 +1298,10 @@
       "export declare class ExperimentStopped extends Error { name: string; constructor(); }"
     ],
     "Exploration": [
-      "export declare class Exploration { readonly design: Experiment; readonly variant: string; readonly depth: number; readonly budget: number; readonly control: Verdict; readonly candidates: readonly Candidate[]; readonly complete: boolean; readonly varied: readonly VariedCall[]; readonly boundary: Boundary | null; readonly baseline: readonly Trial[]; constructor(design: Experiment, variant: string, depth: number, budget: number, control: Verdict, candidates: readonly Candidate[], complete: boolean, varied?: readonly VariedCall[], boundary?: Boundary | null, baseline?: readonly Trial[]); get verdict(): Verdict; get findings(): Experiment[]; document(): JsonObject; }"
+      "export declare class Exploration { readonly design: Experiment; readonly variant: string; readonly depth: number; readonly budget: number; readonly control: Verdict; readonly candidates: readonly Candidate[]; readonly complete: boolean; readonly varied: readonly VariedCall[]; readonly boundary: Boundary | null; readonly baseline: readonly Trial[]; readonly registered: Registered | null; readonly manifest: Readonly<Record<string, string>>; constructor(design: Experiment, variant: string, depth: number, budget: number, control: Verdict, candidates: readonly Candidate[], complete: boolean, varied?: readonly VariedCall[], boundary?: Boundary | null, baseline?: readonly Trial[], registered?: Registered | null, manifest?: Readonly<Record<string, string>>); get verdict(): Verdict; get findings(): Experiment[]; document(): JsonObject; }"
     ],
     "ExploreOptions": [
-      "export interface ExploreOptions { readonly target: string; readonly operations: ReadonlyMap<string, Capability> | Readonly<Record<string, Capability>>; readonly variant?: string; readonly depth?: number; readonly budget?: number; readonly stop?: () => boolean; readonly evaluators?: ReadonlyMap<string, Evaluator> | Readonly<Record<string, Evaluator>>; readonly interventions?: ReadonlyMap<string, Intervention> | Readonly<Record<string, Intervention>>; readonly signal?: AbortSignal; }"
+      "export interface ExploreOptions { readonly target: string; readonly operations: ReadonlyMap<string, Capability> | Readonly<Record<string, Capability>>; readonly variant?: string; readonly depth?: number; readonly budget?: number; readonly stop?: () => boolean; readonly evaluators?: ReadonlyMap<string, Evaluator> | Readonly<Record<string, Evaluator>>; readonly interventions?: ReadonlyMap<string, Intervention> | Readonly<Record<string, Intervention>>; readonly manifest?: Readonly<Record<string, string>>; readonly signal?: AbortSignal; }"
     ],
     "Exposure": [
       "export declare class Exposure { readonly applied: number; readonly ineffective: number; readonly unknown: number; constructor(applied?: number, ineffective?: number, unknown?: number); document(): JsonObject; }"
@@ -1312,6 +1350,9 @@
     ],
     "MAX_POOL": [
       "export declare const MAX_POOL = 100;"
+    ],
+    "ManifestChange": [
+      "export interface ManifestChange { readonly entry: string; readonly before: string | null; readonly after: string | null; }"
     ],
     "Metrics": [
       "export type Metrics = ReadonlyMap<string, number>;"
@@ -1370,6 +1411,15 @@
     "Receipt": [
       "export declare class Receipt<T> { readonly value: T; readonly committed: boolean | null; readonly error?: Error | undefined; constructor(value: T, committed: boolean | null, error?: Error | undefined); static unknown<T>(value: T): Receipt<T>; static failed<T = never>(error: Error, committed: boolean | null): Receipt<T>; }"
     ],
+    "Registered": [
+      "export declare class Registered { readonly operations: ReadonlyMap<string, Capability>; readonly kinds: ReadonlyMap<string, CustomPhase>; constructor(operations: ReadonlyMap<string, Capability>, kinds: ReadonlyMap<string, CustomPhase>); document(): JsonObject; equals(other: Registered): boolean; }"
+    ],
+    "RegisteredChange": [
+      "export interface RegisteredChange { readonly added: Registrations; readonly removed: Registrations; }"
+    ],
+    "Registrations": [
+      "export interface Registrations { readonly operations: Readonly<Record<string, string>>; readonly kinds: Readonly<Record<string, string>>; }"
+    ],
     "ReplicaReadOptions": [
       "export interface ReplicaReadOptions extends OperationOptions { readonly subject?: number | null; }"
     ],
@@ -1380,7 +1430,7 @@
       "export declare class RevisionConflict extends Error { name: string; }"
     ],
     "Run": [
-      "export declare class Run { readonly name: string; readonly target: string; readonly variant: string; readonly results: readonly Trial[]; readonly design: Experiment; readonly manifest: Readonly<Record<string, string>>; readonly apiVersion: string; constructor(name: string, target: string, variant: string, results: readonly Trial[], design: Experiment, manifest?: Readonly<Record<string, string>>, apiVersion?: string); document(): JsonObject; get assurance(): Assurance | null; get verdict(): Verdict; get passed(): boolean; assertPassed(): void; }"
+      "export declare class Run { readonly name: string; readonly target: string; readonly variant: string; readonly results: readonly Trial[]; readonly design: Experiment; readonly manifest: Readonly<Record<string, string>>; readonly apiVersion: string; readonly registered: Registered | null; constructor(name: string, target: string, variant: string, results: readonly Trial[], design: Experiment, manifest?: Readonly<Record<string, string>>, apiVersion?: string, registered?: Registered | null); document(): JsonObject; get assurance(): Assurance | null; get verdict(): Verdict; get passed(): boolean; assertPassed(): void; }"
     ],
     "RunOptions": [
       "export interface RunOptions { readonly target: string; readonly operations: ReadonlyMap<string, Capability> | Readonly<Record<string, Capability>>; readonly variant?: string; readonly stop?: () => boolean; readonly evaluators?: ReadonlyMap<string, Evaluator> | Readonly<Record<string, Evaluator>>; readonly interventions?: ReadonlyMap<string, Intervention> | Readonly<Record<string, Intervention>>; readonly manifest?: Readonly<Record<string, string>>; readonly signal?: AbortSignal; }"
@@ -1398,7 +1448,7 @@
       "export interface SearchChange { readonly finding: number; readonly faults: readonly JsonObject[]; readonly issues: readonly string[]; readonly before: string; readonly after: string; readonly by?: readonly number[]; }"
     ],
     "SearchComparison": [
-      "export interface SearchComparison { readonly name: string; readonly target: string; readonly before: SearchSide; readonly after: SearchSide; readonly verdict: Verdict; readonly new: readonly SearchChange[]; readonly persisting: readonly SearchChange[]; readonly masked: readonly SearchChange[]; readonly unsearched: readonly SearchChange[]; readonly fixed: readonly SearchChange[]; readonly unresolved: readonly SearchChange[]; readonly lost: readonly LostCall[]; readonly reasons: readonly string[]; }"
+      "export interface SearchComparison { readonly name: string; readonly target: string; readonly before: SearchSide; readonly after: SearchSide; readonly verdict: Verdict; readonly new: readonly SearchChange[]; readonly persisting: readonly SearchChange[]; readonly masked: readonly SearchChange[]; readonly unsearched: readonly SearchChange[]; readonly fixed: readonly SearchChange[]; readonly unresolved: readonly SearchChange[]; readonly lost: readonly LostCall[]; readonly reasons: readonly string[]; readonly registered: RegisteredChange; readonly manifest: readonly ManifestChange[]; }"
     ],
     "SearchSide": [
       "export interface SearchSide { readonly variant: string; readonly depth: number; readonly budget: number; readonly control: Verdict; readonly complete: boolean; readonly verdict: Verdict; readonly candidates: number; readonly findings: number; }"

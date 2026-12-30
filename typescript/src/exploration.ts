@@ -13,7 +13,9 @@
  */
 
 import {
+  environment,
   killed,
+  registrations,
   runArms,
   type Evaluator,
   type Facts,
@@ -25,19 +27,21 @@ import {
 } from "./engine.js";
 import {
   Fault,
+  MAX_KINDS,
   V3,
   ValidationError,
+  checkManifest,
   integer,
   isObject,
   pythonJson,
   type Capability,
   type Experiment,
   type JsonObject,
+  type Registered,
 } from "./model.js";
 
 export const MAX_DEPTH = 16;
 export const MAX_BUDGET = 10000;
-const MAX_KINDS = 64;
 /**
  * The most a reader reads of a record (RECORD_LIMIT). A v3alpha1 search stops
  * before a candidate would take its compact explore.json past it (#62); only
@@ -192,12 +196,13 @@ export class Extension {
  * budget, a stop or the size of the record ended the search: the next
  * candidate would have taken explore.json past what a reader reads.
  * incompatible counts placements where the effect
- * cannot act and varied the calls only some arms made. kinds, baseline,
- * extended and calls are what a reader needs to replay the search.
+ * cannot act and varied the calls only some arms made. baseline, extended and
+ * calls are what a reader needs to replay the search, with the exploration's
+ * registrations. The offers of calls are declarations of the host; the rest
+ * of each call is shown by the arms that made it.
  */
 export class Boundary {
   constructor(
-    readonly kinds: readonly string[],
     readonly baseline: readonly Trial[],
     readonly extended: readonly Extension[],
     readonly calls: readonly SearchedCall[],
@@ -226,7 +231,9 @@ export class Boundary {
  * perturb.dev/v3alpha1 and null in v1. baseline holds the rows of the
  * definition's control arms, the only arms of the definition that a search
  * runs, with their errors, in memory only; a v3alpha1 record keeps them in
- * boundary, and a search read from a file has none.
+ * boundary, and a search read from a file has none. A perturb.dev/v3alpha1
+ * search also states what the host registered (ADR 0052) and its manifest,
+ * the provenance a run records.
  */
 export class Exploration {
   constructor(
@@ -240,6 +247,8 @@ export class Exploration {
     readonly varied: readonly VariedCall[] = [],
     readonly boundary: Boundary | null = null,
     readonly baseline: readonly Trial[] = [],
+    readonly registered: Registered | null = null,
+    readonly manifest: Readonly<Record<string, string>> = {},
   ) {}
 
   /**
@@ -284,6 +293,11 @@ export class Exploration {
     };
     if (this.boundary !== null) doc["boundary"] = boundaryDocument(this.boundary, facts);
     doc["design"] = orderedDefinition(this.design.withHypothesis("redacted").definition());
+    if (v3) {
+      if (this.registered === null) throw new ValidationError(`A ${V3} exploration states what the host registered`);
+      doc["registered"] = this.registered.document();
+      doc["manifest"] = { ...this.manifest };
+    }
     return doc;
   }
 }
@@ -310,7 +324,6 @@ function sizeOf(part: unknown): number {
 
 function boundaryDocument(b: Boundary, facts: boolean): JsonObject {
   return {
-    kinds: [...b.kinds],
     baseline: b.baseline.map((row) => rowDocument(row, true, facts)),
     extended: b.extended.map((x) => extensionDocument(x, facts)),
     calls: b.calls.map((c) => c.document()),
@@ -767,7 +780,6 @@ function bounded(name: string, value: unknown, maximum: number): number {
 }
 
 export function boundaryOf(
-  kinds: readonly string[],
   baseline: readonly Trial[],
   extended: readonly Extension[],
   calls: readonly SearchedCall[],
@@ -780,7 +792,6 @@ export function boundaryOf(
 ): Boundary {
   const count = (verdict: CandidateVerdict): number => candidates.filter((c) => c.verdict === verdict).length;
   return new Boundary(
-    kinds,
     baseline,
     extended,
     calls,
@@ -812,6 +823,8 @@ export interface ExploreOptions {
   readonly stop?: () => boolean;
   readonly evaluators?: ReadonlyMap<string, Evaluator> | Readonly<Record<string, Evaluator>>;
   readonly interventions?: ReadonlyMap<string, Intervention> | Readonly<Record<string, Intervention>>;
+  /** Provenance labels a perturb.dev/v3alpha1 search records, with the rules of a run's manifest. */
+  readonly manifest?: Readonly<Record<string, string>>;
   /** Cancels the search: the current arm stops and explore rejects with the signal's reason. */
   readonly signal?: AbortSignal;
 }
@@ -834,9 +847,14 @@ function keys(value: unknown): string[] {
  * supersets of a violation are skipped. A perturb.dev/v3alpha1 search also
  * ends before it records a candidate that would take its compact explore.json
  * past RECORD_LIMIT, which a reader reads at most; that candidate and the sets
- * after it are omitted by size.
+ * after it are omitted by size. Its record states the registered operations
+ * and kinds and the manifest, with the rules of a run's.
  */
 export async function explore(plan: Experiment, scenario: Scenario, options: ExploreOptions): Promise<Exploration> {
+  const provenance = { ...environment(), ...checkManifest(options.manifest ?? {}) };
+  if (Object.keys(options.manifest ?? {}).length > 0 && plan.apiVersion !== V3) {
+    throw new ValidationError(`Only a ${V3} exploration records a manifest`);
+  }
   const depth = bounded("depth", options.depth ?? 2, MAX_DEPTH);
   const budget = bounded("budget", options.budget ?? 256, MAX_BUDGET);
   if (plan.sampling === "independent") throw new ValidationError(SAMPLED);
@@ -878,6 +896,14 @@ export async function explore(plan: Experiment, scenario: Scenario, options: Exp
       ? "passed"
       : "incomplete";
   const kinds = keys(options.interventions).sort(ordinal);
+  const stated = v3
+    ? registrations(
+        operations,
+        options.interventions instanceof Map
+          ? options.interventions
+          : new Map(Object.entries(isObject(options.interventions) ? options.interventions : {})),
+      )
+    : null;
   const search = new Search(effects(plan, kinds));
   const varied: VariedCall[] = [];
   const calls: SearchedCall[] = [];
@@ -909,8 +935,21 @@ export async function explore(plan: Experiment, scenario: Scenario, options: Exp
   // past what a reader reads (#62).
   let used = 0;
   if (v3) {
-    const empty = boundaryOf(kinds, baseline, [], [], [], new Search([]), 0, 0, 0);
-    const skeleton = new Exploration(plan, variant, depth, budget, control, [], false, [], empty);
+    const empty = boundaryOf(baseline, [], [], [], new Search([]), 0, 0, 0);
+    const skeleton = new Exploration(
+      plan,
+      variant,
+      depth,
+      budget,
+      control,
+      [],
+      false,
+      [],
+      empty,
+      [],
+      stated,
+      provenance,
+    );
     used = sizeOf(skeleton.document()) - 1 + DIGITS;
   }
   if (complete) {
@@ -987,7 +1026,6 @@ export async function explore(plan: Experiment, scenario: Scenario, options: Exp
   const over = candidates.length >= budget;
   const boundary = v3
     ? boundaryOf(
-        kinds,
         baseline,
         extended,
         calls,
@@ -999,5 +1037,18 @@ export async function explore(plan: Experiment, scenario: Scenario, options: Exp
         sized ? pending : 0,
       )
     : null;
-  return new Exploration(plan, variant, depth, budget, control, candidates, complete, varied, boundary, baseline);
+  return new Exploration(
+    plan,
+    variant,
+    depth,
+    budget,
+    control,
+    candidates,
+    complete,
+    varied,
+    boundary,
+    baseline,
+    stated,
+    v3 ? provenance : {},
+  );
 }

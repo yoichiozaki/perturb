@@ -604,7 +604,9 @@ def explore_all(path, variant, *options):
         # The last line is the report's path, which differs.
         lines = result.stdout.decode("utf-8").splitlines()
         assert Path(lines[-1]) == folder / "explore.html", lines
-        files = {p.name: p.read_bytes() for p in folder.glob("*.*")}
+        # A v3alpha1 exploration records the manifest, whose perturb.* entries
+        # name the SDK that wrote it (ADR 0052).
+        files = {p.name: MANIFEST.sub(b"", p.read_bytes()) for p in folder.glob("*.*")}
         assert b"__PERTURB_DATA__" not in files["explore.html"]
         outputs.append((lines[:-1], files))
         folders.append(folder)
@@ -2143,6 +2145,195 @@ def verify_manifest():
     )
 
 
+def verify_registered():
+    """The test of #71 at the command lines (ADR 0052). Each command line
+    states what its host registered in run.json and explore.json, and every
+    reader replays another's record; all three refuse a call, commit or unknown
+    effect renamed to an operation nothing registered and every forgery of
+    registered.json, and accept the edits it accepts. compare-search between
+    two other command lines' searches names the host's changed manifest entry
+    and what it registered differently, never the SDK's entries, and explore
+    refuses a manifest for a v1 definition."""
+    vectors = json.loads(Path("conformance/registered.json").read_bytes())
+    exits = {v: k for k, v in VERDICT.items()}
+    documents, verdicts = {}, {}
+
+    def rows(document, search):
+        if not search:
+            return document["results"]
+        boundary = document["boundary"]
+        return [
+            *boundary["baseline"],
+            *(row for x in boundary["extended"] for row in x["rows"]),
+            *(row for c in document["candidates"] for row in c["evidence"]),
+        ]
+
+    def renamed(document, search):
+        # The first renamed effect of each kind and the first listed call; the
+        # SDKs' own tests rename every one.
+        seen = set()
+        for r, row in enumerate(rows(document, search)):
+            for n, event in enumerate(row["events"]):
+                if event["kind"] in {"call", "commit", "unknown"} - seen:
+                    seen.add(event["kind"])
+                    copied = deepcopy(document)
+                    rows(copied, search)[r]["events"][n]["name"] = vectors["rename"]
+                    yield copied
+        if search and document["boundary"]["calls"]:
+            copied = deepcopy(document)
+            copied["boundary"]["calls"][0]["operation"] = vectors["rename"]
+            yield copied
+
+    for name, settings in vectors["runs"].items():
+        folders = []
+        for lang, cli in THREE:
+            folder = OUT / "registered" / lang / name
+            produce(
+                cli,
+                "run",
+                settings["definition"],
+                "--variant",
+                settings["variant"],
+                "--out",
+                folder,
+            )
+            raw = json.loads((folder / "run.json").read_bytes())
+            RECORD.validate(raw)
+            assert raw["registered"] == settings["registered"], (lang, raw)
+            folders.append(folder)
+        documents[name] = raw
+        verdicts[name] = exits[raw["verdict"]]
+        for cli, folder in across(folders):
+            invoke(cli, "replay", folder / "run.json", expected=verdicts[name])
+    for name, settings in vectors["searches"].items():
+        options = (
+            "--depth",
+            str(settings["depth"]),
+            "--budget",
+            str(settings["budget"]),
+        )
+        document, folders = explore_all(
+            Path(settings["definition"]), settings["variant"], *options
+        )
+        assert document["registered"] == settings["registered"], document
+        documents[f"search {name}"] = document
+        verdicts[f"search {name}"] = exits[document["verdict"]]
+        for cli, folder in across(folders):
+            invoke(
+                cli,
+                "verify-search",
+                folder / "explore.json",
+                expected=verdicts[f"search {name}"],
+            )
+    refused = 0
+    with TemporaryDirectory() as directory:
+        forged = Path(directory) / "forged.json"
+        for key, document in documents.items():
+            search = key.startswith("search ")
+            command = "verify-search" if search else "replay"
+            for copied in renamed(document, search):
+                forged.write_text(json.dumps(copied), encoding="utf-8")
+                for _, cli in THREE:
+                    invoke(cli, command, forged, expected=2)
+                refused += 1
+        for case in vectors["cases"]:
+            search = "search" in case
+            key = f"search {case['search']}" if search else case["run"]
+            document = _edited(documents[key], case.get("edits", []))
+            if "operations" in case:
+                operations = dict(document["registered"]["operations"])
+                n = 0
+                while len(operations) < case["operations"]:
+                    operations[f"o{n:03}"] = "call"
+                    n += 1
+                document["registered"]["operations"] = dict(sorted(operations.items()))
+            forged.write_text(json.dumps(document), encoding="utf-8")
+            expected = verdicts[key] if case.get("accepted") else 2
+            for _, cli in THREE:
+                invoke(
+                    cli,
+                    "verify-search" if search else "replay",
+                    forged,
+                    expected=expected,
+                )
+    # A comparison whose registrations change in memory has no command line form.
+    comparisons = [c for c in vectors["comparisons"] if "registered" not in c["after"]]
+    assert comparisons
+    for c in comparisons:
+        settings = vectors["searches"][c["search"]]
+        options = (
+            "--depth",
+            str(settings["depth"]),
+            "--budget",
+            str(settings["budget"]),
+        )
+        sides = []
+        for side in (c["before"], c["after"]):
+            stated = [
+                arg
+                for key, value in side["manifest"].items()
+                for arg in ("--manifest", f"{key}={value}")
+            ]
+            _, folders = explore_all(
+                Path(settings["definition"]), settings["variant"], *options, *stated
+            )
+            sides.append(folders)
+        outputs = []
+        for i, (name, cli) in enumerate(THREE):
+            after = sides[1][(i + 2) % len(THREE)] / "explore.json"
+            if "environment" in c["after"]:
+                document = json.loads(after.read_bytes())
+                document["manifest"].update(c["after"]["environment"])
+                after = OUT / "registered" / name / f"{c['name']}-after.json"
+                after.write_text(json.dumps(document), encoding="utf-8")
+            output = OUT / "registered" / "compare-search" / c["name"] / name
+            lines = invoke(
+                cli,
+                "compare-search",
+                sides[0][(i + 1) % len(THREE)] / "explore.json",
+                after,
+                "--out",
+                output,
+                expected=exits[c["verdict"]],
+            )
+            assert Path(lines[-1]) == output / "changes.json", lines
+            change = json.loads((output / "changes.json").read_bytes())
+            assert change["registered"] == c["registered"], (name, change)
+            assert change["manifest"] == c["manifest"], (name, change)
+            assert lines[len(lines) - 1 - len(c["lines"]) : -1] == c["lines"], lines
+            outputs.append(
+                (lines[:-1], {p.name: p.read_bytes() for p in output.glob("*.*")})
+            )
+        assert outputs[0] == outputs[1] == outputs[2], (c["name"], outputs)
+    with TemporaryDirectory() as directory:
+        for name, cli in THREE:
+            result = subprocess.run(
+                [
+                    *cli,
+                    "explore",
+                    "experiments/attempts/inflight-v1.json",
+                    "--manifest",
+                    "model=m",
+                    "--out",
+                    Path(directory) / name,
+                ],
+                capture_output=True,
+                timeout=60,
+            )
+            error = result.stderr.decode("utf-8").strip().removesuffix(".")
+            assert result.returncode == 2, (name, result)
+            assert error == (
+                "perturb: Only a perturb.dev/v3alpha1 exploration records a manifest"
+            ), (name, error)
+    print(
+        f"Registrations: the three CLIs state the same registrations in "
+        f"{len(documents)} records, refuse {refused} renamed operations and "
+        f"{sum(not c.get('accepted') for c in vectors['cases'])} forgeries alike, "
+        f"compare {len(comparisons)} searches by the host's manifest only, and "
+        "refuse a manifest for a v1 exploration"
+    )
+
+
 def main():
     # A file left by an earlier run would be published as this run's result.
     shutil.rmtree(PASSING, ignore_errors=True)
@@ -2207,6 +2398,7 @@ def main():
     verify_domain_order()
     verify_output_claims()
     verify_manifest()
+    verify_registered()
     verify_profiles()
     verify_cli_text()
     verify_semantic_refund()

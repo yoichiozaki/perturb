@@ -37,6 +37,7 @@ import {
   Float,
   pythonFloat,
   pythonJson,
+  Registered,
   V3,
   ValidationError,
   type Check,
@@ -210,6 +211,48 @@ export interface Comparison {
   readonly method: "exact" | "newcombe" | null;
   readonly warnings: readonly string[];
   readonly paired: Paired;
+  /** What the hosts of two perturb.dev/v3alpha1 sides registered differently (ADR 0052). */
+  readonly registered?: RegisteredChange;
+}
+
+/** Operations by capability and custom kinds by phase (ADR 0052). */
+export interface Registrations {
+  readonly operations: Readonly<Record<string, string>>;
+  readonly kinds: Readonly<Record<string, string>>;
+}
+
+/**
+ * What the later side registered that the earlier did not (added) and the
+ * reverse (removed); a changed capability or phase is both.
+ */
+export interface RegisteredChange {
+  readonly added: Registrations;
+  readonly removed: Registrations;
+}
+
+function registeredChange(before: Registered, after: Registered): RegisteredChange {
+  const only = (a: ReadonlyMap<string, string>, b: ReadonlyMap<string, string>): Record<string, string> =>
+    Object.fromEntries([...a].filter(([key, value]) => b.get(key) !== value));
+  return {
+    added: { operations: only(after.operations, before.operations), kinds: only(after.kinds, before.kinds) },
+    removed: { operations: only(before.operations, after.operations), kinds: only(before.kinds, after.kinds) },
+  };
+}
+
+function registeredLines(change: RegisteredChange): string[] {
+  const lines: string[] = [];
+  for (const side of ["added", "removed"] as const) {
+    for (const [what, field] of [["operation", "operations"], ["kind", "kinds"]] as const) {
+      for (const [name, value] of Object.entries(change[side][field])) {
+        lines.push(`  registered: ${side} ${what} ${name} (${value})`);
+      }
+    }
+  }
+  return lines;
+}
+
+function sameRegistrations(a: Registered | null, b: Registered | null): boolean {
+  return a === null ? b === null : b !== null && a.equals(b);
 }
 
 /** The executable design as its definition states it, without the seed unless seeded. */
@@ -244,6 +287,9 @@ function pooled(runs: readonly Run[]): readonly [Run, ...Run[]] {
       .sort();
     if (differ.length > 0) {
       throw new ValidationError(`Pool records of one system: the manifest entry ${differ[0]} differs`);
+    }
+    if (!sameRegistrations(run.registered, first.registered)) {
+      throw new ValidationError("Pool records of one system: the registrations differ");
     }
   }
   return [first, ...rest];
@@ -520,6 +566,9 @@ export function comparison(before: Run | readonly Run[], after: Run | readonly R
     method,
     warnings,
     paired: paired(left, right, method, attrition),
+    ...(left[0].registered !== null && right[0].registered !== null
+      ? { registered: registeredChange(left[0].registered, right[0].registered) }
+      : {}),
   };
 }
 
@@ -544,6 +593,7 @@ function comparisonValue(change: Comparison): object {
       mcnemar_p: float(p.mcnemar_p),
       verdict: p.verdict,
     },
+    ...(change.registered !== undefined ? { registered: change.registered } : {}),
   };
 }
 
@@ -1046,7 +1096,21 @@ export interface LostCall {
   readonly trials: number;
 }
 
-/** What changed between two searches of one definition (ADR 0039, #53). */
+/**
+ * A host's manifest entry that differs between two searches; null where one side has no such entry. The perturb.*
+ * entries describe the SDK, not the system, and are never compared.
+ */
+export interface ManifestChange {
+  readonly entry: string;
+  readonly before: string | null;
+  readonly after: string | null;
+}
+
+/**
+ * What changed between two searches of one definition (ADR 0039, #53), with
+ * what their hosts registered and recorded differently (ADR 0052), which
+ * never decides the verdict.
+ */
 export interface SearchComparison {
   readonly name: string;
   readonly target: string;
@@ -1061,6 +1125,8 @@ export interface SearchComparison {
   readonly unresolved: readonly SearchChange[];
   readonly lost: readonly LostCall[];
   readonly reasons: readonly string[];
+  readonly registered: RegisteredChange;
+  readonly manifest: readonly ManifestChange[];
 }
 
 function side(e: Exploration): SearchSide {
@@ -1145,8 +1211,8 @@ export function compareSearches(before: Exploration, after: Exploration): Search
     .filter((c) => c.verdict === "violation")
     .map((c, i) => ({ number: i + 1, set: faultKeys(c.faults), candidate: c }));
   const stalledBefore = before.candidates.filter((c) => c.verdict === "incomplete").map((c) => faultKeys(c.faults));
-  const registered = new Set(before.boundary?.kinds ?? []);
-  const unregistered = new Set((after.boundary?.kinds ?? []).filter((k) => !registered.has(k)));
+  const registered = new Set(before.registered?.kinds.keys() ?? []);
+  const unregistered = new Set([...(after.registered?.kinds.keys() ?? [])].filter((k) => !registered.has(k)));
   const uncovered = (set: ReadonlySet<string>, c: Candidate): boolean =>
     c.faults.length > before.depth ||
     !before.complete ||
@@ -1257,7 +1323,22 @@ export function compareSearches(before: Exploration, after: Exploration): Search
     unresolved,
     lost,
     reasons,
+    registered: registeredChange(stated(before.registered), stated(after.registered)),
+    manifest: [...new Set([...Object.keys(before.manifest), ...Object.keys(after.manifest)])]
+      .sort((a, b) => (a < b ? -1 : a > b ? 1 : 0))
+      // The perturb.* entries describe the SDK, not the system under test.
+      .filter((key) => !key.startsWith("perturb.") && entry(before.manifest, key) !== entry(after.manifest, key))
+      .map((key) => ({ entry: key, before: entry(before.manifest, key), after: entry(after.manifest, key) })),
   };
+}
+
+// A manifest's own entry: constructor is a label, not Object's.
+function entry(manifest: Readonly<Record<string, string>>, key: string): string | null {
+  return Object.hasOwn(manifest, key) ? (manifest[key] as string) : null;
+}
+
+function stated(registered: Registered | null): Registered {
+  return registered ?? new Registered(new Map(), new Map());
 }
 
 /** Exact faults as the command lines print them. */
@@ -1310,6 +1391,10 @@ export function searchLines(change: SearchComparison): string[] {
     lines.push(`  lost: ${place(call)} (made in only ${plural(call.trials, "later trial", "later trials")})`);
   }
   for (const reason of change.reasons) lines.push(`  ${reason}`);
+  lines.push(...registeredLines(change.registered));
+  for (const m of change.manifest) {
+    lines.push(`  manifest ${m.entry}: ${m.before || "(none)"} to ${m.after || "(none)"}`);
+  }
   return lines;
 }
 

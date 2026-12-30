@@ -87,6 +87,10 @@ public sealed partial class Runner
             throw new FormatException(
                 $"Evaluator '{unused}' is registered but no check uses it; add {{\"kind\": \"evaluator\", \"name\": \"{unused}\"}} to the checks.");
         var target = registry.Resolve(experiment);
+        if (experiment.ApiVersion == Experiment.V3
+            && (target.Operations.Count > Registered.MaxOperations || handlers.Count > Registered.MaxKinds))
+            throw new FormatException($"Register at most {Registered.MaxOperations} operations and " +
+                $"{Registered.MaxKinds} custom kinds, the most a record lists.");
         for (int i = 0; i < experiment.Checks.Count; i++)
             if (experiment.Checks[i] is { Kind: "committed", Operation: { } operation }
                 && !(target.Operations.TryGetValue(operation, out var kind) && kind == OperationKind.Write))
@@ -115,6 +119,7 @@ public sealed partial class Runner
         if (target.BuiltIn && variant is not ("broken" or "fixed"))
             throw new ArgumentException("Select broken or fixed for a built-in scenario.", nameof(variant));
         var provenance = Provenance(manifest);
+        var registered = experiment.ApiVersion == Experiment.V3 ? Registered.Of(target.Operations, handlers) : null;
         List<Result> results = [];
         for (int i = 1; i <= experiment.Trials; i++)
         {
@@ -139,7 +144,8 @@ public sealed partial class Runner
         Run Finish() => new(experiment.ApiVersion, experiment.Name, experiment.Target, variant, results.AsReadOnly(),
             experiment.Definition(redact: true))
         {
-            Manifest = provenance
+            Manifest = provenance,
+            Registered = registered,
         };
     }
 

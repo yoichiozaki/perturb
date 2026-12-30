@@ -38,6 +38,7 @@ from .model import (
     Fault,
     Phase,
     ProfileCase,
+    Registered,
     fingerprint,
 )
 from .semantic_search import SemanticSearch, explore_semantic
@@ -80,6 +81,7 @@ __all__ = [
     "Port",
     "ProfileCase",
     "Receipt",
+    "Registered",
     "ReplicaView",
     "RevisionConflict",
     "Run",

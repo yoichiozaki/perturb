@@ -31,10 +31,12 @@ from .model import (
     VERSION,
     Capability,
     Check,
+    CustomPhase,
     Experiment,
     Fault,
     Outcome,
     Phase,
+    Registered,
     check_manifest,
     integer,
     label,
@@ -328,6 +330,9 @@ class Run:
     # Provenance differs by SDK and host; two runs with the same evidence are equal.
     manifest: Mapping[str, str] = field(default_factory=dict, compare=False)
     api_version: str = VERSION
+    # What the host registered (ADR 0052), stated by perturb.dev/v3alpha1
+    # records only; a declaration, not evidence.
+    registered: Registered | None = field(default=None, compare=False)
 
     def document(self) -> dict[str, object]:
         facts = bool(self.design.facts) or self.design.profile is not None
@@ -354,6 +359,10 @@ class Run:
             "results": [row(r) for r in self.results],
             "design": self.design.definition(self.api_version),
         }
+        if self.api_version == V3:
+            if self.registered is None:
+                raise ValueError(f"A {V3} record states what the host registered")
+            doc["registered"] = self.registered.document()
         if self.api_version != LEGACY:
             doc["verdict"] = self.verdict
             if (assurance := self.assurance) is not None:
@@ -1693,6 +1702,35 @@ async def _execute(
     return observed, await session._finish()
 
 
+def registrations(
+    operations: Mapping[str, Capability],
+    interventions: Mapping[str, Intervention] | None = None,
+) -> Registered:
+    """What a perturb.dev/v3alpha1 record states the host registered: each
+    operation's capability and each custom kind's phase (ADR 0052)."""
+    return Registered(
+        dict(sorted(operations.items())),
+        {
+            kind: _custom_phase(handler)
+            for kind, handler in sorted((interventions or {}).items())
+        },
+    )
+
+
+_CUSTOM_PHASES: dict[str, CustomPhase] = {
+    "admit": "admit",
+    "dispatch": "dispatch",
+    "response": "response",
+}
+
+
+def _custom_phase(handler: Intervention) -> CustomPhase:
+    phase = _CUSTOM_PHASES.get(phase_of(handler))
+    if phase is None:
+        raise ValueError("A custom kind acts in admit, dispatch or response")
+    return phase
+
+
 async def run(
     plan: Experiment,
     scenario: Scenario,
@@ -1760,6 +1798,8 @@ async def _run(
     rows: list[Trial] = []
     design = replace(plan, hypothesis="redacted")
 
+    stated = registrations(ops, overrides) if plan.api_version == V3 else None
+
     def finished() -> Run:
         return Run(
             plan.name,
@@ -1769,6 +1809,7 @@ async def _run(
             design,
             provenance,
             plan.api_version,
+            stated,
         )
 
     for number in range(1, plan.trials + 1):

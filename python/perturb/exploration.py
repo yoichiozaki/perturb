@@ -23,11 +23,22 @@ from .engine import (
     Scenario,
     Trial,
     Verdict,
+    _environment,
     _Facts,
     _killed,
     _run,
+    registrations,
 )
-from .model import V3, Capability, Experiment, Fault, integer
+from .model import (
+    MAX_KINDS,
+    V3,
+    Capability,
+    Experiment,
+    Fault,
+    Registered,
+    check_manifest,
+    integer,
+)
 from .obligations import decision_document, fact_document
 
 # A candidate's verdict adds ``ineffective`` to an exploration's: a placement
@@ -36,7 +47,6 @@ CandidateVerdict = Literal["passed", "violation", "incomplete", "ineffective"]
 
 MAX_DEPTH = 16
 MAX_BUDGET = 10000
-MAX_KINDS = 64
 # The most a reader reads of a record. A v3alpha1 search stops before a
 # candidate would take its compact explore.json past it (#62).
 RECORD_LIMIT = 96 * 1024 * 1024
@@ -170,14 +180,13 @@ class Boundary:
     cannot act (``defer`` outside a gather, ``replace`` off a read,
     ``response_loss`` on a write that did not commit, a kind the adapter did not
     offer), and ``varied`` the calls only some arms made; neither is eligible.
-    ``kinds``, ``baseline`` (the definition's control arms, which made the
-    first calls), ``extended`` (an :class:`Extension` per extended
-    candidate when the definition has several trials) and ``calls`` are what a
-    reader needs to replay the search. ``kinds`` and the offers of ``calls``
-    are declarations of the host; the rest of each call is shown by the arms
-    that made it."""
+    ``baseline`` (the definition's control arms, which made the first calls),
+    ``extended`` (an :class:`Extension` per extended candidate when the
+    definition has several trials) and ``calls`` are what a reader needs to
+    replay the search, with the exploration's registrations. The offers of
+    ``calls`` are declarations of the host; the rest of each call is shown by
+    the arms that made it."""
 
-    kinds: tuple[str, ...]
     baseline: tuple[Trial, ...]
     extended: tuple[Extension, ...]
     calls: tuple[SearchedCall, ...]
@@ -208,7 +217,9 @@ class Exploration:
     them. ``boundary`` is the searched space in perturb.dev/v3alpha1 and None
     in v1. ``baseline`` holds the rows of the definition's control arms, the
     only arms of the definition that a search runs, with their errors in memory
-    only; a v3alpha1 record keeps them in ``boundary``.
+    only; a v3alpha1 record keeps them in ``boundary``. A perturb.dev/v3alpha1
+    search also states what the host ``registered`` (ADR 0052) and its
+    ``manifest``, the provenance a run records.
     """
 
     design: Experiment
@@ -221,6 +232,8 @@ class Exploration:
     varied: tuple[VariedCall, ...] = ()
     boundary: Boundary | None = None
     baseline: tuple[Trial, ...] = field(default=(), compare=False, repr=False)
+    registered: Registered | None = field(default=None, compare=False)
+    manifest: Mapping[str, str] = field(default_factory=dict, compare=False)
 
     @property
     def verdict(self) -> Verdict:
@@ -274,7 +287,21 @@ class Exploration:
             "design": _ordered(
                 replace(self.design, hypothesis="redacted").definition()
             ),
+            **(
+                {
+                    "registered": _registered(self).document(),
+                    "manifest": dict(self.manifest),
+                }
+                if v3
+                else {}
+            ),
         }
+
+
+def _registered(e: Exploration) -> Registered:
+    if e.registered is None:
+        raise ValueError(f"A {V3} exploration states what the host registered")
+    return e.registered
 
 
 def _candidate(c: Candidate, v3: bool, facts: bool) -> dict[str, object]:
@@ -311,7 +338,6 @@ def _size(part: object) -> int:
 
 def _boundary(b: Boundary, facts: bool = False) -> dict[str, object]:
     return {
-        "kinds": list(b.kinds),
         "baseline": [_row(row, True, facts) for row in b.baseline],
         "extended": [_extension(x, facts) for x in b.extended],
         "calls": [_call(c) for c in b.calls],
@@ -699,6 +725,7 @@ async def explore(
     stop: Callable[[], bool] = lambda: False,
     evaluators: Mapping[str, Evaluator] | None = None,
     interventions: Mapping[str, Intervention] | None = None,
+    manifest: Mapping[str, str] | None = None,
 ) -> Exploration:
     """Search the faults ``plan`` allows for minimal sets that violate its checks.
 
@@ -718,7 +745,12 @@ async def explore(
     perturb.dev/v3alpha1 search also ends before it records a candidate that
     would take its compact explore.json past ``RECORD_LIMIT``, which a reader
     reads at most; that candidate and the sets after it are omitted by size.
+    Its record states the registered operations and kinds and the
+    ``manifest``, with the rules of a run's.
     """
+    provenance = {**_environment(), **check_manifest(manifest or {})}
+    if manifest and plan.api_version != V3:
+        raise ValueError(f"Only a {V3} exploration records a manifest")
     depth = _bounded("depth", depth, MAX_DEPTH)
     budget = _bounded("budget", budget, MAX_BUDGET)
     if plan.sampling == "independent":
@@ -762,6 +794,9 @@ async def explore(
         else "incomplete"
     )
     kinds = tuple(sorted(interventions or {}))
+    stated = (
+        registrations(operations, interventions) if plan.api_version == V3 else None
+    )
     search = _Search(_effects(plan, kinds))
     varied: list[VariedCall] = []
     calls: list[SearchedCall] = []
@@ -814,9 +849,19 @@ async def explore(
     # past what a reader reads (#62).
     used = 0
     if v3:
-        empty = _boundary_of(kinds, baseline, (), (), (), _Search(()), 0, 0, 0)
+        empty = _boundary_of(baseline, (), (), (), _Search(()), 0, 0, 0)
         skeleton = Exploration(
-            plan, variant, depth, budget, control, (), False, (), empty
+            plan,
+            variant,
+            depth,
+            budget,
+            control,
+            (),
+            False,
+            (),
+            empty,
+            registered=stated,
+            manifest=provenance,
         )
         used = _size(skeleton.document()) - 1 + _DIGITS
     if complete:
@@ -890,7 +935,6 @@ async def explore(
     if v3:
         over = len(candidates) >= budget
         boundary = _boundary_of(
-            kinds,
             baseline,
             tuple(extended),
             tuple(calls),
@@ -912,11 +956,12 @@ async def explore(
         tuple(varied),
         boundary,
         baseline,
+        stated,
+        provenance if v3 else {},
     )
 
 
 def _boundary_of(
-    kinds: tuple[str, ...],
     baseline: tuple[Trial, ...],
     extended: tuple[Extension, ...],
     calls: tuple[SearchedCall, ...],
@@ -929,7 +974,6 @@ def _boundary_of(
 ) -> Boundary:
     verdicts = [c.verdict for c in candidates]
     return Boundary(
-        kinds,
         baseline,
         extended,
         calls,

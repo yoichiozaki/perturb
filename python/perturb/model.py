@@ -28,6 +28,12 @@ Capability = Literal["read", "write", "call"]
 # the call is sent; at most one effect acts in each later phase. replace is the
 # built-in dispatch effect and response_loss the only acknowledge effect.
 Phase = Literal["admit", "dispatch", "response", "acknowledge"]
+# The phases a custom kind can declare (ADR 0023).
+CustomPhase = Literal["admit", "dispatch", "response"]
+# The most operations and custom kinds a perturb.dev/v3alpha1 record registers
+# (ADR 0052).
+MAX_OPERATIONS = 256
+MAX_KINDS = 64
 # How the trials of a v3alpha1 definition relate (ADR 0027): replays of one
 # script, or independent samples of the system under test.
 Sampling = Literal["scripted", "independent"]
@@ -55,6 +61,23 @@ def text(value: object, maximum: int) -> str:
     if not isinstance(value, str) or not re.fullmatch(f"[ -~]{{1,{maximum}}}", value):
         raise ValueError(f"Expected 1..{maximum} printable ASCII characters")
     return value
+
+
+@dataclass(frozen=True)
+class Registered:
+    """What the host registered for a perturb.dev/v3alpha1 run or search
+    (ADR 0052): the capability of each operation and the phase of each custom
+    kind. A record lists them in ordinal order; they are declarations, which
+    readers hold the design and the evidence to."""
+
+    operations: Mapping[str, Capability]
+    kinds: Mapping[str, CustomPhase]
+
+    def document(self) -> dict[str, object]:
+        return {
+            "operations": dict(sorted(self.operations.items())),
+            "kinds": dict(sorted(self.kinds.items())),
+        }
 
 
 def fingerprint(content: str) -> str:
@@ -910,6 +933,13 @@ class Experiment:
             label(name)
             if capability not in ("read", "write", "call"):
                 raise ValueError(f"Declare {name!r} as read, write or call")
+        if self.api_version == V3 and (
+            len(operations) > MAX_OPERATIONS or len(custom) > MAX_KINDS
+        ):
+            raise ValueError(
+                f"Register at most {MAX_OPERATIONS} operations and {MAX_KINDS} "
+                "custom kinds, the most a record lists"
+            )
         if self.profile is not None:
             fixed = _PROFILES[self.profile.name].operations
             if dict(operations) != dict(fixed):

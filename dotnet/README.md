@@ -41,7 +41,8 @@ exits 1 when it finds one and 3 when the budget ends the search first. Its defau
 directory is `perturb-explore`.
 
 Runs follow the `perturb.dev/v1` contract. Each arm is aborted with the issue `deadline`
-when it exceeds `deadline_ms` (default 300000). Repeat `--manifest KEY=VALUE` to record
+when it exceeds `deadline_ms` (default 300000). Repeat `--manifest KEY=VALUE` on `run`, or on
+`explore` of a `perturb.dev/v3alpha1` definition, to record
 up to 32 host labels, such as a build or model revision, next to the automatic
 `perturb.*` entries. The manifest is provenance, not evidence: it never affects
 run equality or two-run comparisons, while `pool` requires identical host manifest entries

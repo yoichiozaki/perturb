@@ -41,7 +41,6 @@ import {
   type CandidateVerdict,
 } from "./exploration.js";
 import {
-  BUILT_INS,
   CLOCK_LIMIT,
   Experiment,
   JsonFloat,
@@ -59,11 +58,12 @@ import {
   isObject,
   items,
   label,
-  profileOf,
+  Registered,
   text,
   utf8,
   type Capability,
   type Check,
+  type CustomPhase,
   type Fault,
   type JsonObject,
   type Outcome,
@@ -623,11 +623,15 @@ export function same(a: unknown, b: unknown): boolean {
 
 /** Verify a decoded record and return its run. */
 export function readDocument(document: unknown): Run {
-  return readRun(document, false);
+  return readRun(document, false, null);
 }
 
-/** readDocument; with controls, a record of control arms only, as an exploration's baseline holds (#54). */
-function readRun(document: unknown, controls: boolean): Run {
+/**
+ * readDocument; with controls, a record of control arms only, as an
+ * exploration's baseline holds (#54). An exploration's rows pass the
+ * registered it read and fitted to its design.
+ */
+function readRun(document: unknown, controls: boolean, given: Registered | null): Run {
   if (!isObject(document)) refuse("Expected a JSON object");
   const version = get(document, "apiVersion");
   if (version !== VERSION && version !== LEGACY && version !== V3) {
@@ -636,22 +640,28 @@ function readRun(document: unknown, controls: boolean): Run {
   const legacy = version === LEGACY;
   const withAttempts = version === V3;
   // 1.0.0 wrote v1 records without the derived verdict; 1.1 always writes it.
+  const fit = withAttempts && given === null;
   const obj = fields(
     document,
-    "apiVersion name target variant results design" + (legacy ? "" : " manifest"),
+    "apiVersion name target variant results design" + (legacy ? "" : " manifest") + (fit ? " registered" : ""),
     legacy ? "" : "verdict" + (withAttempts ? " assurance" : ""),
   );
+  const registered = fit ? readRegistered(obj["registered"]) : given;
   const design = fields(
     obj["design"],
     "apiVersion name target hypothesis seed trials faults checks max_calls" +
       (legacy ? "" : " deadline_ms"),
     withAttempts ? "facts profile sampling tolerance confidence domains" : "",
   );
-  const kinds = new Set(
-    items(design["faults"], 16)
-      .filter(isObject)
-      .map((f) => label(get(f, "kind"))),
-  );
+  // A v3alpha1 design may name only the custom kinds its record registered.
+  const kinds =
+    registered !== null
+      ? new Set(registered.kinds.keys())
+      : new Set(
+          items(design["faults"], 16)
+            .filter(isObject)
+            .map((f) => label(get(f, "kind"))),
+        );
   const plan = Experiment.parse(design, { custom: kinds });
   if (
     !same(plan.definition(version), design) ||
@@ -661,20 +671,13 @@ function readRun(document: unknown, controls: boolean): Run {
   ) {
     refuse("Record and design must match");
   }
-  const provenance: Record<string, string> = {};
-  if (!legacy) {
-    const entries = obj["manifest"];
-    if (!isObject(entries) || Object.keys(entries).length > 40) refuse("Invalid manifest");
-    for (const [key, value] of inOrder(entries)) {
-      provenance[label(key)] = text(value, 128);
-    }
-  }
+  if (fit && registered !== null) fits(plan, registered);
+  const provenance = legacy ? {} : readManifest(obj["manifest"]);
   const rows: Trial[] = [];
   let arm: Arm = "control";
   let number = 1;
   // Rows keep facts for declared facts or a profile (ADR 0026, ADR 0028).
   const evidence = plan.facts.length > 0 || plan.profile !== null;
-  const profiled = plan.profile !== null ? profileOf(plan.profile.name) : null;
   for (const raw of items(obj["results"], 200)) {
     const row = fields(raw, "trial arm outcome issues metrics events" + (evidence ? " facts decisions" : ""));
     const previous = rows[rows.length - 1];
@@ -773,15 +776,19 @@ function readRun(document: unknown, controls: boolean): Run {
       status === "Aborted" ||
       status === "Infrastructure Error" ||
       (issues.length === 1 && issues[0] === "unhandled");
+    // A profile's operations are the registered ones, so this holds a
+    // profiled row to its profile too.
     if (
-      profiled !== null &&
+      registered !== null &&
       events.some(
         (e) =>
-          (e.kind === "call" && !profiled.operations.has(e.name)) ||
-          ((e.kind === "commit" || e.kind === "unknown") && profiled.operations.get(e.name) !== "write"),
+          (e.kind === "call" && !registered.operations.has(e.name)) ||
+          ((e.kind === "commit" || e.kind === "unknown") && registered.operations.get(e.name) !== "write"),
       )
     ) {
-      refuse("The row calls an operation outside its profile");
+      refuse(
+        "A row calls only registered operations, and only a registered write commits or leaves its effect unknown",
+      );
     }
     const facts = evidence ? readFacts(plan, row["facts"], events.length) : [];
     if (terminal && facts.length > 0) {
@@ -840,6 +847,7 @@ function readRun(document: unknown, controls: boolean): Run {
     plan,
     provenance,
     version,
+    registered,
   );
   if (has(obj, "verdict") && obj["verdict"] !== record.verdict) {
     refuse("The recorded verdict does not match the evidence");
@@ -853,6 +861,61 @@ function readRun(document: unknown, controls: boolean): Run {
     refuse("The recorded assurance does not match the evidence");
   }
   return record;
+}
+
+function readManifest(raw: unknown): Record<string, string> {
+  if (!isObject(raw) || Object.keys(raw).length > 40) refuse("Invalid manifest");
+  const provenance: Record<string, string> = {};
+  for (const [key, value] of inOrder(raw)) provenance[label(key)] = text(value, 128);
+  return provenance;
+}
+
+function byName(a: string, b: string): number {
+  return a < b ? -1 : a > b ? 1 : 0;
+}
+
+/**
+ * What a perturb.dev/v3alpha1 record says the host registered, in ordinal
+ * order (ADR 0052). fits then checks each name, capability, phase and count
+ * as the runtime checked them when it ran.
+ */
+function readRegistered(raw: unknown): Registered {
+  const obj = fields(raw, "operations kinds");
+  const operations = obj["operations"];
+  const kinds = obj["kinds"];
+  if (!isObject(operations) || !isObject(kinds)) refuse("Registrations map operations and kinds");
+  const listed = [inOrder(operations), inOrder(kinds)];
+  if (listed.some((pairs) => !same(pairs.map(([k]) => k), pairs.map(([k]) => k).sort(byName)))) {
+    refuse("Registrations are listed in ordinal order");
+  }
+  return new Registered(
+    new Map(inOrder(operations).map(([k, v]): [string, Capability] => [k, v as Capability])),
+    new Map(inOrder(kinds).map(([k, v]): [string, CustomPhase] => [k, v as CustomPhase])),
+  );
+}
+
+/**
+ * Refuse registrations the runtime would have refused (a name that is not a
+ * label, an unknown capability or phase, a built-in kind, more than 256
+ * operations or 64 kinds) and a design they could not have run: a fault on an
+ * operation that was not registered, replace off a read, response_loss or a
+ * committed check off a write, a domain member or a custom kind that was not
+ * registered, a profile's operations other than the registered ones, or two
+ * rules in one later phase of a call.
+ */
+function fits(plan: Experiment, registered: Registered): void {
+  try {
+    plan.validate(plan.target, registered.operations, {
+      custom: new Set(registered.kinds.keys()),
+      evaluators: new Set(plan.checks.filter((c) => c.kind === "evaluator").map((c) => String(c.name))),
+      phases: registered.kinds,
+    });
+  } catch (error) {
+    if (error instanceof ValidationError) {
+      refuse(`The design does not fit what the record registered: ${error.message}`);
+    }
+    throw error;
+  }
 }
 
 /**
@@ -881,8 +944,9 @@ function withinExploration(data: Uint8Array): void {
  * sets it proposes, in that order, and the boundary, completeness, verdict and
  * findings must be the ones it derives. The calls each frontier lists must be
  * those its arms made, with the gathers and commits their events show. Only
- * the registered kinds and the offers at each call are taken as the host
- * declared them.
+ * the registrations and the offers at each call are taken as the host
+ * declared them; the design, every row and every listed call must fit the
+ * registrations.
  */
 export function readExploration(path: string): Exploration {
   const data = boundedRead(path, RECORD_LIMIT, "Exploration");
@@ -965,6 +1029,7 @@ function rowsOf(
   variant: string,
   results: unknown[],
   design: Experiment,
+  registered: Registered,
   controls = false,
 ): readonly Trial[] {
   return readRun(
@@ -978,6 +1043,7 @@ function rowsOf(
       design: design.definition(),
     },
     controls,
+    registered,
   ).results;
 }
 
@@ -987,6 +1053,7 @@ function readExtension(
   candidates: readonly Candidate[],
   variant: string,
   extends_: (n: number) => boolean,
+  registered: Registered,
 ): Extension {
   const obj = fields(raw, "after rows");
   const after = integer(obj["after"], 1, MAX_BUDGET);
@@ -1001,6 +1068,7 @@ function readExtension(
     variant,
     rows.flatMap((row, n) => (isObject(row) ? [{ ...row, trial: (numbers[n] as number) - 1 }] : [])),
     plan.derive({ faults: candidate.faults, trials: plan.trials - 1 }),
+    registered,
   );
   const later = read.map((row) => numbered(row, row.trial + 1));
   if (later.some((row) => row.outcome !== "Passed")) {
@@ -1029,6 +1097,7 @@ function readCandidate(
   custom: ReadonlySet<string>,
   variant: string,
   depth: number,
+  registered: Registered,
 ): Candidate {
   const obj = fields(raw, "faults verdict treatments exposures exposed issues evidence");
   const faults = Experiment.parse({ ...design, faults: items(obj["faults"], depth) }, { custom }).faults;
@@ -1100,6 +1169,7 @@ function readCandidate(
       variant,
       rows.flatMap((row) => (isObject(row) ? [{ ...row, trial: 1 }] : [])),
       plan.derive({ faults, trials: 1 }),
+      registered,
     );
     evidence = read.map((row) => numbered(row, trial));
   }
@@ -1154,19 +1224,24 @@ function readCandidate(
   return new Candidate(faults, verdict, issues, evidence, treatments, stated, exposed);
 }
 
-function readCall(raw: unknown, kinds: readonly string[], plan: Experiment): SearchedCall {
+function readCall(raw: unknown, registered: Registered, plan: Experiment): SearchedCall {
   const obj = fields(raw, "after operation agent invocation capability committed concurrent offers");
-  const offers = list(obj["offers"], kinds.length).map(label);
+  const kinds = registered.kinds;
+  const offers = list(obj["offers"], kinds.size).map(label);
   const capability = choice(obj["capability"], CAPABILITIES);
   const committed = flag(obj["committed"]);
-  const sorted = [...new Set(offers)].sort((a, b) => (a < b ? -1 : a > b ? 1 : 0));
-  if (!same(offers, sorted) || !offers.every((k) => kinds.includes(k))) {
+  const operation = label(obj["operation"]);
+  const sorted = [...new Set(offers)].sort(byName);
+  if (!same(offers, sorted) || !offers.every((k) => kinds.has(k))) {
     refuse("A call offers registered kinds, in ordinal order");
+  }
+  if (registered.operations.get(operation) !== capability) {
+    refuse("A listed call has its operation's registered capability");
   }
   if (committed && capability !== "write") refuse("Only a write commits");
   return new SearchedCall(
     integer(obj["after"], 0, MAX_BUDGET),
-    label(obj["operation"]),
+    operation,
     label(obj["agent"]),
     integer(obj["invocation"], 1, plan.maxCalls),
     capability,
@@ -1184,20 +1259,16 @@ export function readExplorationDocument(document: JsonObject): Exploration {
   const obj = fields(
     document,
     "apiVersion name target variant depth budget control complete verdict " +
-      "candidates findings varied boundary design",
+      "candidates findings varied boundary design registered manifest",
   );
+  const registered = readRegistered(obj["registered"]);
+  const kinds = [...registered.kinds.keys()];
   const design = fields(
     obj["design"],
     "apiVersion name target hypothesis seed trials faults checks max_calls deadline_ms",
     "facts profile sampling tolerance confidence domains",
   );
-  const named = new Set(
-    items(design["faults"], 16)
-      .filter(isObject)
-      .map((f) => label(get(f, "kind")))
-      .filter((k) => !BUILT_INS.has(k)),
-  );
-  const plan = Experiment.parse(design, { custom: named });
+  const plan = Experiment.parse(design, { custom: new Set(kinds) });
   if (plan.sampling === "independent") refuse(SAMPLED);
   if (plan.profile !== null) refuse(PROFILED);
   if (
@@ -1209,26 +1280,18 @@ export function readExplorationDocument(document: JsonObject): Exploration {
   ) {
     refuse("Exploration and design must match");
   }
+  fits(plan, registered);
+  const manifest = readManifest(obj["manifest"]);
   const boundary = fields(
     obj["boundary"],
-    "kinds baseline extended calls eligible attempted passed violation incomplete ineffective exposed omitted",
+    "baseline extended calls eligible attempted passed violation incomplete ineffective exposed omitted",
   );
-  const kinds = list(boundary["kinds"], 64).map(label);
-  if (
-    !same(kinds, [...new Set(kinds)].sort((a, b) => (a < b ? -1 : a > b ? 1 : 0))) ||
-    kinds.some((k) => BUILT_INS.has(k))
-  ) {
-    refuse("Registered kinds are distinct custom kinds in ordinal order");
-  }
-  if (![...named].every((k) => kinds.includes(k))) {
-    refuse("The design names a kind that was not registered");
-  }
   const variant = label(obj["variant"]);
   const depth = integer(obj["depth"], 1, MAX_DEPTH);
   const budget = integer(obj["budget"], 1, MAX_BUDGET);
   flag(obj["complete"]);
   const first = list(boundary["baseline"], 200);
-  const baseline = first.length > 0 ? rowsOf(plan, variant, first, plan, true) : [];
+  const baseline = first.length > 0 ? rowsOf(plan, variant, first, plan, registered, true) : [];
   const controls = baseline.filter((row) => row.arm === "control");
   const outcomes = new Set(controls.map((row) => row.outcome));
   const control: Verdict = outcomes.has("Failed")
@@ -1241,7 +1304,7 @@ export function readExplorationDocument(document: JsonObject): Exploration {
   }
   const custom = new Set(kinds);
   const candidates = list(obj["candidates"], budget).map((c) =>
-    readCandidate(c, design, plan, custom, variant, depth),
+    readCandidate(c, design, plan, custom, variant, depth, registered),
   );
 
   const extends_ = (n: number): boolean => {
@@ -1251,7 +1314,7 @@ export function readExplorationDocument(document: JsonObject): Exploration {
   };
 
   const extended = list(boundary["extended"], budget).map((x) =>
-    readExtension(x, plan, candidates, variant, extends_),
+    readExtension(x, plan, candidates, variant, extends_, registered),
   );
   const later = new Map(extended.map((x) => [x.after, x.rows]));
   const expected: number[] = [];
@@ -1259,7 +1322,7 @@ export function readExplorationDocument(document: JsonObject): Exploration {
   if (!same(extended.map((x) => x.after), expected)) {
     refuse("The boundary holds the later trials of each candidate it extended, in order");
   }
-  const calls = list(boundary["calls"], (budget + 1) * plan.maxCalls).map((c) => readCall(c, kinds, plan));
+  const calls = list(boundary["calls"], (budget + 1) * plan.maxCalls).map((c) => readCall(c, registered, plan));
   const varied: VariedCall[] = [];
   // Each frontier's arms (a trial each) make at most max_calls calls apiece,
   // and only those of the control and the candidates extended over several
@@ -1275,31 +1338,6 @@ export function readExplorationDocument(document: JsonObject): Exploration {
         integer(entry["trials"], 1, plan.trials - 1),
       ),
     );
-  }
-  const capabilities = new Map<string, Capability>();
-  for (const call of calls) {
-    if (!capabilities.has(call.operation)) capabilities.set(call.operation, call.capability);
-    if (capabilities.get(call.operation) !== call.capability) refuse("An operation has one capability");
-  }
-  // The runtime refuses replace off a read and response_loss off a write, a
-  // committed check names a write, and only a write commits or leaves its
-  // effect unknown, so the faults, the checks and the evidence decide the
-  // capability of the operations they name.
-  const observed = [
-    ...baseline,
-    ...candidates.flatMap((c) => c.evidence),
-    ...extended.flatMap((x) => x.rows),
-  ];
-  const namedFaults = [...plan.faults, ...candidates.flatMap((c) => c.faults)];
-  const writes = new Set(
-    observed.flatMap((row) => row.events.filter((e) => e.kind === "commit" || e.kind === "unknown").map((e) => e.name)),
-  );
-  for (const f of namedFaults) if (f.kind === "response_loss") writes.add(f.operation);
-  for (const c of plan.checks) if (c.kind === "committed") writes.add(c.operation as string);
-  const reads = new Set(namedFaults.filter((f) => f.kind === "replace").map((f) => f.operation));
-  for (const call of calls) {
-    const known = writes.has(call.operation) ? "write" : reads.has(call.operation) ? "read" : call.capability;
-    if (known !== call.capability) refuse("A call's capability must be the one its evidence shows");
   }
   const afters = calls.map((c) => c.after);
   const variedAfters = varied.map((v) => v.after);
@@ -1328,13 +1366,9 @@ export function readExplorationDocument(document: JsonObject): Exploration {
     const offers = new Map(
       (listedSites.get(n) ?? []).map((c) => [siteKey(c.operation, c.agent, c.invocation), new Set(c.offers)] as const),
     );
-    const operations = new Map<string, Capability>();
-    for (const row of rows) {
-      for (const e of row.events) if (e.kind === "call") operations.set(e.name, capabilities.get(e.name) ?? "call");
-    }
     const [every, some] = sites(
       rows.map((r) => [r, shown(r, offers)] as const),
-      operations,
+      registered.operations,
     );
     if (
       !same(
@@ -1398,7 +1432,6 @@ export function readExplorationDocument(document: JsonObject): Exploration {
     control === "passed" && !pending,
     varied,
     boundaryOf(
-      kinds,
       baseline,
       extended,
       calls,
@@ -1409,6 +1442,9 @@ export function readExplorationDocument(document: JsonObject): Exploration {
       over || sized ? 0 : pending,
       sized ? pending : 0,
     ),
+    [],
+    registered,
+    manifest,
   );
   // Compare the documents as canonical text, not as values: 7.0, true and 7
   // are not the integers the contract requires.

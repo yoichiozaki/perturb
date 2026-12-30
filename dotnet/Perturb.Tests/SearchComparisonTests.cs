@@ -198,10 +198,12 @@ public sealed class SearchComparisonTests
         var cut = Edited(deep, c => ReferenceEquals(c, pair)
             ? c with { Faults = [c.Faults[0], c.Faults[1] with { Kind = "cut" }] }
             : c);
-        cut = cut with { Boundary = deep.Boundary! with { Kinds = ["cut"] } };
+        var registered = new Registered(deep.Registered!.Operations,
+            new Dictionary<string, FaultPhase> { ["cut"] = FaultPhase.Response });
+        cut = cut with { Registered = registered };
         Assert.Equal(["fail refund 1 + cut refund 2"],
             SearchComparison.Compute(deeper, cut).Unsearched.Select(c => Named(c.Faults)));
-        var known = deeper with { Boundary = deeper.Boundary! with { Kinds = ["cut"] } };
+        var known = deeper with { Registered = registered };
         Assert.Empty(SearchComparison.Compute(known, cut).Unsearched);
     }
 

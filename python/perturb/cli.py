@@ -274,6 +274,14 @@ def main() -> int:
         "--out", action=_Once, type=Path, default=Path("perturb-explore")
     )
     exploring.add_argument(
+        "--manifest",
+        action="append",
+        default=[],
+        metavar="KEY=VALUE",
+        help="Provenance label such as model=gpt-5.4-nano; never a secret "
+        "(perturb.dev/v3alpha1 definitions)",
+    )
+    exploring.add_argument(
         "--stop-file",
         action=_Once,
         type=_stop_path,
@@ -302,6 +310,7 @@ def main() -> int:
         if args.command == "semantic":
             return _semantic(args)
         if args.command == "explore":
+            manifest = check_manifest(dict(_pair(item) for item in args.manifest))
             claim(args.out, "exploration")
             plan = Experiment.load(args.path)
             workload, ops = builtin(plan.target, args.variant)
@@ -315,6 +324,7 @@ def main() -> int:
                     depth=args.depth,
                     budget=args.budget,
                     stop=stop,
+                    manifest=manifest,
                 ),
                 args.stop_file,
             )

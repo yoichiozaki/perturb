@@ -4,7 +4,7 @@
   "description": "What changed between two verified perturb.dev/v3alpha1 explorations of one executable definition (ADR 0039, #53). Findings are matched by their exact fault sets. A finding of the later search whose fault set violated a check in the earlier one is persisting when it breaks no check the earlier finding did not, and new otherwise; one whose set the earlier search did not run is masked when it contains earlier findings, unsearched when the earlier search could not cover it, and new otherwise. A finding of the earlier search is fixed when the later one ran its fault set and passed, and unresolved otherwise. A call the earlier search placed faults on after a fault set is lost when the later search made it in only some arms after the same set.",
   "type": "object",
   "additionalProperties": false,
-  "required": ["name", "target", "before", "after", "verdict", "new", "persisting", "masked", "unsearched", "fixed", "unresolved", "lost", "reasons"],
+  "required": ["name", "target", "before", "after", "verdict", "new", "persisting", "masked", "unsearched", "fixed", "unresolved", "lost", "reasons", "registered", "manifest"],
   "properties": {
     "name": {"$ref": "#/$defs/label"},
     "target": {"$ref": "#/$defs/label"},
@@ -18,10 +18,34 @@
     "fixed": {"type": "array", "maxItems": 10000, "items": {"$ref": "#/$defs/change", "description": "A finding of the earlier search, numbered there, whose fault set the later search ran and passed."}},
     "unresolved": {"type": "array", "maxItems": 10000, "items": {"$ref": "#/$defs/change", "description": "A finding of the earlier search, numbered there, whose fault set the later search left incomplete or ineffective or did not run."}},
     "lost": {"type": "array", "maxItems": 10000, "items": {"$ref": "#/$defs/lost"}},
-    "reasons": {"type": "array", "maxItems": 6, "items": {"type": "string"}, "description": "Why the comparison cannot vouch for what it did not find: the later control did not pass, the later search ran no candidate, every one of them changed nothing, the budget or a stop ended it, or a candidate did not finish; a masked finding breaks a check none of the findings that hid it broke; the earlier search could not cover a later finding; a call the earlier search covered now varies. One placement that changed nothing is no reason by itself."}
+    "reasons": {"type": "array", "maxItems": 6, "items": {"type": "string"}, "description": "Why the comparison cannot vouch for what it did not find: the later control did not pass, the later search ran no candidate, every one of them changed nothing, the budget or a stop ended it, or a candidate did not finish; a masked finding breaks a check none of the findings that hid it broke; the earlier search could not cover a later finding; a call the earlier search covered now varies. One placement that changed nothing is no reason by itself."},
+    "registered": {
+      "type": "object", "additionalProperties": false, "required": ["added", "removed"],
+      "description": "What the later search registered that the earlier did not (added) and the reverse (removed), in ordinal order; a changed capability or phase is in both (ADR 0052). It never decides the verdict.",
+      "properties": {"added": {"$ref": "#/$defs/registrations"}, "removed": {"$ref": "#/$defs/registrations"}}
+    },
+    "manifest": {
+      "type": "array", "maxItems": 80,
+      "description": "The manifest entries whose values differ, in ordinal order of the entry; null where a side has none. They never decide the verdict.",
+      "items": {
+        "type": "object", "additionalProperties": false, "required": ["entry", "before", "after"],
+        "properties": {
+          "entry": {"$ref": "#/$defs/label"},
+          "before": {"type": ["string", "null"], "pattern": "^[ -~]{1,128}(?!\\n)$"},
+          "after": {"type": ["string", "null"], "pattern": "^[ -~]{1,128}(?!\\n)$"}
+        }
+      }
+    }
   },
   "$defs": {
     "label": {"type": "string", "pattern": "^[A-Za-z][A-Za-z0-9_.-]{0,63}(?!\\n)$"},
+    "registrations": {
+      "type": "object", "additionalProperties": false, "required": ["operations", "kinds"],
+      "properties": {
+        "operations": {"type": "object", "maxProperties": 256, "propertyNames": {"$ref": "#/$defs/label"}, "additionalProperties": {"enum": ["read", "write", "call"]}},
+        "kinds": {"type": "object", "maxProperties": 64, "propertyNames": {"$ref": "#/$defs/label"}, "additionalProperties": {"enum": ["admit", "dispatch", "response"]}}
+      }
+    },
     "verdict": {"enum": ["passed", "violation", "incomplete"]},
     "status": {"enum": ["passed", "violation", "incomplete", "ineffective", "not run"], "description": "The verdict of the candidate with this fault set, or not run."},
     "side": {

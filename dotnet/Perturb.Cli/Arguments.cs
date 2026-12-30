@@ -63,7 +63,7 @@ namespace Perturb.Cli
             ["compare-search"] = ["--out"],
             ["pool"] = ["--before", "--out", "--bound", "--confidence"],
             ["run"] = ["--variant", "--dry-run", "--stop-file", "--manifest", "--seed", "--out"],
-            ["explore"] = ["--variant", "--depth", "--budget", "--out", "--stop-file"],
+            ["explore"] = ["--variant", "--depth", "--budget", "--out", "--stop-file", "--manifest"],
             ["semantic run"] = ["--variant", "--out", "--stop-file"],
             ["semantic explore"] = ["--variant", "--out", "--stop-file", "--budget"],
             ["semantic verify"] = [],

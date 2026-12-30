@@ -552,8 +552,9 @@ test("a placement that changed nothing is ineffective, not a pass", async () => 
 
 test("a committed check names a write that never commits", async () => {
   // The write posts nothing in any arm, so no event and no fault shows that it
-  // is a write: only the committed check does. A boundary that lists its call
-  // as a plain call is a document no host could produce (#61).
+  // is a write: only the committed check and the registrations do. A boundary
+  // that lists its call as a plain call is a document no host could produce
+  // (#61, #71).
   const plan = Experiment.parse({
     apiVersion: "perturb.dev/v3alpha1",
     name: "zero",
@@ -586,7 +587,7 @@ test("a committed check names a write that never commits", async () => {
   (document.boundary.calls[0] as { capability: string }).capability = "call";
   assert.throws(
     () => readExplorationDocument(document as unknown as JsonObject),
-    /capability must be the one its evidence/,
+    /registered capability/,
   );
 });
 

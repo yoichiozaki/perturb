@@ -70,12 +70,12 @@ public sealed record Extension(int After, IReadOnlyList<Result> Rows);
 /// those the search had discovered; the candidates it did not run could have extended it. <c>Incompatible</c> counts
 /// placements on a matching call where the effect cannot act (<c>defer</c> outside a gather, <c>replace</c> off a
 /// read, <c>response_loss</c> on a write that did not commit, a kind the adapter did not offer), and <c>Varied</c> the
-/// calls only some arms made; neither is eligible. <c>Kinds</c>, <c>Baseline</c> (the definition's control arms, which
-/// made the first calls), <c>Extended</c> (an <see cref="Extension"/> per extended candidate when the
-/// definition has several trials) and <c>Calls</c> are what a reader needs to replay the search. <c>Kinds</c> and the
-/// offers of <c>Calls</c> are declarations of the host; the rest of each call is shown by the arms that made it.
+/// calls only some arms made; neither is eligible. <c>Baseline</c> (the definition's control arms, which made the first
+/// calls), <c>Extended</c> (an <see cref="Extension"/> per extended candidate when the definition has several trials)
+/// and <c>Calls</c> are what a reader needs to replay the search, with the exploration's registrations. The offers of
+/// <c>Calls</c> are declarations of the host; the rest of each call is shown by the arms that made it.
 /// </summary>
-public sealed record Boundary(IReadOnlyList<string> Kinds, IReadOnlyList<Result> Baseline,
+public sealed record Boundary(IReadOnlyList<Result> Baseline,
     IReadOnlyList<Extension> Extended, IReadOnlyList<SearchedCall> Calls, int Eligible,
     int Attempted, int Passed, int Violation, int Incomplete, int Ineffective, int Exposed, int Incompatible,
     int Superset, int Varied, int Budget, int Stopped, int Size = 0);
@@ -98,6 +98,15 @@ public sealed partial record Exploration(Experiment Design, string Variant, int 
     /// read from a file has none.
     /// </summary>
     public IReadOnlyList<Result> Baseline { get; init; } = [];
+
+    /// <summary>What the host registered (ADR 0052), stated by an <see cref="Experiment.V3"/> search; null in v1.</summary>
+    public Registered? Registered { get; init; }
+
+    /// <summary>
+    /// The provenance an <see cref="Experiment.V3"/> search records, with the rules of a run's manifest: automatic
+    /// perturb.* entries followed by host entries. A v1 search records none.
+    /// </summary>
+    public IReadOnlyDictionary<string, string> Manifest { get; init; } = FrozenDictionary<string, string>.Empty;
 
     /// <summary>The most faults one candidate combines, as a definition holds at most 16.</summary>
     public const int MaxDepth = 16;
@@ -178,6 +187,14 @@ public sealed partial record Exploration(Experiment Design, string Variant, int 
             if (Boundary is { } b) WriteBoundary(w, b);
             w.WritePropertyName("design");
             Design.Definition(redact: true).WriteTo(w);
+            if (Design.ApiVersion == Experiment.V3)
+            {
+                (Registered ?? throw new InvalidOperationException(
+                    $"A {Experiment.V3} exploration states what the host registered.")).Write(w);
+                w.WriteStartObject("manifest");
+                foreach (var (key, value) in Manifest) w.WriteString(key, value);
+                w.WriteEndObject();
+            }
             w.WriteEndObject();
         }
         return Encoding.UTF8.GetString(buffer.ToArray());
@@ -277,9 +294,6 @@ public sealed partial record Exploration(Experiment Design, string Variant, int 
     private static void WriteBoundary(Utf8JsonWriter w, Boundary b)
     {
         w.WriteStartObject("boundary");
-        w.WriteStartArray("kinds");
-        foreach (var kind in b.Kinds) w.WriteStringValue(kind);
-        w.WriteEndArray();
         w.WriteStartArray("baseline");
         foreach (var row in b.Baseline) WriteRow(w, row);
         w.WriteEndArray();
@@ -375,9 +389,6 @@ public sealed partial class Runner
 {
     // Signals every boundary can raise; the definition's own effects follow them.
     private static readonly string[] Signals = ["fail", "timeout", "response_loss"];
-
-    // The most custom kinds an exploration record lists.
-    private const int MaxKinds = 64;
 
     internal sealed record Site(string Operation, string Agent, int Invocation, OperationKind Capability, bool Committed,
         bool Concurrent, IReadOnlySet<string> Offers);
@@ -519,11 +530,18 @@ public sealed partial class Runner
     /// only on writes that committed. A candidate that passes is extended, up to <paramref name="depth"/> faults, by the
     /// calls every one of its treatments made after its last injection; calls that only some arms made are recorded in
     /// <see cref="Exploration.Varied"/> instead. At most <paramref name="budget"/> candidates run; supersets of a
-    /// violation are skipped. The Runner's stop predicate ends the search early.
+    /// violation are skipped. The Runner's stop predicate ends the search early. An <see cref="Experiment.V3"/> search
+    /// states the registered operations and kinds and the <paramref name="manifest"/>, with the rules of a run's.
     /// </summary>
+    /// <param name="manifest">
+    /// Host provenance such as a model or prompt fingerprint, as <see cref="RunAsync"/> takes it; only an
+    /// <see cref="Experiment.V3"/> search records one.
+    /// </param>
     public async Task<Exploration> ExploreAsync(Experiment experiment, string variant = "fixed", int depth = 2,
-        int budget = 256, CancellationToken cancellationToken = default)
+        int budget = 256, CancellationToken cancellationToken = default,
+        IReadOnlyDictionary<string, string>? manifest = null)
     {
+        var provenance = Provenance(manifest);
         if (depth is < 1 or > Exploration.MaxDepth)
             throw new ArgumentOutOfRangeException(nameof(depth), $"depth must be from 1 to {Exploration.MaxDepth}.");
         if (budget is < 1 or > Exploration.MaxBudget)
@@ -531,8 +549,11 @@ public sealed partial class Runner
         ArgumentNullException.ThrowIfNull(experiment);
         if (experiment.Sampling == "independent") throw new ArgumentException(Exploration.Sampled, nameof(experiment));
         if (experiment.Profile is not null) throw new ArgumentException(Exploration.Profiled, nameof(experiment));
-        if (handlers.Count > MaxKinds)
-            throw new ArgumentException($"A search registers at most {MaxKinds} custom kinds, the most its record lists.",
+        if (manifest is { Count: > 0 } && experiment.ApiVersion != Experiment.V3)
+            throw new ArgumentException($"Only a {Experiment.V3} exploration records a manifest.", nameof(manifest));
+        if (handlers.Count > Registered.MaxKinds)
+            throw new ArgumentException(
+                $"A search registers at most {Registered.MaxKinds} custom kinds, the most its record lists.",
                 nameof(experiment));
         var target = Resolve(experiment);
         var custom = handlers.Keys.ToHashSet(StringComparer.Ordinal);
@@ -550,6 +571,7 @@ public sealed partial class Runner
         List<SearchedCall> calls = [];
         List<Extension> extended = [];
         bool v3 = experiment.ApiVersion == Experiment.V3;
+        var stated = v3 ? Registered.Of(target.Operations, handlers) : null;
         var rows = controls.Select(a => a.Row).ToArray().AsReadOnly();
         bool complete = control == "passed";
         // The compact explore.json the search has recorded so far, with its counts at their widest: a v3alpha1 search
@@ -559,7 +581,9 @@ public sealed partial class Runner
         {
             var skeleton = new Exploration(experiment, variant, depth, budget, control, [], false, [])
             {
-                Boundary = BoundaryOf(kinds, rows, [], [], [], new Search([]), 0, 0, 0),
+                Boundary = BoundaryOf(rows, [], [], [], new Search([]), 0, 0, 0),
+                Registered = stated,
+                Manifest = provenance,
             };
             used = PythonJson.Write(skeleton.ToJson(indented: false), PythonJson.Layout.Compact).Length + Digits;
         }
@@ -632,10 +656,12 @@ public sealed partial class Runner
             varied.AsReadOnly())
         {
             Boundary = v3
-                ? BoundaryOf(kinds, rows, extended, calls, candidates, search, varied.Count, over ? pending : 0,
+                ? BoundaryOf(rows, extended, calls, candidates, search, varied.Count, over ? pending : 0,
                     over || sized ? 0 : pending, sized ? pending : 0)
                 : null,
             Baseline = rows,
+            Registered = stated,
+            Manifest = v3 ? provenance : FrozenDictionary<string, string>.Empty,
         };
 
         async Task<(Run Result, Arm[] Arms)> RunArmsAsync(Experiment design, bool controls = false)
@@ -673,10 +699,10 @@ public sealed partial class Runner
     // Room for the digits of the boundary's thirteen counts, which the size a search tracks takes as zeros.
     private const int Digits = 13 * 9;
 
-    internal static Boundary BoundaryOf(IReadOnlyList<string> kinds, IReadOnlyList<Result> baseline,
+    internal static Boundary BoundaryOf(IReadOnlyList<Result> baseline,
         IReadOnlyList<Extension> extended, IReadOnlyList<SearchedCall> calls, IReadOnlyList<Candidate> candidates,
         Search search, int varied, int budget, int stopped, int size = 0) =>
-        new(kinds.ToArray().AsReadOnly(), baseline.ToArray().AsReadOnly(), extended.ToArray().AsReadOnly(),
+        new(baseline.ToArray().AsReadOnly(), extended.ToArray().AsReadOnly(),
             calls.ToArray().AsReadOnly(),
             candidates.Count + search.Superset + budget + stopped + size, candidates.Count,
             candidates.Count(c => c.Verdict == "passed"), candidates.Count(c => c.Verdict == "violation"),
