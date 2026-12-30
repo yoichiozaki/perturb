@@ -464,6 +464,41 @@ def check():
             'if obj["apiVersion"] != V3 and any(c.arm is not None for c in checks):',
             'if obj["apiVersion"] != V3 and any(c.arm is not None for c in ()):',
         ),
+        # A fault on an operation tried alone is never combined or extended,
+        # and a reader replays the stated operations, which must be registered
+        # ones, each once, in ordinal order (ADR 0054, #72).
+        (
+            "exploration.py",
+            "and not any(f.operation in lone for f in faults)",
+            "and not any(f.operation in lone and f.invocation < 0 for f in faults)",
+        ),
+        (
+            "exploration.py",
+            "elif prefix and site.operation in self._alone:",
+            "elif prefix and site.operation in self._alone and site.invocation < 0:",
+        ),
+        (
+            "reporting.py",
+            "and not any(f.operation in alone for f in candidates[n - 1].faults)",
+            "and not any(f.operation in alone and f.invocation < 0 for f in candidates[n - 1].faults)",
+        ),
+        (
+            "reporting.py",
+            "ordered = list(alone) == sorted(set(alone))",
+            "ordered = True",
+        ),
+        (
+            "reporting.py",
+            "if not ordered or not set(alone) <= set(registered.operations):",
+            "if not ordered:",
+        ),
+        (
+            "exploration.py",
+            "if lone and plan.api_version != V3:",
+            "if lone and plan.api_version is None:",
+        ),
+        ("exploration.py", "if lone - set(operations):", "if False:"),
+        ("exploration.py", "_DIGITS = 14 * 9", "_DIGITS = 13 * 9"),
         # A record states which calls were in a gather, and a reader rebuilds
         # every frontier from all of its arms: the definition's controls and an
         # extended candidate's later trials, with their gathers and commits.
@@ -1161,11 +1196,13 @@ def check():
             "                    budget=args.budget,\n"
             "                    stop=stop,\n"
             "                    manifest=manifest,\n"
+            "                    alone=args.alone,\n"
             "                ),\n"
             "                args.stop_file,\n",
             "                    budget=args.budget,\n"
             "                    stop=stop,\n"
             "                    manifest=manifest,\n"
+            "                    alone=args.alone,\n"
             "                ),\n"
             "                None,\n",
         ),
@@ -2597,6 +2634,48 @@ def check_dotnet():
             "if (version != V3 && Checks.Any(c => c.Arm is not null))",
             "if (version != V3 && Checks.Any(c => c.Arm is not null && c.Limit < 0))",
         ),
+        # A fault on an operation tried alone is never combined or extended, and a reader replays the stated
+        # operations, which must be registered ones, each once, in ordinal order (ADR 0054, #72).
+        (
+            "Exploration.cs",
+            "&& !faults.Any(f => single.Contains(f.Operation));",
+            "&& !faults.Any(f => single.Contains(f.Operation) && f.Invocation < 0);",
+        ),
+        (
+            "Exploration.cs",
+            "else if (frontier.Prefix.Length > 0 && alone.Contains(site.Operation))",
+            "else if (frontier.Prefix.Length > 0 && alone.Contains(site.Operation) && site.Invocation < 0)",
+        ),
+        (
+            "ExplorationReader.cs",
+            "&& !candidates[n - 1].Faults.Any(f => single.Contains(f.Operation));",
+            "&& !candidates[n - 1].Faults.Any(f => single.Contains(f.Operation) && f.Invocation < 0);",
+        ),
+        (
+            "ExplorationReader.cs",
+            "if (!alone.SequenceEqual(alone.Distinct(StringComparer.Ordinal).Order(StringComparer.Ordinal))",
+            "if (alone.Length < 0 && !alone.SequenceEqual(alone.Distinct(StringComparer.Ordinal).Order(StringComparer.Ordinal))",
+        ),
+        (
+            "ExplorationReader.cs",
+            "|| !alone.All(registered.Operations.ContainsKey))",
+            "|| alone.Length < 0)",
+        ),
+        (
+            "Exploration.cs",
+            "if (lone.Length > 0 && experiment.ApiVersion != Experiment.V3)",
+            "if (lone.Length > 0 && experiment.ApiVersion.Length < 0)",
+        ),
+        (
+            "Exploration.cs",
+            "if (lone.FirstOrDefault(o => !target.Operations.ContainsKey(o)) is { } unknown)",
+            "if (lone.FirstOrDefault(o => o.Length < 0) is { } unknown)",
+        ),
+        (
+            "Exploration.cs",
+            "private const int Digits = 14 * 9;",
+            "private const int Digits = 13 * 9;",
+        ),
         (
             "Exploration.cs",
             "if (manifest is { Count: > 0 } && experiment.ApiVersion != Experiment.V3)",
@@ -3683,8 +3762,8 @@ def check_dotnet():
         ),
         (
             "../Perturb.Cli/Arguments.cs",
-            '"--budget", "--out", "--stop-file", "--manifest"],',
-            '"--budget", "--out", "--manifest"],',
+            '"--budget", "--out", "--stop-file", "--manifest", "--alone"],',
+            '"--budget", "--out", "--manifest", "--alone"],',
         ),
         (
             "../Perturb.Cli/Program.cs",
@@ -4550,6 +4629,45 @@ TYPESCRIPT = [
         "if (version !== V3 && checks.some((c) => c.arm !== null && c.limit === -1)) {",
     ),
     ("model.ts", '      ["arm", this.arm],\n', ""),
+    # A fault on an operation tried alone is never combined or extended, and a
+    # reader replays the stated operations, which must be registered ones, each
+    # once, in ordinal order (ADR 0054, #72).
+    (
+        "exploration.ts",
+        "&& !faults.some((f) => single.has(f.operation));",
+        "&& !faults.some((f) => single.has(f.operation) && (f.invocation ?? 0) < 0);",
+    ),
+    (
+        "exploration.ts",
+        "else if (prefix.length > 0 && this.alone.has(site.operation))",
+        "else if (prefix.length > 0 && this.alone.has(site.operation) && site.invocation < 0)",
+    ),
+    (
+        "reader.ts",
+        "!candidate.faults.some((f) => single.has(f.operation))",
+        "!candidate.faults.some((f) => single.has(f.operation) && (f.invocation ?? 0) < 0)",
+    ),
+    (
+        "reader.ts",
+        "!same(alone, [...new Set(alone)].sort((a, b) => (a < b ? -1 : a > b ? 1 : 0))) ||",
+        "alone.length < 0 ||",
+    ),
+    (
+        "reader.ts",
+        "!alone.every((a) => registered.operations.has(a))",
+        "alone.length < 0",
+    ),
+    (
+        "exploration.ts",
+        "if (lone.length > 0 && plan.apiVersion !== V3) {",
+        "if (lone.length > 0 && plan.apiVersion.length < 0) {",
+    ),
+    (
+        "exploration.ts",
+        "const unknown = lone.find((name) => !operations.has(name));",
+        "const unknown = lone.find((name) => name.length < 0);",
+    ),
+    ("exploration.ts", "const DIGITS = 14 * 9;", "const DIGITS = 13 * 9;"),
     (
         "exploration.ts",
         "if (Object.keys(options.manifest ?? {}).length > 0 && plan.apiVersion !== V3) {",
@@ -6893,8 +7011,8 @@ TYPESCRIPT = [
     ("cli.ts", "const BLANK = /^[ \\t\\n\\v\\f\\r]*$/;", "const BLANK = /^$/;"),
     (
         "cli.ts",
-        'explore: ["--variant", "--depth", "--budget", "--out", "--stop-file", "--manifest"],',
-        'explore: ["--variant", "--depth", "--budget", "--out", "--manifest"],',
+        'explore: ["--variant", "--depth", "--budget", "--out", "--stop-file", "--manifest", "--alone"],',
+        'explore: ["--variant", "--depth", "--budget", "--out", "--manifest", "--alone"],',
     ),
     (
         "cli.ts",
@@ -7088,6 +7206,13 @@ TYPESCRIPT = [
         "../../python/perturb/explore.html",
         '"outage", "stock", "reconcile", "canary",',
         '"outage", "stock", "canary",',
+    ),
+    # The boundary names the operations tried alone only when there are some
+    # (ADR 0054, #72).
+    (
+        "../../python/perturb/explore.html",
+        "(b.alone.length ? `, ${number.format(o.alone)}",
+        "(b.alone.length < 0 ? `, ${number.format(o.alone)}",
     ),
     # The manifest refuses each credential form of conformance/manifest.json and
     # 32 bare hex digits only under a service key; a summary prints only the

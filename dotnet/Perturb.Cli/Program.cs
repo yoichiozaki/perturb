@@ -58,6 +58,7 @@ namespace Perturb.Cli
               explore PATH           search the faults a definition allows for minimal sets
                   [--variant {fixed,broken}] [--depth N] [--budget N] [--out DIR]
                   [--stop-file PATH] [--manifest KEY=VALUE] that violate it
+                  [--alone OP]       try faults on OP only by themselves
               verify-search PATH     verify a perturb.dev/v3alpha1 explore.json and print
                                      the space it searched
               compare-search BEFORE PATH [--out DIR]
@@ -376,7 +377,7 @@ namespace Perturb.Cli
             var runner = new Runner(ScenarioRegistry.BuiltIns(),
                 stop: () => stopRequested?.Invoke() == true || (stopFile is not null && Path.Exists(stopFile)));
             var exploration = await runner.ExploreAsync(LoadExperiment(options.Path, runner), variant, depth, budget, token,
-                manifest);
+                manifest, options.Alone);
             Reports.WriteExploration(exploration, directory);
             foreach (var line in Findings(exploration)) Console.WriteLine(line);
             Console.WriteLine(Path.Combine(directory, "explore.html"));
@@ -411,7 +412,8 @@ namespace Perturb.Cli
                     $"placement{(b.Ineffective != 1 ? "s" : "")} changed nothing; every fault applied in {b.Exposed}";
                 yield return $"  omitted {b.Superset} superset, {b.Budget} over budget, {b.Stopped} stopped" +
                     (b.Size > 0 ? $", {b.Size} past the size limit" : "") + "; " +
-                    $"not eligible: {b.Incompatible} incompatible placements, {b.Varied} varied calls";
+                    $"not eligible: {b.Incompatible} incompatible placements, {b.Varied} varied calls" +
+                    (b.Alone.Count > 0 ? $", {b.Combined} combining a fault on {string.Join(" or ", b.Alone)} with another" : "");
             }
         }
 

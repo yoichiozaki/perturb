@@ -1284,8 +1284,16 @@ export function readExplorationDocument(document: JsonObject): Exploration {
   const manifest = readManifest(obj["manifest"]);
   const boundary = fields(
     obj["boundary"],
-    "baseline extended calls eligible attempted passed violation incomplete ineffective exposed omitted",
+    "baseline extended calls alone eligible attempted passed violation incomplete ineffective exposed omitted",
   );
+  const alone = list(boundary["alone"], registered.operations.size).map(label);
+  if (
+    !same(alone, [...new Set(alone)].sort((a, b) => (a < b ? -1 : a > b ? 1 : 0))) ||
+    !alone.every((a) => registered.operations.has(a))
+  ) {
+    refuse("The operations a search tries alone are registered ones, each once, in ordinal order");
+  }
+  const single: ReadonlySet<string> = new Set(alone);
   const variant = label(obj["variant"]);
   const depth = integer(obj["depth"], 1, MAX_DEPTH);
   const budget = integer(obj["budget"], 1, MAX_BUDGET);
@@ -1310,7 +1318,13 @@ export function readExplorationDocument(document: JsonObject): Exploration {
   const extends_ = (n: number): boolean => {
     if (n === 0) return control === "passed";
     const candidate = candidates[n - 1];
-    return n <= candidates.length && candidate !== undefined && candidate.verdict === "passed" && candidate.faults.length < depth;
+    return (
+      n <= candidates.length &&
+      candidate !== undefined &&
+      candidate.verdict === "passed" &&
+      candidate.faults.length < depth &&
+      !candidate.faults.some((f) => single.has(f.operation))
+    );
   };
 
   const extended = list(boundary["extended"], budget).map((x) =>
@@ -1388,7 +1402,7 @@ export function readExplorationDocument(document: JsonObject): Exploration {
     }
   }
 
-  const search = new Search(effects(plan, kinds));
+  const search = new Search(effects(plan, kinds), single);
   const frontier = (n: number, prefix: readonly Fault[]): void => {
     const listed = listedSites.get(n);
     if (listed === undefined) return;
@@ -1441,6 +1455,7 @@ export function readExplorationDocument(document: JsonObject): Exploration {
       over ? pending : 0,
       over || sized ? 0 : pending,
       sized ? pending : 0,
+      alone,
     ),
     [],
     registered,

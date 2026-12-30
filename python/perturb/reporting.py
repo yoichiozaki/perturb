@@ -1252,9 +1252,18 @@ def _read_exploration(document: dict[str, object]) -> Exploration:
     manifest = _read_manifest(obj["manifest"])
     boundary = _fields(
         obj["boundary"],
-        "baseline extended calls eligible attempted passed violation "
+        "baseline extended calls alone eligible attempted passed violation "
         "incomplete ineffective exposed omitted",
     )
+    alone = tuple(
+        label(a) for a in _list(boundary["alone"], len(registered.operations))
+    )
+    ordered = list(alone) == sorted(set(alone))
+    if not ordered or not set(alone) <= set(registered.operations):
+        raise ValueError(
+            "The operations a search tries alone are registered ones, each once, "
+            "in ordinal order"
+        )
     variant = label(obj["variant"])
     depth = integer(obj["depth"], 1, MAX_DEPTH)
     budget = integer(obj["budget"], 1, MAX_BUDGET)
@@ -1299,6 +1308,7 @@ def _read_exploration(document: dict[str, object]) -> Exploration:
             n <= len(candidates)
             and candidates[n - 1].verdict == "passed"
             and len(candidates[n - 1].faults) < depth
+            and not any(f.operation in alone for f in candidates[n - 1].faults)
         )
 
     extended = tuple(
@@ -1387,7 +1397,7 @@ def _read_exploration(document: dict[str, object]) -> Exploration:
                 else "The calls listed after the control must be the ones it made"
             )
 
-    search = _Search(_effects(plan, kinds))
+    search = _Search(_effects(plan, kinds), frozenset(alone))
 
     def frontier(n: int, prefix: tuple[Fault, ...]) -> None:
         if n in sites:
@@ -1450,6 +1460,7 @@ def _read_exploration(document: dict[str, object]) -> Exploration:
             pending if over else 0,
             0 if over or sized else pending,
             pending if sized else 0,
+            alone=alone,
         ),
         registered=registered,
         manifest=manifest,

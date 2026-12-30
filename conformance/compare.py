@@ -1174,11 +1174,14 @@ def _edited(document, edits):
 def verify_search_boundary():
     """Each CLI reads another's v3alpha1 explore.json, replays its search and
     prints the same boundary; all three refuse every forgery in boundary.json,
-    even one whose counts agree with each other, and a v1 exploration."""
+    even one whose counts agree with each other, and a v1 exploration. A search
+    that names operations to try alone passes each with --alone (#72); every
+    command line refuses one nothing registered and one in a v1 search."""
     vectors = json.loads(Path("conformance/boundary.json").read_bytes())
     written = {}
     for name, s in vectors["searches"].items():
         options = ("--depth", str(s["depth"]), "--budget", str(s["budget"]))
+        options += tuple(x for op in s.get("alone", ()) for x in ("--alone", op))
         path = Path(s.get("definition", vectors["definition"]))
         source = path
         if "trials" in s or "faults" in s:
@@ -1199,6 +1202,18 @@ def verify_search_boundary():
             )
         assert printed[0] == printed[1] == printed[2], (name, printed)
         assert any(line.startswith("  searched ") for line in printed[0]), printed
+        alone = vectors["searches"][name].get("alone")
+        combined = document["boundary"]["omitted"]["alone"]
+        assert (
+            any(
+                line.endswith(
+                    f", {combined} combining a fault on {' or '.join(alone)} with another"
+                )
+                for line in printed[0]
+            )
+            if alone
+            else not any(" combining a fault on " in line for line in printed[0])
+        ), printed
     with TemporaryDirectory() as directory:
         for case in vectors["cases"]:
             document = _edited(written[case["search"]][0], case["edits"])
@@ -1219,6 +1234,11 @@ def verify_search_boundary():
         assert "boundary" not in old
         for cli, folder in across(folders):
             invoke(cli, "verify-search", folder / "explore.json", expected=2)
+        for _, cli in THREE:
+            for path, op in ((vectors["definition"], "transfer"), (v1, "refund")):
+                out = Path(directory) / "refused"
+                invoke(cli, "explore", path, "--alone", op, "--out", out, expected=2)
+                assert not (out / "explore.json").exists()
     print(
         f"Verified {len(vectors['searches'])} v3alpha1 search boundaries across "
         f"the CLIs; all three refuse {sum('accepted' not in c for c in vectors['cases'])} "

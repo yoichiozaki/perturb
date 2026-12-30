@@ -67,6 +67,36 @@ What it cannot check: the kinds each call's adapter offered are a declaration of
 
 Check safety rules, such as "at most one refund", rather than liveness rules such as "a refund happens", which fail under every fault that rightly ends in a handoff. An agent whose model varies is explored only at the calls every trial made ([ADR 0010](../adr/0010-exploring-agents-that-vary.md)). Give such an agent several `trials` and inspect `varied`. Always run the original definition separately: a search does not judge the original treatments or generate two effects at the same site. See [the search boundary](../architecture/domain.md#search-is-not-a-proof-of-completeness).
 
+## Try some faults alone
+
+Some operations end or reshape a turn whenever they fail, such as a model that an adapter observes. Combining their faults with others multiplies the search and finds nothing new. Name them with `alone` ([ADR 0054](../adr/0054-operations-tried-alone.md)). The search then tries each of their faults by itself, at the control's calls. It never adds one to another fault and never extends a candidate that holds one, while it still combines the rest. Only a `perturb.dev/v3alpha1` search takes them, and each name must be registered.
+
+```powershell
+perturb explore experiments\stock\hold.json --depth 2 --alone stock --out held
+```
+
+```python
+found = await explore(plan, workload, target=plan.target, operations=ops, depth=2, alone=["stock"])
+```
+
+```csharp
+var found = await runner.ExploreAsync(plan, depth: 2, alone: ["stock"]);
+```
+
+```typescript
+const found = await explore(plan, scenario, { target: plan.target, operations, depth: 2, alone: ["stock"] });
+```
+
+`boundary.alone` lists the names, and `omitted.alone` counts the sets the search left out for them, outside `eligible`. The CLI adds that count to the omitted line:
+
+```text
+last-unit-hold fixed explored 22 candidates of up to 2 faults: passed, 0 findings
+  searched 22 of 22 eligible fault sets: 19 passed, 0 violation, 0 incomplete, 3 placements changed nothing; every fault applied in 19
+  omitted 0 superset, 0 over budget, 0 stopped; not eligible: 6 incompatible placements, 0 varied calls, 12 combining a fault on stock with another
+```
+
+Without `--alone stock` the same search runs 55 candidates. The 12 sets it counts would add a stock fault to a candidate that passed; the sets that would extend a candidate holding a stock fault are not counted, as those past the depth are not. A reader replays the search with the stated names, and refuses a list that is not registered names, each once, in ordinal order.
+
 ## Compare two searches in a pull request
 
 `explore` fails while any finding remains, so a team that has known findings cannot gate every pull request on it. `compare-search` fails only on what the change introduced ([ADR 0039](../adr/0039-search-comparison.md)): it compares a baseline search with the pull request's search of the same `perturb.dev/v3alpha1` definition.

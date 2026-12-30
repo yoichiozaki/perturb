@@ -69,8 +69,10 @@ public sealed record Extension(int After, IReadOnlyList<Result> Rows);
 /// ended the search: the next candidate would have taken <c>explore.json</c> past what a reader reads. Pending sets are
 /// those the search had discovered; the candidates it did not run could have extended it. <c>Incompatible</c> counts
 /// placements on a matching call where the effect cannot act (<c>defer</c> outside a gather, <c>replace</c> off a
-/// read, <c>response_loss</c> on a write that did not commit, a kind the adapter did not offer), and <c>Varied</c> the
-/// calls only some arms made; neither is eligible. <c>Baseline</c> (the definition's control arms, which made the first
+/// read, <c>response_loss</c> on a write that did not commit, a kind the adapter did not offer), <c>Varied</c> the
+/// calls only some arms made, and <c>Combined</c> the fault sets that would add a fault on an operation of
+/// <c>Alone</c> to others; none is eligible. A fault on an operation of <c>Alone</c> is tried only by itself, and a
+/// candidate that holds one is never extended (#72). <c>Baseline</c> (the definition's control arms, which made the first
 /// calls), <c>Extended</c> (an <see cref="Extension"/> per extended candidate when the definition has several trials)
 /// and <c>Calls</c> are what a reader needs to replay the search, with the exploration's registrations. The offers of
 /// <c>Calls</c> are declarations of the host; the rest of each call is shown by the arms that made it.
@@ -78,7 +80,14 @@ public sealed record Extension(int After, IReadOnlyList<Result> Rows);
 public sealed record Boundary(IReadOnlyList<Result> Baseline,
     IReadOnlyList<Extension> Extended, IReadOnlyList<SearchedCall> Calls, int Eligible,
     int Attempted, int Passed, int Violation, int Incomplete, int Ineffective, int Exposed, int Incompatible,
-    int Superset, int Varied, int Budget, int Stopped, int Size = 0);
+    int Superset, int Varied, int Budget, int Stopped, int Size = 0)
+{
+    /// <summary>The operations whose faults the search tried only by themselves, in ordinal order.</summary>
+    public IReadOnlyList<string> Alone { get; init; } = [];
+
+    /// <summary>The fault sets that would have added a fault on an operation of <see cref="Alone"/> to others.</summary>
+    public int Combined { get; init; }
+}
 
 /// <summary>
 /// The fault sets <see cref="Runner.ExploreAsync"/> ran, in order, and what they found. <c>Control</c> is the verdict of
@@ -303,6 +312,9 @@ public sealed partial record Exploration(Experiment Design, string Variant, int 
         w.WriteStartArray("calls");
         foreach (var c in b.Calls) WriteCall(w, c);
         w.WriteEndArray();
+        w.WriteStartArray("alone");
+        foreach (var operation in b.Alone) w.WriteStringValue(operation);
+        w.WriteEndArray();
         w.WriteNumber("eligible", b.Eligible);
         w.WriteNumber("attempted", b.Attempted);
         w.WriteNumber("passed", b.Passed);
@@ -314,6 +326,7 @@ public sealed partial record Exploration(Experiment Design, string Variant, int 
         w.WriteNumber("incompatible", b.Incompatible);
         w.WriteNumber("superset", b.Superset);
         w.WriteNumber("varied", b.Varied);
+        w.WriteNumber("alone", b.Combined);
         w.WriteNumber("budget", b.Budget);
         w.WriteNumber("stopped", b.Stopped);
         w.WriteNumber("size", b.Size);
@@ -443,12 +456,15 @@ public sealed partial class Runner
     /// <summary>
     /// The order a search proposes fault sets in and what it counts. Frontiers are (prefix, sites) pairs, first in
     /// first out; each proposes its prefix plus one effect at one site, site by site. A proposal already run is
-    /// skipped, as is a superset of a finding. Both <see cref="ExploreAsync"/> and the reader of its document drive
-    /// this, so they cannot disagree about the boundary.
+    /// skipped, as is a superset of a finding. A fault on an operation of <c>alone</c> goes only on the empty prefix;
+    /// added to another it is counted, not proposed. Both <see cref="ExploreAsync"/> and the reader of its document
+    /// drive this, so they cannot disagree about the boundary.
     /// </summary>
     internal sealed class Search
     {
         private readonly IReadOnlyList<Effect> effects;
+        private readonly IReadOnlySet<string> alone;
+        private readonly HashSet<string> combined = new(StringComparer.Ordinal);
         private readonly Queue<(Fault[] Prefix, IReadOnlyList<Site> Sites)> frontiers = new();
         private readonly IEnumerator<Fault[]> proposals;
         private readonly HashSet<string> seen = new(StringComparer.Ordinal);
@@ -457,9 +473,10 @@ public sealed partial class Runner
         private readonly HashSet<string> incompatible = new(StringComparer.Ordinal);
         private readonly HashSet<string> superset = new(StringComparer.Ordinal);
 
-        public Search(IReadOnlyList<Effect> effects)
+        public Search(IReadOnlyList<Effect> effects, IReadOnlySet<string>? alone = null)
         {
             this.effects = effects;
+            this.alone = alone ?? new HashSet<string>(StringComparer.Ordinal);
             proposals = Propose().GetEnumerator();
         }
 
@@ -474,8 +491,9 @@ public sealed partial class Runner
                         if (!effect.Matches(site)) continue;
                         Fault[] proposal = [.. frontier.Prefix, new Fault(site.Operation, effect.Kind, site.Agent,
                             Invocation: site.Invocation, Ms: effect.Ms, Value: effect.Value)];
-                        if (effect.Fits(site)) yield return proposal;
-                        else incompatible.Add(Key(proposal));
+                        if (!effect.Fits(site)) incompatible.Add(Key(proposal));
+                        else if (frontier.Prefix.Length > 0 && alone.Contains(site.Operation)) combined.Add(Key(proposal));
+                        else yield return proposal;
                     }
         }
 
@@ -516,6 +534,8 @@ public sealed partial class Runner
         public int Superset => superset.Count;
 
         public int Incompatible => incompatible.Count(key => !fitting.Contains(key));
+
+        public int Combined => combined.Count;
     }
 
     /// <summary>
@@ -537,9 +557,14 @@ public sealed partial class Runner
     /// Host provenance such as a model or prompt fingerprint, as <see cref="RunAsync"/> takes it; only an
     /// <see cref="Experiment.V3"/> search records one.
     /// </param>
+    /// <param name="alone">
+    /// Registered operations, such as a model an adapter observes, whose faults are tried only by themselves: no
+    /// candidate adds one to another fault and none that holds one is extended, so one search tries the model's faults
+    /// alone and combines the tools'. Only an <see cref="Experiment.V3"/> search records them.
+    /// </param>
     public async Task<Exploration> ExploreAsync(Experiment experiment, string variant = "fixed", int depth = 2,
         int budget = 256, CancellationToken cancellationToken = default,
-        IReadOnlyDictionary<string, string>? manifest = null)
+        IReadOnlyDictionary<string, string>? manifest = null, IEnumerable<string>? alone = null)
     {
         var provenance = Provenance(manifest);
         if (depth is < 1 or > Exploration.MaxDepth)
@@ -551,11 +576,19 @@ public sealed partial class Runner
         if (experiment.Profile is not null) throw new ArgumentException(Exploration.Profiled, nameof(experiment));
         if (manifest is { Count: > 0 } && experiment.ApiVersion != Experiment.V3)
             throw new ArgumentException($"Only a {Experiment.V3} exploration records a manifest.", nameof(manifest));
+        string[] lone = [.. (alone ?? []).Distinct(StringComparer.Ordinal).Order(StringComparer.Ordinal)];
+        if (lone.Length > 0 && experiment.ApiVersion != Experiment.V3)
+            throw new ArgumentException($"Only a {Experiment.V3} exploration records the operations it tries alone.",
+                nameof(alone));
         if (handlers.Count > Registered.MaxKinds)
             throw new ArgumentException(
                 $"A search registers at most {Registered.MaxKinds} custom kinds, the most its record lists.",
                 nameof(experiment));
         var target = Resolve(experiment);
+        if (lone.Any(o => o is null)) throw new ArgumentNullException(nameof(alone));
+        if (lone.FirstOrDefault(o => !target.Operations.ContainsKey(o)) is { } unknown)
+            throw new ArgumentException($"Operation '{unknown}' is tried alone but not registered.", nameof(alone));
+        var single = lone.ToHashSet(StringComparer.Ordinal);
         var custom = handlers.Keys.ToHashSet(StringComparer.Ordinal);
         // The definition's own treatments are not candidates, and one that ended its run would keep the later
         // controls from running (#54).
@@ -564,7 +597,7 @@ public sealed partial class Runner
             : controls.Length == experiment.Trials && controls.All(a => a.Row.Outcome == "Passed") ? "passed"
             : "incomplete";
         string[] kinds = [.. handlers.Keys.Order(StringComparer.Ordinal)];
-        var search = new Search(Effects(experiment, kinds));
+        var search = new Search(Effects(experiment, kinds), single);
         var blockers = Blockers(experiment);
         List<Candidate> candidates = [];
         List<VariedCall> varied = [];
@@ -581,7 +614,7 @@ public sealed partial class Runner
         {
             var skeleton = new Exploration(experiment, variant, depth, budget, control, [], false, [])
             {
-                Boundary = BoundaryOf(rows, [], [], [], new Search([]), 0, 0, 0),
+                Boundary = BoundaryOf(rows, [], [], [], new Search([]), 0, 0, 0, alone: lone),
                 Registered = stated,
                 Manifest = provenance,
             };
@@ -621,7 +654,7 @@ public sealed partial class Runner
                 Exposed = v3 ? Exposed(treated, faults.Length) : 0,
             };
             int number = candidates.Count + 1;
-            bool grows = verdict == "passed" && faults.Length < depth;
+            bool grows = verdict == "passed" && faults.Length < depth && !faults.Any(f => single.Contains(f.Operation));
             var (every, found, others) = grows ? Frontier(number, [.. arms.Where(a => a.Row.Arm == "treatment")])
                 : ([], [], []);
             var later = grows && v3 && experiment.Trials > 1
@@ -657,7 +690,7 @@ public sealed partial class Runner
         {
             Boundary = v3
                 ? BoundaryOf(rows, extended, calls, candidates, search, varied.Count, over ? pending : 0,
-                    over || sized ? 0 : pending, sized ? pending : 0)
+                    over || sized ? 0 : pending, sized ? pending : 0, lone)
                 : null,
             Baseline = rows,
             Registered = stated,
@@ -696,18 +729,22 @@ public sealed partial class Runner
     // The most a reader reads of explore.json (Exploration.ByteLimit), unless a test lowers it for its own flow.
     private static readonly AsyncLocal<int?> SearchLimit = new();
 
-    // Room for the digits of the boundary's thirteen counts, which the size a search tracks takes as zeros.
-    private const int Digits = 13 * 9;
+    // Room for the digits of the boundary's fourteen counts, which the size a search tracks takes as zeros.
+    private const int Digits = 14 * 9;
 
     internal static Boundary BoundaryOf(IReadOnlyList<Result> baseline,
         IReadOnlyList<Extension> extended, IReadOnlyList<SearchedCall> calls, IReadOnlyList<Candidate> candidates,
-        Search search, int varied, int budget, int stopped, int size = 0) =>
+        Search search, int varied, int budget, int stopped, int size = 0, IReadOnlyList<string>? alone = null) =>
         new(baseline.ToArray().AsReadOnly(), extended.ToArray().AsReadOnly(),
             calls.ToArray().AsReadOnly(),
             candidates.Count + search.Superset + budget + stopped + size, candidates.Count,
             candidates.Count(c => c.Verdict == "passed"), candidates.Count(c => c.Verdict == "violation"),
             candidates.Count(c => c.Verdict == "incomplete"), candidates.Count(c => c.Verdict == "ineffective"),
-            candidates.Count(c => c.Exposed > 0), search.Incompatible, search.Superset, varied, budget, stopped, size);
+            candidates.Count(c => c.Exposed > 0), search.Incompatible, search.Superset, varied, budget, stopped, size)
+        {
+            Alone = (alone ?? []).ToArray().AsReadOnly(),
+            Combined = search.Combined,
+        };
 
     // A treatment that changed nothing: Not Exercised only because rules that fired never applied (unexposed-N), and
     // every injection of those rules was ineffective, never unknown (#50).

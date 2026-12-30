@@ -19,7 +19,7 @@ public sealed partial record Exploration
         Exposure[] Exposures, int Exposed, string[] Issues, IReadOnlyList<Run.Row> Evidence);
 
     internal sealed record BoundaryDocument(IReadOnlyList<Run.Row> Baseline,
-        ExtensionDocument[] Extended, CallDocument[] Calls, int Eligible, int Attempted,
+        ExtensionDocument[] Extended, CallDocument[] Calls, string[] Alone, int Eligible, int Attempted,
         int Passed, int Violation, int Incomplete, int Ineffective, int Exposed, OmittedDocument Omitted);
 
     internal sealed record ExtensionDocument(int After, IReadOnlyList<Run.Row> Rows);
@@ -27,7 +27,8 @@ public sealed partial record Exploration
     internal sealed record CallDocument(int After, string Operation, string Agent, int Invocation, string Capability,
         bool Committed, bool Concurrent, string[] Offers);
 
-    internal sealed record OmittedDocument(int Incompatible, int Superset, int Varied, int Budget, int Stopped, int Size);
+    internal sealed record OmittedDocument(int Incompatible, int Superset, int Varied, int Alone, int Budget, int Stopped,
+        int Size);
 
     [GeneratedRegex(@"\A(?:(check|missing|miss|unexposed)-([1-9][0-9]?)|unhandled|aborted|deadline|infrastructure)\z")]
     private static partial Regex IssuePattern();
@@ -106,9 +107,19 @@ public sealed partial record Exploration
         if (doc.Candidates.Length > doc.Budget) throw new FormatException("More candidates than the budget.");
         var custom = kinds.ToHashSet(StringComparer.Ordinal);
         var candidates = doc.Candidates.Select(c => ReadCandidate(c, doc, plan, custom, registered)).ToArray();
+        string[] alone = doc.Boundary.Alone;
+        if (alone.Length > registered.Operations.Count || alone.Any(a => a is null))
+            throw new FormatException("Invalid operations tried alone.");
+        foreach (var operation in alone) Experiment.ValidateLabel(operation);
+        if (!alone.SequenceEqual(alone.Distinct(StringComparer.Ordinal).Order(StringComparer.Ordinal))
+            || !alone.All(registered.Operations.ContainsKey))
+            throw new FormatException(
+                "The operations a search tries alone are registered ones, each once, in ordinal order.");
+        var single = alone.ToHashSet(StringComparer.Ordinal);
 
         bool Extends(int n) => n == 0 ? control == "passed"
-            : n <= candidates.Length && candidates[n - 1].Verdict == "passed" && candidates[n - 1].Faults.Count < doc.Depth;
+            : n <= candidates.Length && candidates[n - 1].Verdict == "passed" && candidates[n - 1].Faults.Count < doc.Depth
+                && !candidates[n - 1].Faults.Any(f => single.Contains(f.Operation));
 
         if (doc.Boundary.Extended.Length > doc.Budget) throw new FormatException("More extensions than the budget.");
         var extended = doc.Boundary.Extended
@@ -163,7 +174,7 @@ public sealed partial record Exploration
                     : $"The calls listed after candidate {n} must be the ones its arms made.");
         }
 
-        var search = new Runner.Search(Runner.Effects(plan, kinds));
+        var search = new Runner.Search(Runner.Effects(plan, kinds), single);
         void Frontier(int n, Fault[] prefix)
         {
             if (sites.TryGetValue(n, out var listedSites))
@@ -194,7 +205,7 @@ public sealed partial record Exploration
             Array.AsReadOnly(candidates), doc.Control == "passed" && pending == 0, Array.AsReadOnly(doc.Varied))
         {
             Boundary = Runner.BoundaryOf(baseline, extended, calls, candidates, search, doc.Varied.Length,
-                over ? pending : 0, over || sized ? 0 : pending, sized ? pending : 0),
+                over ? pending : 0, over || sized ? 0 : pending, sized ? pending : 0, alone),
             Registered = registered,
             Manifest = new System.Collections.ObjectModel.ReadOnlyDictionary<string, string>(manifest),
         };

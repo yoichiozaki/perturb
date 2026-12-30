@@ -51,8 +51,8 @@
       }
     }},
     "boundary":{"type":"object","additionalProperties":false,
-      "required":["baseline","extended","calls","eligible","attempted","passed","violation","incomplete","ineffective","exposed","omitted"],
-      "description":"v3alpha1 only: the space the search covered and what it left out. eligible = attempted + omitted.superset + omitted.budget + omitted.stopped + omitted.size; omitted.incompatible and omitted.varied are not eligible. A reader replays the search from the registrations, baseline, extended, calls and the candidates' verdicts and refuses a document whose sites, counts, completeness, verdict or findings differ from the replay.",
+      "required":["baseline","extended","calls","alone","eligible","attempted","passed","violation","incomplete","ineffective","exposed","omitted"],
+      "description":"v3alpha1 only: the space the search covered and what it left out. eligible = attempted + omitted.superset + omitted.budget + omitted.stopped + omitted.size; omitted.incompatible, omitted.varied and omitted.alone are not eligible. A reader replays the search from the registrations, baseline, extended, calls, alone and the candidates' verdicts and refuses a document whose sites, counts, completeness, verdict or findings differ from the replay.",
       "properties":{
         "baseline":{"type":"array","maxItems":200,"items":{"$ref":"run.schema.json#/$defs/row"},
           "description":"The definition's control arms, one row per trial in order; no treatment row. They made the calls the search starts from; the definition's own treatments are not candidates and do not run."},
@@ -76,6 +76,7 @@
             "concurrent":{"type":"boolean","description":"Made inside a gather with another member in every arm; only there can defer act. Readers derive it from the arms' gather fields."},
             "offers":{"type":"array","uniqueItems":true,"items":{"$ref":"#/$defs/label"},"description":"The registered kinds the adapter offered there in every arm, in ordinal order. A host declaration, like the registrations: no record shows it."}
           }}},
+        "alone":{"type":"array","uniqueItems":true,"items":{"$ref":"#/$defs/label"},"description":"Registered operations, in ordinal order, whose faults the search tried only by themselves: no candidate adds one to another fault and none that holds one is extended (#72). A host setting, like the depth and budget."},
         "eligible":{"type":"integer","minimum":0,"description":"Fault sets the search found that could act at their calls."},
         "attempted":{"type":"integer","minimum":0,"maximum":10000,"description":"The candidates that ran."},
         "passed":{"type":"integer","minimum":0,"maximum":10000},
@@ -83,11 +84,12 @@
         "incomplete":{"type":"integer","minimum":0,"maximum":10000},
         "ineffective":{"type":"integer","minimum":0,"maximum":10000,"description":"Candidates whose placements changed nothing; attempted = passed + violation + incomplete + ineffective."},
         "exposed":{"type":"integer","minimum":0,"maximum":10000,"description":"Candidates with a treatment in which every rule applied."},
-        "omitted":{"type":"object","additionalProperties":false,"required":["incompatible","superset","varied","budget","stopped","size"],
+        "omitted":{"type":"object","additionalProperties":false,"required":["incompatible","superset","varied","alone","budget","stopped","size"],
           "properties":{
             "incompatible":{"type":"integer","minimum":0,"description":"Fault sets that place an effect on a matching call where it cannot act: defer outside a gather, replace off a read, response_loss on a write that did not commit, a kind the adapter did not offer."},
             "superset":{"type":"integer","minimum":0,"description":"Eligible sets skipped because they contain a finding."},
             "varied":{"type":"integer","minimum":0,"description":"Calls only some arms made; the same as the length of varied."},
+            "alone":{"type":"integer","minimum":0,"description":"Fault sets that would add a fault on an operation of boundary.alone to a candidate that passed; the sets that would extend a candidate holding one are not counted, as those past the depth are not."},
             "budget":{"type":"integer","minimum":0,"description":"Eligible sets the search had found but not run when the budget ended it."},
             "stopped":{"type":"integer","minimum":0,"description":"Eligible sets the search had found but not run when a stop ended it."},
             "size":{"type":"integer","minimum":0,"description":"Eligible sets the search had found but not recorded when the next candidate would have taken this compact document past the 96 MiB a reader reads; the first of them ran but is not recorded (#62)."}

@@ -282,6 +282,14 @@ def main() -> int:
         "(perturb.dev/v3alpha1 definitions)",
     )
     exploring.add_argument(
+        "--alone",
+        action="append",
+        default=[],
+        metavar="OP",
+        help="try faults on operation OP only by themselves, never with another "
+        "fault (perturb.dev/v3alpha1 definitions)",
+    )
+    exploring.add_argument(
         "--stop-file",
         action=_Once,
         type=_stop_path,
@@ -325,6 +333,7 @@ def main() -> int:
                     budget=args.budget,
                     stop=stop,
                     manifest=manifest,
+                    alone=args.alone,
                 ),
                 args.stop_file,
             )
@@ -691,6 +700,12 @@ def _findings(found: Exploration) -> list[str]:
             + (f", {b.size} past the size limit" if b.size else "")
             + f"; not eligible: {b.incompatible} incompatible "
             f"placements, {b.varied} varied calls"
+            + (
+                f", {b.combined} combining a fault on {' or '.join(b.alone)} "
+                "with another"
+                if b.alone
+                else ""
+            )
         )
     return lines
 

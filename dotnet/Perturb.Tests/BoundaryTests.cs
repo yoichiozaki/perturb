@@ -40,7 +40,8 @@ public sealed class BoundaryTests
         if (settings["faults"] is { } faults) definition["faults"] = faults.DeepClone();
         var plan = runner.Parse(definition.ToJsonString());
         return runner.ExploreAsync(plan, settings["variant"]!.GetValue<string>(),
-            settings["depth"]!.GetValue<int>(), settings["budget"]!.GetValue<int>());
+            settings["depth"]!.GetValue<int>(), settings["budget"]!.GetValue<int>(),
+            alone: settings["alone"]?.AsArray().Select(a => a!.GetValue<string>()));
     }
 
     // The size a search's record may reach in this flow; a test lowers it for its own searches (#62).
@@ -180,6 +181,41 @@ public sealed class BoundaryTests
     }
 
     [Fact]
+    public async Task AFaultOnAnOperationTriedAloneIsNeverCombined()
+    {
+        // #72: the search tries every fault on stock by itself and extends no candidate that holds one; the rest of the
+        // search still combines.
+        var every = await Search("hold");
+        var alone = await Search("hold-alone");
+        Assert.NotNull(every.Boundary);
+        Assert.NotNull(alone.Boundary);
+        var combined = alone.Candidates.Where(c => c.Faults.Count > 1).ToArray();
+        Assert.NotEmpty(combined);
+        Assert.DoesNotContain(combined, c => c.Faults.Any(f => f.Operation == "stock"));
+        var singles = every.Candidates.Where(c => c.Faults.Count == 1).Select(c => c.Faults[0]).ToArray();
+        Assert.Equal(singles, alone.Candidates.Where(c => c.Faults.Count == 1).Select(c => c.Faults[0]));
+        Assert.Contains(singles, f => f.Operation == "stock");
+        Assert.Equal(["stock"], alone.Boundary.Alone);
+        Assert.Equal(12, alone.Boundary.Combined);
+        // Negative control: the same search without it combines stock faults.
+        Assert.Contains(every.Candidates, c => c.Faults.Count > 1 && c.Faults.Any(f => f.Operation == "stock"));
+        Assert.Empty(every.Boundary.Alone);
+        Assert.Equal(0, every.Boundary.Combined);
+    }
+
+    [Fact]
+    public async Task OnlyAV3SearchTriesRegisteredOperationsAlone()
+    {
+        var runner = new Runner(ScenarioRegistry.BuiltIns());
+        var plan = runner.Parse(File.ReadAllText(Path.Combine(Root.FullName, "experiments", "attempts", "inflight.json")));
+        var old = runner.Parse(File.ReadAllText(Path.Combine(Root.FullName, "experiments", "attempts", "inflight-v1.json")));
+        var unknown = await Assert.ThrowsAsync<ArgumentException>(() => runner.ExploreAsync(plan, alone: ["transfer"]));
+        Assert.Contains("'transfer' is tried alone but not registered", unknown.Message, StringComparison.Ordinal);
+        var v1 = await Assert.ThrowsAsync<ArgumentException>(() => runner.ExploreAsync(old, alone: ["refund"]));
+        Assert.Contains("records the operations it tries alone", v1.Message, StringComparison.Ordinal);
+    }
+
+    [Fact]
     public async Task ASearchEndsBeforeItsRecordOutgrowsWhatAReaderReads()
     {
         var full = await Search("full");
@@ -188,12 +224,12 @@ public sealed class BoundaryTests
         {
             Reports.WriteExploration(full, Path.Combine(directory, "full"));
             int whole = (int)new FileInfo(Path.Combine(directory, "full", "explore.json")).Length;
-            // The search bounds its record from above: its thirteen counts may still take nine digits each, false and
+            // The search bounds its record from above: its fourteen counts may still take nine digits each, false and
             // incomplete are a byte longer than true and violation, and the first entry of each list it filled has no
             // comma. Every runtime stops at the same candidate.
-            SearchLimit.Value = whole + 13 * 9 + 2 + 3;
+            SearchLimit.Value = whole + 14 * 9 + 2 + 3;
             Assert.Equal(full.ToJson(), (await Start("full")).ToJson());
-            SearchLimit.Value = whole + 13 * 9 + 2 + 2;
+            SearchLimit.Value = whole + 14 * 9 + 2 + 2;
             var last = await Start("full");
             Assert.Equal((8, 1), (last.Candidates.Count, last.Boundary!.Size));
             SearchLimit.Value = whole / 2;

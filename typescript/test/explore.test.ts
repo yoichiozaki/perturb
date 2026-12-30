@@ -44,6 +44,7 @@ const ORDERS = Experiment.load(join(ROOT, "experiments/explore/cart.json"));
 interface Settings {
   readonly depth?: number;
   readonly budget?: number;
+  readonly alone?: readonly string[];
   readonly trials?: number;
   readonly interventions?: Readonly<Record<string, Intervention>>;
 }
@@ -56,6 +57,7 @@ function search(plan: Experiment, variant: string, settings: Settings = {}): Pro
     variant,
     ...(settings.depth !== undefined ? { depth: settings.depth } : {}),
     ...(settings.budget !== undefined ? { budget: settings.budget } : {}),
+    ...(settings.alone !== undefined ? { alone: settings.alone } : {}),
   });
 }
 
@@ -973,6 +975,7 @@ function boundaryRun(name: string): Promise<Exploration> {
   return search(plan, settings["variant"] as string, {
     depth: settings["depth"] as number,
     budget: settings["budget"] as number,
+    ...("alone" in settings ? { alone: settings["alone"] as string[] } : {}),
   });
 }
 
@@ -1074,6 +1077,33 @@ test("a budget-cut search reports what it left unrun", async () => {
   }
 });
 
+test("a fault on an operation tried alone is never combined", async () => {
+  // #72: the search tries every fault on stock by itself and extends no
+  // candidate that holds one; the rest of the search still combines.
+  const every = await boundarySearch("hold");
+  const alone = await boundarySearch("hold-alone");
+  assert.ok(every.boundary !== null && alone.boundary !== null);
+  const combined = alone.candidates.filter((c) => c.faults.length > 1);
+  assert.ok(combined.length > 0);
+  assert.ok(!combined.some((c) => c.faults.some((f) => f.operation === "stock")));
+  const single = (c: Candidate): string[] =>
+    c.faults.length === 1 ? c.faults.map((f) => `${f.kind} ${f.operation} ${f.agent} ${f.invocation} ${f.ms} ${f.value}`) : [];
+  const singles = every.candidates.flatMap(single);
+  assert.deepStrictEqual(alone.candidates.flatMap(single), singles);
+  assert.ok(singles.some((f) => f.split(" ")[1] === "stock"));
+  assert.deepStrictEqual([alone.boundary.alone, alone.boundary.combined], [["stock"], 12]);
+  // Negative control: the same search without it combines stock faults.
+  assert.ok(every.candidates.some((c) => c.faults.length > 1 && c.faults.some((f) => f.operation === "stock")));
+  assert.deepStrictEqual([every.boundary.alone, every.boundary.combined], [[], 0]);
+});
+
+test("only a v3alpha1 search tries registered operations alone", async () => {
+  const plan = Experiment.load(join(ROOT, "experiments/attempts/inflight.json"));
+  const old = Experiment.load(join(ROOT, "experiments/attempts/inflight-v1.json"));
+  await assert.rejects(search(plan, "fixed", { alone: ["transfer"] }), /'transfer' is tried alone but not registered/);
+  await assert.rejects(search(old, "fixed", { alone: ["refund"] }), /records the operations it tries alone/);
+});
+
 test("a search ends before its record outgrows what a reader reads", async () => {
   const full = await boundarySearch("full");
   assert.ok(full.boundary !== null);
@@ -1081,13 +1111,13 @@ test("a search ends before its record outgrows what a reader reads", async () =>
   const limit = SEARCH_LIMIT.bytes;
   const directory = temporary();
   try {
-    // The search bounds its record from above: its thirteen counts may still
+    // The search bounds its record from above: its fourteen counts may still
     // take nine digits each, false and incomplete are a byte longer than true
     // and violation, and the first entry of each list it filled has no comma.
     // Every runtime stops at the same candidate.
-    SEARCH_LIMIT.bytes = whole + 13 * 9 + 2 + 3;
+    SEARCH_LIMIT.bytes = whole + 14 * 9 + 2 + 3;
     assert.equal(canonical((await boundaryRun("full")).document()), canonical(full.document()));
-    SEARCH_LIMIT.bytes = whole + 13 * 9 + 2 + 2;
+    SEARCH_LIMIT.bytes = whole + 14 * 9 + 2 + 2;
     const last = await boundaryRun("full");
     assert.deepStrictEqual([last.candidates.length, last.boundary?.size], [8, 1]);
     SEARCH_LIMIT.bytes = Math.floor(whole / 2);
