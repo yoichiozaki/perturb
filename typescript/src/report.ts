@@ -27,6 +27,7 @@ import {
   arms,
   assurance,
   assuranceText,
+  callsMade,
   evaluable,
   type Assurance,
   type Trial,
@@ -691,6 +692,9 @@ export function explain(row: Trial, design: Experiment): string {
           `committed ${c.operation} names call ${c.metric}=${named}, ` +
           `committed by ${of("commit").join(", ") || "none"}` +
           (unknown.length ? `, unknown ${unknown.join(", ")}` : "");
+      } else if (c.kind === "calls") {
+        const by = c.agent !== null ? ` by ${c.agent}` : "";
+        detail = `calls ${c.operation}${by} max ${c.max}, observed ${callsMade(c, row.events)}`;
       } else if (c.kind === "require") {
         detail = `require ${c.event}`;
       } else if (c.kind === "before") {

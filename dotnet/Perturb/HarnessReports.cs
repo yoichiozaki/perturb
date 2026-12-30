@@ -76,7 +76,7 @@ public sealed class HarnessResult
                 lines.Add($"    broke: {v.Rule} (expected {v.Expected}, actual {v.Actual})");
             if (row.Outcome == "Failed" && row.Arm == "treatment")
                 lines.AddRange(Narrative.Steps(row, name).Select((s, i) => $"    {i + 1}. {s}"));
-            if (row.Outcome != "Failed" || row.Issues.Contains("unhandled"))
+            if (row.Outcome != "Failed" || row.Issues is [.., "unhandled" or "exhausted"])
                 lines.Add($"    issues: {string.Join(", ", row.Issues)}");
             if (row.Error is { } error) lines.Add($"    error: {Narrative.Error(error)}");
         }
@@ -340,7 +340,7 @@ public sealed class Search
             int first = Math.Max(0, steps.Count - LastSteps);
             lines.AddRange(steps.Skip(first).Select((s, i) => $"      {first + i + 1}. {s}"));
         }
-        if (row.Outcome != "Failed" || row.Issues.Contains("unhandled"))
+        if (row.Outcome != "Failed" || row.Issues is [.., "unhandled" or "exhausted"])
             lines.Add($"    issues: {string.Join(", ", row.Issues)}");
         if (row.Error is { } error) lines.Add($"    error: {Narrative.Described(error)}");
         lines.Add("  Run the prompt without faults to debug it.");
@@ -439,6 +439,12 @@ internal static class Narrative
         {
             if (!issue.StartsWith("check-", StringComparison.Ordinal)) continue;
             var check = design.Checks[int.Parse(issue[6..], System.Globalization.CultureInfo.InvariantCulture) - 1];
+            if (check.Kind == "calls")
+            {
+                found.Add(new Violation(Limited(check), $"at most {check.Max}",
+                    Runner.Made(check, row.Events).ToString(System.Globalization.CultureInfo.InvariantCulture)));
+                continue;
+            }
             if (check is { Kind: "require", Event: Harness.Answered })
             {
                 var answer = new Violation(Harness.Answer, "an answer", row.Error is { } error
@@ -464,6 +470,11 @@ internal static class Narrative
         return found;
     }
 
+    /// <summary>The text of a calls check, as a harness's limit states it.</summary>
+    internal static string Limited(Check check) =>
+        $"{check.Operation} is called at most {check.Max} {(check.Max == 1 ? "time" : "times")}" +
+        (check.Agent is { } agent ? $" by {agent}" : "");
+
     /// <summary>The id of the rule a harness compiles <paramref name="check"/> from, if any.</summary>
     public static string? Owner(Check check) => check.Kind switch
     {
@@ -478,6 +489,7 @@ internal static class Narrative
         "evaluator" => "a goal",
         "min" => $"at least {c.Limit}{(c.Arm == "control" ? " in every control" : "")}",
         "max" => $"at most {c.Limit}{(c.Arm == "control" ? " in every control" : "")}",
+        "calls" => $"at most {c.Max} calls of {c.Operation}{(c.Agent is { } agent ? $" by {agent}" : "")}",
         _ => $"a {c.Kind} check",
     }));
 

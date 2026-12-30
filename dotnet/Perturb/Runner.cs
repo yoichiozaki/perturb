@@ -95,6 +95,9 @@ public sealed partial class Runner
             if (experiment.Checks[i] is { Kind: "committed", Operation: { } operation }
                 && !(target.Operations.TryGetValue(operation, out var kind) && kind == OperationKind.Write))
                 throw new FormatException($"Check {i + 1}: committed names '{operation}', which must be a registered write.");
+            else if (experiment.Checks[i] is { Kind: "calls", Operation: { } called }
+                && !target.Operations.ContainsKey(called))
+                throw new FormatException($"Check {i + 1}: calls names '{called}'; register that operation before running.");
         if (experiment.ApiVersion == Experiment.V3) FaultPhases.Refuse(experiment, handlers);
         return target;
     }
@@ -263,6 +266,12 @@ public sealed partial class Runner
         // A latched defect wins even if the scenario swallowed it; an abort wins over both.
         if (trial.Failure is { } failure && result.Outcome != "Aborted")
             result = Error("Infrastructure Error", "infrastructure") with { Error = failure };
+        else if (trial.Capped && trial.Failure is null && result.Issues is ["aborted"]
+            && Exhausted(experiment, trial.Events) is { Count: > 0 } broken)
+            // The cap stopped an agent that had already called too often: the loop is the agent's failure, and the run
+            // goes on (#77).
+            result = new(trial.Number, trial.Arm, "Failed", [.. broken, "exhausted"],
+                FrozenDictionary<string, int>.Empty, trial.Events);
         return result with { Declared = experiment.Facts.Count != 0 || experiment.Profile is not null };
 
         Result Error(string outcome, string issue) =>
@@ -367,6 +376,10 @@ public sealed partial class Runner
             case "min" or "max":
                 if (!metrics.TryGetValue(check.Metric!, out int value)) return null;
                 return check.Kind == "max" ? value <= check.Limit : value >= check.Limit;
+            case "calls":
+                // Every call the arm recorded counts, also one that a fault or an outage ended; the call that the cap
+                // refused was never recorded.
+                return Made(check, observation.Events) <= check.Max;
             case "committed":
                 // The metric names the attempt that changed state: a commit's call, or 0 when no call committed the
                 // operation. A call whose effect is unknown leaves the answer open unless the metric names a commit.
@@ -407,4 +420,16 @@ public sealed partial class Runner
                 throw new InvalidOperationException($"Check kind '{check.Kind}' needs host code.");
         }
     }
+
+    /// <summary>The calls a <c>calls</c> check counts in <paramref name="events"/>.</summary>
+    internal static int Made(Check check, IReadOnlyList<TraceEvent> events) =>
+        events.Count(e => e.Kind == "call" && e.Name == check.Operation && (check.Agent is null || e.Agent == check.Agent));
+
+    /// <summary>
+    /// The <c>check-N</c> issues of the calls checks that <paramref name="events"/> break, in order: what an arm that
+    /// the call cap stopped shows (#77).
+    /// </summary>
+    internal static IReadOnlyList<string> Exhausted(Experiment plan, IReadOnlyList<TraceEvent> events) =>
+        [.. plan.Checks.Select((c, i) => (c, i)).Where(p => p.c.Kind == "calls" && Made(p.c, events) > p.c.Max)
+            .Select(p => $"check-{p.i + 1}")];
 }

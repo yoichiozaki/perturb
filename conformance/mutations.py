@@ -198,6 +198,7 @@ ORACLE = "|".join(
         "ArgumentTests",
         "PrivacyTests",
         "HostTests",
+        "BudgetTests",
     )
 )
 
@@ -382,8 +383,8 @@ def check():
         ("reporting.py", 'and event.exposure != "applied"', "and False"),
         (
             "reporting.py",
-            'ended = row.issues in (("aborted",), ("deadline",), ("infrastructure",))',
-            "ended = True",
+            "    ended = row.issues in (\n",
+            "    ended = True or row.issues in (\n",
         ),
         # Two effects never act in one later phase of one call; built-in kinds
         # end the call, and invocations are comparable only when counted alike.
@@ -1162,6 +1163,109 @@ def check():
             "hidden += not _broken(c) <= broken",
             "hidden += not broken",
         ),
+        # Call budgets (#77): a calls check counts the calls of its operation
+        # (and agent), needs v3alpha1, max 0..256 and a registered operation;
+        # the call cap turns an arm that breaks one into Failed with
+        # exhausted, without facts, unless a defect latched; readers, the
+        # search, the statistics, the harness and the command line follow.
+        (
+            "model.py",
+            'if obj["apiVersion"] != V3 and any(c.kind == "calls" for c in checks):',
+            "if False:",
+        ),
+        (
+            "model.py",
+            'max=integer(d["max"], 0, 256),',
+            'max=integer(d["max"], 0, 1000000),',
+        ),
+        (
+            "model.py",
+            'if c.kind == "calls" and c.operation not in operations:',
+            "if False:",
+        ),
+        (
+            "engine.py",
+            "return made <= int(c.max or 0)",
+            "return made < int(c.max or 0)",
+        ),
+        ("engine.py", "and (c.agent is None or e.agent == c.agent)", "and True"),
+        ("engine.py", "            self._capped = True\n", ""),
+        (
+            "engine.py",
+            'session._capped and session._failure is None and issues == ("aborted",)',
+            'session._capped and issues == ("aborted",)',
+        ),
+        (
+            "engine.py",
+            'if c.kind == "calls" and not _check(c, events, {}, False)',
+            "if not _check(c, events, {}, False)",
+        ),
+        (
+            "engine.py",
+            'row.issues == ("unhandled",) or row.issues[-1:] == ("exhausted",)',
+            'row.issues == ("unhandled",)',
+        ),
+        (
+            "reporting.py",
+            '            row.outcome != "Failed"\n            or row.metrics\n',
+            "            row.metrics\n",
+        ),
+        (
+            "reporting.py",
+            "            or row.metrics\n            or not row.issues[:-1]\n",
+            "            or not row.issues[:-1]\n",
+        ),
+        ("reporting.py", "            or not row.issues[:-1]\n", ""),
+        (
+            "reporting.py",
+            "            or row.issues[:-1] != _exhausted(plan, row.events)\n",
+            "",
+        ),
+        (
+            "reporting.py",
+            '                sum(e.kind == "call" for e in row.events) != plan.max_calls\n'
+            "                and len(row.events) <= 2028\n",
+            "                False\n",
+        ),
+        (
+            "reporting.py",
+            '|unhandled|aborted|deadline|infrastructure|exhausted",',
+            '|unhandled|aborted|deadline|infrastructure",',
+        ),
+        ("reporting.py", '    r"|exhausted"\n', ""),
+        ("reporting.py", '            or issues[-1:] == ["exhausted"]\n', ""),
+        (
+            "reporting.py",
+            'detail = f"calls {c.operation}{by} max {c.max}, observed {made}"',
+            'detail = f"calls {c.operation}{by} max {c.max}"',
+        ),
+        (
+            "exploration.py",
+            'if row.issues == ("unhandled",) or row.issues[-1:] == ("exhausted",):',
+            'if row.issues == ("unhandled",):',
+        ),
+        (
+            "exploration.py",
+            'blockers.union(("unhandled", "exhausted"))',
+            'blockers.union(("unhandled",))',
+        ),
+        ("harness.py", "        checks += self._limits()\n", ""),
+        ("harness.py", "        for limit in limits:\n", "        for limit in ():\n"),
+        (
+            "harness.py",
+            '        if check.kind == "calls":\n            made = sum(',
+            "        if False:\n            made = sum(",
+        ),
+        (
+            "harness.py",
+            '            if row.outcome != "Failed" or row.issues[-1] in ("unhandled", "exhausted"):',
+            '            if row.outcome != "Failed" or row.issues[-1] in ("unhandled",):',
+        ),
+        (
+            "scenarios.py",
+            "    while not fixed or tries < 3:\n",
+            "    while tries < 3:\n",
+        ),
         # A failure that lasts contains the fail the earlier search listed at
         # its ordinal after the same faults (#76).
         ("reporting.py", "held = covered(c)", "held = key"),
@@ -1478,7 +1582,7 @@ def check():
         ("harness.py", "            if judged == stated:", "            if judged:"),
         (
             "harness.py",
-            "if check == _ANSWER_CHECK or _owner(check) in ids:",
+            "if check == _ANSWER_CHECK or _owner(check) in ids or check in limits:",
             "if True:",
         ),
         ("harness.py", "        if answers > 1:", "        if False:"),
@@ -1747,8 +1851,8 @@ def check():
         ),
         (
             "engine.py",
-            'if row.issues == ("unhandled",) and run.api_version == V3:',
-            'if row.issues == ("unhandled",):',
+            "    if run.api_version == V3 and (\n",
+            "    if (\n",
         ),
         (
             "engine.py",
@@ -1804,6 +1908,7 @@ def check():
             "arguments",
             "privacy",
             "host",
+            "budgets",
         )
     ]
 
@@ -2886,7 +2991,7 @@ def check_dotnet():
         ),
         (
             "Run.cs",
-            'bool ended = row.Issues is ["aborted"] or ["deadline"] or ["infrastructure"];',
+            'bool ended = row.Issues is ["aborted"] or ["deadline"] or ["infrastructure"] or [.., "exhausted"];',
             "bool ended = row.Issues.Count >= 0;",
         ),
         (
@@ -2914,6 +3019,118 @@ def check_dotnet():
             "Exploration.cs",
             "counts[rule - 1, exposure switch",
             "counts[0, exposure switch",
+        ),
+        # Call budgets (#77): a calls check counts the calls of its operation (and agent), needs v3alpha1, max
+        # 0..256 and a registered operation; the call cap turns an arm that breaks one into Failed with exhausted,
+        # without facts, unless a defect latched; readers, the search, the statistics, the harness and the
+        # command line follow.
+        (
+            "Experiment.cs",
+            'if (version != V3 && Checks.Any(c => c.Kind == "calls"))',
+            'if (version != V3 && Checks.Any(c => c.Kind == "calls-"))',
+        ),
+        (
+            "Experiment.cs",
+            'Max = Number(item, "max", 0, 256),\n                    Agent = OptionalLabel(item, "agent")',
+            'Max = Number(item, "max", 0, 1000000),\n                    Agent = OptionalLabel(item, "agent")',
+        ),
+        (
+            "Runner.cs",
+            'else if (experiment.Checks[i] is { Kind: "calls", Operation: { } called }',
+            'else if (experiment.Checks[i] is { Kind: "calls-", Operation: { } called }',
+        ),
+        (
+            "Runner.cs",
+            "return Made(check, observation.Events) <= check.Max;",
+            "return Made(check, observation.Events) < check.Max;",
+        ),
+        (
+            "Runner.cs",
+            "(check.Agent is null || e.Agent == check.Agent)",
+            "(check.Agent is null || true)",
+        ),
+        (
+            "Runner.cs",
+            'else if (trial.Capped && trial.Failure is null && result.Issues is ["aborted"]',
+            'else if (trial.Capped && result.Issues is ["aborted"]',
+        ),
+        (
+            "Runner.cs",
+            '.Where(p => p.c.Kind == "calls" && Made(p.c, events) > p.c.Max)',
+            '.Where(p => p.c.Kind == "calls")',
+        ),
+        (
+            "Trial.cs",
+            "                capped = true;\n",
+            "                capped = false;\n",
+        ),
+        (
+            "Statistics.cs",
+            '(r.Issues is ["unhandled"] || r.Issues is [.., "exhausted"])',
+            '(r.Issues is ["unhandled"])',
+        ),
+        (
+            "Run.cs",
+            ' || row.Issues is ["unhandled"]\n            || row.Issues is [.., "exhausted"];',
+            ' || row.Issues is ["unhandled"];',
+        ),
+        (
+            "Run.cs",
+            'if (row.Outcome != "Failed" || row.Metrics.Count != 0 || row.Issues.Count < 2',
+            "if (row.Metrics.Count != 0 || row.Issues.Count < 2",
+        ),
+        (
+            "Run.cs",
+            'if (row.Outcome != "Failed" || row.Metrics.Count != 0 || row.Issues.Count < 2',
+            'if (row.Outcome != "Failed" || row.Issues.Count < 2',
+        ),
+        (
+            "Run.cs",
+            'if (row.Outcome != "Failed" || row.Metrics.Count != 0 || row.Issues.Count < 2',
+            'if (row.Outcome != "Failed" || row.Metrics.Count != 0 || row.Issues.Count < 1',
+        ),
+        (
+            "Run.cs",
+            "                || !row.Issues.Take(row.Issues.Count - 1).SequenceEqual(Runner.Exhausted(plan, row.Events))\n",
+            "",
+        ),
+        (
+            "Run.cs",
+            '(row.Events.Count(e => e.Kind == "call") != plan.MaxCalls && row.Events.Count <= 2028)',
+            "false",
+        ),
+        (
+            "ExplorationReader.cs",
+            "|unhandled|aborted|deadline|infrastructure|exhausted)\\z",
+            "|unhandled|aborted|deadline|infrastructure)\\z",
+        ),
+        (
+            "Exploration.cs",
+            'row.Issues is ["unhandled"] or [.., "exhausted"]',
+            'row.Issues is ["unhandled"]',
+        ),
+        ("Exploration.cs", '            blockers.Add("exhausted");\n', ""),
+        ("Reports.cs", "+ Runner.Made(c, row.Events),", "+ Runner.Made(c, []),"),
+        ("Harness.cs", "        checks.AddRange(Limits());\n", ""),
+        (
+            "Harness.cs",
+            "foreach (var limit in limited)",
+            "foreach (var limit in limited.Take(0))",
+        ),
+        (
+            "HarnessReports.cs",
+            '            if (check.Kind == "calls")\n',
+            '            if (check.Kind == "calls-")\n',
+        ),
+        (
+            "HarnessReports.cs",
+            '            if (row.Outcome != "Failed" || row.Issues is [.., "unhandled" or "exhausted"])\n',
+            '            if (row.Outcome != "Failed" || row.Issues is [.., "unhandled"])\n',
+        ),
+        (
+            "Additional.cs",
+            "while (!answered && (!bounded || tries < 3))",
+            "while (!answered && (bounded && false || tries < 3))",
         ),
         # A v3alpha1 search places the definition's outage from each call into its domain and a fail or timeout
         # with a limit above 1 as a failure that lasts from each call of its operation, only from a call every arm
@@ -4425,8 +4642,8 @@ def check_dotnet():
         ),
         (
             "Harness.cs",
-            "if (check == AnswerCheck || Narrative.Owner(check) is { } owner && ids.Contains(owner)) continue;",
-            "if (check == AnswerCheck || Narrative.Owner(check) is not null) continue;",
+            "if (check == AnswerCheck || Narrative.Owner(check) is { } owner && ids.Contains(owner)\n",
+            "if (check == AnswerCheck || Narrative.Owner(check) is not null\n",
         ),
         ("Harness.cs", "if (answers > 1) return", "if (answers > 2) return"),
         (
@@ -4779,8 +4996,8 @@ def check_dotnet():
         ),
         (
             "Statistics.cs",
-            '&& (r.Issues is ["unhandled"] && run.ApiVersion == Experiment.V3',
-            '&& (r.Issues is ["unhandled"]',
+            '(r.Issues is ["unhandled"] || r.Issues is [.., "exhausted"]) && run.ApiVersion == Experiment.V3',
+            '(r.Issues is ["unhandled"] || r.Issues is [.., "exhausted"])',
         ),
         (
             "Statistics.cs",
@@ -5644,6 +5861,105 @@ TYPESCRIPT = [
         "exploration.ts",
         "const pending = new Set([setKey(proposal)]);",
         "const pending = new Set([setKey(proposal)].slice(1));",
+    ),
+    # Call budgets (#77): a calls check counts the calls of its operation (and
+    # agent), needs v3alpha1, max 0..256 and a registered operation; the call
+    # cap turns an arm that breaks one into Failed with exhausted, without
+    # facts, unless a defect latched; readers, the search, the statistics and
+    # the explanation follow.
+    (
+        "model.ts",
+        'if (version !== V3 && checks.some((c) => c.kind === "calls")) {',
+        'if (version !== V3 && checks.some((c) => c.kind === "calls-")) {',
+    ),
+    (
+        "model.ts",
+        'max: integer(d["max"], 0, 256),\n        agent: opt(d, "agent"),',
+        'max: integer(d["max"], 0, 1000000),\n        agent: opt(d, "agent"),',
+    ),
+    (
+        "model.ts",
+        'if (c.kind === "calls" && !operations.has(String(c.operation))) {',
+        'if (c.kind === "calls-" && !operations.has(String(c.operation))) {',
+    ),
+    (
+        "engine.ts",
+        "return callsMade(c, events) <= (c.max ?? 0);",
+        "return callsMade(c, events) < (c.max ?? 0);",
+    ),
+    (
+        "engine.ts",
+        "(c.agent === null || e.agent === c.agent)",
+        "(c.agent === null || true)",
+    ),
+    ("engine.ts", "      this.cap = true;\n", ""),
+    (
+        "engine.ts",
+        "} else if (latched === null && session.capped() && ",
+        "} else if (session.capped() && ",
+    ),
+    (
+        "engine.ts",
+        'c.kind === "calls" && !check(c, events, new Map(), false)',
+        "!check(c, events, new Map(), false)",
+    ),
+    (
+        "engine.ts",
+        ' || row.issues.at(-1) === "exhausted";\n  if (stopped && run.apiVersion === V3) {',
+        ";\n  if (stopped && run.apiVersion === V3) {",
+    ),
+    (
+        "reader.ts",
+        '      row.outcome !== "Failed" ||\n      row.metrics.size > 0 ||\n',
+        "      row.metrics.size > 0 ||\n",
+    ),
+    (
+        "reader.ts",
+        "      row.metrics.size > 0 ||\n      named.length === 0 ||\n",
+        "      named.length === 0 ||\n",
+    ),
+    ("reader.ts", "      named.length === 0 ||\n", ""),
+    (
+        "reader.ts",
+        "named.length !== broken.length ||\n      named.some((i, n) => i !== broken[n]) ||",
+        "broken.length < 0 ||",
+    ),
+    (
+        "reader.ts",
+        '      (row.events.filter((e) => e.kind === "call").length !== plan.maxCalls'
+        " && row.events.length <= 2028)\n",
+        "      false\n",
+    ),
+    (
+        "reader.ts",
+        "infrastructure|exhausted)$/.test(",
+        "infrastructure)$/.test(",
+    ),
+    (
+        "reader.ts",
+        "|unhandled|aborted|deadline|infrastructure|exhausted)$/;",
+        "|unhandled|aborted|deadline|infrastructure)$/;",
+    ),
+    (
+        "reader.ts",
+        ' ||\n      issues[issues.length - 1] === "exhausted";',
+        ";",
+    ),
+    (
+        "report.ts",
+        "observed ${callsMade(c, row.events)}",
+        "observed ${callsMade(c, [])}",
+    ),
+    (
+        "exploration.ts",
+        ' || row.issues.at(-1) === "exhausted") {\n    const applied',
+        ") {\n    const applied",
+    ),
+    ("exploration.ts", '    found.add("exhausted");\n', ""),
+    (
+        "targets.ts",
+        "  while (!answered && (!fixed || tries < 3)) {",
+        "  while (!answered && (fixed === fixed && tries < 3)) {",
     ),
     # Where each effect can act, each value its own fault set, what holds at a
     # site in every arm, the supersets a finding skips, and what a search
@@ -8142,8 +8458,8 @@ TYPESCRIPT = [
     ),
     (
         "engine.ts",
-        'row.issues[0] === "unhandled" && run.apiVersion === V3) {',
-        'row.issues[0] === "unhandled") {',
+        "  if (stopped && run.apiVersion === V3) {",
+        "  if (stopped) {",
     ),
     (
         "engine.ts",
@@ -8194,19 +8510,26 @@ def check_typescript():
     # miss still meets every suite, so the order costs time, never a verdict.
     first = {
         "cli.ts": ("arguments", "cli", "claims"),
-        "engine.ts": ("engine", "vectors", "cancellation", "outage", "privacy"),
+        "engine.ts": (
+            "engine",
+            "vectors",
+            "cancellation",
+            "outage",
+            "privacy",
+            "budgets",
+        ),
         "envelope.ts": ("envelope",),
-        "exploration.ts": ("explore", "compare-search"),
-        "model.ts": ("definitions", "outage", "vectors", "privacy"),
+        "exploration.ts": ("explore", "compare-search", "budgets"),
+        "model.ts": ("definitions", "outage", "vectors", "privacy", "budgets"),
         "obligations.ts": ("facts", "profiles"),
-        "reader.ts": ("vectors", "explore", "outage", "profiles"),
-        "report.ts": ("statistics", "targets", "explore", "claims"),
+        "reader.ts": ("vectors", "explore", "outage", "profiles", "budgets"),
+        "report.ts": ("statistics", "targets", "explore", "claims", "budgets"),
         "semantic_authority.ts": ("envelope",),
         "semantic_policy.ts": ("envelope",),
         "semantic_proposal.ts": ("profiles",),
         "semantics.ts": ("profiles", "facts"),
         "sim.ts": ("sim",),
-        "targets.ts": ("targets",),
+        "targets.ts": ("targets", "budgets"),
         # The helpers the wire adapters share (ADR 0051).
         "wire.ts": ("mcp", "a2a", "fetch"),
     }

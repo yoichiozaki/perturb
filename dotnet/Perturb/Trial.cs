@@ -373,6 +373,8 @@ public sealed class Trial
     private readonly AsyncLocal<bool> forked = new();
     private int members;
     private bool stopped;
+    // The call cap stopped the arm (R-SCHED-10), not the host (#77).
+    private bool capped;
     private bool deadlineExpired;
     private bool completed;
     // A cancelled request left its call owing an injection (#48).
@@ -628,6 +630,11 @@ public sealed class Trial
     internal bool Stopped
     {
         get { lock (events) return stopped; }
+    }
+
+    internal bool Capped
+    {
+        get { lock (events) return capped; }
     }
 
     internal bool DeadlineExpired
@@ -931,7 +938,11 @@ public sealed class Trial
         lock (events)
         {
             EnsureActive();
-            if (schedule.Calls == experiment.MaxCalls || events.Count > 2028) Stop();
+            if (schedule.Calls == experiment.MaxCalls || events.Count > 2028)
+            {
+                capped = true;
+                Stop();
+            }
             Transitions(schedule.Entering());
             Record("call", operation, agent, gather: concurrent);
             int attempt = events.Count;

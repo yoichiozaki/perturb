@@ -582,7 +582,7 @@ same: 0 passed, 1 a check was violated, 2 invalid input, 3 evidence
 incomplete. `replay` and `report` read a record that any of the three
 runtimes wrote. The built-in targets are `refund`, `rag`, `grounded-policy`,
 `finance`, `team`, `cart`, `inflight`, `inflight-retry`, `outage`, `stock`,
-`reconcile`, `canary`, `refund.v1`, `policy.v1` and `authority.v1`.
+`reconcile`, `canary`, `search`, `refund.v1`, `policy.v1` and `authority.v1`.
 
 `init` writes `experiments/refund.json` and refuses to overwrite it.
 `compare BEFORE AFTER` prints the before statistics and the change, then

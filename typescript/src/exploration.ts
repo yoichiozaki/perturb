@@ -420,10 +420,11 @@ function rowDocument(row: Trial, attempts: boolean, facts: boolean): JsonObject 
 }
 
 // A rule that did not fire, or in v3alpha1 never applied, cannot be credited
-// with a failure. An unhandled signal ends the arm before evaluation can add
-// miss-N or unexposed-N issues.
-function missed(row: Trial, size: number): boolean {
-  if (row.issues.length === 1 && row.issues[0] === "unhandled") {
+// with a failure. An unhandled signal, or the call cap after a broken calls
+// check (#77), ends the arm before evaluation can add miss-N or unexposed-N
+// issues.
+export function missed(row: Trial, size: number): boolean {
+  if ((row.issues.length === 1 && row.issues[0] === "unhandled") || row.issues.at(-1) === "exhausted") {
     const applied = new Set(
       row.events
         .filter((e) => e.kind === "inject" && (e.exposure === null || e.exposure === "applied"))
@@ -745,12 +746,15 @@ export function triedAlone(fault: Fault, plan: Experiment, alone: ReadonlySet<st
 
 /**
  * Issues that keep a failure from being attributed to the faults: a declared
- * change that left no evidence, and then an unhandled signal, which bypasses
- * all probes.
+ * change that left no evidence, and then an unhandled signal or the call cap's
+ * stop, which bypass all probes.
  */
 export function blockers(plan: Experiment): ReadonlySet<string> {
   const found = new Set(plan.checks.flatMap((c, n) => (c.kind === "changed" ? [`missing-${n + 1}`] : [])));
-  if (found.size > 0) found.add("unhandled");
+  if (found.size > 0) {
+    found.add("unhandled");
+    found.add("exhausted");
+  }
   return found;
 }
 

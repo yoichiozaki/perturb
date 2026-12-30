@@ -25,6 +25,7 @@ from .engine import (
     _assurance,
     _assurance_text,
     _evaluable,
+    _exhausted,
     _Facts,
     _Schedule,
     evaluate,
@@ -103,6 +104,25 @@ def _verify(
         ("infrastructure",): "Infrastructure Error",
         ("unhandled",): "Failed",
     }
+    if row.issues[-1:] == ("exhausted",):
+        # The call cap stopped the arm after it broke the calls checks its
+        # issues name (#77): the record shows the cap, max_calls calls or more
+        # than 2,028 events, and owes nothing it could not finish.
+        if (
+            row.outcome != "Failed"
+            or row.metrics
+            or not row.issues[:-1]
+            or row.issues[:-1] != _exhausted(plan, row.events)
+            or (
+                sum(e.kind == "call" for e in row.events) != plan.max_calls
+                and len(row.events) <= 2028
+            )
+        ):
+            raise ValueError(
+                "An exhausted arm is Failed for the calls checks it broke, without "
+                "metrics, after the call cap stopped it"
+            )
+        return
     if row.issues in incomplete:
         if row.outcome != incomplete[row.issues] or row.metrics:
             raise ValueError("Invalid incomplete result")
@@ -128,7 +148,11 @@ def _attempts(row: Trial, plan: Experiment) -> tuple[bool, bool]:
     reads = frozenset(f.operation for f in plan.faults if f.kind == "replace")
     # An arm that ended early can leave a custom handler unresolved: its
     # injection still claims to stop the call, and nobody knows what it did.
-    ended = row.issues in (("aborted",), ("deadline",), ("infrastructure",))
+    ended = row.issues in (
+        ("aborted",),
+        ("deadline",),
+        ("infrastructure",),
+    ) or row.issues[-1:] == ("exhausted",)
     calls: dict[int, Event] = {}
     losses: dict[int, list[tuple[int, Fault]]] = {}
     # A call may commit while it is eligible: it is current or deferred, it has
@@ -757,7 +781,7 @@ def _read_document(
             or any(
                 not isinstance(i, str)
                 or not re.fullmatch(
-                    r"(?:check|missing|miss|unexposed)-[1-9][0-9]*|unhandled|aborted|deadline|infrastructure",
+                    r"(?:check|missing|miss|unexposed)-[1-9][0-9]*|unhandled|aborted|deadline|infrastructure|exhausted",
                     i,
                 )
                 for i in issues
@@ -773,9 +797,11 @@ def _read_document(
             raise ValueError("A passing treatment needs injection evidence")
         # A row that ended without a decision keeps no facts, as no metrics;
         # every other row states the decisions its facts give.
-        terminal = status in ("Aborted", "Infrastructure Error") or issues == [
-            "unhandled"
-        ]
+        terminal = (
+            status in ("Aborted", "Infrastructure Error")
+            or issues == ["unhandled"]
+            or issues[-1:] == ["exhausted"]
+        )
         # A profile's operations are the registered ones, so this holds a
         # profiled row to its profile too.
         if registered is not None and any(
@@ -873,8 +899,8 @@ def _fits(plan: Experiment, registered: Registered) -> None:
     a label, an unknown capability or phase, a built-in kind, more than 256
     operations or 64 kinds) and a design they could not have run: a fault on
     an operation that was not registered, replace off a read, response_loss or
-    a committed check off a write, a domain member or a custom kind that was
-    not registered, a profile's operations other than the registered ones, or
+    a committed check off a write, a calls check on an operation, a domain
+    member or a custom kind that was not registered, a profile's operations other than the registered ones, or
     two rules in one later phase of a call."""
     try:
         plan.validate(
@@ -1036,6 +1062,7 @@ def _read_extension(
 
 _ISSUE = re.compile(
     r"(check|missing|miss|unexposed)-([1-9][0-9]*)|unhandled|aborted|deadline|infrastructure"
+    r"|exhausted"
 )
 
 
@@ -2852,6 +2879,15 @@ def explain(row: Trial, design: Experiment) -> str:
                     f"committed by {', '.join(map(str, calls)) or 'none'}"
                     + (f", unknown {', '.join(map(str, unknown))}" if unknown else "")
                 )
+            elif c.kind == "calls":
+                made = sum(
+                    e.kind == "call"
+                    and e.name == c.operation
+                    and (c.agent is None or e.agent == c.agent)
+                    for e in row.events
+                )
+                by = f" by {c.agent}" if c.agent is not None else ""
+                detail = f"calls {c.operation}{by} max {c.max}, observed {made}"
             elif c.kind == "require":
                 detail = f"require {c.event}"
             elif c.kind == "before":

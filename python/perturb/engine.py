@@ -209,11 +209,14 @@ class Assurance(TypedDict):
 def _evaluable(row: Trial, run: Run) -> bool:
     """A treatment whose outcome the statistics count: Passed or Failed, with
     injection evidence and only check issues. In perturb.dev/v3alpha1 a
-    treatment that ended on an unhandled fault after every rule applied counts
-    too, as a failure (ADR 0060); v1 leaves it out."""
+    treatment that ended on an unhandled fault, or that the call cap stopped
+    after it broke a calls check, after every rule applied counts too, as a
+    failure (ADR 0060, ADR 0062); v1 leaves it out."""
     if row.arm != "treatment" or not any(e.rule for e in row.events):
         return False
-    if row.issues == ("unhandled",) and run.api_version == V3:
+    if run.api_version == V3 and (
+        row.issues == ("unhandled",) or row.issues[-1:] == ("exhausted",)
+    ):
         applied = {
             e.rule
             for e in row.events
@@ -786,6 +789,8 @@ class Session:
         self._events: list[Event] = []
         self._closed = False
         self._aborted = False
+        # The call cap stopped the arm (R-SCHED-10), not the host (#77).
+        self._capped = False
         # A cancelled request left its call owing an injection (#48).
         self._interrupted = False
         self._failure: BaseException | None = None
@@ -1289,6 +1294,7 @@ class Session:
     ) -> T | str:
         self._guard()
         if self._schedule.calls >= self._plan.max_calls or len(self._events) > 2028:
+            self._capped = True
             self.stop()
         self._transitions(self._schedule.entering())
         call = len(self._events) + 1
@@ -1591,6 +1597,16 @@ def _check(
         if c.kind == "changed" and treatment:
             return None if equal else True
         return equal
+    if c.kind == "calls":
+        # Every call the arm recorded counts, also one that a fault or an
+        # outage ended; the call that the cap refused was never recorded.
+        made = sum(
+            e.kind == "call"
+            and e.name == c.operation
+            and (c.agent is None or e.agent == c.agent)
+            for e in events
+        )
+        return made <= int(c.max or 0)
     if c.kind == "committed":
         # The metric names the attempt that changed state: a commit's call, or
         # 0 when no call committed the operation. A call whose effect is
@@ -1633,6 +1649,16 @@ def _check(
         if mark == c.reset:
             ready = False
     return True
+
+
+def _exhausted(plan: Experiment, events: tuple[Event, ...]) -> tuple[str, ...]:
+    """The ``check-N`` issues of the calls checks that ``events`` break, in
+    order: what an arm that the call cap stopped shows (#77)."""
+    return tuple(
+        f"check-{n}"
+        for n, c in enumerate(plan.checks, 1)
+        if c.kind == "calls" and not _check(c, events, {}, False)
+    )
 
 
 def evaluate(
@@ -1920,11 +1946,20 @@ async def _run(
                     {},
                     session._failure,
                 )
+            elif (
+                session._capped and session._failure is None and issues == ("aborted",)
+            ):
+                # The cap stopped an agent that had already called too often:
+                # the loop is the agent's failure, and the run goes on (#77).
+                broken = _exhausted(plan, events)
+                if broken:
+                    outcome, issues = "Failed", (*broken, "exhausted")
             # A row that ended without a decision keeps no facts, as no metrics.
-            decisive = outcome not in (
-                "Aborted",
-                "Infrastructure Error",
-            ) and issues != ("unhandled",)
+            decisive = (
+                outcome not in ("Aborted", "Infrastructure Error")
+                and issues != ("unhandled",)
+                and issues[-1:] != ("exhausted",)
+            )
             rows.append(
                 Trial(
                     number,

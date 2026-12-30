@@ -431,6 +431,8 @@ public sealed class Harness<TEnv, TAgent> where TEnv : notnull where TAgent : no
     private readonly ConditionalWeakTable<object, object> agents = new();
     private readonly ConditionalWeakTable<object, object> environments = new();
     private readonly Dictionary<string, string> cases = new(StringComparer.Ordinal);
+    // The harness's call budgets, by operation, in stated order (#77).
+    private readonly List<(string Operation, int AtMost)> limits = [];
     private readonly IReadOnlyDictionary<string, string> manifest;
     private Capabilities? capabilities;
     private Dictionary<string, FaultHandler> interventions = new(StringComparer.Ordinal);
@@ -532,6 +534,26 @@ public sealed class Harness<TEnv, TAgent> where TEnv : notnull where TAgent : no
     /// <summary>A goal measured asynchronously.</summary>
     public void Goal(string text, Func<TEnv, CancellationToken, ValueTask<bool?>> reached, string? id = null) =>
         Add(text, Bool(reached), null, null, id, goal: true);
+
+    /// <summary>
+    /// A budget that must hold in every arm, whatever fails: the agent calls <paramref name="operation"/> at most
+    /// <paramref name="atMost"/> times (0 to 256). An agent that keeps calling breaks it even when the arm's call cap
+    /// stops it first, so a loop is a failed rule, not a stopped run (#77).
+    /// </summary>
+    public void Limit(string operation, int atMost)
+    {
+        ArgumentNullException.ThrowIfNull(operation);
+        try { Experiment.ValidateLabel(operation); }
+        catch (FormatException)
+        {
+            throw new ArgumentException("An operation is a short ASCII label starting with a letter.", nameof(operation));
+        }
+        if (atMost is < 0 or > 256)
+            throw new ArgumentOutOfRangeException(nameof(atMost), "atMost is an integer from 0 to 256.");
+        if (limits.Any(l => l.Operation == operation))
+            throw new ArgumentException($"{operation} already has a limit.", nameof(operation));
+        limits.Add((operation, atMost));
+    }
 
     private static Func<Rule, TEnv, CancellationToken, ValueTask<int?>> Bool(Func<TEnv, bool?> measure)
     {
@@ -796,7 +818,8 @@ public sealed class Harness<TEnv, TAgent> where TEnv : notnull where TAgent : no
 
     private Experiment Plan(IReadOnlyList<Fault> faults, int? trials, string? name = null)
     {
-        if (rules.Count == 0) throw new InvalidOperationException("State at least one invariant or goal first.");
+        if (rules.Count == 0 && limits.Count == 0)
+            throw new InvalidOperationException("State at least one invariant or goal first.");
         if (faults.Count == 0) throw new ArgumentException("Give at least one fault.", nameof(faults));
         return Experiment.Create(name ?? Name, Name, $"The business rules of {Name} hold when a dependency fails",
             faults, [.. Checks()], trials ?? options.Trials, options.Seed, options.MaxCalls,
@@ -809,11 +832,15 @@ public sealed class Harness<TEnv, TAgent> where TEnv : notnull where TAgent : no
     private List<Check> Checks()
     {
         var checks = rules.SelectMany(r => r.Checks()).ToList();
+        checks.AddRange(Limits());
         // A request that ends in an exception is a failure of the agent, whatever it left behind; any reader
         // recomputes it from the mark.
         if (options.Answers) checks.Add(AnswerCheck);
         return checks;
     }
+
+    private List<Check> Limits() =>
+        [.. limits.Select(l => new Check("calls") { Operation = l.Operation, Max = l.AtMost })];
 
     // How a saved definition judges other rules than this harness states, or null when it judges each rule alike: a
     // weaker bound, an omitted rule or a rule this harness lacks would change the verdict unseen.
@@ -829,10 +856,20 @@ public sealed class Harness<TEnv, TAgent> where TEnv : notnull where TAgent : no
             return $"The definition judges the {what} '{rule.Text}' ({rule.Id}) as {Narrative.Judged(judged)}, but " +
                 $"this harness judges it as {Narrative.Judged(stated)}";
         }
+        var limited = Limits();
+        foreach (var limit in limited)
+        {
+            var judged = saved.Where(c => c.Kind == "calls" && c.Operation == limit.Operation).ToList();
+            if (judged.SequenceEqual([limit])) continue;
+            if (judged.Count == 0) return $"The definition does not judge the limit '{Narrative.Limited(limit)}'";
+            return $"The definition judges the limit '{Narrative.Limited(limit)}' as {Narrative.Judged(judged)}, but " +
+                $"this harness judges it as {Narrative.Judged([limit])}";
+        }
         var ids = rules.Select(r => r.Id).ToHashSet(StringComparer.Ordinal);
         foreach (var check in saved)
         {
-            if (check == AnswerCheck || Narrative.Owner(check) is { } owner && ids.Contains(owner)) continue;
+            if (check == AnswerCheck || Narrative.Owner(check) is { } owner && ids.Contains(owner)
+                || limited.Contains(check)) continue;
             if (check.Kind == "evaluator")
                 return $"The definition needs the host goal '{check.Name}', which this harness does not state";
             string judged = check.Metric is { } metric ? $"{metric} as " : "";

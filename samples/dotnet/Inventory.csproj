@@ -4,7 +4,7 @@
     <TargetFramework>net10.0</TargetFramework>
     <Nullable>enable</Nullable>
     <ImplicitUsings>enable</ImplicitUsings>
-    <PerturbVersion Condition="'$(PerturbVersion)' == ''">1.0.0</PerturbVersion>
+    <PerturbVersion Condition="'$(PerturbVersion)' == ''">1.19.0</PerturbVersion>
   </PropertyGroup>
   <ItemGroup>
     <PackageReference Include="Perturb" Version="[$(PerturbVersion)]" />

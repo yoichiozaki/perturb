@@ -21,7 +21,7 @@
           "properties":{
             "passed":{"type":"integer","minimum":0,"maximum":100},
             "failed":{"type":"integer","minimum":0,"maximum":100,"description":"Treatments that failed with every fault fired and every declared changed check confirmed."},
-            "missed":{"type":"integer","minimum":0,"maximum":100,"description":"Treatments with miss-N or unexposed-N issues, or an unhandled signal before every candidate rule was recorded (and, in v3alpha1, applied)."}
+            "missed":{"type":"integer","minimum":0,"maximum":100,"description":"Treatments with miss-N or unexposed-N issues, or an unhandled signal or an exhausted arm (ADR 0062) before every candidate rule was recorded (and, in v3alpha1, applied)."}
           }},
         "exposures":{"type":"array","minItems":1,"maxItems":16,
           "description":"v3alpha1 only: one entry per fault, in order, counting the treatments in which that rule applied (one injection applied), stayed unknown (none applied and one stayed unknown) or was ineffective (every injection was). A failure that lasts and an outage can inject in many calls of one treatment, which counts once (#76); the treatments a rule is missing from never injected it.",
@@ -33,7 +33,7 @@
             }}},
         "exposed":{"type":"integer","minimum":0,"maximum":100,
           "description":"v3alpha1 only: the treatments in which every rule's injection was applied."},
-        "issues":{"type":"array","items":{"type":"string","pattern":"^((check|missing|miss|unexposed)-[1-9][0-9]*|unhandled|aborted|deadline|infrastructure)(?!\\n)$"},
+        "issues":{"type":"array","items":{"type":"string","pattern":"^((check|missing|miss|unexposed)-[1-9][0-9]*|unhandled|aborted|deadline|infrastructure|exhausted)(?!\\n)$"},
           "description":"The issues of the candidate's arms that did not pass, first occurrence first."},
         "evidence":{"type":"array","maxItems":2,"items":{"$ref":"run.schema.json#/$defs/row"},
           "description":"The rows of the first trial that shows the verdict: one counted in failed for a violation, one with an arm that did not pass for incomplete or ineffective, the first trial for passed. Metrics are in ordinal key order."}

@@ -10,8 +10,6 @@ The `perturb-agents` wheel and the `Perturb`, `Perturb.Cli` and `Perturb.Extensi
 
 `conformance/fitness.py` compares the exported API of both SDKs and all adapters with the snapshot on every build, so an unintended change fails CI. The snapshot covers declarations, not every runtime behavior; the conformance vectors and the [compatibility corpus](#compatibility-corpus) cover behavior.
 
-The Python plain-tool adapter now observes calls with invalid arguments even when a read fixture is configured. Such calls can receive injected faults instead of escaping before observation; existing definitions, record shapes and public signatures are unchanged.
-
 Each runtime states the same release: the version of the newest released heading of [`CHANGELOG.md`](../CHANGELOG.md), with `-preview` in the TypeScript package until it is supported. Completing a milestone raises the SDK constants and package files of all three together with a new heading, and `conformance/fitness.py` fails when one differs ([ADR 0049](adr/0049-release-hygiene.md)). `perturb.version` in a record's manifest is that version.
 
 ## Contract versions
@@ -51,21 +49,21 @@ Readers use case-sensitive keys and reject unknown fields. A new required field,
 
 1.9 adds Python's `perturb.adapters.a2a.WireTransport` and C#'s `Perturb.Adapters.A2AWireHandler`, which fail the messages of an Agent2Agent client to named remote agents on its HTTP traffic, and their custom kind `task_failed`, enabled with `perturb.adapters.a2a.INTERVENTIONS` or `A2AWireHandler.Faults` ([ADR 0017](adr/0017-faults-on-a2a-traffic.md)). Exploration offers `task_failed` on every message through them. Definitions, records and `explore.json` keep their shape, and nothing existing changed signature. The scripted models of the reference Agent Framework hosts, which are not shipped, now also read a tool result that contains `failed` as a failure, and the hosts pin `a2a-sdk` 1.4.1, `agent-framework-a2a` 1.0.0b261215 and `httpx` 0.29.0 in Python, and `Microsoft.Agents.AI.A2A` 1.29.0-rc1 and `A2A.AspNetCore` 1.0.0-preview4 in .NET.
 
-### Metric relations (unreleased)
+### Metric relations (1.19.0)
 
 `agrees` and `changed` are opt-in v1 check kinds. They add an optional last `reference` field to Python `Check` and an init-only `Reference` property to C# `Check` without changing its positional constructor. Upgrade both writers and readers before using these checks. Older readers reject unfamiliar check kinds; exporting them to v1alpha1 is an error. No existing record, design or default is reinterpreted. For a comparison rerun both variants with the same new design; old aggregate metrics cannot reconstruct missing observations.
 
-### Evidence corrections after 1.9 (unreleased)
+### Evidence corrections after 1.9 (1.19.0)
 
 No experiment definition, run outcome, event, public signature or record shape changes. Readers accept records where a built-in `fail`, `timeout` or `replace` prevented later eligible rules on that call from firing. They still enforce the required prefix. A custom handler's return cannot be reconstructed; see [known limitations](known-limitations.md).
 
 Regenerate derived explorations rather than editing them. With passing controls but no candidates, `complete` can be true but the verdict changes from `passed` to `incomplete` (exit 3). The exploration schema rejects an empty pass. If a signal escaped before all candidate rules fired, that treatment now counts as missed, not failed for the combination. This can remove a finding and expose candidates previously pruned. The underlying failed arm remains `unhandled`. CI must check the verdict, not just `complete` or the absence of findings.
 
-### Commit binding (unreleased)
+### Commit binding (1.19.0)
 
-No definition, event, outcome, signature or record shape changes. Readers now accept a valid record in which a younger held call of an operation and agent committed, or in which the current call did not commit and a held call did; earlier readers refused it. They bind a commit to the call whose `response_loss` selection matches the following event. A record accepted before is judged identically: the binding chosen for every commit is the same. Two calls with the same operation, agent and selection remain indistinguishable in v1; [`perturb.dev/v3alpha1`](#attempt-evidence-unreleased) records the attempt.
+No definition, event, outcome, signature or record shape changes. Readers now accept a valid record in which a younger held call of an operation and agent committed, or in which the current call did not commit and a held call did; earlier readers refused it. They bind a commit to the call whose `response_loss` selection matches the following event. A record accepted before is judged identically: the binding chosen for every commit is the same. Two calls with the same operation, agent and selection remain indistinguishable in v1; [`perturb.dev/v3alpha1`](#attempt-evidence-1190) records the attempt.
 
-### Attempt evidence (unreleased)
+### Attempt evidence (1.19.0)
 
 `perturb.dev/v3alpha1` is opt-in: a `v1` definition, record, event or verdict does not change, and `v1` records are written byte for byte as before. A definition that states `v3alpha1` has the same fields and one more check kind, `committed`; its records add `call` to `inject` and `commit` events and `stop` to `inject` events ([contract](../spec/contract.md#attempt-evidence-v3alpha1)). One execution rule differs: a `response_loss` rule's `limit` is consumed at commit, so deferred writes that all selected a `limit: 1` rule lose one reply instead of one each. Earlier readers reject `v3alpha1` definitions and records as unknown versions. To migrate a definition, change its `apiVersion` and run it again; never relabel a record. Pools and comparisons refuse to mix the two versions.
 
@@ -73,7 +71,7 @@ Public API changes, all additive except one: Python `Experiment` gains a last fi
 
 The built-in registries gain the targets `inflight` and `inflight-retry` (the same agents, which send each refund request once more after an injected failure). `Experiment.Definition(redact, version)` now takes `string? version = null`, meaning the definition's own version: source compatible, but a compiled caller that relied on the old default passes `perturb.dev/v1` explicitly, which a `v3alpha1` definition refuses. Python `Experiment.definition(version=None)` changed the same way. Exploration (`explore`, `Runner.ExploreAsync`) accepts `v3alpha1` definitions: `explore.json` then states `perturb.dev/v3alpha1`, so `spec/explore.schema.json` now admits that `apiVersion` and requires the evidence rows to follow it.
 
-### Exposure (unreleased)
+### Exposure (1.19.0)
 
 `v1` definitions, records and verdicts do not change, and `v1` records are written byte for byte as before. A `v3alpha1` record now has `exposure` on every `inject` event, and readers refuse a `v3alpha1` record without it, so `v3alpha1` records written before this change no longer read: run the definition again ([ADR 0022](adr/0022-exposure.md)). A `v3alpha1` treatment whose rule fired but never applied is now Not Exercised with `unexposed-N` (exit 3) where it was Passed. That changed 48 of the 134 [fault pairs](../conformance/fault-pairs.json), every one with `defer` alone on its call or a custom kind that continues with nothing to report, the `custom-continue-then-fail` attempt vector, and any `v3alpha1` run of `malformed_arguments` on an answer without tool calls, of a rewrite on an HTTP error, of one of two response effects on one request, or of a custom kind whose adapter does not report. A third-party adapter whose handler returns continue must call `session.expose(attempt, rule, applied)` / `trial.Expose(attempt, rule, applied)` for its treatments to pass in `v3alpha1`. The issue pattern of `spec/run.schema.json` and `spec/explore.schema.json` admits `unexposed-N`. The readers' pre-decode allowance grew from seven to eight values per event.
 
@@ -81,71 +79,71 @@ Public API changes, all additive: Python `Event` gains `exposure` (default `None
 
 A `v3alpha1` `explore.json` now gives each candidate `exposures`, which `spec/explore.schema.json` requires there and forbids in `v1`; a `v3alpha1` `explore.json` written before this change no longer validates, so explore again. `v1` explorations are unchanged byte for byte. Public API changes, all additive: Python `Exposure` and the last `Candidate` field `exposures` (default empty); C# `Exposure` and the init-only `Candidate.Exposures` (default empty).
 
-### Phases (unreleased)
+### Phases (1.19.0)
 
 `v1` definitions are not checked and run as before. A `v3alpha1` definition whose rules could put two effects in one later phase of one call, such as `cut` and `truncate` on one model request or MCP `session_lost` before `replace` on one read, is now refused before any arm runs ([ADR 0023](adr/0023-phases.md)); aim the rules at different invocations, agents or call windows. Records are unchanged, and none of the 134 fault pairs changed. The adapters' handlers now carry their phases (`cut`, `truncate`, `content_filter`, `malformed_arguments` and `swap_subject` in `response`, MCP `session_lost` in `dispatch`); a host that wraps them drops the phases and is not refused. The Agent Framework hosts in `integrations/agents` now exit 2, before any arm runs, on a definition they cannot load or their registration refuses; they ended with an unhandled error before.
 
 Public API changes, all additive: Python `Phase`, `phased(phase, handler)`, `phase_of(handler)` and the keyword `phases` of `Experiment.validate`; C# `FaultPhase` and `FaultPhases.Phased(FaultPhase, FaultHandler)` / `FaultPhases.Of(FaultHandler)`.
 
-### Adapter port (unreleased)
+### Adapter port (1.19.0)
 
 Definitions, records and verdicts do not change. The shipped adapters now drive the session or trial through a public `Port` ([ADR 0024](adr/0024-port.md)) instead of private members, and `Perturb.Extensions.AI` no longer sees the core's internals. An adapter that called Python `Session._dispatch` or `Session._fail` should use `Port(session).read`, `call` or `write` with `offers`, and `Port(session).defect(error)`; the private members remain but are not supported. C# adapters cannot reach the internal overloads, `Trial.Fail` or `Trial.Interrupted` outside the core; use `new Port(trial)` and `Port.Interrupted`.
 
 Public API changes, all additive: Python `Port` with `operations`, `read`, `call`, `write`, `defect`, `expose` and `note`; C# `Port` with `Operations`, `CallAsync`, `ReadAsync`, `WriteAsync`, `Defect`, `Expose`, `Note` and the static `Interrupted`.
 
-### Search boundary (unreleased)
+### Search boundary (1.19.0)
 
 `v1` explorations are unchanged byte for byte, and `spec/explore.schema.json` forbids the new fields there. A `v3alpha1` `explore.json` now has `boundary`, after `varied`, and each candidate `exposed`, after `exposures` ([ADR 0025](adr/0025-search-boundary.md)); the schema requires both, so a `v3alpha1` `explore.json` written before this change no longer validates: explore again. The search itself is unchanged: the same definitions propose the same candidates in the same order. A new top-level command, `perturb verify-search <explore.json>`, verifies a `v3alpha1` exploration by replaying it (`perturb semantic verify-search` is unchanged).
 
 Public API changes, all additive: Python `Boundary`, `SearchedCall`, the last `Candidate` field `exposed` (default 0), the last `Exploration` field `boundary` (default `None`) and `perturb.reporting.read_exploration(path)`; C# `Boundary`, `SearchedCall`, init-only `Candidate.Exposed` and `Exploration.Boundary`, `Exploration.Parse(ReadOnlySpan<byte>)` and `Exploration.ByteLimit`.
 
-### Call facts in search evidence (unreleased)
+### Call facts in search evidence (1.19.0)
 
 `v1` definitions, records and explorations do not change, and the schemas forbid `gather` there. A `v3alpha1` record now states `"gather": true` on every `call` event made inside a gather with another member, after `rule` ([ADR 0025](adr/0025-search-boundary.md#amendment-call-facts-are-evidence-42)); readers refuse `gather` on any other event or with any other value. `v3alpha1` records written before this change still read, but a record of an agent that gathers calls is no longer what the runtime writes for it, so run the definition again before comparing records. A `v3alpha1` `explore.json` now holds every row of the definition's run in `boundary.baseline` and the later trials of each extended candidate in the new, required `boundary.extended`; a `v3alpha1` `explore.json` written before this change no longer validates or verifies: explore again. The search is unchanged: the same definitions propose the same candidates in the same order.
 
 The C# readers now refuse `null` in place of an absent `call`, `stop`, `exposure` or `gather`, as the Python readers always did; no writer produced one. Public API changes, additive apart from `Boundary`, which has not been released: Python `Extension` and `Event.gather` (default `False`), and `Boundary.extended` after `baseline`; C# `Extension`, init-only `TraceEvent.Gather` and `Boundary.Extended` after `Baseline`.
 
-### Facts and obligations (unreleased)
+### Facts and obligations (1.19.0)
 
 `v1` definitions, records and explorations do not change; the schemas and both parsers refuse `facts`, `count` and `permits` outside `v3alpha1`. A `v3alpha1` definition without `facts` writes the same records as before. One that declares facts writes `facts` and `decisions` in every row, after `events` ([ADR 0026](adr/0026-facts-and-obligations.md)); readers refuse them in a row of any other design. A simulator can report facts unconditionally: a run of a definition without declarations ignores them. The `v2` semantic profiles and their records are unchanged.
 
 Public API changes, all additive: Python `Declaration`, `Session.observe(fact)`, `Experiment.facts`, the `Check` fields `role`, `min`, `max`, `per`, `grant`, `consume`, `revoke`, `scope` and `closed`, `Trial.facts` and `Trial.decisions` (after `error`), `Observation.facts` and the keyword `facts` of `evaluate`; C# `Declaration`, `Trial.Observe(Fact)`, `Experiment.Facts`, the init-only `Check` properties `Role`, `Min`, `Max`, `Per`, `Grant`, `Consume`, `Revoke`, `Scope` and `Closed`, `Result.Facts` and `Result.Decisions`, and init-only `Observation.Facts`. `Fact` and `Decision` are the types of semantic evidence; a fact's `anchor` must be 0 when reported.
 
-### Sampling and tolerance (unreleased)
+### Sampling and tolerance (1.19.0)
 
 `v1` definitions and records do not change; the schemas and both parsers refuse `sampling`, `tolerance` and `confidence` outside `v3alpha1`. A `v3alpha1` definition without `sampling` writes the same records as before. One that declares independent sampling writes `assurance` after `verdict`, and its verdict, exit code and `passed` are the assurance's ([ADR 0027](adr/0027-sampling-and-tolerance.md)): a run that passed every arm is `incomplete` (exit 3) when it has too few treatments for its tolerance or declares none. Readers refuse `assurance` in a record of any other design. Exploration refuses a definition that declares independent sampling. `pool --bound` is refused for a definition that declares sampling, and a `--bound` pool whose records' seeds agree modulo 10,000 is now `incomplete` (`repeated_seed`) where it could pass before. `compare` and `pool --before` change only for declared definitions.
 
 Public API changes: Python `Experiment.sampling`, `tolerance` and `confidence` (after `facts`), `Session.seed` and `Run.assurance`; C# `Experiment.Sampling`, `Tolerance` and `Confidence`, `Trial.Seed` and `Run.Assurance`. `Assurance` from 1.12 has not been released: C# `Assurance.Bound`, `Confidence` and `Required` are now `int?`, and `Assurance.Evaluate` takes `int?` bound, confidence and distinct and a last optional `repeated`, the inputs of Python's rule.
 
-### Semantic profiles (unreleased)
+### Semantic profiles (1.19.0)
 
 `v1` definitions and records do not change; the schemas and both parsers refuse `profile` and `attested` checks outside `v3alpha1`. `v2` plans, records, searches and the `semantic` commands do not change, and their readers decide each case with the same evaluator as before. That evaluator now also refuses a treatment whose first call of the profile's operation is not followed by the case's injection, which no runtime writes, for `proposal.v1` too ([ADR 0028](adr/0028-semantic-profiles.md)). A `v3alpha1` definition that names a profile writes `facts` and `decisions` in every row, and a decision's `reason` is then the profile's label; `run.schema.json` keeps the closed list of reasons for every other design. Pools and comparisons refuse to mix a `v2` record with a `v3alpha1` one, as before.
 
 Public API changes, all additive: Python `ProfileCase`, `Experiment.profile` (the last field), the keyword `control` of `evaluate`, and `Tape(session)` without `validate`, a tape that reports to the arm's row; C# `ProfileCase`, `Experiment.Profile` and the public constructor `Tape(Trial)`. A `v3alpha1` definition of `proposal.v1` parses only with `swap_subject` registered, like any custom kind.
 
-### Reference interpreter (unreleased)
+### Reference interpreter (1.19.0)
 
 No definition, record shape, verdict or public API changes. Both `v3alpha1` readers now refuse a `defer` recorded as `applied` whose call commits, or records an unknown effect, with only notes and its own injections recorded since: nothing happened while it held its call, so it changed nothing (`R-ATTEMPT-2`, [ADR 0029](adr/0029-reference-interpreter.md)). A mark or any event of another call, an unknown effect included, makes a deferral applied, as before. No runtime writes the refused record, so only an edited record is affected. `v1` readers do not change.
 
-### Outages and virtual time (unreleased)
+### Outages and virtual time (1.19.0)
 
 `v1` definitions and records do not change; the schemas and both parsers refuse `domains`, `outage` rules and an event `time` outside `v3alpha1` ([ADR 0030](adr/0030-outages-and-virtual-time.md)). A `v3alpha1` definition without `domains` writes the same records as before, and its `delay` still waits in real time. One with `domains` records `time` on every event and `outage` and `release` events in its treatments, and its delays and waits take no real time, so a host that measured wall time across a `delay` sees none. `replay` appends ` at T` to every event of such a record; other records print as before. The HTML report labels transitions and shows the time. The readers' pre-decode allowance grew from eight to nine values per event. The experiment schema requires `operation` only for kinds other than `outage`.
 
 Public API changes, all additive: Python `Clock`, `Domain`, `Session.clock`, `Experiment.domains` (the last field) and `Experiment.timed`, the `Fault` fields `domain` and `until` (after `value`), and `Event.time` (after `gather`); C# `VirtualClock`, `Domain`, `Trial.Clock`, `Experiment.Domains`, `Experiment.Timed`, `Experiment.ClockLimit`, init-only `Fault.Domain` and `Fault.Until` (the constructor is unchanged), and `TraceEvent.Time`.
 
-### A2A tasks that fail after the work (unreleased)
+### A2A tasks that fail after the work (1.19.0)
 
 No definition, record or `explore.json` shape changes. `perturb.adapters.a2a.INTERVENTIONS` and `A2AWireHandler.Faults` gain a second custom kind, `task_failed_after_commit`, declared in the `response` phase ([ADR 0031](adr/0031-protocol-lifecycles.md)). A host that merges these mappings with its own kind of that name keeps whichever it merges last. The adapters offer the new kind on every message, so a search on a host that registers these interventions now also tries it at every delegated call: one more candidate per message site, two on the reference A2A hosts, and possibly more findings. Under `v3alpha1`, a definition whose rules could put the new kind and another `response` effect, such as an HTTP rewrite, on one call is refused when it is bound, as for any custom kind of that phase. `task_failed` does not change.
 
 Requests are read more strictly, in both SDKs. A `SendMessage` or `SendStreamingMessage` request to a named agent that both SDKs could not write back in an answer now ends the arm as Infrastructure Error, even with no fault: one with a lone surrogate in any string or property name, an integer of more than 4300 digits, or a number beyond the largest double. Before, it passed when no fault acted, and `task_failed`, which echoes the message, raised in .NET for a lone surrogate and in Python for a non-streaming message. The Python adapter now reads a request's bytes as the .NET one does: a body with a byte-order mark, in UTF-16 or UTF-32, or with NaN or Infinity passes unobserved, as it already did in .NET, where Python used to observe it. In .NET, a request whose method is not Unicode text now passes unobserved, as in Python, where it used to throw. In both SDKs, a request nested more than 64 arrays and objects deep now passes unobserved: .NET used to read requests up to 1024 deep and Python up to its recursion limit, and `task_failed` threw in .NET on a message nested more than 64 deep while Python answered with the failed task.
 
-### A2A task methods after a failed task (unreleased)
+### A2A task methods after a failed task (1.19.0)
 
 No definition, record, `explore.json` shape or public API changes. After `task_failed` or `task_failed_after_commit` answered that a named agent failed a task, the protocol 1.0 requests `GetTask`, `CancelTask` and `SubscribeToTask` about that task, to the same agent, no longer reach it: the adapter answers them as the A2A Python SDK's server answers about a failed task, and records nothing ([ADR 0033](adr/0033-task-methods-agree.md)). Before, the agent answered: with the completed task after `task_failed_after_commit`, and with `TaskNotFound` (-32001) after `task_failed`. A host that confirmed a commit through those answers now reads the failure, and must read its business state instead. In Python, a request whose `method` is not a string, such as a list, used to raise `TypeError`; it now passes unobserved, as it does in .NET.
 
 Both SDKs now read a property that repeats in a request alike. Its last value counts, in the place of its first. In .NET, `task_failed` threw `ArgumentException` when the message repeated a property, and an id that repeated one was written back with every repetition. The values that a repeated property hides still count toward the 64-deep limit and the writing, as .NET's reader always counted them: in Python, a message request that hides a value nested too deep now passes unobserved, and one that hides a value that no answer could write now ends the arm as Infrastructure Error. Before, both were observed. An agent's answer that hides a value nested more than 64 deep is no longer a result in Python, as in .NET.
 
-### MCP requests read alike (unreleased)
+### MCP requests read alike (1.19.0)
 
 No definition, record, `explore.json` shape or public API changes. The MCP wire adapters read a request as the A2A ones do ([ADR 0034](adr/0034-mcp-requests-read-alike.md)):
 
@@ -161,7 +159,7 @@ No definition, record, `explore.json` shape or public API changes. The MCP wire 
   The A2A handler now gives its fixture the message the same way.
 - **`session_lost`.** It builds its 404 before it records the injection as applied.
 
-### A2A agents named alike (unreleased)
+### A2A agents named alike (1.19.0)
 
 No definition, record, `explore.json` shape or public API changes. The A2A wire adapters compute an agent's endpoint by the steps that the MCP adapters use for a session ([ADR 0036](adr/0036-a2a-agents-named-alike.md)). Before, each SDK compared the URLs that its library gave it, so they disagreed on some.
 
@@ -171,7 +169,7 @@ No definition, record, `explore.json` shape or public API changes. The A2A wire 
 - In Python, a port out of range in an agent's URL is refused with the same message as in .NET.
 - An agent's URL that holds a space or a control character, such as a trailing space from a configuration value, is now refused in both SDKs. Before, .NET trimmed a trailing space and Python kept it as `%20`, so the agent was observed only in .NET.
 
-### An MCP session lost stays lost (unreleased)
+### An MCP session lost stays lost (1.19.0)
 
 No definition, record, `explore.json` shape or public API changes. After `session_lost` is recorded applied on a request that names one session (exactly one `Mcp-Session-Id` field whose value, without the spaces and tabs around it, is visible ASCII), the MCP wire adapters answer every later request with that id to the same endpoint 404, whatever its method, without reading or sending it ([ADR 0035](adr/0035-mcp-session-lost-stays-lost.md)). Before, they passed those requests to the server, which still had the session.
 
@@ -181,7 +179,7 @@ No definition, record, `explore.json` shape or public API changes. After `sessio
 - A loss that a later rule masked, a lost call without a session header, and a header that names no session (two fields, or a value that is empty or not visible ASCII) change nothing after it, as before. Neither does a URL whose host is an IPv6 address with a zone.
 - The endpoint of a session is computed alike in both SDKs: the path normalized as RFC 3986 section 6.2.2 says, a numeric host as the IPv4 address that .NET's `Uri` reads, and a host name in its ASCII form. In .NET, an `Mcp-Session-Id` among the content's headers counts, as `HttpClient` sends it.
 
-### Streamed proposal swap (unreleased)
+### Streamed proposal swap (1.19.0)
 
 No definition, record, `explore.json` shape or public API changes. A model request under `ProposalSwap` may now stream. Before, a request with `"stream": true` ended the arm as Infrastructure Error. Now `swap_subject` acts on the streamed Chat Completions or Responses answer, and the records equal those of the same run without streaming ([ADR 0032](adr/0032-streamed-proposal-swap.md)). A `stream` member that is neither `true` nor `false`, such as `null`, is still refused. A streamed answer that the SDKs would assemble differently ends the arm as Infrastructure Error instead of being rewritten: several choices, tool calls whose indexes do not come in order, a call that states its name twice, or Responses events whose statements of a call's arguments disagree.
 
@@ -194,19 +192,19 @@ The proposal fixture is read more strictly, in both SDKs, and the JSON path chan
 
 Before this change, Python read a JSON answer nested 65 to about 990 levels deep that .NET refused. An answer with a number beyond the largest double, such as `1e400`, went the other way: .NET passed it through, and Python failed. The other HTTP kinds do not change.
 
-### Search comparison (unreleased)
+### Search comparison (1.19.0)
 
 No definition, record or `explore.json` shape changes. `compare-search` is a new command that writes two new files, `changes.json` ([schema](../spec/changes.schema.json)) and `changes.xml` ([ADR 0039](adr/0039-search-comparison.md)). Public API changes are additive: Python `perturb.reporting` gains `compare_searches`, `report_search_comparison` and `search_lines` and the `SearchSide`, `SearchChange` and `SearchComparison` dictionaries; C# gains the records `SearchSide`, `SearchChange` and `SearchComparison` and `Reports.WriteSearchComparison`; TypeScript gains `compareSearches`, `reportSearchComparison`, `searchLines` and their types. One behavior changes: writing a run, a pool or an exploration into a folder now also removes a `changes.json` and `changes.xml` there, as it already removed `comparison.json` and `pool.json`, so a reused output folder never mixes a comparison with other evidence.
 
-### Stop file (unreleased)
+### Stop file (1.19.0)
 
 `--stop-file ""` is now a usage error (exit 2) in the three command lines. Python and TypeScript used to stop such a run before its first operation, because an empty path read as the current folder. The .NET command line now stops when the path is an existing folder, as the other two already did ([#46](https://github.com/yoichiozaki/perturb/issues/46)). A script that passes a variable that may be empty must now pass the option only when the variable is set.
 
-### A request that ends in an exception (unreleased)
+### A request that ends in an exception (1.19.0)
 
 The attach harness now requires, by default, that every arm's request gets an answer ([#49](https://github.com/yoichiozaki/perturb/issues/49)). An attached agent whose request handler raises its own exception, for example `raise AgentCrashed() from error` after a fault or a framework that gives up on a failed model call, used to pass unless an invariant or goal broke; now each such arm fails "The request gets an answer", and `explore` reports it as a finding with the exception's type. Definitions the harness writes therefore end with one more check, `require` of the mark `answered`, which the harness records when `send` returns, and `finding-N.json` files written before this change do not have it. A reproduction of such a file still runs, but it does not judge the answer. Pass `answers=False` (`Answers = false`) for a handler that may raise by design, which restores the old behavior exactly. The harness's own mark does not appear among a finding's observed steps. A search whose control fails now explains why in its summary, with the control's broken rules, last steps and exception message; written files never hold the message. Public API changes are additive: `attach(..., answers=True)` and `HarnessOptions.Answers`, and `Exploration.baseline` in Python and TypeScript and `Exploration.Baseline` in C#, the rows of the definition's run kept in memory.
 
-### Placements that changed nothing (unreleased)
+### Placements that changed nothing (1.19.0)
 
 A `perturb.dev/v3alpha1` search now labels a candidate whose every treatment changed nothing `ineffective` rather than `incomplete` ([ADR 0040](adr/0040-ineffective-placements.md), [#50](https://github.com/yoichiozaki/perturb/issues/50)): every control passed, and each treatment is Not Exercised only because of `unexposed-N` rules whose injections were all `ineffective`. Such a candidate no longer makes the search incomplete, so searches whose deferrals had no other call to overtake, such as `experiments/stock/hold.json` with the fixed agent, now exit 0 instead of 3, and `compare-search` no longer gives them as a reason. A search passes only when at least one candidate passed. `v1` explorations do not change: a `v1` record states no exposure, and the schema forbids `ineffective` there.
 
@@ -214,15 +212,7 @@ A `v3alpha1` `explore.json` now has `boundary.ineffective`, after `incomplete`, 
 
 Public API changes: the candidate verdict may be `ineffective` (Python `CandidateVerdict`, a `Literal` that `Candidate.verdict` now uses; TypeScript `CandidateVerdict`; C# `Candidate.Verdict` stays a string). `Boundary` gains `ineffective` (`Ineffective`) after `incomplete`, a positional parameter in all three runtimes, so code that constructs a `Boundary` positionally must add it; `Boundary` has not been released.
 
-### Findings that moved (unreleased)
-
-`compare-search` now recognizes a finding that shifted to a corresponding call instead of treating the shifted fault set as new ([#87](https://github.com/yoichiozaki/perturb/issues/87), [ADR 0059](adr/0059-moved-findings.md)). An exact earlier finding takes priority, but an earlier passed candidate alone does not prevent a move. Any LCS alignment can establish correspondence, but one alignment must cover all faults in the finding. Each sequence contains `(operation, agent)` for every `kind=call` event of the first control trial in that search's `boundary.baseline`, in event order. Earlier findings are claimed once, in before order, and eligible claims use the smallest invocation tuple in the later candidate's existing fault order. The later finding's broken checks must be a subset of the earlier finding's broken checks.
-
-No moved finding is inferred when either search has no boundary. A moved finding persists, does not fail the gate, and `changes.json` names both sides: the later `finding` and `faults` and the earlier `earlier.finding` and `earlier.faults`. JUnit reports a moved finding as skipped. The `identity-precedence` vector shows that an earlier finding matched by exact identity cannot also be claimed by a move; a shifted later finding with no unclaimed earlier finding is new regardless of its checks.
-
-`changes.json` gains `moved`; `changes.xml` gains a skipped `moved` testcase. The public API's `SearchComparison` gains the moved list and the move item gains `earlier`. Records, definitions and `explore.json` do not change. A moved finding is not fixed or unresolved.
-
-### What the earlier search could not see (unreleased)
+### What the earlier search could not see (1.19.0)
 
 This change sorted each later finding into four kinds and reported the calls the later search stopped covering ([#53](https://github.com/yoichiozaki/perturb/issues/53), [ADR 0039](adr/0039-search-comparison.md)); the later moved-findings change adds a fifth kind. For the same two explorations, four outcomes changed:
 
@@ -235,11 +225,11 @@ This change sorted each later finding into four kinds and reported the calls the
 
 Public API changes, none released: C# `SearchSide` gains `Depth` and `Budget` after `Variant`, and `SearchComparison` gains `Masked` and `Unsearched` after `Persisting` and `Lost` after `Unresolved`, all positional; `SearchChange` gains an optional last `By`, and the record `LostCall` is new. Python's `SearchSide` and `SearchComparison` dictionaries gain the same keys, with the new `MaskedChange` and `LostCall`, and TypeScript's interfaces gain them too and export `LostCall`. The built-in registry gains the target `canary`.
 
-### Domains in canonical order (unreleased)
+### Domains in canonical order (1.19.0)
 
 The canonical definition lists `domains` in the ordinal order of their names, whatever order a definition gives them ([#56](https://github.com/yoichiozaki/perturb/issues/56)). A `perturb.dev/v3alpha1` record or `explore.json` of a definition whose domains were not in that order now lists them sorted, and `Experiment.domains` (`Domains` in C#) holds them in that order. Every reader already accepted either order, so records written before this change still verify. `compare` and `pool` in Python and TypeScript, and `compare-search` in TypeScript, now accept two records whose definitions differ only in the order of their domains, as C# did; another member list or another order of the faults is still refused. The public API does not change.
 
-### Records no runtime writes (unreleased)
+### Records no runtime writes (1.19.0)
 
 The readers refuse more `perturb.dev/v3alpha1` records that no runtime writes ([#61](https://github.com/yoichiozaki/perturb/issues/61)). Runs, definitions that run, and the records the SDKs write do not change, and `v1` records read as before. What changes:
 
@@ -251,7 +241,7 @@ The readers refuse more `perturb.dev/v3alpha1` records that no runtime writes ([
 
 The public API does not change.
 
-### Search record bounds (unreleased)
+### Search record bounds (1.19.0)
 
 A `perturb.dev/v3alpha1` search bounds the records it writes ([ADR 0048](adr/0048-search-record-bounds.md), [#62](https://github.com/yoichiozaki/perturb/issues/62)). What changes:
 
@@ -260,11 +250,11 @@ A `perturb.dev/v3alpha1` search bounds the records it writes ([ADR 0048](adr/004
 - **Readers.** Every reader refuses a candidate whose passed and failed treatments exceed its exposed ones, whose exposed and missed treatments exceed its trials, whose issues name a check or rule it lacks or come in another order than its first trial shows them, or, with one trial, whose counts differ from its evidence's. C# checks each count before adding any, so a forged `int.MaxValue` no longer wraps. `varied` may hold up to (1 + extended candidates) × `trials` × `max_calls` entries, so a search whose trials call as other agents reads back.
 - **C# derivation.** C# derives a candidate's and a finding's design without the 64 KiB input bound, as Python and TypeScript do, so a search of a definition near the limit no longer throws `FormatException`.
 
-### The explore report states what the search did (unreleased)
+### The explore report states what the search did (1.19.0)
 
 `explore.html` describes every check kind, explains `unexposed-N` and `miss-N` issues, labels outage and release events, shows each event's virtual time and lists the rules a search does not place under "Not searched" ([#63](https://github.com/yoichiozaki/perturb/issues/63)). A decision appears only beside the `count`, `permits` or `attested` check it decides. Only the page's text changes: `explore.json`, the findings and the public API do not. A page saved before this change still opens, and a script that reads a page's text sees the new wording.
 
-### A harness reproduces what it states (unreleased)
+### A harness reproduces what it states (1.19.0)
 
 An attached harness runs a saved finding again only when the definition judges each of its rules as the harness states it ([ADR 0047](adr/0047-reproduce-what-is-stated.md), [#59](https://github.com/yoichiozaki/perturb/issues/59)). What changes for a test that uses it:
 
@@ -273,7 +263,7 @@ An attached harness runs a saved finding again only when the definition judges e
 - **Rule ids.** Only ASCII letters are lowered and every other character separates words, so a text with `İ` or the Kelvin sign gets another id in the SDK that lowered it (`"İstanbul orders ship once"` is `stanbul-orders-ship-once` in both). A finding that names the old metric is refused as above.
 - **Steps.** The lost reply of a deferred write is named after the write, not after the call that went first.
 
-### One command line in three runtimes (unreleased)
+### One command line in three runtimes (1.19.0)
 
 The Python, C# and TypeScript command lines read arguments by one grammar, argparse's, and write and print the same bytes ([ADR 0046](adr/0046-one-command-line.md), [#58](https://github.com/yoichiozaki/perturb/issues/58)). What changes for a script that calls them:
 
@@ -285,7 +275,7 @@ The Python, C# and TypeScript command lines read arguments by one grammar, argpa
 
 Public API: C# `Run.ToJson()` now writes the record in the Python SDK's form, and the `ToJson()` of `Statistics`, `Pool` and `Comparison` writes Python's floats. No signature changes. Records and their schemas do not change.
 
-### Output folders claimed before any work (unreleased)
+### Output folders claimed before any work (1.19.0)
 
 Every writer and command line claims its output folder before it works ([ADR 0045](adr/0045-output-folders.md), [#57](https://github.com/yoichiozaki/perturb/issues/57)). `run`, `report`, `compare`, `pool`, `explore`, `compare-search`, `semantic run` and `semantic explore` now refuse a folder that holds another command's evidence after checking their arguments and before reading their input or running an arm, and exit 2 with the folder untouched; `explore` and `run` used to run every arm first and then refuse it. `run --dry-run` claims nothing. What changes for a folder you reuse:
 
@@ -297,7 +287,7 @@ Every writer and command line claims its output folder before it works ([ADR 004
 
 Public API additions, none released: Python `perturb.reporting.claim(directory, output)` and the `Output` literal type, C# `Reports.Claim(string directory, string output)`, TypeScript `claim(directory, output)` and the `Output` type. Records and their schemas do not change.
 
-### Model bodies read alike in .NET (unreleased)
+### Model bodies read alike in .NET (1.19.0)
 
 `FaultHttpHandler` reads a model body for `truncate`, `content_filter` and `malformed_arguments` as `FaultTransport` and `faultFetch` read it ([#55](https://github.com/yoichiozaki/perturb/issues/55), [ADR 0013](adr/0013-model-response-faults.md#amendment-one-reading-of-the-body-55)). Only .NET changes, and only in these cases:
 
@@ -308,31 +298,31 @@ Public API additions, none released: Python `perturb.reporting.claim(directory, 
 
 A rewritten body escapes every character outside printable ASCII as `\uXXXX`, as Python's `json.dumps` does, and no longer escapes `<`, `>`, `&`, `'`, `` ` `` and `+` as System.Text.Json's default encoder did; any JSON parser reads the same values. The public API does not change.
 
-### Cancelled requests and joined children (unreleased)
+### Cancelled requests and joined children (1.19.0)
 
 A request cancelled on its own while its call still owes an injection now ends its arm as Infrastructure Error ([ADR 0043](adr/0043-cancelled-requests-and-joined-children.md), [#48](https://github.com/yoichiozaki/perturb/issues/48)): a selected rule not yet recorded, such as a `fail` after a `delay` that the cancellation cut, a custom handler that had not answered, or a terminal fault that a deferral held. Such an arm used to pass or end Not Exercised without the fault its definition selected. A cancelled `delay` that is its call's last rule owes nothing and changes no verdict. A cancelled deferral now records `applied` when other calls went first while it held the call. Records and their schemas do not change.
 
 TypeScript: `PortOptions` and `PortReadOptions` gain an optional `signal`, and a request whose signal aborted is refused before its call is counted, with its delays, deferrals and custom handlers cut short when it aborts. The `fetch`, MCP and A2A wrappers pass the signal of the request they wrap, so an aborted request is no longer delayed or answered by an injection, and `faultFetch` no longer notes its `errorNote` for a body read that the request's own abort ended. When the scenario ends, the engine aborts the children and gather members that have not finished and waits for them before the arm is judged, as Python and .NET do: a child that ignores `session.signal` now holds its arm until the deadline (Aborted, `deadline`) instead of running on into the next arm. A run whose caller aborts while the last arm stops or ends as Infrastructure Error now rejects with the caller's reason instead of returning. Python and C# APIs do not change.
 
-### An exploration's baseline (unreleased)
+### An exploration's baseline (1.19.0)
 
 `explore` now runs the definition's control arms only, one per trial, and not its treatments, which are not candidates ([ADR 0042](adr/0042-baseline-runs-controls-only.md), [#54](https://github.com/yoichiozaki/perturb/issues/54)). A definition whose own treatment ended its run, for example as Infrastructure Error, left the later controls unrun, so its search stopped with "control incomplete" before any candidate; it now searches. Candidates, findings and `v1` `explore.json` files do not change. A `perturb.dev/v3alpha1` `explore.json` stores only the controls in `boundary.baseline`, and every reader refuses one that holds a treatment, so a `v3alpha1` exploration written before this change no longer verifies: explore again. In memory, `Exploration.baseline` (`Baseline` in C#) holds the controls only. The public API does not change.
 
-### Refused labels and late work (unreleased)
+### Refused labels and late work (1.19.0)
 
 An operation, mark or note whose agent or name is not a label, and anything a session offers called after its arm ended, now end the arm as Infrastructure Error even when the scenario or a framework catches the exception ([ADR 0041](adr/0041-refused-labels-and-late-work-latch.md), [#52](https://github.com/yoichiozaki/perturb/issues/52)). Such a call never ran and was never recorded, so a run whose agent was named `Refund Agent` used to pass with the call missing; it now fails closed. Rename the agent to a label, a letter followed by up to 63 letters, digits, `_`, `.` or `-`, such as `refund-agent`. A treatment whose unhandled fault used to end it as Failed (`unhandled`) now ends as Infrastructure Error when a managed task that Perturb cancels then calls the session, as a task that notes its own cancellation does; catch the cancellation without calling the session. Records and the public API do not change.
 
-### A write that raised (unreleased)
+### A write that raised (1.19.0)
 
 `v1` definitions and records do not change: a write whose action raises still raises at once and records nothing ([#51](https://github.com/yoichiozaki/perturb/issues/51)). In `perturb.dev/v3alpha1`, a write that returns `Receipt.failed(error, committed)` records its commit or unknown effect before the error reaches the agent. A run whose gateway posted and then failed therefore records the commit, and a selected `response_loss` applies there, so a `committed` check may now pass or fail where it was open or wrongly violated, and a treatment that was Not Exercised may now pass or fail. The tool wrappers, the Agent Framework middleware and the MCP and A2A wire adapters return such a receipt themselves, so `v3alpha1` runs through them record these effects without a host change: each reads the commit probe once more after the error, and the effect is `unknown` when the probe raises too. The harness runs `v1` and is unchanged.
 
 Public API changes are additive: Python `Receipt` gains a last field `error` (default `None`) and `Receipt.failed(error, committed)`; C# `Receipt<T>` gains the init-only `Error` and `Receipt<T>.Failed(error, committed)`; TypeScript `Receipt` gains an optional third constructor parameter `error` and `Receipt.failed(error, committed)`. A receipt whose error is not an exception is a host defect.
 
-### The SDK guide in task pages (unreleased)
+### The SDK guide in task pages (1.19.0)
 
 The SDK guide is split by task into the pages of [`docs/guide`](guide/attach.md) ([#66](https://github.com/yoichiozaki/perturb/issues/66)). [`docs/api.md`](api.md) keeps its introduction and lists the pages, so a link to the guide itself still works, but a link to one of its sections, such as `docs/api.md#explore-faults`, now ends at the top of the index: point it at the section's page, here [`docs/guide/explore.md`](guide/explore.md). Section titles and their anchors are the same on the new pages, apart from the two "Adapters for real stacks", now the Python and C# sections of [Tool adapters](guide/tools.md) and the pages on model HTTP, MCP and A2A, and the first "Write an adapter", now "Build an adapter on a port" in [Extend Perturb](guide/extend.md). The code, records, schemas and public API do not change.
 
-### Release hygiene (unreleased)
+### Release hygiene (1.19.0)
 
 CI runs every Python minor the package names, the runtimes state one release, and a release relies on a receipt of a full run ([ADR 0049](adr/0049-release-hygiene.md), [#67](https://github.com/yoichiozaki/perturb/issues/67)). What changes:
 
@@ -343,7 +333,7 @@ CI runs every Python minor the package names, the runtimes state one release, an
 
 What a runtime writes, apart from TypeScript's version, and the API's signatures do not change; the value of TypeScript's exported `SDK_VERSION` is the only change to the API snapshot.
 
-### What a record and a summary keep (unreleased)
+### What a record and a summary keep (1.19.0)
 
 The manifest refuses more credential forms, summaries print only the exception messages Perturb wrote, and the pytest plugin keeps a test's parameters out of its report folder ([ADR 0050](adr/0050-what-a-record-and-a-summary-keep.md), [#68](https://github.com/yoichiozaki/perturb/issues/68)). What changes:
 
@@ -354,11 +344,11 @@ The manifest refuses more credential forms, summaries print only the exception m
 
 Records, definitions, schemas and the public API's signatures do not change.
 
-### One wire module per runtime (unreleased)
+### One wire module per runtime (1.19.0)
 
 The wire helpers that the MCP and A2A adapters shared now live in one internal module per runtime ([ADR 0051](adr/0051-one-wire-module-per-runtime.md), [#69](https://github.com/yoichiozaki/perturb/issues/69)). The module is internal: Python's `perturb.adapters._wire`, C#'s `internal` class `Wire` and TypeScript's `wire.ts`, which neither the package index nor its exports name. Nothing a runtime writes, reads or refuses changes, and the API snapshot is unchanged. A private C# field of the semantic proposal check was renamed. An extension outside the repository is not affected; one inside it may import its runtime's wire module and still no other adapter.
 
-### What a record registered (unreleased)
+### What a record registered (1.19.0)
 
 A `perturb.dev/v3alpha1` run record and exploration state what the host registered, and an exploration carries a manifest ([ADR 0052](adr/0052-what-a-record-registered.md), [#71](https://github.com/yoichiozaki/perturb/issues/71)). `v3alpha1` is unreleased, so its shape changes without a new contract version. What changes:
 
@@ -368,27 +358,27 @@ A `perturb.dev/v3alpha1` run record and exploration state what the host register
 - **Pools and comparisons.** `pool` refuses `v3alpha1` records whose registrations differ. `comparison.json` of two `v3alpha1` records adds `registered`, and `changes.json` always has `registered` and `manifest`; [changes.schema.json](../spec/changes.schema.json) requires both, so a consumer that rejects unknown fields must accept them. `compare-search` prints their lines after the reasons. The `perturb.*` entries are never compared.
 - **API.** Python adds `Registered`, `Run.registered`, `Exploration.registered`, `Exploration.manifest` and `explore(..., manifest=)`; C# adds `Registered`, `Registrations`, `RegisteredChange`, `ManifestChange`, `Run.Registered`, `Exploration.Registered`, `Exploration.Manifest`, `Comparison.Registered`, `SearchComparison.Registered` and `SearchComparison.Manifest`, and `Runner.ExploreAsync` gains a trailing optional `manifest` parameter, which is source compatible and not binary compatible; TypeScript adds `Registered`, `CustomPhase`, `Registrations`, `RegisteredChange`, `ManifestChange`, `Run.registered`, `Exploration.registered`, `Exploration.manifest` and `ExploreOptions.manifest`. `Boundary` loses `kinds` and its constructor that parameter in all three. `perturb explore` takes `--manifest KEY=VALUE`.
 
-### Goals (unreleased)
+### Goals (1.19.0)
 
 A `perturb.dev/v3alpha1` `min` or `max` check may state `"arm": "control"`, written after `limit` ([ADR 0053](adr/0053-checks-that-judge-only-controls.md), [#72](https://github.com/yoichiozaki/perturb/issues/72)). It judges only controls. A definition or record without it means what it meant, and `v1` is unchanged: a `v1` definition that states `arm` is refused. A reader from before this change refuses a `v3alpha1` definition or record with a goal, as it refuses any field it does not know. The Python `Check` gains `arm` as its last field, C#'s `Check` an `Arm` property and TypeScript's `Check` an `arm` member, set through `FactCheckFields`.
 
-### Operations tried alone (unreleased)
+### Operations tried alone (1.19.0)
 
 A `perturb.dev/v3alpha1` `explore.json` now states `boundary.alone`, after `calls`, and `boundary.omitted.alone`, after `varied` ([ADR 0054](adr/0054-operations-tried-alone.md), [#72](https://github.com/yoichiozaki/perturb/issues/72)). `spec/explore.schema.json` requires both, and every reader refuses a `v3alpha1` `explore.json` without them, so one written before this change no longer validates or verifies: explore again. A search that names no operation proposes the same candidates in the same order as before. `v1` explorations are unchanged byte for byte, and a `v1` search refuses `alone`. The size a search reserves for its counts grew from 13 to 14 times nine digits, so a search near the 96 MiB limit may end one candidate earlier. Public API changes, all additive at the source level: Python `explore(..., alone=)` and the last `Boundary` fields `alone` and `combined`; C# `Runner.ExploreAsync(..., alone:)` as a new last optional parameter, which changes the method's binary signature as `manifest` did, and the init-only `Boundary.Alone` and `Boundary.Combined`; TypeScript `ExploreOptions.alone` and the last `Boundary` constructor parameters `alone` and `combined`.
 
-### C# factory with v3alpha1 fields (unreleased)
+### C# factory with v3alpha1 fields (1.19.0)
 
 C# `Experiment.Create` gains an overload whose last optional parameters are `sampling`, `tolerance`, `confidence`, `facts`, `domains` and `profile` ([#70](https://github.com/yoichiozaki/perturb/issues/70)), so a `v3alpha1` definition with them can be built in code. It validates through the same parser as JSON, so an omitted option stays absent and an explicitly empty `facts` or `domains` is refused. The earlier factory signatures remain for compiled callers; the overload that ended with `apiVersion` keeps its binary signature but loses its optional-parameter defaults, which move to the extended overload so that source calls stay unambiguous. Reflection that reads that overload's parameter defaults must read the extended overload's instead. Definitions, schemas and record behavior are unchanged, and Python and TypeScript build these definitions from their constructors as before.
 
-### SimLedger and ReplicaView (unreleased)
+### SimLedger and ReplicaView (1.19.0)
 
 `SimLedger`, `ReplicaView`, `Entry` and the errors `RevisionConflict`, `IdempotencyConflict` and `AlreadyReversed` are new public names in the three runtimes ([#92](https://github.com/yoichiozaki/perturb/issues/92), [API](api.md#simledger-and-replicaview)). They are host-side library code over the existing session hooks: nothing a runtime writes, reads or refuses changes, and existing records verify as before. A scenario that already defines a name `SimLedger` or `ReplicaView` and imports the package's names with a wildcard now shadows or is shadowed by them; import them explicitly.
 
-### Exploration JUnit and comparison page (unreleased)
+### Exploration JUnit and comparison page (1.19.0)
 
 `explore` and the exploration writers now also write `junit.xml`, and `compare-search` and the comparison writers also write `changes.html` ([ADR 0055](adr/0055-search-reports.md), [#72](https://github.com/yoichiozaki/perturb/issues/72)). No definition, record, `explore.json` or `changes.json` changes, and no public API changes. Two behaviors change for a folder you reuse: writing an exploration replaces a `junit.xml` there, and writing a run, a pool or an exploration removes a `changes.html`, as it already removed `changes.json` and `changes.xml`. A harness stage folder may now hold `junit.xml` (since [ADR 0056](adr/0056-harness-cases.md) a harness has no stage folders). A CI job that uploads the output folder as test results now sees one failed testcase per finding; a job that reads only `explore.json` sees no change.
 
-### Harness cases and one search (unreleased)
+### Harness cases and one search (1.19.0)
 
 The attach harness explores a request with one `perturb.dev/v3alpha1` search and can explore named cases ([ADR 0056](adr/0056-harness-cases.md), [#72](https://github.com/yoichiozaki/perturb/issues/72)). What changes for a test that uses it:
 
@@ -397,7 +387,7 @@ The attach harness explores a request with one `perturb.dev/v3alpha1` search and
 - **Search.** The search covers the seams' faults alone and the tools' combined in one exploration, `search.exploration` (`search.Exploration`), with one control and one budget. The summary's last line is now `Searched N candidates of up to D faults, trying faults on model only alone; complete.` or names what left it incomplete and how many candidates were pending; a test that matched the stage lines must match it.
 - **API.** Python removes `perturb.harness.Stage`, `Search.stages` and `Search.skipped`, and adds `Search.exploration`, `Search.cases`, `Search.case`, `Harness.case`, `Harness.cases`, `Harness.manifest`, `Tool.agent`, `attach(..., manifest=)` and `wire_tools(..., agent=)`; `explore`'s prompt is optional. C# removes `Stage`, `Search.Stages` and `Search.Skipped`, and adds `Search.Exploration`, `Search.Cases`, `Search.Case`, `Harness.Case`, `Harness.Cases`, `HarnessOptions.Manifest`, `Tool.Agent` and a `Wiring.Tool` overload that takes `agent`; `ExploreAsync`'s `prompt` is optional. The earlier `Wiring.Tool` signature remains for compiled callers.
 
-### A host command line (unreleased)
+### A host command line (1.19.0)
 
 A team runs its harness from its own program through `perturb.host.main` or `PerturbHost.RunAsync`, gates pull requests with `.github/actions/gate`, and starts from `perturb init --agent` ([ADR 0057](adr/0057-host-command-line.md), [#73](https://github.com/yoichiozaki/perturb/issues/73)). Definitions, records, schemas and the `perturb` commands other than `init` do not change.
 
@@ -405,7 +395,7 @@ A team runs its harness from its own program through `perturb.host.main` or `Per
 - **Command line.** `perturb init` takes `--agent NAME` and then writes a toy agent and its host instead of the example definitions; without `--agent` it does what it did. The C# command line's argument reader moved into the core library as an internal type, so the host and the command line share it.
 - **Messages.** A harness search that a stop or a time budget ended during a control now says `the search was stopped before the control finished, so no fault was explored.` instead of reporting that the agent did not pass.
 
-### A 128 MiB limit for v3 records (unreleased)
+### A 128 MiB limit for v3 records (1.19.0)
 
 Every reader reads a `perturb.dev/v3alpha1` record or `explore.json` up to 128 MiB; a `v1` or `v1alpha1` record keeps its 96 MiB limit ([ADR 0058](adr/0058-record-limit.md), [#74](https://github.com/yoichiozaki/perturb/issues/74)). Every record an earlier release wrote reads as before, and no record format changes.
 
@@ -413,14 +403,18 @@ Every reader reads a `perturb.dev/v3alpha1` record or `explore.json` up to 128 M
 - **Search.** A `v3alpha1` search stops at 128 MiB instead of 96 MiB, so a search that ended with `omitted.size` may now record more candidates.
 - **API.** `RECORD_LIMIT` (Python `perturb.reporting` and `perturb.exploration`, TypeScript) and C#'s `Run.ByteLimit` and `Exploration.ByteLimit` grow from 100,663,296 to 134,217,728. Python adds `perturb.reporting.V1_RECORD_LIMIT`, C# `Run.V1ByteLimit` and TypeScript `V1_RECORD_LIMIT`, each 100,663,296. A compiled C# caller keeps the constant it was compiled with until it is rebuilt.
 
-### A crash on the fault is a failure in v3 statistics (unreleased)
+### A crash on the fault is a failure in v3 statistics (1.19.0)
 
 In `perturb.dev/v3alpha1` a treatment that ended on an unhandled fault after every rule of the design applied is evaluated and failed ([ADR 0060](adr/0060-crashes-count-in-v3-statistics.md), [#79](https://github.com/yoichiozaki/perturb/issues/79)). `v1` and `v1alpha1` records keep their numbers, and no record format or public API changes.
 
 - **Numbers.** For `v3alpha1` runs whose treatments crash, `stats.json` reports more `evaluated` and `failed` treatments and fewer `excluded` ones, `comparison.json` and its `paired` section count those treatments on both sides, so an improvement that only lost them to crashes is no longer `improved` and `attrition` no longer warns of them, and the `assurance` of a run or a pool counts them as failures. The HTML report's rate follows.
 - **Readers.** A `v3alpha1` record that declares independent sampling, holds such a treatment and was written before this change states a different `assurance`, so a reader now refuses it. Run the definition again.
 
-### Failures that last in the search (unreleased)
+### Malformed calls to fixtured Python tools (1.19.0)
+
+The Python plain-tool adapter (`perturb.adapters.tools.instrument`) now observes a call with invalid arguments even when a read fixture is configured, as C# and TypeScript did ([#60](https://github.com/yoichiozaki/perturb/issues/60)). Such a call is recorded and can receive injected faults instead of raising `TypeError` before observation; a replaced one runs the tool, which raises its own error, and the fixture is not called. Definitions, record shapes and public signatures are unchanged.
+
+### Failures that last in the search (1.19.0)
 
 A `perturb.dev/v3alpha1` search places the failures that last and the outages that the definition names ([ADR 0061](adr/0061-failures-that-last-in-the-search.md), [#76](https://github.com/yoichiozaki/perturb/issues/76)). `v1` explorations and every record do not change.
 
@@ -428,6 +422,23 @@ A `perturb.dev/v3alpha1` search places the failures that last and the outages th
 - **Documents.** Each entry of `boundary.calls` now has `ordinal`, after `invocation`, which `spec/explore.schema.json` requires. A `v3alpha1` `explore.json` written before this change has none and is refused; explore again. `exposures` now count treatment rows, which for a rule that names one invocation is the number they counted before.
 - **Comparisons.** `compare-search` takes a later finding of a failure that lasts as `masked` by an earlier finding of the single fail it contains, so a comparison that reported it `new` now passes.
 - **API.** `SearchedCall` gains `ordinal` after `invocation`: a Python field, a C# positional parameter and a TypeScript constructor parameter. Code that constructs one must pass it.
+
+### Call budgets (unreleased)
+
+A `perturb.dev/v3alpha1` definition may state a `calls` check, and a `v3alpha1` arm that the call cap stops after it broke one is `Failed` with the issue `exhausted` ([ADR 0062](adr/0062-call-budgets.md), [#77](https://github.com/yoichiozaki/perturb/issues/77)). `v1` definitions and records do not change, and a definition without a `calls` check runs and reads as before.
+
+- **Definitions.** A `v1` or `v1alpha1` definition with a `calls` check is refused, and so is a `calls` check whose operation the host did not register. The error lists of unknown check kinds name `calls`.
+- **Records.** `spec/run.schema.json` and `spec/explore.schema.json` accept the issue `exhausted`. A 1.19 reader refuses a record or search with it, and with a `calls` check, as an unknown issue and check kind.
+- **Built-in targets.** The registry gains `search`.
+- **API.** Python `Check` gains `agent` as its last field and C# `Check` the init property `Agent`; TypeScript `Check` gains `agent` and `FactCheckFields` an optional `agent`. The Python `Harness` gains `limit(operation, *, at_most)` and `limits`, and the C# `Harness` gains `Limit(operation, atMost)`.
+
+### Findings that moved (unreleased)
+
+`compare-search` now recognizes a finding that shifted to a corresponding call instead of treating the shifted fault set as new ([#87](https://github.com/yoichiozaki/perturb/issues/87), [ADR 0059](adr/0059-moved-findings.md)). An exact earlier finding takes priority, but an earlier passed candidate alone does not prevent a move. Any LCS alignment can establish correspondence, but one alignment must cover all faults in the finding. Each sequence contains `(operation, agent)` for every `kind=call` event of the first control trial in that search's `boundary.baseline`, in event order. Earlier findings are claimed once, in before order, and eligible claims use the smallest invocation tuple in the later candidate's existing fault order. The later finding's broken checks must be a subset of the earlier finding's broken checks.
+
+No moved finding is inferred when either search has no boundary. A moved finding persists, does not fail the gate, and `changes.json` names both sides: the later `finding` and `faults` and the earlier `earlier.finding` and `earlier.faults`. JUnit reports a moved finding as skipped. The `identity-precedence` vector shows that an earlier finding matched by exact identity cannot also be claimed by a move; a shifted later finding with no unclaimed earlier finding is new regardless of its checks.
+
+`changes.json` gains `moved`; `changes.xml` gains a skipped `moved` testcase. The public API's `SearchComparison` gains the moved list and the move item gains `earlier`. Records, definitions and `explore.json` do not change. A moved finding is not fixed or unresolved.
 
 ## Migrating from 0.1.0
 
