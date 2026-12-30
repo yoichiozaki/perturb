@@ -202,7 +202,7 @@
     "Perturb.Experiment.System.String LegacyVersion =perturb.dev/v1alpha1",
     "Perturb.Experiment.System.String Name read:True write:",
     "Perturb.Experiment.System.String Sampling read:True write:",
-    "Perturb.Experiment.System.String SdkVersion =1.0.0",
+    "Perturb.Experiment.System.String SdkVersion =1.19.0",
     "Perturb.Experiment.System.String Target read:True write:",
     "Perturb.Experiment.System.String V3 =perturb.dev/v3alpha1",
     "Perturb.Experiment.System.String ValidateLabel(System.String) value",
@@ -1459,7 +1459,7 @@
       "export interface RunOptions { readonly target: string; readonly operations: ReadonlyMap<string, Capability> | Readonly<Record<string, Capability>>; readonly variant?: string; readonly stop?: () => boolean; readonly evaluators?: ReadonlyMap<string, Evaluator> | Readonly<Record<string, Evaluator>>; readonly interventions?: ReadonlyMap<string, Intervention> | Readonly<Record<string, Intervention>>; readonly manifest?: Readonly<Record<string, string>>; readonly signal?: AbortSignal; }"
     ],
     "SDK_VERSION": [
-      "export declare const SDK_VERSION = \"1.0.0-preview\";"
+      "export declare const SDK_VERSION = \"1.19.0-preview\";"
     ],
     "Sampling": [
       "export type Sampling = \"scripted\" | \"independent\";"

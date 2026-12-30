@@ -15,7 +15,7 @@ LEGACY = "perturb.dev/v1alpha1"
 # Opt-in evidence contract for 2.0: every injection and commit names the call
 # it belongs to. The fields of a definition are the same as in v1.
 V3 = "perturb.dev/v3alpha1"
-SDK_VERSION = "1.0.0"
+SDK_VERSION = "1.19.0"
 DEADLINE_MS = 300000
 # The most virtual milliseconds an arm's clock can reach (ADR 0030).
 CLOCK_LIMIT = 86_400_000
