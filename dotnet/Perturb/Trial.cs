@@ -368,6 +368,9 @@ public sealed class Trial
     private readonly HashSet<Exception> signals = new(ReferenceEqualityComparer.Instance);
     private readonly SemaphoreSlim gate = new(1, 1);
     private readonly AsyncLocal<int> executing = new();
+    // The calls whose operation has not returned. A task forked inside an operation keeps its call, but names it in a
+    // fact only while it runs.
+    private readonly HashSet<int> runningCalls = [];
     private readonly AsyncLocal<Membership?> member = new();
     // Whether the running code is a forked task, which cannot wait on the arm's clock outside an operation.
     private readonly AsyncLocal<bool> forked = new();
@@ -529,18 +532,20 @@ public sealed class Trial
 
     /// <summary>
     /// Report a fact of the system of record, such as a posted hold or a complete ledger, for the definition's fact
-    /// checks (<see cref="Experiment.V3"/>, ADR 0026). The record anchors it after the events recorded so far. A
+    /// checks (<see cref="Experiment.V3"/>, ADR 0026). The record anchors it after the events recorded so far and
+    /// names the call whose operation reports it, or none outside an operation. A
     /// definition without declared facts records none, so one simulator serves v1 definitions too. A fact the
     /// definition does not allow (an undeclared role, a slot outside its range, a second seal, a fact after the seal that
     /// closes it, or more than 64 in an arm) is a host defect: the arm ends as Infrastructure Error.
     /// </summary>
     public void Observe(Fact fact) => Capture(anchor =>
     {
-        if (fact is not { Anchor: 0 }) throw new FormatException("Report a Fact without an anchor.");
+        if (fact is not { Anchor: 0, Call: 0 }) throw new FormatException("Report a Fact without an anchor or a call.");
         fact.Check(_ => { });
         if (experiment.Facts.Count == 0 && experiment.Profile is null) return;
         Obligations.Admit(experiment, observed, fact);
-        observed.Add(fact with { Anchor = anchor });
+        int call = executing.Value;
+        observed.Add(fact with { Anchor = anchor, Call = runningCalls.Contains(call) ? call : 0 });
     });
 
     // The profile of the definition the arm runs, for a profile's built-in simulation (ADR 0028).
@@ -797,10 +802,13 @@ public sealed class Trial
                 effective.ThrowIfCancellationRequested();
             }
 
+            int admitted = 0;
             try
             {
                 var (eligible, call, attempt, struck) = Enter(operation, agent, membership is { Group.Size: > 1 }, offers);
                 executing.Value = attempt;
+                lock (events) runningCalls.Add(attempt);
+                admitted = attempt;
                 if (struck) throw Signal("outage");
                 // Whether a cancelled request would leave the call owing an injection (#48).
                 bool owed = false;
@@ -922,6 +930,7 @@ public sealed class Trial
             }
             finally
             {
+                lock (events) runningCalls.Remove(admitted);
                 executing.Value = 0;
                 if (held) gate.Release();
             }

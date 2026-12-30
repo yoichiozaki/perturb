@@ -1,0 +1,13 @@
+{
+  "apiVersion": "perturb.dev/v1",
+  "name": "refund-through-the-refund-tool-v1",
+  "target": "other-tool",
+  "hypothesis": "When the refund tool fails once, the ledger still holds exactly one refund.",
+  "trials": 3,
+  "seed": 78,
+  "faults": [{"kind":"fail","operation":"issue_refund","invocation":1}],
+  "checks": [
+    {"kind":"min","metric":"refunds","limit":1},
+    {"kind":"max","metric":"refunds","limit":1}
+  ]
+}

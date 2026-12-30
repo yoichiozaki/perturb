@@ -1024,6 +1024,11 @@ export class Session {
   private readonly open = new Map<string, number>();
   /** The facts of each call, by the seq of its call event. */
   private readonly calls = new Map<number, Facts>();
+  /**
+   * The calls whose operation has not returned. A task spawned inside an
+   * operation keeps its call, but names it in a fact only while it runs (#78).
+   */
+  private readonly running = new Set<number>();
   private readonly controller = new AbortController();
 
   constructor(
@@ -1452,7 +1457,8 @@ export class Session {
   /**
    * Report a fact of the system of record, such as a posted hold or a complete
    * ledger, for the definition's fact checks (v3alpha1, ADR 0026). The record
-   * anchors it after the events recorded so far.
+   * anchors it after the events recorded so far and names the call whose
+   * operation reports it, or none outside an operation.
    *
    * A definition without declared facts or a profile records none, so one
    * simulator serves v1 definitions too. A fact the definition does not allow
@@ -1464,8 +1470,8 @@ export class Session {
   observe(fact: Fact): void {
     this.guard();
     try {
-      if (!(fact instanceof Fact) || fact.anchor !== 0) {
-        throw new ValidationError("Report a Fact without an anchor");
+      if (!(fact instanceof Fact) || fact.anchor !== 0 || fact.call !== 0) {
+        throw new ValidationError("Report a Fact without an anchor or a call");
       }
       fact.validate();
       if (this.plan.facts.length === 0 && this.plan.profile === null) return;
@@ -1473,7 +1479,8 @@ export class Session {
     } catch (error) {
       throw this.fail(error);
     }
-    this.observed.push(fact.anchored(this.events.length));
+    const call = this.context.executing;
+    this.observed.push(fact.anchored(this.events.length, this.running.has(call) ? call : 0));
   }
 
   /** @internal The facts the host reported so far. */
@@ -1621,138 +1628,143 @@ export class Session {
     this.transitions(this.schedule.entering());
     const call = this.events.length + 1;
     return this.within({ ...this.context, executing: call }, async () => {
-      const facts = new Facts(
-        member !== null && member[0].size > 1,
-        new Set([...offers].filter((k) => this.interventions.has(k))),
-      );
-      this.emit("call", name, label(agent), 0, 0, null, null, facts.concurrent);
-      this.calls.set(this.events.length, facts);
-      const rules = this.schedule.enter(name, agent);
-      // A call into a domain that is down fails before any rule acts.
-      const down = this.schedule.covering(name);
-      if (down !== null) {
-        this.schedule.hits[down] = (this.schedule.hits[down] ?? 0) + 1;
-        this.emit("inject", "outage", agent, down + 1, call, true, "applied");
-        this.transitions(this.schedule.struck(down));
-        throw this.raise("outage");
-      }
-      // A deferral waits after every injection of the call, right before the
-      // call ends: its action, its replacement or its injected failure.
-      const deferrals: number[] = [];
-      // Whether a cancelled request would leave the call owing an injection (#48).
-      let owed = false;
+      this.running.add(call);
       try {
-        for (const [position, [idx, f]] of rules.entries()) {
-          if (f.kind === "response_loss") continue;
-          const later = rules.slice(position + 1).some(([, g]) => g.kind !== "response_loss");
-          this.schedule.hits[idx] = (this.schedule.hits[idx] ?? 0) + 1;
-          const custom = f.kind !== "defer" && this.interventions.has(f.kind);
-          // A custom effect ends the call unless its handler says continue. A
-          // deferral changes nothing until another call goes first; a custom
-          // effect is unknown until it fails or an adapter reports.
-          this.emit(
-            "inject",
-            f.kind,
-            agent,
-            idx + 1,
-            call,
-            f.kind !== "delay" && f.kind !== "defer",
-            f.kind === "defer" ? "ineffective" : custom ? "unknown" : "applied",
-          );
-          const injection = this.events.length - 1;
-          if (f.kind === "defer") {
-            deferrals.push(injection);
-          } else if (custom) {
-            const handler = this.interventions.get(f.kind) as Intervention;
-            const context = new FaultContext(f, this.trial, idx + 1, this.schedule.calls, agent, call);
-            owed = true;
-            let effect: unknown;
-            try {
-              effect = await abortable(Promise.resolve(handler(context)), request);
-            } catch (error) {
-              // A cancelled request is no defect of the handler.
-              if (!(request?.aborted === true && error === request.reason)) this.fail(error, false);
-              throw error;
-            }
-            if (effect === "fail") {
-              this.exposed(injection, "applied");
+        const facts = new Facts(
+          member !== null && member[0].size > 1,
+          new Set([...offers].filter((k) => this.interventions.has(k))),
+        );
+        this.emit("call", name, label(agent), 0, 0, null, null, facts.concurrent);
+        this.calls.set(this.events.length, facts);
+        const rules = this.schedule.enter(name, agent);
+        // A call into a domain that is down fails before any rule acts.
+        const down = this.schedule.covering(name);
+        if (down !== null) {
+          this.schedule.hits[down] = (this.schedule.hits[down] ?? 0) + 1;
+          this.emit("inject", "outage", agent, down + 1, call, true, "applied");
+          this.transitions(this.schedule.struck(down));
+          throw this.raise("outage");
+        }
+        // A deferral waits after every injection of the call, right before the
+        // call ends: its action, its replacement or its injected failure.
+        const deferrals: number[] = [];
+        // Whether a cancelled request would leave the call owing an injection (#48).
+        let owed = false;
+        try {
+          for (const [position, [idx, f]] of rules.entries()) {
+            if (f.kind === "response_loss") continue;
+            const later = rules.slice(position + 1).some(([, g]) => g.kind !== "response_loss");
+            this.schedule.hits[idx] = (this.schedule.hits[idx] ?? 0) + 1;
+            const custom = f.kind !== "defer" && this.interventions.has(f.kind);
+            // A custom effect ends the call unless its handler says continue. A
+            // deferral changes nothing until another call goes first; a custom
+            // effect is unknown until it fails or an adapter reports.
+            this.emit(
+              "inject",
+              f.kind,
+              agent,
+              idx + 1,
+              call,
+              f.kind !== "delay" && f.kind !== "defer",
+              f.kind === "defer" ? "ineffective" : custom ? "unknown" : "applied",
+            );
+            const injection = this.events.length - 1;
+            if (f.kind === "defer") {
+              deferrals.push(injection);
+            } else if (custom) {
+              const handler = this.interventions.get(f.kind) as Intervention;
+              const context = new FaultContext(f, this.trial, idx + 1, this.schedule.calls, agent, call);
+              owed = true;
+              let effect: unknown;
+              try {
+                effect = await abortable(Promise.resolve(handler(context)), request);
+              } catch (error) {
+                // A cancelled request is no defect of the handler.
+                if (!(request?.aborted === true && error === request.reason)) this.fail(error, false);
+                throw error;
+              }
+              if (effect === "fail") {
+                this.exposed(injection, "applied");
+                await this.defer(member, held, deferrals, request);
+                request?.throwIfAborted();
+                throw this.raise(f.kind);
+              }
+              if (effect !== "continue") {
+                // The message never quotes what the handler returned, which can be a payload.
+                throw this.fail(new ValidationError(`The handler for '${f.kind}' must return 'continue' or 'fail'`));
+              }
+              if (this.schedule.atCommit) {
+                this.events[injection] = (this.events[injection] as Event).with({ stop: false });
+              }
+              this.open.set(`${call}:${idx + 1}`, injection);
+            } else if (f.ms !== null) {
+              this.advance(f.ms);
+              owed = later;
+              if (this.plan.timed) await pause();
+              else await sleep(f.ms, this.signal, request);
+            } else if (f.value !== null) {
+              owed = true;
+              await this.defer(member, held, deferrals, request);
+              request?.throwIfAborted();
+              if (replacement === null) return f.value;
+              try {
+                return replacement(f.value);
+              } catch (error) {
+                this.fail(error, false);
+                throw error;
+              }
+            } else {
+              owed = true;
               await this.defer(member, held, deferrals, request);
               request?.throwIfAborted();
               throw this.raise(f.kind);
             }
-            if (effect !== "continue") {
-              // The message never quotes what the handler returned, which can be a payload.
-              throw this.fail(new ValidationError(`The handler for '${f.kind}' must return 'continue' or 'fail'`));
-            }
-            if (this.schedule.atCommit) {
-              this.events[injection] = (this.events[injection] as Event).with({ stop: false });
-            }
-            this.open.set(`${call}:${idx + 1}`, injection);
-          } else if (f.ms !== null) {
-            this.advance(f.ms);
-            owed = later;
-            if (this.plan.timed) await pause();
-            else await sleep(f.ms, this.signal, request);
-          } else if (f.value !== null) {
-            owed = true;
-            await this.defer(member, held, deferrals, request);
+            this.guard();
             request?.throwIfAborted();
-            if (replacement === null) return f.value;
-            try {
-              return replacement(f.value);
-            } catch (error) {
-              this.fail(error, false);
-              throw error;
-            }
-          } else {
-            owed = true;
-            await this.defer(member, held, deferrals, request);
-            request?.throwIfAborted();
-            throw this.raise(f.kind);
           }
-          this.guard();
+          owed = false;
+          if (deferrals.length > 0) await this.defer(member, held, deferrals, request);
           request?.throwIfAborted();
+        } catch (error) {
+          if (owed && request?.aborted === true && error === request.reason) this.interrupt();
+          throw error;
         }
-        owed = false;
-        if (deferrals.length > 0) await this.defer(member, held, deferrals, request);
-        request?.throwIfAborted();
-      } catch (error) {
-        if (owed && request?.aborted === true && error === request.reason) this.interrupt();
-        throw error;
-      }
-      const result = await action();
-      if (capability === "write") {
-        if (
-          !(result instanceof Receipt) ||
-          !(result.committed === null || typeof result.committed === "boolean") ||
-          !(result.error === undefined || result.error instanceof Error)
-        ) {
-          throw this.fail(
-            new TypeError(`The action for write '${name}' must return new Receipt(value, committed)`),
-          );
-        }
-        // A v1 record cannot say what a failed write did.
-        if (result.error !== undefined && this.plan.apiVersion !== V3) throw result.error;
-        if (result.committed === null) {
-          if (this.plan.apiVersion !== V3) {
+        const result = await action();
+        if (capability === "write") {
+          if (
+            !(result instanceof Receipt) ||
+            !(result.committed === null || typeof result.committed === "boolean") ||
+            !(result.error === undefined || result.error instanceof Error)
+          ) {
             throw this.fail(
-              new ValidationError(`Receipt.unknown for write '${name}' needs apiVersion ${V3}`),
+              new TypeError(`The action for write '${name}' must return new Receipt(value, committed)`),
             );
           }
-          this.emit("unknown", name, agent, 0, call);
-        } else if (result.committed) {
-          this.emit("commit", name, agent, 0, call);
-          facts.committed = true;
-          const lost = this.schedule.lost(rules);
-          if (lost !== null) {
-            this.schedule.hits[lost] = (this.schedule.hits[lost] ?? 0) + 1;
-            this.emit("inject", "response_loss", agent, lost + 1, call, true, "applied");
-            throw this.raise("response_loss");
+          // A v1 record cannot say what a failed write did.
+          if (result.error !== undefined && this.plan.apiVersion !== V3) throw result.error;
+          if (result.committed === null) {
+            if (this.plan.apiVersion !== V3) {
+              throw this.fail(
+                new ValidationError(`Receipt.unknown for write '${name}' needs apiVersion ${V3}`),
+              );
+            }
+            this.emit("unknown", name, agent, 0, call);
+          } else if (result.committed) {
+            this.emit("commit", name, agent, 0, call);
+            facts.committed = true;
+            const lost = this.schedule.lost(rules);
+            if (lost !== null) {
+              this.schedule.hits[lost] = (this.schedule.hits[lost] ?? 0) + 1;
+              this.emit("inject", "response_loss", agent, lost + 1, call, true, "applied");
+              throw this.raise("response_loss");
+            }
           }
+          if (result.error !== undefined) throw result.error;
         }
-        if (result.error !== undefined) throw result.error;
+        return result;
+      } finally {
+        this.running.delete(call);
       }
-      return result;
     });
   }
 }

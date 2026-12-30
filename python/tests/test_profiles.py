@@ -4,7 +4,8 @@ import asyncio
 import copy
 import json
 from contextvars import ContextVar
-from functools import cache
+from dataclasses import replace
+from functools import cache, partial
 from pathlib import Path
 
 import pytest
@@ -18,7 +19,7 @@ from perturb import (
     run,
     run_semantic,
 )
-from perturb.obligations import Fact, decision_document
+from perturb.obligations import Fact, decide, decision_document
 from perturb.reporting import (
     comparison,
     explain,
@@ -47,6 +48,11 @@ def _definition(changes):
         else:
             definition[key] = copy.deepcopy(value)
     return definition
+
+
+def _uncalled(rows):
+    """The facts of ``rows`` as a v2 record keeps them: without calls (#78)."""
+    return [tuple(replace(f, call=0) for f in r.facts) for r in rows]
 
 
 def _execute(changes, variant):
@@ -120,7 +126,7 @@ def test_the_envelope_decides_as_the_v2_profile(
     assert [(r.trial, r.arm, r.outcome, r.issues) for r in old.results] == [
         (r.trial, r.arm, r.outcome, r.issues) for r in new.results
     ]
-    assert list(old.facts) == [r.facts for r in new.results]
+    assert list(old.facts) == _uncalled(new.results)
     assert list(old.decisions) == [r.decisions for r in new.results]
     path = tmp_path / "run.json"
     path.write_text(json.dumps(new.document()), encoding="utf-8")
@@ -429,6 +435,21 @@ def _proposal(variant):
     )
 
 
+def test_profile_evaluators_read_facts_without_calls():
+    # A host may report a profile's facts inside an operation (#78). The
+    # evaluators bind facts by anchor, as in v2, so a call changes nothing.
+    plan = Experiment.parse(_profile_definition("authority.v1", "wrong-subject"))
+    workload, ops = builtin("authority.v1", "fixed")
+    result = asyncio.run(
+        run(plan, workload, target=plan.target, operations=ops, variant="fixed")
+    )
+    for i, row in enumerate(result.results):
+        control = result.results[i - 1].facts if row.arm == "treatment" else None
+        called = tuple(replace(f, call=1) for f in row.facts)
+        decisions = _accepted(partial(decide, plan, called, control, row.events))
+        assert decisions == row.decisions
+
+
 @pytest.mark.parametrize("case", PROPOSAL["runs"], ids=lambda c: c["variant"])
 def test_a_host_tape_reports_the_proposal_to_the_row(case, tmp_path):
     variant = case["variant"]
@@ -447,7 +468,7 @@ def test_a_host_tape_reports_the_proposal_to_the_row(case, tmp_path):
     assert [(r.outcome, r.issues) for r in old.results] == [
         (r.outcome, r.issues) for r in new.results
     ]
-    assert list(old.facts) == [r.facts for r in new.results]
+    assert list(old.facts) == _uncalled(new.results)
     assert list(old.decisions) == [r.decisions for r in new.results]
     path = tmp_path / "run.json"
     path.write_text(json.dumps(new.document()), encoding="utf-8")

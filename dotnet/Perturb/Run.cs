@@ -213,13 +213,13 @@ public sealed record Run(string ApiVersion, string Name, string Target, string V
     {
         const int rows = 200, events = 2048, text = 40 * 128;
         // Declared facts (ADR 0026): 32 declarations with six ranges each, four role lists in each of 32 checks, and per
-        // row 64 facts of 9 fields and 32 decisions of at most 4.
+        // row 64 facts of 10 fields and 32 decisions of at most 4.
         const int declared = 32 * 6 + 32 * 4, facts = 64, decisions = 32;
         const int maxObjects = 64 + 32 + text + rows * (events + 2 + facts + decisions);
         const int maxArrays = 64 + declared + text + rows * 4;
         // Per row: 9 per event (8 between the fields of a timed v3alpha1 injection, 1 after it), then fields, issues
-        // and metrics, and 9 per fact and 4 per decision.
-        const int maxValues = 8192 + 32 * 64 + text + rows * (events * 9 + 322 + facts * 9 + decisions * 4);
+        // and metrics, and 10 per fact and 4 per decision.
+        const int maxValues = 8192 + 32 * 64 + text + rows * (events * 9 + 322 + facts * 10 + decisions * 4);
         if (utf8.Count((byte)'{') > maxObjects || utf8.Count((byte)'[') > maxArrays || utf8.Count((byte)',') > maxValues)
             throw new FormatException("Record has more entries than a valid record can have.");
     }
@@ -422,6 +422,7 @@ public sealed record Run(string ApiVersion, string Name, string Target, string V
     /// Replays a v3alpha1 trace, where every injection and commit names its call. Returns whether the arm injected and
     /// whether a selected injection is still owed at the end. A call runs alone until it defers or ends, so its
     /// injections follow it before any other call or commit; a deferred call can commit later, after calls it let pass.
+    /// A fact that names a call must be anchored while that call could still run (#78).
     /// </summary>
     private static (bool Injected, bool Unfinished) Attempts(Result row, Experiment plan)
     {
@@ -436,6 +437,11 @@ public sealed record Run(string ApiVersion, string Name, string Target, string V
         // another call starts or another call commits, unless it deferred.
         var eligible = new HashSet<int>();
         var deferred = new HashSet<int>();
+        // Calls whose host code may still run, and where each stopped: a call runs until its commit, its unknown effect
+        // or another call's event, unless it deferred. A handler or a replacement still runs after a stopping
+        // injection, so the injection does not end it.
+        var running = new HashSet<int>();
+        var stopped = new Dictionary<int, int>();
         int current = 0, sequence = 0;
         Queue<int> pending = new();
         (int Call, int Rule)? owed = null;
@@ -463,6 +469,16 @@ public sealed record Run(string ApiVersion, string Name, string Target, string V
         void Leave()
         {
             if (!deferred.Contains(current)) eligible.Remove(current);
+        }
+
+        void End(TraceEvent e)
+        {
+            foreach (int c in running.ToArray())
+                if (c == e.Call || (c != e.Seq && !deferred.Contains(c)))
+                {
+                    running.Remove(c);
+                    stopped[c] = e.Seq;
+                }
         }
 
         void Transition(TraceEvent e, Schedule.Transition made)
@@ -563,6 +579,8 @@ public sealed record Run(string ApiVersion, string Name, string Target, string V
                     throw new FormatException("Outage transition missing before a call.");
                 before = 0;
                 Leave();
+                End(e);
+                running.Add(e.Seq);
                 current = e.Seq;
                 List<int> losses = [];
                 var selected = schedule.Enter(e.Name, e.Agent);
@@ -590,6 +608,7 @@ public sealed record Run(string ApiVersion, string Name, string Target, string V
                     || reads.Contains(e.Name))
                     throw new FormatException("Commit must match an open call.");
                 if (current != target) Leave();
+                End(e);
                 eligible.Remove(target);
                 current = 0;
                 if (e.Kind == "commit" && schedule.Lost(calls[target].Losses) is int lost)
@@ -647,6 +666,9 @@ public sealed record Run(string ApiVersion, string Name, string Target, string V
         }
         if (quiet.Count != 0)
             throw new FormatException("A deferral recorded as applied needs a mark or another call's event after its call's injections.");
+        foreach (var f in row.Facts)
+            if (f.Call != 0 && (!calls.ContainsKey(f.Call) || f.Anchor >= stopped.GetValueOrDefault(f.Call, 2049)))
+                throw new FormatException("A fact names a call that could not run at its anchor.");
         // A delay past the clock's limit stops the arm at once.
         if (floor > Experiment.ClockLimit && row.Issues is not ["aborted"])
             throw new FormatException("A delay past the clock's limit ends its arm as Aborted at the delay.");

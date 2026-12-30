@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <!-- CSP hashes cover the literal contents of the two executable scripts and style, with LF line endings. -->
-<meta http-equiv="Content-Security-Policy" content="default-src 'none'; base-uri 'none'; form-action 'none'; script-src 'sha256-sFb337aMZWuXnQCEek4c/nhZdYHvZafjKHGC+geaiig=' 'sha256-kjc7py0c7A6pzqsPXOPf0gyvB7yLQEAfmSVDjKIbCBA='; style-src 'sha256-JRTCeOyHY+VTM351EVfmQNdCvodYOHEmUJ9ZAwpsmoU='">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; base-uri 'none'; form-action 'none'; script-src 'sha256-sFb337aMZWuXnQCEek4c/nhZdYHvZafjKHGC+geaiig=' 'sha256-72sAKD7zSN1hyNTNXmcAbdEjymcyi7ZfYdbWZcvPk4M='; style-src 'sha256-JRTCeOyHY+VTM351EVfmQNdCvodYOHEmUJ9ZAwpsmoU='">
 <title>Exploration report · Perturb</title>
 <!--
 The visual design follows the Fluent 2 design system (https://fluent2.microsoft.design/).
@@ -490,10 +490,10 @@ const number = new Intl.NumberFormat("en");
 const findingOf = new Map(data.findings.map((candidate, i) => [candidate, i + 1]));
 const signals = ["fail", "timeout", "response_loss", "defer"];
 const builtInTargets = new Set(["refund", "rag", "finance", "team", "cart", "grounded-policy", "inflight", "inflight-retry",
-  "outage", "stock", "reconcile", "canary", "search", "refund.v1", "policy.v1", "authority.v1"]);
+  "outage", "stock", "reconcile", "canary", "search", "other-tool", "refund.v1", "policy.v1", "authority.v1"]);
 const builtInKinds = new Set(["fail", "timeout", "delay", "replace", "response_loss", "defer"]);
 // The checks a decision answers, one per check in check order: fact checks, or a profile's attested checks.
-const decidedKinds = ["count", "permits", "attested"];
+const decidedKinds = ["count", "permits", "reconciled", "attested"];
 
 function el(tag, text, className) {
   const node = document.createElement(tag);
@@ -604,7 +604,8 @@ function describe(check, metrics) {
       return `committed: ${check.metric}${value(check.metric)} is the ${check.operation} call that committed, or 0 if none did`;
     case "calls": return `calls ${check.operation} max ${check.max}${check.agent ? ` by ${check.agent}` : ""}`;
     case "count":
-    case "permits": return obligation(check);
+    case "permits":
+    case "reconciled": return obligation(check);
     default: return Object.entries(check).map(([key, field]) => `${key} ${field}`).join(" ");
   }
 }
@@ -615,6 +616,7 @@ function obligation(check) {
     ? `count ${check.role}${check.per ? ` per ${list(check.per)}` : ""}`
       + (check.min !== undefined ? ` min ${check.min}` : "")
       + (check.max !== undefined ? ` max ${check.max}` : "")
+    : check.kind === "reconciled" ? `reconciled ${check.role} with ${check.operation}`
     : `permits ${list(check.consume)} by ${list(check.grant)}`
       + (check.revoke ? `, revoked by ${list(check.revoke)}` : "")
       + (check.scope ? ` per ${list(check.scope)}` : "");

@@ -67,6 +67,73 @@ public sealed partial class ScenarioRegistry
         {
             ["search"] = OperationKind.Read
         }, variant => new SearchScenario(variant == "fixed"));
+        registry.Register("other-tool", new Dictionary<string, OperationKind>
+        {
+            ["lookup"] = OperationKind.Read,
+            ["issue_refund"] = OperationKind.Write,
+            ["run_script"] = OperationKind.Call
+        }, variant => new OtherToolScenario(variant == "fixed"));
+    }
+}
+
+/// <summary>
+/// A refund agent whose refund tool fails (#78). The ledger reports each refund it posts as a fact, from inside the
+/// operation that posts it, and a complete ledger at the end. When <c>issue_refund</c> fails, the broken agent runs the
+/// refund as a script through <c>run_script</c>, a general tool that reaches the ledger too: the ledger holds one
+/// refund, as it should, but no refund tool made it. The fixed agent tries <c>issue_refund</c> once more, with the
+/// order as an idempotency key so that a retry after a lost reply posts nothing, and hands off if that fails too.
+/// </summary>
+internal sealed class OtherToolScenario(bool idempotent) : IScenario
+{
+    public async Task<IReadOnlyDictionary<string, int>> ExecuteAsync(Trial trial, CancellationToken cancellationToken)
+    {
+        List<string?> ledger = [];
+
+        bool Post(string? key)
+        {
+            if (key is not null && ledger.Contains(key)) return false;
+            ledger.Add(key);
+            trial.Observe(new Fact("refund", Subject: 1, Value: 3500));
+            return true;
+        }
+
+        try
+        {
+            await trial.ReadAsync("lookup", _ => Task.FromResult("order-1"));
+            bool refunded = false;
+            for (int i = 0; i < (idempotent ? 2 : 1) && !refunded; i++)
+            {
+                try
+                {
+                    await trial.WriteAsync("issue_refund", _ =>
+                        Task.FromResult(new Receipt<bool>(true, Post(idempotent ? "order-1" : null))));
+                    trial.Mark("refunded");
+                    refunded = true;
+                }
+                catch (InjectedFault)
+                {
+                }
+            }
+            if (!refunded)
+            {
+                if (idempotent) trial.Mark("handoff");
+                else
+                {
+                    await trial.CallAsync("run_script", _ =>
+                    {
+                        Post(null);
+                        return Task.FromResult("posted");
+                    });
+                    trial.Mark("refunded");
+                }
+            }
+        }
+        catch (InjectedFault)
+        {
+            trial.Mark("handoff");
+        }
+        trial.Observe(new Fact("ledger"));
+        return new Dictionary<string, int> { ["refunds"] = ledger.Count };
     }
 }
 

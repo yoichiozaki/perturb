@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <!-- CSP hashes cover the literal contents of the two executable scripts and style, with LF line endings. -->
-<meta http-equiv="Content-Security-Policy" content="default-src 'none'; base-uri 'none'; form-action 'none'; script-src 'sha256-sFb337aMZWuXnQCEek4c/nhZdYHvZafjKHGC+geaiig=' 'sha256-wz5gDkC74vXaoZrKOWK9wHHdS2+opr1VQQB+XH7DoXA='; style-src 'sha256-Z6vdRJAkZ7p0sguhIZ+a1X8ybkCl8fFM0ABGTMKsj9k='">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; base-uri 'none'; form-action 'none'; script-src 'sha256-sFb337aMZWuXnQCEek4c/nhZdYHvZafjKHGC+geaiig=' 'sha256-cBiZLeFSBa5DaUwv+HpANLLKz0Bl0USG8P3wmTHaRe0='; style-src 'sha256-Z6vdRJAkZ7p0sguhIZ+a1X8ybkCl8fFM0ABGTMKsj9k='">
 <title>Experiment report · Perturb</title>
 <!--
 The visual design follows the Fluent 2 design system (https://fluent2.microsoft.design/).
@@ -610,7 +610,7 @@ function issues(row) {
     const rule = fault ? after.design.faults[index] : after.design.checks[index];
     const detail = rule ? Object.entries(rule).map(([key, value]) => `${key}: ${value}`).join(", ") : "";
     let text = `${label}: ${code} ${detail}`;
-    const decided = ["count", "permits", "attested"];
+    const decided = ["count", "permits", "reconciled", "attested"];
     if (!fault && rule && decided.includes(rule.kind)) {
       // Fact and attested checks state the decision and the facts it cites.
       const order = after.design.checks.slice(0, index).filter(c => decided.includes(c.kind)).length;

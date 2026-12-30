@@ -82,7 +82,7 @@ You can build every part of Perturb from tools you probably have: a mock library
 
 **What makes it hard.** The reply reads the same for one refund and for two ([`test_a_hand_written_lost_reply_finds_it`](../samples/diy/test_diy.py)). An assertion on a fake store is code per test, and nothing stops it from reading state the agent can write.
 
-**Perturb.** Checks are data: `max` and `min` over metrics measured from the system of record, `require`, `before` and `within` over marks, `changed` and `agrees` between two observations, `committed` against the record's own commits, `count` and `permits` over facts the host reports from inside the operation, and semantic profiles for replies that must agree with the facts ([contract](../spec/contract.md), [facts and obligations](guide/facts.md#obligations-over-facts)). A reader recomputes every decision from the record.
+**Perturb.** Checks are data: `max` and `min` over metrics measured from the system of record, `require`, `before` and `within` over marks, `changed` and `agrees` between two observations, `committed` against the record's own commits, `count`, `permits` and `reconciled` over facts the host reports from inside the operation, and semantic profiles for replies that must agree with the facts ([contract](../spec/contract.md), [facts and obligations](guide/facts.md#obligations-over-facts)). A reader recomputes every decision from the record.
 
 **Gain.** Use an evaluation tool for answer quality and Perturb for the effect. They answer different questions.
 

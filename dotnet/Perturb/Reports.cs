@@ -287,11 +287,12 @@ public static class Reports
             : c.Kind == "count"
             ? $"count {c.Role}" + (c.Per is { } per ? $" per {string.Join(", ", per)}" : "")
                 + (c.Min is int min ? $" min {min}" : "") + (c.Max is int max ? $" max {max}" : "")
+            : c.Kind == "reconciled" ? $"reconciled {c.Role} with {c.Operation}"
             : $"permits {string.Join(", ", c.Consume!)} by {string.Join(", ", c.Grant!)}"
                 + (c.Revoke is { } revoke ? $", revoked by {string.Join(", ", revoke)}" : "")
                 + (c.Scope is { } scope ? $" per {string.Join(", ", scope)}" : "");
         rule += c.Closed is { } closed ? $", closed by {closed}" : "";
-        int order = design.Checks.Take(number - 1).Count(d => d.Kind is "count" or "permits" or "attested");
+        int order = design.Checks.Take(number - 1).Count(Obligations.Decided);
         if (order >= row.Decisions.Count) return rule;
         var decision = row.Decisions[order];
         string Fact(int n) => n > 0 && n <= row.Facts.Count ? $"fact {n} ({row.Facts[n - 1].Role})" : "";
@@ -333,7 +334,7 @@ public static class Reports
                             .Select((e, i) => (i == 0 ? ", unknown " : ", ") + e.Call)),
                     "require" => $"require {c.Event}",
                     "before" => $"{c.Prior} before {c.Event}",
-                    "count" or "permits" or "attested" => Obligation(c, n, row, design),
+                    "count" or "permits" or "reconciled" or "attested" => Obligation(c, n, row, design),
                     _ => $"{c.Then} within {c.Steps} steps of {c.Event}"
                 };
                 if (c.Kind == "changed" && row.Arm == "treatment" && row.Metrics.TryGetValue(c.Metric!, out int actual)

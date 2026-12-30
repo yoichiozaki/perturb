@@ -166,7 +166,8 @@ function verify(row: Trial, plan: Experiment, legacy: boolean, control: readonly
  * Returns whether the arm injected and whether a selected injection is still
  * owed at the end. A call runs alone until it defers or ends, so its
  * injections follow it before any other call or commit; a deferred call can
- * commit later, after calls it let pass.
+ * commit later, after calls it let pass. A fact that names a call must be
+ * anchored while that call could still run (#78).
  */
 function attempts(row: Trial, plan: Experiment): [boolean, boolean] {
   const schedule = new Schedule(plan, row.trial, row.arm === "treatment");
@@ -184,6 +185,12 @@ function attempts(row: Trial, plan: Experiment): [boolean, boolean] {
   // call starts or another call commits, unless it deferred.
   const eligible = new Set<number>();
   const deferred = new Set<number>();
+  // Calls whose host code may still run, and where each stopped: a call runs
+  // until its commit, its unknown effect or another call's event, unless it
+  // deferred. A handler or a replacement still runs after a stopping
+  // injection, so the injection does not end it.
+  const running = new Set<number>();
+  const stops = new Map<number, number>();
   let current = 0;
   let pending: number[] = [];
   let owed: [number, number] | null = null;
@@ -215,6 +222,15 @@ function attempts(row: Trial, plan: Experiment): [boolean, boolean] {
 
   const leave = (): void => {
     if (!deferred.has(current)) eligible.delete(current);
+  };
+
+  const end = (event: Event): void => {
+    for (const c of [...running]) {
+      if (c === event.call || (c !== event.seq && !deferred.has(c))) {
+        running.delete(c);
+        stops.set(c, event.seq);
+      }
+    }
   };
 
   const transition = (event: Event, made: Transition): void => {
@@ -316,6 +332,8 @@ function attempts(row: Trial, plan: Experiment): [boolean, boolean] {
       }
       before = 0;
       leave();
+      end(event);
+      running.add(event.seq);
       current = event.seq;
       calls.set(current, event);
       const rules = schedule.enter(event.name, event.agent);
@@ -348,6 +366,7 @@ function attempts(row: Trial, plan: Experiment): [boolean, boolean] {
         refuse("Commit must match an open call");
       }
       if (current !== event.call) leave();
+      end(event);
       eligible.delete(event.call);
       current = 0;
       const lost =
@@ -421,6 +440,11 @@ function attempts(row: Trial, plan: Experiment): [boolean, boolean] {
     refuse(
       "A deferral recorded as applied needs a mark or another call's event after its call's injections",
     );
+  }
+  for (const fact of row.facts) {
+    if (fact.call && (!calls.has(fact.call) || fact.anchor >= (stops.get(fact.call) ?? 2049))) {
+      refuse("A fact names a call that could not run at its anchor");
+    }
   }
   // A delay past the clock's limit stops the arm at once.
   if (floor !== null && floor > CLOCK_LIMIT && !(row.issues.length === 1 && row.issues[0] === "aborted")) {
@@ -614,7 +638,8 @@ export function withinStructure(data: Uint8Array): void {
   const decisions = 32;
   const objects = 64 + 32 + text + rows * (events + 2 + facts + decisions);
   const arrays = 64 + declared + text + rows * 4;
-  const values = 8192 + 32 * 64 + text + rows * (events * 9 + 322 + facts * 9 + decisions * 4);
+  // Per row: 10 commas per fact (#78) and 4 per decision.
+  const values = 8192 + 32 * 64 + text + rows * (events * 9 + 322 + facts * 10 + decisions * 4);
   if (count(data, 0x7b) > objects || count(data, 0x5b) > arrays || count(data, 0x2c) > values) {
     refuse("Record has more entries than a valid record can have");
   }

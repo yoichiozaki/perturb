@@ -213,11 +213,11 @@ namespace Perturb.Cli
                         ("actor", f.Actor), ("unit", f.Unit), ("source", f.Source) }
                         .Where(s => s.Item2 != 0).Select(s => $" {s.Item1} {s.Item2}");
                     Console.WriteLine($"fact {n + 1} {f.Role}{string.Concat(slots)}"
-                        + (f.Complete ? "" : " incomplete") + $" anchor {f.Anchor}");
+                        + (f.Complete ? "" : " incomplete") + $" anchor {f.Anchor}" + (f.Call != 0 ? $" call {f.Call}" : ""));
                 }
                 // A row without a decision, such as an aborted one, has none.
                 var numbers = run.Plan().Checks.Select((c, i) => (c, i))
-                    .Where(x => x.c.Kind is "count" or "permits" or "attested").Select(x => x.i + 1).ToList();
+                    .Where(x => x.c.Kind is "count" or "permits" or "reconciled" or "attested").Select(x => x.i + 1).ToList();
                 foreach (var (n, d) in numbers.Zip(row.Decisions))
                     Console.WriteLine($"decision check-{n} "
                         + (d.Passed is null ? "unknown" : d.Passed.Value ? "passed" : "failed") + $" {d.Reason}"

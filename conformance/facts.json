@@ -127,7 +127,7 @@
     {"name":"incomplete-hold","run":"broken","edits":[{"path":["results",1,"facts",1,"complete"],"value":false}]},
     {"name":"complete-not-boolean","run":"broken","edits":[{"path":["results",1,"facts",4,"complete"],"value":1}]},
     {"name":"seal-moved-early","run":"broken","edits":[{"path":["results",1,"facts"],"move":[4,3]},{"path":["results",1,"facts",3,"anchor"],"value":10}]},
-    {"name":"second-seal","run":"broken","edits":[{"path":["results",1,"facts",3],"value":{"role":"ledger","subject":0,"value":0,"revision":0,"actor":0,"unit":0,"source":0,"complete":true,"anchor":10}}]},
+    {"name":"second-seal","run":"broken","edits":[{"path":["results",1,"facts",3],"value":{"role":"ledger","subject":0,"value":0,"revision":0,"actor":0,"unit":0,"source":0,"complete":true,"anchor":10,"call":0}}]},
     {"name":"anchor-decreases","run":"broken","edits":[{"path":["results",1,"facts",2,"anchor"],"value":4}]},
     {"name":"anchor-past-events","run":"broken","edits":[{"path":["results",1,"facts",4,"anchor"],"value":12}]},
     {"name":"design-loses-declarations","run":"broken","edits":[{"path":["design","facts"],"remove":true}]},

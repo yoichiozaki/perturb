@@ -4,12 +4,13 @@ roles and slots, and both readers recompute every decision."""
 
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, replace
+from typing import Any
 
 from .model import _PROFILES, SLOTS, Check, Experiment, _fields, integer, label
 
 # Facts an arm can report, and the checks that read them.
 LIMIT = 64
-KINDS = ("count", "permits")
+KINDS = ("count", "permits", "reconciled")
 
 
 @dataclass(frozen=True, slots=True)
@@ -23,6 +24,10 @@ class Fact:
     source: int = 0
     complete: bool = True
     anchor: int = 0
+    # The call whose operation was running when the host reported the fact:
+    # the seq of its call event, or 0 outside any call (#78). The runtime
+    # records it, as it records the anchor.
+    call: int = 0
 
     def _validate(self, validate: Callable[["Fact"], None]) -> None:
         label(self.role)
@@ -30,6 +35,7 @@ class Fact:
             integer(slot, 0, 255)
         integer(self.value, 0, 1_000_000)
         integer(self.anchor, 0, 2048)
+        integer(self.call, 0, 2048)
         if type(self.complete) is not bool:
             raise ValueError("Expected a completeness flag")
         validate(self)
@@ -164,11 +170,42 @@ def _permits(c: Check, facts: Sequence[Fact]) -> Decision:
     return _OK if closed else Decision(None, "open", seal)
 
 
+def _reconciled(c: Check, facts: Sequence[Fact], events: Sequence[Any]) -> Decision:
+    """Whether the facts of ``c.role`` and the commits of ``c.operation`` match
+    one to one by call (#78). A fact that names no call, another operation's
+    call or a call that committed nothing fails at once, since more facts
+    cannot undo it. A commit without a fact fails once the history is
+    complete. An unknown effect of the operation, or an open history, leaves
+    the decision unknown."""
+    closed, seal = _closure(c, facts)
+    committed: set[int] = set()
+    unknown: set[int] = set()
+    for e in events:
+        if e.kind in ("commit", "unknown") and e.name == c.operation:
+            (committed if e.kind == "commit" else unknown).add(e.call)
+    named: set[int] = set()
+    for index, f in enumerate(facts, 1):
+        if f.role != c.role:
+            continue
+        if not f.call:
+            return Decision(False, "unobserved", index)
+        if events[f.call - 1].name != c.operation:
+            return Decision(False, "foreign", index)
+        if f.call not in committed and f.call not in unknown:
+            return Decision(False, "uncommitted", index)
+        named.add(f.call)
+    if closed and committed - named:
+        return Decision(False, "unposted", seal)
+    if unknown or not closed:
+        return Decision(None, "open", seal)
+    return _OK
+
+
 def decide(
     plan: Experiment,
     facts: Sequence[Fact],
     control: Sequence[Fact] | None = None,
-    events: Sequence[object] = (),
+    events: Sequence[Any] = (),
 ) -> tuple[Decision, ...]:
     """One decision for each fact check, in check order. A profile's SDK
     evaluator decides its attested checks from the arm's facts, the facts of
@@ -176,16 +213,21 @@ def decide(
     it refuses facts that its operations do not bind (ADR 0028)."""
     if plan.profile is not None:
         spec = _PROFILES[plan.profile.name]
+        # The evaluators bind facts by anchor, as in v2, which names no calls.
         return tuple(
             spec.decide(
                 plan.profile.case,
-                tuple(facts),
-                None if control is None else tuple(control),
+                tuple(replace(f, call=0) for f in facts),
+                None if control is None else tuple(replace(f, call=0) for f in control),
                 tuple(events),
             )
         )
     return tuple(
-        _count(c, facts) if c.kind == "count" else _permits(c, facts)
+        _count(c, facts)
+        if c.kind == "count"
+        else _permits(c, facts)
+        if c.kind == "permits"
+        else _reconciled(c, facts, events)
         for c in plan.checks
         if c.kind in KINDS
     )
@@ -202,6 +244,7 @@ def fact_document(fact: Fact) -> dict[str, object]:
         "source": fact.source,
         "complete": fact.complete,
         "anchor": fact.anchor,
+        "call": fact.call,
     }
 
 
@@ -216,19 +259,22 @@ def decision_document(decision: Decision) -> dict[str, object]:
 
 def read_facts(plan: Experiment, raw: object, events: int) -> tuple[Fact, ...]:
     """The facts of a recorded row, admitted as the runtime admits them, with
-    anchors that never decrease and never pass the row's ``events``."""
+    anchors that never decrease and never pass the row's ``events``, and calls
+    at or before their anchors. Which call could run at an anchor is the
+    replay's to check."""
     if not isinstance(raw, list) or len(raw) > LIMIT:
         raise ValueError(f"A row holds at most {LIMIT} facts")
     facts: list[Fact] = []
     anchor = 0
     for item in raw:
         obj = _fields(
-            item, "role subject value revision actor unit source complete anchor"
+            item, "role subject value revision actor unit source complete anchor call"
         )
         complete = obj["complete"]
         if type(complete) is not bool:
             raise ValueError("A fact states whether it is complete")
         anchor = integer(obj["anchor"], anchor, events)
+        call = integer(obj["call"], 0, anchor)
         fact = Fact(
             label(obj["role"]),
             integer(obj["subject"], 0, 255),
@@ -240,7 +286,7 @@ def read_facts(plan: Experiment, raw: object, events: int) -> tuple[Fact, ...]:
             complete,
         )
         admit(plan, facts, fact)
-        facts.append(replace(fact, anchor=anchor))
+        facts.append(replace(fact, anchor=anchor, call=call))
     return tuple(facts)
 
 

@@ -631,6 +631,8 @@ function obligation(c: Check, number: number, row: Trial, design: Experiment): s
     for (const [name, limit] of [["min", c.min], ["max", c.max]] as const) {
       if (limit !== null) rule += ` ${name} ${limit}`;
     }
+  } else if (c.kind === "reconciled") {
+    rule = `reconciled ${c.role} with ${c.operation}`;
   } else {
     rule = `permits ${(c.consume ?? []).join(", ")} by ${(c.grant ?? []).join(", ")}`;
     if (c.revoke?.length) rule += `, revoked by ${c.revoke.join(", ")}`;

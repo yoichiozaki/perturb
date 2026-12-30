@@ -199,6 +199,7 @@ ORACLE = "|".join(
         "PrivacyTests",
         "HostTests",
         "BudgetTests",
+        "ReconciledTests",
     )
 )
 
@@ -660,7 +661,7 @@ def check():
             "bounds[0] <= value <= bounds[1] if bounds else value == 0",
             "True",
         ),
-        ("engine.py", "replace(fact, anchor=len(self._events))", "fact"),
+        ("engine.py", "                anchor=len(self._events),\n", ""),
         ("engine.py", "reported if decisive else ()", "reported"),
         ("reporting.py", "if terminal and facts:", "if False:"),
         ("reporting.py", "if decisions != expected:", "if False:"),
@@ -1244,6 +1245,150 @@ def check():
             "    while not fixed or tries < 3:\n",
             "    while tries < 3:\n",
         ),
+        # Reconciled facts (#78): the runtime names the running call in each
+        # fact, only while its operation runs; readers bound the call by the
+        # anchor and require a call that could still run there; the
+        # reconciled check ties the facts of a role to the commits of a write.
+        (
+            "engine.py",
+            "or fact.anchor != 0 or fact.call != 0:",
+            "or fact.anchor != 0:",
+        ),
+        ("engine.py", "call=call if call in self._running else 0,", "call=call,"),
+        ("engine.py", "        self._running.add(call)\n", ""),
+        ("engine.py", "            self._running.discard(call)\n", ""),
+        ("evidence.py", "                or fact.call != 0\n", ""),
+        (
+            "obligations.py",
+            "tuple(replace(f, call=0) for f in facts),",
+            "tuple(facts),",
+        ),
+        (
+            "semantics.py",
+            '"fact": {k: v for k, v in asdict(f).items() if k != "call"},',
+            '"fact": asdict(f),',
+        ),
+        (
+            "obligations.py",
+            'KINDS = ("count", "permits", "reconciled")',
+            'KINDS = ("count", "permits")',
+        ),
+        ("obligations.py", '        "call": fact.call,\n', ""),
+        (
+            "obligations.py",
+            'call = integer(obj["call"], 0, anchor)',
+            'call = integer(obj["call"], 0, 2048)',
+        ),
+        (
+            "obligations.py",
+            'if e.kind in ("commit", "unknown") and e.name == c.operation:',
+            'if e.kind in ("commit", "unknown"):',
+        ),
+        (
+            "obligations.py",
+            '(committed if e.kind == "commit" else unknown).add(e.call)',
+            "committed.add(e.call)",
+        ),
+        (
+            "obligations.py",
+            "            continue\n        if not f.call:\n",
+            "            pass\n        if not f.call:\n",
+        ),
+        (
+            "obligations.py",
+            '            return Decision(False, "unobserved", index)\n',
+            "            continue\n",
+        ),
+        (
+            "obligations.py",
+            "if events[f.call - 1].name != c.operation:",
+            "if False:",
+        ),
+        (
+            "obligations.py",
+            "if f.call not in committed and f.call not in unknown:",
+            "if False:",
+        ),
+        ("obligations.py", "if closed and committed - named:", "if False:"),
+        (
+            "obligations.py",
+            'return Decision(False, "unposted", seal)',
+            'return Decision(False, "unposted", 0)',
+        ),
+        ("obligations.py", "    if unknown or not closed:", "    if not closed:"),
+        (
+            "model.py",
+            'if self.kind in ("count", "reconciled"):',
+            'if self.kind == "count":',
+        ),
+        (
+            "model.py",
+            'd = _fields(item, "kind role operation", "closed")',
+            'd = _fields(item, "kind role operation", "closed arm max")',
+        ),
+        (
+            "model.py",
+            'str(c.operation) for c in checks if c.kind in ("committed", "reconciled")',
+            'str(c.operation) for c in checks if c.kind == "committed"',
+        ),
+        (
+            "model.py",
+            '                c.kind in ("committed", "reconciled")\n',
+            '                c.kind == "committed"\n',
+        ),
+        ("reporting.py", "            running.add(event.seq)\n", ""),
+        (
+            "reporting.py",
+            "            before = 0\n            leave()\n            end(event)\n",
+            "            before = 0\n            leave()\n",
+        ),
+        (
+            "reporting.py",
+            "            end(event)\n            eligible.discard(event.call)\n",
+            "            eligible.discard(event.call)\n",
+        ),
+        (
+            "reporting.py",
+            "if c == event.call or (c != event.seq and c not in deferred):",
+            "if c == event.call or c != event.seq:",
+        ),
+        (
+            "reporting.py",
+            "if c == event.call or (c != event.seq and c not in deferred):",
+            "if c == event.call:",
+        ),
+        (
+            "reporting.py",
+            "            fact.call not in calls or fact.anchor >= ends.get(fact.call, 2049)\n",
+            "            fact.anchor >= ends.get(fact.call, 2049)\n",
+        ),
+        (
+            "reporting.py",
+            "fact.anchor >= ends.get(fact.call, 2049)",
+            "fact.anchor > ends.get(fact.call, 2049)",
+        ),
+        (
+            "reporting.py",
+            'rule = f"reconciled {c.role} with {c.operation}"',
+            'rule = f"reconciled {c.role}"',
+        ),
+        (
+            "cli.py",
+            '                            *(("call", f.call) if f.call else ()),\n',
+            "",
+        ),
+        (
+            "scenarios.py",
+            "        for _ in range(2 if fixed else 1):\n            try:\n"
+            '                await s.write("issue_refund", refund)',
+            "        for _ in range(2):\n            try:\n"
+            '                await s.write("issue_refund", refund)',
+        ),
+        (
+            "scenarios.py",
+            "        if key is not None and key in ledger:",
+            "        if False:",
+        ),
         # A failure that lasts contains the fail the earlier search listed at
         # its ordinal after the same faults (#76).
         ("reporting.py", "held = covered(c)", "held = key"),
@@ -1612,7 +1757,7 @@ def check():
         ),
         (
             "model.py",
-            ' | {\n            str(c.operation) for c in checks if c.kind == "committed"\n        }',
+            ' | {\n            str(c.operation) for c in checks if c.kind in ("committed", "reconciled")\n        }',
             "",
         ),
         (
@@ -1887,6 +2032,7 @@ def check():
             "privacy",
             "host",
             "budgets",
+            "reconciled",
         )
     ]
 
@@ -3089,6 +3235,149 @@ def check_dotnet():
             "while (!answered && (!bounded || tries < 3))",
             "while (!answered && (bounded && false || tries < 3))",
         ),
+        # Reconciled facts (#78): the runtime names the running call in each fact, only while its operation runs;
+        # readers bound the call by the anchor and require a call that could still run there; the reconciled check
+        # ties the facts of a role to the commits of a write.
+        (
+            "Trial.cs",
+            "if (fact is not { Anchor: 0, Call: 0 }) throw",
+            "if (fact is not { Anchor: 0 }) throw",
+        ),
+        (
+            "Trial.cs",
+            "Call = runningCalls.Contains(call) ? call : 0 }",
+            "Call = call }",
+        ),
+        ("Trial.cs", "                lock (events) runningCalls.Add(attempt);\n", ""),
+        (
+            "Trial.cs",
+            "                lock (events) runningCalls.Remove(admitted);\n",
+            "",
+        ),
+        (
+            "Evidence.cs",
+            "fact is not { Anchor: 0, Call: 0 } || items.Count >= 64",
+            "fact is not { Anchor: 0 } || items.Count >= 64",
+        ),
+        ("Obligations.cs", "[.. facts.Select(f => f with { Call = 0 })]", "[.. facts]"),
+        (
+            "Obligations.cs",
+            'check.Kind is "count" or "permits" or "reconciled";',
+            'check.Kind is "count" or "permits";',
+        ),
+        ("Obligations.cs", '        "reconciled" => [check.Role!],\n', ""),
+        (
+            "Obligations.cs",
+            'int call = Experiment.Integer(Field(item, "call"), "call", 0, anchor);',
+            'int call = Experiment.Integer(Field(item, "call"), "call", 0, 2048);',
+        ),
+        (
+            "Obligations.cs",
+            'if (e.Kind is "commit" or "unknown" && e.Name == check.Operation)',
+            'if (e.Kind is "commit" or "unknown")',
+        ),
+        (
+            "Obligations.cs",
+            '(e.Kind == "commit" ? committed : unknown).Add(e.Call ?? 0);',
+            "committed.Add(e.Call ?? 0);",
+        ),
+        (
+            "Obligations.cs",
+            "if (f.Role != check.Role) continue;\n            if (f.Call == 0)",
+            'if (f.Role == "") continue;\n            if (f.Call == 0)',
+        ),
+        (
+            "Obligations.cs",
+            'if (f.Call == 0) return new(false, "unobserved", index);',
+            "if (f.Call == 0) continue;",
+        ),
+        (
+            "Obligations.cs",
+            "if (f.Call > events.Count || events[f.Call - 1].Name != check.Operation) return",
+            "if (f.Call > events.Count) return",
+        ),
+        (
+            "Obligations.cs",
+            "if (!committed.Contains(f.Call) && !unknown.Contains(f.Call)) return",
+            "if (f.Call < 0) return",
+        ),
+        (
+            "Obligations.cs",
+            "if (closed && !committed.IsSubsetOf(named)) return",
+            "if (closed && committed.Count < 0) return",
+        ),
+        (
+            "Obligations.cs",
+            'return new(false, "unposted", seal);',
+            'return new(false, "unposted", 0);',
+        ),
+        (
+            "Obligations.cs",
+            'if (unknown.Count != 0 || !closed) return new(null, "open", seal);',
+            'if (!closed) return new(null, "open", seal);',
+        ),
+        (
+            "Experiment.cs",
+            'Fields(item, "kind", "role", "operation", "closed");',
+            'Fields(item, "kind", "role", "operation", "closed", "arm", "max");',
+        ),
+        (
+            "Experiment.cs",
+            'Checks.Where(c => c.Kind is "committed" or "reconciled")',
+            'Checks.Where(c => c.Kind is "committed")',
+        ),
+        (
+            "Runner.cs",
+            'is { Kind: "committed" or "reconciled", Operation: { } operation } writing',
+            'is { Kind: "committed", Operation: { } operation } writing',
+        ),
+        ("Run.cs", "                running.Add(e.Seq);\n", ""),
+        (
+            "Run.cs",
+            "                Leave();\n                End(e);\n                running.Add(e.Seq);\n",
+            "                Leave();\n                running.Add(e.Seq);\n",
+        ),
+        (
+            "Run.cs",
+            "                End(e);\n                eligible.Remove(target);\n",
+            "                eligible.Remove(target);\n",
+        ),
+        (
+            "Run.cs",
+            "if (c == e.Call || (c != e.Seq && !deferred.Contains(c)))",
+            "if (c == e.Call || c != e.Seq)",
+        ),
+        (
+            "Run.cs",
+            "if (c == e.Call || (c != e.Seq && !deferred.Contains(c)))",
+            "if (c == e.Call)",
+        ),
+        (
+            "Run.cs",
+            "if (f.Call != 0 && (!calls.ContainsKey(f.Call) || f.Anchor >= ",
+            "if (f.Call != 0 && (f.Anchor >= ",
+        ),
+        (
+            "Run.cs",
+            "f.Anchor >= stopped.GetValueOrDefault(f.Call, 2049)",
+            "f.Anchor > stopped.GetValueOrDefault(f.Call, 2049)",
+        ),
+        (
+            "Reports.cs",
+            '? $"reconciled {c.Role} with {c.Operation}"',
+            '? $"reconciled {c.Role}"',
+        ),
+        ("Exploration.cs", '                w.WriteNumber("call", f.Call);\n', ""),
+        (
+            "Additional.cs",
+            "i < (idempotent ? 2 : 1) && !refunded;",
+            "i < 2 && !refunded;",
+        ),
+        (
+            "Additional.cs",
+            "if (key is not null && ledger.Contains(key)) return false;",
+            'if (key == "none" && ledger.Contains(key)) return false;',
+        ),
         # A v3alpha1 search places the definition's outage from each call into its domain and a fail or timeout
         # with a limit above 1 as a failure that lasts from each call of its operation, only from a call every arm
         # made at the same ordinal; that failure contains the fail at its call. A treatment counts once per rule in
@@ -3386,8 +3675,8 @@ def check_dotnet():
         ),
         (
             "Trial.cs",
-            "observed.Add(fact with { Anchor = anchor });",
-            "observed.Add(fact);",
+            "observed.Add(fact with { Anchor = anchor, Call =",
+            "observed.Add(fact with { Anchor = 0, Call =",
         ),
         (
             "Runner.cs",
@@ -4671,7 +4960,7 @@ def check_dotnet():
         ),
         (
             "Experiment.cs",
-            '\n                    .Concat(Checks.Where(c => c.Kind == "committed").Select(c => c.Operation!))',
+            '\n                    .Concat(Checks.Where(c => c.Kind is "committed" or "reconciled").Select(c => c.Operation!))',
             "",
         ),
         (
@@ -5044,6 +5333,12 @@ def check_dotnet():
                 "experiments/explore/grounded-archived.json",
                 "experiments/compare/canary.json",
                 "experiments/compare/canary-rollout.json",
+                "conformance/budgets.json",
+                "experiments/budget/search-down.json",
+                "experiments/budget/search-down-v1.json",
+                "conformance/reconciled.json",
+                "experiments/attempts/other-tool.json",
+                "experiments/attempts/other-tool-v1.json",
             ):
                 (root / resource).parent.mkdir(parents=True, exist_ok=True)
                 shutil.copyfile(ROOT / resource, root / resource)
@@ -5272,8 +5567,8 @@ TYPESCRIPT = [
     ),
     (
         "engine.ts",
-        "fact.anchored(this.events.length)",
-        "fact.anchored(0)",
+        "fact.anchored(this.events.length, ",
+        "fact.anchored(0, ",
     ),
     (
         "reader.ts",
@@ -5895,6 +6190,160 @@ TYPESCRIPT = [
         "targets.ts",
         "  while (!answered && (!fixed || tries < 3)) {",
         "  while (!answered && (fixed === fixed && tries < 3)) {",
+    ),
+    # Reconciled facts (#78): the runtime names the running call in each fact,
+    # only while its operation runs; readers bound the call by the anchor and
+    # require a call that could still run there; the reconciled check ties the
+    # facts of a role to the commits of a write.
+    (
+        "engine.ts",
+        "fact.anchor !== 0 || fact.call !== 0) {",
+        "fact.anchor !== 0) {",
+    ),
+    ("engine.ts", "this.running.has(call) ? call : 0", "call"),
+    ("engine.ts", "      this.running.add(call);\n", ""),
+    ("engine.ts", "        this.running.delete(call);\n", ""),
+    (
+        "envelope.ts",
+        "fact.anchor !== 0 || fact.call !== 0 || this.items.length",
+        "fact.anchor !== 0 || this.items.length",
+    ),
+    (
+        "envelope.ts",
+        "const { call: _, ...fact } = f.document();",
+        "const { ...fact } = f.document();",
+    ),
+    (
+        "obligations.ts",
+        "fs.map((f) => f.anchored(f.anchor, 0))",
+        "fs.map((f) => f.anchored(f.anchor))",
+    ),
+    (
+        "obligations.ts",
+        'new Set(["count", "permits", "reconciled"])',
+        'new Set(["count", "permits"])',
+    ),
+    (
+        "obligations.ts",
+        "      anchor: this.anchor,\n      call: this.call,\n",
+        "      anchor: this.anchor,\n",
+    ),
+    (
+        "obligations.ts",
+        'const call = integer(obj["call"], 0, anchor);',
+        'const call = integer(obj["call"], 0, 2048);',
+    ),
+    (
+        "obligations.ts",
+        'if ((e.kind === "commit" || e.kind === "unknown") && e.name === c.operation) {',
+        'if (e.kind === "commit" || e.kind === "unknown") {',
+    ),
+    (
+        "obligations.ts",
+        '(e.kind === "commit" ? committed : unknown).add(e.call);',
+        "committed.add(e.call);",
+    ),
+    (
+        "obligations.ts",
+        "    if (f.role !== c.role) continue;\n    if (!f.call)",
+        '    if (f.role === "") continue;\n    if (!f.call)',
+    ),
+    (
+        "obligations.ts",
+        'if (!f.call) return new Decision(false, "unobserved", index);',
+        "if (!f.call) continue;",
+    ),
+    (
+        "obligations.ts",
+        "if (effects[f.call - 1]?.name !== c.operation) return",
+        "if (effects[f.call - 1]?.name === undefined) return",
+    ),
+    (
+        "obligations.ts",
+        "if (!committed.has(f.call) && !unknown.has(f.call)) {",
+        "if (f.call < 0) {",
+    ),
+    (
+        "obligations.ts",
+        "if (closed && [...committed].some((call) => !named.has(call))) {",
+        "if (closed && [...committed].some((call) => call < 0)) {",
+    ),
+    (
+        "obligations.ts",
+        'return new Decision(false, "unposted", seal);',
+        'return new Decision(false, "unposted", 0);',
+    ),
+    (
+        "obligations.ts",
+        'if (unknown.size > 0 || !closed) return new Decision(null, "open", seal);',
+        'if (!closed) return new Decision(null, "open", seal);',
+    ),
+    (
+        "model.ts",
+        'if (this.kind === "count" || this.kind === "reconciled") return [String(this.role)];',
+        'if (this.kind === "count") return [String(this.role)];',
+    ),
+    (
+        "model.ts",
+        'const d = fields(item, "kind role operation", "closed");',
+        'const d = fields(item, "kind role operation", "closed arm max");',
+    ),
+    (
+        "model.ts",
+        '.filter((c) => c.kind === "committed" || c.kind === "reconciled")',
+        '.filter((c) => c.kind === "committed")',
+    ),
+    (
+        "model.ts",
+        'if ((c.kind === "committed" || c.kind === "reconciled") && operations.get(',
+        'if (c.kind === "committed" && operations.get(',
+    ),
+    ("reader.ts", "      running.add(event.seq);\n", ""),
+    (
+        "reader.ts",
+        "      leave();\n      end(event);\n      running.add(event.seq);\n",
+        "      leave();\n      running.add(event.seq);\n",
+    ),
+    (
+        "reader.ts",
+        "      end(event);\n      eligible.delete(event.call);\n",
+        "      eligible.delete(event.call);\n",
+    ),
+    (
+        "reader.ts",
+        "if (c === event.call || (c !== event.seq && !deferred.has(c))) {",
+        "if (c === event.call || c !== event.seq) {",
+    ),
+    (
+        "reader.ts",
+        "if (c === event.call || (c !== event.seq && !deferred.has(c))) {",
+        "if (c === event.call) {",
+    ),
+    (
+        "reader.ts",
+        "if (fact.call && (!calls.has(fact.call) || fact.anchor >= ",
+        "if (fact.call && (fact.anchor >= ",
+    ),
+    (
+        "reader.ts",
+        "fact.anchor >= (stops.get(fact.call) ?? 2049)",
+        "fact.anchor > (stops.get(fact.call) ?? 2049)",
+    ),
+    (
+        "report.ts",
+        "rule = `reconciled ${c.role} with ${c.operation}`;",
+        "rule = `reconciled ${c.role}`;",
+    ),
+    ("cli.ts", '        ...(f.call ? ["call", f.call] : []),\n', ""),
+    (
+        "targets.ts",
+        "n < (fixed ? 2 : 1) && !refunded;",
+        "n < 2 && !refunded;",
+    ),
+    (
+        "targets.ts",
+        "if (key !== null && ledger.includes(key)) return false;",
+        'if (key === "none" && ledger.includes(key)) return false;',
     ),
     # Where each effect can act, each value its own fault set, what holds at a
     # site in every arm, the supersets a finding skips, and what a search
@@ -7617,8 +8066,8 @@ TYPESCRIPT = [
     ("envelope.ts", "    this.arm.guard();\n    try {", "    try {"),
     (
         "envelope.ts",
-        "fact.anchor !== 0 || this.items.length >= 64",
-        "this.items.length >= 64",
+        "fact.anchor !== 0 || fact.call !== 0 || this.items.length >= 64",
+        "fact.call !== 0 || this.items.length >= 64",
     ),
     ("envelope.ts", "this.items.length >= 64)", "this.items.length > 64)"),
     ("envelope.ts", "      this.check(fact);\n", "      void this.check;\n"),
@@ -8152,7 +8601,9 @@ TYPESCRIPT = [
     ),
     (
         "model.ts",
-        '      ...checks.filter((c) => c.kind === "committed").map((c) => c.operation as string),\n',
+        "      ...checks\n"
+        '        .filter((c) => c.kind === "committed" || c.kind === "reconciled")\n'
+        "        .map((c) => c.operation as string),\n",
         "",
     ),
     (
@@ -8268,7 +8719,7 @@ TYPESCRIPT = [
     ),
     (
         "../../python/perturb/explore.html",
-        'const decidedKinds = ["count", "permits", "attested"];',
+        'const decidedKinds = ["count", "permits", "reconciled", "attested"];',
         'const decidedKinds = ["count", "permits"];',
     ),
     (
@@ -8339,10 +8790,10 @@ TYPESCRIPT = [
     ),
     (
         "engine.ts",
-        "return replacement(f.value);\n            } catch (error) {\n"
-        "              this.fail(error, false);",
-        "return replacement(f.value);\n            } catch (error) {\n"
-        "              this.fail(error);",
+        "return replacement(f.value);\n              } catch (error) {\n"
+        "                this.fail(error, false);",
+        "return replacement(f.value);\n              } catch (error) {\n"
+        "                this.fail(error);",
     ),
     (
         "engine.ts",
@@ -8444,7 +8895,7 @@ def check_typescript():
     # rest, the command-line suite's 8 s of one core above all. A mutation they
     # miss still meets every suite, so the order costs time, never a verdict.
     first = {
-        "cli.ts": ("arguments", "cli", "claims"),
+        "cli.ts": ("arguments", "cli", "claims", "reconciled"),
         "engine.ts": (
             "engine",
             "vectors",
@@ -8452,19 +8903,41 @@ def check_typescript():
             "outage",
             "privacy",
             "budgets",
+            "reconciled",
         ),
-        "envelope.ts": ("envelope",),
+        "envelope.ts": ("envelope", "reconciled"),
         "exploration.ts": ("explore", "compare-search", "budgets"),
-        "model.ts": ("definitions", "outage", "vectors", "privacy", "budgets"),
-        "obligations.ts": ("facts", "profiles"),
-        "reader.ts": ("vectors", "explore", "outage", "profiles", "budgets"),
-        "report.ts": ("statistics", "targets", "explore", "claims", "budgets"),
+        "model.ts": (
+            "definitions",
+            "outage",
+            "vectors",
+            "privacy",
+            "budgets",
+            "reconciled",
+        ),
+        "obligations.ts": ("facts", "profiles", "reconciled"),
+        "reader.ts": (
+            "vectors",
+            "explore",
+            "outage",
+            "profiles",
+            "budgets",
+            "reconciled",
+        ),
+        "report.ts": (
+            "statistics",
+            "targets",
+            "explore",
+            "claims",
+            "budgets",
+            "reconciled",
+        ),
         "semantic_authority.ts": ("envelope",),
         "semantic_policy.ts": ("envelope",),
         "semantic_proposal.ts": ("profiles",),
         "semantics.ts": ("profiles", "facts"),
         "sim.ts": ("sim",),
-        "targets.ts": ("targets", "budgets"),
+        "targets.ts": ("targets", "budgets", "reconciled"),
         # The helpers the wire adapters share (ADR 0051).
         "wire.ts": ("mcp", "a2a", "fetch"),
     }

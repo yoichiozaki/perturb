@@ -308,6 +308,8 @@ class Check:
     reference: str | None = None
     # A committed check (v3alpha1): the write whose commits the metric names. A
     # calls check (v3alpha1, #77): the operation whose calls it bounds by max.
+    # A reconciled check (v3alpha1, #78): the write whose commits the facts of
+    # ``role`` must match.
     operation: str | None = None
     # Fact checks (v3alpha1, ADR 0026). count: how many facts of ``role`` an
     # arm has, from ``min`` to ``max`` in total, or at most ``max`` for each
@@ -336,7 +338,7 @@ class Check:
     @property
     def roles(self) -> tuple[str, ...]:
         """The fact roles a fact check reads, apart from its seal."""
-        if self.kind == "count":
+        if self.kind in ("count", "reconciled"):
             return (str(self.role),)
         if self.kind == "permits":
             return (*(self.grant or ()), *(self.consume or ()), *(self.revoke or ()))
@@ -357,6 +359,14 @@ class Check:
                 operation=label(d["operation"]),
                 max=integer(d["max"], 0, 256),
                 agent=_opt(d, "agent"),
+            )
+        if kind == "reconciled":
+            d = _fields(item, "kind role operation", "closed")
+            return cls(
+                kind,
+                operation=label(d["operation"]),
+                role=label(d["role"]),
+                closed=_opt(d, "closed"),
             )
         if kind == "count":
             d = _fields(item, "kind role", "min max per closed")
@@ -448,8 +458,8 @@ class Check:
             + (
                 ""
                 if legacy
-                else ", agrees, changed, evaluator, committed, calls, count, permits "
-                "or attested"
+                else ", agrees, changed, evaluator, committed, calls, count, permits, "
+                "reconciled or attested"
             )
         )
 
@@ -795,7 +805,8 @@ class Experiment:
                 "an arm that the call cap stopped after it broke one"
             )
         if obj["apiVersion"] != V3 and (
-            "facts" in obj or any(c.kind in ("count", "permits") for c in checks)
+            "facts" in obj
+            or any(c.kind in ("count", "permits", "reconciled") for c in checks)
         ):
             raise ValueError(
                 f"Facts and fact checks need apiVersion {V3}: earlier records "
@@ -817,15 +828,15 @@ class Experiment:
                 )
         domains = _bind_domains(obj, faults)
         # Before any host binds operations: replace needs a read, and
-        # response_loss and a committed check a write.
+        # response_loss and a committed or reconciled check a write.
         writes = {f.operation for f in faults if f.kind == "response_loss"} | {
-            str(c.operation) for c in checks if c.kind == "committed"
+            str(c.operation) for c in checks if c.kind in ("committed", "reconciled")
         }
         conflict = sorted({f.operation for f in faults if f.kind == "replace"} & writes)
         if conflict:
             raise ValueError(
                 f"Operation {conflict[0]!r} cannot be both a read (replace) and a "
-                "write (response_loss or committed)"
+                "write (response_loss, committed or reconciled)"
             )
         return cls(
             label(obj["name"]),
@@ -1019,9 +1030,12 @@ class Experiment:
                     f"Check {n} uses evaluator {c.name!r}; register it with the SDK "
                     "(the CLIs cannot run evaluators)"
                 )
-            if c.kind == "committed" and operations.get(str(c.operation)) != "write":
+            if (
+                c.kind in ("committed", "reconciled")
+                and operations.get(str(c.operation)) != "write"
+            ):
                 raise ValueError(
-                    f"Check {n}: committed names {c.operation!r}, which must be a "
+                    f"Check {n}: {c.kind} names {c.operation!r}, which must be a "
                     "registered write"
                 )
             if c.kind == "calls" and c.operation not in operations:

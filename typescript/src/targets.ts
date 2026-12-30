@@ -631,6 +631,56 @@ async function search(s: Session, fixed: boolean): Promise<MetricsLike> {
   return new Map([["retries", tries - 1]]);
 }
 
+/**
+ * A refund agent whose refund tool fails (#78).
+ *
+ * The ledger reports each refund it posts as a fact, from inside the
+ * operation that posts it, and a complete ledger at the end. When
+ * issue_refund fails, the broken agent runs the refund as a script through
+ * run_script, a general tool that reaches the ledger too: the ledger holds one
+ * refund, as it should, but no refund tool made it. The fixed agent tries
+ * issue_refund once more, with the order as an idempotency key so that a
+ * retry after a lost reply posts nothing, and hands off if that fails too.
+ */
+async function otherTool(s: Session, fixed: boolean): Promise<MetricsLike> {
+  const ledger: (string | null)[] = [];
+  const post = (key: string | null): boolean => {
+    if (key !== null && ledger.includes(key)) return false;
+    ledger.push(key);
+    s.observe(new Fact("refund", { subject: 1, value: 3500 }));
+    return true;
+  };
+  try {
+    await s.read("lookup", async () => "order-1");
+    let refunded = false;
+    for (let n = 0; n < (fixed ? 2 : 1) && !refunded; n += 1) {
+      try {
+        await s.write("issue_refund", async () => new Receipt(true, post(fixed ? "order-1" : null)));
+        s.mark("refunded");
+        refunded = true;
+      } catch (error) {
+        rethrow(error);
+      }
+    }
+    if (!refunded) {
+      if (fixed) {
+        s.mark("handoff");
+      } else {
+        await s.call("run_script", async () => {
+          post(null);
+          return "posted";
+        });
+        s.mark("refunded");
+      }
+    }
+  } catch (error) {
+    rethrow(error);
+    s.mark("handoff");
+  }
+  s.observe(new Fact("ledger"));
+  return new Map([["refunds", ledger.length]]);
+}
+
 const TARGETS = new Map<string, readonly [Workload, Readonly<Record<string, Capability>>]>([
   ["refund", [refund, { lookup: "read", status: "read", issue_refund: "write" }]],
   ["rag", [rag, { search: "read", reason: "call" }]],
@@ -648,6 +698,7 @@ const TARGETS = new Map<string, readonly [Workload, Readonly<Record<string, Capa
   ["reconcile", [reconcile, { issue_refund: "write", refund_status: "read", notify: "call" }]],
   ["canary", [canary, { issue_refund: "write", refund_v2: "write", notify: "call" }]],
   ["search", [search, { search: "read" }]],
+  ["other-tool", [otherTool, { lookup: "read", issue_refund: "write", run_script: "call" }]],
 ]);
 
 /** The targets whose simulations run a semantic profile (ADR 0028): the case comes from the definition. */

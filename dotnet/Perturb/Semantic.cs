@@ -264,7 +264,15 @@ public sealed class SemanticRun
     public string Verdict { get; }
     public int ExitCode => Verdict switch { "passed" => 0, "violation" => 1, _ => 3 };
 
-    internal sealed record Entry(int Slot, Fact Fact);
+    // A v2 record names no calls (#78): its facts keep their nine fields.
+    internal sealed record Observation(string Role, int Subject, int Value, int Revision, int Actor, int Unit,
+        int Source, bool Complete, int Anchor)
+    {
+        internal static Observation Of(Fact f) =>
+            new(f.Role, f.Subject, f.Value, f.Revision, f.Actor, f.Unit, f.Source, f.Complete, f.Anchor);
+        internal Fact ToFact() => new(Role, Subject, Value, Revision, Actor, Unit, Source, Complete, Anchor);
+    }
+    internal sealed record Entry(int Slot, Observation Fact);
     internal sealed record Row(int Trial, string Arm, string Outcome, IReadOnlyList<string> Issues,
         IReadOnlyList<TraceEvent> Events, Entry[] Facts, IReadOnlyList<Decision> Decisions);
     internal sealed record Document(string ApiVersion, SemanticPlan Design, string Variant, Row[] Results, string Verdict);
@@ -305,7 +313,7 @@ public sealed class SemanticRun
 
     public string ToJson() => JsonSerializer.Serialize(new Document(Semantic.Version, Design, Variant,
         Results.Select((r, i) => new Row(r.Trial, r.Arm, r.Outcome, r.Issues, r.Events,
-            Facts[i].Select((f, j) => new Entry(Slot(r, j), f)).ToArray(), Decisions[i])).ToArray(), Verdict),
+            Facts[i].Select((f, j) => new Entry(Slot(r, j), Observation.Of(f))).ToArray(), Decisions[i])).ToArray(), Verdict),
         Semantic.Json.Contract<Document>());
 
     public static SemanticRun Parse(ReadOnlySpan<byte> data)
@@ -322,7 +330,7 @@ public sealed class SemanticRun
         var run = Run.FromRecord(new Run.Record(Experiment.Version, compiled.Name, compiled.Target, doc.Variant, rows,
             compiled.Definition(), JsonElement.Parse("{}"), JsonSerializer.SerializeToElement(doc.Verdict, Semantic.Json.Contract<string>())));
         var tapes = doc.Results.Select((row, i) => (IReadOnlyList<Fact>)Array.AsReadOnly(row.Facts.Select((entry, j) =>
-            entry != null && entry.Slot == Slot(run.Results[i], j) ? entry.Fact :
+            entry is { Fact: not null } && entry.Slot == Slot(run.Results[i], j) ? entry.Fact.ToFact() :
                 throw new FormatException("An observation belongs to another slot.")).ToArray())).ToArray();
         var verified = new SemanticRun(doc.Design, run, tapes);
         for (int i = 0; i < doc.Results.Length; i++)

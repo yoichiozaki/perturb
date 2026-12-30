@@ -432,6 +432,16 @@ A `perturb.dev/v3alpha1` definition may state a `calls` check, and a `v3alpha1` 
 - **Built-in targets.** The registry gains `search`.
 - **API.** Python `Check` gains `agent` as its last field and C# `Check` the init property `Agent`; TypeScript `Check` gains `agent` and `FactCheckFields` an optional `agent`. The Python `Harness` gains `limit(operation, *, at_most)` and `limits`, and the C# `Harness` gains `Limit(operation, atMost)`.
 
+### Reconciled facts (unreleased)
+
+A `perturb.dev/v3alpha1` fact names the call that reported it, and a definition may state a `reconciled` check ([ADR 0063](adr/0063-reconciled-facts.md), [#78](https://github.com/yoichiozaki/perturb/issues/78)). `v1` definitions and records and `v2` semantic records do not change.
+
+- **Records.** Every fact in a `v3alpha1` row or search gains `call`, last, which `spec/run.schema.json` requires. A fact reported inside an operation now names its call, so records with such facts differ byte for byte. A `v3alpha1` record or search with facts written before this change has no `call` and is refused; run or explore again. The readers' pre-decode allowance grows by one value per fact. `replay` adds `call C` to a fact reported inside an operation.
+- **Definitions.** The check kind `reconciled` is new. A `v1` or `v1alpha1` definition with it is refused, as is one whose operation the host did not register as a write. A `replace` rule on its operation is refused when the definition is parsed, and that refusal now reads `Operation 'x' cannot be both a read (replace) and a write (response_loss, committed or reconciled)`. The error lists of unknown check kinds name `reconciled`.
+- **Hosts.** A host fact that states a call is a host defect, like one that states an anchor; the refusal now reads `Report a Fact without an anchor or a call`. A semantic profile's evaluator receives the facts without calls, so its decisions do not change.
+- **Built-in targets.** The registry gains `other-tool`.
+- **API.** `Fact` gains `call`: the last field in Python, the last positional parameter `int Call = 0` in C#, so code that deconstructs a `Fact` must take one more value, and a property in TypeScript, whose `FactSlots` gains an optional `call`.
+
 ## Migrating from 0.1.0
 
 1. Old definitions run unchanged. A `v1alpha1` definition executes under v1 with the default 300,000 ms deadline and produces a v1 record. `perturb validate` marks it as legacy.
