@@ -4,6 +4,7 @@ import asyncio
 import copy
 import json
 import time
+from dataclasses import replace
 from functools import cache
 from pathlib import Path
 
@@ -589,24 +590,27 @@ def test_stop_and_deadline_end_an_arm_inside_an_outage(tmp_path):
         assert read_record(path) == result
 
 
-def test_exploration_places_no_outage(tmp_path):
+def test_a_search_places_the_definitions_outage_from_each_call_into_its_domain(
+    tmp_path,
+):
+    """#76: a search takes the definition's outage down from each call into
+    its domain, with the rule's duration and limit, and places none when the
+    definition names none."""
     plan = Experiment.parse(_definition({}))
-    workload, ops = builtin(plan.target, "fixed")
-    result = asyncio.run(
-        explore(
-            plan,
-            workload,
-            target=plan.target,
-            operations=ops,
-            variant="fixed",
-            depth=1,
-        )
-    )
-    placed = [f for c in result.candidates for f in c.faults]
-    assert placed
-    assert all(f.kind != "outage" for f in placed)
+    result = _explore({})
+    outages = [f for c in result.candidates for f in c.faults if f.kind == "outage"]
+    stated = next(f for f in plan.faults if f.kind == "outage")
+    # The control calls issue_refund and then notify; only the first is in
+    # payments.
+    assert outages == [replace(stated, start=1)]
     report_exploration(result, tmp_path)
     assert read_exploration(tmp_path / "explore.json").design.domains == plan.domains
+    unplaced = _explore(
+        {"faults": [f for f in BASE["faults"] if f["kind"] != "outage"]}
+    )
+    placed = [f for c in unplaced.candidates for f in c.faults]
+    assert placed
+    assert all(f.kind != "outage" for f in placed)
 
 
 def _explore(changes):

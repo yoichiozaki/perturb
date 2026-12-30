@@ -35,7 +35,8 @@ public sealed record LostCall(IReadOnlyList<Fault> Faults, string Operation, str
 /// their exact fault sets (ADR 0039, #53). A later finding whose fault set violated a check before is
 /// <c>Persisting</c> when it breaks no check the earlier finding did not, and <c>New</c> otherwise. One whose set the
 /// earlier search did not run is <c>Masked</c> when the set contains earlier findings (<c>By</c>): the earlier search
-/// skipped it as their superset. It is <c>Unsearched</c> when the earlier search could not cover it: the set has more
+/// skipped it as their superset. A failure that lasts from a call contains the fail at the call the earlier search
+/// listed at that ordinal after the same faults (#76). It is <c>Unsearched</c> when the earlier search could not cover it: the set has more
 /// faults than its depth or a kind it did not register, a budget or a stop ended it, or one of its incomplete
 /// candidates is the set or a part of it. Any other later finding is <c>New</c>. An earlier finding is <c>Fixed</c>
 /// when the later search ran its fault set and passed, and <c>Unresolved</c> when it left it incomplete or ineffective
@@ -83,6 +84,27 @@ public sealed record SearchComparison(string Name, string Target, SearchSide Bef
         var registered = (before.Registered?.Kinds.Keys ?? []).ToHashSet(StringComparer.Ordinal);
         var unregistered = (after.Registered?.Kinds.Keys ?? []).Where(k => !registered.Contains(k))
             .ToHashSet(StringComparer.Ordinal);
+        var numbers = new Dictionary<string, int>(StringComparer.Ordinal);
+        for (int i = 0; i < before.Candidates.Count; i++) numbers.TryAdd(Key(before.Candidates[i].Faults), i + 1);
+        var listed = before.Boundary?.Calls ?? [];
+
+        // The set with the fail each failure that lasts in it contains, where the earlier search listed the call it
+        // starts from.
+        HashSet<string> Covered(Candidate c)
+        {
+            var held = Set(c.Faults);
+            for (int i = 0; i < c.Faults.Count; i++)
+            {
+                var f = c.Faults[i];
+                if (f.Kind == "outage" || f.Invocation is not null) continue;
+                int? after = i == 0 ? 0 : numbers.TryGetValue(Key(c.Faults.Take(i)), out var m) ? m : null;
+                held.UnionWith(Set(listed
+                    .Where(s => s.After == after && s.Operation == f.Operation && s.Agent == f.Agent && s.Ordinal == f.Start)
+                    .Select(s => new Fault(f.Operation, f.Kind, f.Agent, Invocation: s.Invocation))));
+            }
+            return held;
+        }
+
         bool Uncovered(HashSet<string> set, Candidate c) => c.Faults.Count > before.Depth || !before.Complete ||
             c.Faults.Any(f => unregistered.Contains(f.Kind)) || stalledBefore.Any(part => part.IsSubsetOf(set));
 
@@ -168,7 +190,8 @@ public sealed record SearchComparison(string Name, string Target, SearchSide Bef
             var set = Set(c.Faults);
             var first = known.GetValueOrDefault(Key(c.Faults));
             string status = first?.Verdict ?? "not run";
-            List<int> by = first is null ? [.. found.Where(f => f.Set.IsSubsetOf(set)).Select(f => f.Number)] : [];
+            var held = Covered(c);
+            List<int> by = first is null ? [.. found.Where(f => f.Set.IsSubsetOf(held)).Select(f => f.Number)] : [];
             if (by.Count > 0)
             {
                 var broken = found.Where(f => by.Contains(f.Number)).SelectMany(f => Broken(f.Candidate))
@@ -248,7 +271,8 @@ public sealed record SearchComparison(string Name, string Target, SearchSide Bef
         e.Verdict, e.Candidates.Count, e.Candidates.Count(c => c.Verdict == "violation"));
 
     private static HashSet<string> Set(IEnumerable<Fault> faults) => faults
-        .Select(f => $"{f.Operation}\u0000{f.Kind}\u0000{f.Agent}\u0000{f.Invocation}\u0000{f.Ms}\u0000{f.Value}")
+        .Select(f => $"{f.Operation}\u0000{f.Kind}\u0000{f.Agent}\u0000{f.Invocation}\u0000{f.Ms}\u0000{f.Value}" +
+            $"\u0000{f.Start}\u0000{f.Limit}\u0000{f.Domain}\u0000{f.Until}")
         .ToHashSet(StringComparer.Ordinal);
 
     private static string Key(IEnumerable<Fault> faults) => string.Join('\u0001', Set(faults).Order(StringComparer.Ordinal));
@@ -516,17 +540,7 @@ public sealed record SearchComparison(string Name, string Target, SearchSide Bef
     private static void WriteFaults(Utf8JsonWriter w, IEnumerable<Fault> faults)
     {
         w.WriteStartArray("faults");
-        foreach (var f in faults)
-        {
-            w.WriteStartObject();
-            w.WriteString("operation", f.Operation);
-            w.WriteString("kind", f.Kind);
-            w.WriteString("agent", f.Agent);
-            w.WriteNumber("invocation", f.Invocation ?? 0);
-            if (f.Ms is { } ms) w.WriteNumber("ms", ms);
-            if (f.Value is { } value) w.WriteString("value", value);
-            w.WriteEndObject();
-        }
+        foreach (var f in faults) Exploration.WriteFault(w, f);
         w.WriteEndArray();
     }
 
@@ -566,9 +580,7 @@ public sealed record SearchComparison(string Name, string Target, SearchSide Bef
     private static string Place(LostCall call) => $"{call.Operation} #{call.Invocation} by {call.Agent}" +
         (call.Faults.Count > 0 ? $" after {Trigger(call.Faults)}" : "");
 
-    private static string Trigger(IEnumerable<Fault> faults) => string.Join(" then ", faults.Select(f =>
-        $"{f.Kind}{(f.Ms is { } ms ? $" {ms} ms" : f.Value is { } value ? $" {value}" : "")} " +
-        $"on {f.Operation} #{f.Invocation ?? 0} by {f.Agent}"));
+    private static string Trigger(IEnumerable<Fault> faults) => string.Join(" then ", faults.Select(Exploration.Describe));
 
     /// <summary>
     /// The <c>changes.xml</c> JUnit report: one testcase for the later search, one per finding and one per lost call.

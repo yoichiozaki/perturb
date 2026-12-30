@@ -257,6 +257,53 @@ public sealed class BoundaryTests
         }
     }
 
+    // A v1 record may take 96 MiB and a v3alpha1 record 128 MiB, whose densest form has more values per event (#74).
+    // Each is read at its limit and refused one byte over; the v3alpha1 record is read past 96 MiB. Spaces after a
+    // record leave its JSON value unchanged.
+    [Theory]
+    [InlineData("perturb.dev/v1", 96, "Only a perturb.dev/v3alpha1 run may exceed 96 MiB.")]
+    [InlineData("perturb.dev/v3alpha1", 128, "Run exceeds 128 MiB.")]
+    public async Task AReaderTakesARecordUpToItsVersionsLimit(string version, int mebibytes, string refused)
+    {
+        var registry = new ScenarioRegistry();
+        registry.Register("probe", new Dictionary<string, OperationKind> { ["post"] = OperationKind.Write },
+            _ => new Idle());
+        var runner = new Runner(registry);
+        var run = await runner.RunAsync(runner.Parse($$"""
+            {"apiVersion":"{{version}}","name":"probe","target":"probe","trials":1,"seed":0,
+             "hypothesis":"No extra writes.","faults":[{"operation":"post","kind":"response_loss"}],
+             "checks":[{"kind":"max","metric":"count","limit":1}]}
+            """));
+        byte[] record = Encoding.UTF8.GetBytes(run.ToJson());
+        int limit = mebibytes * 1024 * 1024;
+        var padded = new byte[limit + 1];
+        record.CopyTo(padded, 0);
+        padded.AsSpan(record.Length).Fill((byte)' ');
+        Assert.Equal(run, Run.Parse(padded.AsSpan(0, limit)));
+        Assert.Equal(refused, Assert.Throws<FormatException>(() => Run.Parse(padded)).Message);
+    }
+
+    private sealed class Idle : IScenario
+    {
+        public Task<IReadOnlyDictionary<string, int>> ExecuteAsync(Trial trial, CancellationToken cancellationToken) =>
+            Task.FromResult<IReadOnlyDictionary<string, int>>(new Dictionary<string, int> { ["count"] = 0 });
+    }
+
+    [Fact]
+    public async Task AReaderTakesAnExplorationUpTo128MiB()
+    {
+        // An explore.json is v3alpha1, so it may take what a v3alpha1 record may (#74); spaces after it leave its JSON
+        // value unchanged.
+        var full = await Search("full");
+        byte[] document = Encoding.UTF8.GetBytes(full.ToJson());
+        const int limit = 128 * 1024 * 1024;
+        var padded = new byte[limit + 1];
+        document.CopyTo(padded, 0);
+        padded.AsSpan(document.Length).Fill((byte)' ');
+        Assert.Equal(full.ToJson(), Exploration.Parse(padded.AsSpan(0, limit)).ToJson());
+        Assert.Equal("Exploration exceeds 128 MiB.", Assert.Throws<FormatException>(() => Exploration.Parse(padded)).Message);
+    }
+
     [Fact]
     public async Task EveryTrialsVariedCallsAreReadBack()
     {
@@ -281,6 +328,62 @@ public sealed class BoundaryTests
         {
             Directory.Delete(directory, recursive: true);
         }
+    }
+
+    // A search of trials that look looks(n) times and then tell, with failures tolerated, for a definition whose fail
+    // on tell lasts.
+    private static Task<Exploration> Lasting(Func<int, int> looks, string version = "perturb.dev/v3alpha1")
+    {
+        var registry = new ScenarioRegistry();
+        registry.Register("probe",
+            new Dictionary<string, OperationKind> { ["look"] = OperationKind.Call, ["tell"] = OperationKind.Call },
+            _ => new Body(async trial =>
+            {
+                for (int i = 0; i < looks(trial.Number); i++) await Quiet(trial, "look");
+                await Quiet(trial, "tell");
+                return new Dictionary<string, int> { ["count"] = 0 };
+            }));
+        var runner = new Runner(registry);
+        var plan = runner.Parse($$"""
+            {"apiVersion":"{{version}}","name":"lasting","target":"probe","trials":2,"seed":0,
+             "hypothesis":"A failing tell is tolerated.",
+             "faults":[{"operation":"tell","kind":"fail","limit":2}],"checks":[{"kind":"max","metric":"count","limit":0}]}
+            """);
+        return runner.ExploreAsync(plan, depth: 1);
+
+        static async Task Quiet(Trial trial, string name)
+        {
+            try
+            {
+                await trial.CallAsync(name, _ => Task.FromResult(0));
+            }
+            catch (InjectedFault)
+            {
+            }
+        }
+    }
+
+    [Fact]
+    public async Task AFailureThatLastsStartsOnlyWhereEveryArmMadeTheCall()
+    {
+        // #76: tell is the second call of trial 1 and the third of trial 2, so the search lists it without an ordinal
+        // and places the failure that lasts only from a call every arm made at the same one.
+        var varied = await Lasting(n => n);
+        Assert.Equal([("look", 1, 1), ("tell", 1, 0)],
+            varied.Boundary!.Calls.Select(c => (c.Operation, c.Invocation, c.Ordinal)));
+        var placed = varied.Candidates.SelectMany(c => c.Faults).ToList();
+        Assert.Contains(new Fault("tell", "fail", "agent", Invocation: 1), placed);
+        Assert.DoesNotContain(placed, f => f.Invocation is null);
+        Assert.Equal(varied.ToJson(), Exploration.Parse(Encoding.UTF8.GetBytes(varied.ToJson())).ToJson());
+        // Negative control: when every arm tells second, the failure lasts from call 2.
+        var steady = await Lasting(_ => 1);
+        Assert.Equal([1, 2], steady.Boundary!.Calls.Select(c => c.Ordinal));
+        Assert.Equal([new Fault("tell", "fail", "agent", Start: 2, Limit: 2)],
+            steady.Candidates.SelectMany(c => c.Faults).Where(f => f.Invocation is null));
+        // A v1 search places only faults at one call, as before.
+        var legacy = await Lasting(_ => 1, "perturb.dev/v1");
+        Assert.NotEmpty(legacy.Candidates);
+        Assert.All(legacy.Candidates.SelectMany(c => c.Faults), f => Assert.NotNull(f.Invocation));
     }
 
     [Fact]

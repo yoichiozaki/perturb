@@ -7,10 +7,15 @@ from functools import cache
 from pathlib import Path
 
 import pytest
-from perturb import Check, Experiment, Fault, exploration, explore
+from perturb import Check, Experiment, Fault, Injected, exploration, explore, run
 from perturb.cli import _findings
 from perturb.model import V3
-from perturb.reporting import read_exploration, report_exploration
+from perturb.reporting import (
+    read_exploration,
+    read_record,
+    report,
+    report_exploration,
+)
 from perturb.scenarios import builtin
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -209,6 +214,69 @@ def test_a_search_ends_before_its_record_outgrows_what_a_reader_reads(
     assert "past the size limit" not in _findings(full)[-1]
 
 
+def _padded(path: Path, size: int) -> None:
+    """Pad a record with spaces to size bytes: its JSON value is unchanged."""
+    with path.open("ab") as stream:
+        missing = size - stream.tell()
+        while missing > 0:
+            stream.write(b" " * min(missing, 1 << 20))
+            missing -= min(missing, 1 << 20)
+
+
+def _refusal(read, path: Path) -> str | None:
+    try:
+        read(path)
+    except ValueError as error:
+        return str(error)
+    return None
+
+
+def test_a_reader_takes_a_record_up_to_its_version_s_limit(tmp_path):
+    # A v1 record may take 96 MiB and a v3alpha1 record 128 MiB, whose densest
+    # form has more values per event (#74). Each is read at its limit and
+    # refused one byte over; the v3alpha1 record is read past 96 MiB.
+    async def scenario(session):
+        return {"count": 0}
+
+    mib = 1024 * 1024
+    for version, limit, refused in (
+        (
+            "perturb.dev/v1",
+            96 * mib,
+            "Record too large: only a perturb.dev/v3alpha1 record may exceed 96 MiB",
+        ),
+        (V3, 128 * mib, "Record too large"),
+    ):
+        plan = Experiment(
+            "demo",
+            "demo",
+            "No extra writes.",
+            (Fault("post", "response_loss"),),
+            (Check("max", "count", 1),),
+            api_version=version,
+        )
+        operations = {"post": "write"}
+        result = asyncio.run(run(plan, scenario, target="demo", operations=operations))
+        report(result, tmp_path)
+        path = tmp_path / "run.json"
+        _padded(path, limit)
+        assert _refusal(read_record, path) is None, version
+        _padded(path, limit + 1)
+        assert _refusal(read_record, path) == refused, version
+        path.unlink()
+
+
+def test_a_reader_takes_an_exploration_up_to_128_mib(tmp_path):
+    # An explore.json is v3alpha1, so it may take what a v3alpha1 record may
+    # (#74).
+    report_exploration(_search("full"), tmp_path)
+    path = tmp_path / "explore.json"
+    _padded(path, 128 * 1024 * 1024)
+    assert _refusal(read_exploration, path) is None
+    _padded(path, 128 * 1024 * 1024 + 1)
+    assert _refusal(read_exploration, path) == "Exploration too large"
+
+
 def test_every_trial_s_varied_calls_are_read_back(tmp_path):
     # Each trial's control makes one call as another agent, so the one
     # frontier lists three varied calls: more than budget + 1 times the
@@ -237,6 +305,71 @@ def test_every_trial_s_varied_calls_are_read_back(tmp_path):
     ]
     report_exploration(found, tmp_path)
     assert _read_back(tmp_path / "explore.json").varied == found.varied
+
+
+def _lasting(looks, api_version=V3):
+    """A search of trials that look ``looks(n)`` times and then tell, with
+    failures tolerated, for a definition whose fail on tell lasts."""
+
+    async def quiet(s, name):
+        try:
+            await s.call(name, lambda: asyncio.sleep(0))
+        except Injected:
+            pass
+
+    async def scenario(s):
+        for _ in range(looks(s.number)):
+            await quiet(s, "look")
+        await quiet(s, "tell")
+        return {"count": 0}
+
+    plan = Experiment(
+        "lasting",
+        "probe",
+        "A failing tell is tolerated.",
+        (Fault("tell", "fail", limit=2),),
+        (Check("max", "count", 0),),
+        trials=2,
+        api_version=api_version,
+    )
+    return asyncio.run(
+        explore(
+            plan,
+            scenario,
+            target="probe",
+            operations={"look": "call", "tell": "call"},
+            depth=1,
+        )
+    )
+
+
+def test_a_failure_that_lasts_starts_only_where_every_arm_made_the_call(tmp_path):
+    """#76: tell is the second call of trial 1 and the third of trial 2, so
+    the search lists it without an ordinal and places the failure that lasts
+    only from a call every arm made at the same one."""
+    varied = _lasting(lambda n: n)
+    assert varied.boundary is not None
+    assert [(c.operation, c.invocation, c.ordinal) for c in varied.boundary.calls] == [
+        ("look", 1, 1),
+        ("tell", 1, 0),
+    ]
+    placed = [f for c in varied.candidates for f in c.faults]
+    assert Fault("tell", "fail", agent="agent", invocation=1) in placed
+    assert [f for f in placed if f.invocation is None] == []
+    report_exploration(varied, tmp_path)
+    assert read_exploration(tmp_path / "explore.json").document() == varied.document()
+    # Negative control: when every arm tells second, the failure lasts from
+    # call 2.
+    steady = _lasting(lambda n: 1)
+    assert steady.boundary is not None
+    assert [c.ordinal for c in steady.boundary.calls] == [1, 2]
+    assert [f for c in steady.candidates for f in c.faults if f.invocation is None] == [
+        Fault("tell", "fail", agent="agent", start=2, limit=2)
+    ]
+    # A v1 search places only faults at one call, as before.
+    legacy = _lasting(lambda n: 1, "perturb.dev/v1")
+    assert legacy.candidates
+    assert all(f.invocation for c in legacy.candidates for f in c.faults)
 
 
 def _permits(scope, hypothesis, domains=0):

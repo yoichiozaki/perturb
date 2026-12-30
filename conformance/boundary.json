@@ -14,7 +14,21 @@
     "hold": {"definition": "experiments/stock/hold.json", "variant": "fixed", "depth": 2, "budget": 256},
     "archived": {"definition": "experiments/explore/grounded-archived.json", "variant": "fixed", "depth": 1, "budget": 256},
     "alone": {"variant": "fixed", "depth": 2, "budget": 256, "alone": ["refund_status"]},
-    "hold-alone": {"definition": "experiments/stock/hold.json", "variant": "fixed", "depth": 2, "budget": 256, "alone": ["stock"]}
+    "hold-alone": {"definition": "experiments/stock/hold.json", "variant": "fixed", "depth": 2, "budget": 256, "alone": ["stock"]},
+    "outage": {"definition": "experiments/domains/reconcile.json", "variant": "broken", "depth": 2, "budget": 256},
+    "outage-unnamed": {"definition": "experiments/domains/reconcile.json", "variant": "broken", "depth": 2, "budget": 256, "faults": [
+      {"kind": "response_loss", "operation": "issue_refund", "invocation": 1}
+    ]},
+    "lasting": {"definition": "experiments/domains/reconcile.json", "variant": "broken", "depth": 1, "budget": 256, "faults": [
+      {"kind": "fail", "operation": "notify", "limit": 2}
+    ]},
+    "lasting-refund": {"variant": "fixed", "depth": 1, "budget": 256, "faults": [
+      {"kind": "fail", "operation": "refund", "limit": 2}
+    ]},
+    "lasting-single": {"variant": "fixed", "depth": 1, "budget": 256, "trials": 1, "faults": [
+      {"kind": "fail", "operation": "refund", "limit": 2}
+    ]},
+    "outage-alone": {"definition": "experiments/domains/reconcile.json", "variant": "broken", "depth": 2, "budget": 256, "alone": ["refund_status"]}
   },
   "cases": [
     {
@@ -606,6 +620,173 @@
         {"path": ["boundary", "omitted", "alone"], "value": 0},
         {"path": ["boundary", "omitted", "superset"], "value": 12},
         {"path": ["boundary", "eligible"], "value": 36}
+      ]
+    },
+    {
+      "name": "outage-from-each-call",
+      "search": "outage",
+      "edits": [],
+      "accepted": {
+        "verdict": "violation",
+        "complete": true,
+        "eligible": 41,
+        "attempted": 35,
+        "passed": 28,
+        "violation": 7,
+        "incomplete": 0,
+        "ineffective": 0,
+        "exposed": 35,
+        "omitted": {"incompatible": 26, "superset": 6, "varied": 0, "alone": 0, "budget": 0, "stopped": 0, "size": 0}
+      }
+    },
+    {
+      "name": "outage-unnamed",
+      "search": "outage-unnamed",
+      "edits": [],
+      "accepted": {
+        "verdict": "violation",
+        "complete": true,
+        "eligible": 29,
+        "attempted": 23,
+        "passed": 19,
+        "violation": 4,
+        "incomplete": 0,
+        "ineffective": 0,
+        "exposed": 23,
+        "omitted": {"incompatible": 23, "superset": 6, "varied": 0, "alone": 0, "budget": 0, "stopped": 0, "size": 0}
+      }
+    },
+    {
+      "name": "lasting-contains-its-fail",
+      "search": "lasting",
+      "edits": [],
+      "accepted": {
+        "verdict": "violation",
+        "complete": true,
+        "eligible": 6,
+        "attempted": 5,
+        "passed": 3,
+        "violation": 2,
+        "incomplete": 0,
+        "ineffective": 0,
+        "exposed": 5,
+        "omitted": {"incompatible": 3, "superset": 1, "varied": 0, "alone": 0, "budget": 0, "stopped": 0, "size": 0}
+      }
+    },
+    {
+      "name": "lasting-exposures-by-treatment",
+      "search": "lasting-refund",
+      "edits": [],
+      "accepted": {
+        "verdict": "violation",
+        "complete": true,
+        "eligible": 11,
+        "attempted": 11,
+        "passed": 7,
+        "violation": 3,
+        "incomplete": 0,
+        "ineffective": 1,
+        "exposed": 10,
+        "omitted": {"incompatible": 3, "superset": 0, "varied": 0, "alone": 0, "budget": 0, "stopped": 0, "size": 0}
+      }
+    },
+    {
+      "name": "lasting-applied-once-per-treatment",
+      "search": "lasting-single",
+      "edits": [],
+      "accepted": {
+        "verdict": "violation",
+        "complete": true,
+        "eligible": 11,
+        "attempted": 11,
+        "passed": 7,
+        "violation": 3,
+        "incomplete": 0,
+        "ineffective": 1,
+        "exposed": 10,
+        "omitted": {"incompatible": 3, "superset": 0, "varied": 0, "alone": 0, "budget": 0, "stopped": 0, "size": 0}
+      }
+    },
+    {
+      "name": "outage-of-a-domain-tried-alone",
+      "search": "outage-alone",
+      "edits": [],
+      "accepted": {
+        "verdict": "violation",
+        "complete": true,
+        "eligible": 24,
+        "attempted": 18,
+        "passed": 14,
+        "violation": 4,
+        "incomplete": 0,
+        "ineffective": 0,
+        "exposed": 18,
+        "omitted": {"incompatible": 23, "superset": 6, "varied": 0, "alone": 11, "budget": 0, "stopped": 0, "size": 0}
+      }
+    },
+    {
+      "name": "ordinal-changed",
+      "search": "outage",
+      "edits": [
+        {"path": ["boundary", "calls", 1, "ordinal"], "value": 3}
+      ]
+    },
+    {
+      "name": "ordinal-missing",
+      "search": "outage",
+      "edits": [
+        {"path": ["boundary", "calls", 0, "ordinal"], "remove": true}
+      ]
+    },
+    {
+      "name": "ordinal-past-the-calls",
+      "search": "outage",
+      "edits": [
+        {"path": ["boundary", "calls", 0, "ordinal"], "value": 257}
+      ]
+    },
+    {
+      "name": "outage-start-moved",
+      "search": "outage",
+      "edits": [
+        {"path": ["candidates", 26, "faults", 1, "start"], "value": 2}
+      ]
+    },
+    {
+      "name": "outage-limit-changed",
+      "search": "outage",
+      "edits": [
+        {"path": ["candidates", 3, "faults", 0, "limit"], "value": 3}
+      ]
+    },
+    {
+      "name": "outage-ms-dropped",
+      "search": "outage",
+      "edits": [
+        {"path": ["candidates", 3, "faults", 0, "ms"], "remove": true}
+      ]
+    },
+    {
+      "name": "lasting-limit-changed",
+      "search": "lasting-refund",
+      "edits": [
+        {"path": ["candidates", 4, "faults", 0, "limit"], "value": 3}
+      ]
+    },
+    {
+      "name": "lasting-called-exact",
+      "search": "lasting-refund",
+      "edits": [
+        {"path": ["candidates", 4, "faults", 0, "start"], "remove": true},
+        {"path": ["candidates", 4, "faults", 0, "invocation"], "value": 1}
+      ]
+    },
+    {
+      "name": "contained-fail-unreported",
+      "search": "lasting",
+      "edits": [
+        {"path": ["boundary", "omitted", "superset"], "value": 0},
+        {"path": ["boundary", "eligible"], "value": 5}
       ]
     }
   ]

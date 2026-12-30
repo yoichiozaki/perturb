@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <!-- CSP hashes cover the literal contents of the two executable scripts and style, with LF line endings. -->
-<meta http-equiv="Content-Security-Policy" content="default-src 'none'; base-uri 'none'; form-action 'none'; script-src 'sha256-sFb337aMZWuXnQCEek4c/nhZdYHvZafjKHGC+geaiig=' 'sha256-jypjGaumrDO/mnSTROdc2z5+ftunQCNC/DNzhp3RkI4='; style-src 'sha256-Z6vdRJAkZ7p0sguhIZ+a1X8ybkCl8fFM0ABGTMKsj9k='">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; base-uri 'none'; form-action 'none'; script-src 'sha256-sFb337aMZWuXnQCEek4c/nhZdYHvZafjKHGC+geaiig=' 'sha256-HS4YIrhwNVOCT2WyUlgv1rvrDIwrmJ63sLyZ8gte66w='; style-src 'sha256-Z6vdRJAkZ7p0sguhIZ+a1X8ybkCl8fFM0ABGTMKsj9k='">
 <title>Experiment report · Perturb</title>
 <!--
 The visual design follows the Fluent 2 design system (https://fluent2.microsoft.design/).
@@ -480,11 +480,15 @@ function outcome(row) {
   return row?.outcome ?? "Not recorded";
 }
 
-function eligible(row) {
-  // Failed takes precedence over missing checks and missed injections on the wire.
-  return row?.arm === "treatment" && ["Passed", "Failed"].includes(row.outcome)
-    && row.issues.every(issue => issue.startsWith("check-"))
-    && row.events.some(event => event.kind === "inject");
+function eligible(run, row) {
+  // As stats.json decides: Failed takes precedence over missing checks and missed injections on the wire, and in
+  // perturb.dev/v3alpha1 a treatment that ended on an unhandled fault after every rule applied failed (ADR 0060).
+  if (row?.arm !== "treatment" || !row.events.some(event => event.kind === "inject")) return false;
+  if (run.apiVersion === "perturb.dev/v3alpha1" && row.issues.length === 1 && row.issues[0] === "unhandled") {
+    const applied = row.events.filter(event => event.kind === "inject" && (event.exposure ?? "applied") === "applied");
+    return new Set(applied.map(event => event.rule)).size === run.design.faults.length;
+  }
+  return ["Passed", "Failed"].includes(row.outcome) && row.issues.every(issue => issue.startsWith("check-"));
 }
 
 function showRate(card, rows, sampling) {
@@ -548,7 +552,7 @@ function addRow(table, label, values) {
 function overview(run) {
   const card = $("summary").content.firstElementChild.cloneNode(true);
   card.querySelector("h3").textContent = runTitle(run);
-  const rows = run.results.filter(eligible);
+  const rows = run.results.filter(row => eligible(run, row));
   showRate(card, rows, run.design.sampling);
   const table = comparison("Outcome", runTitle(run));
   const pairs = trialIds.map(id => pair(run, id));
@@ -762,7 +766,7 @@ function filterTrials(previous = trials.value) {
   for (const id of trialIds) {
     const rows = runs.flatMap(run => pair(run, id));
     const matches = filter === "violation" ? rows.some(row => row?.issues.some(issue => issue.startsWith("check-")))
-      : filter === "excluded" ? runs.some(run => !eligible(pair(run, id)[1]))
+      : filter === "excluded" ? runs.some(run => !eligible(run, pair(run, id)[1]))
       : !filter || rows.some(row => outcome(row) === filter);
     if (matches) trials.add(new Option(String(id), String(id), false, String(id) === previous));
   }

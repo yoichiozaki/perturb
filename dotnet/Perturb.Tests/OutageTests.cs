@@ -441,18 +441,24 @@ public sealed class OutageTests
     }
 
     [Fact]
-    public async Task ExplorationPlacesNoOutage()
+    public async Task SearchPlacesTheDefinitionsOutageFromEachCallIntoItsDomain()
     {
         var runner = new Runner(ScenarioRegistry.BuiltIns());
         var plan = runner.Parse(Definition(null));
         var result = await runner.ExploreAsync(plan, "fixed", depth: 1);
-        var placed = result.Candidates.SelectMany(c => c.Faults).ToList();
-        Assert.NotEmpty(placed);
-        Assert.DoesNotContain(placed, f => f.Kind == "outage");
+        var stated = plan.Faults.Single(f => f.Kind == "outage");
+        // The control calls issue_refund and then notify; only the first is in payments.
+        Assert.Equal([stated with { Start = 1 }], result.Candidates.SelectMany(c => c.Faults).Where(f => f.Kind == "outage"));
         var read = Exploration.Parse(Encoding.UTF8.GetBytes(result.ToJson()));
         static IEnumerable<string> Members(Experiment e) => e.Domains.Select(d => $"{d.Name}: {string.Join(',', d.Operations)}");
         Assert.Equal(Members(plan), Members(read.Design));
         Assert.Equal(["payments: issue_refund,refund_status"], Members(plan));
+        var faults = new JsonArray([.. JsonNode.Parse(Definition(null))!["faults"]!.AsArray()
+            .Where(f => f!["kind"]!.GetValue<string>() != "outage").Select(f => f!.DeepClone())]);
+        var unplaced = await runner.ExploreAsync(runner.Parse(Definition(new JsonObject { ["faults"] = faults })), "fixed", depth: 1);
+        var placed = unplaced.Candidates.SelectMany(c => c.Faults).ToList();
+        Assert.NotEmpty(placed);
+        Assert.DoesNotContain(placed, f => f.Kind == "outage");
     }
 
     // compare, pool and compare-search take two definitions that differ only in the order of their domains as one

@@ -12,6 +12,7 @@ import { test } from "node:test";
 import {
   Experiment,
   Exposure,
+  Fault,
   Injected,
   Port,
   Receipt,
@@ -1149,6 +1150,90 @@ test("a search ends before its record outgrows what a reader reads", async () =>
     SEARCH_LIMIT.bytes = limit;
     rmSync(directory, { recursive: true, force: true });
   }
+});
+
+test("a reader takes an exploration up to 128 MiB", async () => {
+  // An explore.json is v3alpha1, so it may take what a v3alpha1 record may
+  // (#74); spaces after it leave its JSON value unchanged.
+  const full = await boundarySearch("full");
+  const document = new TextEncoder().encode(pythonJson(full.document(), "compact"));
+  const limit = 128 * 1024 * 1024;
+  const padded = new Uint8Array(limit + 1).fill(0x20);
+  padded.set(document);
+  const directory = temporary();
+  try {
+    const path = join(directory, "explore.json");
+    writeFileSync(path, padded.subarray(0, limit));
+    assert.equal(canonical(readExploration(path).document()), canonical(full.document()));
+    writeFileSync(path, padded);
+    assert.throws(() => readExploration(path), (error: Error) => error.message === "Exploration too large");
+  } finally {
+    rmSync(directory, { recursive: true, force: true });
+  }
+});
+
+/**
+ * A search of trials that look looks(n) times and then tell, with failures
+ * tolerated, for a definition whose fail on tell lasts.
+ */
+function lasting(looks: (n: number) => number, apiVersion = "perturb.dev/v3alpha1"): Promise<Exploration> {
+  const plan = Experiment.parse({
+    apiVersion,
+    name: "lasting",
+    target: "probe",
+    hypothesis: "A failing tell is tolerated.",
+    trials: 2,
+    seed: 0,
+    faults: [{ operation: "tell", kind: "fail", limit: 2 }],
+    checks: [{ kind: "max", metric: "count", limit: 0 }],
+  });
+  return explore(
+    plan,
+    async (s) => {
+      for (let i = 0; i < looks(s.number); i += 1) await tolerate(() => s.call("look", async () => undefined));
+      await tolerate(() => s.call("tell", async () => undefined));
+      return { count: 0 };
+    },
+    { target: "probe", operations: { look: "call", tell: "call" }, depth: 1 },
+  );
+}
+
+test("a failure that lasts starts only where every arm made the call", async () => {
+  // #76: tell is the second call of trial 1 and the third of trial 2, so the
+  // search lists it without an ordinal and places the failure that lasts only
+  // from a call every arm made at the same one.
+  const varied = await lasting((n) => n);
+  assert.deepEqual(
+    varied.boundary?.calls.map((c) => [c.operation, c.invocation, c.ordinal]),
+    [
+      ["look", 1, 1],
+      ["tell", 1, 0],
+    ],
+  );
+  const placed = varied.candidates.flatMap((c) => c.faults);
+  assert.ok(placed.some((f) => f.kind === "fail" && f.operation === "tell" && f.invocation === 1));
+  assert.deepEqual(
+    placed.filter((f) => f.invocation === null),
+    [],
+  );
+  assert.equal(
+    canonical(readExplorationDocument(JSON.parse(canonical(varied.document())) as JsonObject).document()),
+    canonical(varied.document()),
+  );
+  // Negative control: when every arm tells second, the failure lasts from call 2.
+  const steady = await lasting(() => 1);
+  assert.deepEqual(
+    steady.boundary?.calls.map((c) => c.ordinal),
+    [1, 2],
+  );
+  assert.deepEqual(
+    steady.candidates.flatMap((c) => c.faults).filter((f) => f.invocation === null),
+    [new Fault("tell", "fail", "agent", null, null, 10000, 2, 256, 2)],
+  );
+  // A v1 search places only faults at one call, as before.
+  const legacy = await lasting(() => 1, "perturb.dev/v1");
+  assert.ok(legacy.candidates.length > 0);
+  assert.ok(legacy.candidates.every((c) => c.faults.every((f) => f.invocation !== null)));
 });
 
 test("every trial's varied calls are read back", async () => {

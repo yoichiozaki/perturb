@@ -26,7 +26,7 @@ interface Page {
   describe(check: Json, metrics?: Json): string;
   decided(check: Json, index: number, row: Json): string;
   explain(code: string, c: Json, metrics?: Json, row?: Json): string;
-  searched(): { placed: string[]; unplaced: string[] };
+  searched(): string[];
   eventLabel(event: Json): string;
   moment(event: Json): string;
   runnable(c: Json): boolean;
@@ -116,13 +116,15 @@ test("inflight.json: the committed check and every issue are explained", async (
   assert.equal(view.explain("miss-1", deferred), "Rule missed: miss-1 (defer on refund by agent never fired)");
 });
 
-test("reconcile.json: the outage is not claimed as placed, and times are shown", async () => {
+test("reconcile.json: the outage is placed from each call into its domain, and times are shown", async () => {
   const data = await search("experiments/domains/reconcile.json", "broken");
   const view = page(data);
-  const { placed, unplaced } = view.searched();
-  assert.deepEqual(unplaced, ["outage of payments for 30,000 ms: no candidate takes a domain down"]);
-  for (const text of placed) assert.doesNotMatch(text, /outage|undefined/);
-  assert.ok(data.candidates.length > 0 && data.candidates.every((c) => c.faults.every((f) => f["kind"] !== "outage")));
+  const placed = view.searched();
+  assert.ok(placed.includes("outage of payments for 30,000 ms: from each call into payments"), placed.join("\n"));
+  for (const text of placed) assert.doesNotMatch(text, /undefined/);
+  // #76: the control calls issue_refund and then notify; only the first is in payments.
+  const outages = data.candidates.flatMap((c) => c.faults.filter((f) => f["kind"] === "outage"));
+  assert.deepEqual(outages, [{ kind: "outage", domain: "payments", start: 1, limit: 256, ms: 30000 }]);
   // A definition with failure domains runs every arm on a virtual clock.
   const events = data.candidates.flatMap((c) => c.evidence.flatMap((row) => row.events));
   assert.ok(events.length > 0 && events.every((event) => typeof event["time"] === "number"));

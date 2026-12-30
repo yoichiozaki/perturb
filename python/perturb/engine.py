@@ -206,12 +206,22 @@ class Assurance(TypedDict):
     reason: Reason | None
 
 
-def _evaluable(row: Trial) -> bool:
-    return (
-        row.arm == "treatment"
-        and row.outcome in ("Passed", "Failed")
-        and any(e.rule for e in row.events)
-        and all(i.startswith("check-") for i in row.issues)
+def _evaluable(row: Trial, run: Run) -> bool:
+    """A treatment whose outcome the statistics count: Passed or Failed, with
+    injection evidence and only check issues. In perturb.dev/v3alpha1 a
+    treatment that ended on an unhandled fault after every rule applied counts
+    too, as a failure (ADR 0060); v1 leaves it out."""
+    if row.arm != "treatment" or not any(e.rule for e in row.events):
+        return False
+    if row.issues == ("unhandled",) and run.api_version == V3:
+        applied = {
+            e.rule
+            for e in row.events
+            if e.kind == "inject" and e.exposure in (None, "applied")
+        }
+        return len(applied) == len(run.design.faults)
+    return row.outcome in ("Passed", "Failed") and all(
+        i.startswith("check-") for i in row.issues
     )
 
 
@@ -380,7 +390,7 @@ class Run:
         plan = self.design
         if plan.sampling != "independent":
             return None
-        rows = [row for row in self.results if _evaluable(row)]
+        rows = [row for row in self.results if _evaluable(row, self)]
         return _assurance(
             plan.tolerance,
             plan.confidence,

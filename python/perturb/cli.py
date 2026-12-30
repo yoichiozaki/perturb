@@ -13,7 +13,7 @@ from pathlib import Path
 from typing import Any, TypeVar
 
 from .engine import _assurance, _assurance_text, _required, run
-from .exploration import Exploration, explore
+from .exploration import Exploration, _exact, explore
 from .model import (
     LEGACY,
     SDK_VERSION,
@@ -28,6 +28,7 @@ from .obligations import KINDS
 from .reporting import (
     MAX_POOL,
     _publish,
+    _trigger,
     claim,
     comparison,
     exit_code,
@@ -745,8 +746,7 @@ def _findings(found: Exploration) -> list[str]:
 
 
 def _fault(f: Fault) -> str:
-    effect = f" {f.ms} ms" if f.ms else f" {f.value}" if f.value else ""
-    return f"{f.kind}{effect} on {f.operation} #{f.invocation} by {f.agent}"
+    return _trigger([_exact(f)])
 
 
 def _plan(plan: Experiment) -> list[str]:

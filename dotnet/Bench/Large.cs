@@ -21,7 +21,7 @@ internal static class Large
             _ => throw new ArgumentException("Use large write DIR, large write-v3 DIR or large read RECORD.", nameof(mode))
         };
         using var process = Process.GetCurrentProcess();
-        cost["limit_bytes"] = Run.ByteLimit;
+        cost["limit_bytes"] = mode == "write" ? Run.V1ByteLimit : Run.ByteLimit;
         cost["peak_resident_bytes"] = process.PeakWorkingSet64;
         Console.WriteLine(JsonSerializer.Serialize(new Dictionary<string, object> { ["sdk"] = "dotnet" }.Concat(cost)
             .ToDictionary()));

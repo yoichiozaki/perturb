@@ -48,9 +48,11 @@ CandidateVerdict = Literal["passed", "violation", "incomplete", "ineffective"]
 
 MAX_DEPTH = 16
 MAX_BUDGET = 10000
-# The most a reader reads of a record. A v3alpha1 search stops before a
-# candidate would take its compact explore.json past it (#62).
-RECORD_LIMIT = 96 * 1024 * 1024
+# The most a reader reads of a record: a perturb.dev/v3alpha1 record or
+# explore.json may take all of it, a v1 or v1alpha1 record 96 MiB (#74). A
+# v3alpha1 search stops before a candidate would take its compact
+# explore.json past it (#62).
+RECORD_LIMIT = 128 * 1024 * 1024
 # Room for the digits of the boundary's fourteen counts, which the size a
 # search tracks takes as zeros.
 _DIGITS = 14 * 9
@@ -87,10 +89,11 @@ class Treatments:
 @dataclass(frozen=True)
 class Exposure:
     """What one rule of a candidate did in its treatment arms, in
-    perturb.dev/v3alpha1: the treatments in which its injection ``applied``,
-    was ``ineffective``, or stayed ``unknown``. A candidate's rule targets one
-    call, so it is injected at most once per treatment; the treatments it is
-    missing from never reached that call."""
+    perturb.dev/v3alpha1: the treatments in which its injections ``applied``
+    (one did), stayed ``unknown`` (none applied, one stayed unknown) or were
+    ``ineffective`` (all were). A failure that lasts and an outage can inject
+    in many calls of a treatment, which still counts once (#76); the
+    treatments a rule is missing from never injected it."""
 
     applied: int = 0
     ineffective: int = 0
@@ -142,13 +145,17 @@ class SearchedCall:
     """A call the search placed faults on: the k-th ``invocation`` of
     ``operation`` by ``agent``, which every arm made after its last injection.
     ``after`` is the candidate whose treatments made it, or 0 for the control.
-    ``committed``, ``concurrent`` and ``offers`` hold in every one of those arms;
-    they decide which effects can act there."""
+    ``ordinal`` is its number among the arm's calls when every arm made it at
+    the same one, else 0; a failure that lasts or an outage starts there, so it
+    goes only on a call with an ordinal (#76). ``committed``, ``concurrent``
+    and ``offers`` hold in every one of those arms; they decide which effects
+    can act there."""
 
     after: int
     operation: str
     agent: str
     invocation: int
+    ordinal: int
     capability: Capability
     committed: bool
     concurrent: bool
@@ -385,6 +392,28 @@ def _ordered(definition: dict[str, object]) -> dict[str, object]:
 
 
 def _exact(fault: Fault) -> dict[str, object]:
+    """A candidate's fault as explore.json writes it: an outage of a domain
+    from a call, a failure that lasts from a call, or an effect at one call."""
+    if fault.kind == "outage":
+        outage: dict[str, object] = {
+            "kind": fault.kind,
+            "domain": fault.domain,
+            "start": fault.start,
+            "limit": fault.limit,
+        }
+        if fault.ms is not None:
+            outage["ms"] = fault.ms
+        if fault.until is not None:
+            outage["until"] = fault.until
+        return outage
+    if fault.invocation is None:
+        return {
+            "operation": fault.operation,
+            "kind": fault.kind,
+            "agent": fault.agent,
+            "start": fault.start,
+            "limit": fault.limit,
+        }
     exact: dict[str, object] = {
         "operation": fault.operation,
         "kind": fault.kind,
@@ -477,15 +506,29 @@ def _ineffective(rows: Sequence[Trial], trials: int) -> bool:
 
 
 def _exposures(rows: Sequence[Trial], size: int) -> tuple[Exposure, ...]:
+    """Each rule's treatments by what its injections did there (#76)."""
     counts = [
         dict.fromkeys(("applied", "ineffective", "unknown"), 0) for _ in range(size)
     ]
     for row in rows:
         if row.arm == "treatment":
-            for e in row.events:
-                if e.kind == "inject" and e.exposure is not None:
-                    counts[e.rule - 1][e.exposure] += 1
+            for rule, exposure in _shown_exposures(row).items():
+                counts[rule - 1][exposure] += 1
     return tuple(Exposure(**c) for c in counts)
+
+
+def _shown_exposures(row: Trial) -> dict[int, str]:
+    """What each rule injected in a treatment did there: ``applied`` if one of
+    its injections applied, else ``unknown`` if one stayed unknown, else
+    ``ineffective``. Rules without a stated exposure are left out."""
+    shown: dict[int, set[str]] = {}
+    for e in row.events:
+        if e.kind == "inject" and e.exposure is not None:
+            shown.setdefault(e.rule, set()).add(e.exposure)
+    return {
+        rule: next(k for k in ("applied", "unknown", "ineffective") if k in kinds)
+        for rule, kinds in shown.items()
+    }
 
 
 def _exposed(rows: Sequence[Trial], size: int) -> int:
@@ -524,6 +567,9 @@ class _Site:
     committed: bool
     concurrent: bool = False
     offers: frozenset[str] = frozenset()
+    # The call's number in every arm, or 0 when the arms made it at different
+    # ones (#76).
+    ordinal: int = 0
 
 
 # An arm's row and the facts the engine kept about its calls.
@@ -537,17 +583,21 @@ def _sites(
     first: those every arm made, and those only some made, with how many. A call
     is the k-th invocation of its operation by its agent, counted from the start.
     A write is committed, a call concurrent (made inside a gather with another
-    member) and a kind offered there when that holds in every arm."""
+    member) and a kind offered there when that holds in every arm; its ordinal
+    is its number among the arm's calls when that is the same in every arm."""
     made: dict[tuple[str, str, int], int] = {}
     commits: dict[tuple[str, str, int], int] = {}
     concurrent: dict[tuple[str, str, int], int] = {}
     offers: dict[tuple[str, str, int], frozenset[str]] = {}
+    ordinals: dict[tuple[str, str, int], set[int]] = {}
     for row, facts in arms:
         last = max((e.seq for e in row.events if e.kind == "inject"), default=0)
         counts: dict[tuple[str, str], int] = {}
+        ordinal = 0
         for e in row.events:
             if e.kind != "call":
                 continue
+            ordinal += 1
             n = counts[e.name, e.agent] = counts.get((e.name, e.agent), 0) + 1
             if e.seq <= last:
                 continue
@@ -557,6 +607,7 @@ def _sites(
             commits[key] = commits.get(key, 0) + fact.committed
             concurrent[key] = concurrent.get(key, 0) + fact.concurrent
             offers[key] = offers.get(key, fact.offers) & fact.offers
+            ordinals.setdefault(key, set()).add(ordinal)
     every, some = [], []
     for key, count in made.items():
         op, agent, n = key
@@ -568,6 +619,7 @@ def _sites(
             commits[key] == len(arms),
             concurrent[key] == len(arms),
             offers[key],
+            min(ordinals[key]) if len(ordinals[key]) == 1 else 0,
         )
         if count == len(arms):
             every.append(site)
@@ -579,7 +631,10 @@ def _sites(
 @dataclass(frozen=True)
 class _Effect:
     """A fault without its place. A definition's effect keeps its operation and
-    agent: a replace value, for one, is a value of that read's type."""
+    agent: a replace value, for one, is a value of that read's type. A failure
+    that ``lasts`` fails up to ``limit`` calls of the site's operation and agent
+    from the site's call on; an outage takes ``domain`` down from there with the
+    ``limit``, ``ms`` and ``until`` of the definition's rule (#76)."""
 
     kind: str
     ms: int | None = None
@@ -587,9 +642,17 @@ class _Effect:
     operation: str | None = None
     agent: str | None = None
     offered: bool = False
+    lasts: bool = False
+    domain: str | None = None
+    members: frozenset[str] = frozenset()
+    limit: int = 256
+    until: str | None = None
 
     def matches(self, site: _Site) -> bool:
-        """Whether it belongs there: its operation and agent, if it names them."""
+        """Whether it belongs there: its operation and agent, if it names them,
+        or a member of the domain it takes down."""
+        if self.domain is not None:
+            return site.operation in self.members
         return self.operation in (None, site.operation) and self.agent in (
             None,
             site.agent,
@@ -598,6 +661,8 @@ class _Effect:
     def fits(self, site: _Site) -> bool:
         """Whether it can act there, so no candidate misses. Only for a site it
         matches."""
+        if self.lasts or self.domain is not None:
+            return site.ordinal > 0
         if self.offered:
             return self.kind in site.offers
         if self.kind == "defer":
@@ -607,6 +672,52 @@ class _Effect:
         if self.kind == "response_loss":
             return site.capability == "write" and site.committed
         return True
+
+    def lone(self, site: _Site, alone: frozenset[str]) -> bool:
+        """Whether it puts a fault on an operation tried alone."""
+        if self.domain is not None:
+            return not self.members.isdisjoint(alone)
+        return site.operation in alone
+
+    def fault(self, site: _Site) -> Fault:
+        """The rule it is at that site."""
+        if self.domain is not None:
+            return Fault(
+                "",
+                "outage",
+                start=site.ordinal,
+                limit=self.limit,
+                ms=self.ms,
+                domain=self.domain,
+                until=self.until,
+            )
+        if self.lasts:
+            return Fault(
+                site.operation,
+                self.kind,
+                agent=site.agent,
+                start=site.ordinal,
+                limit=self.limit,
+            )
+        return Fault(
+            site.operation,
+            self.kind,
+            agent=site.agent,
+            invocation=site.invocation,
+            ms=self.ms,
+            value=self.value,
+        )
+
+
+def _lone(fault: Fault, plan: Experiment, alone: Iterable[str]) -> bool:
+    """Whether a candidate's fault is on an operation tried alone: its own, or
+    for an outage a member of its domain."""
+    if fault.kind == "outage":
+        return any(
+            d.name == fault.domain and not set(d.operations).isdisjoint(alone)
+            for d in plan.domains
+        )
+    return fault.operation in alone
 
 
 def _blockers(plan: Experiment) -> frozenset[str]:
@@ -621,16 +732,48 @@ def _blockers(plan: Experiment) -> frozenset[str]:
 
 def _effects(plan: Experiment, kinds: Sequence[str]) -> list[_Effect]:
     """The effects a search places, in the order it places them at each site:
-    the signals, ``defer``, each registered custom kind and then each other
-    effect the definition names."""
+    the signals, ``defer``, each registered custom kind, each other effect the
+    definition names and then, in perturb.dev/v3alpha1, each failure that
+    lasts and each outage the definition names, in its order (#76). A ``fail``
+    or ``timeout`` rule with a ``limit`` above 1 lasts: it is placed from each
+    call of its operation (and agent, if it names one) on, with its limit. An
+    outage rule is placed from each call into its domain on, with its
+    ``limit``, ``ms`` and ``until``. A search places neither unless the
+    definition names it: a fault that does not end would fail every goal the
+    checks set, whatever the agent does."""
     effects = [_Effect(k) for k in (*_SIGNALS, "defer")]
     effects += [_Effect(k, offered=True) for k in kinds]
     for f in plan.faults:
         if f.kind == "outage":
-            # An outage takes down a domain, not a call; a search places none.
+            # An outage takes down a domain, not a call; it is placed below.
             continue
         if not (f.kind in (*_SIGNALS, "defer") and f.ms is None and f.value is None):
             effects.append(_Effect(f.kind, f.ms, f.value, f.operation, f.agent))
+    if plan.api_version != V3:
+        return effects
+    for f in plan.faults:
+        if f.kind == "outage":
+            members = next(d.operations for d in plan.domains if d.name == f.domain)
+            effects.append(
+                _Effect(
+                    "outage",
+                    f.ms,
+                    domain=f.domain,
+                    members=frozenset(members),
+                    limit=f.limit,
+                    until=f.until,
+                )
+            )
+        elif f.kind in ("fail", "timeout") and f.limit > 1 and f.invocation is None:
+            effects.append(
+                _Effect(
+                    f.kind,
+                    operation=f.operation,
+                    agent=f.agent,
+                    lasts=True,
+                    limit=f.limit,
+                )
+            )
     return effects
 
 
@@ -639,7 +782,8 @@ class _Search:
 
     Frontiers are (prefix, sites) pairs, first in first out; each proposes its
     prefix plus one effect at one site, site by site. A proposal already run is
-    skipped, as is a superset of a finding. A fault on an operation of
+    skipped, as is a superset of a finding; a failure that lasts from a call
+    contains the ``fail`` at that call (#76). A fault on an operation of
     ``alone`` goes only on the empty prefix; added to another it is counted,
     not proposed. Both ``explore`` and the reader of its document drive this,
     so they cannot disagree about the boundary."""
@@ -657,45 +801,56 @@ class _Search:
         self._fitting: set[frozenset[Fault]] = set()
         self._incompatible: set[frozenset[Fault]] = set()
         self._superset: set[frozenset[Fault]] = set()
+        # Each proposal's faults with the single fail that each failure that
+        # lasts contains, as first proposed.
+        self._covers: dict[frozenset[Fault], frozenset[Fault]] = {}
 
     def add(self, prefix: tuple[Fault, ...], sites: Sequence[_Site]) -> None:
         self._frontiers.append((prefix, sites))
 
-    def _propose(self) -> Iterator[tuple[Fault, ...]]:
+    def _propose(
+        self,
+    ) -> Iterator[tuple[tuple[Fault, ...], frozenset[Fault]]]:
         while self._frontiers:
             prefix, sites = self._frontiers.popleft()
+            base = frozenset(prefix)
+            covered = self._covers.get(base, base)
             for site in sites:
                 for e in self._effects:
                     if not e.matches(site):
                         continue
-                    proposal = (
-                        *prefix,
-                        Fault(
-                            site.operation,
-                            e.kind,
-                            agent=site.agent,
-                            invocation=site.invocation,
-                            ms=e.ms,
-                            value=e.value,
-                        ),
-                    )
+                    fault = e.fault(site)
+                    proposal = (*prefix, fault)
                     if not e.fits(site):
                         self._incompatible.add(frozenset(proposal))
-                    elif prefix and site.operation in self._alone:
+                    elif prefix and e.lone(site, self._alone):
                         self._combined.add(frozenset(proposal))
                     else:
-                        yield proposal
+                        contained = (
+                            {
+                                Fault(
+                                    site.operation,
+                                    e.kind,
+                                    agent=site.agent,
+                                    invocation=site.invocation,
+                                )
+                            }
+                            if e.lasts
+                            else set()
+                        )
+                        yield proposal, covered | {fault} | contained
 
     def next(self) -> tuple[Fault, ...] | None:
         """The next fault set to run, or None when no frontier has one."""
-        for proposal in self._proposals:
+        for proposal, covered in self._proposals:
             key = frozenset(proposal)
             self._fitting.add(key)
             if key in self._seen:
                 continue
-            if any(f <= key for f in self._found):
+            if any(f <= covered for f in self._found):
                 self._superset.add(key)
                 continue
+            self._covers.setdefault(key, covered)
             return proposal
         return None
 
@@ -760,7 +915,12 @@ async def explore(
     kind on every call whose adapter offers it (the HTTP adapter offers
     ``cut``); each other effect of the plan's faults goes on every call of that
     fault's operation (and agent, if it names one). replace goes only on reads
-    and response_loss only on writes that committed. A candidate that passes is extended, up to ``depth`` faults,
+    and response_loss only on writes that committed. In perturb.dev/v3alpha1 a
+    ``fail`` or ``timeout`` of the plan with a ``limit`` above 1 also goes on
+    each call of its operation as a failure that lasts from that call, and an
+    outage of the plan from each call into its domain, with the rule's limit,
+    duration and mark; both need the call at the same ordinal in every arm
+    (#76). A candidate that passes is extended, up to ``depth`` faults,
     by the calls every one of its treatments made after its last injection. Calls
     that only some arms made are recorded in ``varied`` instead. At most
     ``budget`` candidates run; supersets of a violation are skipped. A
@@ -850,6 +1010,7 @@ async def explore(
                 s.operation,
                 s.agent,
                 s.invocation,
+                s.ordinal,
                 s.capability,
                 s.committed,
                 s.concurrent,
@@ -942,7 +1103,7 @@ async def explore(
         grows = (
             verdict == "passed"
             and len(faults) < depth
-            and not any(f.operation in lone for f in faults)
+            and not any(_lone(f, plan, lone) for f in faults)
         )
         every, found, others = (
             frontier(number, [arm for arm in arms if arm[0].arm == "treatment"])

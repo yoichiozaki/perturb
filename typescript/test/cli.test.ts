@@ -603,7 +603,7 @@ describe("the perturb command line", () => {
   });
 
   test("explore says when the size of explore.json ended the search", () => {
-    // A preload lowers the size limit of this process's search, which 96 MiB
+    // A preload lowers the size limit of this process's search, which 128 MiB
     // of record would otherwise take (#62).
     const preload = join(SCRATCH, "limit.mjs");
     const module = pathToFileURL(join(ROOT, "typescript", "dist", "src", "exploration.js")).href;

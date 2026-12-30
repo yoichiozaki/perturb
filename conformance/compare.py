@@ -1329,6 +1329,7 @@ def moved_scenario(settings, operations):
                 if operation == "refund":
                     refund_invocation += 1
                     committed = call["committed"]
+                    refunded = refunds
 
                     async def post(committed=committed):
                         nonlocal refunds
@@ -1339,7 +1340,7 @@ def moved_scenario(settings, operations):
                     try:
                         await session.write(operation, post)
                     except Injected:
-                        if committed:
+                        if refunds > refunded:
                             lost_at = refund_invocation
                 else:
                     notify_invocation += 1
@@ -1349,8 +1350,9 @@ def moved_scenario(settings, operations):
 
                     try:
                         await session.call(operation, sent)
-                    except Injected:
-                        failed_at = notify_invocation
+                    except Injected as error:
+                        if error.kind == "fail":
+                            failed_at = notify_invocation
             return {
                 "refunds": refunds,
                 "unsafe": int(
@@ -1392,40 +1394,61 @@ def moved_scenario(settings, operations):
             try:
                 await session.call("notify", sent)
                 return False
-            except Injected:
-                return True
+            except Injected as error:
+                return error.kind == "fail"
 
         if host == "inserted-broken":
+            refunded = refunds
             try:
                 await write_refund()
             except Injected:
-                retries += 1
-                await write_refund()
-                inserted_was_lost = True
+                if refunds > refunded:
+                    retries += 1
+                    inserted_was_lost = True
+                    try:
+                        await write_refund()
+                    except Injected:
+                        pass
         elif host == "inserted-harmless":
             for _ in range(prefix_calls):
-                await write_refund(committed=False)
+                try:
+                    await write_refund(committed=False)
+                except Injected:
+                    pass
         elif host != "baseline":
             raise ValueError(f"Unknown moved-finding host {host!r}")
 
-        await session.read("lookup", lookup)
+        try:
+            await session.read("lookup", lookup)
+        except Injected:
+            pass
         if notify_before_business and "notify" in operations:
             notify_failed = await notify()
 
         if not inserted_was_lost:
             for _ in range(business_calls):
+                refunded = refunds
                 try:
                     await write_refund()
                 except Injected:
-                    retries += 1
-                    await write_refund()
+                    if refunds > refunded:
+                        retries += 1
+                        try:
+                            await write_refund()
+                        except Injected:
+                            pass
+                        # A successful retry completes this business sequence.
+                        break
 
         if "notify" in operations and not notify_before_business:
             notify_failed = await notify()
 
         if retries and notify_failed:
             for _ in range(followup_calls):
-                await write_refund(committed=followup_commit)
+                try:
+                    await write_refund(committed=followup_commit)
+                except Injected:
+                    pass
 
         result = {"refunds": refunds}
         if "notify" in operations:
@@ -1535,7 +1558,7 @@ def verify_moved_search_comparison(clis=THREE):
                     operations=operations,
                     variant=name,
                     depth=2,
-                    budget=64,
+                    budget=98,
                 )
             )
             output = root / suite / "searches" / name
@@ -2381,8 +2404,11 @@ def verify_outage():
     outage.json; the broken agent refunds twice and fails, the fixed one
     passes, and the same broken agent passes the v1 definition of independent
     per-call rules. All three print the same replay and dry run and refuse
-    every forgery in outage.json and explore the same candidates without
-    placing an outage."""
+    every forgery in outage.json. They explore the same candidates, taking
+    payments down from each call into it (#76): the broken agent is found to
+    refund twice when its reply is lost and payments go down from call 3,
+    the fixed agent passes that set, and each reads another's search. Without
+    the outage rule the two searches are the same."""
     vectors = json.loads(Path("conformance/outage.json").read_bytes())
     base = json.loads(Path(vectors["base"]).read_bytes())
     exits = {v: k for k, v in VERDICT.items()}
@@ -2431,22 +2457,61 @@ def verify_outage():
             )
             for _, cli in THREE:
                 invoke(cli, "replay", forged, expected=2)
-    found, _ = explore_all(
-        Path("experiments/domains/reconcile.json"), "fixed", "--depth", "1"
-    )
-    assert found["candidates"], found
-    assert all(f["kind"] != "outage" for c in found["candidates"] for f in c["faults"])
+    reconcile = Path("experiments/domains/reconcile.json")
+    found, _ = explore_all(reconcile, "fixed", "--depth", "1")
+    outage = {"kind": "outage", "domain": "payments", "limit": 256, "ms": 30000}
+    # The control calls issue_refund and then notify; only the first is in
+    # payments.
+    assert [
+        f for c in found["candidates"] for f in c["faults"] if f["kind"] == "outage"
+    ] == [{**outage, "start": 1}], found
     assert all(
         "time" in e
         for c in found["candidates"]
         for r in c["evidence"]
         for e in r["events"]
     )
+    lost = [
+        {
+            "operation": "issue_refund",
+            "kind": "response_loss",
+            "agent": "agent",
+            "invocation": 1,
+        },
+        {**outage, "start": 3},
+    ]
+    for variant, verdict in (("broken", "violation"), ("fixed", "passed")):
+        searched, folders = explore_all(reconcile, variant, "--depth", "2")
+        (ran,) = [c for c in searched["candidates"] if c["faults"] == lost]
+        assert ran["verdict"] == verdict, (variant, ran["verdict"])
+        # Both searches find other sets at depth 2, so each verdict is a
+        # violation.
+        for cli, folder in across(folders):
+            invoke(cli, "verify-search", folder / "explore.json", expected=1)
+    # Negative control: without the outage rule the two agents' searches are
+    # the same again, as they were before #76.
+    with TemporaryDirectory() as directory:
+        unnamed = Path(directory) / "reconcile-unnamed.json"
+        definition = json.loads(reconcile.read_bytes())
+        definition["faults"] = [
+            f for f in definition["faults"] if f["kind"] != "outage"
+        ]
+        unnamed.write_text(json.dumps(definition), encoding="utf-8")
+        same = [
+            [
+                (c["faults"], c["verdict"])
+                for c in explore_all(unnamed, v, "--depth", "2")[0]["candidates"]
+            ]
+            for v in ("broken", "fixed")
+        ]
+        assert same[0] == same[1], same
     print(
         "Outages: all three CLIs write the same virtual times for "
         f"{len(vectors['runs'])} runs, the broken reconcile agent fails while the "
-        "v1 rules pass it, the three explorations match without placing an outage, "
-        f"and all three readers refuse {len(vectors['forgeries'])} forgeries"
+        "v1 rules pass it, the three explorations match and find it refunding "
+        "twice when payments go down from call 3 after a lost reply but not "
+        "without the outage rule, and all three readers refuse "
+        f"{len(vectors['forgeries'])} forgeries"
     )
 
 

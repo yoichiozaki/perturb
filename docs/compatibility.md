@@ -10,6 +10,8 @@ The `perturb-agents` wheel and the `Perturb`, `Perturb.Cli` and `Perturb.Extensi
 
 `conformance/fitness.py` compares the exported API of both SDKs and all adapters with the snapshot on every build, so an unintended change fails CI. The snapshot covers declarations, not every runtime behavior; the conformance vectors and the [compatibility corpus](#compatibility-corpus) cover behavior.
 
+The Python plain-tool adapter now observes calls with invalid arguments even when a read fixture is configured. Such calls can receive injected faults instead of escaping before observation; existing definitions, record shapes and public signatures are unchanged.
+
 Each runtime states the same release: the version of the newest released heading of [`CHANGELOG.md`](../CHANGELOG.md), with `-preview` in the TypeScript package until it is supported. Completing a milestone raises the SDK constants and package files of all three together with a new heading, and `conformance/fitness.py` fails when one differs ([ADR 0049](adr/0049-release-hygiene.md)). `perturb.version` in a record's manifest is that version.
 
 ## Contract versions
@@ -402,6 +404,30 @@ A team runs its harness from its own program through `perturb.host.main` or `Per
 - **API.** Python adds the module `perturb.host` (`main`, `PROG`), `perturb.harness.MAX_MINUTES`, and `cases`, `stop`, `minutes`, `manifest` and `progress` as keyword-only parameters of `Harness.explore`, and `progress` of the core `explore`. C# adds `PerturbHost` (`RunAsync`, `ExecuteAsync`, `Prog`, `Progress`) and `Harness.MaxMinutes`, and `Harness.ExploreAsync` gains `cases`, `stop`, `minutes`, `manifest` and `progress` before its token; its 1.x signature remains as an overload, so a call that passes the token by position still compiles and binds. `Runner.ExploreAsync` gains a trailing optional `progress`, which is source compatible and changes its binary signature, as `manifest` and `alone` did. TypeScript adds `ExploreOptions.progress`.
 - **Command line.** `perturb init` takes `--agent NAME` and then writes a toy agent and its host instead of the example definitions; without `--agent` it does what it did. The C# command line's argument reader moved into the core library as an internal type, so the host and the command line share it.
 - **Messages.** A harness search that a stop or a time budget ended during a control now says `the search was stopped before the control finished, so no fault was explored.` instead of reporting that the agent did not pass.
+
+### A 128 MiB limit for v3 records (unreleased)
+
+Every reader reads a `perturb.dev/v3alpha1` record or `explore.json` up to 128 MiB; a `v1` or `v1alpha1` record keeps its 96 MiB limit ([ADR 0058](adr/0058-record-limit.md), [#74](https://github.com/yoichiozaki/perturb/issues/74)). Every record an earlier release wrote reads as before, and no record format changes.
+
+- **Readers.** A record over 96 MiB that is not `v3alpha1` is now refused after decoding with `Record too large: only a perturb.dev/v3alpha1 record may exceed 96 MiB` (C#: `Only a perturb.dev/v3alpha1 run may exceed 96 MiB.`); before, any file over 96 MiB was refused before decoding with `Record too large` (C#: `Run exceeds 96 MiB.`). A file over 128 MiB is refused as before, and C# now says `Run exceeds 128 MiB.` and `Exploration exceeds 128 MiB.`. A 1.x reader refuses a `v3alpha1` record or exploration between 96 and 128 MiB.
+- **Search.** A `v3alpha1` search stops at 128 MiB instead of 96 MiB, so a search that ended with `omitted.size` may now record more candidates.
+- **API.** `RECORD_LIMIT` (Python `perturb.reporting` and `perturb.exploration`, TypeScript) and C#'s `Run.ByteLimit` and `Exploration.ByteLimit` grow from 100,663,296 to 134,217,728. Python adds `perturb.reporting.V1_RECORD_LIMIT`, C# `Run.V1ByteLimit` and TypeScript `V1_RECORD_LIMIT`, each 100,663,296. A compiled C# caller keeps the constant it was compiled with until it is rebuilt.
+
+### A crash on the fault is a failure in v3 statistics (unreleased)
+
+In `perturb.dev/v3alpha1` a treatment that ended on an unhandled fault after every rule of the design applied is evaluated and failed ([ADR 0060](adr/0060-crashes-count-in-v3-statistics.md), [#79](https://github.com/yoichiozaki/perturb/issues/79)). `v1` and `v1alpha1` records keep their numbers, and no record format or public API changes.
+
+- **Numbers.** For `v3alpha1` runs whose treatments crash, `stats.json` reports more `evaluated` and `failed` treatments and fewer `excluded` ones, `comparison.json` and its `paired` section count those treatments on both sides, so an improvement that only lost them to crashes is no longer `improved` and `attrition` no longer warns of them, and the `assurance` of a run or a pool counts them as failures. The HTML report's rate follows.
+- **Readers.** A `v3alpha1` record that declares independent sampling, holds such a treatment and was written before this change states a different `assurance`, so a reader now refuses it. Run the definition again.
+
+### Failures that last in the search (unreleased)
+
+A `perturb.dev/v3alpha1` search places the failures that last and the outages that the definition names ([ADR 0061](adr/0061-failures-that-last-in-the-search.md), [#76](https://github.com/yoichiozaki/perturb/issues/76)). `v1` explorations and every record do not change.
+
+- **Candidates.** A `v3alpha1` definition with an `outage` rule, or with a `fail` or `timeout` rule that has no `invocation` and a `limit` above 1, gets more candidates. They come after the earlier ones at each site, so the earlier candidates keep their numbers, but later candidate numbers, findings and `boundary` counts can move. A candidate's fault may now be `{"operation", "kind", "agent", "start", "limit"}` or `{"kind": "outage", "domain", "start", "limit"}` with `ms` and `until` when the rule has them, and its finding file is a definition with that rule.
+- **Documents.** Each entry of `boundary.calls` now has `ordinal`, after `invocation`, which `spec/explore.schema.json` requires. A `v3alpha1` `explore.json` written before this change has none and is refused; explore again. `exposures` now count treatment rows, which for a rule that names one invocation is the number they counted before.
+- **Comparisons.** `compare-search` takes a later finding of a failure that lasts as `masked` by an earlier finding of the single fail it contains, so a comparison that reported it `new` now passes.
+- **API.** `SearchedCall` gains `ordinal` after `invocation`: a Python field, a C# positional parameter and a TypeScript constructor parameter. Code that constructs one must pass it.
 
 ## Migrating from 0.1.0
 

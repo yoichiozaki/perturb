@@ -10,6 +10,7 @@ import { describe, test } from "node:test";
 
 import {
   Experiment,
+  Fault,
   Injected,
   Receipt,
   ValidationError,
@@ -524,6 +525,37 @@ function search(changes: Json): ReturnType<typeof explore> {
   const [scenario, operations] = builtin(plan.target, "fixed");
   return explore(plan, scenario, { target: plan.target, operations, variant: "fixed", depth: 1 });
 }
+
+// #76: a search takes the definition's outage down from each call into its
+// domain, with the rule's duration and limit, and places none when the
+// definition names none.
+test("a search places the definition's outage from each call into its domain", async () => {
+  const plan = Experiment.parse(definition({}));
+  const result = await search({});
+  const outages = result.candidates.flatMap((c) => c.faults.filter((f) => f.kind === "outage"));
+  const s = plan.faults.find((f) => f.kind === "outage") as Fault;
+  // The control calls issue_refund and then notify; only the first is in payments.
+  const expected = new Fault(
+    "",
+    "outage",
+    s.agent,
+    s.after,
+    s.invocation,
+    s.chance,
+    1,
+    s.end,
+    s.limit,
+    s.ms,
+    s.value,
+    s.domain,
+    s.until,
+  );
+  assert.deepEqual(outages, [expected]);
+  const faults = (BASE["faults"] as Json[]).filter((f) => f["kind"] !== "outage");
+  const placed = (await search({ faults })).candidates.flatMap((c) => c.faults);
+  assert.ok(placed.length > 0);
+  assert.ok(placed.every((f) => f.kind !== "outage"));
+});
 
 // compare, pool and compare-search take two definitions that differ only in
 // the order of their domains as one executable design, and refuse other

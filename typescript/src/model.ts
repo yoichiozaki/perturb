@@ -423,6 +423,16 @@ export function utf8(data: Uint8Array): string {
   }
 }
 
+/**
+ * The most a reader reads of a record: all of it for a perturb.dev/v3alpha1
+ * record or explore.json, V1_RECORD_LIMIT for a v1 or v1alpha1 record (#74).
+ * A v3alpha1 search stops before a candidate would take its compact
+ * explore.json past it (#62).
+ */
+export const RECORD_LIMIT = 128 * 1024 * 1024;
+/** The most a reader takes of a v1 or v1alpha1 record, whose densest form has fewer values per event. */
+export const V1_RECORD_LIMIT = 96 * 1024 * 1024;
+
 /** Read at most limit + 1 bytes, refusing a longer file without reading it whole. */
 export function boundedRead(path: string, limit: number, what: string): Uint8Array {
   const fd = openSync(path, "r");

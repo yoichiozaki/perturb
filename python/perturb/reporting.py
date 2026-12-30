@@ -50,8 +50,10 @@ from .exploration import (
     _exposures,
     _failed,
     _idle,
+    _lone,
     _ordered,
     _Search,
+    _shown_exposures,
     _Site,
     _sites,
     _treatments,
@@ -579,14 +581,17 @@ def _within_structure(data: bytes) -> None:
         raise ValueError("Record has more entries than a valid record can have")
 
 
-# The most a reader reads of a record, which also bounds a search (#62).
+# The most a reader reads of a record, which also bounds a search (#62): all
+# of it for a perturb.dev/v3alpha1 record or explore.json, V1_RECORD_LIMIT for
+# a v1 or v1alpha1 record, whose densest form has fewer values per event (#74).
 RECORD_LIMIT = _SEARCHED
+V1_RECORD_LIMIT = 96 * 1024 * 1024
 
 
 def _bounded_read(path: Path, what: str) -> bytes:
     with path.open("rb") as stream:
-        # Read in chunks: one read of the whole limit would allocate 96 MiB for
-        # every record, however small.
+        # Read in chunks: one read of the whole limit would allocate 128 MiB
+        # for every record, however small.
         buffer = bytearray()
         while chunk := stream.read(min(1 << 20, RECORD_LIMIT + 1 - len(buffer))):
             buffer += chunk
@@ -598,7 +603,10 @@ def _bounded_read(path: Path, what: str) -> bytes:
 def read_record(path: Path) -> Run:
     data = _bounded_read(path, "Record")
     _within_structure(data)
-    return _read_document(decode(data.decode()))
+    document = decode(data.decode())
+    if len(data) > V1_RECORD_LIMIT and document.get("apiVersion") != V3:
+        raise ValueError(f"Record too large: only a {V3} record may exceed 96 MiB")
+    return _read_document(document)
 
 
 def _read_document(
@@ -1177,9 +1185,11 @@ def _read_candidate(
     effects = ("applied", "ineffective", "unknown")
     stated = [getattr(x, kind) for x in exposures for kind in effects]
     for row in treated:
-        injected = [(e.rule, e.exposure) for e in row.events if e.kind == "inject"]
+        shown_exposures = _shown_exposures(row)
         counted = [
-            injected.count((n, kind)) for n in range(1, size + 1) for kind in effects
+            int(shown_exposures.get(n) == kind)
+            for n in range(1, size + 1)
+            for kind in effects
         ]
         if any(a > b for a, b in zip(counted, stated, strict=True)):
             raise ValueError("A candidate's exposures must cover its evidence")
@@ -1193,7 +1203,8 @@ def _read_candidate(
 def _read_call(raw: object, registered: Registered, plan: Experiment) -> SearchedCall:
     obj = _fields(
         raw,
-        "after operation agent invocation capability committed concurrent offers",
+        "after operation agent invocation ordinal capability committed concurrent "
+        "offers",
     )
     kinds = registered.kinds
     offers = tuple(label(k) for k in _list(obj["offers"], len(kinds)))
@@ -1211,6 +1222,7 @@ def _read_call(raw: object, registered: Registered, plan: Experiment) -> Searche
         operation,
         label(obj["agent"]),
         integer(obj["invocation"], 1, plan.max_calls),
+        integer(obj["ordinal"], 0, plan.max_calls),
         capability,
         committed,
         _flag(obj["concurrent"]),
@@ -1308,7 +1320,7 @@ def _read_exploration(document: dict[str, object]) -> Exploration:
             n <= len(candidates)
             and candidates[n - 1].verdict == "passed"
             and len(candidates[n - 1].faults) < depth
-            and not any(f.operation in alone for f in candidates[n - 1].faults)
+            and not any(_lone(f, plan, alone) for f in candidates[n - 1].faults)
         )
 
     extended = tuple(
@@ -1382,6 +1394,7 @@ def _read_exploration(document: dict[str, object]) -> Exploration:
                 s.operation,
                 s.agent,
                 s.invocation,
+                s.ordinal,
                 s.capability,
                 s.committed,
                 s.concurrent,
@@ -1412,6 +1425,7 @@ def _read_exploration(document: dict[str, object]) -> Exploration:
                         c.committed,
                         c.concurrent,
                         frozenset(c.offers),
+                        c.ordinal,
                     )
                     for c in sites[n]
                 ],
@@ -1514,7 +1528,7 @@ def _interval(runs: Sequence[Run], distinct: int, n: int) -> bool:
 
 def _statistics(runs: Sequence[Run]) -> Statistics:
     rows = [r for run in runs for r in run.results if r.arm == "treatment"]
-    complete = [r for r in rows if _evaluable(r)]
+    complete = [r for run in runs for r in run.results if _evaluable(r, run)]
     planned = sum(run.design.trials for run in runs)
     n = len(complete)
     failures = sum(r.outcome == "Failed" for r in complete)
@@ -1771,7 +1785,7 @@ def _paired(
             # The k-th run with a seed pairs with the k-th run with it on the other side.
             k = seen[seed] = seen.get(seed, -1) + 1
             for row in run.results:
-                if _evaluable(row):
+                if _evaluable(row, run):
                     table[(seed, k, row.trial)] = row.outcome == "Failed"
         return table
 
@@ -2037,7 +2051,19 @@ def _side(e: Exploration) -> SearchSide:
 
 def _fault_set(faults: Sequence[Fault]) -> frozenset[tuple[object, ...]]:
     return frozenset(
-        (f.operation, f.kind, f.agent, f.invocation, f.ms, f.value) for f in faults
+        (
+            f.operation,
+            f.kind,
+            f.agent,
+            f.invocation,
+            f.ms,
+            f.value,
+            f.start,
+            f.limit,
+            f.domain,
+            f.until,
+        )
+        for f in faults
     )
 
 
@@ -2178,7 +2204,9 @@ def compare_searches(before: Exploration, after: Exploration) -> SearchCompariso
     ``persisting`` when it breaks no check the earlier finding did not, and
     ``new`` otherwise. One whose set ``before`` did not run is ``masked`` when
     the set contains earlier findings (``by``): the earlier search skipped it
-    as their superset. It is ``unsearched`` when ``before`` could not cover it:
+    as their superset. A failure that lasts from a call contains the fail at
+    the call ``before`` listed at that ordinal after the same faults (#76). It
+    is ``unsearched`` when ``before`` could not cover it:
     the set has more faults than its depth or a kind it did not register, a
     budget or a stop ended it, or one of its incomplete candidates is the set
     or a part of it. A finding whose fault set differs only by invocation can
@@ -2239,6 +2267,29 @@ def compare_searches(before: Exploration, after: Exploration) -> SearchCompariso
     ]
     registered = set(before.registered.kinds if before.registered else ())
     unregistered = set(after.registered.kinds if after.registered else ()) - registered
+
+    numbers: dict[frozenset[tuple[object, ...]], int] = {}
+    for n, c in enumerate(before.candidates, 1):
+        numbers.setdefault(_fault_set(c.faults), n)
+    listed = before.boundary.calls if before.boundary else ()
+
+    def covered(c: Candidate) -> frozenset[tuple[object, ...]]:
+        """The set with the fail each failure that lasts in it contains,
+        where the earlier search listed the call it starts from."""
+        held = set(_fault_set(c.faults))
+        for i, f in enumerate(c.faults):
+            if f.kind == "outage" or f.invocation is not None:
+                continue
+            after = numbers.get(_fault_set(c.faults[:i])) if i else 0
+            held |= _fault_set(
+                tuple(
+                    Fault(f.operation, f.kind, agent=f.agent, invocation=s.invocation)
+                    for s in listed
+                    if (s.after, s.operation, s.agent, s.ordinal)
+                    == (after, f.operation, f.agent, f.start)
+                )
+            )
+        return frozenset(held)
 
     def uncovered(key: frozenset[tuple[object, ...]], c: Candidate) -> bool:
         return (
@@ -2302,7 +2353,7 @@ def compare_searches(before: Exploration, after: Exploration) -> SearchCompariso
         candidates.sort(
             key=lambda pair: (
                 # Preserve the canonical candidate-fault order for tie-breaking.
-                tuple(fault.invocation for fault in pair[1].faults),
+                tuple(fault.invocation or 0 for fault in pair[1].faults),
                 pair[0],
             )
         )
@@ -2383,7 +2434,8 @@ def compare_searches(before: Exploration, after: Exploration) -> SearchCompariso
                 }
             )
             continue
-        by = [m for m, part, _ in found if part <= key] if first is None else []
+        held = covered(c)
+        by = [m for m, part, _ in found if part <= held] if first is None else []
         if by:
             broken = frozenset[str]().union(
                 *(_broken(f) for m, _, f in found if m in by)
@@ -2505,14 +2557,32 @@ def _stated(registered: Registered | None) -> Registered:
     return registered if registered is not None else Registered({}, {})
 
 
-def _trigger(faults: Sequence[dict[str, object]]) -> str:
-    """Exact faults as the command lines print them."""
-    return " then ".join(
+def _named(f: dict[str, object]) -> str:
+    """A candidate's fault as the command lines print it: an outage of a
+    domain or a failure that lasts from a call (#76), or an effect at one."""
+    limit = f", at most {f['limit']} calls" if f.get("limit", 256) != 256 else ""
+    if f["kind"] == "outage":
+        return (
+            f"outage of {f['domain']} from call {f['start']}"
+            + (f" for {f['ms']} ms" if "ms" in f else "")
+            + (f" until {f['until']}" if "until" in f else "")
+            + limit
+        )
+    if "invocation" not in f:
+        return (
+            f"{f['kind']} on {f['operation']} from call {f['start']} "
+            f"by {f['agent']}{limit}"
+        )
+    return (
         f"{f['kind']}"
         + (f" {f['ms']} ms" if "ms" in f else f" {f['value']}" if "value" in f else "")
         + f" on {f['operation']} #{f['invocation']} by {f['agent']}"
-        for f in faults
     )
+
+
+def _trigger(faults: Sequence[dict[str, object]]) -> str:
+    """Exact faults as the command lines print them."""
+    return " then ".join(_named(f) for f in faults)
 
 
 def _lost(call: LostCall) -> str:
@@ -3104,6 +3174,6 @@ def report(after: Run, directory: Path, before: Run | None = None) -> None:
         outputs["comparison.json"] = json.dumps(change, indent=2)
     # The record goes last: it is the evidence the other files are derived from.
     # It is compact, as the .NET SDK writes it, so that the largest record a run
-    # can produce stays within RECORD_LIMIT.
+    # can produce stays within its version's limit.
     outputs["run.json"] = json.dumps(document, separators=(",", ":"))
     _publish(directory, outputs)

@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <!-- CSP hashes cover the literal contents of the two executable scripts and style, with LF line endings. -->
-<meta http-equiv="Content-Security-Policy" content="default-src 'none'; base-uri 'none'; form-action 'none'; script-src 'sha256-sFb337aMZWuXnQCEek4c/nhZdYHvZafjKHGC+geaiig=' 'sha256-2l6pcgqzvpA3CBvXAUMvPYCcniFaFpW/5vZr2zgu7eg='; style-src 'sha256-JRTCeOyHY+VTM351EVfmQNdCvodYOHEmUJ9ZAwpsmoU='">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; base-uri 'none'; form-action 'none'; script-src 'sha256-sFb337aMZWuXnQCEek4c/nhZdYHvZafjKHGC+geaiig=' 'sha256-BgMlHS+2e+a5Jy++bKC0w3leAnRSzGFNd55fKSyYMbs='; style-src 'sha256-JRTCeOyHY+VTM351EVfmQNdCvodYOHEmUJ9ZAwpsmoU='">
 <title>Exploration report · Perturb</title>
 <!--
 The visual design follows the Fluent 2 design system (https://fluent2.microsoft.design/).
@@ -522,8 +522,23 @@ function effectLabel(f) {
   return f.ms != null ? `${f.kind} ${f.ms} ms` : f.value != null ? `${f.kind} → ${f.value}` : f.kind;
 }
 
+// A candidate's fault is an effect at one call, a failure that lasts from a call or an outage from a call (#76).
+const lasting = f => f.kind !== "outage" && f.invocation == null;
+const most = f => f.limit !== 256 ? `, at most ${number.format(f.limit)} calls` : "";
+
+function candidateEffect(f) {
+  if (f.kind === "outage") return `outage of ${f.domain}` + (f.ms != null ? ` for ${number.format(f.ms)} ms` : "")
+    + (f.until ? ` until ${f.until}` : "") + most(f);
+  return lasting(f) ? `${f.kind} that lasts${most(f)}` : effectLabel(f);
+}
+
+function placeText(f) {
+  if (f.kind === "outage") return `from call ${f.start}`;
+  return lasting(f) ? `${f.operation} from call ${f.start} by ${f.agent}` : `${f.operation} call ${f.invocation} by ${f.agent}`;
+}
+
 function faultText(f) {
-  return `${effectLabel(f)} · ${f.operation} call ${f.invocation} by ${f.agent}`;
+  return `${candidateEffect(f)} · ${placeText(f)}`;
 }
 
 // A rule as the definition states it: an outage takes down a domain, every other rule acts on calls of an operation.
@@ -533,8 +548,9 @@ function ruleText(f) {
     + (f.after ? ` after ${f.after}` : "") + (f.until ? ` until ${f.until}` : "");
 }
 
-const siteKey = f => [f.operation, f.agent, f.invocation].join("\u0000");
-const effectKey = f => [f.kind, f.ms ?? "", f.value ?? ""].join("\u0000");
+const siteKey = f => f.kind === "outage" ? ["", f.domain, `from ${f.start}`].join("\u0000")
+  : [f.operation, f.agent, lasting(f) ? `from ${f.start}` : f.invocation].join("\u0000");
+const effectKey = f => [f.kind, f.ms ?? "", f.value ?? "", lasting(f) || f.kind === "outage" ? `${f.limit} ${f.until ?? ""}` : ""].join("\u0000");
 
 function verdictLabel(i) {
   const c = candidates[i - 1];
@@ -699,21 +715,23 @@ function headed(labels, title, className) {
   return table;
 }
 
-// The effects the search placed, and the definition's rules it placed nowhere: it places faults on calls, so an outage,
-// which takes down a domain, is never a candidate (ADR 0030).
+// The effects the search placed. In v3alpha1 it also places each outage the definition names from each call into its
+// domain, and a fail or timeout with a limit above 1 as a failure that lasts from each call of its operation (#76).
 function searched() {
   const plain = f => signals.includes(f.kind) && f.ms == null && f.value == null;
+  const timed = data.apiVersion === "perturb.dev/v3alpha1";
+  const lasts = f => timed && ["fail", "timeout"].includes(f.kind) && f.limit > 1 && f.invocation == null;
   const placed = [`${signals.join(", ")}: every call they can affect (defer inside gathers)`];
   const declared = new Set(design.faults.filter(f => !plain(f)).map(f => f.kind));
   const offered = [...new Set(candidates.flatMap(c => c.faults.map(f => f.kind))
     .filter(k => !signals.includes(k) && !declared.has(k)))].sort();
   if (offered.length) placed.push(`${offered.join(", ")}: offered by adapters where supported`);
-  const unplaced = [];
   for (const f of design.faults) {
-    if (f.kind === "outage") unplaced.push(`${ruleText(f)}: no candidate takes a domain down`);
+    if (f.kind === "outage") placed.push(`${ruleText(f)}: from each call into ${f.domain}`);
+    else if (lasts(f)) placed.push(`${f.kind} that lasts${most(f)}: from each call of ${f.operation}${f.agent ? ` by ${f.agent}` : ""}`);
     else if (!plain(f)) placed.push(`${effectLabel(f)}: every call of ${f.operation}${f.agent ? ` by ${f.agent}` : ""}`);
   }
-  return {placed, unplaced};
+  return placed;
 }
 
 // What a v3alpha1 search covered and what it left out, by reason.
@@ -752,7 +770,7 @@ function renderOverview() {
   const scope = el("article", null, "card");
   scope.append(el("h3", "What it searched"));
   const facts = el("dl", null, "facts");
-  const {placed, unplaced} = searched();
+  const placed = searched();
   const effects = el("ol");
   for (const text of placed) effects.append(el("li", text));
   const checks = el("ol");
@@ -763,11 +781,6 @@ function renderOverview() {
     ["Trials", `${design.trials} per candidate, seed ${design.seed}`],
     ["Control", data.control],
   ];
-  if (unplaced.length) {
-    const rules = el("ol");
-    for (const text of unplaced) rules.append(el("li", text));
-    pairs.splice(1, 0, ["Not searched", rules]);
-  }
   if (data.boundary) pairs.push(["Boundary", boundaryText(data.boundary)]);
   for (const [term, value] of pairs) {
     const detail = el("dd");
@@ -804,15 +817,17 @@ function renderMap() {
     $("map-table").append(el("p", "No candidate ran.", "secondary"));
     return;
   }
-  const labels = ["Call", ...Array.from(effects.values(), effectLabel)];
+  const labels = ["Call", ...Array.from(effects.values(), candidateEffect)];
   if (data.depth > 1) labels.push("In combinations");
   const table = headed(labels, "Fault map", "map");
   for (const [key, site] of sites) {
     const row = table.tBodies[0].insertRow();
     const heading = el("th");
     heading.scope = "row";
-    const where = `${site.fault.agent} · call ${site.fault.invocation}${site.direct ? "" : " · reached after another fault"}`;
-    heading.append(el("code", site.fault.operation), el("small", where));
+    const f = site.fault;
+    const at = f.kind === "outage" ? `outage from call ${f.start}` : lasting(f) ? `${f.agent} · from call ${f.start}` : `${f.agent} · call ${f.invocation}`;
+    const where = `${at}${site.direct ? "" : " · reached after another fault"}`;
+    heading.append(el("code", f.kind === "outage" ? f.domain : f.operation), el("small", where));
     row.append(heading);
     for (const effect of effects.keys()) {
       const i = singles.get(`${key}\u0001${effect}`);
@@ -985,7 +1000,7 @@ function fillPicked(previous = picked.value) {
   candidates.forEach((c, index) => {
     const i = index + 1;
     if (!shows(c)) return;
-    const text = `${verdictLabel(i)} · #${i} · ${c.faults.map(effectLabel).join(" + ")} on ${c.faults.map(f => `${f.operation} ${f.invocation}`).join(", ")}`;
+    const text = `${verdictLabel(i)} · #${i} · ${c.faults.map(faultText).join(" + ")}`;
     picked.add(new Option(text, String(i), false, String(i) === previous));
   });
   picked.disabled = !picked.length;

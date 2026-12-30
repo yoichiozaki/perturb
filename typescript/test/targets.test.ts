@@ -8,10 +8,12 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { describe, test } from "node:test";
+import { runInNewContext } from "node:vm";
 
 import {
   Experiment,
   Fault,
+  Injected,
   Run,
   ValidationError,
   builtin,
@@ -21,6 +23,7 @@ import {
   readDocument,
   run,
   statistics,
+  type Session,
 } from "../src/index.js";
 import { misreads } from "../src/targets.js";
 import { ROOT } from "./support.js";
@@ -187,6 +190,64 @@ describe("sampling.json with the outage target", () => {
     change = comparison(short, before);
     assert.deepEqual([change.verdict, change.paired.verdict], ["regressed", "regressed"]);
   });
+});
+
+describe("sampling.json: a crash on the fault", () => {
+  const CRASHES = SAMPLING["crashes"] as Json;
+  const template = readFileSync(new URL("../src/report.html", import.meta.url), "utf8");
+  const ELIGIBLE = /\nfunction eligible\(run, row\) \{\n[\s\S]*?\n\}\n/.exec(template)?.[0] ?? "";
+
+  /** The case's definition run with the probe acting as side says. */
+  function crashing(c: Json, side: "before" | "after"): Promise<Run> {
+    const plan = Experiment.parse({ ...(CRASHES["definition"] as Json), ...(c["changes"] as Json) });
+    const acts = CRASHES[side] as string;
+    const fetch = async (): Promise<number> => 1;
+    return run(
+      plan,
+      async (session: Session) => {
+        const act = session.treatment ? acts[session.number - 1] : "p";
+        try {
+          await session.read("get", fetch);
+        } catch (error) {
+          if (!(error instanceof Injected) || act === "c") throw error;
+        }
+        try {
+          await session.call("put", fetch);
+        } catch (error) {
+          if (!(error instanceof Injected)) throw error;
+        }
+        return { ok: act === "v" ? 0 : 1 };
+      },
+      { target: "probe", operations: { get: "read", put: "call" } },
+    );
+  }
+
+  for (const c of CRASHES["cases"] as Json[]) {
+    test(`is a failure in v3: ${c["name"] as string}`, async () => {
+      const [before, after] = await Promise.all([crashing(c, "before"), crashing(c, "after")]);
+      const counts = (r: Run): number[] => [statistics(r).evaluated, statistics(r).failed];
+      assert.deepEqual([counts(before), counts(after)], [c["before"], c["after"]]);
+      const change = comparison(before, after);
+      assert.deepEqual(
+        [change.method, change.verdict, change.paired.verdict, change.paired.pairs, change.warnings],
+        [c["method"], c["verdict"], c["paired"], c["pairs"], c["warnings"]],
+      );
+      const document = plain(after.document());
+      assert.deepEqual(document["assurance"] ?? null, c["assurance"] ?? null);
+      assert.deepEqual(plain(pool([after]))["assurance"] ?? null, c["assurance"] ?? null);
+      // A reader recomputes the assurance from the rows and refuses one that differs.
+      assert.deepEqual(plain(readDocument(document).document()), document);
+      // The HTML report rates the treatments that stats.json evaluates.
+      assert.ok(ELIGIBLE, "report.html defines eligible(run, row)");
+      for (const side of [before, after]) {
+        const record = plain(side.document());
+        const shown = runInNewContext(`${ELIGIBLE}\nrun.results.filter((row) => eligible(run, row)).length`, {
+          run: record,
+        }) as number;
+        assert.equal(shown, statistics(side).evaluated);
+      }
+    });
+  }
 });
 
 describe("relations.json with the grounded-policy target", () => {

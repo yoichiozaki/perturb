@@ -86,7 +86,7 @@ export {
   type Slot,
 } from "./model.js";
 export { Decision, Fact, type FactSlots } from "./obligations.js";
-export { RECORD_LIMIT, readDocument, readExploration, readRecord } from "./reader.js";
+export { RECORD_LIMIT, V1_RECORD_LIMIT, readDocument, readExploration, readRecord } from "./reader.js";
 export {
   MAX_POOL,
   claim,

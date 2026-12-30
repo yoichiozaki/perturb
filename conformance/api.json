@@ -216,7 +216,7 @@
     "Perturb.ExperimentStoppedException: System.Exception System.Runtime.Serialization.ISerializable",
     "Perturb.Exploration.Boolean Complete read:True write:True",
     "Perturb.Exploration.Int32 Budget read:True write:True",
-    "Perturb.Exploration.Int32 ByteLimit =100663296",
+    "Perturb.Exploration.Int32 ByteLimit =134217728",
     "Perturb.Exploration.Int32 Depth read:True write:True",
     "Perturb.Exploration.Int32 ExitCode read:True write:",
     "Perturb.Exploration.Int32 MaxBudget =10000",
@@ -533,9 +533,10 @@
     "Perturb.Run.Boolean Equals(Perturb.Run) other",
     "Perturb.Run.Boolean Passed read:True write:",
     "Perturb.Run.Boolean get_Passed()",
-    "Perturb.Run.Int32 ByteLimit =100663296",
+    "Perturb.Run.Int32 ByteLimit =134217728",
     "Perturb.Run.Int32 ExitCode read:True write:",
     "Perturb.Run.Int32 GetHashCode()",
+    "Perturb.Run.Int32 V1ByteLimit =100663296",
     "Perturb.Run.Int32 get_ExitCode()",
     "Perturb.Run.Perturb.Assurance Assurance read:True write:",
     "Perturb.Run.Perturb.Assurance get_Assurance()",
@@ -627,11 +628,12 @@
     "Perturb.SearchedCall.Boolean Concurrent read:True write:True",
     "Perturb.SearchedCall.Int32 After read:True write:True",
     "Perturb.SearchedCall.Int32 Invocation read:True write:True",
+    "Perturb.SearchedCall.Int32 Ordinal read:True write:True",
     "Perturb.SearchedCall.Perturb.OperationKind Capability read:True write:True",
     "Perturb.SearchedCall.System.Collections.Generic.IReadOnlyList`1[System.String] Offers read:True write:True",
     "Perturb.SearchedCall.System.String Agent read:True write:True",
     "Perturb.SearchedCall.System.String Operation read:True write:True",
-    "Perturb.SearchedCall.Void .ctor(Int32, System.String, System.String, Int32, Perturb.OperationKind, Boolean, Boolean, System.Collections.Generic.IReadOnlyList`1[System.String]) After,Operation,Agent,Invocation,Capability,Committed,Concurrent,Offers",
+    "Perturb.SearchedCall.Void .ctor(Int32, System.String, System.String, Int32, Int32, Perturb.OperationKind, Boolean, Boolean, System.Collections.Generic.IReadOnlyList`1[System.String]) After,Operation,Agent,Invocation,Ordinal,Capability,Committed,Concurrent,Offers",
     "Perturb.SearchedCall: System.Object System.IEquatable`1[Perturb.SearchedCall]",
     "Perturb.Semantic.System.Threading.Tasks.Task`1[Perturb.SemanticRun] RunAsync(Perturb.SemanticPlan, System.String, System.Func`3[Perturb.Trial,Perturb.Tape,System.Threading.Tasks.Task], System.Collections.Generic.IReadOnlyDictionary`2[System.String,Perturb.FaultHandler], System.Func`1[System.Boolean], System.Threading.CancellationToken) plan,variant=fixed,scenario=,interventions=,stop=,cancellationToken=",
     "Perturb.Semantic: System.Object ",
@@ -1033,6 +1035,7 @@
       "operation: str",
       "agent: str",
       "invocation: int",
+      "ordinal: int",
       "capability: Capability",
       "committed: bool",
       "concurrent: bool",
@@ -1231,6 +1234,7 @@
     "phased": "def phased(phase: Phase, handler: Intervention) -> Intervention",
     "reporting.MAX_POOL": "constant",
     "reporting.RECORD_LIMIT": "constant",
+    "reporting.V1_RECORD_LIMIT": "constant",
     "reporting.claim": "def claim(directory: Path, output: Output) -> None",
     "reporting.compare_searches": "def compare_searches(before: Exploration, after: Exploration) -> SearchComparison",
     "reporting.comparison": "def comparison(before: Run | Sequence[Run], after: Run | Sequence[Run]) -> dict[str, object]",
@@ -1479,7 +1483,7 @@
       "export interface SearchSide { readonly variant: string; readonly depth: number; readonly budget: number; readonly control: Verdict; readonly complete: boolean; readonly verdict: Verdict; readonly candidates: number; readonly findings: number; }"
     ],
     "SearchedCall": [
-      "export declare class SearchedCall { readonly after: number; readonly operation: string; readonly agent: string; readonly invocation: number; readonly capability: Capability; readonly committed: boolean; readonly concurrent: boolean; readonly offers: readonly string[]; constructor(after: number, operation: string, agent: string, invocation: number, capability: Capability, committed: boolean, concurrent: boolean, offers: readonly string[]); document(): JsonObject; }"
+      "export declare class SearchedCall { readonly after: number; readonly operation: string; readonly agent: string; readonly invocation: number; readonly ordinal: number; readonly capability: Capability; readonly committed: boolean; readonly concurrent: boolean; readonly offers: readonly string[]; constructor(after: number, operation: string, agent: string, invocation: number, ordinal: number, capability: Capability, committed: boolean, concurrent: boolean, offers: readonly string[]); document(): JsonObject; }"
     ],
     "SemanticOptions": [
       "export interface SemanticOptions { readonly variant?: string; readonly scenario?: SemanticScenario; readonly interventions?: ReadonlyMap<string, Intervention> | Readonly<Record<string, Intervention>>; readonly stop?: () => boolean; readonly signal?: AbortSignal; }"
@@ -1522,6 +1526,9 @@
     ],
     "Trial": [
       "export declare class Trial { readonly trial: number; readonly arm: Arm; readonly outcome: Outcome; readonly issues: readonly string[]; readonly metrics: Metrics; readonly events: readonly Event[]; readonly error: unknown; readonly facts: readonly Fact[]; readonly decisions: readonly Decision[]; constructor(trial: number, arm: Arm, outcome: Outcome, issues: readonly string[], metrics: Metrics, events: readonly Event[], error?: unknown, facts?: readonly Fact[], decisions?: readonly Decision[]); }"
+    ],
+    "V1_RECORD_LIMIT": [
+      "export declare const V1_RECORD_LIMIT: number;"
     ],
     "V3": [
       "export declare const V3 = \"perturb.dev/v3alpha1\";"

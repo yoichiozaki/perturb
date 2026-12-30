@@ -28,6 +28,7 @@ import {
 import {
   Fault,
   MAX_KINDS,
+  RECORD_LIMIT,
   V3,
   ValidationError,
   checkManifest,
@@ -48,7 +49,7 @@ export const MAX_BUDGET = 10000;
  * before a candidate would take its compact explore.json past it (#62); only
  * tests lower it.
  */
-export const SEARCH_LIMIT = { bytes: 96 * 1024 * 1024 };
+export const SEARCH_LIMIT = { bytes: RECORD_LIMIT };
 // Room for the digits of the boundary's fourteen counts, which the size a
 // search tracks takes as zeros.
 const DIGITS = 14 * 9;
@@ -152,8 +153,11 @@ export class VariedCall {
 
 /**
  * A call the search placed faults on: the k-th invocation of operation by
- * agent, which every arm made after its last injection. committed, concurrent
- * and offers hold in every one of those arms; they decide which effects can act there.
+ * agent, which every arm made after its last injection. ordinal is its number
+ * among the arm's calls when every arm made it at the same one, else 0; a
+ * failure that lasts or an outage starts there, so it goes only on a call with
+ * an ordinal (#76). committed, concurrent and offers hold in every one of
+ * those arms; they decide which effects can act there.
  */
 export class SearchedCall {
   constructor(
@@ -161,6 +165,7 @@ export class SearchedCall {
     readonly operation: string,
     readonly agent: string,
     readonly invocation: number,
+    readonly ordinal: number,
     readonly capability: Capability,
     readonly committed: boolean,
     readonly concurrent: boolean,
@@ -173,6 +178,7 @@ export class SearchedCall {
       operation: this.operation,
       agent: this.agent,
       invocation: this.invocation,
+      ordinal: this.ordinal,
       capability: this.capability,
       committed: this.committed,
       concurrent: this.concurrent,
@@ -367,8 +373,20 @@ export function orderedDefinition(definition: JsonObject): JsonObject {
   return doc;
 }
 
-/** A fault as an exploration writes it: the call it targets and its effect. */
+/**
+ * A candidate's fault as explore.json writes it: an outage of a domain from a
+ * call, a failure that lasts from a call, or an effect at one call.
+ */
 export function exact(fault: Fault): JsonObject {
+  if (fault.kind === "outage") {
+    const outage: JsonObject = { kind: fault.kind, domain: fault.domain, start: fault.start, limit: fault.limit };
+    if (fault.ms !== null) outage["ms"] = fault.ms;
+    if (fault.until !== null) outage["until"] = fault.until;
+    return outage;
+  }
+  if (fault.invocation === null) {
+    return { operation: fault.operation, kind: fault.kind, agent: fault.agent, start: fault.start, limit: fault.limit };
+  }
   const doc: JsonObject = {
     operation: fault.operation,
     kind: fault.kind,
@@ -435,18 +453,39 @@ export function treatmentsOf(rows: readonly Trial[], size: number, blockers: Rea
   );
 }
 
+/** Each rule's treatments by what its injections did there (#76). */
 export function exposures(rows: readonly Trial[], size: number): Exposure[] {
   const counts = Array.from({ length: size }, () => ({ applied: 0, ineffective: 0, unknown: 0 }));
   for (const row of rows) {
     if (row.arm !== "treatment") continue;
-    for (const e of row.events) {
-      if (e.kind === "inject" && e.exposure !== null) {
-        const count = counts[e.rule - 1] as Record<string, number>;
-        count[e.exposure] = (count[e.exposure] ?? 0) + 1;
-      }
+    for (const [rule, exposure] of shownExposures(row)) {
+      const count = counts[rule - 1] as Record<string, number>;
+      count[exposure] = (count[exposure] ?? 0) + 1;
     }
   }
   return counts.map((c) => new Exposure(c.applied, c.ineffective, c.unknown));
+}
+
+/**
+ * What each rule injected in a treatment did there: applied if one of its
+ * injections applied, else unknown if one stayed unknown, else ineffective.
+ * Rules without a stated exposure are left out.
+ */
+export function shownExposures(row: Trial): Map<number, string> {
+  const shown = new Map<number, Set<string>>();
+  for (const e of row.events) {
+    if (e.kind === "inject" && e.exposure !== null) {
+      const kinds = shown.get(e.rule) ?? new Set<string>();
+      kinds.add(e.exposure);
+      shown.set(e.rule, kinds);
+    }
+  }
+  return new Map(
+    [...shown].map(([rule, kinds]) => [
+      rule,
+      ["applied", "unknown", "ineffective"].find((k) => kinds.has(k)) as string,
+    ]),
+  );
 }
 
 /** The treatments in which every rule applied. */
@@ -506,6 +545,8 @@ export class Site {
     readonly committed: boolean,
     readonly concurrent = false,
     readonly offers: ReadonlySet<string> = new Set(),
+    /** The call's number in every arm, or 0 when the arms made it at different ones (#76). */
+    readonly ordinal = 0,
   ) {}
 }
 
@@ -519,6 +560,7 @@ export function searched(after: number, s: Site): SearchedCall {
     s.operation,
     s.agent,
     s.invocation,
+    s.ordinal,
     s.capability,
     s.committed,
     s.concurrent,
@@ -531,7 +573,8 @@ export function searched(after: number, s: Site): SearchedCall {
  * first: those every arm made, and those only some made, with how many. A call
  * is the k-th invocation of its operation by its agent, counted from the
  * start. A write is committed, a call concurrent and a kind offered there when
- * that holds in every arm.
+ * that holds in every arm; its ordinal is its number among the arm's calls
+ * when that is the same in every arm.
  */
 export function sites(
   arms: readonly ArmFacts[],
@@ -545,13 +588,16 @@ export function sites(
     commits: number;
     concurrent: number;
     offers: ReadonlySet<string>;
+    ordinals: Set<number>;
   }
   const made = new Map<string, Made>();
   for (const [row, facts] of arms) {
     const last = Math.max(0, ...row.events.filter((e) => e.kind === "inject").map((e) => e.seq));
     const counts = new Map<string, number>();
+    let number = 0;
     for (const e of row.events) {
       if (e.kind !== "call") continue;
+      number += 1;
       const called = `${e.name}\u0000${e.agent}`;
       const n = (counts.get(called) ?? 0) + 1;
       counts.set(called, n);
@@ -569,12 +615,14 @@ export function sites(
           commits: Number(fact?.committed ?? false),
           concurrent: Number(fact?.concurrent ?? false),
           offers: new Set(offers),
+          ordinals: new Set([number]),
         });
       } else {
         entry.made += 1;
         entry.commits += Number(fact?.committed ?? false);
         entry.concurrent += Number(fact?.concurrent ?? false);
         entry.offers = new Set([...entry.offers].filter((k) => offers.has(k)));
+        entry.ordinals.add(number);
       }
     }
   }
@@ -589,6 +637,7 @@ export function sites(
       entry.commits === arms.length,
       entry.concurrent === arms.length,
       entry.offers,
+      entry.ordinals.size === 1 ? (entry.ordinals.values().next().value as number) : 0,
     );
     if (entry.made === arms.length) every.push(site);
     else some.push([site, entry.made]);
@@ -596,7 +645,12 @@ export function sites(
   return [every, some];
 }
 
-/** A fault without its place. A definition's effect keeps its operation and agent. */
+/**
+ * A fault without its place. A definition's effect keeps its operation and
+ * agent. A failure that lasts fails up to limit calls of the site's operation
+ * and agent from the site's call on; an outage takes domain down from there
+ * with the limit, ms and until of the definition's rule (#76).
+ */
 export class Effect {
   constructor(
     readonly kind: string,
@@ -605,10 +659,19 @@ export class Effect {
     readonly operation: string | null = null,
     readonly agent: string | null = null,
     readonly offered = false,
+    readonly lasts = false,
+    readonly domain: string | null = null,
+    readonly members: ReadonlySet<string> = new Set(),
+    readonly limit = 256,
+    readonly until: string | null = null,
   ) {}
 
-  /** Whether it belongs there: its operation and agent, if it names them. */
+  /**
+   * Whether it belongs there: its operation and agent, if it names them, or
+   * a member of the domain it takes down.
+   */
   matches(site: Site): boolean {
+    if (this.domain !== null) return this.members.has(site.operation);
     return (
       (this.operation === null || this.operation === site.operation) &&
       (this.agent === null || this.agent === site.agent)
@@ -617,12 +680,67 @@ export class Effect {
 
   /** Whether it can act there, so no candidate misses. Only for a site it matches. */
   fits(site: Site): boolean {
+    if (this.lasts || this.domain !== null) return site.ordinal > 0;
     if (this.offered) return site.offers.has(this.kind);
     if (this.kind === "defer") return site.concurrent;
     if (this.kind === "replace") return site.capability === "read";
     if (this.kind === "response_loss") return site.capability === "write" && site.committed;
     return true;
   }
+
+  /** Whether it puts a fault on an operation tried alone. */
+  lone(site: Site, alone: ReadonlySet<string>): boolean {
+    if (this.domain !== null) return [...this.members].some((m) => alone.has(m));
+    return alone.has(site.operation);
+  }
+
+  /** The rule it is at that site. */
+  fault(site: Site): Fault {
+    if (this.domain !== null) {
+      return new Fault(
+        "",
+        "outage",
+        null,
+        null,
+        null,
+        10000,
+        site.ordinal,
+        256,
+        this.limit,
+        this.ms,
+        null,
+        this.domain,
+        this.until,
+      );
+    }
+    if (this.lasts) {
+      return new Fault(site.operation, this.kind, site.agent, null, null, 10000, site.ordinal, 256, this.limit);
+    }
+    return new Fault(
+      site.operation,
+      this.kind,
+      site.agent,
+      null,
+      site.invocation,
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      this.ms,
+      this.value,
+    );
+  }
+}
+
+/**
+ * Whether a candidate's fault is on an operation tried alone: its own, or for
+ * an outage a member of its domain.
+ */
+export function triedAlone(fault: Fault, plan: Experiment, alone: ReadonlySet<string>): boolean {
+  if (fault.kind === "outage") {
+    return plan.domains.some((d) => d.name === fault.domain && d.operations.some((o) => alone.has(o)));
+  }
+  return alone.has(fault.operation);
 }
 
 /**
@@ -638,17 +756,34 @@ export function blockers(plan: Experiment): ReadonlySet<string> {
 
 /**
  * The effects a search places, in the order it places them at each site: the
- * signals, defer, each registered custom kind and then each other effect the
- * definition names.
+ * signals, defer, each registered custom kind, each other effect the
+ * definition names and then, in perturb.dev/v3alpha1, each failure that lasts
+ * and each outage the definition names, in its order (#76). A fail or timeout
+ * rule with a limit above 1 lasts: it is placed from each call of its
+ * operation (and agent, if it names one) on, with its limit. An outage rule is
+ * placed from each call into its domain on, with its limit, ms and until. A
+ * search places neither unless the definition names it: a fault that does not
+ * end would fail every goal the checks set, whatever the agent does.
  */
 export function effects(plan: Experiment, kinds: readonly string[]): Effect[] {
   const placed = [...SIGNALS, "defer"].map((k) => new Effect(k));
   placed.push(...kinds.map((k) => new Effect(k, null, null, null, null, true)));
   for (const f of plan.faults) {
-    // An outage takes down a domain, not a call; a search places none.
+    // An outage takes down a domain, not a call; it is placed below.
     if (f.kind === "outage") continue;
     if (!([...SIGNALS, "defer"].includes(f.kind) && f.ms === null && f.value === null)) {
       placed.push(new Effect(f.kind, f.ms, f.value, f.operation, f.agent));
+    }
+  }
+  if (plan.apiVersion !== V3) return placed;
+  for (const f of plan.faults) {
+    if (f.kind === "outage") {
+      const members = plan.domains.find((d) => d.name === f.domain)?.operations ?? [];
+      placed.push(
+        new Effect("outage", f.ms, null, null, null, false, false, f.domain, new Set(members), f.limit, f.until),
+      );
+    } else if ((f.kind === "fail" || f.kind === "timeout") && f.limit > 1 && f.invocation === null) {
+      placed.push(new Effect(f.kind, null, null, f.operation, f.agent, false, true, null, new Set(), f.limit));
     }
   }
   return placed;
@@ -687,20 +822,24 @@ export function sameFaults(a: readonly Fault[], b: readonly Fault[]): boolean {
  * The order a search proposes fault sets in and what it counts. Frontiers are
  * (prefix, sites) pairs, first in first out; each proposes its prefix plus one
  * effect at one site, site by site. A proposal already run is skipped, as is a
- * superset of a finding. A fault on an operation of alone goes only on the
- * empty prefix; added to another it is counted, not proposed. Both explore and
+ * superset of a finding; a failure that lasts from a call contains the fail at
+ * that call (#76). A fault on an operation of alone goes only on the empty
+ * prefix; added to another it is counted, not proposed. Both explore and
  * the reader of its document drive this, so they cannot disagree about the
  * boundary.
  */
 export class Search {
   private readonly frontiers: [readonly Fault[], readonly Site[]][] = [];
-  private readonly proposals: Generator<Fault[], void, undefined>;
+  private readonly proposals: Generator<[Fault[], ReadonlySet<string>], void, undefined>;
   private readonly seen = new Set<string>();
   private readonly found: string[][] = [];
   private readonly fitting = new Set<string>();
   private readonly unfit = new Set<string>();
   private readonly supersets = new Set<string>();
   private readonly combinations = new Set<string>();
+  // Each proposal's faults with the single fail that each failure that lasts
+  // contains, as first proposed.
+  private readonly covers = new Map<string, ReadonlySet<string>>();
 
   constructor(
     private readonly effects: readonly Effect[],
@@ -713,31 +852,22 @@ export class Search {
     this.frontiers.push([prefix, sites]);
   }
 
-  private *propose(): Generator<Fault[], void, undefined> {
+  private *propose(): Generator<[Fault[], ReadonlySet<string>], void, undefined> {
     for (let frontier = this.frontiers.shift(); frontier !== undefined; frontier = this.frontiers.shift()) {
       const [prefix, sites] = frontier;
+      const covered = this.covers.get(setKey(prefix)) ?? new Set(prefix.map(faultKey));
       for (const site of sites) {
         for (const e of this.effects) {
           if (!e.matches(site)) continue;
-          const proposal = [
-            ...prefix,
-            new Fault(
-              site.operation,
-              e.kind,
-              site.agent,
-              null,
-              site.invocation,
-              undefined,
-              undefined,
-              undefined,
-              undefined,
-              e.ms,
-              e.value,
-            ),
-          ];
+          const fault = e.fault(site);
+          const proposal = [...prefix, fault];
           if (!e.fits(site)) this.unfit.add(setKey(proposal));
-          else if (prefix.length > 0 && this.alone.has(site.operation)) this.combinations.add(setKey(proposal));
-          else yield proposal;
+          else if (prefix.length > 0 && e.lone(site, this.alone)) this.combinations.add(setKey(proposal));
+          else {
+            const holds = new Set([...covered, faultKey(fault)]);
+            if (e.lasts) holds.add(faultKey(new Fault(site.operation, e.kind, site.agent, null, site.invocation)));
+            yield [proposal, holds];
+          }
         }
       }
     }
@@ -747,15 +877,15 @@ export class Search {
   next(): Fault[] | null {
     // Step the generator by hand: leaving a for...of loop would close it.
     for (let step = this.proposals.next(); !step.done; step = this.proposals.next()) {
-      const proposal = step.value;
+      const [proposal, covered] = step.value;
       const key = setKey(proposal);
       this.fitting.add(key);
       if (this.seen.has(key)) continue;
-      const members = new Set(proposal.map(faultKey));
-      if (this.found.some((f) => f.every((k) => members.has(k)))) {
+      if (this.found.some((f) => f.every((k) => covered.has(k)))) {
         this.supersets.add(key);
         continue;
       }
+      if (!this.covers.has(key)) this.covers.set(key, covered);
       return proposal;
     }
     return null;
@@ -1026,7 +1156,7 @@ export async function explore(plan: Experiment, scenario: Scenario, options: Exp
       v3 ? exposedCount(rows, faults.length) : 0,
     );
     const number = candidates.length + 1;
-    const grows = verdict === "passed" && faults.length < depth && !faults.some((f) => single.has(f.operation));
+    const grows = verdict === "passed" && faults.length < depth && !faults.some((f) => triedAlone(f, plan, single));
     const [every, found, others] = grows
       ? frontier(
           number,

@@ -135,6 +135,33 @@ test("a resilient scenario passes and its record reads back", async () => {
   }
 });
 
+test("a reader takes a record up to its version's limit", async () => {
+  // A v1 record may take 96 MiB and a v3alpha1 record 128 MiB, whose densest
+  // form has more values per event (#74). Each is read at its limit and refused
+  // one byte over; the v3alpha1 record is read past 96 MiB. Spaces after a
+  // record leave its JSON value unchanged.
+  const directory = mkdtempSync(join(tmpdir(), "perturb-"));
+  try {
+    for (const [apiVersion, mebibytes, refused] of [
+      ["perturb.dev/v1", 96, "Record too large: only a perturb.dev/v3alpha1 record may exceed 96 MiB"],
+      ["perturb.dev/v3alpha1", 128, "Record too large"],
+    ] as const) {
+      const result = await run(plan({ apiVersion }), resilient, { target: "probe", operations });
+      const record = new TextEncoder().encode(JSON.stringify(result.document()));
+      const limit = mebibytes * 1024 * 1024;
+      const padded = new Uint8Array(limit + 1).fill(0x20);
+      padded.set(record);
+      const path = join(directory, "run.json");
+      writeFileSync(path, padded.subarray(0, limit));
+      assert.equal(readRecord(path).verdict, "passed", apiVersion);
+      writeFileSync(path, padded);
+      assert.throws(() => readRecord(path), (error: Error) => error.message === refused, apiVersion);
+    }
+  } finally {
+    rmSync(directory, { recursive: true, force: true });
+  }
+});
+
 test("an unhandled injected signal fails the treatment and the run", async () => {
   const result = await run(
     plan(),
