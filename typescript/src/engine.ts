@@ -1847,6 +1847,8 @@ export class Port {
 }
 
 function check(c: Check, events: readonly Event[], metrics: Metrics, treatment: boolean): boolean | null {
+  // A goal judges the controls only: a treatment neither breaks nor misses it (ADR 0053).
+  if (c.arm === "control" && treatment) return true;
   if (c.kind === "agrees" || c.kind === "changed") {
     if (c.metric === null || c.reference === null) {
       throw new ValidationError("Metric relations require a metric and reference");

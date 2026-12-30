@@ -324,6 +324,10 @@ class Check:
     # A seal role: until the arm reports it complete, a decision that more
     # facts could change is unknown.
     closed: str | None = None
+    # A min or max check that judges only controls (v3alpha1, ADR 0053): a
+    # goal that the agent must reach without faults, which a treatment that
+    # stops safely does not break.
+    arm: str | None = None
 
     @property
     def roles(self) -> tuple[str, ...]:
@@ -390,8 +394,17 @@ class Check:
                 raise ValueError("A metric cannot be its own reference")
             return cls(kind, metric, reference=reference)
         if kind in ("max", "min"):
-            d = _fields(item, "kind metric limit")
-            return cls(kind, label(d["metric"]), integer(d["limit"], 0, 1000000))
+            d = _fields(item, "kind metric limit", "arm")
+            if "arm" in d and d["arm"] != "control":
+                raise ValueError(
+                    "A check judges every arm, or with arm control only the controls"
+                )
+            return cls(
+                kind,
+                label(d["metric"]),
+                integer(d["limit"], 0, 1000000),
+                arm="control" if "arm" in d else None,
+            )
         if kind == "require":
             return cls(kind, event=label(_fields(item, "kind event")["event"]))
         if kind == "before":
@@ -754,6 +767,11 @@ class Experiment:
             Fault.parse(f, custom, legacy) for f in _items(obj["faults"], 16)
         )
         checks = tuple(Check.parse(c, legacy) for c in _items(obj["checks"], 32))
+        if obj["apiVersion"] != V3 and any(c.arm is not None for c in checks):
+            raise ValueError(
+                f"A check that judges only controls needs apiVersion {V3}: earlier "
+                "readers judge every check in every arm"
+            )
         if obj["apiVersion"] != V3 and any(c.kind == "committed" for c in checks):
             raise ValueError(
                 f"A committed check needs apiVersion {V3}: earlier records do not "

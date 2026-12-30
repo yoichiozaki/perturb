@@ -189,6 +189,7 @@ ORACLE = "|".join(
         "Perturb.Tests.HarnessTests",
         "SearchComparisonTests",
         "RegisteredTests",
+        "GoalsTests",
         "EscapeTests",
         "LatchedTests",
         "CancellationTests",
@@ -445,6 +446,23 @@ def check():
             "len(operations) > MAX_OPERATIONS + 1 or",
         ),
         ("exploration.py", "if manifest and plan.api_version != V3:", "if False:"),
+        # A goal judges only controls; it takes no other value and needs
+        # v3alpha1 (ADR 0053, #72).
+        (
+            "engine.py",
+            'if c.arm == "control" and treatment:',
+            'if c.arm == "control" and not treatment:',
+        ),
+        (
+            "model.py",
+            'if "arm" in d and d["arm"] != "control":',
+            'if "arm" in d and d["arm"] is None:',
+        ),
+        (
+            "model.py",
+            'if obj["apiVersion"] != V3 and any(c.arm is not None for c in checks):',
+            'if obj["apiVersion"] != V3 and any(c.arm is not None for c in ()):',
+        ),
         # A record states which calls were in a gather, and a reader rebuilds
         # every frontier from all of its arms: the definition's controls and an
         # extended candidate's later trials, with their gathers and commits.
@@ -1399,6 +1417,7 @@ def check():
             "harness",
             "compare_search",
             "registered",
+            "goals",
             "escapes",
             "tools",
             "latched",
@@ -2553,6 +2572,23 @@ def check_dotnet():
             "Runner.cs",
             "target.Operations.Count > Registered.MaxOperations",
             "target.Operations.Count > Registered.MaxOperations + 1",
+        ),
+        # A goal judges only controls; it takes no other value and needs
+        # v3alpha1 (ADR 0053, #72).
+        (
+            "Runner.cs",
+            'if (check.Arm == "control" && observation.Arm == "treatment") return true;',
+            'if (check.Arm == "control" && observation.Arm == "control") return true;',
+        ),
+        (
+            "Experiment.cs",
+            'arm.GetString() != "control"))',
+            "arm.GetString() is null))",
+        ),
+        (
+            "Experiment.cs",
+            "if (version != V3 && Checks.Any(c => c.Arm is not null))",
+            "if (version != V3 && Checks.Any(c => c.Arm is not null && c.Limit < 0))",
         ),
         (
             "Exploration.cs",
@@ -4040,6 +4076,7 @@ def check_dotnet():
                 "conformance/facts.json",
                 "conformance/sim-ledger.json",
                 "conformance/registered.json",
+                "conformance/goals.json",
                 "conformance/sampling.json",
                 "conformance/outage.json",
                 "experiments/domains/reconcile.json",
@@ -4488,6 +4525,24 @@ TYPESCRIPT = [
         "operations.size > MAX_OPERATIONS ||",
         "operations.size > MAX_OPERATIONS + 1 ||",
     ),
+    # A goal judges only controls, takes no other value, needs v3alpha1 and
+    # is written after the limit (ADR 0053, #72).
+    (
+        "engine.ts",
+        'if (c.arm === "control" && treatment) return true;',
+        'if (c.arm === "control" && !treatment) return true;',
+    ),
+    (
+        "model.ts",
+        'if (has(d, "arm") && d["arm"] !== "control") {',
+        'if (has(d, "arm") && d["arm"] === null) {',
+    ),
+    (
+        "model.ts",
+        "if (version !== V3 && checks.some((c) => c.arm !== null)) {",
+        "if (version !== V3 && checks.some((c) => c.arm !== null && c.limit === -1)) {",
+    ),
+    ("model.ts", '      ["arm", this.arm],\n', ""),
     (
         "exploration.ts",
         "if (Object.keys(options.manifest ?? {}).length > 0 && plan.apiVersion !== V3) {",

@@ -1568,6 +1568,10 @@ class Port:
 def _check(
     c: Check, events: tuple[Event, ...], metrics: Mapping[str, int], treatment: bool
 ) -> bool | None:
+    if c.arm == "control" and treatment:
+        # A goal judges the controls only: a treatment neither breaks nor
+        # misses it (ADR 0053).
+        return True
     if c.kind in ("agrees", "changed"):
         if c.metric is None or c.reference is None:
             raise ValueError("Metric relations require a metric and reference")

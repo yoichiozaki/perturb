@@ -227,6 +227,19 @@ The manifest is excluded from record equality, so a Python and a C# run of the s
 
 A `perturb.dev/v3alpha1` run also records what you registered, after its design: `registered` lists each operation with its capability and each custom kind with the phase its handler declares ([ADR 0052](../adr/0052-what-a-record-registered.md)). Register at most 256 operations and 64 custom kinds for such a definition. A reader refuses a record whose events call an operation that was not registered, or commit one that was not registered as a write. Registrations do not change record equality; `compare` names what they added or removed, and `pool` refuses records whose registrations differ.
 
+## Goals: checks that judge only controls
+
+A `perturb.dev/v3alpha1` `min` or `max` check can state `"arm": "control"`. It is a goal: every control must satisfy it, so an agent that does nothing fails, and no treatment is judged by it, so an agent that stops safely under a fault is not reported ([ADR 0053](../adr/0053-checks-that-judge-only-controls.md)):
+
+```json
+"checks": [
+  {"kind": "max", "metric": "refunds", "limit": 1},
+  {"kind": "min", "metric": "refunds", "limit": 1, "arm": "control"}
+]
+```
+
+With every refund call failing, the built-in refund agents give up with no refund. With the second check as a goal both variants pass; as a check of every arm both report a violation that is not one. Readers recompute goals like any check. `arm` takes only `control`, only on `min` and `max`, and a `v1` definition that states it is refused. `Check("min", "refunds", 1, arm="control")` in Python, `new Check("min", "refunds", 1) { Arm = "control" }` in C# and `new Check("min", "refunds", 1, null, null, null, null, null, null, null, null, { arm: "control" })` in TypeScript build one in code.
+
 ## Compare two observations
 
 Use these portable checks when the host can observe both sides in one arm:

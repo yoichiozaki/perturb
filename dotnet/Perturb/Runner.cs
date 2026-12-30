@@ -353,6 +353,8 @@ public sealed partial class Runner
     /// <summary>A declared check over one arm. Evaluator checks need host code and are not evaluated here.</summary>
     internal static bool? Evaluate(Check check, Observation observation)
     {
+        // A goal judges the controls only: a treatment neither breaks nor misses it (ADR 0053).
+        if (check.Arm == "control" && observation.Arm == "treatment") return true;
         var metrics = observation.Metrics;
         switch (check.Kind)
         {

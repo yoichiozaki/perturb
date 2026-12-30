@@ -638,7 +638,10 @@ export function apart(a: Fault, b: Fault, maxCalls: number): boolean {
   );
 }
 
-/** What a fact check reads (v3alpha1, ADR 0026); every field is absent from other checks. */
+/**
+ * What a fact check reads (v3alpha1, ADR 0026); every field is absent from other checks. `arm` is the one exception: a
+ * `min` or `max` check with `arm: "control"` judges only controls (v3alpha1, ADR 0053).
+ */
 export interface FactCheckFields {
   /** count: the role whose facts it counts. */
   readonly role?: string | null;
@@ -654,6 +657,11 @@ export interface FactCheckFields {
   readonly scope?: readonly Slot[] | null;
   /** A seal role: until the arm reports it complete, a decision more facts could change is unknown. */
   readonly closed?: string | null;
+  /**
+   * min or max: `control` for a goal that every control must satisfy and that a treatment, which may stop safely under
+   * its fault, neither breaks nor misses (ADR 0053). Null judges every arm.
+   */
+  readonly arm?: "control" | null;
 }
 
 export class Check {
@@ -666,6 +674,7 @@ export class Check {
   readonly revoke: readonly string[] | null;
   readonly scope: readonly Slot[] | null;
   readonly closed: string | null;
+  readonly arm: "control" | null;
 
   constructor(
     readonly kind: string,
@@ -691,6 +700,7 @@ export class Check {
     this.revoke = facts.revoke ?? null;
     this.scope = facts.scope ?? null;
     this.closed = facts.closed ?? null;
+    this.arm = facts.arm ?? null;
   }
 
   /** The fact roles a fact check reads, apart from its seal. */
@@ -755,8 +765,12 @@ export class Check {
       return new Check(kind, metric, null, null, null, null, null, null, null, reference);
     }
     if (kind === "max" || kind === "min") {
-      const d = fields(item, "kind metric limit");
-      return new Check(kind, label(d["metric"]), integer(d["limit"], 0, 1000000));
+      const d = fields(item, "kind metric limit", "arm");
+      if (has(d, "arm") && d["arm"] !== "control") {
+        refuse("A check judges every arm, or with arm control only the controls");
+      }
+      return new Check(kind, label(d["metric"]), integer(d["limit"], 0, 1000000), null, null, null, null, null, null,
+        null, null, { arm: has(d, "arm") ? "control" : null });
     }
     if (kind === "require") {
       return new Check(kind, null, null, label(fields(item, "kind event")["event"]));
@@ -816,6 +830,7 @@ export class Check {
       ["revoke", this.revoke],
       ["scope", this.scope],
       ["closed", this.closed],
+      ["arm", this.arm],
     ];
     for (const [key, value] of entries) {
       if (value !== null) doc[key] = Array.isArray(value) ? [...value] : value;
@@ -1159,6 +1174,11 @@ export class Experiment {
     }
     const faults = items(obj["faults"], 16).map((f) => Fault.parse(f, custom, legacy));
     const checks = items(obj["checks"], 32).map((c) => Check.parse(c, legacy));
+    if (version !== V3 && checks.some((c) => c.arm !== null)) {
+      refuse(
+        `A check that judges only controls needs apiVersion ${V3}: earlier readers judge every check in every arm`,
+      );
+    }
     if (version !== V3 && checks.some((c) => c.kind === "committed")) {
       refuse(
         `A committed check needs apiVersion ${V3}: earlier records do not name ` +

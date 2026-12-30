@@ -508,7 +508,7 @@ namespace Perturb.Cli
                     ("reset", c.Reset), ("then", c.Then), ("steps", c.Steps), ("name", c.Name),
                     ("reference", c.Reference), ("operation", c.Operation), ("role", c.Role), ("min", c.Min),
                     ("max", c.Max), ("per", c.Per), ("grant", c.Grant), ("consume", c.Consume),
-                    ("revoke", c.Revoke), ("scope", c.Scope), ("closed", c.Closed)
+                    ("revoke", c.Revoke), ("scope", c.Scope), ("closed", c.Closed), ("arm", c.Arm)
                 }.Where(p => p.Value is not null)
                     .Select(p => $"\"{p.Key}\": {Json(p.Value!)}");
                 yield return $"  check {++n}: {c.Kind} {{{string.Join(", ", detail)}}}";

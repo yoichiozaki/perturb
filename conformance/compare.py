@@ -2158,6 +2158,56 @@ def verify_manifest():
     )
 
 
+def verify_goals():
+    """Checks that judge only controls at the command lines (ADR 0053, #72).
+    The refund target with every refund call failing gives up safely: with the
+    refund as a goal both variants pass, judged in every arm both report a
+    violation. The three command lines print the same dry run, write the same
+    files and replay one another's records, and refuse the goal in a v1
+    definition."""
+    vectors = json.loads(Path("conformance/goals.json").read_bytes())["command"]
+    exits = {v: k for k, v in VERDICT.items()}
+    folder = OUT / "goals"
+    folder.mkdir(parents=True, exist_ok=True)
+    plain = deepcopy(vectors["definition"])
+    del plain["checks"][1]["arm"]
+    legacy = {**vectors["definition"], "apiVersion": "perturb.dev/v1"}
+    for name, definition in (("goal", vectors["definition"]), ("every-arm", plain)):
+        path = folder / f"{name}.json"
+        path.write_text(json.dumps(definition), encoding="utf-8")
+        dry = [invoke(cli, "run", path, "--dry-run") for _, cli in THREE]
+        assert dry[0] == dry[1] == dry[2], dry
+        assert any('"arm": "control"' in line for line in dry[0]) == (name == "goal")
+        expected = exits[vectors["verdicts"][name]]
+        for variant in ("broken", "fixed"):
+            sides = []
+            for lang, cli in THREE:
+                out = folder / lang / name / variant
+                invoke(
+                    cli,
+                    "run",
+                    path,
+                    "--variant",
+                    variant,
+                    "--out",
+                    out,
+                    expected=expected,
+                )
+                sides.append(out)
+            same_files(*sides)
+            for out in sides:
+                for _, cli in THREE:
+                    invoke(cli, "replay", out / "run.json", expected=expected)
+    path = folder / "legacy.json"
+    path.write_text(json.dumps(legacy), encoding="utf-8")
+    for _, cli in THREE:
+        invoke(cli, "validate", path, expected=2)
+    print(
+        "Goals: the same dry runs, files and replays in three command lines; "
+        "a goal passes the safe stop and a check of every arm does not"
+    )
+
+
 def verify_registered():
     """The test of #71 at the command lines (ADR 0052). Each command line
     states what its host registered in run.json and explore.json, and every
@@ -2411,6 +2461,7 @@ def main():
     verify_domain_order()
     verify_output_claims()
     verify_manifest()
+    verify_goals()
     verify_registered()
     verify_profiles()
     verify_cli_text()
