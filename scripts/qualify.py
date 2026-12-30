@@ -79,9 +79,10 @@ HOST_SHARDS = 2
 # mutation's likeliest suites first and the others only if they all pass. In two
 # jobs, a Windows shard ran out of its 45 minutes at 757 controls.
 TYPESCRIPT_SHARDS = 3
-# The Python core's mutation controls in two jobs: each reruns the core's suite, and
-# at 404 controls one job took 41 minutes of its 45 on Windows.
-PYTHON_SHARDS = 2
+# The Python core's mutation controls in four jobs: each reruns the core's suite,
+# which takes 32 s alone on a workstation, and in two jobs a Windows shard of 513
+# controls ran out of its 45 minutes.
+PYTHON_SHARDS = 4
 JOBS = {
     **{
         f"mutations-typescript-{k}": (
@@ -116,9 +117,10 @@ JOBS = {
 # uploads the packages that checks built, and ci.yml prints their checksums.
 # scripts/workflows.py requires both, and the groups to hold every job once.
 GROUPS = {
-    "adapter-hosts-tests-python-2-checks": (
+    "adapter-hosts-tests-python-2-4-checks": (
         *(f"adapter-hosts-{k}" for k in range(1, HOST_SHARDS + 1)),
         "mutations-python-2",
+        "mutations-python-4",
         "adapter-tests",
         "checks",
     ),
@@ -132,17 +134,21 @@ GROUPS = {
         "mutations-dotnet-4",
         "mutations-typescript-2",
     ),
-    "adapter-mutations-python-1-compare": (
+    "adapter-mutations-python-1-3-compare": (
         "compare",
         "mutations-typescript-3",
         "mutations-python-1",
+        "mutations-python-3",
         "adapter-mutations",
     ),
 }
 # Scratch trees a job's mutation gates run side by side, unless PERTURB_JOBS is set:
 # a pytest run uses one core, a dotnet test several. In adapter-mutations the C#
 # half ended three minutes before the Python half with two each.
-TREES = {"mutations-python-1": "4", "mutations-python-2": "4", "adapter-mutations": "3"}
+TREES = {
+    **{f"mutations-python-{k}": "4" for k in range(1, PYTHON_SHARDS + 1)},
+    "adapter-mutations": "3",
+}
 SETUP = (
     [*PIP, "--require-hashes", "-r", "python/dev.lock", "-r", "python/build.lock"],
     [*PIP, "--no-deps", "-e", "python"],

@@ -11,7 +11,7 @@
 
 ### Changed
 
-- CI runs the Python core's mutation controls as two jobs, `mutations-python-1` and `-2`, and the TypeScript ones as three, `mutations-typescript-1` to `-3`. At 404 Python and 757 TypeScript controls, those jobs ran out of their 45 minutes on Windows and Linux in the push runs of `07dc86e` and `c54dcb1`. On macOS the groups are now `adapter-hosts-tests-python-2-checks`, `mutations-dotnet-1-3-typescript-1`, `mutations-dotnet-2-4-typescript-2` and `adapter-mutations-python-1-compare`: the group with the first two C# shards and the first TypeScript shard had taken 86 of its 90 minutes. Every control still runs once, which `scripts/workflows.py` checks.
+- CI runs the Python core's mutation controls as four jobs, `mutations-python-1` to `-4`, and the TypeScript ones as three, `mutations-typescript-1` to `-3`. At 404 Python and 757 TypeScript controls, single jobs ran out of their 45 minutes on Windows and Linux in the push runs of `07dc86e` and `c54dcb1`; at 513 Python controls, two Python jobs still did on Windows in the run of `75af838`, where a run of the core's suite, 32 s alone on a workstation, also passed its 90 s limit. That limit is now 300 s; a hanging test still prints its stacks after 60 s. On macOS the groups are now `adapter-hosts-tests-python-2-4-checks`, `mutations-dotnet-1-3-typescript-1`, `mutations-dotnet-2-4-typescript-2` and `adapter-mutations-python-1-3-compare`: the group with the first two C# shards and the first TypeScript shard had taken 86 of its 90 minutes. Every control still runs once, which `scripts/workflows.py` checks.
 
 ### Fixed
 

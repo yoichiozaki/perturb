@@ -2664,7 +2664,10 @@ def check():
                     cwd=scratch,
                     env={**os.environ, "PYTHONPATH": scratch},
                     capture_output=True,
-                    timeout=90,
+                    # The whole suite takes 32 s alone on a workstation and ran
+                    # past 90 s on a Windows runner with four of them side by
+                    # side; a hanging test still prints its stacks after 60 s.
+                    timeout=300,
                 )
 
             baseline = verify()

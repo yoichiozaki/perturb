@@ -1948,6 +1948,10 @@ Found by CI: the push runs of `07dc86e` and `c54dcb1` were cancelled at the 45-m
 
 Decision: `mutations-python` is two jobs, `mutations-python-1` and `-2` (`mutations.py --part python --shard K/2`), and the TypeScript controls are three, `mutations-typescript-1` to `-3`. On macOS the four groups are `adapter-hosts-tests-python-2-checks`, `mutations-dotnet-1-3-typescript-1`, `mutations-dotnet-2-4-typescript-2` and `adapter-mutations-python-1-compare`; by the measured times the longest should take about 62 minutes. `scripts/workflows.py` now requires every Python shard as it requires every C# and TypeScript shard, and the saved receipt that checks an old full run against today's plan names the renamed jobs. No control is dropped or weakened.
 
+Found by CI again: in push run [52846387870](https://github.com/yoichiozaki/perturb/actions/runs/52846387870) of `75af838`, every TypeScript shard passed (at most 37 minutes, on Windows), but at 513 Python controls Windows `mutations-python-2` was cancelled at 45 minutes and Windows `mutations-python-1` failed after 8 minutes: one control's rerun of the core's suite (`facts = bool(self.design.facts)`) passed the 90 s limit of a pytest run, with no stack printed, so no single test hung. On Linux the two shards took 36 and 23 minutes. The core's 33 test files now take 32 s alone on a workstation, against 9 s when the 90 s limit was set (#45), and a Windows runner runs four such trees side by side.
+
+Decision: `mutations-python` is four jobs, `mutations-python-1` to `-4` (`--shard K/4`), and a pytest run of the Python mutation gate may take 300 s; a hanging test still prints its stacks after 60 s through `faulthandler_timeout`. On macOS `mutations-python-3` joins the group of `-1` (`adapter-mutations-python-1-3-compare`) and `-4` that of `-2` (`adapter-hosts-tests-python-2-4-checks`), so each group runs the same controls as before. `scripts/workflows.py` requires all four, and the saved receipt names the renamed jobs.
+
 Next test: a push run in which every `mutations-python` and `mutations-typescript` shard and every macOS group ends inside its limit.
 
 ## TypeScript engine
