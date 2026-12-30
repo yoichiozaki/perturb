@@ -440,6 +440,7 @@ function replay(result: Run): void {
         ...(f.complete ? [] : ["incomplete"]),
         "anchor",
         f.anchor,
+        ...(f.call ? ["call", f.call] : []),
       );
     });
     const numbers = result.design.checks.flatMap((c, index) => (DECIDED.has(c.kind) ? [index + 1] : []));

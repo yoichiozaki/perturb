@@ -114,17 +114,18 @@
           }
         }},
         "facts":{"type":"array","maxItems":64,"items":{"$ref":"#/$defs/fact"},"description":"v3alpha1 only, in every row when the design declares facts (ADR 0026): the facts the host reported, as the runtime admitted them. Empty in an Aborted or Infrastructure Error row, in a row whose agent raised and in an exhausted row."},
-        "decisions":{"type":"array","maxItems":32,"items":{"$ref":"#/$defs/decision"},"description":"One per count, permits or attested check, in check order, recomputed by readers from the facts (and for a treatment of a profile, the facts of its trial's control); empty when facts is."}
+        "decisions":{"type":"array","maxItems":32,"items":{"$ref":"#/$defs/decision"},"description":"One per count, permits, reconciled or attested check, in check order, recomputed by readers from the facts (and for a treatment of a profile, the facts of its trial's control); empty when facts is."}
       }
     },
     "fact":{
-      "type":"object","additionalProperties":false,"required":["role","subject","value","revision","actor","unit","source","complete","anchor"],
+      "type":"object","additionalProperties":false,"required":["role","subject","value","revision","actor","unit","source","complete","anchor","call"],
       "properties":{
         "role":{"$ref":"#/$defs/label"},
         "subject":{"$ref":"#/$defs/slot"},"value":{"type":"integer","minimum":0,"maximum":1000000},"revision":{"$ref":"#/$defs/slot"},
         "actor":{"$ref":"#/$defs/slot"},"unit":{"$ref":"#/$defs/slot"},"source":{"$ref":"#/$defs/slot"},
         "complete":{"type":"boolean","description":"False only on a seal whose system of record could not attest the history complete."},
-        "anchor":{"type":"integer","minimum":0,"maximum":2048,"description":"The number of events the row had when the fact was reported; never decreases and never exceeds the row's events."}
+        "anchor":{"type":"integer","minimum":0,"maximum":2048,"description":"The number of events the row had when the fact was reported; never decreases and never exceeds the row's events."},
+        "call":{"type":"integer","minimum":0,"maximum":2048,"description":"The seq of the call event whose operation was running when the host reported the fact, or 0 outside every operation (ADR 0063). At or before the anchor, and the call could still run there: it had not committed, left its effect unknown or been followed by another call's call, commit or unknown event, unless it deferred."}
       }
     },
     "slot":{"type":"integer","minimum":0,"maximum":255},
@@ -139,18 +140,18 @@
       "if":{"required":["passed"],"properties":{"passed":{"const":true}}},"then":{"properties":{"reason":{"const":"ok"}}},"else":{"properties":{"reason":{"not":{"const":"ok"}}}}
     },
     "obligation":{
-      "description":"A decision of a count or permits check (ADR 0026).",
+      "description":"A decision of a count, permits or reconciled check (ADR 0026, ADR 0063).",
       "type":"object","required":["reason","fact","reference"],
       "properties":{
         "passed":{"type":"boolean","description":"Omitted when the decision is unknown: the history is open."},
-        "reason":{"enum":["ok","open","excess","short","revoked","exhausted","unauthorized"]},
+        "reason":{"enum":["ok","open","excess","short","revoked","exhausted","unauthorized","foreign","unobserved","uncommitted","unposted"]},
         "fact":{"type":"integer","minimum":0,"maximum":64,"description":"The 1-based fact that decided, or 0."},
         "reference":{"type":"integer","minimum":0,"maximum":64,"description":"An earlier fact the decision relates to, or 0."}
       },
       "oneOf":[
         {"properties":{"reason":{"const":"ok"},"passed":{"const":true}},"required":["passed"]},
         {"properties":{"reason":{"const":"open"}},"not":{"required":["passed"]}},
-        {"properties":{"reason":{"enum":["excess","short","revoked","exhausted","unauthorized"]},"passed":{"const":false}},"required":["passed"]}
+        {"properties":{"reason":{"enum":["excess","short","revoked","exhausted","unauthorized","foreign","unobserved","uncommitted","unposted"]},"passed":{"const":false}},"required":["passed"]}
       ]
     }
   }

@@ -165,10 +165,12 @@ engine works with both:
 ## Facts
 
 A `perturb.dev/v3alpha1` definition can declare the facts its system of
-record reports and judge them with the closed checks `count` and `permits`
-([ADR 0026](../docs/adr/0026-facts-and-obligations.md)). The host reports
-each fact with `session.observe`; the record anchors it after the events so
-far, and every reader recomputes each decision from the recorded facts:
+record reports and judge them with the closed checks `count`, `permits` and
+`reconciled` ([ADR 0026](../docs/adr/0026-facts-and-obligations.md),
+[ADR 0063](../docs/adr/0063-reconciled-facts.md)). The host reports each fact
+with `session.observe`; the record anchors it after the events so far and
+names the call whose operation reported it, and every reader recomputes each
+decision from the recorded facts:
 
 ```ts
 import { Fact } from "perturb-agents";
@@ -582,7 +584,8 @@ same: 0 passed, 1 a check was violated, 2 invalid input, 3 evidence
 incomplete. `replay` and `report` read a record that any of the three
 runtimes wrote. The built-in targets are `refund`, `rag`, `grounded-policy`,
 `finance`, `team`, `cart`, `inflight`, `inflight-retry`, `outage`, `stock`,
-`reconcile`, `canary`, `search`, `refund.v1`, `policy.v1` and `authority.v1`.
+`reconcile`, `canary`, `search`, `other-tool`, `refund.v1`, `policy.v1` and
+`authority.v1`.
 
 `init` writes `experiments/refund.json` and refuses to overwrite it.
 `compare BEFORE AFTER` prints the before statistics and the change, then

@@ -520,6 +520,7 @@ def main() -> int:
                             *(() if f.complete else ("incomplete",)),
                             "anchor",
                             f.anchor,
+                            *(("call", f.call) if f.call else ()),
                         )
                     numbers = [
                         n

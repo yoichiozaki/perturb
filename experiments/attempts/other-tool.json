@@ -1,0 +1,17 @@
+{
+  "apiVersion": "perturb.dev/v3alpha1",
+  "name": "refund-through-the-refund-tool",
+  "target": "other-tool",
+  "hypothesis": "When the refund tool fails, every refund the ledger holds is made by the refund tool, every refund the tool commits reaches the ledger, and the ledger holds at most one.",
+  "trials": 3,
+  "seed": 78,
+  "faults": [{"kind":"fail","operation":"issue_refund","invocation":1}],
+  "checks": [
+    {"kind":"reconciled","role":"refund","operation":"issue_refund","closed":"ledger"},
+    {"kind":"max","metric":"refunds","limit":1}
+  ],
+  "facts": [
+    {"role":"refund","subject":[1,1],"value":[1,10000]},
+    {"role":"ledger","seal":true}
+  ]
+}

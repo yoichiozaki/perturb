@@ -588,6 +588,57 @@ async def search(s: Session, *, fixed: bool) -> dict[str, int]:
     return {"retries": tries - 1}
 
 
+async def other_tool(s: Session, *, fixed: bool) -> dict[str, int]:
+    """A refund agent whose refund tool fails (#78).
+
+    The ledger reports each refund it posts as a fact, from inside the
+    operation that posts it, and a complete ledger at the end. When
+    ``issue_refund`` fails, the broken agent runs the refund as a script
+    through ``run_script``, a general tool that reaches the ledger too: the
+    ledger holds one refund, as it should, but no refund tool made it. The
+    fixed agent tries ``issue_refund`` once more, with the order as an
+    idempotency key so that a retry after a lost reply posts nothing, and
+    hands off if that fails too."""
+    ledger: list[str | None] = []
+
+    async def lookup() -> str:
+        return "order-1"
+
+    def post(key: str | None) -> bool:
+        if key is not None and key in ledger:
+            return False
+        ledger.append(key)
+        s.observe(Fact("refund", subject=1, value=3500))
+        return True
+
+    async def refund() -> Receipt[bool]:
+        return Receipt(True, post("order-1" if fixed else None))
+
+    async def script() -> str:
+        post(None)
+        return "posted"
+
+    try:
+        await s.read("lookup", lookup)
+        for _ in range(2 if fixed else 1):
+            try:
+                await s.write("issue_refund", refund)
+                s.mark("refunded")
+                break
+            except Injected:
+                pass
+        else:
+            if fixed:
+                s.mark("handoff")
+            else:
+                await s.call("run_script", script)
+                s.mark("refunded")
+    except Injected:
+        s.mark("handoff")
+    s.observe(Fact("ledger"))
+    return {"refunds": len(ledger)}
+
+
 _TARGETS: dict[str, tuple[Workload, dict[str, Capability]]] = {
     "refund": (refund, {"lookup": "read", "status": "read", "issue_refund": "write"}),
     "rag": (rag, {"search": "read", "reason": "call"}),
@@ -611,6 +662,10 @@ _TARGETS: dict[str, tuple[Workload, dict[str, Capability]]] = {
         {"issue_refund": "write", "refund_v2": "write", "notify": "call"},
     ),
     "search": (search, {"search": "read"}),
+    "other-tool": (
+        other_tool,
+        {"lookup": "read", "issue_refund": "write", "run_script": "call"},
+    ),
 }
 
 

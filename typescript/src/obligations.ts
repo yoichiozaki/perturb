@@ -21,7 +21,7 @@ import {
 /** Facts an arm can report. */
 export const LIMIT = 64;
 /** The checks that read facts. */
-export const KINDS: ReadonlySet<string> = new Set(["count", "permits"]);
+export const KINDS: ReadonlySet<string> = new Set(["count", "permits", "reconciled"]);
 /** The checks a row's decisions decide: the fact checks and a profile's attested checks. */
 export const DECIDED: ReadonlySet<string> = new Set([...KINDS, "attested"]);
 
@@ -36,6 +36,8 @@ export interface FactSlots {
   readonly complete?: boolean;
   /** Set by the runtime: a host reports a fact without one. */
   readonly anchor?: number;
+  /** Set by the runtime, like the anchor (#78). */
+  readonly call?: number;
 }
 
 /**
@@ -51,6 +53,12 @@ export class Fact {
   readonly source: number;
   readonly complete: boolean;
   readonly anchor: number;
+  /**
+   * The call whose operation was running when the host reported the fact:
+   * the seq of its call event, or 0 outside any call (#78). The runtime
+   * records it, as it records the anchor.
+   */
+  readonly call: number;
 
   constructor(
     readonly role: string,
@@ -64,11 +72,12 @@ export class Fact {
     this.source = slots.source ?? 0;
     this.complete = slots.complete ?? true;
     this.anchor = slots.anchor ?? 0;
+    this.call = slots.call ?? 0;
   }
 
-  /** @internal The same fact anchored after anchor events. */
-  anchored(anchor: number): Fact {
-    return new Fact(this.role, { ...this.slots(), complete: this.complete, anchor });
+  /** @internal The same fact anchored after anchor events, reported during call. */
+  anchored(anchor: number, call = this.call): Fact {
+    return new Fact(this.role, { ...this.slots(), complete: this.complete, anchor, call });
   }
 
   /** @internal Its slots, in record order. */
@@ -91,11 +100,18 @@ export class Fact {
     }
     integer(this.value, 0, 1000000);
     integer(this.anchor, 0, 2048);
+    integer(this.call, 0, 2048);
     if (typeof this.complete !== "boolean") throw new ValidationError("Expected a completeness flag");
   }
 
   document(): JsonObject {
-    return { role: this.role, ...this.slots(), complete: this.complete, anchor: this.anchor };
+    return {
+      role: this.role,
+      ...this.slots(),
+      complete: this.complete,
+      anchor: this.anchor,
+      call: this.call,
+    };
   }
 }
 
@@ -257,6 +273,48 @@ function permits(c: Check, facts: readonly Fact[]): Decision {
   return closed ? OK : new Decision(null, "open", seal);
 }
 
+/** The fields of a recorded event that a reconciled check reads. */
+interface Effect {
+  readonly kind: string;
+  readonly name: string;
+  readonly call: number;
+}
+
+/**
+ * Whether the facts of c.role and the commits of c.operation match one to one
+ * by call (#78). A fact that names no call, another operation's call or a call
+ * that committed nothing fails at once, since more facts cannot undo it. A
+ * commit without a fact fails once the history is complete. An unknown effect
+ * of the operation, or an open history, leaves the decision unknown.
+ */
+function reconciled(c: Check, facts: readonly Fact[], events: readonly unknown[]): Decision {
+  const [closed, seal] = closure(c, facts);
+  const effects = events as readonly Effect[];
+  const committed = new Set<number>();
+  const unknown = new Set<number>();
+  for (const e of effects) {
+    if ((e.kind === "commit" || e.kind === "unknown") && e.name === c.operation) {
+      (e.kind === "commit" ? committed : unknown).add(e.call);
+    }
+  }
+  const named = new Set<number>();
+  for (const [offset, f] of facts.entries()) {
+    const index = offset + 1;
+    if (f.role !== c.role) continue;
+    if (!f.call) return new Decision(false, "unobserved", index);
+    if (effects[f.call - 1]?.name !== c.operation) return new Decision(false, "foreign", index);
+    if (!committed.has(f.call) && !unknown.has(f.call)) {
+      return new Decision(false, "uncommitted", index);
+    }
+    named.add(f.call);
+  }
+  if (closed && [...committed].some((call) => !named.has(call))) {
+    return new Decision(false, "unposted", seal);
+  }
+  if (unknown.size > 0 || !closed) return new Decision(null, "open", seal);
+  return OK;
+}
+
 /**
  * One decision for each fact check, in check order. A profile's SDK evaluator
  * decides its attested checks from the arm's facts, the facts of the same
@@ -271,16 +329,28 @@ export function decide(
 ): Decision[] {
   if (plan.profile !== null) {
     const spec = profileOf(plan.profile.name);
-    return [...spec.decide(plan.profile.case, facts, control, events)] as Decision[];
+    // The evaluators bind facts by anchor, as in v2, which names no calls.
+    const uncalled = (fs: readonly Fact[]): Fact[] => fs.map((f) => f.anchored(f.anchor, 0));
+    return [
+      ...spec.decide(plan.profile.case, uncalled(facts), control === null ? null : uncalled(control), events),
+    ] as Decision[];
   }
   return plan.checks
     .filter((c) => KINDS.has(c.kind))
-    .map((c) => (c.kind === "count" ? count(c, facts) : permits(c, facts)));
+    .map((c) =>
+      c.kind === "count"
+        ? count(c, facts)
+        : c.kind === "permits"
+          ? permits(c, facts)
+          : reconciled(c, facts, events),
+    );
 }
 
 /**
  * The facts of a recorded row, admitted as the runtime admits them, with
- * anchors that never decrease and never pass the row's events.
+ * anchors that never decrease and never pass the row's events, and calls at or
+ * before their anchors. Which call could run at an anchor is the replay's to
+ * check.
  */
 export function readFacts(plan: Experiment, raw: unknown, events: number): Fact[] {
   if (!Array.isArray(raw) || raw.length > LIMIT) {
@@ -289,12 +359,13 @@ export function readFacts(plan: Experiment, raw: unknown, events: number): Fact[
   const facts: Fact[] = [];
   let anchor = 0;
   for (const item of raw) {
-    const obj = fields(item, "role subject value revision actor unit source complete anchor");
+    const obj = fields(item, "role subject value revision actor unit source complete anchor call");
     const complete = obj["complete"];
     if (typeof complete !== "boolean") {
       throw new ValidationError("A fact states whether it is complete");
     }
     anchor = integer(obj["anchor"], anchor, events);
+    const call = integer(obj["call"], 0, anchor);
     const fact = new Fact(label(obj["role"]), {
       subject: integer(obj["subject"], 0, 255),
       value: integer(obj["value"], 0, 1000000),
@@ -305,7 +376,7 @@ export function readFacts(plan: Experiment, raw: unknown, events: number): Fact[
       complete,
     });
     admit(plan, facts, fact);
-    facts.push(fact.anchored(anchor));
+    facts.push(fact.anchored(anchor, call));
   }
   return facts;
 }

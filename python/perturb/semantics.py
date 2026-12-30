@@ -353,7 +353,11 @@ class SemanticRun:
                     "issues": list(r.issues),
                     "events": [e.document() for e in r.events],
                     "facts": [
-                        {"slot": _slot(r.trial, r.arm, i), "fact": asdict(f)}
+                        # A v2 record names no calls (#78).
+                        {
+                            "slot": _slot(r.trial, r.arm, i),
+                            "fact": {k: v for k, v in asdict(f).items() if k != "call"},
+                        }
                         for i, f in enumerate(fs, 1)
                     ],
                     "decisions": [asdict(d) for d in ds],

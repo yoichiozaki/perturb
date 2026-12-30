@@ -1,4 +1,5 @@
 using System.Collections.Concurrent;
+using System.Reflection;
 using System.Text;
 using System.Text.Json;
 using System.Text.Json.Nodes;
@@ -66,6 +67,29 @@ public sealed class ProfileTests
 
     private static Run Read(string record) => Run.Parse(Encoding.UTF8.GetBytes(record));
 
+    // The definition that runs one semantic case of a built-in profile with the given attested checks.
+    private static Experiment ProfileDefinition(string profile, string which, IEnumerable<string> checks) =>
+        Experiment.Parse(Definition(new JsonObject
+        {
+            ["name"] = which,
+            ["target"] = profile,
+            ["trials"] = 1,
+            ["faults"] = new JsonArray(new JsonObject
+            {
+                ["operation"] = Operation[profile],
+                ["kind"] = "replace",
+                ["invocation"] = 1,
+                ["value"] = which
+            }),
+            ["checks"] = new JsonArray([.. checks.Select(n => (JsonNode)new JsonObject { ["kind"] = "attested", ["name"] = n })]),
+            ["profile"] = new JsonObject { ["name"] = profile, ["case"] = which },
+            ["seed"] = Base["seed"]!.GetValue<int>()
+        }));
+
+    // The facts of rows as a v2 record keeps them: without calls (#78).
+    private static IEnumerable<IReadOnlyList<Fact>> Uncalled(IEnumerable<Result> rows) =>
+        rows.Select(r => (IReadOnlyList<Fact>)[.. r.Facts.Select(f => f with { Call = 0 })]);
+
     private static JsonNode Edit(JsonNode document, JsonArray edits)
     {
         foreach (var edit in edits)
@@ -125,28 +149,13 @@ public sealed class ProfileTests
         // A policy case that compares two answers adds the pair check.
         var checks = old.Decisions[0].Count == Attested[profile].Length + 1 ? [.. Attested[profile], "pair"]
             : Attested[profile];
-        var changes = new JsonObject
-        {
-            ["name"] = which,
-            ["target"] = profile,
-            ["trials"] = 1,
-            ["faults"] = new JsonArray(new JsonObject
-            {
-                ["operation"] = Operation[profile],
-                ["kind"] = "replace",
-                ["invocation"] = 1,
-                ["value"] = which
-            }),
-            ["checks"] = new JsonArray([.. checks.Select(n => (JsonNode)new JsonObject { ["kind"] = "attested", ["name"] = n })]),
-            ["profile"] = new JsonObject { ["name"] = profile, ["case"] = which },
-            ["seed"] = seed
-        };
-        var fresh = await new Runner(ScenarioRegistry.BuiltIns()).RunAsync(Experiment.Parse(Definition(changes)), variant);
+        var fresh = await new Runner(ScenarioRegistry.BuiltIns()).RunAsync(ProfileDefinition(profile, which, checks),
+            variant);
         Assert.Equal(verdict, old.Verdict);
         Assert.Equal(verdict, fresh.Verdict);
         Assert.Equal(old.Results.Select(r => (r.Trial, r.Arm, r.Outcome, string.Join(" ", r.Issues))),
             fresh.Results.Select(r => (r.Trial, r.Arm, r.Outcome, string.Join(" ", r.Issues))));
-        Assert.Equal(old.Facts, fresh.Results.Select(r => r.Facts));
+        Assert.Equal(old.Facts, Uncalled(fresh.Results));
         Assert.Equal(old.Decisions, fresh.Results.Select(r => r.Decisions));
         if (reason != "") Assert.Contains(fresh.Results[^1].Decisions, d => d.Passed != true && d.Reason == reason);
         string record = fresh.ToJson();
@@ -326,6 +335,36 @@ public sealed class ProfileTests
         Assert.Contains("profile fixes the one fault", unread.Message, StringComparison.Ordinal);
     }
 
+    private static readonly MethodInfo Decide = typeof(Experiment).Assembly.GetType("Perturb.Obligations")!
+        .GetMethod("Decide", BindingFlags.NonPublic | BindingFlags.Static)!;
+
+    [Fact]
+    public async Task ProfileEvaluatorsReadFactsWithoutCalls()
+    {
+        // A host may report a profile's facts inside an operation (#78). The evaluators bind facts by anchor, as in
+        // v2, so a call changes nothing.
+        var plan = ProfileDefinition("authority.v1", "wrong-subject", Attested["authority.v1"]);
+        var run = await new Runner(ScenarioRegistry.BuiltIns()).RunAsync(plan, "fixed");
+        Assert.NotEmpty(run.Results);
+        for (int i = 0; i < run.Results.Count; i++)
+        {
+            var row = run.Results[i];
+            var control = row.Arm == "treatment" ? run.Results[i - 1].Facts : null;
+            IReadOnlyList<Fact> called = [.. row.Facts.Select(f => f with { Call = 1 })];
+            IReadOnlyList<Decision> decisions;
+            try
+            {
+                decisions = (IReadOnlyList<Decision>)Decide.Invoke(null, [plan, called, control, row.Events])!;
+            }
+            catch (TargetInvocationException error) when (error.InnerException is FormatException refused)
+            {
+                Assert.Fail($"refused: {refused.Message}");
+                return;
+            }
+            Assert.Equal(row.Decisions, decisions);
+        }
+    }
+
     private static readonly JsonObject Proposal = Vectors["proposal"]!.AsObject();
     private static readonly AsyncLocal<(Tape Tape, List<(int Attempt, int Rule)> Pending)> Swapping = new();
     private static readonly ConcurrentDictionary<string, Lazy<Task<Run>>> ProposalRuns = new();
@@ -422,7 +461,7 @@ public sealed class ProfileTests
         Assert.Equal(old.Verdict, fresh.Verdict);
         Assert.Equal(old.Results.Select(r => (r.Outcome, string.Join(" ", r.Issues))),
             fresh.Results.Select(r => (r.Outcome, string.Join(" ", r.Issues))));
-        Assert.Equal(old.Facts, fresh.Results.Select(r => r.Facts));
+        Assert.Equal(old.Facts, Uncalled(fresh.Results));
         Assert.Equal(old.Decisions, fresh.Results.Select(r => r.Decisions));
         string record = fresh.ToJson();
         Assert.Equal(record, Read(record).ToJson());

@@ -226,10 +226,11 @@ export class SemanticRun {
         outcome: r.outcome,
         issues: [...r.issues],
         events: r.events.map((e) => e.document()),
-        facts: (this.facts[n] as readonly Fact[]).map((f, i) => ({
-          slot: slot(r.trial, r.arm, i + 1),
-          fact: f.document(),
-        })),
+        // A v2 record names no calls (#78).
+        facts: (this.facts[n] as readonly Fact[]).map((f, i) => {
+          const { call: _, ...fact } = f.document();
+          return { slot: slot(r.trial, r.arm, i + 1), fact };
+        }),
         // A v2 record writes an unknown decision's passed as null.
         decisions: (this.decisions[n] as readonly Decision[]).map((d) => ({
           passed: d.passed,
@@ -338,7 +339,7 @@ class Collected extends Tape {
   override add(fact: Fact): void {
     this.arm.guard();
     try {
-      if (!(fact instanceof Fact) || fact.anchor !== 0 || this.items.length >= 64) {
+      if (!(fact instanceof Fact) || fact.anchor !== 0 || fact.call !== 0 || this.items.length >= 64) {
         refuse("Expected at most 64 unanchored facts per arm");
       }
       fact.validate();

@@ -130,9 +130,9 @@ describe("the perturb command line", () => {
       replayed.lines.slice(treatment).filter((line) => /^(fact|decision) /.test(line)).slice(0, 7),
       [
         "fact 1 unit subject 1 anchor 0",
-        "fact 2 hold subject 1 actor 2 anchor 5",
-        "fact 3 hold subject 1 actor 1 anchor 7",
-        "fact 4 release subject 1 actor 1 anchor 10",
+        "fact 2 hold subject 1 actor 2 anchor 5 call 5",
+        "fact 3 hold subject 1 actor 1 anchor 7 call 2",
+        "fact 4 release subject 1 actor 1 anchor 10 call 10",
         "fact 5 ledger anchor 11",
         "decision check-1 failed exhausted fact 3 reference 2",
         "decision check-2 passed ok",

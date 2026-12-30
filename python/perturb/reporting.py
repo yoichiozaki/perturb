@@ -142,7 +142,8 @@ def _attempts(row: Trial, plan: Experiment) -> tuple[bool, bool]:
     Returns whether the arm injected and whether a selected injection is still
     owed at the end. A call runs alone until it defers or ends, so its
     injections follow it before any other call or commit; a deferred call can
-    commit later, after calls it let pass.
+    commit later, after calls it let pass. A fact that names a call must be
+    anchored while that call could still run (#78).
     """
     schedule = _Schedule(plan, row.trial, row.arm == "treatment")
     reads = frozenset(f.operation for f in plan.faults if f.kind == "replace")
@@ -161,6 +162,12 @@ def _attempts(row: Trial, plan: Experiment) -> tuple[bool, bool]:
     # another call starts or another call commits, unless it deferred.
     eligible: set[int] = set()
     deferred: set[int] = set()
+    # Calls whose host code may still run, and where each stopped: a call runs
+    # until its commit, its unknown effect or another call's event, unless it
+    # deferred. A handler or a replacement still runs after a stopping
+    # injection, so the injection does not end it.
+    running: set[int] = set()
+    ends: dict[int, int] = {}
     current = 0
     pending: list[int] = []
     owed: tuple[int, int] | None = None
@@ -193,6 +200,12 @@ def _attempts(row: Trial, plan: Experiment) -> tuple[bool, bool]:
     def leave() -> None:
         if current not in deferred:
             eligible.discard(current)
+
+    def end(event: Event) -> None:
+        for c in list(running):
+            if c == event.call or (c != event.seq and c not in deferred):
+                running.discard(c)
+                ends[c] = event.seq
 
     def transition(event: Event, made: tuple[str, int, int]) -> None:
         kind, idx, at = made
@@ -274,6 +287,8 @@ def _attempts(row: Trial, plan: Experiment) -> tuple[bool, bool]:
                 raise ValueError("Outage transition missing before a call")
             before = 0
             leave()
+            end(event)
+            running.add(event.seq)
             current = event.seq
             calls[current] = event
             rules = schedule.enter(event.name, event.agent)
@@ -302,6 +317,7 @@ def _attempts(row: Trial, plan: Experiment) -> tuple[bool, bool]:
                 raise ValueError("Commit must match an open call")
             if current != event.call:
                 leave()
+            end(event)
             eligible.discard(event.call)
             current = 0
             lost = schedule.lost(losses[event.call]) if event.kind == "commit" else None
@@ -371,6 +387,11 @@ def _attempts(row: Trial, plan: Experiment) -> tuple[bool, bool]:
             "A deferral recorded as applied needs a mark or another call's event "
             "after its call's injections"
         )
+    for fact in row.facts:
+        if fact.call and (
+            fact.call not in calls or fact.anchor >= ends.get(fact.call, 2049)
+        ):
+            raise ValueError("A fact names a call that could not run at its anchor")
     # A delay past the clock's limit stops the arm at once.
     if floor is not None and floor > CLOCK_LIMIT and row.issues != ("aborted",):
         raise ValueError(
@@ -585,7 +606,7 @@ def _within_structure(data: bytes) -> None:
     # a bracket or a comma.
     text = 40 * 128
     # Declared facts (ADR 0026): 32 declarations with six ranges each, four
-    # role lists in each of 32 checks, and per row 64 facts of 9 fields and 32
+    # role lists in each of 32 checks, and per row 64 facts of 10 fields and 32
     # decisions of at most 4.
     declared = 32 * 6 + 32 * 4
     facts, decisions = 64, 32
@@ -593,9 +614,9 @@ def _within_structure(data: bytes) -> None:
     arrays = 64 + declared + text + rows * 4
     # Per row: 9 per event (8 between the fields of a timed v3alpha1 injection,
     # 1 after it), 7 between fields, 47 between at most 48 issues, 255 between
-    # metrics, and 9 per fact and 4 per decision.
+    # metrics, and 10 per fact and 4 per decision.
     values = (
-        8192 + 32 * 64 + text + rows * (events * 9 + 322 + facts * 9 + decisions * 4)
+        8192 + 32 * 64 + text + rows * (events * 9 + 322 + facts * 10 + decisions * 4)
     )
     if (
         data.count(b"{") > objects
@@ -2815,6 +2836,8 @@ def _obligation(c: Check, number: int, row: Trial, design: Experiment) -> str:
             for name, limit in (("min", c.min), ("max", c.max))
             if limit is not None
         )
+    elif c.kind == "reconciled":
+        rule = f"reconciled {c.role} with {c.operation}"
     else:
         rule = f"permits {', '.join(c.consume or ())} by {', '.join(c.grant or ())}"
         rule += f", revoked by {', '.join(c.revoke)}" if c.revoke else ""

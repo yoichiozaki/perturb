@@ -267,13 +267,14 @@
     "Perturb.Fact.Boolean Complete read:True write:True",
     "Perturb.Fact.Int32 Actor read:True write:True",
     "Perturb.Fact.Int32 Anchor read:True write:True",
+    "Perturb.Fact.Int32 Call read:True write:True",
     "Perturb.Fact.Int32 Revision read:True write:True",
     "Perturb.Fact.Int32 Source read:True write:True",
     "Perturb.Fact.Int32 Subject read:True write:True",
     "Perturb.Fact.Int32 Unit read:True write:True",
     "Perturb.Fact.Int32 Value read:True write:True",
     "Perturb.Fact.System.String Role read:True write:True",
-    "Perturb.Fact.Void .ctor(System.String, Int32, Int32, Int32, Int32, Int32, Int32, Boolean, Int32) Role,Subject=0,Value=0,Revision=0,Actor=0,Unit=0,Source=0,Complete=True,Anchor=0",
+    "Perturb.Fact.Void .ctor(System.String, Int32, Int32, Int32, Int32, Int32, Int32, Boolean, Int32, Int32) Role,Subject=0,Value=0,Revision=0,Actor=0,Unit=0,Source=0,Complete=True,Anchor=0,Call=0",
     "Perturb.Fact: System.Object System.IEquatable`1[Perturb.Fact]",
     "Perturb.Fault.Int32 Chance read:True write:True",
     "Perturb.Fault.Int32 End read:True write:True",
@@ -936,7 +937,8 @@
       "unit: int = 0",
       "source: int = 0",
       "complete: bool = True",
-      "anchor: int = 0"
+      "anchor: int = 0",
+      "call: int = 0"
     ],
     "Fault": [
       "operation: str",
@@ -1343,13 +1345,13 @@
       "export declare class Extension { readonly after: number; readonly rows: readonly Trial[]; constructor(after: number, rows: readonly Trial[]); }"
     ],
     "Fact": [
-      "export declare class Fact { readonly role: string; readonly subject: number; readonly value: number; readonly revision: number; readonly actor: number; readonly unit: number; readonly source: number; readonly complete: boolean; readonly anchor: number; constructor(role: string, slots?: FactSlots); document(): JsonObject; }"
+      "export declare class Fact { readonly role: string; readonly subject: number; readonly value: number; readonly revision: number; readonly actor: number; readonly unit: number; readonly source: number; readonly complete: boolean; readonly anchor: number; readonly call: number; constructor(role: string, slots?: FactSlots); document(): JsonObject; }"
     ],
     "FactCheckFields": [
       "export interface FactCheckFields { readonly role?: string | null; readonly min?: number | null; readonly max?: number | null; readonly per?: readonly Slot[] | null; readonly grant?: readonly string[] | null; readonly consume?: readonly string[] | null; readonly revoke?: readonly string[] | null; readonly scope?: readonly Slot[] | null; readonly closed?: string | null; readonly arm?: \"control\" | null; readonly agent?: string | null; }"
     ],
     "FactSlots": [
-      "export interface FactSlots { readonly subject?: number; readonly value?: number; readonly revision?: number; readonly actor?: number; readonly unit?: number; readonly source?: number; readonly complete?: boolean; readonly anchor?: number; }"
+      "export interface FactSlots { readonly subject?: number; readonly value?: number; readonly revision?: number; readonly actor?: number; readonly unit?: number; readonly source?: number; readonly complete?: boolean; readonly anchor?: number; readonly call?: number; }"
     ],
     "Fault": [
       "export declare class Fault { readonly operation: string; readonly kind: string; readonly agent: string | null; readonly after: string | null; readonly invocation: number | null; readonly chance: number; readonly start: number; readonly end: number; readonly limit: number; readonly ms: number | null; readonly value: string | null; readonly domain: string | null; readonly until: string | null; constructor(operation: string, kind: string, agent?: string | null, after?: string | null, invocation?: number | null, chance?: number, start?: number, end?: number, limit?: number, ms?: number | null, value?: string | null, domain?: string | null, until?: string | null); static parse(item: unknown, custom?: ReadonlySet<string>, legacy?: boolean): Fault; document(): JsonObject; }"

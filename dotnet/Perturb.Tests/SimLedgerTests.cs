@@ -128,7 +128,7 @@ public sealed class SimLedgerTests
 
     private static Fact FactOf(JsonNode f) => new(f["role"]!.GetValue<string>(), f["subject"]?.GetValue<int>() ?? 0,
         f["value"]?.GetValue<int>() ?? 0, f["revision"]?.GetValue<int>() ?? 0, f["actor"]?.GetValue<int>() ?? 0,
-        Anchor: f["anchor"]!.GetValue<int>());
+        Anchor: f["anchor"]!.GetValue<int>(), Call: f["call"]?.GetValue<int>() ?? 0);
 
     [Theory]
     [MemberData(nameof(Cases))]

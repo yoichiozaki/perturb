@@ -13,13 +13,14 @@ internal static class Obligations
 
     private static readonly Decision Ok = new(true, "ok");
 
-    internal static bool Reads(Check check) => check.Kind is "count" or "permits";
+    internal static bool Reads(Check check) => check.Kind is "count" or "permits" or "reconciled";
 
     /// <summary>The fact roles a check reads; none for a check of another kind.</summary>
     internal static IEnumerable<string> Roles(Check check) => check.Kind switch
     {
         "count" => [check.Role!],
         "permits" => [.. check.Grant!, .. check.Consume!, .. check.Revoke ?? []],
+        "reconciled" => [check.Role!],
         _ => [],
     };
 
@@ -165,20 +166,57 @@ internal static class Obligations
         return closed ? Ok : new(null, "open", seal);
     }
 
+    /// <summary>
+    /// Whether the facts of the check's role and the commits of its operation match one to one by call (#78). A fact
+    /// that names no call, another operation's call or a call that committed nothing fails at once, since more facts
+    /// cannot undo it. A commit without a fact fails once the history is complete. An unknown effect of the operation,
+    /// or an open history, leaves the decision unknown.
+    /// </summary>
+    private static Decision Reconciled(Check check, IReadOnlyList<Fact> facts, IReadOnlyList<TraceEvent> events)
+    {
+        var (closed, seal) = Closure(check, facts);
+        var committed = new HashSet<int>();
+        var unknown = new HashSet<int>();
+        foreach (var e in events)
+            if (e.Kind is "commit" or "unknown" && e.Name == check.Operation)
+                (e.Kind == "commit" ? committed : unknown).Add(e.Call ?? 0);
+        var named = new HashSet<int>();
+        for (int index = 1; index <= facts.Count; index++)
+        {
+            var f = facts[index - 1];
+            if (f.Role != check.Role) continue;
+            if (f.Call == 0) return new(false, "unobserved", index);
+            if (f.Call > events.Count || events[f.Call - 1].Name != check.Operation) return new(false, "foreign", index);
+            if (!committed.Contains(f.Call) && !unknown.Contains(f.Call)) return new(false, "uncommitted", index);
+            named.Add(f.Call);
+        }
+        if (closed && !committed.IsSubsetOf(named)) return new(false, "unposted", seal);
+        if (unknown.Count != 0 || !closed) return new(null, "open", seal);
+        return Ok;
+    }
+
     /// <summary>Whether the obligations decide a check: a fact check, or a profile's attested check.</summary>
     internal static bool Decided(Check check) => Reads(check) || check.Kind == "attested";
 
     /// <summary>
     /// One decision for each fact check, in check order. A profile's SDK evaluator decides its attested checks from the
     /// arm's facts, the facts of the same trial's control when the arm is a treatment, and the arm's events; it refuses
-    /// facts that its operations do not bind (ADR 0028).
+    /// facts that its operations do not bind (ADR 0028). The evaluators bind facts by anchor, as in v2, which names no
+    /// calls, so they read the facts with their calls cleared.
     /// </summary>
     internal static IReadOnlyList<Decision> Decide(Experiment plan, IReadOnlyList<Fact> facts,
         IReadOnlyList<Fact>? control = null, IReadOnlyList<TraceEvent>? events = null) =>
         plan.Profile is { } profile
-            ? Array.AsReadOnly(Semantic.Decide(profile.Name, profile.Case, facts, control, events ?? []))
-            : Array.AsReadOnly(plan.Checks.Where(Reads).Select(c => c.Kind == "count" ? Count(c, facts) : Permits(c, facts))
-                .ToArray());
+            ? Array.AsReadOnly(Semantic.Decide(profile.Name, profile.Case, Uncalled(facts),
+                control is null ? null : Uncalled(control), events ?? []))
+            : Array.AsReadOnly(plan.Checks.Where(Reads).Select(c => c.Kind switch
+            {
+                "count" => Count(c, facts),
+                "permits" => Permits(c, facts),
+                _ => Reconciled(c, facts, events ?? []),
+            }).ToArray());
+
+    private static Fact[] Uncalled(IReadOnlyList<Fact> facts) => [.. facts.Select(f => f with { Call = 0 })];
 
     private static JsonElement Field(JsonElement obj, string name) =>
         obj.TryGetProperty(name, out var value) && value.ValueKind != JsonValueKind.Null
@@ -192,7 +230,8 @@ internal static class Obligations
 
     /// <summary>
     /// The facts of a recorded row, admitted as the runtime admits them, with anchors that never decrease and never
-    /// pass the row's <paramref name="events"/>.
+    /// pass the row's <paramref name="events"/>, and calls at or before their anchors. Which call could run at an
+    /// anchor is the replay's to check.
     /// </summary>
     internal static IReadOnlyList<Fact> ReadFacts(Experiment plan, JsonElement raw, int events)
     {
@@ -202,11 +241,12 @@ internal static class Obligations
         int anchor = 0;
         foreach (var item in raw.EnumerateArray())
         {
-            Only(item, "role", "subject", "value", "revision", "actor", "unit", "source", "complete", "anchor");
+            Only(item, "role", "subject", "value", "revision", "actor", "unit", "source", "complete", "anchor", "call");
             var complete = Field(item, "complete");
             if (complete.ValueKind is not (JsonValueKind.True or JsonValueKind.False))
                 throw new FormatException("A fact states whether it is complete.");
             anchor = Experiment.Integer(Field(item, "anchor"), "anchor", anchor, events);
+            int call = Experiment.Integer(Field(item, "call"), "call", 0, anchor);
             var role = Field(item, "role");
             var fact = new Fact(
                 Experiment.ValidateLabel(role.ValueKind == JsonValueKind.String ? role.GetString()! : ""),
@@ -218,7 +258,7 @@ internal static class Obligations
                 Experiment.Integer(Field(item, "source"), "source", 0, 255),
                 complete.GetBoolean());
             Admit(plan, facts, fact);
-            facts.Add(fact with { Anchor = anchor });
+            facts.Add(fact with { Anchor = anchor, Call = call });
         }
         return facts.AsReadOnly();
     }

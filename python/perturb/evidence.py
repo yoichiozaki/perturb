@@ -31,7 +31,12 @@ class Tape:
             return
         self._session._guard()
         try:
-            if type(fact) is not Fact or fact.anchor != 0 or len(self._items) >= 64:
+            if (
+                type(fact) is not Fact
+                or fact.anchor != 0
+                or fact.call != 0
+                or len(self._items) >= 64
+            ):
                 raise ValueError("Expected at most 64 unanchored facts per arm")
             fact._validate(self._validate)
             self._items.append(replace(fact, anchor=len(self._session._events)))

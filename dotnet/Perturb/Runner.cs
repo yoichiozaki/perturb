@@ -92,9 +92,9 @@ public sealed partial class Runner
             throw new FormatException($"Register at most {Registered.MaxOperations} operations and " +
                 $"{Registered.MaxKinds} custom kinds, the most a record lists.");
         for (int i = 0; i < experiment.Checks.Count; i++)
-            if (experiment.Checks[i] is { Kind: "committed", Operation: { } operation }
+            if (experiment.Checks[i] is { Kind: "committed" or "reconciled", Operation: { } operation } writing
                 && !(target.Operations.TryGetValue(operation, out var kind) && kind == OperationKind.Write))
-                throw new FormatException($"Check {i + 1}: committed names '{operation}', which must be a registered write.");
+                throw new FormatException($"Check {i + 1}: {writing.Kind} names '{operation}', which must be a registered write.");
             else if (experiment.Checks[i] is { Kind: "calls", Operation: { } called }
                 && !target.Operations.ContainsKey(called))
                 throw new FormatException($"Check {i + 1}: calls names '{called}'; register that operation before running.");

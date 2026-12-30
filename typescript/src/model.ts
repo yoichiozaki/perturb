@@ -702,7 +702,8 @@ export class Check {
     readonly reference: string | null = null,
     /**
      * A committed check (v3alpha1): the write whose commits the metric names. A calls check (v3alpha1, #77): the
-     * operation whose calls it bounds by max.
+     * operation whose calls it bounds by max. A reconciled check (v3alpha1, #78): the write whose commits the facts
+     * of role must match.
      */
     readonly operation: string | null = null,
     facts: FactCheckFields = {},
@@ -722,7 +723,7 @@ export class Check {
 
   /** The fact roles a fact check reads, apart from its seal. */
   get roles(): readonly string[] {
-    if (this.kind === "count") return [String(this.role)];
+    if (this.kind === "count" || this.kind === "reconciled") return [String(this.role)];
     if (this.kind === "permits") {
       return [...(this.grant ?? []), ...(this.consume ?? []), ...(this.revoke ?? [])];
     }
@@ -741,6 +742,14 @@ export class Check {
       return new Check(kind, null, null, null, null, null, null, null, null, null, label(d["operation"]), {
         max: integer(d["max"], 0, 256),
         agent: opt(d, "agent"),
+      });
+    }
+    if (kind === "reconciled") {
+      const d = fields(item, "kind role operation", "closed");
+      const operation = label(d["operation"]);
+      return new Check(kind, null, null, null, null, null, null, null, null, null, operation, {
+        role: label(d["role"]),
+        closed: opt(d, "closed"),
       });
     }
     if (kind === "count") {
@@ -828,7 +837,7 @@ export class Check {
       "Expected max, min, require, before, within" +
         (legacy
           ? ""
-          : ", agrees, changed, evaluator, committed, calls, count, permits or attested"),
+          : ", agrees, changed, evaluator, committed, calls, count, permits, reconciled or attested"),
     );
   }
 
@@ -1216,7 +1225,8 @@ export class Experiment {
           "that the call cap stopped after it broke one",
       );
     }
-    if (version !== V3 && (has(obj, "facts") || checks.some((c) => c.kind === "count" || c.kind === "permits"))) {
+    const factChecks = ["count", "permits", "reconciled"];
+    if (version !== V3 && (has(obj, "facts") || checks.some((c) => factChecks.includes(c.kind)))) {
       refuse(`Facts and fact checks need apiVersion ${V3}: earlier records keep no facts`);
     }
     const facts = has(obj, "facts") ? items(obj["facts"], 32).map((d) => Declaration.parse(d)) : [];
@@ -1244,17 +1254,19 @@ export class Experiment {
       }
     });
     // Before any host binds operations: replace needs a read, and
-    // response_loss and a committed check a write.
+    // response_loss and a committed or reconciled check a write.
     const replaced = new Set(faults.filter((f) => f.kind === "replace").map((f) => f.operation));
     const conflict = [
       ...faults.filter((f) => f.kind === "response_loss").map((f) => f.operation),
-      ...checks.filter((c) => c.kind === "committed").map((c) => c.operation as string),
+      ...checks
+        .filter((c) => c.kind === "committed" || c.kind === "reconciled")
+        .map((c) => c.operation as string),
     ]
       .filter((operation) => replaced.has(operation))
       .sort()[0];
     if (conflict !== undefined) {
       refuse(
-        `Operation '${conflict}' cannot be both a read (replace) and a write (response_loss or committed)`,
+        `Operation '${conflict}' cannot be both a read (replace) and a write (response_loss, committed or reconciled)`,
       );
     }
     return new Experiment(
@@ -1454,9 +1466,9 @@ export class Experiment {
             "(the CLIs cannot run evaluators)",
         );
       }
-      if (c.kind === "committed" && operations.get(String(c.operation)) !== "write") {
+      if ((c.kind === "committed" || c.kind === "reconciled") && operations.get(String(c.operation)) !== "write") {
         refuse(
-          `Check ${n}: committed names '${c.operation}', which must be a registered write`,
+          `Check ${n}: ${c.kind} names '${c.operation}', which must be a registered write`,
         );
       }
       if (c.kind === "calls" && !operations.has(String(c.operation))) {

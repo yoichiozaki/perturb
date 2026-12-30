@@ -38,11 +38,15 @@ public sealed record Check(string Kind, string? Metric = null, int? Limit = null
     /// <summary>
     /// The write of a committed check (<see cref="Experiment.V3"/> only): its <see cref="Metric"/> names the call that
     /// committed this operation, or 0 when none did. The operation whose calls a <c>calls</c> check
-    /// (<see cref="Experiment.V3"/>, #77) bounds by <see cref="Max"/>.
+    /// (<see cref="Experiment.V3"/>, #77) bounds by <see cref="Max"/>. The write whose commits a <c>reconciled</c> check
+    /// (#78) matches one to one with the facts of <see cref="Role"/>.
     /// </summary>
     public string? Operation { get; init; }
 
-    /// <summary>The fact role a <c>count</c> check counts (<see cref="Experiment.V3"/> with declared facts).</summary>
+    /// <summary>
+    /// The fact role a <c>count</c> check counts, or a <c>reconciled</c> check matches with the commits of
+    /// <see cref="Operation"/> (<see cref="Experiment.V3"/> with declared facts).
+    /// </summary>
     public string? Role { get; init; }
 
     /// <summary>The fewest facts of <see cref="Role"/> a <c>count</c> check accepts once its history is closed.</summary>
@@ -347,16 +351,17 @@ public sealed partial class Experiment
         BindFacts(Facts, Checks);
         (Sampling, Tolerance, Confidence) = ReadSampling(root, version);
         Profile = ReadProfile(root, version);
-        // Before any host binds operations: replace needs a read, and response_loss and a committed check a write.
+        // Before any host binds operations: replace needs a read, and response_loss and a committed or reconciled check
+        // a write.
         string? conflict = Faults.Where(f => f.Kind == "replace").Select(f => f.Operation)
             .Intersect(
                 Faults.Where(f => f.Kind == "response_loss").Select(f => f.Operation)
-                    .Concat(Checks.Where(c => c.Kind == "committed").Select(c => c.Operation!)),
+                    .Concat(Checks.Where(c => c.Kind is "committed" or "reconciled").Select(c => c.Operation!)),
                 StringComparer.Ordinal)
             .Order(StringComparer.Ordinal).FirstOrDefault();
         if (conflict is not null)
             throw new FormatException(
-                $"Operation '{conflict}' cannot be both a read (replace) and a write (response_loss or committed).");
+                $"Operation '{conflict}' cannot be both a read (replace) and a write (response_loss, committed or reconciled).");
     }
 
     // The profile a definition names, and what it fixes: the target, the one fault that delivers the case and the
@@ -641,9 +646,17 @@ public sealed partial class Experiment
                         Closed = OptionalLabel(item, "closed")
                     };
                 }
+            case "reconciled":
+                Fields(item, "kind", "role", "operation", "closed");
+                return new(kind)
+                {
+                    Operation = Label(item, "operation"),
+                    Role = Label(item, "role"),
+                    Closed = OptionalLabel(item, "closed")
+                };
             default:
                 throw new FormatException(
-                    $"Unknown check kind '{kind}': use max, min, require, before, within, agrees, changed, evaluator, committed, calls, count, permits or attested.");
+                    $"Unknown check kind '{kind}': use max, min, require, before, within, agrees, changed, evaluator, committed, calls, count, permits, reconciled or attested.");
         }
     }
 

@@ -418,6 +418,7 @@ public sealed partial record Exploration(Experiment Design, string Variant, int 
                 w.WriteNumber("source", f.Source);
                 w.WriteBoolean("complete", f.Complete);
                 w.WriteNumber("anchor", f.Anchor);
+                w.WriteNumber("call", f.Call);
                 w.WriteEndObject();
             }
             w.WriteEndArray();

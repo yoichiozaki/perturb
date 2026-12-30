@@ -817,6 +817,9 @@ class Session:
         # Whether the running code is a spawned task, which cannot wait on the
         # arm's clock outside an operation.
         self._forked: ContextVar[bool] = ContextVar("forked", default=False)
+        # The calls whose operation has not returned. A task spawned inside an
+        # operation keeps its call, but names it in a fact only while it runs.
+        self._running: set[int] = set()
         self._transitions(self._schedule.opening())
 
     def spawn(
@@ -1154,7 +1157,8 @@ class Session:
     def observe(self, fact: Fact) -> None:
         """Report a fact of the system of record, such as a posted hold or a
         complete ledger, for the definition's fact checks (perturb.dev/v3alpha1,
-        ADR 0026). The record anchors it after the events recorded so far.
+        ADR 0026). The record anchors it after the events recorded so far and
+        names the call whose operation reports it, or none outside an operation.
 
         A definition without declared facts or a profile records none, so one
         simulator serves v1 definitions too. A fact the definition does not allow (an
@@ -1163,15 +1167,22 @@ class Session:
         than 64 in an arm) is a host defect: the arm ends as Infrastructure Error."""
         self._guard()
         try:
-            if type(fact) is not Fact or fact.anchor != 0:
-                raise ValueError("Report a Fact without an anchor")
+            if type(fact) is not Fact or fact.anchor != 0 or fact.call != 0:
+                raise ValueError("Report a Fact without an anchor or a call")
             fact._validate(lambda _: None)
             if not self._plan.facts and self._plan.profile is None:
                 return
             admit(self._plan, self._observed, fact)
         except ValueError as error:
             raise self._fail(error) from None
-        self._observed.append(replace(fact, anchor=len(self._events)))
+        call = self._executing.get()
+        self._observed.append(
+            replace(
+                fact,
+                anchor=len(self._events),
+                call=call if call in self._running else 0,
+            )
+        )
 
     @overload
     async def _dispatch(
@@ -1299,6 +1310,7 @@ class Session:
         self._transitions(self._schedule.entering())
         call = len(self._events) + 1
         token = self._executing.set(call)
+        self._running.add(call)
         try:
             facts = _Facts(
                 member is not None and len(member[0].state) > 1,
@@ -1448,6 +1460,7 @@ class Session:
                     raise result.error
             return result
         finally:
+            self._running.discard(call)
             self._executing.reset(token)
 
     def instrument(

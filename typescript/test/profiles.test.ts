@@ -25,6 +25,7 @@ import {
   type Session,
 } from "../src/index.js";
 import { profileOf } from "../src/model.js";
+import { decide } from "../src/obligations.js";
 import { ROOT } from "./support.js";
 
 type Json = { [key: string]: unknown };
@@ -373,6 +374,26 @@ function proposalRun(variant: string): Promise<Run> {
   }
   return found;
 }
+
+test("profile evaluators read facts without calls", async () => {
+  // A host may report a profile's facts inside an operation (#78). The
+  // evaluators bind facts by anchor, as in v2, so a call changes nothing.
+  const plan = Experiment.parse(profileDefinition("authority.v1", "wrong-subject"));
+  const [scenario, operations] = builtin("authority.v1", "fixed");
+  const result = await run(plan, scenario, { target: plan.target, operations, variant: "fixed" });
+  result.results.forEach((row, i) => {
+    const control = row.arm === "treatment" ? (result.results[i - 1]?.facts ?? null) : null;
+    const called = row.facts.map((f) => f.anchored(f.anchor, 1));
+    let decisions;
+    try {
+      decisions = decide(plan, called, control, row.events);
+    } catch (error) {
+      if (error instanceof ValidationError) assert.fail(`refused: ${error.message}`);
+      throw error;
+    }
+    assert.deepEqual(decisions, row.decisions);
+  });
+});
 
 describe("the proposal profile", () => {
   for (const c of PROPOSAL["runs"] as Json[]) {

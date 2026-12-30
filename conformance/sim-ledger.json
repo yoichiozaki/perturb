@@ -83,10 +83,10 @@
       "primary": ["r", "b", "c"],
       "commits": [1, 11, 13, 17],
       "facts": [
-        {"role": "post", "subject": 1, "value": 3500, "revision": 1, "actor": 4, "anchor": 1},
-        {"role": "post", "subject": 2, "value": 0, "revision": 2, "actor": 0, "anchor": 11},
-        {"role": "reversal", "subject": 1, "value": 3500, "revision": 3, "actor": 4, "anchor": 13},
-        {"role": "post", "subject": 2, "value": 0, "revision": 4, "actor": 0, "anchor": 17},
+        {"role": "post", "subject": 1, "value": 3500, "revision": 1, "actor": 4, "anchor": 1, "call": 1},
+        {"role": "post", "subject": 2, "value": 0, "revision": 2, "actor": 0, "anchor": 11, "call": 11},
+        {"role": "reversal", "subject": 1, "value": 3500, "revision": 3, "actor": 4, "anchor": 13, "call": 13},
+        {"role": "post", "subject": 2, "value": 0, "revision": 4, "actor": 0, "anchor": 17, "call": 17},
         {"role": "ledger", "anchor": 23}
       ]
     },
@@ -120,10 +120,10 @@
       "primary": ["r", "b", "c"],
       "commits": [1, 3, 7, 9],
       "facts": [
-        {"role": "credit", "subject": 0, "value": 0, "revision": 1, "actor": 0, "anchor": 1},
-        {"role": "void", "subject": 0, "value": 0, "revision": 2, "actor": 0, "anchor": 3},
-        {"role": "credit", "subject": 255, "value": 1000000, "revision": 3, "actor": 255, "anchor": 7},
-        {"role": "credit", "subject": 255, "value": 1000000, "revision": 4, "actor": 255, "anchor": 9},
+        {"role": "credit", "subject": 0, "value": 0, "revision": 1, "actor": 0, "anchor": 1, "call": 1},
+        {"role": "void", "subject": 0, "value": 0, "revision": 2, "actor": 0, "anchor": 3, "call": 3},
+        {"role": "credit", "subject": 255, "value": 1000000, "revision": 3, "actor": 255, "anchor": 7, "call": 7},
+        {"role": "credit", "subject": 255, "value": 1000000, "revision": 4, "actor": 255, "anchor": 9, "call": 9},
         {"role": "closed", "anchor": 11}
       ]
     },

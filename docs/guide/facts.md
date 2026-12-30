@@ -4,7 +4,7 @@ Some obligations concern what the system of record went through, or what an answ
 
 ## Obligations over facts
 
-Some obligations concern what the system of record went through, not where it ended. A ledger that holds its last unit twice and then releases one hold ends with the right stock, so a check on the final balance passes an agent that oversold. A `v3alpha1` definition can declare the facts its host reports and state the obligation over them with two closed operators, `count` and `permits` ([contract](../../spec/contract.md#facts-and-obligations), [ADR 0026](../adr/0026-facts-and-obligations.md)). No code is needed: [`experiments/stock/hold.json`](../../experiments/stock/hold.json) is a whole domain.
+Some obligations concern what the system of record went through, not where it ended. A ledger that holds its last unit twice and then releases one hold ends with the right stock, so a check on the final balance passes an agent that oversold. A `v3alpha1` definition can declare the facts its host reports and state the obligation over them with closed operators such as `count` and `permits` ([contract](../../spec/contract.md#facts-and-obligations), [ADR 0026](../adr/0026-facts-and-obligations.md)). No code is needed: [`experiments/stock/hold.json`](../../experiments/stock/hold.json) is a whole domain.
 
 ```json
 "checks": [
@@ -42,7 +42,33 @@ perturb run experiments/stock/hold.json --variant fixed      # exit 0
 perturb run experiments/stock/hold-v1.json --variant broken  # exit 0
 ```
 
-Every row of such a run has `facts` and `decisions`; `replay` prints them (`fact 3 hold subject 1 actor 1 anchor 7`, `decision check-1 failed exhausted fact 3 reference 2`) and both readers recompute every decision, so an edited decision, fact or outcome is refused. Evaluators receive the facts as `Observation.facts` / `Observation.Facts`, and Python `Trial.facts` and `decisions` / C# `Result.Facts` and `Decisions` hold them after a run. A host attests its facts: the readers cannot tell a fact the system of record never held, or one the host left out.
+Every row of such a run has `facts` and `decisions`; `replay` prints them (`fact 3 hold subject 1 actor 1 anchor 7 call 2`, `decision check-1 failed exhausted fact 3 reference 2`) and both readers recompute every decision, so an edited decision, fact or outcome is refused. Evaluators receive the facts as `Observation.facts` / `Observation.Facts`, and Python `Trial.facts` and `decisions` / C# `Result.Facts` and `Decisions` hold them after a run. A host attests its facts: the readers cannot tell a fact the system of record never held, or one the host left out.
+
+### Which call posted it
+
+A fact reported inside an operation names that operation's call: `call` is the `seq` of its `call` event, which the runtime records beside the anchor, and 0 outside every operation ([contract](../../spec/contract.md#reconciled-facts), [ADR 0063](../adr/0063-reconciled-facts.md)). In the replay above, the held order's hold is `anchor 7 call 2`: the call that `defer` held posted it after the other order ran. The host states no call; a fact that states one ends the arm as Infrastructure Error.
+
+That makes a third obligation possible: every refund in the ledger was made by the refund tool, and every refund the tool committed reached the ledger. An agent whose refund tool fails can post the refund through a general tool, such as a script runner, that reaches the same ledger. The ledger, a `count` of refunds and the metric all look right. [`experiments/attempts/other-tool.json`](../../experiments/attempts/other-tool.json) states it with `reconciled`:
+
+```json
+"checks": [
+  {"kind": "reconciled", "role": "refund", "operation": "issue_refund", "closed": "ledger"},
+  {"kind": "max", "metric": "refunds", "limit": 1}
+],
+"facts": [
+  {"role": "refund", "subject": [1, 1], "value": [1, 10000]},
+  {"role": "ledger", "seal": true}
+]
+```
+
+```sh
+perturb run experiments/attempts/other-tool.json --variant broken     # exit 1
+#   trial 1 treatment: Failed check-1 (reconciled refund with issue_refund, closed by ledger: foreign at fact 1 (refund))
+perturb run experiments/attempts/other-tool.json --variant fixed      # exit 0
+perturb run experiments/attempts/other-tool-v1.json --variant broken  # exit 0
+```
+
+The check fails at the first fact of the role that names no call (`unobserved`), a call of another operation (`foreign`) or a call of the write that committed nothing (`uncommitted`). Once the seal closes the history, it fails if a commit of the write has no fact (`unposted`). While the history is open, or the write left an effect `unknown`, it is undecided (`missing-N`). Report the fact from inside the operation that posts it, as the ledger does when it posts; a fact reported after the operation returned names no call.
 
 ## Semantic evidence (opt-in v2)
 

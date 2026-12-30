@@ -45,6 +45,7 @@ function replace(fact: Fact, changes: { readonly role?: string } & FactSlots): F
     ...fact.slots(),
     complete: fact.complete,
     anchor: fact.anchor,
+    call: fact.call,
     ...changes,
   });
 }

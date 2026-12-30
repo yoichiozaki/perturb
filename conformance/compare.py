@@ -2327,7 +2327,10 @@ def verify_profiles():
                 assert [before[k] for k in ("trial", "arm", "outcome", "issues")] == [
                     after[k] for k in ("trial", "arm", "outcome", "issues")
                 ], (profile, case, variant)
-                assert [f["fact"] for f in before["facts"]] == after["facts"]
+                # A v2 record names no calls (#78).
+                assert [f["fact"] for f in before["facts"]] == [
+                    {k: v for k, v in f.items() if k != "call"} for f in after["facts"]
+                ]
                 assert [
                     {k: v for k, v in d.items() if v is not None}
                     for d in before["decisions"]
@@ -2601,6 +2604,99 @@ def verify_budgets():
         f"exhausted, write the same {len(vectors['runs'])} runs, refuse "
         f"{len(vectors['forgeries'])} forgeries and find the loop only with the "
         "calls check and a failure that lasts"
+    )
+
+
+def verify_reconciled():
+    """The exit test of #78. When the refund tool fails, the broken agent posts
+    the refund through run_script: all three CLIs write the same record, in
+    which the reconciled check fails the refund as foreign (exit 1), and the
+    fixed agent, which retries the refund tool, passes; the v1 definition,
+    which counts refunds, passes both. All three write the runs of
+    reconciled.json exactly, print the same replay, which names each refund's
+    call, and refuse every forgery in it but the one whose verdict they agree
+    on. They explore the same candidates: each fault on the refund tool is a
+    finding for the broken agent, and the fixed agent passes."""
+    vectors = json.loads(Path("conformance/reconciled.json").read_bytes())
+    base = json.loads(Path(vectors["base"]).read_bytes())
+    exits = {v: k for k, v in VERDICT.items()}
+    folder = Path("experiments/attempts")
+    for name, variant, expected in (
+        ("other-tool", "broken", 1),
+        ("other-tool", "fixed", 0),
+        ("other-tool-v1", "broken", 0),
+        ("other-tool-v1", "fixed", 0),
+    ):
+        path = folder / f"{name}.json"
+        Draft202012Validator(PLAN).validate(json.loads(path.read_bytes()))
+        rows = compare(path, variant, expected, THREE)
+        if expected:
+            last = rows[-1]
+            assert (last["outcome"], last["issues"]) == ("Failed", ["check-1"]), last
+            assert last["decisions"][0]["reason"] == "foreign", last["decisions"]
+    records = {}
+    printed = {}
+    with TemporaryDirectory() as directory:
+        work = Path(directory)
+        for case in vectors["runs"]:
+            definition = deepcopy(base)
+            for key, value in case["changes"].items():
+                if value is None:
+                    definition.pop(key, None)
+                else:
+                    definition[key] = value
+            path = work / f"reconciled-{case['name']}.json"
+            path.write_text(json.dumps(definition), encoding="utf-8")
+            expected = exits[case["verdict"]]
+            assert compare(path, case["variant"], expected, THREE) == case["results"]
+            record = OUT / "python" / path.stem / case["variant"] / "run.json"
+            records[case["name"]] = json.loads(record.read_bytes())
+            replays = [
+                invoke(cli, "replay", record, expected=expected) for _, cli in THREE
+            ]
+            assert replays[0] == replays[1] == replays[2], case["name"]
+            printed[case["name"]] = replays[0]
+        # Each refund names the call that posted it; the ledger's seal, which
+        # the host reports after every operation, names none.
+        for name in ("broken", "fixed"):
+            refunds = [line for line in printed[name] if " refund " in line]
+            seals = [line for line in printed[name] if " ledger " in line]
+            assert refunds and all(" call " in line for line in refunds), refunds
+            assert seals and not any(" call " in line for line in seals), seals
+        accepted = 0
+        for case in vectors["forgeries"]:
+            forged = work / f"forged-{case['name']}.json"
+            forged.write_text(
+                json.dumps(_edited(records[case["run"]], case["edits"])),
+                encoding="utf-8",
+            )
+            if "accepted" in case:
+                accepted += 1
+                agreed = exits[case["accepted"]["verdict"]]
+                replays = [
+                    invoke(cli, "replay", forged, expected=agreed) for _, cli in THREE
+                ]
+                assert replays[0] == replays[1] == replays[2], case["name"]
+            else:
+                for _, cli in THREE:
+                    invoke(cli, "replay", forged, expected=2)
+    definition = folder / "other-tool.json"
+    searched, folders = explore_all(definition, "broken", "--depth", "1")
+    found = [c for c in searched["candidates"] if c["verdict"] == "violation"]
+    assert found and all(
+        [f["operation"] for f in c["faults"]] == ["issue_refund"] for c in found
+    ), found
+    for cli, other in across(folders):
+        invoke(cli, "verify-search", other / "explore.json", expected=1)
+    searched, folders = explore_all(definition, "fixed", "--depth", "1")
+    assert searched["verdict"] == "passed", searched["verdict"]
+    for cli, other in across(folders):
+        invoke(cli, "verify-search", other / "explore.json", expected=0)
+    print(
+        "Reconciled facts: all three CLIs fail the refund posted through "
+        f"run_script as foreign, write the same {len(vectors['runs'])} runs, "
+        f"refuse {len(vectors['forgeries']) - accepted} forgeries, agree on "
+        f"{accepted} and find {len(found)} faults on the refund tool"
     )
 
 
@@ -3058,6 +3154,7 @@ def main():
     verify_tolerance()
     verify_outage()
     verify_budgets()
+    verify_reconciled()
     verify_domain_order()
     verify_output_claims()
     verify_manifest()
