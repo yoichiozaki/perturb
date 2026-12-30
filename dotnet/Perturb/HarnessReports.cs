@@ -381,6 +381,7 @@ internal static class Narrative
         ["replace"] = "returned stale data",
         ["delay"] = "was delayed",
         ["defer"] = "was held until the other calls of its gather ran",
+        ["late"] = "timed out, but its request went on",
         ["cut"] = "was cut off in the middle of its response",
         ["truncate"] = "was truncated at the output limit",
         ["malformed_arguments"] = "returned tool arguments that do not parse",
@@ -397,6 +398,8 @@ internal static class Narrative
             "keys and at whether it reads the system of record before it retries.",
         ["timeout"] = "A call timed out. Look at how the agent retries and at whether it tells the user what is still " +
             "unknown.",
+        ["late"] = "A write timed out, and its request completed after the agent moved on. If the agent wrote again " +
+            "after a read showed nothing, look at idempotency keys: a status read cannot see a request still in flight.",
         ["fail"] = "A call failed. Look at the agent's error handling and at the work it did before the failure.",
         ["replace"] = "A read returned stale data. Look at whether the agent acts on a read it has not confirmed " +
             "against the authoritative state.",
@@ -524,6 +527,9 @@ internal static class Narrative
                     var owner = e.Call is { } call && calls.TryGetValue(call, out var named) ? named : last;
                     string does = Does.TryGetValue(e.Name, out var text) ? text : $"was hit by {e.Name}";
                     steps.Add($"Perturb: {owner?.Name ?? "a call"} {does}");
+                    break;
+                case "complete":
+                    steps.Add($"Perturb: {e.Name} completed after the agent moved on");
                     break;
                 case "mark" or "note":
                     // The harness's own mark of an answer is not the agent's step.

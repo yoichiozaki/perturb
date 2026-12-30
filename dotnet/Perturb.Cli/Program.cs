@@ -494,7 +494,8 @@ namespace Perturb.Cli
                     $"chance {(f.Chance / 100.0).ToString(CultureInfo.InvariantCulture)}%"
                 ];
                 if (f.After is not null) when.Add($"after mark {f.After}");
-                string effect = f.Ms is { } ms ? $" {ms} ms" : f.Value is { } value ? $" value {value}" : "";
+                string effect = f.Ms is { } ms ? $" {ms} ms" : f.Value is { } value ? $" value {value}"
+                    : f.Calls is { } calls ? $" after {calls} calls" : "";
                 yield return $"  fault {++n}: {f.Kind}{effect} on {where}; {string.Join(", ", when)}";
             }
             n = 0;

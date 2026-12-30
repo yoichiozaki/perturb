@@ -955,6 +955,8 @@ public sealed class Harness<TEnv, TAgent> where TEnv : notnull where TAgent : no
                     answered = false;
                 }
                 if (answered && harness.options.Answers) trial.Mark(Harness.Answered, harness.Name);
+                // A request a late fault held completes before the rules measure what the agent left behind.
+                await trial.SettleAsync().ConfigureAwait(false);
                 var metrics = new Dictionary<string, int>(StringComparer.Ordinal);
                 foreach (var rule in harness.rules)
                     if (await harness.measures[rule.Id](env, cancellationToken).ConfigureAwait(false) is { } value)

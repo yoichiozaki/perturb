@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <!-- CSP hashes cover the literal contents of the two executable scripts and style, with LF line endings. -->
-<meta http-equiv="Content-Security-Policy" content="default-src 'none'; base-uri 'none'; form-action 'none'; script-src 'sha256-sFb337aMZWuXnQCEek4c/nhZdYHvZafjKHGC+geaiig=' 'sha256-72sAKD7zSN1hyNTNXmcAbdEjymcyi7ZfYdbWZcvPk4M='; style-src 'sha256-JRTCeOyHY+VTM351EVfmQNdCvodYOHEmUJ9ZAwpsmoU='">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; base-uri 'none'; form-action 'none'; script-src 'sha256-sFb337aMZWuXnQCEek4c/nhZdYHvZafjKHGC+geaiig=' 'sha256-/8F5u1lz67AQEHPGG5HHBy9cp/fGrTin9rvuP3HXTUM='; style-src 'sha256-JRTCeOyHY+VTM351EVfmQNdCvodYOHEmUJ9ZAwpsmoU='">
 <title>Exploration report · Perturb</title>
 <!--
 The visual design follows the Fluent 2 design system (https://fluent2.microsoft.design/).
@@ -490,8 +490,8 @@ const number = new Intl.NumberFormat("en");
 const findingOf = new Map(data.findings.map((candidate, i) => [candidate, i + 1]));
 const signals = ["fail", "timeout", "response_loss", "defer"];
 const builtInTargets = new Set(["refund", "rag", "finance", "team", "cart", "grounded-policy", "inflight", "inflight-retry",
-  "outage", "stock", "reconcile", "canary", "search", "other-tool", "refund.v1", "policy.v1", "authority.v1"]);
-const builtInKinds = new Set(["fail", "timeout", "delay", "replace", "response_loss", "defer"]);
+  "outage", "stock", "reconcile", "canary", "search", "other-tool", "late-refund", "refund.v1", "policy.v1", "authority.v1"]);
+const builtInKinds = new Set(["fail", "timeout", "delay", "replace", "response_loss", "defer", "late"]);
 // The checks a decision answers, one per check in check order: fact checks, or a profile's attested checks.
 const decidedKinds = ["count", "permits", "reconciled", "attested"];
 
@@ -519,7 +519,8 @@ function message(text, intent = "info") {
 }
 
 function effectLabel(f) {
-  return f.ms != null ? `${f.kind} ${f.ms} ms` : f.value != null ? `${f.kind} → ${f.value}` : f.kind;
+  return f.ms != null ? `${f.kind} ${f.ms} ms` : f.value != null ? `${f.kind} → ${f.value}`
+    : f.calls != null ? `${f.kind} after ${f.calls} calls` : f.kind;
 }
 
 // A candidate's fault is an effect at one call, a failure that lasts from a call or an outage from a call (#76).
@@ -550,7 +551,7 @@ function ruleText(f) {
 
 const siteKey = f => f.kind === "outage" ? ["", f.domain, `from ${f.start}`].join("\u0000")
   : [f.operation, f.agent, lasting(f) ? `from ${f.start}` : f.invocation].join("\u0000");
-const effectKey = f => [f.kind, f.ms ?? "", f.value ?? "", lasting(f) || f.kind === "outage" ? `${f.limit} ${f.until ?? ""}` : ""].join("\u0000");
+const effectKey = f => [f.kind, f.ms ?? "", f.value ?? "", f.calls ?? "", lasting(f) || f.kind === "outage" ? `${f.limit} ${f.until ?? ""}` : ""].join("\u0000");
 
 function verdictLabel(i) {
   const c = candidates[i - 1];

@@ -143,7 +143,9 @@ def _attempts(row: Trial, plan: Experiment) -> tuple[bool, bool]:
     owed at the end. A call runs alone until it defers or ends, so its
     injections follow it before any other call or commit; a deferred call can
     commit later, after calls it let pass. A fact that names a call must be
-    anchored while that call could still run (#78).
+    anchored while that call could still run (#78). The request of a call that
+    a late injection ended completes once, as that call, right before the call
+    that makes it due or when the host settles (ADR 0064).
     """
     schedule = _Schedule(plan, row.trial, row.arm == "treatment")
     reads = frozenset(f.operation for f in plan.faults if f.kind == "replace")
@@ -196,6 +198,22 @@ def _attempts(row: Trial, plan: Experiment) -> tuple[bool, bool]:
     floor: int | None = None
     still = False
     strike = False
+    # Late requests (ADR 0064): each call a late injection ended and whose
+    # request is still held, in admission order, with its rule index, the
+    # later calls it still waits for or the time it is due; the exposure of
+    # each late injection; the calls whose request completed; the call whose
+    # completion runs, from the seq of its complete; and the completions
+    # recorded at one point, with what was held and due there.
+    held: dict[int, tuple[int, int | None, int | None]] = {}
+    lates: dict[int, str | None] = {}
+    finished: set[int] = set()
+    completing = 0
+    since = 0
+    windows: dict[int, tuple[int, int]] = {}
+    group: list[int] = []
+    group_held: list[int] = []
+    group_due: list[int] = []
+    group_time = 0
 
     def leave() -> None:
         if current not in deferred:
@@ -217,6 +235,16 @@ def _attempts(row: Trial, plan: Experiment) -> tuple[bool, bool]:
             at,
         ):
             raise ValueError("Outage transition does not match its schedule")
+
+    def close(admitted: bool) -> None:
+        """The completions recorded at one point are those the next call made
+        due, or every held request when the host settled."""
+        if group != group_held and not (admitted and group == group_due):
+            raise ValueError(
+                "Late requests complete before the call that makes them due, or "
+                "all at once when the host settles, in admission order"
+            )
+        group.clear()
 
     for event in row.events:
         if owed is not None and (event.kind, event.call) != ("inject", owed[0]):
@@ -266,6 +294,19 @@ def _attempts(row: Trial, plan: Experiment) -> tuple[bool, bool]:
                 raise ValueError("Outage transitions before a call must precede it")
         if event.kind == "note":
             continue
+        # A completion's own commit or unknown, and marks while it runs, keep
+        # its window open (ADR 0064); any other event closes it, and any event
+        # but another completion closes the completions recorded at one point.
+        mine = bool(completing) and (
+            event.kind == "mark"
+            or (event.kind in ("commit", "unknown") and event.call == completing)
+        )
+        if completing and not mine:
+            windows[completing] = (since, event.seq)
+            completing = 0
+        admission = group_time if group else (event.time or 0)
+        if group and event.kind != "complete" and not mine:
+            close(event.kind == "call")
         own = event.call if event.kind in ("inject", "commit", "unknown") else 0
         if event.kind in ("commit", "unknown") and own in quiet:
             raise ValueError(
@@ -280,11 +321,51 @@ def _attempts(row: Trial, plan: Experiment) -> tuple[bool, bool]:
             continue
         if event.kind != "inject" and pending:
             raise ValueError("Selected injection missing after its call")
+        if event.kind == "complete":
+            # The request of a call that a late injection ended completes once,
+            # as that call, after the calls before have ended.
+            origin = calls.get(event.call)
+            entry = held.get(event.call)
+            if (
+                origin is None
+                or entry is None
+                or (origin.name, origin.agent) != (event.name, event.agent)
+                or event.rule != entry[0] + 1
+                or (group and event.call < group[-1])
+            ):
+                raise ValueError(
+                    "A complete names a request that a late injection holds, once, "
+                    "in admission order"
+                )
+            if not group:
+                group_held = list(held)
+                group_time = event.time or 0
+                group_due = [
+                    c
+                    for c, (_, left, at) in held.items()
+                    if left == 1 or (at is not None and at <= group_time)
+                ]
+            group.append(event.call)
+            del held[event.call]
+            finished.add(event.call)
+            leave()
+            end(event)
+            current = 0
+            completing, since = event.call, event.seq
+            continue
         if event.kind == "call":
             if schedule.calls >= plan.max_calls or event.seq - before > 2029:
                 raise ValueError("Recorded call exceeds the arm budget")
             if not before and schedule.entering():
                 raise ValueError("Outage transition missing before a call")
+            # Every held late request counts the call; one it makes due
+            # completed before it.
+            for c, (index, left, at) in held.items():
+                if left == 1 or (at is not None and at <= admission):
+                    raise ValueError(
+                        "A late request completes before the call that makes it due"
+                    )
+                held[c] = (index, None if left is None else left - 1, at)
             before = 0
             leave()
             end(event)
@@ -304,6 +385,14 @@ def _attempts(row: Trial, plan: Experiment) -> tuple[bool, bool]:
                 ]
             still = bool(pending)
             eligible.add(current)
+        elif event.kind in ("commit", "unknown") and mine:
+            # What a completing request did: no response_loss follows it, and
+            # it ends no other call.
+            origin = calls[event.call]
+            if (origin.name, origin.agent) != (event.name, event.agent):
+                raise ValueError("Commit must match an open call")
+            windows[completing] = (since, event.seq)
+            completing = 0
         elif event.kind in ("commit", "unknown"):
             # An unknown effect ends its call where a commit would, but no
             # response_loss follows it.
@@ -344,6 +433,7 @@ def _attempts(row: Trial, plan: Experiment) -> tuple[bool, bool]:
                 or (
                     event.stop
                     and event.exposure != "applied"
+                    and fault.kind != "late"
                     and not (
                         ended
                         and fault.kind not in _EXPOSURES
@@ -355,6 +445,13 @@ def _attempts(row: Trial, plan: Experiment) -> tuple[bool, bool]:
             schedule.hits[index] += 1
             injected = True
             owed = None
+            if fault.kind == "late":
+                held[source.seq] = (
+                    index,
+                    fault.calls,
+                    None if fault.ms is None else (event.time or 0) + fault.ms,
+                )
+                lates[source.seq] = event.exposure
             if fault.kind == "outage":
                 queue = schedule.struck(index)
             if timed and fault.kind == "delay":
@@ -387,9 +484,23 @@ def _attempts(row: Trial, plan: Experiment) -> tuple[bool, bool]:
             "A deferral recorded as applied needs a mark or another call's event "
             "after its call's injections"
         )
+    if completing:
+        windows[completing] = (since, 2049)
+    if group and not ended:
+        close(False)
+    for c, exposure in lates.items():
+        if (exposure == "applied") != (c in finished):
+            raise ValueError(
+                "A late injection is applied exactly when its request completed"
+            )
     for fact in row.facts:
+        start, stop = windows.get(fact.call, (0, 0))
         if fact.call and (
-            fact.call not in calls or fact.anchor >= ends.get(fact.call, 2049)
+            fact.call not in calls
+            or (
+                fact.anchor >= ends.get(fact.call, 2049)
+                and not start <= fact.anchor < stop
+            )
         ):
             raise ValueError("A fact names a call that could not run at its anchor")
     # A delay past the clock's limit stops the arm at once.
@@ -412,6 +523,7 @@ _EXPOSURES = {
     "delay": ("applied",),
     "defer": ("applied", "ineffective"),
     "outage": ("applied",),
+    "late": ("applied", "ineffective"),
 }
 _CUSTOM = ("applied", "ineffective", "unknown")
 
@@ -425,6 +537,7 @@ _ENDS = {
     "delay": False,
     "defer": False,
     "outage": True,
+    "late": True,
 }
 
 
@@ -731,7 +844,7 @@ def _read_document(
             raise ValueError("Invalid trace length")
         for seq, raw_event in enumerate(trace, 1):
             named = raw_event.get("kind") if isinstance(raw_event, dict) else None
-            owner = attempts and named in ("inject", "commit", "unknown")
+            owner = attempts and named in ("inject", "commit", "unknown", "complete")
             event = _fields(
                 raw_event,
                 "seq kind name agent rule"
@@ -752,9 +865,10 @@ def _read_document(
                     "unknown",
                     "outage",
                     "release",
+                    "complete",
                 )
                 or (kind == "note" and legacy)
-                or (kind == "unknown" and not attempts)
+                or (kind in ("unknown", "complete") and not attempts)
                 or (kind in ("outage", "release") and not plan.timed)
                 or integer(event["seq"], 1, 2048) != seq
             ):
@@ -764,7 +878,7 @@ def _read_document(
                 raise ValueError("A call states gather only when it was in one")
             rule = (
                 integer(event["rule"], 1, 16)
-                if kind in ("inject", "outage", "release")
+                if kind in ("inject", "outage", "release", "complete")
                 else integer(event["rule"], 0, 0)
             )
             if rule and arm == "control":
@@ -2091,6 +2205,7 @@ def _fault_set(faults: Sequence[Fault]) -> frozenset[tuple[object, ...]]:
             f.limit,
             f.domain,
             f.until,
+            f.calls,
         )
         for f in faults
     )
@@ -2360,6 +2475,7 @@ def _named(f: dict[str, object]) -> str:
     return (
         f"{f['kind']}"
         + (f" {f['ms']} ms" if "ms" in f else f" {f['value']}" if "value" in f else "")
+        + (f" after {f['calls']} calls" if "calls" in f else "")
         + f" on {f['operation']} #{f['invocation']} by {f['agent']}"
     )
 
@@ -2656,7 +2772,11 @@ def explain(row: Trial, design: Experiment) -> str:
                 for state in ("ineffective", "unknown")
                 if state in states
             )
-            parts.append(f"{issue} ({f.kind} on {f.operation} never applied: {counts})")
+            # A late request that never completed is still a timeout.
+            hint = "; call settle() before measuring" if f.kind == "late" else ""
+            parts.append(
+                f"{issue} ({f.kind} on {f.operation} never applied: {counts}{hint})"
+            )
         else:
             parts.append(issue)
     return " ".join(parts)

@@ -401,6 +401,7 @@ public sealed record Run(string ApiVersion, string Name, string Target, string V
         ["delay"] = false,
         ["defer"] = false,
         ["outage"] = true,
+        ["late"] = true,
     }.ToFrozenDictionary(StringComparer.Ordinal);
 
     // What each effect may record that it did. A built-in effect that ends the call or waits is applied; a deferral is
@@ -415,6 +416,7 @@ public sealed record Run(string ApiVersion, string Name, string Target, string V
         ["delay"] = ["applied"],
         ["defer"] = ["applied", "ineffective"],
         ["outage"] = ["applied"],
+        ["late"] = ["applied", "ineffective"],
     }.ToFrozenDictionary(StringComparer.Ordinal);
     private static readonly string[] Custom = ["applied", "ineffective", "unknown"];
 
@@ -422,7 +424,9 @@ public sealed record Run(string ApiVersion, string Name, string Target, string V
     /// Replays a v3alpha1 trace, where every injection and commit names its call. Returns whether the arm injected and
     /// whether a selected injection is still owed at the end. A call runs alone until it defers or ends, so its
     /// injections follow it before any other call or commit; a deferred call can commit later, after calls it let pass.
-    /// A fact that names a call must be anchored while that call could still run (#78).
+    /// A fact that names a call must be anchored while that call could still run (#78). The request of a call that a
+    /// late injection ended completes once, as that call, right before the call that makes it due or when the host
+    /// settles (ADR 0064).
     /// </summary>
     private static (bool Injected, bool Unfinished) Attempts(Result row, Experiment plan)
     {
@@ -465,6 +469,17 @@ public sealed record Run(string ApiVersion, string Name, string Target, string V
         // it.
         long? floor = null;
         bool still = false, strike = false;
+        // Late requests (ADR 0064): each call a late injection ended and whose request is still held, in admission
+        // order, with its rule index, the later calls it still waits for or the time it is due; the exposure of each
+        // late injection; the calls whose request completed; the call whose completion runs, from the seq of its
+        // complete; and the completions recorded at one point, with what was held and due there.
+        var holding = new OrderedDictionary<int, (int Index, int? Left, int? At)>();
+        var lates = new Dictionary<int, string>();
+        var finished = new HashSet<int>();
+        int completing = 0, since = 0;
+        var windows = new Dictionary<int, (int Start, int Stop)>();
+        List<int> group = [], groupHeld = [], groupDue = [];
+        int groupTime = 0;
 
         void Leave()
         {
@@ -488,16 +503,27 @@ public sealed record Run(string ApiVersion, string Name, string Target, string V
                 throw new FormatException("Outage transition does not match its schedule.");
         }
 
+        // The completions recorded at one point are those the next call made due, or every held request when the host
+        // settled.
+        void Close(bool next)
+        {
+            if (!group.SequenceEqual(groupHeld) && !(next && group.SequenceEqual(groupDue)))
+                throw new FormatException("Late requests complete before the call that makes them due, or all at once " +
+                    "when the host settles, in admission order.");
+            group.Clear();
+        }
+
         foreach (var e in row.Events)
         {
             if (e == null || e.Seq != ++sequence
-                || e.Kind is not ("call" or "commit" or "unknown" or "inject" or "mark" or "note" or "outage" or "release")
+                || e.Kind is not ("call" or "commit" or "unknown" or "inject" or "mark" or "note" or "outage" or "release"
+                    or "complete")
                 || (e.Kind is "outage" or "release" && !timed) || (e.Time != null) != timed
                 || e.Time is < 0 or > Experiment.ClockLimit)
                 throw new FormatException("Invalid event.");
             Experiment.ValidateLabel(e.Agent);
             Experiment.ValidateLabel(e.Name);
-            bool owner = e.Kind is "inject" or "commit" or "unknown";
+            bool owner = e.Kind is "inject" or "commit" or "unknown" or "complete";
             if (owner != (e.Call != null) || (e.Kind == "inject") != (e.Stop != null)
                 || (e.Kind == "inject") != (e.Exposure != null) || (e.Exposure != null && !Custom.Contains(e.Exposure))
                 || (e.Call is int named && (named < 1 || named >= e.Seq || row.Events[named - 1].Kind != "call")))
@@ -505,7 +531,7 @@ public sealed record Run(string ApiVersion, string Name, string Target, string V
             // Written only for a call inside a gather with another member.
             if (e.Gather != null && (e.Kind != "call" || e.Gather != true))
                 throw new FormatException("A call states gather only when it was in one.");
-            if (e.Kind is "inject" or "outage" or "release"
+            if (e.Kind is "inject" or "outage" or "release" or "complete"
                     ? row.Arm == "control" || e.Rule < 1 || e.Rule > plan.Faults.Count
                     : e.Rule != 0)
                 throw new FormatException("Invalid injection.");
@@ -560,7 +586,17 @@ public sealed record Run(string ApiVersion, string Name, string Target, string V
                     throw new FormatException("Outage transitions before a call must precede it.");
             }
             if (e.Kind == "note") continue;
-            int own = owner ? e.Call!.Value : 0;
+            // A completion's own commit or unknown, and marks while it runs, keep its window open (ADR 0064); any other
+            // event closes it, and any event but another completion closes the completions recorded at one point.
+            bool mine = completing != 0 && (e.Kind == "mark" || (e.Kind is "commit" or "unknown" && e.Call == completing));
+            if (completing != 0 && !mine)
+            {
+                windows[completing] = (since, e.Seq);
+                completing = 0;
+            }
+            int admission = group.Count != 0 ? groupTime : e.Time ?? 0;
+            if (group.Count != 0 && e.Kind != "complete" && !mine) Close(e.Kind == "call");
+            int own = e.Kind is "inject" or "commit" or "unknown" ? e.Call!.Value : 0;
             if (e.Kind is "commit" or "unknown" && quiet.Contains(own))
                 throw new FormatException("A deferral recorded as applied needs a mark or another call's event before its call ends.");
             // A mark while the current call still owes an injection came before that call's deferral began to wait.
@@ -571,12 +607,44 @@ public sealed record Run(string ApiVersion, string Name, string Target, string V
                 continue;
             }
             if (e.Kind != "inject" && pending.Count != 0) throw new FormatException("Selected injection missing after its call.");
+            if (e.Kind == "complete")
+            {
+                // The request of a call that a late injection ended completes once, as that call, after the calls
+                // before have ended.
+                int origin = e.Call!.Value;
+                if (!calls.TryGetValue(origin, out var opened) || !holding.TryGetValue(origin, out var entry)
+                    || opened.Event.Name != e.Name || opened.Event.Agent != e.Agent || e.Rule != entry.Index + 1
+                    || (group.Count != 0 && origin < group[^1]))
+                    throw new FormatException("A complete names a request that a late injection holds, once, in admission order.");
+                if (group.Count == 0)
+                {
+                    groupHeld = [.. holding.Keys];
+                    groupTime = e.Time ?? 0;
+                    groupDue = [.. holding.Where(h => h.Value.Left == 1 || (h.Value.At is int at && at <= groupTime)).Select(h => h.Key)];
+                }
+                group.Add(origin);
+                holding.Remove(origin);
+                finished.Add(origin);
+                Leave();
+                End(e);
+                current = 0;
+                (completing, since) = (origin, e.Seq);
+                continue;
+            }
             if (e.Kind == "call")
             {
                 if (schedule.Calls >= plan.MaxCalls || sequence - before > 2029)
                     throw new FormatException("Recorded call exceeds the arm budget.");
                 if (before == 0 && schedule.Entering().Count != 0)
                     throw new FormatException("Outage transition missing before a call.");
+                // Every held late request counts the call; one it makes due completed before it.
+                foreach (int c in holding.Keys.ToArray())
+                {
+                    var (index, left, at) = holding[c];
+                    if (left == 1 || (at is int dueAt && dueAt <= admission))
+                        throw new FormatException("A late request completes before the call that makes it due.");
+                    holding[c] = (index, left - 1, at);
+                }
                 before = 0;
                 Leave();
                 End(e);
@@ -599,6 +667,15 @@ public sealed record Run(string ApiVersion, string Name, string Target, string V
                 still = pending.Count != 0;
                 calls[current] = (e, losses);
                 eligible.Add(current);
+            }
+            else if (e.Kind is "commit" or "unknown" && mine)
+            {
+                // What a completing request did: no response_loss follows it, and it ends no other call.
+                var origin = calls[e.Call!.Value].Event;
+                if (origin.Name != e.Name || origin.Agent != e.Agent)
+                    throw new FormatException("Commit must match an open call.");
+                windows[completing] = (since, e.Seq);
+                completing = 0;
             }
             else if (e.Kind is "commit" or "unknown")
             {
@@ -627,12 +704,17 @@ public sealed record Run(string ApiVersion, string Name, string Target, string V
                 if (source == 0 || e.Call != source || expected != index || calls[source].Event.Agent != e.Agent
                     || rule.Kind != e.Name || (Ends.TryGetValue(rule.Kind, out bool ends) && e.Stop != ends)
                     || !Exposures.GetValueOrDefault(rule.Kind, Custom).Contains(e.Exposure)
-                    || (e.Stop == true && e.Exposure != "applied"
+                    || (e.Stop == true && e.Exposure != "applied" && rule.Kind != "late"
                         && !(ended && !Exposures.ContainsKey(rule.Kind) && e.Exposure == "unknown")))
                     throw new FormatException("Injection does not match schedule or phase.");
                 schedule.Applications[index]++;
                 injected = true;
                 owed = null;
+                if (rule.Kind == "late")
+                {
+                    holding[source] = (index, rule.Calls, rule.Ms is int wait ? (e.Time ?? 0) + wait : null);
+                    lates[source] = e.Exposure!;
+                }
                 if (rule.Kind == "outage") queue = new(schedule.Struck(index));
                 if (timed && rule.Kind == "delay")
                 {
@@ -666,9 +748,18 @@ public sealed record Run(string ApiVersion, string Name, string Target, string V
         }
         if (quiet.Count != 0)
             throw new FormatException("A deferral recorded as applied needs a mark or another call's event after its call's injections.");
+        if (completing != 0) windows[completing] = (since, 2049);
+        if (group.Count != 0 && !ended) Close(false);
+        foreach (var (c, exposure) in lates)
+            if ((exposure == "applied") != finished.Contains(c))
+                throw new FormatException("A late injection is applied exactly when its request completed.");
         foreach (var f in row.Facts)
-            if (f.Call != 0 && (!calls.ContainsKey(f.Call) || f.Anchor >= stopped.GetValueOrDefault(f.Call, 2049)))
+        {
+            var (start, stop) = windows.GetValueOrDefault(f.Call);
+            if (f.Call != 0 && (!calls.ContainsKey(f.Call)
+                    || (f.Anchor >= stopped.GetValueOrDefault(f.Call, 2049) && !(start <= f.Anchor && f.Anchor < stop))))
                 throw new FormatException("A fact names a call that could not run at its anchor.");
+        }
         // A delay past the clock's limit stops the arm at once.
         if (floor > Experiment.ClockLimit && row.Issues is not ["aborted"])
             throw new FormatException("A delay past the clock's limit ends its arm as Aborted at the delay.");

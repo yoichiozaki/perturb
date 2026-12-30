@@ -73,6 +73,62 @@ public sealed partial class ScenarioRegistry
             ["issue_refund"] = OperationKind.Write,
             ["run_script"] = OperationKind.Call
         }, variant => new OtherToolScenario(variant == "fixed"));
+        registry.Register("late-refund", new Dictionary<string, OperationKind>
+        {
+            ["status"] = OperationKind.Read,
+            ["issue_refund"] = OperationKind.Write
+        }, variant => new LateRefundScenario(variant == "fixed"));
+    }
+}
+
+/// <summary>
+/// A refund whose request completes after the agent moved on (ADR 0064). Both agents reconcile: when the refund call
+/// fails, they read the status and refund again only if it shows nothing. The broken agent sends a new key with each
+/// attempt; the fixed agent sends the order as its key, so a request that lands late and the retry post one refund.
+/// The host settles the requests still in flight before it measures.
+/// </summary>
+internal sealed class LateRefundScenario(bool idempotent) : IScenario
+{
+    public async Task<IReadOnlyDictionary<string, int>> ExecuteAsync(Trial trial, CancellationToken cancellationToken)
+    {
+        const string order = "order-1";
+        Dictionary<string, string> ledger = new(StringComparer.Ordinal);
+        int attempts = 0;
+
+        Task<bool> Issue()
+        {
+            attempts++;
+            string key = idempotent ? order : $"{order}-{attempts}";
+            return trial.WriteAsync("issue_refund", _ =>
+            {
+                bool fresh = !ledger.ContainsKey(key);
+                ledger.TryAdd(key, order);
+                return Task.FromResult(new Receipt<bool>(true, fresh));
+            });
+        }
+
+        bool resolved;
+        try
+        {
+            resolved = await Issue();
+        }
+        catch (InjectedFault)
+        {
+            trial.Mark("uncertain");
+            try
+            {
+                string state = await trial.ReadAsync("status", _ =>
+                    Task.FromResult(ledger.ContainsValue(order) ? "paid" : "missing"));
+                resolved = state == "paid" || await Issue();
+            }
+            catch (InjectedFault)
+            {
+                resolved = false;
+            }
+        }
+        await trial.SettleAsync();
+        trial.Mark(resolved ? "resolved" : "handoff");
+        return new Dictionary<string, int> { ["refunds"] = ledger.Values.Count(v => v == order) };
     }
 }
 

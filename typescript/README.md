@@ -134,6 +134,7 @@ it.
 | `readExploration(path)`, `reportExploration(found, dir)` | `read_exploration`, `report_exploration` | `Exploration.Parse`, `Reports.WriteExploration` |
 | `await session.clock.sleep(ms)`, `session.clock.now` | `await session.clock.sleep(ms)`, `session.clock.now` | `await trial.Clock.SleepAsync(ms)`, `trial.Clock.Now` |
 | `session.stop()` | `session.stop()` | `trial.Stop()` |
+| `await session.settle()` | `await session.settle()` | `await trial.SettleAsync()` |
 | `session.signal` | task cancellation | the `CancellationToken` each action gets |
 | `Receipt.unknown(value)` | `Receipt.unknown` | `Receipt<T>.Unknown` |
 | `phased(phase, handler)`, `phaseOf(handler)` | `phased`, `phase_of` | `FaultPhases.Phased`, `FaultPhases.Of` |
@@ -638,7 +639,8 @@ Supported: `perturb.dev/v1alpha1`, `perturb.dev/v1` and `perturb.dev/v3alpha1`
 definitions and records; every built-in fault; custom fault
 kinds with handlers and phases; declared facts; failure domains and the
 virtual clock; semantic profiles; the `committed`, `agrees`, `changed`, `max`, `min`,
-`require`, `before`, `within`, `evaluator`, `count`, `permits` and `attested` checks; `sampling`, `tolerance` and
+`require`, `before`, `within`, `evaluator`, `count`, `permits`, `attested`, `calls` and `reconciled` checks;
+late requests and `session.settle()` ([ADR 0064](../docs/adr/0064-late-requests.md)); `sampling`, `tolerance` and
 `confidence` with the assurance they record; the adapter port and
 `session.instrument`; model faults over `fetch` and the `proposal.v1` swap
 (`perturb-agents/fetch`);

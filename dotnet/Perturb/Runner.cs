@@ -71,7 +71,7 @@ public sealed partial class Runner
             var fault = experiment.Faults[i];
             if (!Experiment.IsBuiltIn(fault.Kind) && !handlers.ContainsKey(fault.Kind))
                 throw new FormatException($"Fault {i + 1}: register a handler for the custom kind '{fault.Kind}' with the Runner.");
-            if (fault.Kind != "outage" && fault.Ms >= experiment.DeadlineMs)
+            if (fault.Kind is not ("outage" or "late") && fault.Ms >= experiment.DeadlineMs)
                 throw new FormatException($"Fault {i + 1}: the delay must be shorter than deadline_ms.");
         }
         var named = new HashSet<string>(StringComparer.Ordinal);

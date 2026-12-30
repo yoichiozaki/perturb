@@ -353,7 +353,9 @@ public static class Reports
                 var states = row.Events.Where(e => e.Kind == "inject" && e.Rule == n).Select(e => e.Exposure).ToList();
                 string counts = string.Join(", ", new[] { "ineffective", "unknown" }
                     .Where(states.Contains).Select(state => $"{states.Count(s => s == state)} {state}"));
-                parts.Add($"{issue} ({f.Kind} on {f.Operation} never applied: {counts})");
+                // A late request that never completed is still a timeout.
+                string hint = f.Kind == "late" ? "; call settle() before measuring" : "";
+                parts.Add($"{issue} ({f.Kind} on {f.Operation} never applied: {counts}{hint})");
             }
             else parts.Add(issue);
         }

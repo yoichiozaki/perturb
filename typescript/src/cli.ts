@@ -372,7 +372,13 @@ function planLines(plan: Experiment): string[] {
       `chance ${f.chance / 100}%`,
     ];
     if (f.after) when.push(`after mark ${f.after}`);
-    const effect = f.ms ? `${f.ms} ms` : f.value ? `value ${f.value}` : "";
+    const effect = f.ms
+      ? `${f.ms} ms`
+      : f.value
+        ? `value ${f.value}`
+        : f.calls
+          ? `after ${f.calls} calls`
+          : "";
     lines.push(
       `  fault ${index + 1}: ${f.kind} ${effect} on ${where}; ${when.join(", ")}`.replaceAll(
         "  on",

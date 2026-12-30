@@ -52,12 +52,12 @@ public static class FaultPhases
     }
 
     // Refuse two rules that can act in one later phase of one call. Only a custom kind continues past its phase;
-    // replace and response_loss end the call, so a later rule never acts after them.
+    // replace, late and response_loss end the call, so a later rule never acts after them.
     internal static void Refuse(Experiment experiment, IReadOnlyDictionary<string, FaultHandler> handlers)
     {
         FaultPhase PhaseOf(string kind) => kind switch
         {
-            "replace" => FaultPhase.Dispatch,
+            "replace" or "late" => FaultPhase.Dispatch,
             "response_loss" => FaultPhase.Acknowledge,
             _ => handlers.TryGetValue(kind, out var handler) ? Of(handler) : FaultPhase.Admit,
         };

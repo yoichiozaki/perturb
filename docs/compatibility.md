@@ -442,6 +442,16 @@ A `perturb.dev/v3alpha1` fact names the call that reported it, and a definition 
 - **Built-in targets.** The registry gains `other-tool`.
 - **API.** `Fact` gains `call`: the last field in Python, the last positional parameter `int Call = 0` in C#, so code that deconstructs a `Fact` must take one more value, and a property in TypeScript, whose `FactSlots` gains an optional `call`.
 
+### Late requests (1.21.0)
+
+A `perturb.dev/v3alpha1` definition may hold a write's request past its call with the fault kind `late` ([ADR 0064](adr/0064-late-requests.md), [#80](https://github.com/yoichiozaki/perturb/issues/80)). `v1` definitions and records and `v2` semantic records do not change.
+
+- **Definitions.** `late` is a built-in kind, so a host can no longer register a custom kind named `late`. Faults gain `calls`, their last canonical field, which only `late` takes; a canonical `late` fault without `ms` states `calls`. A `v1` or `v1alpha1` definition with `late` is refused. The refusal of a `replace` rule on a write now reads `Operation 'x' cannot be both a read (replace) and a write (response_loss, late, committed or reconciled)`, and the refusal of an unknown fault kind lists `late`.
+- **Records.** The event kind `complete` is new. A 1.20 reader refuses a record with `late` or `complete` as an unknown fault or event kind. `spec/run.schema.json`, `spec/experiment.schema.json` and `spec/explore.schema.json` accept them.
+- **Hosts.** A host whose agent may be held by `late` calls `settle` after the agent has finished and before it measures; the harness does. Calling it inside an operation, from a gather member or a spawned task, or while such a task can run, ends the arm as Infrastructure Error.
+- **Built-in targets.** The registry gains `late-refund`.
+- **API.** Python `Session.settle()` and `Fault.calls` (last field); C# `Trial.SettleAsync()` and `Fault.Calls`; TypeScript `Session.settle()` and `Fault.calls`.
+
 ## Migrating from 0.1.0
 
 1. Old definitions run unchanged. A `v1alpha1` definition executes under v1 with the default 300,000 ms deadline and produces a v1 record. `perturb validate` marks it as legacy.

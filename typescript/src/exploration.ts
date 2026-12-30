@@ -395,6 +395,7 @@ export function exact(fault: Fault): JsonObject {
   };
   if (fault.ms !== null) doc["ms"] = fault.ms;
   if (fault.value !== null) doc["value"] = fault.value;
+  if (fault.calls !== null) doc["calls"] = fault.calls;
   return doc;
 }
 
@@ -665,6 +666,7 @@ export class Effect {
     readonly members: ReadonlySet<string> = new Set(),
     readonly limit = 256,
     readonly until: string | null = null,
+    readonly calls: number | null = null,
   ) {}
 
   /**
@@ -685,7 +687,9 @@ export class Effect {
     if (this.offered) return site.offers.has(this.kind);
     if (this.kind === "defer") return site.concurrent;
     if (this.kind === "replace") return site.capability === "read";
-    if (this.kind === "response_loss") return site.capability === "write" && site.committed;
+    if (this.kind === "response_loss" || this.kind === "late") {
+      return site.capability === "write" && site.committed;
+    }
     return true;
   }
 
@@ -729,6 +733,9 @@ export class Effect {
       undefined,
       this.ms,
       this.value,
+      null,
+      null,
+      this.calls,
     );
   }
 }
@@ -767,7 +774,9 @@ export function blockers(plan: Experiment): ReadonlySet<string> {
  * operation (and agent, if it names one) on, with its limit. An outage rule is
  * placed from each call into its domain on, with its limit, ms and until. A
  * search places neither unless the definition names it: a fault that does not
- * end would fail every goal the checks set, whatever the agent does.
+ * end would fail every goal the checks set, whatever the agent does. A late
+ * rule the definition names is placed, like response_loss, at each call of its
+ * write that committed in every arm (ADR 0064).
  */
 export function effects(plan: Experiment, kinds: readonly string[]): Effect[] {
   const placed = [...SIGNALS, "defer"].map((k) => new Effect(k));
@@ -776,7 +785,9 @@ export function effects(plan: Experiment, kinds: readonly string[]): Effect[] {
     // An outage takes down a domain, not a call; it is placed below.
     if (f.kind === "outage") continue;
     if (!([...SIGNALS, "defer"].includes(f.kind) && f.ms === null && f.value === null)) {
-      placed.push(new Effect(f.kind, f.ms, f.value, f.operation, f.agent));
+      placed.push(
+        new Effect(f.kind, f.ms, f.value, f.operation, f.agent, false, false, null, new Set(), 256, null, f.calls),
+      );
     }
   }
   if (plan.apiVersion !== V3) return placed;

@@ -111,7 +111,7 @@
     {"if":{"properties":{"apiVersion":{"const":"perturb.dev/v1"}}},
      "then":{"not":{"anyOf":[{"required":["boundary"]},{"required":["registered"]},{"required":["manifest"]}]},"properties":{
        "design":{"properties":{"apiVersion":{"const":"perturb.dev/v1"}}},
-       "candidates":{"items":{"not":{"anyOf":[{"required":["exposures"]},{"required":["exposed"]}]},"properties":{"verdict":{"not":{"const":"ineffective"}},"evidence":{"items":{"not":{"anyOf":[{"required":["facts"]},{"required":["decisions"]}]},"properties":{"events":{"items":{"not":{"anyOf":[{"required":["call"]},{"required":["stop"]},{"required":["exposure"]},{"required":["gather"]},{"required":["kind"],"properties":{"kind":{"const":"unknown"}}}]}}}}}}}}}
+       "candidates":{"items":{"not":{"anyOf":[{"required":["exposures"]},{"required":["exposed"]}]},"properties":{"verdict":{"not":{"const":"ineffective"}},"evidence":{"items":{"not":{"anyOf":[{"required":["facts"]},{"required":["decisions"]}]},"properties":{"events":{"items":{"not":{"anyOf":[{"required":["call"]},{"required":["stop"]},{"required":["exposure"]},{"required":["gather"]},{"required":["kind"],"properties":{"kind":{"enum":["unknown","complete"]}}}]}}}}}}}}}
      }},
      "else":{"required":["boundary","registered","manifest"],"properties":{
        "design":{"properties":{"apiVersion":{"const":"perturb.dev/v3alpha1"}}},
@@ -162,11 +162,13 @@
       "properties":{
         "operation":{"$ref":"#/$defs/label"},"kind":{"$ref":"#/$defs/label"},"agent":{"$ref":"#/$defs/label"},
         "invocation":{"type":"integer","minimum":1,"maximum":256},
-        "ms":{"type":"integer","minimum":1,"maximum":60000},
-        "value":{"$ref":"#/$defs/label"}
+        "ms":{"type":"integer","minimum":1,"maximum":86400000,"description":"A delay's wait, at most 60000, or a late request's virtual time to complete."},
+        "value":{"$ref":"#/$defs/label"},
+        "calls":{"type":"integer","minimum":1,"maximum":256,"description":"A late fault only (ADR 0064): the later calls its request waits for, unless ms times it."}
       },
       "allOf":[
-        {"if":{"properties":{"kind":{"const":"delay"}}},"then":{"required":["ms"]},"else":{"not":{"required":["ms"]}}},
+        {"if":{"properties":{"kind":{"const":"late"}}},"then":{"not":{"required":["ms","calls"]}},"else":{"not":{"required":["calls"]},"properties":{"ms":{"maximum":60000}}}},
+        {"if":{"properties":{"kind":{"const":"delay"}}},"then":{"required":["ms"]},"else":{"if":{"properties":{"kind":{"const":"late"}}},"else":{"not":{"required":["ms"]}}}},
         {"if":{"properties":{"kind":{"const":"replace"}}},"then":{"required":["value"]},"else":{"not":{"required":["value"]}}}
       ]
     },

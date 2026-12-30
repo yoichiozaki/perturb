@@ -212,6 +212,21 @@ def test_exploration_finds_a_lost_reply_and_its_finding_is_a_regression_test(
     asyncio.run(shop(retries=False).reproduce(path, "Charge order o-1")).assert_passed()
 
 
+def test_the_harness_settles_a_late_charge_before_the_rules_measure():
+    # The charge times out and its request is still held when the agent ends;
+    # the harness completes it before measuring, so the goal sees the charge.
+    late = Fault("charge", "late", calls=3)
+    result = asyncio.run(shop(retries=False).run("Charge order o-1", faults=[late]))
+    result.assert_passed()
+    treatment = result.run.results[1]
+    kinds = [e.kind for e in treatment.events]
+    assert kinds[-2:] == ["complete", "commit"]
+    assert treatment.events[kinds.index("inject")].exposure == "applied"
+    # The retrying clerk charges again before the held request completes.
+    retried = asyncio.run(shop().run("Charge order o-1", faults=[late]))
+    assert retried.verdict == "violation"
+
+
 def test_a_seam_is_tried_only_alone_while_the_tools_combine():
     found = asyncio.run(shop(retries=False, seam=True).explore("Charge order o-1"))
     e = found.exploration

@@ -681,8 +681,51 @@ async function otherTool(s: Session, fixed: boolean): Promise<MetricsLike> {
   return new Map([["refunds", ledger.length]]);
 }
 
+/**
+ * A refund whose request completes after the agent moved on (ADR 0064).
+ *
+ * Both agents reconcile: when the refund call fails, they read the status and
+ * refund again only if it shows nothing. The broken agent sends a new key with
+ * each attempt; the fixed agent sends the order as its key, so a request that
+ * lands late and the retry post one refund. The host settles the requests
+ * still in flight before it measures.
+ */
+async function lateRefund(s: Session, fixed: boolean): Promise<MetricsLike> {
+  const order = "order-1";
+  const ledger = new Map<string, string>();
+  let attempts = 0;
+  const issue = async (): Promise<boolean> => {
+    attempts += 1;
+    const key = fixed ? order : `${order}-${attempts}`;
+    return s.write("issue_refund", async () => {
+      const fresh = !ledger.has(key);
+      if (fresh) ledger.set(key, order);
+      return new Receipt(true, fresh);
+    });
+  };
+  const status = async (): Promise<string> => ([...ledger.values()].includes(order) ? "paid" : "missing");
+  let resolved = false;
+  try {
+    resolved = await issue();
+  } catch (error) {
+    rethrow(error);
+    s.mark("uncertain");
+    try {
+      const state = await s.read("status", status);
+      resolved = state === "paid" || (await issue());
+    } catch (inner) {
+      rethrow(inner);
+      resolved = false;
+    }
+  }
+  await s.settle();
+  s.mark(resolved ? "resolved" : "handoff");
+  return new Map([["refunds", [...ledger.values()].filter((v) => v === order).length]]);
+}
+
 const TARGETS = new Map<string, readonly [Workload, Readonly<Record<string, Capability>>]>([
   ["refund", [refund, { lookup: "read", status: "read", issue_refund: "write" }]],
+  ["late-refund", [lateRefund, { status: "read", issue_refund: "write" }]],
   ["rag", [rag, { search: "read", reason: "call" }]],
   ["grounded-policy", [groundedPolicy, { search: "read" }]],
   ["finance", [finance, { refresh: "read", transfer: "write", status: "read" }]],

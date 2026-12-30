@@ -1493,6 +1493,39 @@ def test_middleware_observes_commit_and_loses_the_reply():
     assert treated.metrics == {"done": 2, "paid": 1}
 
 
+def test_middleware_holds_a_late_payment_until_the_host_settles():
+    # The tool call times out for the model; the framework's function runs
+    # only when the host settles, as the call that the late rule ended.
+    ledger: list[str] = []
+
+    async def pay(amount: int) -> str:
+        """Pay an amount."""
+        ledger.append("paid")
+        return "receipt-1"
+
+    async def scenario(session):
+        ledger.clear()
+        await agent_run(
+            session,
+            [pay],
+            tool_calls("pay", {"amount": 5}),
+            commits={"pay": lambda: len(ledger)},
+        )
+        before = len(ledger)
+        await session.settle()
+        return {"done": 1, "before": before, "paid": len(ledger)}
+
+    plan = replace(PLAN, faults=(Fault("pay", "late", calls=9),), api_version=V3)
+    treated = execute(plan, scenario, {"pay": "write", "model": "call"}).results[1]
+    assert treated.metrics == {"before": 0, "done": 1, "paid": 1}
+    pay_call = next(e.seq for e in treated.events if e.name == "pay")
+    assert [(e.kind, e.call) for e in treated.events if e.call == pay_call] == [
+        ("inject", pay_call),
+        ("complete", pay_call),
+        ("commit", pay_call),
+    ]
+
+
 def test_middleware_fails_closed_for_unregistered_tools_and_missing_probes():
     async def other(x: str) -> str:
         """Unregistered tool."""

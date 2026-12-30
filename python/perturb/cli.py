@@ -781,7 +781,15 @@ def _plan(plan: Experiment) -> list[str]:
         ]
         if f.after:
             when.append(f"after mark {f.after}")
-        effect = f"{f.ms} ms" if f.ms else f"value {f.value}" if f.value else ""
+        effect = (
+            f"{f.ms} ms"
+            if f.ms
+            else f"value {f.value}"
+            if f.value
+            else f"after {f.calls} calls"
+            if f.calls
+            else ""
+        )
         lines.append(
             f"  fault {n}: {f.kind} {effect} on {where}; {', '.join(when)}".replace(
                 "  on", " on"

@@ -424,6 +424,8 @@ def _exact(fault: Fault) -> dict[str, object]:
         exact["ms"] = fault.ms
     if fault.value is not None:
         exact["value"] = fault.value
+    if fault.calls is not None:
+        exact["calls"] = fault.calls
     return exact
 
 
@@ -648,6 +650,7 @@ class _Effect:
     members: frozenset[str] = frozenset()
     limit: int = 256
     until: str | None = None
+    calls: int | None = None
 
     def matches(self, site: _Site) -> bool:
         """Whether it belongs there: its operation and agent, if it names them,
@@ -670,7 +673,7 @@ class _Effect:
             return site.concurrent
         if self.kind == "replace":
             return site.capability == "read"
-        if self.kind == "response_loss":
+        if self.kind in ("response_loss", "late"):
             return site.capability == "write" and site.committed
         return True
 
@@ -707,6 +710,7 @@ class _Effect:
             invocation=site.invocation,
             ms=self.ms,
             value=self.value,
+            calls=self.calls,
         )
 
 
@@ -741,7 +745,9 @@ def _effects(plan: Experiment, kinds: Sequence[str]) -> list[_Effect]:
     outage rule is placed from each call into its domain on, with its
     ``limit``, ``ms`` and ``until``. A search places neither unless the
     definition names it: a fault that does not end would fail every goal the
-    checks set, whatever the agent does."""
+    checks set, whatever the agent does. A ``late`` rule the definition names
+    is placed, like ``response_loss``, at each call of its write that
+    committed in every arm (ADR 0064)."""
     effects = [_Effect(k) for k in (*_SIGNALS, "defer")]
     effects += [_Effect(k, offered=True) for k in kinds]
     for f in plan.faults:
@@ -749,7 +755,9 @@ def _effects(plan: Experiment, kinds: Sequence[str]) -> list[_Effect]:
             # An outage takes down a domain, not a call; it is placed below.
             continue
         if not (f.kind in (*_SIGNALS, "defer") and f.ms is None and f.value is None):
-            effects.append(_Effect(f.kind, f.ms, f.value, f.operation, f.agent))
+            effects.append(
+                _Effect(f.kind, f.ms, f.value, f.operation, f.agent, calls=f.calls)
+            )
     if plan.api_version != V3:
         return effects
     for f in plan.faults:

@@ -7,7 +7,7 @@ You write a **scenario** and, optionally, wrap your framework with adapters. A s
 | Capability | Meaning | Built-in faults it accepts |
 |---|---|---|
 | `read` | Returns information and changes nothing | `fail`, `timeout`, `delay`, `defer`, `replace` |
-| `write` | Changes a system of record; the host can observe whether it committed | `fail`, `timeout`, `delay`, `defer`, `response_loss` |
+| `write` | Changes a system of record; the host can observe whether it committed | `fail`, `timeout`, `delay`, `defer`, `response_loss`, and in `v3alpha1` `late` |
 | `call` | Anything else, such as a model request | `fail`, `timeout`, `delay`, `defer` |
 
 Perturb rejects a fault that the operation cannot express before any trial runs. For example, `response_loss` on a `read` fails validation, because losing a reply only matters after a commit. `defer` acts only on work run at once through a gather ([concurrent calls](guide/scenarios.md#concurrent-calls)).

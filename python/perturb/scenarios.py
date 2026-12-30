@@ -639,8 +639,51 @@ async def other_tool(s: Session, *, fixed: bool) -> dict[str, int]:
     return {"refunds": len(ledger)}
 
 
+async def late_refund(s: Session, *, fixed: bool) -> dict[str, int]:
+    """A refund whose request completes after the agent moved on (ADR 0064).
+
+    Both agents reconcile: when the refund call fails, they read the status
+    and refund again only if it shows nothing. The broken agent sends a new
+    key with each attempt; the fixed agent sends the order as its key, so a
+    request that lands late and the retry post one refund. The host settles
+    the requests still in flight before it measures."""
+    order = "order-1"
+    ledger: dict[str, str] = {}
+    attempts = 0
+
+    async def issue() -> bool:
+        nonlocal attempts
+        attempts += 1
+        key = order if fixed else f"{order}-{attempts}"
+
+        async def post() -> Receipt[bool]:
+            fresh = key not in ledger
+            ledger.setdefault(key, order)
+            return Receipt(True, fresh)
+
+        return await s.write("issue_refund", post)
+
+    async def status() -> str:
+        return "paid" if order in ledger.values() else "missing"
+
+    resolved = False
+    try:
+        resolved = await issue()
+    except Injected:
+        s.mark("uncertain")
+        try:
+            state = await s.read("status", status)
+            resolved = state == "paid" or await issue()
+        except Injected:
+            resolved = False
+    await s.settle()
+    s.mark("resolved" if resolved else "handoff")
+    return {"refunds": list(ledger.values()).count(order)}
+
+
 _TARGETS: dict[str, tuple[Workload, dict[str, Capability]]] = {
     "refund": (refund, {"lookup": "read", "status": "read", "issue_refund": "write"}),
+    "late-refund": (late_refund, {"status": "read", "issue_refund": "write"}),
     "rag": (rag, {"search": "read", "reason": "call"}),
     "grounded-policy": (grounded_policy, {"search": "read"}),
     "finance": (finance, {"refresh": "read", "transfer": "write", "status": "read"}),

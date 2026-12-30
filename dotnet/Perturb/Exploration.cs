@@ -284,6 +284,7 @@ public sealed partial record Exploration(Experiment Design, string Variant, int 
             w.WriteNumber("invocation", f.Invocation.Value);
             if (f.Ms is { } ms) w.WriteNumber("ms", ms);
             if (f.Value is { } value) w.WriteString("value", value);
+            if (f.Calls is { } calls) w.WriteNumber("calls", calls);
         }
         w.WriteEndObject();
     }
@@ -308,8 +309,8 @@ public sealed partial record Exploration(Experiment Design, string Variant, int 
             return $"outage of {f.Domain} from call {f.Start}" + (f.Ms is { } duration ? $" for {duration} ms" : "")
                 + (f.Until is { } until ? $" until {until}" : "") + limit;
         if (f.Invocation is null) return $"{f.Kind} on {f.Operation} from call {f.Start} by {f.Agent}{limit}";
-        return $"{f.Kind}{(f.Ms is { } ms ? $" {ms} ms" : f.Value is { } value ? $" {value}" : "")} " +
-            $"on {f.Operation} #{f.Invocation} by {f.Agent}";
+        return $"{f.Kind}{(f.Ms is { } ms ? $" {ms} ms" : f.Value is { } value ? $" {value}" : "")}" +
+            $"{(f.Calls is { } calls ? $" after {calls} calls" : "")} on {f.Operation} #{f.Invocation} by {f.Agent}";
     }
 
     internal static void WriteExtension(Utf8JsonWriter w, Extension x)
@@ -453,10 +454,10 @@ public sealed partial class Runner
     // A fault without its place. A definition's effect keeps its operation and agent: a replace value, for one, is a
     // value of that read's type. A failure that lasts fails up to Limit calls of the site's operation and agent from
     // the site's call on; an outage takes Domain down from there with the Limit, Ms and Until of the definition's
-    // rule (#76).
+    // rule (#76). A late effect keeps the Calls of the definition's rule (ADR 0064).
     internal sealed record Effect(string Kind, int? Ms = null, string? Value = null, string? Operation = null,
         string? Agent = null, bool Offered = false, bool Lasts = false, string? Domain = null,
-        IReadOnlySet<string>? Members = null, int Limit = 256, string? Until = null)
+        IReadOnlySet<string>? Members = null, int Limit = 256, string? Until = null, int? Calls = null)
     {
         // Whether it belongs there: its operation and agent, if it names them, or a member of the domain it takes
         // down.
@@ -470,7 +471,7 @@ public sealed partial class Runner
             {
                 "defer" => site.Concurrent,
                 "replace" => site.Capability == OperationKind.Read,
-                "response_loss" => site.Capability == OperationKind.Write && site.Committed,
+                "response_loss" or "late" => site.Capability == OperationKind.Write && site.Committed,
                 _ => true
             };
 
@@ -483,7 +484,7 @@ public sealed partial class Runner
             ? new Fault(null!, "outage", null, null, null, 10000, site.Ordinal, 256, Limit, Ms) { Domain = Domain, Until = Until }
             : Lasts
                 ? new Fault(site.Operation, Kind, site.Agent, Start: site.Ordinal, Limit: Limit)
-                : new Fault(site.Operation, Kind, site.Agent, Invocation: site.Invocation, Ms: Ms, Value: Value);
+                : new Fault(site.Operation, Kind, site.Agent, Invocation: site.Invocation, Ms: Ms, Value: Value) { Calls = Calls };
     }
 
     // Whether a candidate's fault is on an operation tried alone: its own, or for an outage a member of its domain.
@@ -497,7 +498,8 @@ public sealed partial class Runner
     // lasts: it is placed from each call of its operation (and agent, if it names one) on, with its limit. An outage
     // rule is placed from each call into its domain on, with its limit, ms and until. A search places neither unless
     // the definition names it: a fault that does not end would fail every goal the checks set, whatever the agent
-    // does.
+    // does. A late rule the definition names is placed, like response_loss, at each call of its write that committed
+    // in every arm (ADR 0064).
     internal static List<Effect> Effects(Experiment experiment, IEnumerable<string> kinds)
     {
         string[] automatic = [.. Signals, "defer"];
@@ -506,7 +508,7 @@ public sealed partial class Runner
         foreach (var f in experiment.Faults)
             // An outage takes down a domain, not a call; it is placed below.
             if (f.Kind != "outage" && !(automatic.Contains(f.Kind) && f.Ms is null && f.Value is null))
-                effects.Add(new Effect(f.Kind, f.Ms, f.Value, f.Operation, f.Agent));
+                effects.Add(new Effect(f.Kind, f.Ms, f.Value, f.Operation, f.Agent, Calls: f.Calls));
         if (experiment.ApiVersion != Experiment.V3) return effects;
         foreach (var f in experiment.Faults)
             if (f.Kind == "outage")
@@ -873,7 +875,7 @@ public sealed partial class Runner
             => rule >= 1 && rule <= size) == size);
 
     internal static string Key(IEnumerable<Fault> faults) => string.Join('\n', faults
-        .Select(f => $"{f.Operation} {f.Agent} {f.Invocation} {f.Kind} {f.Ms} {f.Value} {f.Start} {f.Limit} {f.Domain} {f.Until}")
+        .Select(f => $"{f.Operation} {f.Agent} {f.Invocation} {f.Kind} {f.Ms} {f.Value} {f.Start} {f.Limit} {f.Domain} {f.Until} {f.Calls}")
         .Order(StringComparer.Ordinal));
 
     // Each rule's treatments by what its injections did there (#76).

@@ -1350,6 +1350,9 @@ class Harness(Generic[E, A]):
                 else:
                     if self.answers:
                         session.mark(_ANSWERED, agent=self.name)
+                # A request a late fault held completes before the rules
+                # measure what the agent left behind.
+                await session.settle()
                 metrics: dict[str, int] = {}
                 for rule in self.rules:
                     value = rule.metric(await _value(rule.measure(environment)))
@@ -1589,6 +1592,7 @@ _DOES = {
     "replace": "returned stale data",
     "delay": "was delayed",
     "defer": "was held until the other calls of its gather ran",
+    "late": "timed out, but its request went on",
     "cut": "was cut off in the middle of its response",
     "truncate": "was truncated at the output limit",
     "malformed_arguments": "returned tool arguments that do not parse",
@@ -1640,6 +1644,8 @@ def _steps(row: Trial, agent: str) -> tuple[str, ...]:
             target = owner.name if owner is not None else "a call"
             does = _DOES.get(event.name, f"was hit by {event.name}")
             steps.append(f"Perturb: {target} {does}")
+        elif event.kind == "complete":
+            steps.append(f"Perturb: {event.name} completed after the agent moved on")
         elif event.kind in ("mark", "note"):
             # The harness's own mark of an answer is not the agent's step.
             if event.kind == "mark" and event.name == _ANSWERED and not who:
@@ -1654,6 +1660,9 @@ _HINTS = {
     "before it retries.",
     "timeout": "A call timed out. Look at how the agent retries and at whether it "
     "tells the user what is still unknown.",
+    "late": "A write timed out, and its request completed after the agent moved "
+    "on. If the agent wrote again after a read showed nothing, look at "
+    "idempotency keys: a status read cannot see a request still in flight.",
     "fail": "A call failed. Look at the agent's error handling and at the work it "
     "did before the failure.",
     "replace": "A read returned stale data. Look at whether the agent acts on a "

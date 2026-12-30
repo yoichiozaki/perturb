@@ -2269,6 +2269,85 @@ def verify_reconciled():
     )
 
 
+def verify_late():
+    """The exit test of #80. A refund request times out and completes after
+    the reconciling agent read the status and decided to refund again: all
+    three CLIs print the same dry run, write the same record and replay it
+    alike. The broken agent, which sends a new key with each attempt, posts
+    two refunds (exit 1); the fixed agent, which sends the order as its key,
+    one (exit 0); the same definition with response_loss passes both. Each
+    refuses a record whose late injection claims the wrong exposure, whose
+    due completion is missing or whose completion names another call. A
+    search of the broken agent finds the late request at the refund it
+    committed, and nothing else; the fixed agent passes the search."""
+    folder = Path("experiments/late")
+    records = {}
+    with TemporaryDirectory() as directory:
+        work = Path(directory)
+        for name, variant, expected in (
+            ("refund", "broken", 1),
+            ("refund", "fixed", 0),
+            ("refund-loss", "broken", 0),
+            ("refund-loss", "fixed", 0),
+        ):
+            source = folder / f"{name}.json"
+            Draft202012Validator(PLAN).validate(json.loads(source.read_bytes()))
+            path = work / f"late-{name}.json"
+            shutil.copyfile(source, path)
+            dry = [invoke(cli, "run", path, "--dry-run") for _, cli in THREE]
+            assert dry[0] == dry[1] == dry[2], dry
+            rows = compare(path, variant, expected, THREE)
+            treatment = rows[-1]
+            completes = [e for e in treatment["events"] if e["kind"] == "complete"]
+            assert len(completes) == (name == "refund"), treatment["events"]
+            assert treatment["metrics"]["refunds"] == 1 + expected, treatment
+            record = OUT / "python" / path.stem / variant / "run.json"
+            records[(name, variant)] = json.loads(record.read_bytes())
+            replays = [
+                invoke(cli, "replay", record, expected=expected) for _, cli in THREE
+            ]
+            assert replays[0] == replays[1] == replays[2], (name, variant)
+            if name == "refund":
+                assert any(
+                    " complete issue_refund 1 call 1" in line for line in replays[0]
+                )
+        broken = records[("refund", "broken")]
+        events = broken["results"][1]["events"]
+        done = next(i for i, e in enumerate(events) if e["kind"] == "complete")
+        missing = deepcopy(events[:done] + events[done + 2 :])
+        for n, event in enumerate(missing, 1):
+            event["seq"] = n
+            if event.get("call", 0) > done:
+                event["call"] -= 2
+        missing[1]["exposure"] = "ineffective"
+        status = next(e["seq"] for e in events if e["name"] == "status")
+        for edits in (
+            [{"path": ["results", 1, "events", 1, "exposure"], "value": "ineffective"}],
+            [{"path": ["results", 1, "events"], "value": missing}],
+            [{"path": ["results", 1, "events", done, "call"], "value": status}],
+        ):
+            forged = work / "late-forged.json"
+            forged.write_text(json.dumps(_edited(broken, edits)), encoding="utf-8")
+            for _, cli in THREE:
+                invoke(cli, "replay", forged, expected=2)
+    definition = folder / "refund.json"
+    searched, folders = explore_all(definition, "broken", "--depth", "1")
+    found = [c for c in searched["candidates"] if c["verdict"] == "violation"]
+    assert [[f["kind"] for f in c["faults"]] for c in found] == [["late"]], found
+    for cli, other in across(folders):
+        invoke(cli, "verify-search", other / "explore.json", expected=1)
+    searched, folders = explore_all(definition, "fixed", "--depth", "1")
+    assert searched["verdict"] == "passed", searched["verdict"]
+    for cli, other in across(folders):
+        invoke(cli, "verify-search", other / "explore.json", expected=0)
+    print(
+        "Late requests: all three CLIs complete the held refund before the retry, "
+        "fail the agent that refunds with a new key (two refunds) and pass the one "
+        "that sends the order as its key, pass both when the reply is lost instead, "
+        "refuse 3 forgeries and find the late request by search"
+    )
+
+
 def verify_domain_order():
     """The test of #56. compare, pool and compare-search in each command line
     take two definitions that differ only in the order of their domains as one
@@ -2724,6 +2803,7 @@ def main():
     verify_outage()
     verify_budgets()
     verify_reconciled()
+    verify_late()
     verify_domain_order()
     verify_output_claims()
     verify_manifest()

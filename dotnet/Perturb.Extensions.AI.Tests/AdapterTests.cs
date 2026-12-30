@@ -1151,7 +1151,8 @@ public sealed class AdapterTests
         Assert.Equal(old.Verdict, fresh.Verdict);
         Assert.Equal(before, after);
         Assert.Equal(old.Results.Select(r => r.Outcome), fresh.Results.Select(r => r.Outcome));
-        Assert.Equal(old.Facts, fresh.Results.Select(r => r.Facts));
+        // v3 facts also name the call that posted them (ADR 0063); v2 facts do not.
+        Assert.Equal(old.Facts, fresh.Results.Select(r => (IReadOnlyList<Fact>)[.. r.Facts.Select(f => f with { Call = 0 })]));
         Assert.Equal(old.Decisions, fresh.Results.Select(r => r.Decisions));
         bool unexposed = Proposals["unexposed"]!.AsArray().Any(c => (string)c! == which);
         Assert.Equal([unexposed ? "ineffective" : "applied"],
@@ -1594,6 +1595,34 @@ public sealed class AdapterTests
         Assert.Contains(("commit", "pay"), kinds);
         Assert.Contains(("inject", "response_loss"), kinds);
         Assert.Equal(new Dictionary<string, int> { ["done"] = 2, ["paid"] = 1 }, treated.Metrics);
+    }
+
+    [Fact]
+    public async Task ALatePaymentIsHeldUntilTheHostSettles()
+    {
+        // The tool call times out for the model; the framework's function runs only when the host settles, as the call
+        // that the late rule ended.
+        List<string> ledger = [];
+        var pay = AIFunctionFactory.Create((int amount) =>
+        {
+            ledger.Add("paid");
+            return "receipt-1";
+        }, "pay", "Pay an amount.");
+        var run = await Execute(Plan(Experiment.V3, new Fault("pay", "late") { Calls = 9 }),
+            new() { ["pay"] = OperationKind.Write, ["model"] = OperationKind.Call }, async (trial, ct) =>
+            {
+                ledger.Clear();
+                await AgentRun(trial, [pay], ToolCall("pay", """{"amount":5}"""),
+                    new Dictionary<string, CommitProbe> { ["pay"] = _ => new(ledger.Count) });
+                int before = ledger.Count;
+                await trial.SettleAsync();
+                return new Dictionary<string, int> { ["done"] = 1, ["before"] = before, ["paid"] = ledger.Count };
+            });
+        var treated = run.Results[1];
+        Assert.Equal(new Dictionary<string, int> { ["before"] = 0, ["done"] = 1, ["paid"] = 1 }, treated.Metrics);
+        int call = treated.Events.First(e => e.Name == "pay").Seq;
+        Assert.Equal([("inject", call), ("complete", call), ("commit", call)],
+            treated.Events.Where(e => e.Call == call).Select(e => (e.Kind, e.Call!.Value)));
     }
 
     private sealed class GatewayException(string message) : Exception(message);

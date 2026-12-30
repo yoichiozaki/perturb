@@ -68,8 +68,8 @@ SHARED = [
         ),
         (
             "Trial.cs",
-            "if (schedule.Calls == experiment.MaxCalls ||",
-            "if (schedule.Calls == experiment.MaxCalls + 1 ||",
+            "            EnsureActive();\n            if (schedule.Calls == experiment.MaxCalls ||",
+            "            EnsureActive();\n            if (schedule.Calls == experiment.MaxCalls + 1 ||",
         ),
     ),
     (
@@ -175,6 +175,7 @@ ORACLE = "|".join(
         "GlobalApprovalAndOnePostingCannotDistinguishWrongSubject",
         "ExperimentCreateTests",
         "AttemptTests",
+        "LateTests",
         "PhaseTests",
         "PortTests",
         "BoundaryTests",
@@ -320,9 +321,17 @@ def check():
             'json.dumps(r, separators=(",", ":")).encode()',
             "json.dumps(r).encode()",
         ),
-        ("engine.py", "if result.committed:", "if not result.committed:"),
+        (
+            "engine.py",
+            'elif result.committed:\n                    self._emit("commit", name, agent, call=call)',
+            'elif not result.committed:\n                    self._emit("commit", name, agent, call=call)',
+        ),
         ("engine.py", "metrics[c.metric] <= c.limit", "metrics[c.metric] < c.limit"),
-        ("scenarios.py", "key = order if fixed else", "key = order if True else"),
+        (
+            "scenarios.py",
+            'return "eligible" if 0 < amount <= 5000 and age <= 30 else "review"\n\n    async def issue() -> bool:\n        nonlocal attempts\n        attempts += 1\n        key = order if fixed else',
+            'return "eligible" if 0 < amount <= 5000 and age <= 30 else "review"\n\n    async def issue() -> bool:\n        nonlocal attempts\n        attempts += 1\n        key = order if True else',
+        ),
         (
             "semantic_policy.py",
             "f.subject, f.role, f.value, f.unit",
@@ -801,8 +810,8 @@ def check():
         ),
         (
             "engine.py",
-            "or any(not t.done() for t in (*self._children, *self._members))",
-            "or False",
+            "if not self._executing.get() and (\n            self._member.get() is not None\n            or self._forked.get()\n            or any(not t.done() for t in (*self._children, *self._members))",
+            "if not self._executing.get() and (\n            self._member.get() is not None\n            or self._forked.get()\n            or False",
         ),
         ("engine.py", "if target > CLOCK_LIMIT:", "if target < 0:"),
         ("engine.py", "not 0 <= ms <= CLOCK_LIMIT", "not -1 <= ms <= CLOCK_LIMIT"),
@@ -1168,7 +1177,11 @@ def check():
             "return made < int(c.max or 0)",
         ),
         ("engine.py", "and (c.agent is None or e.agent == c.agent)", "and True"),
-        ("engine.py", "            self._capped = True\n", ""),
+        (
+            "engine.py",
+            "            self._capped = True\n            self.stop()\n",
+            "            self.stop()\n",
+        ),
         (
             "engine.py",
             'session._capped and session._failure is None and issues == ("aborted",)',
@@ -1359,8 +1372,8 @@ def check():
         ),
         (
             "reporting.py",
-            "            fact.call not in calls or fact.anchor >= ends.get(fact.call, 2049)\n",
-            "            fact.anchor >= ends.get(fact.call, 2049)\n",
+            "            fact.call not in calls\n            or (\n",
+            "            (\n",
         ),
         (
             "reporting.py",
@@ -1757,7 +1770,7 @@ def check():
         ),
         (
             "model.py",
-            ' | {\n            str(c.operation) for c in checks if c.kind in ("committed", "reconciled")\n        }',
+            ' | {str(c.operation) for c in checks if c.kind in ("committed", "reconciled")}',
             "",
         ),
         (
@@ -1999,6 +2012,160 @@ def check():
             '+ name.partition(\n        "["\n    )[0]',
             "+ name",
         ),
+        # Late requests (#80): a late rule ends its call as a timeout and keeps
+        # the request, which completes once as that call before the calls-th
+        # later call, once the clock reached its time, or at a settle; readers
+        # hold a record to the same rules.
+        (
+            "engine.py",
+            '                        if f.kind in ("defer", "late")\n',
+            '                        if f.kind == "defer"\n',
+        ),
+        ("engine.py", '        self._exposed(item.injection, "applied")\n', ""),
+        (
+            "engine.py",
+            "                if item.remaining == 0:",
+            "                if item.remaining < 0:",
+        ),
+        (
+            "engine.py",
+            "elif item.due is not None and item.due <= clock:",
+            "elif item.due is not None and item.due < clock:",
+        ),
+        (
+            "engine.py",
+            "token = self._executing.set(item.call)",
+            "token = self._executing.set(0)",
+        ),
+        (
+            "engine.py",
+            '                        raise self._signal("timeout")\n',
+            '                        raise self._signal("late")\n',
+        ),
+        (
+            "engine.py",
+            "                                f.calls,\n",
+            "                                1,\n",
+        ),
+        (
+            "engine.py",
+            "None if f.ms is None else self._schedule.clock + f.ms,",
+            "None if f.ms is None else self._schedule.clock + f.ms + 1,",
+        ),
+        (
+            "engine.py",
+            "            if result.committed is None:\n"
+            '                self._emit("unknown", item.name, item.agent, call=item.call)',
+            "            if False:\n"
+            '                self._emit("unknown", item.name, item.agent, call=item.call)',
+        ),
+        (
+            "engine.py",
+            "await self._complete(self._held.pop(0))",
+            "await self._complete(self._held.pop())",
+        ),
+        (
+            "engine.py",
+            "        if self._held:\n"
+            "            # The late requests due at this call complete before it, and\n"
+            "            # before the outage transitions of its window.\n"
+            "            await self._due()\n"
+            "            if len(self._events) > 2028:\n"
+            "                self._capped = True\n"
+            "                self.stop()\n"
+            "        self._transitions(self._schedule.entering())\n",
+            "        self._transitions(self._schedule.entering())\n"
+            "        if self._held:\n"
+            "            await self._due()\n"
+            "            if len(self._events) > 2028:\n"
+            "                self._capped = True\n"
+            "                self.stop()\n",
+        ),
+        (
+            "reporting.py",
+            "                if left == 1 or (at is not None and at <= admission):",
+            "                if left == 1:",
+        ),
+        (
+            "reporting.py",
+            "                if left == 1 or (at is not None and at <= admission):",
+            "                if at is not None and at <= admission:",
+        ),
+        (
+            "reporting.py",
+            "if group != group_held and not (admitted and group == group_due):",
+            "if group != group_held and not admitted:",
+        ),
+        (
+            "reporting.py",
+            '        if (exposure == "applied") != (c in finished):',
+            "        if False:",
+        ),
+        ("reporting.py", "                or event.rule != entry[0] + 1\n", ""),
+        (
+            "reporting.py",
+            "            del held[event.call]\n",
+            "            held[event.call] = (entry[0], 2049, None)\n",
+        ),
+        (
+            "reporting.py",
+            "            or (\n"
+            "                fact.anchor >= ends.get(fact.call, 2049)\n"
+            "                and not start <= fact.anchor < stop\n"
+            "            )",
+            "            or fact.anchor >= ends.get(fact.call, 2049)",
+        ),
+        (
+            "reporting.py",
+            '    "late": ("applied", "ineffective"),\n',
+            '    "late": ("applied", "ineffective", "unknown"),\n',
+        ),
+        ("reporting.py", '                    and fault.kind != "late"\n', ""),
+        (
+            "model.py",
+            '            if f.kind == "late" and f.ms is not None and not domains:',
+            "            if False:",
+        ),
+        (
+            "model.py",
+            '        elif "calls" in obj:\n            raise ValueError("Only late takes calls")',
+            '        elif False:\n            raise ValueError("Only late takes calls")',
+        ),
+        (
+            "model.py",
+            'if obj["apiVersion"] != V3 and any(f.kind == "late" for f in faults):',
+            "if False:",
+        ),
+        (
+            "model.py",
+            '            if f.kind == "late" and cap != "write":',
+            "            if False:",
+        ),
+        (
+            "exploration.py",
+            '        if self.kind in ("response_loss", "late"):',
+            '        if self.kind == "response_loss":',
+        ),
+        (
+            "exploration.py",
+            '    if fault.calls is not None:\n        exact["calls"] = fault.calls\n',
+            "",
+        ),
+        (
+            "reporting.py",
+            'hint = "; call settle() before measuring" if f.kind == "late" else ""',
+            'hint = ""',
+        ),
+        (
+            "harness.py",
+            "                await session.settle()\n                metrics: dict[str, int] = {}",
+            "                metrics: dict[str, int] = {}",
+        ),
+        (
+            "scenarios.py",
+            'resolved = state == "paid" or await issue()',
+            'resolved = state == "paid"',
+        ),
         *(python for _, python, _ in SHARED),
     ]
     tests = [
@@ -2033,6 +2200,7 @@ def check():
             "host",
             "budgets",
             "reconciled",
+            "late",
         )
     ]
 
@@ -3320,7 +3488,11 @@ def check_dotnet():
             "if (Scope(item) != scope) continue;",
             "if (item.Actor != scope.Item4) continue;",
         ),
-        ("Trial.cs", "else if (receipt.Committed)", "else if (!receipt.Committed)"),
+        (
+            "Trial.cs",
+            "else if (receipt.Committed)\n                {\n                    lock (events)",
+            "else if (!receipt.Committed)\n                {\n                    lock (events)",
+        ),
         (
             "Exploration.cs",
             "if (handlers.Count > Registered.MaxKinds)",
@@ -3450,8 +3622,8 @@ def check_dotnet():
         ),
         (
             "Trial.cs",
-            "                capped = true;\n",
-            "                capped = false;\n",
+            "                capped = true;\n                Stop();\n            }\n            Transitions(schedule.Entering());",
+            "                capped = false;\n                Stop();\n            }\n            Transitions(schedule.Entering());",
         ),
         (
             "Statistics.cs",
@@ -3640,8 +3812,8 @@ def check_dotnet():
         ),
         (
             "Run.cs",
-            "if (f.Call != 0 && (!calls.ContainsKey(f.Call) || f.Anchor >= ",
-            "if (f.Call != 0 && (f.Anchor >= ",
+            "!calls.ContainsKey(f.Call)\n                    || (f.Anchor",
+            "(f.Anchor",
         ),
         (
             "Run.cs",
@@ -4160,8 +4332,8 @@ def check_dotnet():
         ("Trial.cs", "due.Time <= target", "due.Time < target"),
         (
             "Trial.cs",
-            "running = children.Any(t => !t.IsCompleted) || memberTasks.Any(t => !t.IsCompleted);",
-            "running = children.Count < 0;",
+            "running = children.Any(t => !t.IsCompleted) || memberTasks.Any(t => !t.IsCompleted);\n        if (executing.Value == 0",
+            "running = children.Count < 0;\n        if (executing.Value == 0",
         ),
         (
             "Trial.cs",
@@ -5546,6 +5718,135 @@ def check_dotnet():
             "Results.Where(r => Statistics.Evaluable(this, r))",
             'Results.Where(r => Statistics.Evaluable(this, r) && r.Issues is not ["unhandled"])',
         ),
+        # Late requests (#80): a late rule ends its call as a timeout and keeps
+        # the request, which completes once as that call before the calls-th
+        # later call, once the clock reached its time, or at a settle; readers
+        # hold a record to the same rules.
+        (
+            "Trial.cs",
+            '            "defer" or "late" => "ineffective",',
+            '            "defer" => "ineffective",',
+        ),
+        ("Trial.cs", '            Exposed(item.Injection, "applied");\n', ""),
+        (
+            "Trial.cs",
+            "                    if (remaining == 1) due.Add(item);",
+            "                    if (remaining == 0) due.Add(item);",
+        ),
+        (
+            "Trial.cs",
+            "else if (item.Due is { } time && time <= clock) due.Add(item);",
+            "else if (item.Due is { } time && time < clock) due.Add(item);",
+        ),
+        ("Trial.cs", "executing.Value = item.Call;", "executing.Value = 0;"),
+        ("Trial.cs", 'throw Signal("timeout");', 'throw Signal("late");'),
+        ("Trial.cs", "}, fault.Calls, fault.Ms", "}, 1, fault.Ms"),
+        (
+            "Trial.cs",
+            "schedule.Clock + wait : null, injection));",
+            "schedule.Clock + wait + 1 : null, injection));",
+        ),
+        (
+            "Trial.cs",
+            'if (receipt.Unknown) Record("unknown", item.Name, item.Agent, call: item.Call);',
+            'if (receipt.Unknown && item.Call < 0) Record("unknown", item.Name, item.Agent, call: item.Call);',
+        ),
+        (
+            "Trial.cs",
+            "item = holding[0];\n                    holding.RemoveAt(0);",
+            "item = holding[^1];\n                    holding.RemoveAt(holding.Count - 1);",
+        ),
+        (
+            "Trial.cs",
+            "                    // The late requests due at this call complete before it, and before the outage transitions of its\n                    // window.\n                    await DueAsync(effective).ConfigureAwait(false);",
+            "                    lock (events) Transitions(schedule.Entering());\n                    await DueAsync(effective).ConfigureAwait(false);",
+        ),
+        (
+            "Run.cs",
+            "if (left == 1 || (at is int dueAt && dueAt <= admission))",
+            "if (left == 1 || (at is int dueAt && dueAt <= admission && dueAt < 0))",
+        ),
+        (
+            "Run.cs",
+            "if (left == 1 || (at is int dueAt && dueAt <= admission))",
+            "if (left == 0 || (at is int dueAt && dueAt <= admission))",
+        ),
+        (
+            "Run.cs",
+            "!(next && group.SequenceEqual(groupDue))",
+            "!(next && groupDue.Count >= 0)",
+        ),
+        (
+            "Run.cs",
+            'if ((exposure == "applied") != finished.Contains(c))',
+            'if ((exposure == "applied") != finished.Contains(c) && c < 0)',
+        ),
+        ("Run.cs", " || e.Rule != entry.Index + 1", ""),
+        (
+            "Run.cs",
+            "holding.Remove(origin);",
+            "holding[origin] = (entry.Index, 2049, null);",
+        ),
+        (
+            "Run.cs",
+            "&& !(start <= f.Anchor && f.Anchor < stop)",
+            "&& start < 0 && stop < 0",
+        ),
+        (
+            "Run.cs",
+            '["late"] = ["applied", "ineffective"],',
+            '["late"] = ["applied", "ineffective", "unknown"],',
+        ),
+        (
+            "Run.cs",
+            'e.Exposure != "applied" && rule.Kind != "late"',
+            'e.Exposure != "applied"',
+        ),
+        (
+            "Experiment.cs",
+            'if (Faults[i] is { Kind: "late", Ms: not null } && Domains.Count == 0)',
+            'if (Faults[i] is { Kind: "late", Ms: not null } && Domains.Count < 0)',
+        ),
+        (
+            "Experiment.cs",
+            '        else if (item.TryGetProperty("calls", out _)) throw new FormatException("Only late takes calls.");\n        Fields(item, "operation", "kind", "agent", "after", "invocation", "chance", "start", "end", "limit",\n            kind is "delay" or "late" ? "ms" : null, kind == "replace" ? "value" : null, late ? "calls" : null);',
+            '        Fields(item, "operation", "kind", "agent", "after", "invocation", "chance", "start", "end", "limit",\n            kind is "delay" or "late" ? "ms" : null, kind == "replace" ? "value" : null, "calls");',
+        ),
+        (
+            "Experiment.cs",
+            'if (version != V3 && Faults.Any(f => f.Kind == "late"))',
+            'if (version != V3 && Faults.Any(f => f.Kind == "late" && f.Limit < 0))',
+        ),
+        (
+            "ScenarioRegistry.cs",
+            'if (fault.Kind == "late" && operation != OperationKind.Write)',
+            'if (fault.Kind == "late" && operation != OperationKind.Write && n < 0)',
+        ),
+        (
+            "Exploration.cs",
+            '"response_loss" or "late" => site.Capability == OperationKind.Write && site.Committed,',
+            '"response_loss" => site.Capability == OperationKind.Write && site.Committed,',
+        ),
+        (
+            "Exploration.cs",
+            '            if (f.Calls is { } calls) w.WriteNumber("calls", calls);\n',
+            "",
+        ),
+        (
+            "Harness.cs",
+            "                await trial.SettleAsync().ConfigureAwait(false);\n",
+            "",
+        ),
+        (
+            "Reports.cs",
+            'string hint = f.Kind == "late" ? "; call settle() before measuring" : "";',
+            'string hint = "";',
+        ),
+        (
+            "Additional.cs",
+            'resolved = state == "paid" || await Issue();',
+            'resolved = state == "paid";',
+        ),
         *(dotnet for _, _, dotnet in SHARED),
     ]
 
@@ -5734,8 +6035,8 @@ TYPESCRIPT = [
     ("targets.ts", "readUInt32BE(0) % 10 === 0", "readUInt32BE(0) % 10 === 1"),
     (
         "targets.ts",
-        "const key = fixed ? order : `${order}-${attempts}`;",
-        "const key = order;",
+        'return amount > 0 && amount <= 5000 && age <= 30 ? "eligible" : "review";\n  };\n  const issue = async (): Promise<boolean> => {\n    attempts += 1;\n    const key = fixed ? order : `${order}-${attempts}`;',
+        'return amount > 0 && amount <= 5000 && age <= 30 ? "eligible" : "review";\n  };\n  const issue = async (): Promise<boolean> => {\n    attempts += 1;\n    const key = order;',
     ),
     (
         "targets.ts",
@@ -6409,7 +6710,11 @@ TYPESCRIPT = [
         "(c.agent === null || e.agent === c.agent)",
         "(c.agent === null || true)",
     ),
-    ("engine.ts", "      this.cap = true;\n", ""),
+    (
+        "engine.ts",
+        "      this.cap = true;\n      this.stop();\n",
+        "      this.stop();\n",
+    ),
     (
         "engine.ts",
         "} else if (latched === null && session.capped() && ",
@@ -6608,8 +6913,8 @@ TYPESCRIPT = [
     ),
     (
         "reader.ts",
-        "if (fact.call && (!calls.has(fact.call) || fact.anchor >= ",
-        "if (fact.call && (fact.anchor >= ",
+        "(!calls.has(fact.call) ||\n        (fact.anchor",
+        "((fact.anchor",
     ),
     (
         "reader.ts",
@@ -6642,8 +6947,8 @@ TYPESCRIPT = [
     ),
     (
         "exploration.ts",
-        'if (this.kind === "response_loss") return site.capability === "write" && site.committed;',
-        'if (this.kind === "response_loss") return site.capability === "write";',
+        'if (this.kind === "response_loss" || this.kind === "late") {\n      return site.capability === "write" && site.committed;',
+        'if (this.kind === "response_loss" || this.kind === "late") {\n      return site.capability === "write";',
     ),
     ("exploration.ts", "    f.ms,\n    f.value,\n", "    f.ms,\n"),
     (
@@ -8536,8 +8841,8 @@ TYPESCRIPT = [
     ),
     (
         "report.ts",
-        "JSON.stringify([f.operation, f.kind, f.agent, f.invocation, f.ms, f.value, f.start, f.limit, f.domain, f.until])",
-        "JSON.stringify([f.operation, f.agent, f.invocation, f.ms, f.value, f.start, f.limit, f.domain, f.until])",
+        "        f.operation,\n        f.kind,\n        f.agent,\n        f.invocation,\n        f.ms,",
+        "        f.operation,\n        f.agent,\n        f.invocation,\n        f.ms,",
     ),
     (
         "report.ts",
@@ -9154,6 +9459,134 @@ TYPESCRIPT = [
         "return new Set(applied.map(event => event.rule)).size === run.design.faults.length;",
         "return false;",
     ),
+    # Late requests (#80): a late rule ends its call as a timeout and keeps the
+    # request, which completes once as that call before the calls-th later call,
+    # once the clock reached its time, or at a settle; readers hold a record to
+    # the same rules.
+    (
+        "engine.ts",
+        'f.kind === "defer" || f.kind === "late" ? "ineffective"',
+        'f.kind === "defer" ? "ineffective"',
+    ),
+    ("engine.ts", '    this.exposed(item.injection, "applied");\n', ""),
+    (
+        "engine.ts",
+        "        if (item.remaining === 0) due.push(item);",
+        "        if (item.remaining < 0) due.push(item);",
+    ),
+    (
+        "engine.ts",
+        "} else if (item.due !== null && item.due <= clock) {",
+        "} else if (item.due !== null && item.due < clock) {",
+    ),
+    (
+        "engine.ts",
+        "await this.within({ ...this.context, executing: item.call }, async () => {",
+        "await this.within({ ...this.context, executing: 0 }, async () => {",
+    ),
+    (
+        "engine.ts",
+        '              throw this.raise("timeout");\n',
+        '              throw this.raise("late");\n',
+    ),
+    (
+        "engine.ts",
+        "                remaining: f.calls,\n",
+        "                remaining: 1,\n",
+    ),
+    (
+        "engine.ts",
+        "due: f.ms === null ? null : this.schedule.clock + f.ms,",
+        "due: f.ms === null ? null : this.schedule.clock + f.ms + 1,",
+    ),
+    (
+        "engine.ts",
+        '        if (result.committed === null) {\n          this.emit("unknown", item.name, item.agent, 0, item.call);',
+        '        if (result.committed === undefined) {\n          this.emit("unknown", item.name, item.agent, 0, item.call);',
+    ),
+    (
+        "engine.ts",
+        "await this.complete(this.held.shift() as Late, null);",
+        "await this.complete(this.held.pop() as Late, null);",
+    ),
+    (
+        "engine.ts",
+        "    if (this.held.length > 0) {\n      // The late requests due at this call complete before it, and before the\n      // outage transitions of its window.\n      await this.due(request);\n      if (this.events.length > 2028) {\n        this.cap = true;\n        this.stop();\n      }\n    }\n    this.transitions(this.schedule.entering());\n",
+        "    this.transitions(this.schedule.entering());\n    if (this.held.length > 0) {\n      await this.due(request);\n      if (this.events.length > 2028) {\n        this.cap = true;\n        this.stop();\n      }\n    }\n",
+    ),
+    (
+        "reader.ts",
+        "        if (left === 1 || (at !== null && at <= admission)) {",
+        "        if (left === 1 || (at !== null && at <= admission && at < 0)) {",
+    ),
+    (
+        "reader.ts",
+        "        if (left === 1 || (at !== null && at <= admission)) {",
+        "        if (at !== null && at <= admission) {",
+    ),
+    (
+        "reader.ts",
+        "if (!same(group, groupHeld) && !(admitted && same(group, groupDue))) {",
+        "if (!same(group, groupHeld) && !(admitted && groupDue.length >= 0)) {",
+    ),
+    (
+        "reader.ts",
+        '    if ((exposure === "applied") !== finished.has(c)) {',
+        '    if ((exposure === "applied") !== finished.has(c) && c < 0) {',
+    ),
+    ("reader.ts", "        event.rule !== entry[0] + 1 ||\n", ""),
+    (
+        "reader.ts",
+        "      lateHeld.delete(event.call);\n",
+        "      lateHeld.set(event.call, [(entry as [number, number | null, number | null])[0], 2049, null]);\n",
+    ),
+    (
+        "reader.ts",
+        "(fact.anchor >= (stops.get(fact.call) ?? 2049) && !(start <= fact.anchor && fact.anchor < stop))",
+        "(fact.anchor >= (stops.get(fact.call) ?? 2049) && start < 0 && stop < 0)",
+    ),
+    (
+        "reader.ts",
+        '  ["late", ["applied", "ineffective"]],',
+        '  ["late", ["applied", "ineffective", "unknown"]],',
+    ),
+    ("reader.ts", '          fault.kind !== "late" &&\n', ""),
+    (
+        "model.ts",
+        'if (f.kind === "late" && f.ms !== null && declared.length === 0) {',
+        "if (f.calls !== f.calls) {",
+    ),
+    (
+        "model.ts",
+        '    } else if (has(obj, "calls")) {\n      refuse("Only late takes calls");',
+        '    } else if (has(obj, "calls") && kind === "late") {\n      refuse("Only late takes calls");',
+    ),
+    (
+        "model.ts",
+        'if (version !== V3 && faults.some((f) => f.kind === "late")) {',
+        "if (version !== V3 && faults.length < 0) {",
+    ),
+    (
+        "model.ts",
+        '      if (f.kind === "late" && cap !== "write") {',
+        '      if (f.kind === "late" && cap === "read" && cap !== "read") {',
+    ),
+    (
+        "exploration.ts",
+        'if (this.kind === "response_loss" || this.kind === "late") {',
+        'if (this.kind === "response_loss") {',
+    ),
+    ("exploration.ts", '  if (fault.calls !== null) doc["calls"] = fault.calls;\n', ""),
+    (
+        "report.ts",
+        'const hint = f.kind === "late" ? "; call settle() before measuring" : "";',
+        'const hint = "";',
+    ),
+    (
+        "targets.ts",
+        'resolved = state === "paid" || (await issue());',
+        'resolved = state === "paid";',
+    ),
 ]
 
 
@@ -9182,7 +9615,7 @@ def check_typescript():
     # rest, the command-line suite's 8 s of one core above all. A mutation they
     # miss still meets every suite, so the order costs time, never a verdict.
     first = {
-        "cli.ts": ("arguments", "cli", "claims", "reconciled"),
+        "cli.ts": ("arguments", "cli", "claims", "reconciled", "late"),
         "engine.ts": (
             "engine",
             "vectors",
@@ -9191,9 +9624,10 @@ def check_typescript():
             "privacy",
             "budgets",
             "reconciled",
+            "late",
         ),
         "envelope.ts": ("envelope", "reconciled"),
-        "exploration.ts": ("explore", "compare-search", "budgets"),
+        "exploration.ts": ("explore", "compare-search", "budgets", "late"),
         "model.ts": (
             "definitions",
             "outage",
@@ -9201,6 +9635,7 @@ def check_typescript():
             "privacy",
             "budgets",
             "reconciled",
+            "late",
         ),
         "obligations.ts": ("facts", "profiles", "reconciled"),
         "reader.ts": (
@@ -9210,6 +9645,7 @@ def check_typescript():
             "profiles",
             "budgets",
             "reconciled",
+            "late",
         ),
         "report.ts": (
             "statistics",
@@ -9218,13 +9654,14 @@ def check_typescript():
             "claims",
             "budgets",
             "reconciled",
+            "late",
         ),
         "semantic_authority.ts": ("envelope",),
         "semantic_policy.ts": ("envelope",),
         "semantic_proposal.ts": ("profiles",),
         "semantics.ts": ("profiles", "facts"),
         "sim.ts": ("sim",),
-        "targets.ts": ("targets", "budgets", "reconciled"),
+        "targets.ts": ("targets", "budgets", "reconciled", "late"),
         # The helpers the wire adapters share (ADR 0051).
         "wire.ts": ("mcp", "a2a", "fetch"),
     }

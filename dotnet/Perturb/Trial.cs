@@ -371,6 +371,8 @@ public sealed class Trial
     // The calls whose operation has not returned. A task forked inside an operation keeps its call, but names it in a
     // fact only while it runs.
     private readonly HashSet<int> runningCalls = [];
+    // The requests late injections hold, in the order their calls were admitted (ADR 0064).
+    private readonly List<Late> holding = [];
     private readonly AsyncLocal<Membership?> member = new();
     // Whether the running code is a forked task, which cannot wait on the arm's clock outside an operation.
     private readonly AsyncLocal<bool> forked = new();
@@ -805,6 +807,29 @@ public sealed class Trial
             int admitted = 0;
             try
             {
+                bool waiting;
+                lock (events) waiting = holding.Count > 0;
+                if (waiting)
+                {
+                    lock (events)
+                    {
+                        EnsureActive();
+                        if (schedule.Calls == experiment.MaxCalls || events.Count > 2028)
+                        {
+                            capped = true;
+                            Stop();
+                        }
+                    }
+                    // The late requests due at this call complete before it, and before the outage transitions of its
+                    // window.
+                    await DueAsync(effective).ConfigureAwait(false);
+                    lock (events)
+                        if (events.Count > 2028)
+                        {
+                            capped = true;
+                            Stop();
+                        }
+                }
                 var (eligible, call, attempt, struck) = Enter(operation, agent, membership is { Group.Size: > 1 }, offers);
                 executing.Value = attempt;
                 lock (events) runningCalls.Add(attempt);
@@ -855,6 +880,19 @@ public sealed class Trial
                                 await HoldAsync().ConfigureAwait(false);
                                 effective.ThrowIfCancellationRequested();
                                 throw Signal(fault.Kind);
+                            case "late":
+                                // The request goes on without the agent: the engine keeps the action, and the agent
+                                // sees a timeout.
+                                owed = true;
+                                lock (events)
+                                    holding.Add(new Late(attempt, index + 1, operation, agent, async ct =>
+                                    {
+                                        var receipt = await invoke(ct).ConfigureAwait(false);
+                                        return (receipt.IsUnknown, receipt.Committed);
+                                    }, fault.Calls, fault.Ms is { } wait ? schedule.Clock + wait : null, injection));
+                                await HoldAsync().ConfigureAwait(false);
+                                effective.ThrowIfCancellationRequested();
+                                throw Signal("timeout");
                             default:
                                 var context = new FaultContext(fault, Number, index + 1, schedule.Calls, agent)
                                 {
@@ -969,15 +1007,15 @@ public sealed class Trial
     }
 
     // Records an injection and returns its index in the trace. A custom effect ends the call unless its handler
-    // returns Continue, which Resume then records. A deferral changes nothing until another call goes first; a custom
-    // effect is unknown until it fails or an adapter reports.
+    // returns Continue, which Resume then records. A deferral changes nothing until another call goes first, and a late
+    // request until it completes; a custom effect is unknown until it fails or an adapter reports.
     private int Apply(int index, string agent, int attempt)
     {
         schedule.Applications[index]++;
         string kind = experiment.Faults[index].Kind;
         string exposure = kind switch
         {
-            "defer" => "ineffective",
+            "defer" or "late" => "ineffective",
             "delay" or "replace" or "timeout" or "fail" or "response_loss" or "outage" => "applied",
             _ => "unknown"
         };
@@ -1000,7 +1038,7 @@ public sealed class Trial
         lock (events)
         {
             if (events.Count == 2048) Stop();
-            TraceEvent e = schedule.AtCommit && kind is "inject" or "commit" or "unknown"
+            TraceEvent e = schedule.AtCommit && kind is "inject" or "commit" or "unknown" or "complete"
                 ? new(events.Count + 1, kind, name, agent, rule)
                 {
                     Call = call,
@@ -1036,13 +1074,140 @@ public sealed class Trial
     // handler that had not answered, or a failure or replacement that a deferral held (#48). The record cannot show
     // what the call did, so the arm ends as Infrastructure Error and records no more work. A cancellation of the arm
     // itself, by its stop, deadline or caller or when it ends, is not one.
-    private void Interrupt()
+    private void Interrupt(string message = "A request was cancelled before its call recorded its selected injections.")
     {
         lock (events)
         {
             if (completed || cancellation.IsCancellationRequested) return;
             interrupted = true;
-            Fail(new InvalidOperationException("A request was cancelled before its call recorded its selected injections."));
+            Fail(new InvalidOperationException(message));
+        }
+    }
+
+    // A write request that a late injection ended (ADR 0064): the engine keeps its action and runs it once, after
+    // Remaining later calls of the arm, once the virtual clock reaches Due, or when the host settles.
+    private sealed class Late(int call, int rule, string name, string agent,
+        Func<CancellationToken, Task<(bool Unknown, bool Committed)>> action, int? remaining, int? due, int injection)
+    {
+        public int Call { get; } = call;
+        public int Rule { get; } = rule;
+        public string Name { get; } = name;
+        public string Agent { get; } = agent;
+        public Func<CancellationToken, Task<(bool Unknown, bool Committed)>> Action { get; } = action;
+        public int? Remaining { get; set; } = remaining;
+        public int? Due { get; } = due;
+        public int Injection { get; } = injection;
+    }
+
+    // Before a call is admitted: count it for every held late request and complete those it makes due, in the order
+    // their calls were admitted. A request timed by ms is due once the clock has reached its time.
+    private async Task DueAsync(CancellationToken cancellationToken)
+    {
+        List<Late> due = [];
+        lock (events)
+        {
+            int clock = schedule.Clock;
+            foreach (var item in holding)
+            {
+                if (item.Remaining is { } remaining)
+                {
+                    item.Remaining = remaining - 1;
+                    if (remaining == 1) due.Add(item);
+                }
+                else if (item.Due is { } time && time <= clock) due.Add(item);
+            }
+        }
+        foreach (var item in due)
+        {
+            lock (events) holding.Remove(item);
+            await LandAsync(item, cancellationToken).ConfigureAwait(false);
+        }
+    }
+
+    // Run a held request once, under the operation gate, as the call it belongs to, and record what it did. Its
+    // injection is then applied. Its reply and its error reach nobody: the agent saw a timeout long ago.
+    private async Task LandAsync(Late item, CancellationToken cancellationToken)
+    {
+        lock (events)
+        {
+            Record("complete", item.Name, item.Agent, item.Rule, item.Call);
+            Exposed(item.Injection, "applied");
+            runningCalls.Add(item.Call);
+        }
+        int outer = executing.Value;
+        executing.Value = item.Call;
+        try
+        {
+            (bool Unknown, bool Committed) receipt;
+            try
+            {
+                receipt = await item.Action(cancellationToken).ConfigureAwait(false);
+            }
+            catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+            {
+                // The record cannot show what the request did.
+                Interrupt("A request was cancelled while a late request completed.");
+                throw;
+            }
+            catch (Exception error) when (error is not ExperimentStoppedException)
+            {
+                // Nobody can receive the error, so the record could not show what the request did: a host defect.
+                Fail(error, authored: false);
+                throw;
+            }
+            if (receipt is { Unknown: true, Committed: true })
+                throw Fail(new InvalidOperationException(
+                    $"The receipt of write '{item.Name}' cannot be both committed and unknown."));
+            lock (events)
+            {
+                if (receipt.Unknown) Record("unknown", item.Name, item.Agent, call: item.Call);
+                else if (receipt.Committed)
+                {
+                    Record("commit", item.Name, item.Agent, call: item.Call);
+                    facts[item.Call].Committed = true;
+                }
+            }
+        }
+        finally
+        {
+            lock (events) runningCalls.Remove(item.Call);
+            executing.Value = outer;
+        }
+    }
+
+    /// <summary>
+    /// Complete every request that a <c>late</c> injection still holds, in the order their calls were admitted
+    /// (<see cref="Experiment.V3"/>, ADR 0064). Call it when the agent has finished and before measuring: a request that
+    /// never completes leaves its injection ineffective, so the arm is Not Exercised. It does nothing when nothing is
+    /// held. Calling it inside an operation, or while a forked task or a gather member can run, is a host defect: the
+    /// arm ends as Infrastructure Error.
+    /// </summary>
+    public async Task SettleAsync()
+    {
+        lock (events) EnsureActive();
+        bool running;
+        lock (events) running = children.Any(t => !t.IsCompleted) || memberTasks.Any(t => !t.IsCompleted);
+        if (executing.Value != 0 || member.Value is not null || forked.Value || running)
+            throw Fail(new InvalidOperationException(
+                "Settle outside an operation, when no spawned task or gather member can run."));
+        await gate.WaitAsync(cancellation).ConfigureAwait(false);
+        try
+        {
+            while (true)
+            {
+                Late item;
+                lock (events)
+                {
+                    if (holding.Count == 0) break;
+                    item = holding[0];
+                    holding.RemoveAt(0);
+                }
+                await LandAsync(item, cancellation).ConfigureAwait(false);
+            }
+        }
+        finally
+        {
+            gate.Release();
         }
     }
 

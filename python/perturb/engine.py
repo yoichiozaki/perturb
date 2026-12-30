@@ -156,7 +156,7 @@ class Event:
             "agent": self.agent,
             "rule": self.rule,
         }
-        if attempts and self.kind in ("inject", "commit", "unknown"):
+        if attempts and self.kind in ("inject", "commit", "unknown", "complete"):
             doc["call"] = self.call
             if self.kind == "inject":
                 doc["stop"] = self.stop
@@ -672,6 +672,43 @@ class _Schedule:
         return self._release(idx)
 
 
+class _Late:
+    """A write request that a ``late`` injection ended (ADR 0064): the engine
+    keeps its action and runs it once, after ``remaining`` later calls of the
+    arm, once the virtual clock reaches ``due``, or when the host settles."""
+
+    __slots__ = (
+        "action",
+        "agent",
+        "call",
+        "due",
+        "injection",
+        "name",
+        "remaining",
+        "rule",
+    )
+
+    def __init__(
+        self,
+        call: int,
+        rule: int,
+        name: str,
+        agent: str,
+        action: Callable[[], Awaitable[object]],
+        remaining: int | None,
+        due: int | None,
+        injection: int,
+    ) -> None:
+        self.call = call
+        self.rule = rule
+        self.name = name
+        self.agent = agent
+        self.action = action
+        self.remaining = remaining
+        self.due = due
+        self.injection = injection
+
+
 class _Facts:
     """What exploration may place at one call: whether another member of its
     gather could go first, the custom kinds its adapter offers, and whether it
@@ -820,6 +857,9 @@ class Session:
         # The calls whose operation has not returned. A task spawned inside an
         # operation keeps its call, but names it in a fact only while it runs.
         self._running: set[int] = set()
+        # The requests late injections hold, in the order their calls were
+        # admitted (ADR 0064).
+        self._held: list[_Late] = []
         self._transitions(self._schedule.opening())
 
     def spawn(
@@ -1292,6 +1332,94 @@ class Session:
         held[0] = True
         self._guard()
 
+    async def _due(self) -> None:
+        """Before a call is admitted: count it for every held late request and
+        complete those it makes due, in the order their calls were admitted. A
+        request timed by ``ms`` is due once the clock has reached its time."""
+        clock = self._schedule.clock
+        due = []
+        for item in self._held:
+            if item.remaining is not None:
+                item.remaining -= 1
+                if item.remaining == 0:
+                    due.append(item)
+            elif item.due is not None and item.due <= clock:
+                due.append(item)
+        for item in due:
+            self._held.remove(item)
+            await self._complete(item)
+
+    async def _complete(self, item: _Late) -> None:
+        """Run a held request once, under the operation lock, as the call it
+        belongs to, and record what it did. Its injection is then applied. Its
+        reply and its error reach nobody: the agent saw a timeout long ago."""
+        self._emit("complete", item.name, item.agent, item.rule, item.call)
+        self._exposed(item.injection, "applied")
+        token = self._executing.set(item.call)
+        self._running.add(item.call)
+        try:
+            try:
+                result = await item.action()
+            except asyncio.CancelledError:
+                # The record cannot show what the request did.
+                if not (self._aborted or self._closed):
+                    self._interrupted = True
+                    self._fail(
+                        RuntimeError(
+                            "A request was cancelled while a late request completed"
+                        )
+                    )
+                raise
+            except Exception as exc:
+                # Nobody can receive the error, so the record could not show
+                # what the request did: a host defect.
+                self._fail(exc, authored=False)
+                raise
+            if (
+                not isinstance(result, Receipt)
+                or not isinstance(result.committed, (bool, type(None)))
+                or not isinstance(result.error, (Exception, type(None)))
+            ):
+                raise self._fail(
+                    TypeError(
+                        f"The action for write {item.name!r} must return "
+                        "Receipt(value, committed)"
+                    )
+                )
+            if result.committed is None:
+                self._emit("unknown", item.name, item.agent, call=item.call)
+            elif result.committed:
+                self._emit("commit", item.name, item.agent, call=item.call)
+                self._facts[item.call].committed = True
+        finally:
+            self._running.discard(item.call)
+            self._executing.reset(token)
+
+    async def settle(self) -> None:
+        """Complete every request that a ``late`` injection still holds, in the
+        order their calls were admitted (perturb.dev/v3alpha1, ADR 0064). Call
+        it when the agent has finished and before measuring: a request that
+        never completes leaves its injection ineffective, so the arm is Not
+        Exercised. It does nothing when nothing is held. Calling it inside an
+        operation, or while a spawned task or a gather member can run, is a
+        host defect: the arm ends as Infrastructure Error."""
+        self._guard()
+        if (
+            self._executing.get()
+            or self._member.get() is not None
+            or self._forked.get()
+            or any(not t.done() for t in (*self._children, *self._members))
+        ):
+            raise self._fail(
+                RuntimeError(
+                    "Settle outside an operation, when no spawned task or gather "
+                    "member can run"
+                )
+            )
+        async with self._lock:
+            while self._held:
+                await self._complete(self._held.pop(0))
+
     async def _admitted(
         self,
         name: str,
@@ -1307,6 +1435,13 @@ class Session:
         if self._schedule.calls >= self._plan.max_calls or len(self._events) > 2028:
             self._capped = True
             self.stop()
+        if self._held:
+            # The late requests due at this call complete before it, and
+            # before the outage transitions of its window.
+            await self._due()
+            if len(self._events) > 2028:
+                self._capped = True
+                self.stop()
         self._transitions(self._schedule.entering())
         call = len(self._events) + 1
         token = self._executing.set(call)
@@ -1343,8 +1478,9 @@ class Session:
                     custom = f.kind != "defer" and f.kind in self._interventions
                     # A custom effect ends the call unless its handler says
                     # continue. A deferral changes nothing until another call
-                    # goes first; a custom effect is unknown until it fails or
-                    # an adapter reports.
+                    # goes first, and a late request until it completes; a
+                    # custom effect is unknown until it fails or an adapter
+                    # reports.
                     self._emit(
                         "inject",
                         f.kind,
@@ -1353,7 +1489,7 @@ class Session:
                         call,
                         f.kind not in ("delay", "defer"),
                         "ineffective"
-                        if f.kind == "defer"
+                        if f.kind in ("defer", "late")
                         else "unknown"
                         if custom
                         else "applied",
@@ -1361,6 +1497,24 @@ class Session:
                     injection = len(self._events) - 1
                     if f.kind == "defer":
                         deferrals.append(injection)
+                    elif f.kind == "late":
+                        # The request goes on without the agent: the engine
+                        # keeps the action, and the agent sees a timeout.
+                        owed = True
+                        self._held.append(
+                            _Late(
+                                call,
+                                idx + 1,
+                                name,
+                                agent,
+                                action,
+                                f.calls,
+                                None if f.ms is None else self._schedule.clock + f.ms,
+                                injection,
+                            )
+                        )
+                        await self._defer(member, held, deferrals)
+                        raise self._signal("timeout")
                     elif custom:
                         context = FaultContext(
                             f, self._trial, idx + 1, self._schedule.calls, agent, call

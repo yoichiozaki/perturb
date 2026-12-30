@@ -154,7 +154,7 @@ export class Event {
       agent: this.agent,
       rule: this.rule,
     };
-    if (attempts && ["inject", "commit", "unknown"].includes(this.kind)) {
+    if (attempts && ["inject", "commit", "unknown", "complete"].includes(this.kind)) {
       doc["call"] = this.call;
       if (this.kind === "inject") {
         doc["stop"] = this.stop;
@@ -710,6 +710,22 @@ function waiter(): [Promise<void>, Waiter] {
   return [promise, { resolve, reject }];
 }
 
+/**
+ * A write request that a late injection ended (ADR 0064): the engine keeps its
+ * action and runs it once, after remaining later calls of the arm, once the
+ * virtual clock reaches due, or when the host settles.
+ */
+interface Late {
+  readonly call: number;
+  readonly rule: number;
+  readonly name: string;
+  readonly agent: string;
+  readonly action: () => Promise<unknown>;
+  remaining: number | null;
+  readonly due: number | null;
+  readonly injection: number;
+}
+
 type MemberState = "running" | "waiting" | "deferred" | "done";
 
 /**
@@ -1029,6 +1045,8 @@ export class Session {
    * operation keeps its call, but names it in a fact only while it runs (#78).
    */
   private readonly running = new Set<number>();
+  /** The requests late injections hold, in the order their calls were admitted (ADR 0064). */
+  private readonly held: Late[] = [];
   private readonly controller = new AbortController();
 
   constructor(
@@ -1609,6 +1627,108 @@ export class Session {
     this.guard();
   }
 
+  /**
+   * Before a call is admitted: count it for every held late request and
+   * complete those it makes due, in the order their calls were admitted. A
+   * request timed by ms is due once the clock has reached its time.
+   */
+  private async due(request: AbortSignal | null): Promise<void> {
+    const clock = this.schedule.clock;
+    const due: Late[] = [];
+    for (const item of this.held) {
+      if (item.remaining !== null) {
+        item.remaining -= 1;
+        if (item.remaining === 0) due.push(item);
+      } else if (item.due !== null && item.due <= clock) {
+        due.push(item);
+      }
+    }
+    for (const item of due) {
+      this.held.splice(this.held.indexOf(item), 1);
+      await this.complete(item, request);
+    }
+  }
+
+  /**
+   * Run a held request once, under the operation lock, as the call it belongs
+   * to, and record what it did. Its injection is then applied. Its reply and
+   * its error reach nobody: the agent saw a timeout long ago.
+   */
+  private async complete(item: Late, request: AbortSignal | null): Promise<void> {
+    this.emit("complete", item.name, item.agent, item.rule, item.call);
+    this.exposed(item.injection, "applied");
+    await this.within({ ...this.context, executing: item.call }, async () => {
+      this.running.add(item.call);
+      try {
+        let result: unknown;
+        try {
+          result = await item.action();
+        } catch (error) {
+          if (error instanceof ExperimentStopped) throw error;
+          if (request?.aborted === true && error === request.reason) {
+            // The record cannot show what the request did.
+            if (!(this.aborted || this.closed)) {
+              this.interrupted = true;
+              this.fail(new Error("A request was cancelled while a late request completed"));
+            }
+            throw error;
+          }
+          // Nobody can receive the error, so the record could not show what
+          // the request did: a host defect.
+          this.fail(error, false);
+          throw error;
+        }
+        if (
+          !(result instanceof Receipt) ||
+          !(result.committed === null || typeof result.committed === "boolean") ||
+          !(result.error === undefined || result.error instanceof Error)
+        ) {
+          throw this.fail(
+            new TypeError(`The action for write '${item.name}' must return new Receipt(value, committed)`),
+          );
+        }
+        if (result.committed === null) {
+          this.emit("unknown", item.name, item.agent, 0, item.call);
+        } else if (result.committed) {
+          this.emit("commit", item.name, item.agent, 0, item.call);
+          (this.calls.get(item.call) as Facts).committed = true;
+        }
+      } finally {
+        this.running.delete(item.call);
+      }
+    });
+  }
+
+  /**
+   * Complete every request that a late injection still holds, in the order
+   * their calls were admitted (perturb.dev/v3alpha1, ADR 0064). Call it when
+   * the agent has finished and before measuring: a request that never
+   * completes leaves its injection ineffective, so the arm is Not Exercised.
+   * It does nothing when nothing is held. Calling it inside an operation, or
+   * while a spawned task or a gather member can run, is a host defect: the arm
+   * ends as Infrastructure Error.
+   */
+  async settle(): Promise<void> {
+    this.guard();
+    const scope = this.context;
+    if (
+      scope.executing ||
+      scope.member !== null ||
+      scope.forked ||
+      [...this.children, ...this.members].some((t) => !t.settled)
+    ) {
+      throw this.fail(
+        new Error("Settle outside an operation, when no spawned task or gather member can run"),
+      );
+    }
+    await this.lock.acquire();
+    try {
+      while (this.held.length > 0) await this.complete(this.held.shift() as Late, null);
+    } finally {
+      this.lock.release();
+    }
+  }
+
   private async admitted<T>(
     name: string,
     agent: string,
@@ -1624,6 +1744,15 @@ export class Session {
     if (this.schedule.calls >= this.plan.maxCalls || this.events.length > 2028) {
       this.cap = true;
       this.stop();
+    }
+    if (this.held.length > 0) {
+      // The late requests due at this call complete before it, and before the
+      // outage transitions of its window.
+      await this.due(request);
+      if (this.events.length > 2028) {
+        this.cap = true;
+        this.stop();
+      }
     }
     this.transitions(this.schedule.entering());
     const call = this.events.length + 1;
@@ -1657,8 +1786,9 @@ export class Session {
             this.schedule.hits[idx] = (this.schedule.hits[idx] ?? 0) + 1;
             const custom = f.kind !== "defer" && this.interventions.has(f.kind);
             // A custom effect ends the call unless its handler says continue. A
-            // deferral changes nothing until another call goes first; a custom
-            // effect is unknown until it fails or an adapter reports.
+            // deferral changes nothing until another call goes first, and a
+            // late request until it completes; a custom effect is unknown until
+            // it fails or an adapter reports.
             this.emit(
               "inject",
               f.kind,
@@ -1666,11 +1796,28 @@ export class Session {
               idx + 1,
               call,
               f.kind !== "delay" && f.kind !== "defer",
-              f.kind === "defer" ? "ineffective" : custom ? "unknown" : "applied",
+              f.kind === "defer" || f.kind === "late" ? "ineffective" : custom ? "unknown" : "applied",
             );
             const injection = this.events.length - 1;
             if (f.kind === "defer") {
               deferrals.push(injection);
+            } else if (f.kind === "late") {
+              // The request goes on without the agent: the engine keeps the
+              // action, and the agent sees a timeout.
+              owed = true;
+              this.held.push({
+                call,
+                rule: idx + 1,
+                name,
+                agent,
+                action,
+                remaining: f.calls,
+                due: f.ms === null ? null : this.schedule.clock + f.ms,
+                injection,
+              });
+              await this.defer(member, held, deferrals, request);
+              request?.throwIfAborted();
+              throw this.raise("timeout");
             } else if (custom) {
               const handler = this.interventions.get(f.kind) as Intervention;
               const context = new FaultContext(f, this.trial, idx + 1, this.schedule.calls, agent, call);

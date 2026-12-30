@@ -276,6 +276,7 @@
     "Perturb.Fault.Int32 End read:True write:True",
     "Perturb.Fault.Int32 Limit read:True write:True",
     "Perturb.Fault.Int32 Start read:True write:True",
+    "Perturb.Fault.System.Nullable`1[System.Int32] Calls read:True write:True",
     "Perturb.Fault.System.Nullable`1[System.Int32] Invocation read:True write:True",
     "Perturb.Fault.System.Nullable`1[System.Int32] Ms read:True write:True",
     "Perturb.Fault.System.String After read:True write:True",
@@ -724,6 +725,7 @@
     "Perturb.Trial.System.String Arm read:True write:",
     "Perturb.Trial.System.Threading.Tasks.Task Fork(System.Func`2[System.Threading.CancellationToken,System.Threading.Tasks.Task]) work",
     "Perturb.Trial.System.Threading.Tasks.Task GatherAsync(System.Func`2[System.Threading.CancellationToken,System.Threading.Tasks.Task][]) works",
+    "Perturb.Trial.System.Threading.Tasks.Task SettleAsync()",
     "Perturb.Trial.System.Threading.Tasks.Task`1[System.String] ReadAsync(System.String, System.Func`2[System.Threading.CancellationToken,System.Threading.Tasks.Task`1[System.String]], System.String) operation,read,agent=agent",
     "Perturb.Trial.System.Threading.Tasks.Task`1[T[]] GatherAsync[T](System.Func`2[System.Threading.CancellationToken,System.Threading.Tasks.Task`1[T]][]) works",
     "Perturb.Trial.System.Threading.Tasks.Task`1[T] CallAsync[T](System.String, System.Func`2[System.Threading.CancellationToken,System.Threading.Tasks.Task`1[T]], System.String) operation,call,agent=agent",
@@ -947,7 +949,8 @@
       "ms: int | None = None",
       "value: str | None = None",
       "domain: str | None = None",
-      "until: str | None = None"
+      "until: str | None = None",
+      "calls: int | None = None"
     ],
     "Fault.parse": "@classmethod\ndef parse(cls, item: object, custom: frozenset[str]=frozenset(), legacy: bool=False) -> Self",
     "FaultContext": [
@@ -1084,6 +1087,7 @@
     "Session.operations": "@property\ndef operations(self) -> Mapping[str, Capability]",
     "Session.read": "async def read(self, name: str, action: Callable[[], Awaitable[T]], *, agent: str='agent', replacement: Callable[[str], T] | None=None) -> T | str",
     "Session.seed": "@property\ndef seed(self) -> int",
+    "Session.settle": "async def settle(self) -> None",
     "Session.spawn": "def spawn(self, work: Callable[[], Coroutine[object, object, T]]) -> asyncio.Task[T]",
     "Session.stop": "def stop(self) -> None",
     "Session.treatment": "@property\ndef treatment(self) -> bool",
@@ -1348,7 +1352,7 @@
       "export interface FactSlots { readonly subject?: number; readonly value?: number; readonly revision?: number; readonly actor?: number; readonly unit?: number; readonly source?: number; readonly complete?: boolean; readonly anchor?: number; readonly call?: number; }"
     ],
     "Fault": [
-      "export declare class Fault { readonly operation: string; readonly kind: string; readonly agent: string | null; readonly after: string | null; readonly invocation: number | null; readonly chance: number; readonly start: number; readonly end: number; readonly limit: number; readonly ms: number | null; readonly value: string | null; readonly domain: string | null; readonly until: string | null; constructor(operation: string, kind: string, agent?: string | null, after?: string | null, invocation?: number | null, chance?: number, start?: number, end?: number, limit?: number, ms?: number | null, value?: string | null, domain?: string | null, until?: string | null); static parse(item: unknown, custom?: ReadonlySet<string>, legacy?: boolean): Fault; document(): JsonObject; }"
+      "export declare class Fault { readonly operation: string; readonly kind: string; readonly agent: string | null; readonly after: string | null; readonly invocation: number | null; readonly chance: number; readonly start: number; readonly end: number; readonly limit: number; readonly ms: number | null; readonly value: string | null; readonly domain: string | null; readonly until: string | null; readonly calls: number | null; constructor(operation: string, kind: string, agent?: string | null, after?: string | null, invocation?: number | null, chance?: number, start?: number, end?: number, limit?: number, ms?: number | null, value?: string | null, domain?: string | null, until?: string | null, calls?: number | null); static parse(item: unknown, custom?: ReadonlySet<string>, legacy?: boolean): Fault; document(): JsonObject; }"
     ],
     "FaultContext": [
       "export declare class FaultContext { readonly fault: Fault; readonly trial: number; readonly rule: number; readonly call: number; readonly agent: string; readonly attempt: number; constructor(fault: Fault, trial: number, rule: number, call: number, agent: string, attempt?: number); }"
@@ -1504,7 +1508,7 @@
       "export interface SemanticSearchOptions { readonly variant?: string; readonly budget?: number; readonly stop?: () => boolean; readonly signal?: AbortSignal; }"
     ],
     "Session": [
-      "export declare class Session { constructor(plan: Experiment, registered: ReadonlyMap<string, Capability>, trial: number, enabled: boolean, stopRequested: () => boolean, interventions: ReadonlyMap<string, Intervention>); get signal(): AbortSignal; get treatment(): boolean; get attempt(): number | null; get number(): number; get seed(): number; get clock(): Clock; get operations(): ReadonlyMap<string, Capability>; spawn<T>(work: () => Promise<T>): Promise<T>; gather<T>(...works: Array<() => Promise<T>>): Promise<T[]>; stop(): never; expose(attempt: number, rule: number, applied: boolean): void; mark(name: string, options?: OperationOptions): void; note(name: string, options?: OperationOptions): void; observe(fact: Fact): void; read<T>(name: string, action: () => Promise<T>, options?: ReadOptions<T>): Promise<T | string>; call<T>(name: string, action: () => Promise<T>, options?: OperationOptions): Promise<T>; write<T>(name: string, action: () => Promise<Receipt<T>>, options?: OperationOptions): Promise<T>; instrument<A extends unknown[], T>(name: string, fn: (...args: A) => Promise<T>, options?: OperationOptions): (...args: A) => Promise<T>; }"
+      "export declare class Session { constructor(plan: Experiment, registered: ReadonlyMap<string, Capability>, trial: number, enabled: boolean, stopRequested: () => boolean, interventions: ReadonlyMap<string, Intervention>); get signal(): AbortSignal; get treatment(): boolean; get attempt(): number | null; get number(): number; get seed(): number; get clock(): Clock; get operations(): ReadonlyMap<string, Capability>; spawn<T>(work: () => Promise<T>): Promise<T>; gather<T>(...works: Array<() => Promise<T>>): Promise<T[]>; stop(): never; expose(attempt: number, rule: number, applied: boolean): void; mark(name: string, options?: OperationOptions): void; note(name: string, options?: OperationOptions): void; observe(fact: Fact): void; read<T>(name: string, action: () => Promise<T>, options?: ReadOptions<T>): Promise<T | string>; call<T>(name: string, action: () => Promise<T>, options?: OperationOptions): Promise<T>; write<T>(name: string, action: () => Promise<Receipt<T>>, options?: OperationOptions): Promise<T>; instrument<A extends unknown[], T>(name: string, fn: (...args: A) => Promise<T>, options?: OperationOptions): (...args: A) => Promise<T>; settle(): Promise<void>; }"
     ],
     "SimLedger": [
       "export declare class SimLedger { constructor(session: Session, options?: SimLedgerOptions); get revision(): number; committed(key: string | null): boolean; post(name: string, options: PostOptions): Promise<Entry>; reverse(name: string, entryId: number, { agent }?: OperationOptions): Promise<Entry>; seal(): void; replica(lagMs: number): ReplicaView; }"

@@ -1,5 +1,11 @@
 # Change log
 
+## Unreleased
+
+### Added
+
+- Late requests ([#80](https://github.com/yoichiozaki/perturb/issues/80), [ADR 0064](docs/adr/0064-late-requests.md)). A `perturb.dev/v3alpha1` fault kind `late` on a write ends its call with a timeout while the engine keeps the request, which completes later as that call: just before the arm admits the `calls`-th later call (`calls` 1..256, default 1), at the first admission after `ms` virtual milliseconds when the definition has domains, or when the host calls `session.settle()` / `trial.SettleAsync()` / `session.settle()`. The record gains the event `{"kind": "complete", "name", "agent", "rule", "call"}`, followed by the completed call's `commit` or `unknown`; the injection is `ineffective` until its request completes and `applied` from then on, so a request that never completes leaves the arm Not Exercised and `explain` says "call settle() before measuring". The harness settles between `send` and the measures. Searches place a `late` rule that the definition names at each write that committed in every arm. The built-in target `late-refund` and [`experiments/late/refund.json`](experiments/late/refund.json) show the usual fix for a lost reply, reading the status before retrying, posting a second refund; sending the order as an idempotency key posts one. The MCP and A2A wire adapters present `late` as a timeout but do not yet complete the held request over the wire ([#105](https://github.com/yoichiozaki/perturb/issues/105)).
+
 ## 1.20.0 — 2026-12-31
 
 ### Added

@@ -28,7 +28,8 @@
     }
   },
   "allOf":[
-    {"if":{"properties":{"apiVersion":{"const":"perturb.dev/v3alpha1"}}},"else":{"not":{"anyOf":[{"required":["facts"]},{"required":["profile"]},{"required":["sampling"]},{"required":["tolerance"]},{"required":["confidence"]},{"required":["domains"]}]},"properties":{"faults":{"items":{"properties":{"kind":{"not":{"const":"outage"}}}}},"checks":{"items":{"properties":{"kind":{"not":{"enum":["committed","calls","count","permits","reconciled","attested"]}}},"not":{"required":["arm"]}}}}}},
+    {"if":{"properties":{"apiVersion":{"const":"perturb.dev/v3alpha1"}}},"else":{"not":{"anyOf":[{"required":["facts"]},{"required":["profile"]},{"required":["sampling"]},{"required":["tolerance"]},{"required":["confidence"]},{"required":["domains"]}]},"properties":{"faults":{"items":{"properties":{"kind":{"not":{"enum":["outage","late"]}}}}},"checks":{"items":{"properties":{"kind":{"not":{"enum":["committed","calls","count","permits","reconciled","attested"]}}},"not":{"required":["arm"]}}}}}},
+    {"if":{"required":["domains"]},"else":{"properties":{"faults":{"items":{"if":{"properties":{"kind":{"const":"late"}}},"then":{"not":{"required":["ms"]}}}}}}},
     {"if":{"required":["tolerance"]},"then":{"required":["sampling"],"properties":{"sampling":{"const":"independent"}}}},
     {"if":{"required":["confidence"]},"then":{"required":["tolerance"]}},
     {"if":{"required":["profile"]},"then":{"not":{"required":["facts"]},"properties":{"sampling":{"const":"scripted"},"faults":{"maxItems":1,"items":{"properties":{"invocation":{"const":1}},"required":["invocation"]}},"checks":{"items":{"properties":{"kind":{"const":"attested"}}}}}},"else":{"properties":{"checks":{"items":{"properties":{"kind":{"not":{"const":"attested"}}}}}}}},
@@ -44,20 +45,22 @@
     "fault":{
       "type":"object","required":["kind"],"additionalProperties":false,
       "properties":{
-        "operation":{"$ref":"#/$defs/label"},"kind":{"anyOf":[{"enum":["response_loss","fail","timeout","replace","delay","defer","outage"]},{"$ref":"#/$defs/label","description":"Custom kind; the host must register a matching intervention"}]},
+        "operation":{"$ref":"#/$defs/label"},"kind":{"anyOf":[{"enum":["response_loss","fail","timeout","replace","delay","defer","outage","late"]},{"$ref":"#/$defs/label","description":"Custom kind; the host must register a matching intervention"}]},
         "agent":{"$ref":"#/$defs/label"},"after":{"$ref":"#/$defs/label"},
         "invocation":{"$ref":"#/$defs/step"},"limit":{"$ref":"#/$defs/step"},
         "start":{"$ref":"#/$defs/step"},"end":{"$ref":"#/$defs/step"},
         "chance":{"type":"integer","minimum":0,"maximum":10000},
-        "ms":{"type":"integer","minimum":1,"maximum":86400000,"description":"A delay's wait, at most 60000 and shorter than deadline_ms; v1alpha1 allows at most 1000. An outage's virtual duration, at most 86400000."},"value":{"$ref":"#/$defs/label"},
+        "ms":{"type":"integer","minimum":1,"maximum":86400000,"description":"A delay's wait, at most 60000 and shorter than deadline_ms; v1alpha1 allows at most 1000. An outage's virtual duration, at most 86400000. A late request's virtual time to complete, at most 86400000, with domains only."},"value":{"$ref":"#/$defs/label"},
+        "calls":{"type":"integer","minimum":1,"maximum":256,"description":"A late fault only (perturb.dev/v3alpha1, ADR 0064): the later calls of the arm its request waits for before it completes. The canonical form writes it, 1 when absent, unless ms times the request instead."},
         "domain":{"$ref":"#/$defs/label","description":"An outage only: the declared domain it takes down."},
         "until":{"$ref":"#/$defs/label","description":"An outage only: the mark that ends it; not its after mark."}
       },
       "if":{"properties":{"kind":{"const":"outage"}}},
-      "then":{"required":["domain"],"not":{"anyOf":[{"required":["operation"]},{"required":["agent"]},{"required":["invocation"]},{"required":["value"]}]},"properties":{"chance":{"const":10000}},"description":"perturb.dev/v3alpha1 only (ADR 0030). Takes down every operation of its domain from when it begins until it ends: it begins at the first check point where it has not begun, its after mark is recorded and the arm's next call is within start..end; it ends when the arm's next call leaves the window, its until mark is recorded, limit calls have failed or ms virtual milliseconds have passed."},
-      "else":{"required":["operation"],"not":{"anyOf":[{"required":["domain"]},{"required":["until"]}]},"properties":{"ms":{"maximum":60000}},
+      "then":{"required":["domain"],"not":{"anyOf":[{"required":["operation"]},{"required":["agent"]},{"required":["invocation"]},{"required":["value"]},{"required":["calls"]}]},"properties":{"chance":{"const":10000}},"description":"perturb.dev/v3alpha1 only (ADR 0030). Takes down every operation of its domain from when it begins until it ends: it begins at the first check point where it has not begun, its after mark is recorded and the arm's next call is within start..end; it ends when the arm's next call leaves the window, its until mark is recorded, limit calls have failed or ms virtual milliseconds have passed."},
+      "else":{"required":["operation"],"not":{"anyOf":[{"required":["domain"]},{"required":["until"]}]},
         "allOf":[
-          {"if":{"properties":{"kind":{"const":"delay"}}},"then":{"required":["ms"]},"else":{"not":{"required":["ms"]}}},
+          {"if":{"properties":{"kind":{"const":"late"}}},"then":{"not":{"required":["ms","calls"]}},"else":{"not":{"required":["calls"]},"properties":{"ms":{"maximum":60000}}}},
+          {"if":{"properties":{"kind":{"const":"delay"}}},"then":{"required":["ms"]},"else":{"if":{"properties":{"kind":{"const":"late"}}},"else":{"not":{"required":["ms"]}}}},
           {"if":{"properties":{"kind":{"const":"replace"}}},"then":{"required":["value"]},"else":{"not":{"required":["value"]}}}
         ]
       }
