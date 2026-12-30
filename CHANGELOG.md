@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+### Added
+
+- `compare-search` recognizes a finding shifted by inserted or removed calls. `changes.json` adds the `moved` list, JUnit reports each moved finding as a skipped testcase with `message="moved"`, and the CLI summary adds an `N moved` count across all three SDKs ([#87](https://github.com/yoichiozaki/perturb/issues/87), [ADR 0059](docs/adr/0059-moved-findings.md)).
+
 ### Fixed
 
 - The C# reader of a `perturb.dev/v2` semantic search counted the whitespace of each embedded run toward the run's 4 MiB limit, while Python and TypeScript measured compact JSON, so C# alone could refuse a valid search ([#64](https://github.com/yoichiozaki/perturb/issues/64), [ADR 0044](docs/adr/0044-semantic-search-run-budget.md)). All three now measure an embedded run as compact JSON with ASCII escapes, as Python's `json.dumps` with compact separators writes it; the search's outer byte and structural limits and a standalone run's limits are unchanged. [`conformance/semantic-search-budgets.json`](conformance/semantic-search-budgets.json) holds the limits, which the three suites and, through the three command lines, `conformance/compare.py` check: a search padded with 4 MiB of whitespace inside a run is read, a run over 4 MiB compact and a search over its outer limit are refused. Two mutation controls (Python and C#) are caught.

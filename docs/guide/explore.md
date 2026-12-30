@@ -110,7 +110,7 @@ perturb compare-search base\explore.json after\explore.json --out changes
 ```
 
 ```text
-refund-gate fixed to broken: violation; 1 new, 0 persisting, 0 masked, 0 unsearched, 0 fixed, 0 unresolved, 0 lost
+refund-gate fixed to broken: violation; 1 new, 0 persisting, 0 moved, 0 masked, 0 unsearched, 0 fixed, 0 unresolved, 0 lost
   new finding-1: response_loss on issue_refund #1 by agent (before: passed): check-1
 changes\changes.json
 ```
@@ -132,7 +132,7 @@ perturb compare-search base\explore.json after\explore.json --out changes
 ```
 
 ```text
-canary-rollout broken to fixed: incomplete; 0 new, 0 persisting, 4 masked, 0 unsearched, 2 fixed, 0 unresolved, 1 lost
+canary-rollout broken to fixed: incomplete; 0 new, 0 persisting, 0 moved, 4 masked, 0 unsearched, 2 fixed, 0 unresolved, 1 lost
   masked finding-1: fail on notify #1 by agent then fail on notify #2 by agent (by finding-1 before): check-1
   masked finding-2: fail on notify #1 by agent then timeout on notify #2 by agent (by finding-1 before): check-1
   masked finding-3: timeout on notify #1 by agent then fail on notify #2 by agent (by finding-2 before): check-1
@@ -207,6 +207,6 @@ console.log(searchLines(change).join("\n"), change.verdict);
 
 `explore` exits 1 while a known finding remains, which is why its step may continue; `compare-search` is the gate. Fault sets are exact, and an invocation counts one agent's calls of one operation from the start of the run.
 
-When a change inserts or removes calls, exact fault sets can no longer match even though the same finding moved. With a boundary on both searches, the comparison first gives exact earlier findings priority; an earlier passed candidate alone does not prevent a move. Each control call sequence contains `(operation, agent)` for every `kind=call` event of the first control trial in `boundary.baseline`, in event order. Any longest-common-subsequence alignment may establish correspondence, but one alignment must cover all faults of the earlier and later findings. Later findings claim earlier findings one at a time, in BEFORE finding order; each claim uses the smallest eligible invocation tuple in the later candidate's existing fault order. The later broken checks must be a subset of the earlier broken checks. The moved finding is reported separately under `moved`, with the later finding and faults plus `earlier.finding` and `earlier.faults`; it remains persisting and does not fail the gate. There is no moved finding without a boundary on both searches. A finding that breaks an additional check is not moved and follows the remaining classification rules. In the two-finding case, an unchanged exact finding is persisting and a shifted finding that breaks another check can be new, so the comparison exits 1.
+When a change inserts or removes calls, exact fault sets can no longer match even though the same finding moved. With a boundary on both searches, the comparison first gives exact earlier findings priority; an earlier passed candidate alone does not prevent a move. Each control call sequence contains `(operation, agent)` for every `kind=call` event of the first control trial in `boundary.baseline`, in event order. Any longest-common-subsequence alignment may establish correspondence, but one alignment must cover all faults of the earlier and later findings. Later findings claim earlier findings one at a time, in BEFORE finding order; each claim uses the smallest eligible invocation tuple in the later candidate's existing fault order. The later broken checks must be a subset of the earlier broken checks. The moved finding is reported separately under `moved`, with the later finding and faults plus `earlier.finding` and `earlier.faults`; it remains persisting and does not fail the gate. There is no moved finding without a boundary on both searches. A finding that breaks an additional check is not moved and follows the remaining classification rules. The `identity-precedence` vector shows that an earlier finding matched by exact identity cannot also be claimed by a move, so a shifted later finding with no unclaimed earlier finding is new regardless of its checks; the comparison exits 1.
 
 A change that removes a call without a corresponding move leaves the old fault set unrun, which is unresolved. Read fixed and unresolved findings next to the new ones.

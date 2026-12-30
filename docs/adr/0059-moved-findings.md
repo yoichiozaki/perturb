@@ -75,10 +75,15 @@ A call added before a failing call may move the finding to the next invocation
 without turning it into a new regression. The result explicitly names both
 findings and fault sets, so a reviewer can inspect the shift.
 
+The two-findings-on-one-operation case follows from rule 2: exact identity
+takes priority over move matching. Before, the findings are `{refund#1}` and
+`{refund#2}`. After a harmless refund is inserted first, the violations are
+`{refund#2}` and `{refund#3}`. `{refund#2}` persists by identity and cannot
+also be claimed by a move; `{refund#3}` is new, `{refund#1}` is fixed, and the
+comparison exits 1.
+
 If no move exists, or a move would add an issue, the later finding follows
-the normal exact, masked, unsearched and new classification rules. A
-comparison may contain an unchanged persisting finding and a new shifted
-finding; that case exits 1.
+the normal exact, masked, unsearched and new classification rules.
 
 The boundary remains the evidence boundary. A call with no corresponding
 aligned control call cannot be moved. A lost call still follows the lost-call

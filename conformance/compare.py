@@ -1317,6 +1317,7 @@ def moved_scenario(settings, operations):
     """Build a local deterministic host from a moved-findings vector entry."""
     host = settings["host"]
     if host == "lcs-gap":
+
         async def lcs_gap_scenario(session):
             refunds = 0
             refund_invocation = 0
@@ -1329,7 +1330,7 @@ def moved_scenario(settings, operations):
                     refund_invocation += 1
                     committed = call["committed"]
 
-                    async def post():
+                    async def post(committed=committed):
                         nonlocal refunds
                         if committed:
                             refunds += 1
@@ -1471,9 +1472,10 @@ def _assert_moved_vectors(actual, expected):
             earlier["faults"]
         )
     elif "earlier_invocation" in expected:
-        assert actual["earlier"]["faults"][0]["invocation"] == expected[
-            "earlier_invocation"
-        ]
+        assert (
+            actual["earlier"]["faults"][0]["invocation"]
+            == expected["earlier_invocation"]
+        )
 
 
 def _lcs_length(left, right):
@@ -1482,8 +1484,8 @@ def _lcs_length(left, right):
         previous = 0
         for j, other in enumerate(right, 1):
             old = lengths[j]
-            lengths[j] = previous + 1 if label == other else max(
-                lengths[j], lengths[j - 1]
+            lengths[j] = (
+                previous + 1 if label == other else max(lengths[j], lengths[j - 1])
             )
             previous = old
     return lengths[-1]
@@ -1493,22 +1495,18 @@ def _anchors_in_one_lcs(left, right, anchors):
     total = _lcs_length(left, right)
     ordered = sorted(anchors)
     if any(
-        left[i] != right[j]
-        or p >= i
-        or q >= j
-        for (p, q), (i, j) in zip(ordered, ordered[1:])
+        left[i] != right[j] or p >= i or q >= j
+        for (p, q), (i, j) in zip(ordered, ordered[1:], strict=False)
     ):
         return False
     previous_left = previous_right = -1
     matched = 0
     for i, j in ordered:
-        matched += _lcs_length(
-            left[previous_left + 1 : i], right[previous_right + 1 : j]
-        ) + 1
+        matched += (
+            _lcs_length(left[previous_left + 1 : i], right[previous_right + 1 : j]) + 1
+        )
         previous_left, previous_right = i, j
-    matched += _lcs_length(
-        left[previous_left + 1 :], right[previous_right + 1 :]
-    )
+    matched += _lcs_length(left[previous_left + 1 :], right[previous_right + 1 :])
     return matched == total
 
 
@@ -1580,9 +1578,15 @@ def verify_moved_search_comparison(clis=THREE):
                 invoke(cli, "verify-search", path, expected=expected_exit)
             documents[name] = document
             paths[name] = path
-        assert len(
-            {json.dumps(doc["design"], sort_keys=True) for doc in documents.values()}
-        ) == 1, suite
+        assert (
+            len(
+                {
+                    json.dumps(doc["design"], sort_keys=True)
+                    for doc in documents.values()
+                }
+            )
+            == 1
+        ), suite
         return documents, paths
 
     def comparisons(section, suite, paths):
@@ -1632,10 +1636,7 @@ def verify_moved_search_comparison(clis=THREE):
                 outputs.append(
                     (
                         lines[:-1],
-                        {
-                            p.name: p.read_bytes()
-                            for p in output.glob("*.*")
-                        },
+                        {p.name: p.read_bytes() for p in output.glob("*.*")},
                     )
                 )
             assert all(output == outputs[0] for output in outputs[1:]), (
@@ -1646,12 +1647,8 @@ def verify_moved_search_comparison(clis=THREE):
             if case.get("individual_anchors"):
                 left = section["searches"][case["before"]]["control"]
                 right = section["searches"][case["after"]]["control"]
-                left_labels = [
-                    (call["operation"], call["agent"]) for call in left
-                ]
-                right_labels = [
-                    (call["operation"], call["agent"]) for call in right
-                ]
+                left_labels = [(call["operation"], call["agent"]) for call in left]
+                right_labels = [(call["operation"], call["agent"]) for call in right]
                 anchors = []
                 for anchor in case["individual_anchors"]:
                     i, j = anchor["before_position"] - 1, anchor["after_position"] - 1
@@ -1665,9 +1662,11 @@ def verify_moved_search_comparison(clis=THREE):
                     ) == (anchor["operation"], "agent"), (suite, anchor)
                     assert _anchors_in_one_lcs(left_labels, right_labels, [(i, j)])
                     anchors.append((i, j))
-                assert not _anchors_in_one_lcs(
-                    left_labels, right_labels, anchors
-                ), (suite, case["name"], anchors)
+                assert not _anchors_in_one_lcs(left_labels, right_labels, anchors), (
+                    suite,
+                    case["name"],
+                    anchors,
+                )
 
     single_docs, single_paths = searches(vectors, "single")
     comparisons(vectors, "single", single_paths)
@@ -1690,10 +1689,10 @@ def verify_moved_search_comparison(clis=THREE):
             if candidate["verdict"] == "violation"
         ]
 
-        def operation_key(candidate):
+        def operation_key(candidate, match_fields=control["match_fields"]):
             return tuple(
                 sorted(
-                    tuple(fault.get(field) for field in control["match_fields"])
+                    tuple(fault.get(field) for field in match_fields)
                     for fault in candidate["faults"]
                 )
             )

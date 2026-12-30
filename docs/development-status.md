@@ -171,6 +171,10 @@ The [live acceptance check](reviews/1.1.0.md#live-acceptance-check-2026-12-26) f
 
 [Semantic evidence](reviews/1.11.0.md) is opt-in. On Windows, 65 shared CLI cases matched in both directions; the two paired transformations both fail under the broken workflow and pass under the correction. The proposal path uses real SDK parsers but scripted responses, not a live model. `python scripts/qualify.py` passed in 939 seconds (825 tests, 10 mutation controls). Next: [distinguish overlapping attempts](../ROADMAP.md#fault-model-next-acceptance-tests) before extending the serialized effect model.
 
+## Findings that moved (#87)
+
+`compare-search` recognizes shifted findings through a shared control-call alignment in Python, C# and TypeScript. JSON, JUnit, CLI and HTML reports identify moved findings; exact identity takes precedence. `python scripts/qualify.py --quick` passed on 2026-12-30 in 167 seconds. Next acceptance test: hosted qualification on the pushed commit.
+
 ## 2.0 progress
 
 Three independent architecture reviews produced the [2.0.0 roadmap](../ROADMAP.md#200--proof-not-agreement) ([synthesis](reviews/2.0.0-roadmap.md), [ADR 0020](adr/0020-road-to-2.md), epic [#31](https://github.com/yoichiozaki/perturb/issues/31) with themes #32–#41).
