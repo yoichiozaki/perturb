@@ -419,7 +419,10 @@ def test_proposal_profile(api, case, tmp_path):
     new, _, after = asyncio.run(proposal_run(api, case, profile=True))
     assert new.verdict == old.verdict and before == after
     assert [r.outcome for r in new.results] == [r.outcome for r in old.results]
-    assert [r.facts for r in new.results] == list(old.facts)
+    # v3 facts also name the call that posted them (ADR 0063); v2 facts do not.
+    assert [tuple(replace(f, call=0) for f in r.facts) for r in new.results] == list(
+        old.facts
+    )
     assert [r.decisions for r in new.results] == list(old.decisions)
     unexposed = case in PROPOSALS["unexposed"]
     exposure = "ineffective" if unexposed else "applied"
