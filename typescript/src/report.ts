@@ -106,7 +106,7 @@ function signature(row: Trial): string {
 /** The treatment statistics of runs of one design, summed. */
 function summarize(runs: readonly Run[]): Statistics {
   const rows = runs.flatMap((run) => run.results.filter((r) => r.arm === "treatment"));
-  const complete = rows.filter(evaluable);
+  const complete = runs.flatMap((run) => run.results.filter((r) => evaluable(run, r)));
   const planned = runs.reduce((sum, run) => sum + run.design.trials, 0);
   const n = complete.length;
   const failures = complete.filter((r) => r.outcome === "Failed").length;
@@ -435,7 +435,7 @@ function keyed(runs: readonly Run[]): Map<string, boolean> {
     const k = (seen.get(seed) ?? -1) + 1;
     seen.set(seed, k);
     for (const row of run.results) {
-      if (evaluable(row)) table.set(`${seed} ${k} ${row.trial}`, row.outcome === "Failed");
+      if (evaluable(run, row)) table.set(`${seed} ${k} ${row.trial}`, row.outcome === "Failed");
     }
   }
   return table;

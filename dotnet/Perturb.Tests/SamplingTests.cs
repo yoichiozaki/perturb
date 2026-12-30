@@ -217,6 +217,71 @@ public sealed class SamplingTests : IDisposable
             (change.Method, change.Verdict, change.Paired!.Verdict));
     }
 
+    private sealed class Probe(string acts) : IScenario
+    {
+        public async Task<IReadOnlyDictionary<string, int>> ExecuteAsync(Trial trial, CancellationToken cancellationToken)
+        {
+            char act = trial.Arm == "treatment" ? acts[trial.Number - 1] : 'p';
+            try
+            {
+                await trial.ReadAsync("get", _ => Task.FromResult("ok"));
+            }
+            catch (InjectedFault) when (act == 'c')
+            {
+                throw;
+            }
+            catch (InjectedFault)
+            {
+            }
+            try
+            {
+                await trial.CallAsync("put", _ => Task.FromResult(1));
+            }
+            catch (InjectedFault)
+            {
+            }
+            return new Dictionary<string, int> { ["ok"] = act == 'v' ? 0 : 1 };
+        }
+    }
+
+    public static TheoryData<string> Crashes() =>
+        [.. Vectors["crashes"]!["cases"]!.AsArray().Select(c => c!["name"]!.GetValue<string>())];
+
+    // The case's definition run with the probe acting as side says.
+    private static Task<Run> CrashingAsync(JsonObject c, string side)
+    {
+        var definition = Vectors["crashes"]!["definition"]!.DeepClone().AsObject();
+        foreach (var (key, value) in c["changes"]!.AsObject()) definition[key] = value?.DeepClone();
+        var registry = new ScenarioRegistry();
+        registry.Register("probe", new Dictionary<string, OperationKind>
+        {
+            ["get"] = OperationKind.Read,
+            ["put"] = OperationKind.Call
+        }, _ => new Probe(Vectors["crashes"]![side]!.GetValue<string>()));
+        var runner = new Runner(registry);
+        return runner.RunAsync(runner.Parse(definition.ToJsonString()));
+    }
+
+    [Theory]
+    [MemberData(nameof(Crashes))]
+    public async Task ACrashOnTheFaultIsAFailureInV3(string name)
+    {
+        var c = Vectors["crashes"]!["cases"]!.AsArray().Single(v => v!["name"]!.GetValue<string>() == name)!.AsObject();
+        var before = await CrashingAsync(c, "before");
+        var after = await CrashingAsync(c, "after");
+        static int[] Counts(Run run) => [Statistics.Compute(run).Evaluated, Statistics.Compute(run).Failed];
+        static int[] Expected(JsonNode? node) => [.. node!.AsArray().Select(n => n!.GetValue<int>())];
+        Assert.Equal([Expected(c["before"]), Expected(c["after"])], [Counts(before), Counts(after)]);
+        var change = Comparison.Compute(before, after);
+        Assert.Equal((c["method"]!.GetValue<string>(), c["verdict"]!.GetValue<string>(), c["paired"]!.GetValue<string>(),
+            c["pairs"]!.GetValue<int>()), (change.Method, change.Verdict, change.Paired!.Verdict, change.Paired.Pairs));
+        Assert.Equal(c["warnings"]!.AsArray().Select(w => w!.GetValue<string>()), change.Warnings);
+        Assert.True(JsonNode.DeepEquals(c["assurance"], Stated(after.Assurance)), name);
+        Assert.True(JsonNode.DeepEquals(c["assurance"], Stated(Pool.Compute([after]).Assurance)), name);
+        // A reader recomputes the assurance from the rows and refuses one that differs.
+        Assert.Equal(after, Run.Parse(Encoding.UTF8.GetBytes(after.ToJson())));
+    }
+
     [Fact]
     public async Task AttritionBlocksAnImprovement()
     {

@@ -8,7 +8,7 @@ from functools import cache
 from pathlib import Path
 
 import pytest
-from perturb import Experiment, explore, run
+from perturb import Experiment, Injected, explore, run
 from perturb.reporting import (
     comparison,
     pool,
@@ -207,6 +207,67 @@ def test_attrition_blocks_an_improvement():
         "regressed",
         "regressed",
     )
+
+
+CRASHES = VECTORS["crashes"]
+
+
+@cache
+def _crashing(name, side):
+    """The case's definition run with the probe acting as ``side`` says."""
+    case = next(c for c in CRASHES["cases"] if c["name"] == name)
+    plan = Experiment.parse({**CRASHES["definition"], **case["changes"]})
+    acts = CRASHES[side]
+
+    async def fetch():
+        return 1
+
+    async def scenario(session):
+        act = acts[session.number - 1] if session.treatment else "p"
+        try:
+            await session.read("get", fetch)
+        except Injected:
+            if act == "c":
+                raise
+        try:
+            await session.call("put", fetch)
+        except Injected:
+            pass
+        return {"ok": int(act != "v")}
+
+    return asyncio.run(
+        run(plan, scenario, target="probe", operations={"get": "read", "put": "call"})
+    )
+
+
+@pytest.mark.parametrize("case", CRASHES["cases"], ids=lambda c: c["name"])
+def test_a_crash_on_the_fault_is_a_failure_in_v3(case, tmp_path):
+    before, after = (_crashing(case["name"], side) for side in ("before", "after"))
+    counts = [
+        [statistics(r)["evaluated"], statistics(r)["failed"]] for r in (before, after)
+    ]
+    assert counts == [case["before"], case["after"]]
+    change = comparison(before, after)
+    assert [
+        change["method"],
+        change["verdict"],
+        change["paired"]["verdict"],
+        change["paired"]["pairs"],
+        change["warnings"],
+    ] == [
+        case["method"],
+        case["verdict"],
+        case["paired"],
+        case["pairs"],
+        case["warnings"],
+    ]
+    assurance = case.get("assurance")
+    assert after.document().get("assurance") == assurance
+    assert pool([after]).get("assurance") == assurance
+    # A reader recomputes the assurance from the rows and refuses one that differs.
+    path = tmp_path / "run.json"
+    path.write_text(json.dumps(after.document()), encoding="utf-8")
+    assert read_record(path) == after
 
 
 def test_exploration_refuses_independent_sampling(tmp_path):

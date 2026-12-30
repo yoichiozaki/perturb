@@ -1520,7 +1520,7 @@ def _interval(runs: Sequence[Run], distinct: int, n: int) -> bool:
 
 def _statistics(runs: Sequence[Run]) -> Statistics:
     rows = [r for run in runs for r in run.results if r.arm == "treatment"]
-    complete = [r for r in rows if _evaluable(r)]
+    complete = [r for run in runs for r in run.results if _evaluable(r, run)]
     planned = sum(run.design.trials for run in runs)
     n = len(complete)
     failures = sum(r.outcome == "Failed" for r in complete)
@@ -1777,7 +1777,7 @@ def _paired(
             # The k-th run with a seed pairs with the k-th run with it on the other side.
             k = seen[seed] = seen.get(seed, -1) + 1
             for row in run.results:
-                if _evaluable(row):
+                if _evaluable(row, run):
                     table[(seed, k, row.trial)] = row.outcome == "Failed"
         return table
 

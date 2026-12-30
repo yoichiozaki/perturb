@@ -34,7 +34,7 @@ public sealed record Statistics(
     {
         int planned = runs.Sum(run => run.Design.GetProperty("trials").GetInt32());
         var treated = runs.SelectMany(run => run.Results).Where(r => r.Arm == "treatment").ToArray();
-        var evaluated = treated.Where(Evaluable).ToArray();
+        var evaluated = runs.SelectMany(run => run.Results.Where(r => Evaluable(run, r))).ToArray();
         int n = evaluated.Length;
         int failed = evaluated.Count(r => r.Outcome == "Failed");
         int distinct = evaluated.Select(r => JsonSerializer.Serialize(
@@ -50,8 +50,13 @@ public sealed record Statistics(
     private static bool Interval(IReadOnlyList<Run> runs, int distinct, int n) =>
         runs.Count > 0 && runs[0].Sampling is { } sampling ? sampling == "independent" && n > 0 : distinct > 1;
 
-    internal static bool Evaluable(Result r) => r.Arm == "treatment" && r.Outcome is "Passed" or "Failed"
-        && r.Events.Any(e => e.Rule != 0) && r.Issues.All(i => i.StartsWith("check-", StringComparison.Ordinal));
+    // Passed or Failed, injected, and with only check issues. In v3alpha1 a treatment that ended on an unhandled fault
+    // after every rule applied counts too, as a failure (ADR 0060); v1 leaves it out.
+    internal static bool Evaluable(Run run, Result r) => r.Arm == "treatment" && r.Events.Any(e => e.Rule != 0)
+        && (r.Issues is ["unhandled"] && run.ApiVersion == Experiment.V3
+            ? r.Events.Where(e => e.Kind == "inject" && e.Exposure is null or "applied").Select(e => e.Rule).Distinct()
+                .Count() == run.Design.GetProperty("faults").GetArrayLength()
+            : r.Outcome is "Passed" or "Failed" && r.Issues.All(i => i.StartsWith("check-", StringComparison.Ordinal)));
 
     internal static double[] Wilson(int failures, int n)
     {
@@ -372,7 +377,7 @@ public sealed record Paired(
             int seed = Pool.Seed(run);
             // The k-th run with a seed pairs with the k-th run with it on the other side.
             int k = seen[seed] = seen.GetValueOrDefault(seed, -1) + 1;
-            foreach (var row in run.Results.Where(Statistics.Evaluable)) table[(seed, k, row.Trial)] = row.Outcome == "Failed";
+            foreach (var row in run.Results.Where(r => Statistics.Evaluable(run, r))) table[(seed, k, row.Trial)] = row.Outcome == "Failed";
         }
         return table;
     }

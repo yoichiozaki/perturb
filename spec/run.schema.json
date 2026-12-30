@@ -56,8 +56,8 @@
       "properties":{
         "bound":{"type":["integer","null"],"minimum":10,"maximum":9999},
         "confidence":{"type":["integer","null"],"minimum":5000,"maximum":9999},
-        "evaluated":{"type":"integer","minimum":0,"maximum":100},
-        "failed":{"type":"integer","minimum":0,"maximum":100},
+        "evaluated":{"type":"integer","minimum":0,"maximum":100,"description":"The evaluable treatments, as in stats.json: Passed or Failed with injection evidence and only check-N issues, and those that ended on an unhandled fault after every rule applied (ADR 0060)."},
+        "failed":{"type":"integer","minimum":0,"maximum":100,"description":"The evaluable treatments that failed, an unhandled fault included."},
         "required":{"type":["integer","null"],"minimum":1},
         "verdict":{"enum":["passed","violation","incomplete"]},
         "reason":{"enum":[null,"failure","attrition","no_tolerance","too_few"],"description":"Why it did not pass, in precedence order: a failure, then attrition, then no tolerance, then too few evaluable treatments."}

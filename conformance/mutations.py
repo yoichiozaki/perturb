@@ -1621,6 +1621,40 @@ def check():
             'if len(data) > V1_RECORD_LIMIT and document.get("apiVersion") != V3:',
             'if len(data) > RECORD_LIMIT and document.get("apiVersion") != V3:',
         ),
+        # A v3alpha1 treatment that ended on an unhandled fault after every rule
+        # applied is evaluated and failed; v1 leaves it out (#79).
+        (
+            "engine.py",
+            "return len(applied) == len(run.design.faults)",
+            "return False",
+        ),
+        (
+            "engine.py",
+            "return len(applied) == len(run.design.faults)",
+            "return True",
+        ),
+        (
+            "engine.py",
+            'if row.issues == ("unhandled",) and run.api_version == V3:',
+            'if row.issues == ("unhandled",):',
+        ),
+        (
+            "engine.py",
+            "rows = [row for row in self.results if _evaluable(row, self)]",
+            "rows = [row for row in self.results if _evaluable(row, self)"
+            ' and row.issues != ("unhandled",)]',
+        ),
+        (
+            "reporting.py",
+            "complete = [r for run in runs for r in run.results if _evaluable(r, run)]",
+            "complete = [r for run in runs for r in run.results if _evaluable(r, run)"
+            ' and r.issues != ("unhandled",)]',
+        ),
+        (
+            "reporting.py",
+            "                if _evaluable(row, run):",
+            '                if _evaluable(row, run) and row.issues != ("unhandled",):',
+        ),
         (
             "adapters/pytest_plugin.py",
             '+ name.partition(\n        "["\n    )[0]',
@@ -4530,6 +4564,38 @@ def check_dotnet():
             "ExplorationReader.cs",
             "if (utf8.Length > ByteLimit) throw",
             "if (utf8.Length > Run.V1ByteLimit) throw",
+        ),
+        # A v3alpha1 treatment that ended on an unhandled fault after every rule applied is evaluated and failed; v1
+        # leaves it out (#79).
+        (
+            "Statistics.cs",
+            '.Count() == run.Design.GetProperty("faults").GetArrayLength()',
+            ".Count() < 0",
+        ),
+        (
+            "Statistics.cs",
+            '.Count() == run.Design.GetProperty("faults").GetArrayLength()',
+            ".Count() > 0",
+        ),
+        (
+            "Statistics.cs",
+            '&& (r.Issues is ["unhandled"] && run.ApiVersion == Experiment.V3',
+            '&& (r.Issues is ["unhandled"]',
+        ),
+        (
+            "Statistics.cs",
+            "run.Results.Where(r => Evaluable(run, r))",
+            'run.Results.Where(r => Evaluable(run, r) && r.Issues is not ["unhandled"])',
+        ),
+        (
+            "Statistics.cs",
+            "run.Results.Where(r => Statistics.Evaluable(run, r))",
+            'run.Results.Where(r => Statistics.Evaluable(run, r) && r.Issues is not ["unhandled"])',
+        ),
+        (
+            "Run.cs",
+            "Results.Where(r => Statistics.Evaluable(this, r))",
+            'Results.Where(r => Statistics.Evaluable(this, r) && r.Issues is not ["unhandled"])',
         ),
         *(dotnet for _, _, dotnet in SHARED),
     ]
@@ -7771,6 +7837,44 @@ TYPESCRIPT = [
         "reader.ts",
         'if (data.length > V1_RECORD_LIMIT && get(document, "apiVersion") !== V3) {',
         'if (data.length > RECORD_LIMIT && get(document, "apiVersion") !== V3) {',
+    ),
+    # A v3alpha1 treatment that ended on an unhandled fault after every rule
+    # applied is evaluated and failed; v1 leaves it out, and the HTML report
+    # rates what stats.json evaluates (#79).
+    (
+        "engine.ts",
+        "return applied.size === run.design.faults.length;",
+        "return applied.size < 0;",
+    ),
+    (
+        "engine.ts",
+        "return applied.size === run.design.faults.length;",
+        "return applied.size > 0;",
+    ),
+    (
+        "engine.ts",
+        'row.issues[0] === "unhandled" && run.apiVersion === V3) {',
+        'row.issues[0] === "unhandled") {',
+    ),
+    (
+        "engine.ts",
+        "this.results.filter((row) => evaluable(this, row));",
+        'this.results.filter((row) => evaluable(this, row) && row.issues[0] !== "unhandled");',
+    ),
+    (
+        "report.ts",
+        "run.results.filter((r) => evaluable(run, r))",
+        'run.results.filter((r) => evaluable(run, r) && r.issues[0] !== "unhandled")',
+    ),
+    (
+        "report.ts",
+        "if (evaluable(run, row)) table.set(",
+        'if (evaluable(run, row) && row.issues[0] !== "unhandled") table.set(',
+    ),
+    (
+        "../../python/perturb/report.html",
+        "return new Set(applied.map(event => event.rule)).size === run.design.faults.length;",
+        "return false;",
     ),
 ]
 

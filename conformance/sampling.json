@@ -84,5 +84,26 @@
   "comparisons": [
     {"name": "independent", "changes": {}, "method": "newcombe", "verdict": "no_detectable_change", "paired": "no_detectable_change"},
     {"name": "scripted", "changes": {"sampling": "scripted", "tolerance": null, "confidence": null}, "method": "exact", "verdict": "improved", "paired": "improved"}
-  ]
+  ],
+  "crashes": {
+    "description": "A treatment that ends on an unhandled fault after every rule applied is evaluated and failed in perturb.dev/v3alpha1 statistics, comparisons, pools and assurances; v1 leaves it out (#79, ADR 0060). The target is a probe each suite defines with the operations get (read) and put (call). Its scenario reads get and then calls put, catching a signal of either, and returns ok 1 in the control. In treatment trial i the read fails, and side[i - 1] says what the scenario does next: v calls put and returns ok 0, which violates the check; c lets the read's signal escape, so put is never called; p calls put and returns ok 1. Each case applies its changes to definition and runs the before and after sides; it states each side's [evaluated, failed] treatments, the comparison's method, verdict, paired verdict, pairs and warnings, and with assurance the after run's assurance, which a pool of that run states too.",
+    "definition": {
+      "apiVersion": "perturb.dev/v3alpha1",
+      "name": "crashes",
+      "target": "probe",
+      "hypothesis": "A treatment that crashes on the fault fails.",
+      "trials": 20,
+      "seed": 7,
+      "faults": [{"operation": "get", "kind": "fail"}],
+      "checks": [{"kind": "min", "metric": "ok", "limit": 1}]
+    },
+    "before": "vvvvvvvvvvvvvvvvvvvv",
+    "after": "ccccccccccccccccccpp",
+    "cases": [
+      {"name": "v3", "changes": {}, "before": [20, 20], "after": [20, 18], "method": "newcombe", "verdict": "no_detectable_change", "paired": "no_detectable_change", "pairs": 20, "warnings": []},
+      {"name": "v1", "changes": {"apiVersion": "perturb.dev/v1"}, "before": [20, 20], "after": [2, 0], "method": "exact", "verdict": "improved", "paired": "improved", "pairs": 2, "warnings": ["attrition"]},
+      {"name": "a rule the crash skipped", "changes": {"faults": [{"operation": "get", "kind": "fail"}, {"operation": "put", "kind": "fail"}]}, "before": [20, 20], "after": [2, 0], "method": "exact", "verdict": "improved", "paired": "improved", "pairs": 2, "warnings": ["attrition"]},
+      {"name": "declared tolerance", "changes": {"sampling": "independent", "tolerance": 1500}, "before": [20, 20], "after": [20, 18], "method": "newcombe", "verdict": "no_detectable_change", "paired": "no_detectable_change", "pairs": 20, "warnings": [], "assurance": {"bound": 1500, "confidence": 9500, "evaluated": 20, "failed": 18, "required": 19, "verdict": "violation", "reason": "failure"}}
+    ]
+  }
 }

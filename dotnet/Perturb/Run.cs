@@ -93,7 +93,7 @@ public sealed record Run(string ApiVersion, string Name, string Target, string V
         get
         {
             if (Sampling != "independent") return null;
-            var evaluated = Results.Where(Statistics.Evaluable).ToArray();
+            var evaluated = Results.Where(r => Statistics.Evaluable(this, r)).ToArray();
             return Perturb.Assurance.Evaluate(Tolerance, Confidence, Design.GetProperty("trials").GetInt32(),
                 evaluated.Length, evaluated.Count(r => r.Outcome == "Failed"), null, Arms);
         }

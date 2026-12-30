@@ -205,13 +205,23 @@ export interface Assurance {
   readonly reason: Reason | null;
 }
 
-export function evaluable(row: Trial): boolean {
-  return (
-    row.arm === "treatment" &&
-    (row.outcome === "Passed" || row.outcome === "Failed") &&
-    row.events.some((e) => e.rule !== 0) &&
-    row.issues.every((i) => i.startsWith("check-"))
-  );
+/**
+ * A treatment whose outcome the statistics count: Passed or Failed, with
+ * injection evidence and only check issues. In perturb.dev/v3alpha1 a
+ * treatment that ended on an unhandled fault after every rule applied counts
+ * too, as a failure (ADR 0060); v1 leaves it out.
+ */
+export function evaluable(run: Run, row: Trial): boolean {
+  if (row.arm !== "treatment" || !row.events.some((e) => e.rule !== 0)) return false;
+  if (row.issues.length === 1 && row.issues[0] === "unhandled" && run.apiVersion === V3) {
+    const applied = new Set(
+      row.events
+        .filter((e) => e.kind === "inject" && (e.exposure === null || e.exposure === "applied"))
+        .map((e) => e.rule),
+    );
+    return applied.size === run.design.faults.length;
+  }
+  return (row.outcome === "Passed" || row.outcome === "Failed") && row.issues.every((i) => i.startsWith("check-"));
 }
 
 /**
@@ -377,7 +387,7 @@ export class Run {
   get assurance(): Assurance | null {
     const plan = this.design;
     if (plan.sampling !== "independent") return null;
-    const rows = this.results.filter(evaluable);
+    const rows = this.results.filter((row) => evaluable(this, row));
     return assurance(
       plan.tolerance,
       plan.confidence,

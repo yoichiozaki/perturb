@@ -403,6 +403,13 @@ Every reader reads a `perturb.dev/v3alpha1` record or `explore.json` up to 128 M
 - **Search.** A `v3alpha1` search stops at 128 MiB instead of 96 MiB, so a search that ended with `omitted.size` may now record more candidates.
 - **API.** `RECORD_LIMIT` (Python `perturb.reporting` and `perturb.exploration`, TypeScript) and C#'s `Run.ByteLimit` and `Exploration.ByteLimit` grow from 100,663,296 to 134,217,728. Python adds `perturb.reporting.V1_RECORD_LIMIT`, C# `Run.V1ByteLimit` and TypeScript `V1_RECORD_LIMIT`, each 100,663,296. A compiled C# caller keeps the constant it was compiled with until it is rebuilt.
 
+### A crash on the fault is a failure in v3 statistics (unreleased)
+
+In `perturb.dev/v3alpha1` a treatment that ended on an unhandled fault after every rule of the design applied is evaluated and failed ([ADR 0060](adr/0060-crashes-count-in-v3-statistics.md), [#79](https://github.com/yoichiozaki/perturb/issues/79)). `v1` and `v1alpha1` records keep their numbers, and no record format or public API changes.
+
+- **Numbers.** For `v3alpha1` runs whose treatments crash, `stats.json` reports more `evaluated` and `failed` treatments and fewer `excluded` ones, `comparison.json` and its `paired` section count those treatments on both sides, so an improvement that only lost them to crashes is no longer `improved` and `attrition` no longer warns of them, and the `assurance` of a run or a pool counts them as failures. The HTML report's rate follows.
+- **Readers.** A `v3alpha1` record that declares independent sampling, holds such a treatment and was written before this change states a different `assurance`, so a reader now refuses it. Run the definition again.
+
 ## Migrating from 0.1.0
 
 1. Old definitions run unchanged. A `v1alpha1` definition executes under v1 with the default 300,000 ms deadline and produces a v1 record. `perturb validate` marks it as legacy.
