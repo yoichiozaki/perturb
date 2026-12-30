@@ -422,8 +422,9 @@ public sealed record Run(string ApiVersion, string Name, string Target, string V
 
     /// <summary>
     /// Replays a v3alpha1 trace, where every injection and commit names its call. Returns whether the arm injected and
-    /// whether a selected injection is still owed at the end. A call runs alone until it defers or ends, so its
-    /// injections follow it before any other call or commit; a deferred call can commit later, after calls it let pass.
+    /// whether a selected injection is still owed at the end. A call runs alone until it defers, sleeps or ends, so its
+    /// injections follow it before any other call or commit; a deferred call can commit later, after calls it let pass,
+    /// and so can a call that a delay put to sleep in a gather, once the clock reached its wake-up (ADR 0065).
     /// A fact that names a call must be anchored while that call could still run (#78). The request of a call that a
     /// late injection ended completes once, as that call, right before the call that makes it due or when the host
     /// settles (ADR 0064).
@@ -469,6 +470,11 @@ public sealed record Run(string ApiVersion, string Name, string Target, string V
         // it.
         long? floor = null;
         bool still = false, strike = false;
+        // Delays at calls of a gather member (ADR 0065): the call sleeps on the clock while the other members run, so
+        // it holds no gate until it wakes. Each such call, until its next own event, with the time it wakes and the
+        // injections it still owes; and whether one would wake past the clock's limit.
+        var parked = new Dictionary<int, (long Wake, List<int> Owes)>();
+        bool beyond = false;
         // Late requests (ADR 0064): each call a late injection ended and whose request is still held, in admission
         // order, with its rule index, the later calls it still waits for or the time it is due; the exposure of each
         // late injection; the calls whose request completed; the call whose completion runs, from the seq of its
@@ -606,6 +612,18 @@ public sealed record Run(string ApiVersion, string Name, string Target, string V
                 queue = new(schedule.Marked(e.Name));
                 continue;
             }
+            if (owed == null && parked.Remove(own, out var sleep))
+            {
+                // A sleeping call resumes when the clock reaches its wake-up, with the injections it still owes.
+                if ((e.Time ?? 0) < sleep.Wake) throw new FormatException("A delay advances virtual time by its duration.");
+                if (pending.Count != 0 || (sleep.Owes.Count != 0 && e.Kind != "inject"))
+                    throw new FormatException("Selected injection missing after its call.");
+                if (e.Kind == "inject")
+                {
+                    current = own;
+                    pending = new(sleep.Owes);
+                }
+            }
             if (e.Kind != "inject" && pending.Count != 0) throw new FormatException("Selected injection missing after its call.");
             if (e.Kind == "complete")
             {
@@ -716,7 +734,18 @@ public sealed record Run(string ApiVersion, string Name, string Target, string V
                     lates[source] = e.Exposure!;
                 }
                 if (rule.Kind == "outage") queue = new(schedule.Struck(index));
-                if (timed && rule.Kind == "delay")
+                if (timed && rule.Kind == "delay" && calls[source].Event.Gather == true)
+                {
+                    // The call sleeps while the other members run, and the clock passes the releases on the way when it
+                    // advances.
+                    long wake = (long)schedule.Clock + rule.Ms!.Value;
+                    parked[source] = (wake, [.. pending]);
+                    beyond |= wake > Experiment.ClockLimit;
+                    pending.Clear();
+                    deferred.Add(source);
+                    if (current == source) current = 0;
+                }
+                else if (timed && rule.Kind == "delay")
                 {
                     // The delay advanced the clock at once, recording the releases it passed at their own times.
                     int start = schedule.Clock;
@@ -763,7 +792,10 @@ public sealed record Run(string ApiVersion, string Name, string Target, string V
         // A delay past the clock's limit stops the arm at once.
         if (floor > Experiment.ClockLimit && row.Issues is not ["aborted"])
             throw new FormatException("A delay past the clock's limit ends its arm as Aborted at the delay.");
-        return (injected, pending.Count != 0 || owed != null || queue.Count != 0 || before != 0);
+        if (beyond && row.Issues is not ["aborted"])
+            throw new FormatException("A delay past the clock's limit ends its arm as Aborted at the delay.");
+        bool owing = parked.Values.Any(p => p.Owes.Count != 0);
+        return (injected, owing || pending.Count != 0 || owed != null || queue.Count != 0 || before != 0);
     }
 
     /// <summary>Replays a v1 or v1alpha1 trace; returns what <see cref="Attempts"/> returns.</summary>

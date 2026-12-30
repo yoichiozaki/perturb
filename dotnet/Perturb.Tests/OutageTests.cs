@@ -331,8 +331,9 @@ public sealed class OutageTests
         Assert.Equal(1200, treatment.Events[release.Seq].Time);
     }
 
+    // A gather member's wait is allowed with domains (ADR 0065, ConcurrentTests).
     public static TheoryData<string> Defects() =>
-        ["member", "child", "beside-child", "too-long", "backwards"];
+        ["child", "beside-child", "too-long", "backwards"];
 
     [Theory]
     [MemberData(nameof(Defects))]
@@ -342,9 +343,6 @@ public sealed class OutageTests
         {
             switch (name)
             {
-                case "member":
-                    await t.GatherAsync(_ => t.Clock.SleepAsync(1));
-                    break;
                 case "child":
                     await t.Fork(_ => t.Clock.SleepAsync(1));
                     break;

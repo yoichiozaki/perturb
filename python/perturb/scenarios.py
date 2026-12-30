@@ -681,9 +681,67 @@ async def late_refund(s: Session, *, fixed: bool) -> dict[str, int]:
     return {"refunds": list(ledger.values()).count(order)}
 
 
+async def lease(s: Session, *, fixed: bool) -> dict[str, int]:
+    """Two workers share the lease on a refund job (ADR 0065).
+
+    Each worker takes the lease, reads whether the refund was posted and posts
+    it if not. Worker 1 starts at once; worker 2 waits 12,000 ms on the arm's
+    clock, as a standby does, and takes over if the lease has expired. A lease
+    lasts 10,000 ms, and each grant carries a fencing token one higher than
+    the last. The broken ledger posts every refund it receives; the fixed
+    ledger refuses a refund whose token is not the current lease's. The
+    ledger reports each refund it posts as a fact with the token as its
+    value."""
+    term = 10_000
+    holder, until, current = "", 0, 0
+    refunds: list[int] = []
+
+    async def worker(name: str, wait: int) -> None:
+        if wait:
+            await s.clock.sleep(wait)
+
+        async def grant() -> Receipt[int]:
+            nonlocal holder, until, current
+            now = s.clock.now
+            if holder not in ("", name) and until > now:
+                return Receipt(0, False)
+            holder, until, current = name, now + term, current + 1
+            return Receipt(current, True)
+
+        async def status() -> str:
+            return "refunded" if refunds else "missing"
+
+        async def post() -> Receipt[bool]:
+            if fixed and token != current:
+                return Receipt(False, False)
+            refunds.append(token)
+            s.observe(Fact("refund", subject=1, value=token))
+            return Receipt(True, True)
+
+        token = await s.write("acquire", grant, agent=name)
+        if not token:
+            s.mark("standby", agent=name)
+            return
+        if await s.read("status", status, agent=name) != "missing":
+            s.mark("done", agent=name)
+            return
+        posted = await s.write("issue_refund", post, agent=name)
+        s.mark("refunded" if posted else "fenced", agent=name)
+
+    await s.gather(
+        lambda: worker("worker-1", 0),
+        lambda: worker("worker-2", 12_000),
+    )
+    return {"refunds": len(refunds)}
+
+
 _TARGETS: dict[str, tuple[Workload, dict[str, Capability]]] = {
     "refund": (refund, {"lookup": "read", "status": "read", "issue_refund": "write"}),
     "late-refund": (late_refund, {"status": "read", "issue_refund": "write"}),
+    "lease": (
+        lease,
+        {"acquire": "write", "status": "read", "issue_refund": "write"},
+    ),
     "rag": (rag, {"search": "read", "reason": "call"}),
     "grounded-policy": (grounded_policy, {"search": "read"}),
     "finance": (finance, {"refresh": "read", "transfer": "write", "status": "read"}),

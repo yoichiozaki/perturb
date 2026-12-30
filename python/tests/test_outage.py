@@ -453,14 +453,6 @@ def test_waits_release_timed_outages_on_the_way():
     assert treatment.events[release.seq].time == 1200
 
 
-async def _member_waits(s: Session) -> dict[str, int]:
-    async def member() -> None:
-        await s.clock.sleep(1)
-
-    await s.gather(member)
-    return {}
-
-
 async def _child_waits(s: Session) -> dict[str, int]:
     async def child() -> None:
         await s.clock.sleep(1)
@@ -496,8 +488,8 @@ async def _waits_true(s: Session) -> dict[str, int]:
 
 @pytest.mark.parametrize(
     "workload",
+    # A gather member's wait is allowed with domains (ADR 0065, test_concurrent).
     [
-        _member_waits,
         _child_waits,
         _waits_beside_child,
         _waits_too_long,

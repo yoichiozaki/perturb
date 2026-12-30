@@ -1984,7 +1984,10 @@ def verify_outage():
     vectors = json.loads(Path("conformance/outage.json").read_bytes())
     base = json.loads(Path(vectors["base"]).read_bytes())
     exits = {v: k for k, v in VERDICT.items()}
+    # The lease definitions are the exit test of #81 (verify_concurrent).
     for path in sorted(Path("experiments/domains").glob("*.json")):
+        if path.stem.startswith("lease"):
+            continue
         Draft202012Validator(PLAN).validate(json.loads(path.read_bytes()))
         legacy = "v1" in path.stem
         for variant in ("broken", "fixed"):
@@ -2345,6 +2348,97 @@ def verify_late():
         "fail the agent that refunds with a new key (two refunds) and pass the one "
         "that sends the order as its key, pass both when the reply is lost instead, "
         "refuse 3 forgeries and find the late request by search"
+    )
+
+
+def verify_concurrent():
+    """The exit test of #81. Two workers in one gather share a lease on a
+    refund: worker 1's refund stalls 15,000 virtual ms past its 10,000 ms
+    lease while worker 2 sleeps 12,000 ms, takes over and refunds. All three
+    CLIs print the same dry run, write the same record with the same times and
+    replay it alike. The ledger that ignores the fencing token posts the stale
+    refund too (exit 1), the one that checks it passes, a 5,000 ms stall
+    passes both, and without domains the standby's wait is a host defect
+    (exit 3). Each refuses a record in which the stalled call commits before
+    its wake-up, its call is not a gather member's, or its delay is dropped."""
+    folder = Path("experiments/domains")
+    records = {}
+    with TemporaryDirectory() as directory:
+        work = Path(directory)
+        untimed = json.loads((folder / "lease-expiry.json").read_bytes())
+        del untimed["domains"]
+        untimed["name"] = "lease-untimed"
+        (work / "lease-untimed.json").write_text(json.dumps(untimed), encoding="utf-8")
+        for path, variant, expected in (
+            (folder / "lease-expiry.json", "broken", 1),
+            (folder / "lease-expiry.json", "fixed", 0),
+            (folder / "lease-short.json", "broken", 0),
+            (folder / "lease-short.json", "fixed", 0),
+            (work / "lease-untimed.json", "fixed", 3),
+        ):
+            Draft202012Validator(PLAN).validate(json.loads(path.read_bytes()))
+            dry = [invoke(cli, "run", path, "--dry-run") for _, cli in THREE]
+            assert dry[0] == dry[1] == dry[2], dry
+            rows = compare(path, variant, expected, THREE)
+            treatment = rows[-1]
+            if expected == 3:
+                assert treatment["outcome"] == "Infrastructure Error", treatment
+                continue
+            commits = [
+                (e["agent"], e["time"])
+                for e in treatment["events"]
+                if e["kind"] == "commit" and e["name"] == "issue_refund"
+            ]
+            if path.stem == "lease-expiry":
+                # The fixed ledger refuses the stale refund, so it commits
+                # nothing.
+                stale = [("worker-1", 15000)] if expected else []
+                assert commits == [("worker-2", 12000), *stale], commits
+                assert treatment["metrics"]["refunds"] == 1 + expected, treatment
+            else:
+                assert commits == [("worker-1", 5000)], commits
+            record = OUT / "python" / path.stem / variant / "run.json"
+            records[(path.stem, variant)] = json.loads(record.read_bytes())
+            replays = [
+                invoke(cli, "replay", record, expected=expected) for _, cli in THREE
+            ]
+            assert replays[0] == replays[1] == replays[2], (path.stem, variant)
+        broken = records[("lease-expiry", "broken")]
+        events = broken["results"][1]["events"]
+        delay = next(i for i, e in enumerate(events) if e["kind"] == "inject")
+        stalled = events[delay]["call"]
+        late = next(
+            i
+            for i, e in enumerate(events)
+            if e["kind"] == "commit" and e["call"] == stalled
+        )
+        # Without its delay, the stalled call holds the lock while worker 2
+        # runs, and the clock moves while it does.
+        row = deepcopy(broken["results"][1])
+        del row["events"][delay]
+        for n, event in enumerate(row["events"], 1):
+            event["seq"] = n
+            if event.get("call", 0) > delay + 1:
+                event["call"] -= 1
+        for fact in row["facts"]:
+            for key in ("anchor", "call"):
+                if fact[key] > delay + 1:
+                    fact[key] -= 1
+        for edits in (
+            [{"path": ["results", 1, "events", late, "time"], "value": 14000}],
+            [{"path": ["results", 1, "events", stalled - 1, "gather"], "remove": True}],
+            [{"path": ["results", 1], "value": row}],
+        ):
+            forged = work / "lease-forged.json"
+            forged.write_text(json.dumps(_edited(broken, edits)), encoding="utf-8")
+            for _, cli in THREE:
+                invoke(cli, "replay", forged, expected=2)
+    print(
+        "Virtual time for gather members: all three CLIs let the standby take "
+        "the lease at 12000 while the stalled refund sleeps until 15000, fail the "
+        "ledger that posts the stale refund and pass the one that checks the "
+        "fencing token, pass both with a 5000 ms stall, refuse the standby's wait "
+        "without domains and refuse 3 forgeries"
     )
 
 
@@ -2804,6 +2898,7 @@ def main():
     verify_budgets()
     verify_reconciled()
     verify_late()
+    verify_concurrent()
     verify_domain_order()
     verify_output_claims()
     verify_manifest()

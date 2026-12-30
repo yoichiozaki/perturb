@@ -176,6 +176,7 @@ ORACLE = "|".join(
         "ExperimentCreateTests",
         "AttemptTests",
         "LateTests",
+        "ConcurrentTests",
         "PhaseTests",
         "PortTests",
         "BoundaryTests",
@@ -810,10 +811,14 @@ def check():
         ),
         (
             "engine.py",
-            "if not self._executing.get() and (\n            self._member.get() is not None\n            or self._forked.get()\n            or any(not t.done() for t in (*self._children, *self._members))",
-            "if not self._executing.get() and (\n            self._member.get() is not None\n            or self._forked.get()\n            or False",
+            "spawned = self._forked.get() or any(not t.done() for t in self._children)",
+            "spawned = self._forked.get()",
         ),
-        ("engine.py", "if target > CLOCK_LIMIT:", "if target < 0:"),
+        (
+            "engine.py",
+            "        if target > CLOCK_LIMIT:\n            self.stop()\n        if any(",
+            "        if target < 0:\n            self.stop()\n        if any(",
+        ),
         ("engine.py", "not 0 <= ms <= CLOCK_LIMIT", "not -1 <= ms <= CLOCK_LIMIT"),
         (
             "engine.py",
@@ -1760,8 +1765,8 @@ def check():
         ),
         (
             "reporting.py",
-            'floor > CLOCK_LIMIT and row.issues != ("aborted",):',
-            "False:",
+            '    if ((floor is not None and floor > CLOCK_LIMIT) or beyond) and row.issues != (\n        "aborted",\n    ):',
+            "    if False:",
         ),
         (
             "reporting.py",
@@ -2166,6 +2171,130 @@ def check():
             'resolved = state == "paid" or await issue()',
             'resolved = state == "paid"',
         ),
+        # Virtual time for gather members (#81): members sleep on the arm's
+        # clock until every member waits, the earliest wake-up goes first, a
+        # delay at a concurrent call sleeps without the lock, and readers hold
+        # a sleeping call to its wake-up and the injections it owes.
+        (
+            "engine.py",
+            "member = min(awake, key=self._sleeping.__getitem__)",
+            "member = max(awake, key=self._sleeping.__getitem__)",
+        ),
+        (
+            "engine.py",
+            "        self._order += 1\n        return target, self._order",
+            "        self._order += 1\n        return target, -self._order",
+        ),
+        (
+            "engine.py",
+            "elif awake := [m for m in self._sleeping if not self._turns[m].done()]:",
+            "elif awake := list(self._sleeping):",
+        ),
+        (
+            "engine.py",
+            "            wake, _ = self._sleeping.pop(member)\n            self._advance(wake)\n",
+            "            wake, _ = self._sleeping.pop(member)\n",
+        ),
+        (
+            "engine.py",
+            "(w := g.earliest()) is not None and w < target for g in self._groups",
+            "(w := g.earliest()) is not None and w < 0 for g in self._groups",
+        ),
+        (
+            "engine.py",
+            "        target = self._schedule.clock + ms\n        if target > CLOCK_LIMIT:\n            self.stop()\n        self._order += 1",
+            "        target = self._schedule.clock + ms\n        self._order += 1",
+        ),
+        (
+            "engine.py",
+            "        if self._waits > WAIT_LIMIT:",
+            "        if self._waits > WAIT_LIMIT + 1:",
+        ),
+        (
+            "engine.py",
+            "if member is not None and self._plan.timed and not spawned:",
+            "if member is not None and not spawned:",
+        ),
+        (
+            "engine.py",
+            "if member is not None and self._plan.timed and not spawned:",
+            "if member is not None and self._plan.timed:",
+        ),
+        (
+            "engine.py",
+            "                or spawned\n                or any(not t.done() for t in self._members)",
+            "                or spawned",
+        ),
+        (
+            "engine.py",
+            "if self._plan.timed and facts.concurrent and member:",
+            "if False and member:",
+        ),
+        (
+            "engine.py",
+            "        wake = self._wakeup(ms)\n        self._lock.release()",
+            "        wake = self._wakeup(0)\n        self._lock.release()",
+        ),
+        (
+            "engine.py",
+            "        return min((w for w, _ in self._sleeping.values()), default=None)",
+            "        return None",
+        ),
+        (
+            "engine.py",
+            "return min((w for w, _ in self._sleeping.values()), default=None)",
+            "return max((w for w, _ in self._sleeping.values()), default=None)",
+        ),
+        (
+            "reporting.py",
+            "            if (event.time or 0) < wake:\n",
+            "            if False:\n",
+        ),
+        (
+            "reporting.py",
+            '            if pending or (owes and event.kind != "inject"):',
+            "            if pending:",
+        ),
+        (
+            "reporting.py",
+            "                current, pending = own, owes",
+            "                current, pending = own, []",
+        ),
+        (
+            "reporting.py",
+            'if timed and fault.kind == "delay" and source.gather:',
+            'if timed and fault.kind == "delay":',
+        ),
+        (
+            "reporting.py",
+            "                pending.clear()\n                deferred.add(source.seq)\n",
+            "                pending.clear()\n",
+        ),
+        (
+            "reporting.py",
+            "                parked[source.seq] = (wake, pending[:])\n",
+            "                parked[source.seq] = (wake, [])\n",
+        ),
+        (
+            "reporting.py",
+            "if ((floor is not None and floor > CLOCK_LIMIT) or beyond) and",
+            "if (floor is not None and floor > CLOCK_LIMIT) and",
+        ),
+        (
+            "reporting.py",
+            "        bool(pending) or owed is not None or bool(queue) or bool(before) or owing\n",
+            "        bool(pending) or owed is not None or bool(queue) or bool(before)\n",
+        ),
+        (
+            "scenarios.py",
+            "            if fixed and token != current:",
+            "            if fixed and token < 0:",
+        ),
+        (
+            "scenarios.py",
+            '            if holder not in ("", name) and until > now:',
+            '            if holder not in ("", name) and until > now - 5000:',
+        ),
         *(python for _, python, _ in SHARED),
     ]
     tests = [
@@ -2201,6 +2330,7 @@ def check():
             "budgets",
             "reconciled",
             "late",
+            "concurrent",
         )
     ]
 
@@ -5847,6 +5977,95 @@ def check_dotnet():
             'resolved = state == "paid" || await Issue();',
             'resolved = state == "paid";',
         ),
+        # Virtual time for gather members (#81): see the Python controls.
+        (
+            "Trial.cs",
+            "&& (earliest < 0 || at.CompareTo(sleeping[earliest]) < 0))",
+            "&& (earliest < 0 || at.Order < sleeping[earliest].Order))",
+        ),
+        (
+            "Trial.cs",
+            "&& (earliest < 0 || at.CompareTo(sleeping[earliest]) < 0))",
+            "&& (earliest < 0 || (at.Time, -at.Order).CompareTo((sleeping[earliest].Time, -sleeping[earliest].Order)) < 0))",
+        ),
+        (
+            "Trial.cs",
+            "int member = Array.IndexOf(state, State.Waiting);\n        if (member < 0) member = Woken();",
+            "int member = Woken();\n        if (member < 0) member = Array.IndexOf(state, State.Waiting);",
+        ),
+        (
+            "Trial.cs",
+            "lock (sync) return sleeping.Count == 0 ? null : sleeping.Values.Min(s => s.Time);",
+            "lock (sync) return sleeping.Count == 0 ? null : sleeping.Values.Max(s => s.Time);",
+        ),
+        (
+            "Trial.cs",
+            "if (groups.Any(g => g.Earliest() is int wakeup && wakeup < target))",
+            "if (groups.Any(g => g.Earliest() is int wakeup && wakeup < 0))",
+        ),
+        (
+            "Trial.cs",
+            "if (wakeup > Experiment.ClockLimit) Stop();",
+            "if (wakeup < 0) Stop();",
+        ),
+        ("Trial.cs", "if (++waits > WaitLimit) Stop();", "if (++waits < 0) Stop();"),
+        (
+            "Trial.cs",
+            "member.Value is { } sleeper && experiment.Timed && !spawned)",
+            "member.Value is { } sleeper && !spawned)",
+        ),
+        (
+            "Trial.cs",
+            "member.Value is { } sleeper && experiment.Timed && !spawned)",
+            "member.Value is { } sleeper && experiment.Timed)",
+        ),
+        (
+            "Trial.cs",
+            'var sleeper = fault.Kind == "delay" && experiment.Timed && call.Concurrent ? membership : null;',
+            'var sleeper = fault.Kind == "delay" && experiment.Timed && !call.Concurrent ? membership : null;',
+        ),
+        (
+            "Trial.cs",
+            "await sleeper.Group.WaitAsync(sleeper.Index, Group.State.Sleeping, effective, wakeup).ConfigureAwait(false);\n                await gate.WaitAsync(effective).ConfigureAwait(false);",
+            "await sleeper.Group.WaitAsync(sleeper.Index, Group.State.Sleeping, effective, wakeup).ConfigureAwait(false);",
+        ),
+        (
+            "Run.cs",
+            'if (timed && rule.Kind == "delay" && calls[source].Event.Gather == true)',
+            'if (timed && rule.Kind == "delay" && calls[source].Event.Gather == false)',
+        ),
+        (
+            "Run.cs",
+            "if ((e.Time ?? 0) < sleep.Wake) throw",
+            "if ((e.Time ?? 0) < 0) throw",
+        ),
+        (
+            "Run.cs",
+            'if (pending.Count != 0 || (sleep.Owes.Count != 0 && e.Kind != "inject"))',
+            "if (pending.Count != 0)",
+        ),
+        ("Run.cs", "pending = new(sleep.Owes);", "pending = new();"),
+        ("Run.cs", "beyond |= wake > Experiment.ClockLimit;", "beyond |= wake < 0;"),
+        (
+            "Run.cs",
+            "pending.Clear();\n                    deferred.Add(source);\n                    if (current == source) current = 0;",
+            "pending.Clear();\n                    if (current == source) current = 0;",
+        ),
+        (
+            "Run.cs",
+            "parked[source] = (wake, [.. pending]);\n                    beyond |= wake > Experiment.ClockLimit;\n                    pending.Clear();",
+            "parked[source] = (wake, [.. pending]);\n                    beyond |= wake > Experiment.ClockLimit;",
+        ),
+        (
+            "Run.cs",
+            "bool owing = parked.Values.Any(p => p.Owes.Count != 0);",
+            "bool owing = false;",
+        ),
+        (
+            "Additional.cs",
+            "if (fenced && token != current) return",
+            "if (fenced && token < 0) return",
+        ),
         *(dotnet for _, _, dotnet in SHARED),
     ]
 
@@ -5863,69 +6082,19 @@ def check_dotnet():
                 root / "dotnet",
                 ignore=shutil.ignore_patterns("bin", "obj", "TestResults"),
             )
+            # Every vector and definition, as the TypeScript check copies them:
+            # a list of files missed the ones a new test class reads.
+            for folder in ("conformance", "experiments"):
+                shutil.copytree(
+                    ROOT / folder,
+                    root / folder,
+                    ignore=shutil.ignore_patterns("__pycache__"),
+                )
             for resource in (
-                *(
-                    path.relative_to(ROOT).as_posix()
-                    for path in sorted((ROOT / "conformance/scripts").glob("*.json"))
-                ),
-                "conformance/oracle.json",
-                "conformance/refund.golden.json",
-                "conformance/a2a-wire.json",
-                "conformance/mcp-wire.json",
-                "conformance/escapes.json",
-                "conformance/latched.json",
-                "conformance/cancellation.json",
-                "conformance/claims.json",
-                "conformance/arguments.json",
-                "conformance/host.json",
-                "conformance/rule-ids.json",
-                "experiments/refund.json",
-                "experiments/explore/refund.json",
-                "experiments/semantic/refund.json",
                 "python/perturb/report.html",
                 "python/perturb/explore.html",
                 "python/perturb/changes.html",
                 "python/perturb/semantic.html",
-                "conformance/semantic-authority.json",
-                "conformance/semantic-policy.json",
-                "conformance/semantic-search-budgets.json",
-                "conformance/attempts.json",
-                "conformance/fault-pairs.json",
-                "conformance/phases.json",
-                "conformance/boundary.json",
-                "conformance/facts.json",
-                "conformance/sim-ledger.json",
-                "conformance/registered.json",
-                "conformance/manifest.json",
-                "conformance/markers.json",
-                "conformance/goals.json",
-                "conformance/sampling.json",
-                "conformance/outage.json",
-                "experiments/domains/reconcile.json",
-                "experiments/domains/reconcile-v1.json",
-                "conformance/assurance.json",
-                "conformance/profiles.json",
-                "conformance/semantic-refund.json",
-                "experiments/profiles/refund-stale.json",
-                "experiments/outage/outage.json",
-                "experiments/stock/hold.json",
-                "experiments/stock/hold-v1.json",
-                "experiments/attempts/inflight.json",
-                "experiments/attempts/inflight-v1.json",
-                "experiments/attempts/inflight-late.json",
-                "experiments/attempts/inflight-missing.json",
-                "experiments/attempts/inflight-retry.json",
-                "experiments/attempts/inflight-retry-v1.json",
-                "experiments/explore/refund-gate.json",
-                "experiments/explore/grounded-archived.json",
-                "experiments/compare/canary.json",
-                "experiments/compare/canary-rollout.json",
-                "conformance/budgets.json",
-                "experiments/budget/search-down.json",
-                "experiments/budget/search-down-v1.json",
-                "conformance/reconciled.json",
-                "experiments/attempts/other-tool.json",
-                "experiments/attempts/other-tool-v1.json",
             ):
                 (root / resource).parent.mkdir(parents=True, exist_ok=True)
                 shutil.copyfile(ROOT / resource, root / resource)
@@ -6203,8 +6372,8 @@ TYPESCRIPT = [
     ),
     (
         "engine.ts",
-        "[...this.children, ...this.members].some((t) => !t.settled))",
-        "[...this.children, ...this.members].some((t) => !t.settled && false))",
+        "|| spawned || this.members.some((t) => !t.settled)) {",
+        "|| spawned || this.members.some((t) => !t.settled && false)) {",
     ),
     (
         "engine.ts",
@@ -6218,8 +6387,8 @@ TYPESCRIPT = [
     ),
     (
         "engine.ts",
-        "if (target > CLOCK_LIMIT) this.stop();",
-        "if (target > CLOCK_LIMIT && false) this.stop();",
+        "if (target > CLOCK_LIMIT) this.stop();\n    if (\n",
+        "if (target > CLOCK_LIMIT && false) this.stop();\n    if (\n",
     ),
     ("engine.ts", "!Number.isInteger(ms) || ", ""),
     (
@@ -6239,8 +6408,8 @@ TYPESCRIPT = [
     ),
     (
         "reader.ts",
-        "owed !== null || queue.length > 0 || before > 0]",
-        "owed !== null]",
+        "owed !== null || queue.length > 0 || before > 0 || owing]",
+        "owed !== null || owing]",
     ),
     ("reader.ts", "floor = start + (fault.ms ?? 0);", "floor = start;"),
     (
@@ -9183,8 +9352,8 @@ TYPESCRIPT = [
     ),
     (
         "reader.ts",
-        "if (floor !== null && floor > CLOCK_LIMIT && !(",
-        "if (floor !== null && floor < 0 && !(",
+        "((floor !== null && floor > CLOCK_LIMIT) || beyond) &&",
+        "((floor !== null && floor < 0) || beyond) &&",
     ),
     (
         "reader.ts",
@@ -9587,6 +9756,120 @@ TYPESCRIPT = [
         'resolved = state === "paid" || (await issue());',
         'resolved = state === "paid";',
     ),
+    # Virtual time for gather members (#81): see the Python controls.
+    (
+        "engine.ts",
+        "return wake < first || (wake === first && order < before) ? m : best;",
+        "return wake > first || (wake === first && order < before) ? m : best;",
+    ),
+    (
+        "engine.ts",
+        "(wake === first && order < before)",
+        "(wake === first && order > before)",
+    ),
+    (
+        "engine.ts",
+        ".filter((m) => this.turns.get(m)?.settled === false)",
+        ".filter((m) => m >= 0)",
+    ),
+    ("engine.ts", "      this.advance(wake);\n", "      this.advance(0 * wake);\n"),
+    (
+        "engine.ts",
+        "return wake !== null && wake < target;",
+        "return wake !== null && wake < 0;",
+    ),
+    (
+        "engine.ts",
+        "if (first === null || wake < first) first = wake;",
+        "if (first === null || wake > first) first = wake;",
+    ),
+    (
+        "engine.ts",
+        "if (target > CLOCK_LIMIT) this.stop();\n    this.order += 1;",
+        "if (target > CLOCK_LIMIT && false) this.stop();\n    this.order += 1;",
+    ),
+    (
+        "engine.ts",
+        "if (this.waits > WAIT_LIMIT) this.stop();",
+        "if (this.waits > WAIT_LIMIT && false) this.stop();",
+    ),
+    (
+        "engine.ts",
+        "if (member !== null && this.plan.timed && !spawned) {",
+        "if (member !== null && !spawned) {",
+    ),
+    (
+        "engine.ts",
+        "const spawned = scope.forked || this.children.some((t) => !t.settled);",
+        "const spawned = scope.forked || this.children.some((t) => !t.settled && false);",
+    ),
+    (
+        "engine.ts",
+        "if (this.plan.timed && facts.concurrent && member !== null) {",
+        "if (this.plan.timed && !facts.concurrent && member !== null) {",
+    ),
+    (
+        "engine.ts",
+        "    this.lock.release();\n    held.value = false;\n    await member[0].wait(",
+        "    held.value = false;\n    await member[0].wait(",
+    ),
+    (
+        "engine.ts",
+        "s.reason instanceof ExperimentStopped && s.reason !== this.joined",
+        "s.reason instanceof ExperimentStopped",
+    ),
+    (
+        "reader.ts",
+        "parked.set(source.seq, [wake, [...pending]]);",
+        "parked.set(source.seq, [0, [...pending]]);",
+    ),
+    (
+        "reader.ts",
+        "if ((event.time ?? 0) < wake) refuse(",
+        "if ((event.time ?? 0) < 0 * wake) refuse(",
+    ),
+    (
+        "reader.ts",
+        '(owes.length > 0 && event.kind !== "inject")',
+        '(owes.length < 0 && event.kind !== "inject")',
+    ),
+    (
+        "reader.ts",
+        "        current = own;\n        pending = owes;",
+        "        current = own;\n        pending = [];",
+    ),
+    ("reader.ts", "        current = own;\n", ""),
+    (
+        "reader.ts",
+        "beyond = beyond || wake > CLOCK_LIMIT;",
+        "beyond = beyond || wake < 0;",
+    ),
+    (
+        "reader.ts",
+        "        pending = [];\n        deferred.add(source.seq);",
+        "        deferred.add(source.seq);",
+    ),
+    (
+        "reader.ts",
+        "        deferred.add(source.seq);\n        if (current === source.seq) current = 0;",
+        "        if (current === source.seq) current = 0;",
+    ),
+    (
+        "reader.ts",
+        'if (timed && fault.kind === "delay" && source.gather) {',
+        'if (timed && fault.kind === "delay" && source.seq > 0) {',
+    ),
+    ("reader.ts", "|| beyond) &&", "|| false) &&"),
+    (
+        "reader.ts",
+        ".some(([, owes]) => owes.length > 0);",
+        ".some(([, owes]) => owes.length < 0);",
+    ),
+    (
+        "targets.ts",
+        "if (fixed && token !== current) return new Receipt(false, false);",
+        "if (fixed && token !== current && false) return new Receipt(false, false);",
+    ),
 ]
 
 
@@ -9625,6 +9908,7 @@ def check_typescript():
             "budgets",
             "reconciled",
             "late",
+            "concurrent",
         ),
         "envelope.ts": ("envelope", "reconciled"),
         "exploration.ts": ("explore", "compare-search", "budgets", "late"),
@@ -9646,6 +9930,7 @@ def check_typescript():
             "budgets",
             "reconciled",
             "late",
+            "concurrent",
         ),
         "report.ts": (
             "statistics",
@@ -9661,7 +9946,7 @@ def check_typescript():
         "semantic_proposal.ts": ("profiles",),
         "semantics.ts": ("profiles", "facts"),
         "sim.ts": ("sim",),
-        "targets.ts": ("targets", "budgets", "reconciled", "late"),
+        "targets.ts": ("targets", "budgets", "reconciled", "late", "concurrent"),
         # The helpers the wire adapters share (ADR 0051).
         "wire.ts": ("mcp", "a2a", "fetch"),
     }

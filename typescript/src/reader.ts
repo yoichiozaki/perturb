@@ -166,12 +166,14 @@ function verify(row: Trial, plan: Experiment, legacy: boolean, control: readonly
 /**
  * Replay a v3alpha1 trace, where every injection and commit names its call.
  * Returns whether the arm injected and whether a selected injection is still
- * owed at the end. A call runs alone until it defers or ends, so its
+ * owed at the end. A call runs alone until it defers, sleeps or ends, so its
  * injections follow it before any other call or commit; a deferred call can
- * commit later, after calls it let pass. A fact that names a call must be
- * anchored while that call could still run (#78). The request of a call that
- * a late injection ended completes once, as that call, right before the call
- * that makes it due or when the host settles (ADR 0064).
+ * commit later, after calls it let pass, and so can a call that a delay put
+ * to sleep in a gather, once the clock reached its wake-up (ADR 0065). A fact
+ * that names a call must be anchored while that call could still run (#78).
+ * The request of a call that a late injection ended completes once, as that
+ * call, right before the call that makes it due or when the host settles (ADR
+ * 0064).
  */
 function attempts(row: Trial, plan: Experiment): [boolean, boolean] {
   const schedule = new Schedule(plan, row.trial, row.arm === "treatment");
@@ -223,6 +225,13 @@ function attempts(row: Trial, plan: Experiment): [boolean, boolean] {
   let floor: number | null = null;
   let still = false;
   let strike = false;
+  // Delays at calls of a gather member (ADR 0065): the call sleeps on the
+  // clock while the other members run, so it holds no lock until it wakes.
+  // Each such call, until its next own event, with the time it wakes and the
+  // injections it still owes; and whether one would wake past the clock's
+  // limit.
+  const parked = new Map<number, [number, number[]]>();
+  let beyond = false;
   // Late requests (ADR 0064): each call a late injection ended and whose
   // request is still held, in admission order, with its rule index, the later
   // calls it still waits for or the time it is due; the exposure of each late
@@ -369,6 +378,21 @@ function attempts(row: Trial, plan: Experiment): [boolean, boolean] {
       queue = schedule.marked(event.name);
       continue;
     }
+    const sleeper = parked.get(own);
+    if (sleeper !== undefined && owed === null) {
+      // A sleeping call resumes when the clock reaches its wake-up, with the
+      // injections it still owes (ADR 0065).
+      const [wake, owes] = sleeper;
+      parked.delete(own);
+      if ((event.time ?? 0) < wake) refuse("A delay advances virtual time by its duration");
+      if (pending.length > 0 || (owes.length > 0 && event.kind !== "inject")) {
+        refuse("Selected injection missing after its call");
+      }
+      if (event.kind === "inject") {
+        current = own;
+        pending = owes;
+      }
+    }
     if (event.kind !== "inject" && pending.length > 0) {
       refuse("Selected injection missing after its call");
     }
@@ -510,7 +534,16 @@ function attempts(row: Trial, plan: Experiment): [boolean, boolean] {
         lates.set(source.seq, event.exposure);
       }
       if (fault.kind === "outage") queue = schedule.struck(index);
-      if (timed && fault.kind === "delay") {
+      if (timed && fault.kind === "delay" && source.gather) {
+        // The call sleeps while the other members run, and the clock passes
+        // the releases on the way when it advances.
+        const wake = schedule.clock + (fault.ms ?? 0);
+        parked.set(source.seq, [wake, [...pending]]);
+        beyond = beyond || wake > CLOCK_LIMIT;
+        pending = [];
+        deferred.add(source.seq);
+        if (current === source.seq) current = 0;
+      } else if (timed && fault.kind === "delay") {
         // The delay advanced the clock at once, recording the releases it
         // passed at their own times.
         const start = schedule.clock;
@@ -562,10 +595,14 @@ function attempts(row: Trial, plan: Experiment): [boolean, boolean] {
     }
   }
   // A delay past the clock's limit stops the arm at once.
-  if (floor !== null && floor > CLOCK_LIMIT && !(row.issues.length === 1 && row.issues[0] === "aborted")) {
+  if (
+    ((floor !== null && floor > CLOCK_LIMIT) || beyond) &&
+    !(row.issues.length === 1 && row.issues[0] === "aborted")
+  ) {
     refuse("A delay past the clock's limit ends its arm as Aborted at the delay");
   }
-  return [injected, pending.length > 0 || owed !== null || queue.length > 0 || before > 0];
+  const owing = [...parked.values()].some(([, owes]) => owes.length > 0);
+  return [injected, pending.length > 0 || owed !== null || queue.length > 0 || before > 0 || owing];
 }
 
 /** Replay a v1 or v1alpha1 trace; returns what attempts returns. */

@@ -60,6 +60,9 @@ Reason = Literal[
 ]
 # Bounds what one arm adds to a record, so the largest record stays readable.
 MAX_METRICS = 256
+# Waits on an arm's clock beyond this stop the arm, so that a loop of waits
+# ends instead of spinning (ADR 0065).
+WAIT_LIMIT = 4096
 # The mark of an exception whose message the core wrote (ADR 0050). Exceptions
 # take no weak references, so the mark is an attribute that holds this object.
 _AUTHORED = object()
@@ -728,23 +731,37 @@ class _Group:
     """Turns for the members of one ``session.gather``.
 
     An operation of a member starts only when no member of the group is running
-    code: every member waits for an operation, is deferred or has finished. The
-    lowest-numbered waiting member goes first; when none waits, deferred members
-    resume in the order they were deferred. So the order of operations does not
-    depend on timing.
+    code: every member waits for an operation, is deferred, sleeps on the arm's
+    clock or has finished. The lowest-numbered waiting member goes first; when
+    none waits, the clock advances to the earliest wake-up, ties in the order
+    the waits began, and that member goes (ADR 0065); when none sleeps,
+    deferred members resume in the order they were deferred. So the order of
+    operations and the time of every event do not depend on timing.
     """
 
-    def __init__(self, size: int):
+    def __init__(self, size: int, advance: Callable[[int], None]):
         self.state = ["running"] * size
         self.busy = [False] * size
         self._turns: dict[int, asyncio.Future[None]] = {}
         self._deferred: list[int] = []
+        # The members that sleep on the arm's clock: (wake-up time, order).
+        self._sleeping: dict[int, tuple[int, int]] = {}
+        self._advance = advance
+
+    def earliest(self) -> int | None:
+        """The earliest time a sleeping member wakes up."""
+        return min((w for w, _ in self._sleeping.values()), default=None)
 
     def _pump(self) -> None:
         if "running" in self.state:
             return
         if "waiting" in self.state:
             member = self.state.index("waiting")
+        elif awake := [m for m in self._sleeping if not self._turns[m].done()]:
+            # A member whose wait was cancelled leaves by itself.
+            member = min(awake, key=self._sleeping.__getitem__)
+            wake, _ = self._sleeping.pop(member)
+            self._advance(wake)
         elif self._deferred:
             member = self._deferred.pop(0)
         else:
@@ -754,12 +771,19 @@ class _Group:
         if not turn.done():
             turn.set_result(None)
 
-    async def wait(self, member: int, state: Literal["waiting", "deferred"]) -> None:
+    async def wait(
+        self,
+        member: int,
+        state: Literal["waiting", "deferred", "sleeping"],
+        wake: tuple[int, int] | None = None,
+    ) -> None:
         turn = asyncio.get_running_loop().create_future()
         self.state[member] = state
         self._turns[member] = turn
         if state == "deferred":
             self._deferred.append(member)
+        if wake is not None:
+            self._sleeping[member] = wake
         self._pump()
         try:
             await turn
@@ -768,6 +792,7 @@ class _Group:
                 self._turns.pop(member, None)
                 if member in self._deferred:
                     self._deferred.remove(member)
+                self._sleeping.pop(member, None)
                 if self.state[member] == state:
                     self.state[member] = "running"
                 self._pump()
@@ -778,6 +803,7 @@ class _Group:
         self._turns.pop(member, None)
         if member in self._deferred:
             self._deferred.remove(member)
+        self._sleeping.pop(member, None)
         self._pump()
 
 
@@ -786,7 +812,10 @@ class Clock:
     0030). Waiting on it advances it at once instead of waiting in real time,
     so a five-minute outage fits in a test. A definition that declares domains
     records its time on every event; a ``delay`` advances it too, and with
-    domains it does not wait in real time either. The arm deadline stays on
+    domains it does not wait in real time either. With domains, the members of
+    a gather share the clock: a member that waits, or whose call a ``delay``
+    holds, sleeps while the others run, and the clock advances to the earliest
+    wake-up only when every member waits (ADR 0065). The arm deadline stays on
     the real clock, and the virtual clock is never a latency."""
 
     __slots__ = ("_session",)
@@ -800,10 +829,15 @@ class Clock:
 
     async def sleep(self, ms: int) -> None:
         """Advance the clock by ``ms`` (0 to 86,400,000), ending each outage
-        whose time is up on the way. Waiting outside an operation from a
-        gather member or a spawned task, or while one can run, is a host
-        defect: the arm ends as Infrastructure Error. A wait past 86,400,000
-        ms stops the arm."""
+        whose time is up on the way. In a definition with domains, a gather
+        member that waits outside an operation sleeps until the other members
+        wait too, and the clock then advances to the earliest wake-up (ADR
+        0065). Waiting outside an operation from a spawned task, or while one
+        can run, from a gather member in a definition without domains, or from
+        the scenario while a gather member can run, is a host defect: the arm
+        ends as Infrastructure Error. So is a wait inside an operation that
+        would pass a sleeping member's wake-up. A wait past 86,400,000 ms, or
+        more than 4,096 waits in an arm, stop the arm."""
         await self._session._sleep(ms)
 
 
@@ -860,6 +894,12 @@ class Session:
         # The requests late injections hold, in the order their calls were
         # admitted (ADR 0064).
         self._held: list[_Late] = []
+        # The gathers running now, whose members can sleep on the clock; how
+        # many waits on the clock the arm made; and the order of the wake-ups
+        # registered so far, which breaks ties (ADR 0065).
+        self._groups: list[_Group] = []
+        self._waits = 0
+        self._order = 0
         self._transitions(self._schedule.opening())
 
     def spawn(
@@ -894,7 +934,7 @@ class Session:
             )
         if len(self._children) + len(self._members) + len(works) > 256:
             self.stop()
-        group = _Group(len(works))
+        group = _Group(len(works), self._wake)
 
         async def member(index: int, work: Callable[[], Awaitable[T]]) -> T:
             self._member.set((group, index))
@@ -905,8 +945,12 @@ class Session:
 
         tasks = [asyncio.create_task(member(i, w)) for i, w in enumerate(works)]
         self._members.extend(cast(list[asyncio.Task[object]], tasks))
-        if tasks:
-            await asyncio.gather(*tasks, return_exceptions=True)
+        self._groups.append(group)
+        try:
+            if tasks:
+                await asyncio.gather(*tasks, return_exceptions=True)
+        finally:
+            self._groups.remove(group)
         if self._aborted or any(
             not t.cancelled() and isinstance(t.exception(), ExperimentStopped)
             for t in tasks
@@ -1121,13 +1165,36 @@ class Session:
 
     def _advance(self, ms: int) -> None:
         """Advance the arm's clock, recording each timed release on the way.
-        Past the clock's limit the arm stops."""
+        Past the clock's limit the arm stops. Passing the wake-up of a
+        sleeping gather member is a host defect: that member would wake late
+        (ADR 0065)."""
         target = self._schedule.clock + ms
         if target > CLOCK_LIMIT:
             self.stop()
+        if any((w := g.earliest()) is not None and w < target for g in self._groups):
+            raise self._fail(
+                RuntimeError(
+                    "A wait on the arm's clock would pass the wake-up of a "
+                    "sleeping gather member"
+                )
+            )
+        self._wake(target)
+
+    def _wake(self, target: int) -> None:
+        """Move the clock to ``target``, recording the timed releases it passes
+        at their own times."""
         while (due := self._schedule.due()) is not None and due[0] <= target:
             self._transitions([self._schedule.lapse(*due)])
         self._schedule.clock = target
+
+    def _wakeup(self, ms: int) -> tuple[int, int]:
+        """A wake-up ``ms`` from now and the order it was registered in. One
+        past the clock's limit stops the arm at once."""
+        target = self._schedule.clock + ms
+        if target > CLOCK_LIMIT:
+            self.stop()
+        self._order += 1
+        return target, self._order
 
     async def _sleep(self, ms: int) -> None:
         self._guard()
@@ -1139,19 +1206,35 @@ class Session:
             raise self._fail(
                 ValueError(f"Wait 0 to {CLOCK_LIMIT} virtual milliseconds")
             )
-        # Outside an operation, other running work could record events before
-        # or after the wait, so the time of its events would depend on timing.
-        if not self._executing.get() and (
-            self._member.get() is not None
-            or self._forked.get()
-            or any(not t.done() for t in (*self._children, *self._members))
-        ):
-            raise self._fail(
-                RuntimeError(
-                    "Wait on the arm's clock outside an operation only when no "
-                    "spawned task or gather member can run"
+        self._waits += 1
+        if self._waits > WAIT_LIMIT:
+            self.stop()
+        member = self._member.get()
+        if not self._executing.get():
+            spawned = self._forked.get() or any(not t.done() for t in self._children)
+            if member is not None and self._plan.timed and not spawned:
+                # A member sleeps until every member waits: the group then
+                # wakes the earliest (ADR 0065).
+                group, index = member
+                await group.wait(index, "sleeping", self._wakeup(ms))
+                self._guard()
+                return
+            # Outside an operation, other running work could record events
+            # before or after the wait, so the time of its events would depend
+            # on timing.
+            if (
+                member is not None
+                or spawned
+                or any(not t.done() for t in self._members)
+            ):
+                raise self._fail(
+                    RuntimeError(
+                        "Wait on the arm's clock outside an operation only when "
+                        "no spawned task can run, from a gather member only in "
+                        "a definition with domains, and from the scenario only "
+                        "when no gather member can run"
+                    )
                 )
-            )
         self._advance(ms)
         await asyncio.sleep(0)
         self._guard()
@@ -1329,6 +1412,20 @@ class Session:
             ):
                 for index in deferrals:
                     self._exposed(index, "applied")
+        held[0] = True
+        self._guard()
+
+    async def _park(
+        self, member: tuple[_Group, int], held: list[bool], ms: int
+    ) -> None:
+        """A delay at a call of a gather member in a definition with domains:
+        the call sleeps on the arm's clock, releasing the lock so that the
+        other members can run until it wakes (ADR 0065)."""
+        wake = self._wakeup(ms)
+        self._lock.release()
+        held[0] = False
+        await member[0].wait(member[1], "sleeping", wake)
+        await self._lock.acquire()
         held[0] = True
         self._guard()
 
@@ -1544,9 +1641,14 @@ class Session:
                             )
                         self._open[(call, idx + 1)] = injection
                     elif f.ms is not None:
-                        self._advance(f.ms)
                         owed = later
-                        await asyncio.sleep(0 if self._plan.timed else f.ms / 1000)
+                        if self._plan.timed and facts.concurrent and member:
+                            # The call waits on the clock while the other
+                            # members run (ADR 0065).
+                            await self._park(member, held, f.ms)
+                        else:
+                            self._advance(f.ms)
+                            await asyncio.sleep(0 if self._plan.timed else f.ms / 1000)
                     elif f.value is not None:
                         owed = True
                         await self._defer(member, held, deferrals)

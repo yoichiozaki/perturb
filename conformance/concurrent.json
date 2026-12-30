@@ -1,0 +1,1621 @@
+{
+  "description": "Virtual time for the members of a gather (perturb.dev/v3alpha1, ADR 0065). Every run starts from definition and applies changes (a null value removes the field); its members run at once in one session.gather, member i (from 1) as agent mi, each interpreting its script against the target concurrent with the operations given: sleep waits on the arm's clock, loop waits 1 ms that many times, call and write make the call (a write commits), slow makes a call of slow whose action waits that many ms on the clock, and an injected signal is caught. The metric calls counts the calls of all members. A run states its verdict and results; its forgeries are edits to its record that every reader refuses.",
+  "definition": {
+    "apiVersion": "perturb.dev/v3alpha1",
+    "name": "concurrent",
+    "target": "concurrent",
+    "hypothesis": "The members of a gather share the arm's clock.",
+    "trials": 1,
+    "seed": 0,
+    "faults": [
+      {
+        "operation": "never",
+        "kind": "fail"
+      }
+    ],
+    "checks": [
+      {
+        "kind": "max",
+        "metric": "calls",
+        "limit": 64
+      }
+    ],
+    "domains": {
+      "service": [
+        "a"
+      ]
+    }
+  },
+  "operations": {
+    "a": "call",
+    "b": "call",
+    "c": "call",
+    "never": "call",
+    "post": "write",
+    "slow": "call"
+  },
+  "runs": [
+    {
+      "name": "sleepers-wake-in-time-order",
+      "changes": {},
+      "members": [
+        [
+          [
+            "sleep",
+            300
+          ],
+          [
+            "call",
+            "a"
+          ]
+        ],
+        [
+          [
+            "sleep",
+            100
+          ],
+          [
+            "call",
+            "b"
+          ]
+        ]
+      ],
+      "verdict": "incomplete",
+      "results": [
+        {
+          "trial": 1,
+          "arm": "control",
+          "outcome": "Passed",
+          "issues": [],
+          "metrics": {
+            "calls": 2
+          },
+          "events": [
+            {
+              "seq": 1,
+              "kind": "call",
+              "name": "b",
+              "agent": "m2",
+              "rule": 0,
+              "gather": true,
+              "time": 100
+            },
+            {
+              "seq": 2,
+              "kind": "call",
+              "name": "a",
+              "agent": "m1",
+              "rule": 0,
+              "gather": true,
+              "time": 300
+            }
+          ]
+        },
+        {
+          "trial": 1,
+          "arm": "treatment",
+          "outcome": "Not Exercised",
+          "issues": [
+            "miss-1"
+          ],
+          "metrics": {
+            "calls": 2
+          },
+          "events": [
+            {
+              "seq": 1,
+              "kind": "call",
+              "name": "b",
+              "agent": "m2",
+              "rule": 0,
+              "gather": true,
+              "time": 100
+            },
+            {
+              "seq": 2,
+              "kind": "call",
+              "name": "a",
+              "agent": "m1",
+              "rule": 0,
+              "gather": true,
+              "time": 300
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "ties-wake-in-registration-order",
+      "changes": {},
+      "members": [
+        [
+          [
+            "call",
+            "a"
+          ],
+          [
+            "sleep",
+            100
+          ],
+          [
+            "call",
+            "c"
+          ]
+        ],
+        [
+          [
+            "sleep",
+            100
+          ],
+          [
+            "call",
+            "b"
+          ]
+        ]
+      ],
+      "verdict": "incomplete",
+      "results": [
+        {
+          "trial": 1,
+          "arm": "control",
+          "outcome": "Passed",
+          "issues": [],
+          "metrics": {
+            "calls": 3
+          },
+          "events": [
+            {
+              "seq": 1,
+              "kind": "call",
+              "name": "a",
+              "agent": "m1",
+              "rule": 0,
+              "gather": true,
+              "time": 0
+            },
+            {
+              "seq": 2,
+              "kind": "call",
+              "name": "b",
+              "agent": "m2",
+              "rule": 0,
+              "gather": true,
+              "time": 100
+            },
+            {
+              "seq": 3,
+              "kind": "call",
+              "name": "c",
+              "agent": "m1",
+              "rule": 0,
+              "gather": true,
+              "time": 100
+            }
+          ]
+        },
+        {
+          "trial": 1,
+          "arm": "treatment",
+          "outcome": "Not Exercised",
+          "issues": [
+            "miss-1"
+          ],
+          "metrics": {
+            "calls": 3
+          },
+          "events": [
+            {
+              "seq": 1,
+              "kind": "call",
+              "name": "a",
+              "agent": "m1",
+              "rule": 0,
+              "gather": true,
+              "time": 0
+            },
+            {
+              "seq": 2,
+              "kind": "call",
+              "name": "b",
+              "agent": "m2",
+              "rule": 0,
+              "gather": true,
+              "time": 100
+            },
+            {
+              "seq": 3,
+              "kind": "call",
+              "name": "c",
+              "agent": "m1",
+              "rule": 0,
+              "gather": true,
+              "time": 100
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "delay-lets-others-run",
+      "changes": {
+        "faults": [
+          {
+            "operation": "post",
+            "kind": "delay",
+            "ms": 500
+          }
+        ]
+      },
+      "members": [
+        [
+          [
+            "write",
+            "post"
+          ]
+        ],
+        [
+          [
+            "sleep",
+            200
+          ],
+          [
+            "call",
+            "b"
+          ]
+        ]
+      ],
+      "verdict": "passed",
+      "results": [
+        {
+          "trial": 1,
+          "arm": "control",
+          "outcome": "Passed",
+          "issues": [],
+          "metrics": {
+            "calls": 2
+          },
+          "events": [
+            {
+              "seq": 1,
+              "kind": "call",
+              "name": "post",
+              "agent": "m1",
+              "rule": 0,
+              "gather": true,
+              "time": 0
+            },
+            {
+              "seq": 2,
+              "kind": "commit",
+              "name": "post",
+              "agent": "m1",
+              "rule": 0,
+              "call": 1,
+              "time": 0
+            },
+            {
+              "seq": 3,
+              "kind": "call",
+              "name": "b",
+              "agent": "m2",
+              "rule": 0,
+              "gather": true,
+              "time": 200
+            }
+          ]
+        },
+        {
+          "trial": 1,
+          "arm": "treatment",
+          "outcome": "Passed",
+          "issues": [],
+          "metrics": {
+            "calls": 2
+          },
+          "events": [
+            {
+              "seq": 1,
+              "kind": "call",
+              "name": "post",
+              "agent": "m1",
+              "rule": 0,
+              "gather": true,
+              "time": 0
+            },
+            {
+              "seq": 2,
+              "kind": "inject",
+              "name": "delay",
+              "agent": "m1",
+              "rule": 1,
+              "call": 1,
+              "stop": false,
+              "exposure": "applied",
+              "time": 0
+            },
+            {
+              "seq": 3,
+              "kind": "call",
+              "name": "b",
+              "agent": "m2",
+              "rule": 0,
+              "gather": true,
+              "time": 200
+            },
+            {
+              "seq": 4,
+              "kind": "commit",
+              "name": "post",
+              "agent": "m1",
+              "rule": 0,
+              "call": 1,
+              "time": 500
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "delay-alone",
+      "changes": {
+        "faults": [
+          {
+            "operation": "post",
+            "kind": "delay",
+            "ms": 500
+          }
+        ]
+      },
+      "members": [
+        [
+          [
+            "write",
+            "post"
+          ],
+          [
+            "call",
+            "a"
+          ]
+        ]
+      ],
+      "verdict": "passed",
+      "results": [
+        {
+          "trial": 1,
+          "arm": "control",
+          "outcome": "Passed",
+          "issues": [],
+          "metrics": {
+            "calls": 2
+          },
+          "events": [
+            {
+              "seq": 1,
+              "kind": "call",
+              "name": "post",
+              "agent": "m1",
+              "rule": 0,
+              "time": 0
+            },
+            {
+              "seq": 2,
+              "kind": "commit",
+              "name": "post",
+              "agent": "m1",
+              "rule": 0,
+              "call": 1,
+              "time": 0
+            },
+            {
+              "seq": 3,
+              "kind": "call",
+              "name": "a",
+              "agent": "m1",
+              "rule": 0,
+              "time": 0
+            }
+          ]
+        },
+        {
+          "trial": 1,
+          "arm": "treatment",
+          "outcome": "Passed",
+          "issues": [],
+          "metrics": {
+            "calls": 2
+          },
+          "events": [
+            {
+              "seq": 1,
+              "kind": "call",
+              "name": "post",
+              "agent": "m1",
+              "rule": 0,
+              "time": 0
+            },
+            {
+              "seq": 2,
+              "kind": "inject",
+              "name": "delay",
+              "agent": "m1",
+              "rule": 1,
+              "call": 1,
+              "stop": false,
+              "exposure": "applied",
+              "time": 0
+            },
+            {
+              "seq": 3,
+              "kind": "commit",
+              "name": "post",
+              "agent": "m1",
+              "rule": 0,
+              "call": 1,
+              "time": 500
+            },
+            {
+              "seq": 4,
+              "kind": "call",
+              "name": "a",
+              "agent": "m1",
+              "rule": 0,
+              "time": 500
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "release-while-sleeping",
+      "changes": {
+        "faults": [
+          {
+            "kind": "outage",
+            "domain": "service",
+            "ms": 150
+          }
+        ]
+      },
+      "members": [
+        [
+          [
+            "sleep",
+            200
+          ],
+          [
+            "call",
+            "a"
+          ]
+        ],
+        [
+          [
+            "call",
+            "a"
+          ],
+          [
+            "call",
+            "b"
+          ]
+        ]
+      ],
+      "verdict": "passed",
+      "results": [
+        {
+          "trial": 1,
+          "arm": "control",
+          "outcome": "Passed",
+          "issues": [],
+          "metrics": {
+            "calls": 3
+          },
+          "events": [
+            {
+              "seq": 1,
+              "kind": "call",
+              "name": "a",
+              "agent": "m2",
+              "rule": 0,
+              "gather": true,
+              "time": 0
+            },
+            {
+              "seq": 2,
+              "kind": "call",
+              "name": "b",
+              "agent": "m2",
+              "rule": 0,
+              "gather": true,
+              "time": 0
+            },
+            {
+              "seq": 3,
+              "kind": "call",
+              "name": "a",
+              "agent": "m1",
+              "rule": 0,
+              "gather": true,
+              "time": 200
+            }
+          ]
+        },
+        {
+          "trial": 1,
+          "arm": "treatment",
+          "outcome": "Passed",
+          "issues": [],
+          "metrics": {
+            "calls": 3
+          },
+          "events": [
+            {
+              "seq": 1,
+              "kind": "outage",
+              "name": "service",
+              "agent": "perturb",
+              "rule": 1,
+              "time": 0
+            },
+            {
+              "seq": 2,
+              "kind": "call",
+              "name": "a",
+              "agent": "m2",
+              "rule": 0,
+              "gather": true,
+              "time": 0
+            },
+            {
+              "seq": 3,
+              "kind": "inject",
+              "name": "outage",
+              "agent": "m2",
+              "rule": 1,
+              "call": 2,
+              "stop": true,
+              "exposure": "applied",
+              "time": 0
+            },
+            {
+              "seq": 4,
+              "kind": "call",
+              "name": "b",
+              "agent": "m2",
+              "rule": 0,
+              "gather": true,
+              "time": 0
+            },
+            {
+              "seq": 5,
+              "kind": "release",
+              "name": "service",
+              "agent": "perturb",
+              "rule": 1,
+              "time": 150
+            },
+            {
+              "seq": 6,
+              "kind": "call",
+              "name": "a",
+              "agent": "m1",
+              "rule": 0,
+              "gather": true,
+              "time": 200
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "owed-injection-after-wake",
+      "changes": {
+        "faults": [
+          {
+            "operation": "post",
+            "kind": "delay",
+            "ms": 500
+          },
+          {
+            "operation": "post",
+            "kind": "timeout"
+          }
+        ]
+      },
+      "members": [
+        [
+          [
+            "write",
+            "post"
+          ]
+        ],
+        [
+          [
+            "sleep",
+            100
+          ],
+          [
+            "call",
+            "b"
+          ]
+        ]
+      ],
+      "verdict": "passed",
+      "results": [
+        {
+          "trial": 1,
+          "arm": "control",
+          "outcome": "Passed",
+          "issues": [],
+          "metrics": {
+            "calls": 2
+          },
+          "events": [
+            {
+              "seq": 1,
+              "kind": "call",
+              "name": "post",
+              "agent": "m1",
+              "rule": 0,
+              "gather": true,
+              "time": 0
+            },
+            {
+              "seq": 2,
+              "kind": "commit",
+              "name": "post",
+              "agent": "m1",
+              "rule": 0,
+              "call": 1,
+              "time": 0
+            },
+            {
+              "seq": 3,
+              "kind": "call",
+              "name": "b",
+              "agent": "m2",
+              "rule": 0,
+              "gather": true,
+              "time": 100
+            }
+          ]
+        },
+        {
+          "trial": 1,
+          "arm": "treatment",
+          "outcome": "Passed",
+          "issues": [],
+          "metrics": {
+            "calls": 2
+          },
+          "events": [
+            {
+              "seq": 1,
+              "kind": "call",
+              "name": "post",
+              "agent": "m1",
+              "rule": 0,
+              "gather": true,
+              "time": 0
+            },
+            {
+              "seq": 2,
+              "kind": "inject",
+              "name": "delay",
+              "agent": "m1",
+              "rule": 1,
+              "call": 1,
+              "stop": false,
+              "exposure": "applied",
+              "time": 0
+            },
+            {
+              "seq": 3,
+              "kind": "call",
+              "name": "b",
+              "agent": "m2",
+              "rule": 0,
+              "gather": true,
+              "time": 100
+            },
+            {
+              "seq": 4,
+              "kind": "inject",
+              "name": "timeout",
+              "agent": "m1",
+              "rule": 2,
+              "call": 1,
+              "stop": true,
+              "exposure": "applied",
+              "time": 500
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "deferral-after-sleepers",
+      "changes": {
+        "faults": [
+          {
+            "operation": "a",
+            "kind": "defer"
+          }
+        ]
+      },
+      "members": [
+        [
+          [
+            "call",
+            "a"
+          ]
+        ],
+        [
+          [
+            "sleep",
+            100
+          ],
+          [
+            "call",
+            "b"
+          ]
+        ]
+      ],
+      "verdict": "passed",
+      "results": [
+        {
+          "trial": 1,
+          "arm": "control",
+          "outcome": "Passed",
+          "issues": [],
+          "metrics": {
+            "calls": 2
+          },
+          "events": [
+            {
+              "seq": 1,
+              "kind": "call",
+              "name": "a",
+              "agent": "m1",
+              "rule": 0,
+              "gather": true,
+              "time": 0
+            },
+            {
+              "seq": 2,
+              "kind": "call",
+              "name": "b",
+              "agent": "m2",
+              "rule": 0,
+              "gather": true,
+              "time": 100
+            }
+          ]
+        },
+        {
+          "trial": 1,
+          "arm": "treatment",
+          "outcome": "Passed",
+          "issues": [],
+          "metrics": {
+            "calls": 2
+          },
+          "events": [
+            {
+              "seq": 1,
+              "kind": "call",
+              "name": "a",
+              "agent": "m1",
+              "rule": 0,
+              "gather": true,
+              "time": 0
+            },
+            {
+              "seq": 2,
+              "kind": "inject",
+              "name": "defer",
+              "agent": "m1",
+              "rule": 1,
+              "call": 1,
+              "stop": false,
+              "exposure": "applied",
+              "time": 0
+            },
+            {
+              "seq": 3,
+              "kind": "call",
+              "name": "b",
+              "agent": "m2",
+              "rule": 0,
+              "gather": true,
+              "time": 100
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "two-delays",
+      "changes": {
+        "faults": [
+          {
+            "operation": "post",
+            "kind": "delay",
+            "ms": 300,
+            "agent": "m1"
+          },
+          {
+            "operation": "post",
+            "kind": "delay",
+            "ms": 100,
+            "agent": "m2"
+          }
+        ]
+      },
+      "members": [
+        [
+          [
+            "write",
+            "post"
+          ],
+          [
+            "call",
+            "a"
+          ]
+        ],
+        [
+          [
+            "write",
+            "post"
+          ],
+          [
+            "call",
+            "b"
+          ]
+        ]
+      ],
+      "verdict": "passed",
+      "results": [
+        {
+          "trial": 1,
+          "arm": "control",
+          "outcome": "Passed",
+          "issues": [],
+          "metrics": {
+            "calls": 4
+          },
+          "events": [
+            {
+              "seq": 1,
+              "kind": "call",
+              "name": "post",
+              "agent": "m1",
+              "rule": 0,
+              "gather": true,
+              "time": 0
+            },
+            {
+              "seq": 2,
+              "kind": "commit",
+              "name": "post",
+              "agent": "m1",
+              "rule": 0,
+              "call": 1,
+              "time": 0
+            },
+            {
+              "seq": 3,
+              "kind": "call",
+              "name": "a",
+              "agent": "m1",
+              "rule": 0,
+              "gather": true,
+              "time": 0
+            },
+            {
+              "seq": 4,
+              "kind": "call",
+              "name": "post",
+              "agent": "m2",
+              "rule": 0,
+              "gather": true,
+              "time": 0
+            },
+            {
+              "seq": 5,
+              "kind": "commit",
+              "name": "post",
+              "agent": "m2",
+              "rule": 0,
+              "call": 4,
+              "time": 0
+            },
+            {
+              "seq": 6,
+              "kind": "call",
+              "name": "b",
+              "agent": "m2",
+              "rule": 0,
+              "gather": true,
+              "time": 0
+            }
+          ]
+        },
+        {
+          "trial": 1,
+          "arm": "treatment",
+          "outcome": "Passed",
+          "issues": [],
+          "metrics": {
+            "calls": 4
+          },
+          "events": [
+            {
+              "seq": 1,
+              "kind": "call",
+              "name": "post",
+              "agent": "m1",
+              "rule": 0,
+              "gather": true,
+              "time": 0
+            },
+            {
+              "seq": 2,
+              "kind": "inject",
+              "name": "delay",
+              "agent": "m1",
+              "rule": 1,
+              "call": 1,
+              "stop": false,
+              "exposure": "applied",
+              "time": 0
+            },
+            {
+              "seq": 3,
+              "kind": "call",
+              "name": "post",
+              "agent": "m2",
+              "rule": 0,
+              "gather": true,
+              "time": 0
+            },
+            {
+              "seq": 4,
+              "kind": "inject",
+              "name": "delay",
+              "agent": "m2",
+              "rule": 2,
+              "call": 3,
+              "stop": false,
+              "exposure": "applied",
+              "time": 0
+            },
+            {
+              "seq": 5,
+              "kind": "commit",
+              "name": "post",
+              "agent": "m2",
+              "rule": 0,
+              "call": 3,
+              "time": 100
+            },
+            {
+              "seq": 6,
+              "kind": "call",
+              "name": "b",
+              "agent": "m2",
+              "rule": 0,
+              "gather": true,
+              "time": 100
+            },
+            {
+              "seq": 7,
+              "kind": "commit",
+              "name": "post",
+              "agent": "m1",
+              "rule": 0,
+              "call": 1,
+              "time": 300
+            },
+            {
+              "seq": 8,
+              "kind": "call",
+              "name": "a",
+              "agent": "m1",
+              "rule": 0,
+              "gather": true,
+              "time": 300
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "wait-inside-an-operation-alone",
+      "changes": {},
+      "members": [
+        [
+          [
+            "slow",
+            500
+          ]
+        ],
+        [
+          [
+            "call",
+            "b"
+          ]
+        ]
+      ],
+      "verdict": "incomplete",
+      "results": [
+        {
+          "trial": 1,
+          "arm": "control",
+          "outcome": "Passed",
+          "issues": [],
+          "metrics": {
+            "calls": 2
+          },
+          "events": [
+            {
+              "seq": 1,
+              "kind": "call",
+              "name": "slow",
+              "agent": "m1",
+              "rule": 0,
+              "gather": true,
+              "time": 0
+            },
+            {
+              "seq": 2,
+              "kind": "call",
+              "name": "b",
+              "agent": "m2",
+              "rule": 0,
+              "gather": true,
+              "time": 500
+            }
+          ]
+        },
+        {
+          "trial": 1,
+          "arm": "treatment",
+          "outcome": "Not Exercised",
+          "issues": [
+            "miss-1"
+          ],
+          "metrics": {
+            "calls": 2
+          },
+          "events": [
+            {
+              "seq": 1,
+              "kind": "call",
+              "name": "slow",
+              "agent": "m1",
+              "rule": 0,
+              "gather": true,
+              "time": 0
+            },
+            {
+              "seq": 2,
+              "kind": "call",
+              "name": "b",
+              "agent": "m2",
+              "rule": 0,
+              "gather": true,
+              "time": 500
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "wait-passing-a-wakeup",
+      "changes": {},
+      "members": [
+        [
+          [
+            "sleep",
+            100
+          ],
+          [
+            "call",
+            "a"
+          ]
+        ],
+        [
+          [
+            "slow",
+            500
+          ]
+        ]
+      ],
+      "verdict": "incomplete",
+      "results": [
+        {
+          "trial": 1,
+          "arm": "control",
+          "outcome": "Infrastructure Error",
+          "issues": [
+            "infrastructure"
+          ],
+          "metrics": {},
+          "events": [
+            {
+              "seq": 1,
+              "kind": "call",
+              "name": "slow",
+              "agent": "m2",
+              "rule": 0,
+              "gather": true,
+              "time": 0
+            },
+            {
+              "seq": 2,
+              "kind": "call",
+              "name": "a",
+              "agent": "m1",
+              "rule": 0,
+              "gather": true,
+              "time": 100
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "wait-passing-the-earliest-wakeup",
+      "changes": {},
+      "members": [
+        [
+          [
+            "sleep",
+            100
+          ],
+          [
+            "call",
+            "a"
+          ]
+        ],
+        [
+          [
+            "sleep",
+            900
+          ],
+          [
+            "call",
+            "b"
+          ]
+        ],
+        [
+          [
+            "slow",
+            500
+          ]
+        ]
+      ],
+      "verdict": "incomplete",
+      "results": [
+        {
+          "trial": 1,
+          "arm": "control",
+          "outcome": "Infrastructure Error",
+          "issues": [
+            "infrastructure"
+          ],
+          "metrics": {},
+          "events": [
+            {
+              "seq": 1,
+              "kind": "call",
+              "name": "slow",
+              "agent": "m3",
+              "rule": 0,
+              "gather": true,
+              "time": 0
+            },
+            {
+              "seq": 2,
+              "kind": "call",
+              "name": "a",
+              "agent": "m1",
+              "rule": 0,
+              "gather": true,
+              "time": 100
+            },
+            {
+              "seq": 3,
+              "kind": "call",
+              "name": "b",
+              "agent": "m2",
+              "rule": 0,
+              "gather": true,
+              "time": 900
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "waits-past-the-limit",
+      "changes": {},
+      "members": [
+        [
+          [
+            "loop",
+            4097
+          ]
+        ]
+      ],
+      "verdict": "incomplete",
+      "results": [
+        {
+          "trial": 1,
+          "arm": "control",
+          "outcome": "Aborted",
+          "issues": [
+            "aborted"
+          ],
+          "metrics": {},
+          "events": []
+        }
+      ]
+    },
+    {
+      "name": "wake-past-the-clock",
+      "changes": {},
+      "members": [
+        [
+          [
+            "sleep",
+            1
+          ],
+          [
+            "sleep",
+            86400000
+          ]
+        ]
+      ],
+      "verdict": "incomplete",
+      "results": [
+        {
+          "trial": 1,
+          "arm": "control",
+          "outcome": "Aborted",
+          "issues": [
+            "aborted"
+          ],
+          "metrics": {},
+          "events": []
+        }
+      ]
+    },
+    {
+      "name": "delay-past-the-clock",
+      "changes": {
+        "faults": [
+          {
+            "operation": "post",
+            "kind": "delay",
+            "ms": 50000
+          }
+        ]
+      },
+      "members": [
+        [
+          [
+            "sleep",
+            86399000
+          ],
+          [
+            "write",
+            "post"
+          ]
+        ],
+        [
+          [
+            "call",
+            "b"
+          ]
+        ]
+      ],
+      "verdict": "incomplete",
+      "results": [
+        {
+          "trial": 1,
+          "arm": "control",
+          "outcome": "Passed",
+          "issues": [],
+          "metrics": {
+            "calls": 2
+          },
+          "events": [
+            {
+              "seq": 1,
+              "kind": "call",
+              "name": "b",
+              "agent": "m2",
+              "rule": 0,
+              "gather": true,
+              "time": 0
+            },
+            {
+              "seq": 2,
+              "kind": "call",
+              "name": "post",
+              "agent": "m1",
+              "rule": 0,
+              "gather": true,
+              "time": 86399000
+            },
+            {
+              "seq": 3,
+              "kind": "commit",
+              "name": "post",
+              "agent": "m1",
+              "rule": 0,
+              "call": 2,
+              "time": 86399000
+            }
+          ]
+        },
+        {
+          "trial": 1,
+          "arm": "treatment",
+          "outcome": "Aborted",
+          "issues": [
+            "aborted"
+          ],
+          "metrics": {},
+          "events": [
+            {
+              "seq": 1,
+              "kind": "call",
+              "name": "b",
+              "agent": "m2",
+              "rule": 0,
+              "gather": true,
+              "time": 0
+            },
+            {
+              "seq": 2,
+              "kind": "call",
+              "name": "post",
+              "agent": "m1",
+              "rule": 0,
+              "gather": true,
+              "time": 86399000
+            },
+            {
+              "seq": 3,
+              "kind": "inject",
+              "name": "delay",
+              "agent": "m1",
+              "rule": 1,
+              "call": 2,
+              "stop": false,
+              "exposure": "applied",
+              "time": 86399000
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "untimed-member-wait",
+      "changes": {
+        "domains": null
+      },
+      "members": [
+        [
+          [
+            "sleep",
+            1
+          ]
+        ],
+        [
+          [
+            "call",
+            "b"
+          ]
+        ]
+      ],
+      "verdict": "incomplete",
+      "results": [
+        {
+          "trial": 1,
+          "arm": "control",
+          "outcome": "Infrastructure Error",
+          "issues": [
+            "infrastructure"
+          ],
+          "metrics": {},
+          "events": [
+            {
+              "seq": 1,
+              "kind": "call",
+              "name": "b",
+              "agent": "m2",
+              "rule": 0,
+              "gather": true
+            }
+          ]
+        }
+      ]
+    }
+  ],
+  "forgeries": [
+    {
+      "name": "woke-early",
+      "run": "delay-lets-others-run",
+      "edits": [
+        {
+          "path": [
+            "results",
+            1,
+            "events",
+            3,
+            "time"
+          ],
+          "value": 400
+        }
+      ]
+    },
+    {
+      "name": "sleeping-call-not-in-a-gather",
+      "run": "delay-lets-others-run",
+      "edits": [
+        {
+          "path": [
+            "results",
+            1,
+            "events",
+            0,
+            "gather"
+          ],
+          "remove": true
+        }
+      ]
+    },
+    {
+      "name": "owed-injection-dropped",
+      "run": "owed-injection-after-wake",
+      "edits": [
+        {
+          "path": [
+            "results",
+            1,
+            "events",
+            3
+          ],
+          "remove": true
+        },
+        {
+          "path": [
+            "results",
+            1,
+            "outcome"
+          ],
+          "value": "Not Exercised"
+        },
+        {
+          "path": [
+            "results",
+            1,
+            "issues"
+          ],
+          "value": [
+            "miss-2"
+          ]
+        },
+        {
+          "path": [
+            "verdict"
+          ],
+          "value": "incomplete"
+        }
+      ]
+    },
+    {
+      "name": "owed-injection-early",
+      "run": "owed-injection-after-wake",
+      "edits": [
+        {
+          "path": [
+            "results",
+            1,
+            "events",
+            3,
+            "time"
+          ],
+          "value": 100
+        }
+      ]
+    },
+    {
+      "name": "owed-injection-replaced-by-commit",
+      "run": "owed-injection-after-wake",
+      "edits": [
+        {
+          "path": [
+            "results",
+            1,
+            "events",
+            3
+          ],
+          "value": {
+            "seq": 4,
+            "agent": "m1",
+            "call": 1,
+            "time": 500,
+            "kind": "commit",
+            "name": "post",
+            "rule": 0
+          }
+        },
+        {
+          "path": [
+            "results",
+            1,
+            "outcome"
+          ],
+          "value": "Not Exercised"
+        },
+        {
+          "path": [
+            "results",
+            1,
+            "issues"
+          ],
+          "value": [
+            "miss-2"
+          ]
+        },
+        {
+          "path": [
+            "verdict"
+          ],
+          "value": "incomplete"
+        }
+      ]
+    },
+    {
+      "name": "delay-past-the-clock-not-aborted",
+      "run": "delay-past-the-clock",
+      "edits": [
+        {
+          "path": [
+            "results",
+            1,
+            "outcome"
+          ],
+          "value": "Passed"
+        },
+        {
+          "path": [
+            "results",
+            1,
+            "issues"
+          ],
+          "value": []
+        },
+        {
+          "path": [
+            "results",
+            1,
+            "metrics"
+          ],
+          "value": {
+            "calls": 2
+          }
+        },
+        {
+          "path": [
+            "verdict"
+          ],
+          "value": "passed"
+        }
+      ]
+    }
+  ]
+}

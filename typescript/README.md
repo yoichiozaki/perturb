@@ -220,10 +220,13 @@ for (let wait = 1000; ; wait = Math.min(2 * wait, 60000)) {
 }
 ```
 
-Waiting on the clock outside an operation is allowed only when no spawned
-task or gather member can run, since their events could otherwise land on
-either side of the wait; anything else ends the arm as Infrastructure Error.
-The arm's deadline stays on the real clock.
+With domains, the members of one gather share the clock: a member that waits,
+or whose call a `delay` holds, sleeps while the others run, and the clock
+moves to the earliest wake-up when every member waits (ADR 0065). Waiting
+outside an operation from a spawned task, or while one can run, from a member
+without domains, or from the scenario while a member can run, ends the arm as
+Infrastructure Error, since events could otherwise land on either side of the
+wait. The arm's deadline stays on the real clock.
 
 ## Semantic profiles
 

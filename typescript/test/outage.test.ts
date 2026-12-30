@@ -326,16 +326,8 @@ describe("the virtual clock", () => {
     assert.equal(treatment?.events[release?.seq ?? 0]?.time, 1200);
   });
 
+  // A gather member's wait is allowed with domains (ADR 0065, concurrent.test).
   const defects: [string, Scenario][] = [
-    [
-      "a gather member waits",
-      async (s) => {
-        await s.gather(async () => {
-          await s.clock.sleep(1);
-        });
-        return {};
-      },
-    ],
     [
       "a spawned task waits",
       async (s) => {

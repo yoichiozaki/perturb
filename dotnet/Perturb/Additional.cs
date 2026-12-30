@@ -78,6 +78,64 @@ public sealed partial class ScenarioRegistry
             ["status"] = OperationKind.Read,
             ["issue_refund"] = OperationKind.Write
         }, variant => new LateRefundScenario(variant == "fixed"));
+        registry.Register("lease", new Dictionary<string, OperationKind>
+        {
+            ["acquire"] = OperationKind.Write,
+            ["status"] = OperationKind.Read,
+            ["issue_refund"] = OperationKind.Write
+        }, variant => new LeaseScenario(variant == "fixed"));
+    }
+}
+
+/// <summary>
+/// Two workers share the lease on a refund job (ADR 0065). Each worker takes the lease, reads whether the refund was
+/// posted and posts it if not. Worker 1 starts at once; worker 2 waits 12,000 ms on the arm's clock, as a standby does,
+/// and takes over if the lease has expired. A lease lasts 10,000 ms, and each grant carries a fencing token one higher
+/// than the last. The broken ledger posts every refund it receives; the fixed ledger refuses a refund whose token is
+/// not the current lease's. The ledger reports each refund it posts as a fact with the token as its value.
+/// </summary>
+internal sealed class LeaseScenario(bool fenced) : IScenario
+{
+    public async Task<IReadOnlyDictionary<string, int>> ExecuteAsync(Trial trial, CancellationToken cancellationToken)
+    {
+        const int term = 10_000;
+        string holder = "";
+        int until = 0, current = 0;
+        List<int> refunds = [];
+
+        async Task Worker(string name, int wait, CancellationToken ct)
+        {
+            if (wait != 0) await trial.Clock.SleepAsync(wait, ct);
+            int token = await trial.WriteAsync("acquire", _ =>
+            {
+                int now = trial.Clock.Now;
+                if (holder is not "" && holder != name && until > now) return Task.FromResult(new Receipt<int>(0, false));
+                (holder, until, current) = (name, now + term, current + 1);
+                return Task.FromResult(new Receipt<int>(current, true));
+            }, name);
+            if (token == 0)
+            {
+                trial.Mark("standby", name);
+                return;
+            }
+            if (await trial.ReadAsync("status", _ => Task.FromResult(refunds.Count != 0 ? "refunded" : "missing"), name)
+                != "missing")
+            {
+                trial.Mark("done", name);
+                return;
+            }
+            bool posted = await trial.WriteAsync("issue_refund", _ =>
+            {
+                if (fenced && token != current) return Task.FromResult(new Receipt<bool>(false, false));
+                refunds.Add(token);
+                trial.Observe(new Fact("refund", Subject: 1, Value: token));
+                return Task.FromResult(new Receipt<bool>(true, true));
+            }, name);
+            trial.Mark(posted ? "refunded" : "fenced", name);
+        }
+
+        await trial.GatherAsync(ct => Worker("worker-1", 0, ct), ct => Worker("worker-2", 12_000, ct));
+        return new Dictionary<string, int> { ["refunds"] = refunds.Count };
     }
 }
 

@@ -452,6 +452,16 @@ A `perturb.dev/v3alpha1` definition may hold a write's request past its call wit
 - **Built-in targets.** The registry gains `late-refund`.
 - **API.** Python `Session.settle()` and `Fault.calls` (last field); C# `Trial.SettleAsync()` and `Fault.Calls`; TypeScript `Session.settle()` and `Fault.calls`.
 
+### Virtual time for gather members (1.21.0)
+
+In a `perturb.dev/v3alpha1` definition with domains, the members of one gather share the arm's clock ([ADR 0065](adr/0065-virtual-time-for-gather-members.md), [#81](https://github.com/yoichiozaki/perturb/issues/81)).
+
+- **Hosts.** A gather member's wait on the clock outside an operation, which ended the arm as Infrastructure Error, now sleeps the member until the others wait. A `delay` at a call whose event states `gather` now lets the other members run while it holds its call, so their events may come between the delay and the call's next event, and that event is at the delay's time plus `ms`. No shipped definition delays a call in a gather. A wait inside an operation that would pass a sleeping member's wake-up ends the arm as Infrastructure Error. Waits from spawned tasks, and a member's wait while a spawned task can run, stay refused.
+- **Every definition.** The 4,097th wait on the clock in one arm stops the arm (Aborted), in every definition; before, only a wait past 86,400,000 ms did.
+- **Records.** A 1.20 reader refuses a timed record in which another call's event follows a `delay` injection at a gather call before that call's next event.
+- **Built-in targets.** The registry gains `lease`.
+- **API.** None: `session.clock.sleep` / `trial.Clock.SleepAsync` keep their signatures.
+
 ## Migrating from 0.1.0
 
 1. Old definitions run unchanged. A `v1alpha1` definition executes under v1 with the default 300,000 ms deadline and produces a v1 record. `perturb validate` marks it as legacy.

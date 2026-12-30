@@ -37,6 +37,8 @@ export type Reason =
   | "uniform";
 /** Bounds what one arm adds to a record, so the largest record stays readable. */
 export const MAX_METRICS = 256;
+/** Waits on an arm's clock beyond this stop the arm, so that a loop of waits ends instead of spinning (ADR 0065). */
+const WAIT_LIMIT = 4096;
 
 /** The exceptions whose message the core wrote (ADR 0050). */
 const AUTHORED = new WeakSet<object>();
@@ -696,6 +698,8 @@ export class Schedule {
 }
 
 interface Waiter {
+  /** Whether the wait was resolved or rejected, as a done future is in Python. */
+  readonly settled: boolean;
   resolve(): void;
   reject(error: unknown): void;
 }
@@ -707,7 +711,21 @@ function waiter(): [Promise<void>, Waiter] {
     resolve = yes;
     reject = no;
   });
-  return [promise, { resolve, reject }];
+  let settled = false;
+  const handle: Waiter = {
+    get settled() {
+      return settled;
+    },
+    resolve() {
+      settled = true;
+      resolve();
+    },
+    reject(error: unknown) {
+      settled = true;
+      reject(error);
+    },
+  };
+  return [promise, handle];
 }
 
 /**
@@ -726,7 +744,7 @@ interface Late {
   readonly injection: number;
 }
 
-type MemberState = "running" | "waiting" | "deferred" | "done";
+type MemberState = "running" | "waiting" | "deferred" | "sleeping" | "done";
 
 /**
  * What exploration may place at one call: whether another member of its
@@ -747,26 +765,52 @@ export class Facts {
 /**
  * Turns for the members of one session.gather. An operation of a member
  * starts only when no member of the group is running code: every member waits
- * for an operation, is deferred or has finished. The lowest-numbered waiting
- * member goes first; when none waits, deferred members resume in the order
- * they were deferred. So the order of operations does not depend on timing.
+ * for an operation, is deferred, sleeps on the arm's clock or has finished.
+ * The lowest-numbered waiting member goes first; when none waits, the clock
+ * advances to the earliest wake-up, ties in the order the waits began, and
+ * that member goes (ADR 0065); when none sleeps, deferred members resume in
+ * the order they were deferred. So the order of operations and the time of
+ * every event do not depend on timing.
  */
 class Group {
   readonly state: MemberState[];
   readonly busy: boolean[];
   private readonly turns = new Map<number, Waiter>();
   private readonly deferred: number[] = [];
+  /** The members that sleep on the arm's clock: [wake-up time, order]. */
+  private readonly sleeping = new Map<number, readonly [number, number]>();
 
-  constructor(readonly size: number) {
+  constructor(
+    readonly size: number,
+    private readonly advance: (target: number) => void,
+  ) {
     this.state = Array.from({ length: size }, () => "running" as MemberState);
     this.busy = Array.from({ length: size }, () => false);
+  }
+
+  /** The earliest time a sleeping member wakes up. */
+  earliest(): number | null {
+    let first: number | null = null;
+    for (const [wake] of this.sleeping.values()) if (first === null || wake < first) first = wake;
+    return first;
   }
 
   private pump(): void {
     if (this.state.includes("running")) return;
     let member: number;
+    // A member whose wait was cancelled leaves by itself.
+    const awake = [...this.sleeping.keys()].filter((m) => this.turns.get(m)?.settled === false);
     if (this.state.includes("waiting")) {
       member = this.state.indexOf("waiting");
+    } else if (awake.length > 0) {
+      member = awake.reduce((best, m) => {
+        const [wake, order] = this.sleeping.get(m) as readonly [number, number];
+        const [first, before] = this.sleeping.get(best) as readonly [number, number];
+        return wake < first || (wake === first && order < before) ? m : best;
+      });
+      const [wake] = this.sleeping.get(member) as readonly [number, number];
+      this.sleeping.delete(member);
+      this.advance(wake);
     } else if (this.deferred.length > 0) {
       member = this.deferred.shift() as number;
     } else {
@@ -778,12 +822,18 @@ class Group {
     turn?.resolve();
   }
 
-  async wait(member: number, state: "waiting" | "deferred", request: AbortSignal | null = null): Promise<void> {
+  async wait(
+    member: number,
+    state: "waiting" | "deferred" | "sleeping",
+    request: AbortSignal | null = null,
+    wake: readonly [number, number] | null = null,
+  ): Promise<void> {
     request?.throwIfAborted();
     const [turn, handle] = waiter();
     this.state[member] = state;
     this.turns.set(member, handle);
     if (state === "deferred") this.deferred.push(member);
+    if (wake !== null) this.sleeping.set(member, wake);
     this.pump();
     const onAbort = (): void => handle.reject((request as AbortSignal).reason);
     request?.addEventListener("abort", onAbort, { once: true });
@@ -794,6 +844,7 @@ class Group {
         this.turns.delete(member);
         const at = this.deferred.indexOf(member);
         if (at >= 0) this.deferred.splice(at, 1);
+        this.sleeping.delete(member);
         if (this.state[member] === state) this.state[member] = "running";
         this.pump();
       }
@@ -808,6 +859,7 @@ class Group {
     this.turns.delete(member);
     const at = this.deferred.indexOf(member);
     if (at >= 0) this.deferred.splice(at, 1);
+    this.sleeping.delete(member);
     this.pump();
   }
 
@@ -982,8 +1034,11 @@ function pause(): Promise<void> {
  * 0030). Waiting on it advances it at once instead of waiting in real time, so
  * a five-minute outage fits in a test. A definition that declares domains
  * records its time on every event; a delay advances it too, and with domains it
- * does not wait in real time either. The arm deadline stays on the real clock,
- * and the virtual clock is never a latency.
+ * does not wait in real time either. With domains, the members of a gather
+ * share the clock: a member that waits, or whose call a delay holds, sleeps
+ * while the others run, and the clock advances to the earliest wake-up only
+ * when every member waits (ADR 0065). The arm deadline stays on the real
+ * clock, and the virtual clock is never a latency.
  */
 export class Clock {
   /** @internal */
@@ -998,9 +1053,14 @@ export class Clock {
 
   /**
    * Advance the clock by ms (0 to 86,400,000), ending each outage whose time is
-   * up on the way. Waiting outside an operation from a gather member or a
-   * spawned task, or while one can run, is a host defect: the arm ends as
-   * Infrastructure Error. A wait past 86,400,000 ms stops the arm.
+   * up on the way. In a definition with domains, a gather member that waits
+   * outside an operation sleeps until the other members wait too, and the
+   * clock then advances to the earliest wake-up (ADR 0065). Waiting outside an
+   * operation from a spawned task, or while one can run, from a gather member
+   * in a definition without domains, or from the scenario while a gather
+   * member can run, is a host defect: the arm ends as Infrastructure Error. So
+   * is a wait inside an operation that would pass a sleeping member's wake-up.
+   * A wait past 86,400,000 ms, or more than 4,096 waits in an arm, stop the arm.
    */
   sleep(ms: number): Promise<void> {
     return this.wait(ms);
@@ -1036,6 +1096,20 @@ export class Session {
   /** Members of a gather whose bodies may already run but are not yet in members. */
   private starting = 0;
   private readonly groups: Group[] = [];
+  /**
+   * The gathers running now, whose members can sleep on the clock; how many
+   * waits on the clock the arm made; and the order of the wake-ups registered
+   * so far, which breaks ties (ADR 0065).
+   */
+  private readonly active: Group[] = [];
+  private waits = 0;
+  private order = 0;
+  /**
+   * The stop with which the scenario's end cancels its unfinished work. A
+   * member it ends was cancelled, as Python cancels its task, so its gather
+   * does not abort the arm.
+   */
+  private joined: ExperimentStopped | null = null;
   /** Injections whose handler continued, by attempt and rule: the index of the inject event. */
   private readonly open = new Map<string, number>();
   /** The facts of each call, by the seq of its call event. */
@@ -1139,30 +1213,38 @@ export class Session {
       throw this.fail(new Error("session.gather cannot run inside a member of a gather"));
     }
     if (this.children.length + this.members.length + this.starting + works.length > 256) this.stop();
-    const group = new Group(works.length);
+    let settled: PromiseSettledResult<T>[];
+    const group = new Group(works.length, (target) => this.wake(target));
     this.groups.push(group);
-    // A member's body runs up to its first await inside map, so its slots are reserved first, as
-    // .NET counts members before it starts them.
-    this.starting += works.length;
-    let tasks: Promise<T>[];
+    this.active.push(group);
     try {
-      tasks = works.map((work, index) =>
-        this.within({ ...this.context, member: [group, index] }, async () => {
-          try {
-            return await work();
-          } finally {
-            group.finish(index);
-          }
-        }),
-      );
+      // A member's body runs up to its first await inside map, so its slots are reserved first, as
+      // .NET counts members before it starts them.
+      this.starting += works.length;
+      let tasks: Promise<T>[];
+      try {
+        tasks = works.map((work, index) =>
+          this.within({ ...this.context, member: [group, index] }, async () => {
+            try {
+              return await work();
+            } finally {
+              group.finish(index);
+            }
+          }),
+        );
+      } finally {
+        this.starting -= works.length;
+      }
+      this.members.push(...tasks.map(track));
+      settled = await Promise.allSettled(tasks);
     } finally {
-      this.starting -= works.length;
+      this.active.splice(this.active.indexOf(group), 1);
     }
-    this.members.push(...tasks.map(track));
-    const settled = await Promise.allSettled(tasks);
     if (
       this.aborted ||
-      settled.some((s) => s.status === "rejected" && s.reason instanceof ExperimentStopped)
+      settled.some(
+        (s) => s.status === "rejected" && s.reason instanceof ExperimentStopped && s.reason !== this.joined,
+      )
     ) {
       this.aborted = true;
       throw new ExperimentStopped();
@@ -1189,8 +1271,7 @@ export class Session {
    * member waiting for its turn and every operation waiting for the lock
    * raises ExperimentStopped, and the session's signal aborts for host code.
    */
-  private cancel(): void {
-    const stopped = new ExperimentStopped();
+  private cancel(stopped = new ExperimentStopped()): void {
     for (const group of this.groups) group.halt(stopped);
     this.lock.halt(stopped);
     if (!this.controller.signal.aborted) this.controller.abort(stopped);
@@ -1320,7 +1401,8 @@ export class Session {
     // waits on the session, and is joined, as Python and .NET join their
     // cancelled tasks; the arm's deadline bounds the join (#48).
     if (pendingChildren.length > 0 || pendingMembers.length > 0) {
-      this.cancel();
+      this.joined = new ExperimentStopped();
+      this.cancel(this.joined);
       await Promise.allSettled([...pendingChildren, ...pendingMembers].map((t) => t.promise));
     }
     if (this.children.length > 0 || pendingMembers.length > 0) {
@@ -1391,14 +1473,39 @@ export class Session {
     }
   }
 
-  /** Advance the arm's clock, recording each timed release on the way. Past the clock's limit the arm stops. */
+  /**
+   * Advance the arm's clock, recording each timed release on the way. Past the
+   * clock's limit the arm stops. Passing the wake-up of a sleeping gather
+   * member is a host defect: that member would wake late (ADR 0065).
+   */
   private advance(ms: number): void {
     const target = this.schedule.clock + ms;
     if (target > CLOCK_LIMIT) this.stop();
+    if (
+      this.active.some((g) => {
+        const wake = g.earliest();
+        return wake !== null && wake < target;
+      })
+    ) {
+      throw this.fail(new Error("A wait on the arm's clock would pass the wake-up of a sleeping gather member"));
+    }
+    this.wake(target);
+  }
+
+  /** Move the clock to target, recording the timed releases it passes at their own times. */
+  private wake(target: number): void {
     for (let due = this.schedule.due(); due !== null && due[0] <= target; due = this.schedule.due()) {
       this.transitions([this.schedule.lapse(due[0], due[1])]);
     }
     this.schedule.clock = target;
+  }
+
+  /** A wake-up ms from now and the order it was registered in. One past the clock's limit stops the arm at once. */
+  private wakeup(ms: number): [number, number] {
+    const target = this.schedule.clock + ms;
+    if (target > CLOCK_LIMIT) this.stop();
+    this.order += 1;
+    return [target, this.order];
   }
 
   private async wait(ms: number): Promise<void> {
@@ -1406,20 +1513,30 @@ export class Session {
     if (typeof ms !== "number" || !Number.isInteger(ms) || ms < 0 || ms > CLOCK_LIMIT) {
       throw this.fail(new ValidationError(`Wait 0 to ${CLOCK_LIMIT} virtual milliseconds`));
     }
-    // Outside an operation, other running work could record events before or
-    // after the wait, so the time of its events would depend on timing.
+    this.waits += 1;
+    if (this.waits > WAIT_LIMIT) this.stop();
     const scope = this.context;
-    if (
-      !scope.executing &&
-      (scope.member !== null ||
-        scope.forked ||
-        [...this.children, ...this.members].some((t) => !t.settled))
-    ) {
-      throw this.fail(
-        new Error(
-          "Wait on the arm's clock outside an operation only when no spawned task or gather member can run",
-        ),
-      );
+    const member = scope.member;
+    if (!scope.executing) {
+      const spawned = scope.forked || this.children.some((t) => !t.settled);
+      if (member !== null && this.plan.timed && !spawned) {
+        // A member sleeps until every member waits: the group then wakes the
+        // earliest (ADR 0065).
+        await member[0].wait(member[1], "sleeping", null, this.wakeup(ms));
+        this.guard();
+        return;
+      }
+      // Outside an operation, other running work could record events before
+      // or after the wait, so the time of its events would depend on timing.
+      if (member !== null || spawned || this.members.some((t) => !t.settled)) {
+        throw this.fail(
+          new Error(
+            "Wait on the arm's clock outside an operation only when no spawned task can run, " +
+              "from a gather member only in a definition with domains, and from the scenario " +
+              "only when no gather member can run",
+          ),
+        );
+      }
     }
     this.advance(ms);
     await pause();
@@ -1624,6 +1741,26 @@ export class Session {
         for (const index of deferrals) this.exposed(index, "applied");
       }
     }
+    this.guard();
+  }
+
+  /**
+   * A delay at a call of a gather member in a definition with domains: the
+   * call sleeps on the arm's clock, releasing the lock so that the other
+   * members can run until it wakes (ADR 0065).
+   */
+  private async park(
+    member: readonly [Group, number],
+    held: { value: boolean },
+    ms: number,
+    request: AbortSignal | null,
+  ): Promise<void> {
+    const wake = this.wakeup(ms);
+    this.lock.release();
+    held.value = false;
+    await member[0].wait(member[1], "sleeping", request, wake);
+    await this.lock.acquire(request);
+    held.value = true;
     this.guard();
   }
 
@@ -1845,10 +1982,15 @@ export class Session {
               }
               this.open.set(`${call}:${idx + 1}`, injection);
             } else if (f.ms !== null) {
-              this.advance(f.ms);
               owed = later;
-              if (this.plan.timed) await pause();
-              else await sleep(f.ms, this.signal, request);
+              if (this.plan.timed && facts.concurrent && member !== null) {
+                // The call waits on the clock while the other members run (ADR 0065).
+                await this.park(member, held, f.ms, request);
+              } else {
+                this.advance(f.ms);
+                if (this.plan.timed) await pause();
+                else await sleep(f.ms, this.signal, request);
+              }
             } else if (f.value !== null) {
               owed = true;
               await this.defer(member, held, deferrals, request);

@@ -723,9 +723,66 @@ async function lateRefund(s: Session, fixed: boolean): Promise<MetricsLike> {
   return new Map([["refunds", [...ledger.values()].filter((v) => v === order).length]]);
 }
 
+/**
+ * Two workers share the lease on a refund job (ADR 0065).
+ *
+ * Each worker takes the lease, reads whether the refund was posted and posts
+ * it if not. Worker 1 starts at once; worker 2 waits 12,000 ms on the arm's
+ * clock, as a standby does, and takes over if the lease has expired. A lease
+ * lasts 10,000 ms, and each grant carries a fencing token one higher than the
+ * last. The broken ledger posts every refund it receives; the fixed ledger
+ * refuses a refund whose token is not the current lease's. The ledger reports
+ * each refund it posts as a fact with the token as its value.
+ */
+async function lease(s: Session, fixed: boolean): Promise<MetricsLike> {
+  const term = 10_000;
+  let holder = "";
+  let until = 0;
+  let current = 0;
+  const refunds: number[] = [];
+
+  const worker = async (name: string, wait: number): Promise<void> => {
+    if (wait) await s.clock.sleep(wait);
+    let token = 0;
+    const grant = async (): Promise<Receipt<number>> => {
+      const now = s.clock.now;
+      if (holder !== "" && holder !== name && until > now) return new Receipt(0, false);
+      holder = name;
+      until = now + term;
+      current += 1;
+      return new Receipt(current, true);
+    };
+    const status = async (): Promise<string> => (refunds.length > 0 ? "refunded" : "missing");
+    const post = async (): Promise<Receipt<boolean>> => {
+      if (fixed && token !== current) return new Receipt(false, false);
+      refunds.push(token);
+      s.observe(new Fact("refund", { subject: 1, value: token }));
+      return new Receipt(true, true);
+    };
+    token = await s.write("acquire", grant, { agent: name });
+    if (!token) {
+      s.mark("standby", { agent: name });
+      return;
+    }
+    if ((await s.read("status", status, { agent: name })) !== "missing") {
+      s.mark("done", { agent: name });
+      return;
+    }
+    const posted = await s.write("issue_refund", post, { agent: name });
+    s.mark(posted ? "refunded" : "fenced", { agent: name });
+  };
+
+  await s.gather(
+    () => worker("worker-1", 0),
+    () => worker("worker-2", 12_000),
+  );
+  return new Map([["refunds", refunds.length]]);
+}
+
 const TARGETS = new Map<string, readonly [Workload, Readonly<Record<string, Capability>>]>([
   ["refund", [refund, { lookup: "read", status: "read", issue_refund: "write" }]],
   ["late-refund", [lateRefund, { status: "read", issue_refund: "write" }]],
+  ["lease", [lease, { acquire: "write", status: "read", issue_refund: "write" }]],
   ["rag", [rag, { search: "read", reason: "call" }]],
   ["grounded-policy", [groundedPolicy, { search: "read" }]],
   ["finance", [finance, { refresh: "read", transfer: "write", status: "read" }]],

@@ -224,6 +224,8 @@ def gates(job=None, quick=False, gather=False):
         ]
     yield from TYPESCRIPT
     yield [PY, "conformance/fitness.py"]
+    # The site's limit on paragraph length, which the Pages workflow enforces.
+    yield [PY, "site/check.py", "--paragraphs"]
     # The reference interpreter must still compute every vector; the suites
     # above already ran the three SDKs against them.
     yield [PY, "conformance/generate.py", "--check", "--oracle-only"]

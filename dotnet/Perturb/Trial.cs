@@ -257,25 +257,35 @@ internal sealed class CallFacts(bool concurrent, IReadOnlySet<string> offers)
 
 /// <summary>
 /// Turns for the members of one <see cref="Trial.GatherAsync{T}"/>. An operation of a member starts only when no member
-/// runs code: every member waits for an operation, is deferred or has finished. The lowest-numbered waiting member goes
-/// first; when none waits, deferred members resume in the order they were deferred. So the order of operations does
-/// not depend on timing.
+/// runs code: every member waits for an operation, is deferred, sleeps on the arm's clock or has finished. The
+/// lowest-numbered waiting member goes first; when none waits, the clock advances to the earliest wake-up, ties in the
+/// order the waits began, and that member goes (ADR 0065); when none sleeps, deferred members resume in the order they
+/// were deferred. So the order of operations and the time of every event do not depend on timing.
 /// </summary>
-internal sealed class Group(int size)
+/// <remarks>
+/// The group shares the arm's lock (<paramref name="sync"/>), because waking a sleeper moves the arm's clock and a
+/// wait on the clock reads the wake-ups: one lock cannot be taken in two orders. <paramref name="wake"/> moves the clock
+/// to a wake-up, recording the timed releases it passes; <paramref name="arm"/> is the arm's token, whose cancellation
+/// cancels every wait.
+/// </remarks>
+internal sealed class Group(int size, object sync, CancellationToken arm, Action<int> wake)
 {
-    private enum State { Running, Waiting, Deferred, Done }
+    internal enum State { Running, Waiting, Deferred, Sleeping, Done }
 
     private readonly State[] state = new State[size];
     private readonly bool[] busy = new bool[size];
     private readonly TaskCompletionSource?[] turns = new TaskCompletionSource?[size];
+    private readonly CancellationToken[] tokens = new CancellationToken[size];
     private readonly List<int> deferred = [];
+    // The members that sleep on the arm's clock: (wake-up time, order).
+    private readonly Dictionary<int, (int Time, int Order)> sleeping = [];
 
     internal int Size => state.Length;
 
     // Mark a member busy with an operation; false when it already runs or waits for one.
     internal bool Begin(int member)
     {
-        lock (state)
+        lock (sync)
         {
             if (state[member] != State.Running || busy[member]) return false;
             busy[member] = true;
@@ -285,30 +295,39 @@ internal sealed class Group(int size)
 
     internal void End(int member)
     {
-        lock (state) busy[member] = false;
+        lock (sync) busy[member] = false;
     }
 
-    internal async Task WaitAsync(int member, bool defer, CancellationToken cancellationToken)
+    // The earliest time a sleeping member wakes up.
+    internal int? Earliest()
+    {
+        lock (sync) return sleeping.Count == 0 ? null : sleeping.Values.Min(s => s.Time);
+    }
+
+    internal async Task WaitAsync(int member, State kind, CancellationToken cancellationToken,
+        (int Time, int Order)? wakeup = null)
     {
         var turn = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-        lock (state)
+        lock (sync)
         {
-            state[member] = defer ? State.Deferred : State.Waiting;
+            state[member] = kind;
             turns[member] = turn;
-            if (defer) deferred.Add(member);
+            tokens[member] = cancellationToken;
+            if (kind == State.Deferred) deferred.Add(member);
+            if (wakeup is { } at) sleeping[member] = at;
             Pump();
         }
         try { await turn.Task.WaitAsync(cancellationToken).ConfigureAwait(false); }
         catch (OperationCanceledException)
         {
-            lock (state)
+            lock (sync)
             {
                 if (ReferenceEquals(turns[member], turn))
                 {
                     turns[member] = null;
                     deferred.Remove(member);
-                    if (state[member] is State.Waiting or State.Deferred)
-                        state[member] = State.Running;
+                    sleeping.Remove(member);
+                    if (state[member] == kind) state[member] = State.Running;
                     Pump();
                 }
             }
@@ -318,11 +337,12 @@ internal sealed class Group(int size)
 
     internal void Finish(int member)
     {
-        lock (state)
+        lock (sync)
         {
             state[member] = State.Done;
             turns[member] = null;
             deferred.Remove(member);
+            sleeping.Remove(member);
             Pump();
         }
     }
@@ -331,6 +351,7 @@ internal sealed class Group(int size)
     {
         if (Array.IndexOf(state, State.Running) >= 0) return;
         int member = Array.IndexOf(state, State.Waiting);
+        if (member < 0) member = Woken();
         if (member < 0)
         {
             if (deferred.Count == 0) return;
@@ -342,10 +363,29 @@ internal sealed class Group(int size)
         turns[member] = null;
         turn?.TrySetResult();
     }
+
+    // The sleeping member that wakes first, ties in the order its wait began, once the clock has moved to its wake-up;
+    // -1 when none sleeps. A member whose wait was cancelled leaves by itself.
+    private int Woken()
+    {
+        int earliest = -1;
+        foreach (var (m, at) in sleeping)
+            if (!arm.IsCancellationRequested && !tokens[m].IsCancellationRequested
+                && (earliest < 0 || at.CompareTo(sleeping[earliest]) < 0))
+                earliest = m;
+        if (earliest < 0) return -1;
+        int time = sleeping[earliest].Time;
+        sleeping.Remove(earliest);
+        wake(time);
+        return earliest;
+    }
 }
 
 public sealed class Trial
 {
+    // Waits on an arm's clock beyond this stop the arm, so that a loop of waits ends instead of spinning (ADR 0065).
+    private const int WaitLimit = 4096;
+
     private readonly Experiment experiment;
     private readonly ScenarioRegistry.Target target;
     private readonly IReadOnlyDictionary<string, FaultHandler> handlers;
@@ -376,6 +416,11 @@ public sealed class Trial
     private readonly AsyncLocal<Membership?> member = new();
     // Whether the running code is a forked task, which cannot wait on the arm's clock outside an operation.
     private readonly AsyncLocal<bool> forked = new();
+    // The gathers running now, whose members can sleep on the clock; how many waits on the clock the arm made; and the
+    // order of the wake-ups registered so far, which breaks ties (ADR 0065).
+    private readonly List<Group> groups = [];
+    private int waits;
+    private int order;
     private int members;
     private bool stopped;
     // The call cap stopped the arm (R-SCHED-10), not the host (#77).
@@ -454,15 +499,40 @@ public sealed class Trial
             foreach (var t in made) Record(t.Kind, experiment.Faults[t.Rule].Domain!, "perturb", t.Rule + 1);
     }
 
-    // Advance the arm's clock, recording each timed release on the way. Past the clock's limit the arm stops.
+    // Advance the arm's clock, recording each timed release on the way. Past the clock's limit the arm stops. Passing
+    // the wake-up of a sleeping gather member is a host defect: that member would wake late (ADR 0065).
     private void Advance(int milliseconds)
     {
         lock (events)
         {
             long target = (long)schedule.Clock + milliseconds;
             if (target > Experiment.ClockLimit) Stop();
+            if (groups.Any(g => g.Earliest() is int wakeup && wakeup < target))
+                throw Fail(new InvalidOperationException(
+                    "A wait on the arm's clock would pass the wake-up of a sleeping gather member."));
+            Wake((int)target);
+        }
+    }
+
+    // Move the clock to target, recording the timed releases it passes at their own times.
+    private void Wake(int target)
+    {
+        lock (events)
+        {
             while (schedule.Due() is { } due && due.Time <= target) Transitions([schedule.Lapse(due.Time, due.Rule)]);
-            schedule.Clock = (int)target;
+            schedule.Clock = target;
+        }
+    }
+
+    // A wake-up milliseconds from now and the order it was registered in. One past the clock's limit stops the arm at
+    // once.
+    private (int Time, int Order) Wakeup(int milliseconds)
+    {
+        lock (events)
+        {
+            long wakeup = (long)schedule.Clock + milliseconds;
+            if (wakeup > Experiment.ClockLimit) Stop();
+            return ((int)wakeup, ++order);
         }
     }
 
@@ -471,13 +541,31 @@ public sealed class Trial
         lock (events) EnsureActive();
         if (milliseconds is < 0 or > Experiment.ClockLimit)
             throw Fail(new ArgumentOutOfRangeException(nameof(milliseconds), $"Wait 0 to {Experiment.ClockLimit} virtual milliseconds."));
+        lock (events)
+            if (++waits > WaitLimit) Stop();
+        // A gather member in a definition with domains sleeps until every member waits: the group then wakes the
+        // earliest (ADR 0065). A forked task could record events while it sleeps, so their times would depend on timing.
+        bool spawned;
+        lock (events) spawned = forked.Value || children.Any(t => !t.IsCompleted);
+        if (executing.Value == 0 && member.Value is { } sleeper && experiment.Timed && !spawned)
+        {
+            var wakeup = Wakeup(milliseconds);
+            using var linked = cancellationToken.CanBeCanceled
+                ? CancellationTokenSource.CreateLinkedTokenSource(cancellation, cancellationToken)
+                : null;
+            await sleeper.Group.WaitAsync(sleeper.Index, Group.State.Sleeping, linked?.Token ?? cancellation, wakeup)
+                .ConfigureAwait(false);
+            lock (events) EnsureActive();
+            return;
+        }
         // Outside an operation, other running work could record events before or after the wait, so the time of its
         // events would depend on timing.
         bool running;
         lock (events) running = children.Any(t => !t.IsCompleted) || memberTasks.Any(t => !t.IsCompleted);
         if (executing.Value == 0 && (member.Value is not null || forked.Value || running))
             throw Fail(new InvalidOperationException(
-                "Wait on the arm's clock outside an operation only when no forked task or gather member can run."));
+                "Wait on the arm's clock outside an operation only when no forked task can run, from a gather member " +
+                "only in a definition with domains, and from the scenario only when no gather member can run."));
         Advance(milliseconds);
         await Task.Yield();
         lock (events) EnsureActive();
@@ -594,12 +682,20 @@ public sealed class Trial
             if (children.Count + members + works.Length > 256) Stop();
             members += works.Length;
         }
-        var group = new Group(works.Length);
+        var group = new Group(works.Length, events, cancellation, Wake);
         var tasks = new Task<T>[works.Length];
-        for (int i = 0; i < works.Length; i++) tasks[i] = MemberAsync(group, i, works[i]);
-        lock (events) memberTasks.AddRange(tasks);
-        try { await Task.WhenAll(tasks).ConfigureAwait(false); }
-        catch (Exception) { }
+        lock (events) groups.Add(group);
+        try
+        {
+            for (int i = 0; i < works.Length; i++) tasks[i] = MemberAsync(group, i, works[i]);
+            lock (events) memberTasks.AddRange(tasks);
+            try { await Task.WhenAll(tasks).ConfigureAwait(false); }
+            catch (Exception) { }
+        }
+        finally
+        {
+            lock (events) groups.Remove(group);
+        }
         lock (events)
             if (stopped || tasks.Any(t => t.Exception?.InnerException is ExperimentStoppedException)) Stop();
         foreach (var task in tasks) await task.ConfigureAwait(false);
@@ -768,7 +864,7 @@ public sealed class Trial
         try
         {
             if (membership is { } turn)
-                await turn.Group.WaitAsync(turn.Index, defer: false, effective).ConfigureAwait(false);
+                await turn.Group.WaitAsync(turn.Index, Group.State.Waiting, effective).ConfigureAwait(false);
             await gate.WaitAsync(effective).ConfigureAwait(false);
             bool held = true;
             // A deferral waits after every injection of the call, right before the call ends: its action, its
@@ -789,7 +885,7 @@ public sealed class Trial
                 held = false;
                 try
                 {
-                    await later.Group.WaitAsync(later.Index, defer: true, effective).ConfigureAwait(false);
+                    await later.Group.WaitAsync(later.Index, Group.State.Deferred, effective).ConfigureAwait(false);
                     await gate.WaitAsync(effective).ConfigureAwait(false);
                     held = true;
                 }
@@ -802,6 +898,18 @@ public sealed class Trial
                 }
                 EnsureActive();
                 effective.ThrowIfCancellationRequested();
+            }
+
+            // A delay at a call of a gather member in a definition with domains: the call sleeps on the arm's clock,
+            // releasing the gate so that the other members can run until it wakes (ADR 0065).
+            async Task ParkAsync(Membership sleeper, (int Time, int Order) wakeup)
+            {
+                gate.Release();
+                held = false;
+                await sleeper.Group.WaitAsync(sleeper.Index, Group.State.Sleeping, effective, wakeup).ConfigureAwait(false);
+                await gate.WaitAsync(effective).ConfigureAwait(false);
+                held = true;
+                lock (events) EnsureActive();
             }
 
             int admitted = 0;
@@ -845,12 +953,19 @@ public sealed class Trial
                         var fault = experiment.Faults[index];
                         if (fault.Kind == "response_loss") continue;
                         bool later = eligible.Skip(position + 1).Any(i => experiment.Faults[i].Kind != "response_loss");
+                        // A delay at a call of a gather member in a definition with domains puts the call to sleep on
+                        // the arm's clock (ADR 0065).
+                        var sleeper = fault.Kind == "delay" && experiment.Timed && call.Concurrent ? membership : null;
+                        (int Time, int Order)? wakeup = null;
                         int injection;
                         lock (events)
                         {
                             injection = Apply(index, agent, attempt);
-                            // A delay advances the clock with its injection, so nothing is recorded between them.
-                            if (fault.Kind == "delay") Advance(fault.Ms!.Value);
+                            // A delay advances the clock with its injection, so nothing is recorded between them. One
+                            // that puts its call to sleep registers the wake-up instead, past the limit stopping the arm
+                            // while the call holds the gate.
+                            if (sleeper is not null) wakeup = Wakeup(fault.Ms!.Value);
+                            else if (fault.Kind == "delay") Advance(fault.Ms!.Value);
                         }
                         switch (fault.Kind)
                         {
@@ -859,7 +974,8 @@ public sealed class Trial
                                 break;
                             case "delay":
                                 owed = later;
-                                if (experiment.Timed) await Task.Yield();
+                                if (sleeper is not null && wakeup is { } at) await ParkAsync(sleeper, at).ConfigureAwait(false);
+                                else if (experiment.Timed) await Task.Yield();
                                 else await Task.Delay(fault.Ms!.Value, effective).ConfigureAwait(false);
                                 break;
                             case "replace":

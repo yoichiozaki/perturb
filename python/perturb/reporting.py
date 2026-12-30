@@ -140,9 +140,11 @@ def _attempts(row: Trial, plan: Experiment) -> tuple[bool, bool]:
     """Replay a v3alpha1 trace, where every injection and commit names its call.
 
     Returns whether the arm injected and whether a selected injection is still
-    owed at the end. A call runs alone until it defers or ends, so its
+    owed at the end. A call runs alone until it defers, sleeps or ends, so its
     injections follow it before any other call or commit; a deferred call can
-    commit later, after calls it let pass. A fact that names a call must be
+    commit later, after calls it let pass, and so can a call that a delay put
+    to sleep in a gather, once the clock reached its wake-up (ADR 0065). A fact
+    that names a call must be
     anchored while that call could still run (#78). The request of a call that
     a late injection ended completes once, as that call, right before the call
     that makes it due or when the host settles (ADR 0064).
@@ -198,6 +200,13 @@ def _attempts(row: Trial, plan: Experiment) -> tuple[bool, bool]:
     floor: int | None = None
     still = False
     strike = False
+    # Delays at calls of a gather member (ADR 0065): the call sleeps on the
+    # clock while the other members run, so it holds no lock until it wakes.
+    # Each such call, until its next own event, with the time it wakes and the
+    # injections it still owes; and whether one would wake past the clock's
+    # limit.
+    parked: dict[int, tuple[int, list[int]]] = {}
+    beyond = False
     # Late requests (ADR 0064): each call a late injection ended and whose
     # request is still held, in admission order, with its rule index, the
     # later calls it still waits for or the time it is due; the exposure of
@@ -319,6 +328,16 @@ def _attempts(row: Trial, plan: Experiment) -> tuple[bool, bool]:
         if event.kind == "mark":
             queue = schedule.marked(event.name)
             continue
+        if own in parked and owed is None:
+            # A sleeping call resumes when the clock reaches its wake-up, with
+            # the injections it still owes (ADR 0065).
+            wake, owes = parked.pop(own)
+            if (event.time or 0) < wake:
+                raise ValueError("A delay advances virtual time by its duration")
+            if pending or (owes and event.kind != "inject"):
+                raise ValueError("Selected injection missing after its call")
+            if event.kind == "inject":
+                current, pending = own, owes
         if event.kind != "inject" and pending:
             raise ValueError("Selected injection missing after its call")
         if event.kind == "complete":
@@ -454,7 +473,17 @@ def _attempts(row: Trial, plan: Experiment) -> tuple[bool, bool]:
                 lates[source.seq] = event.exposure
             if fault.kind == "outage":
                 queue = schedule.struck(index)
-            if timed and fault.kind == "delay":
+            if timed and fault.kind == "delay" and source.gather:
+                # The call sleeps while the other members run, and the clock
+                # passes the releases on the way when it advances.
+                wake = schedule.clock + int(fault.ms or 0)
+                parked[source.seq] = (wake, pending[:])
+                beyond = beyond or wake > CLOCK_LIMIT
+                pending.clear()
+                deferred.add(source.seq)
+                if current == source.seq:
+                    current = 0
+            elif timed and fault.kind == "delay":
                 # The delay advanced the clock at once, recording the releases
                 # it passed at their own times.
                 start = schedule.clock
@@ -504,11 +533,16 @@ def _attempts(row: Trial, plan: Experiment) -> tuple[bool, bool]:
         ):
             raise ValueError("A fact names a call that could not run at its anchor")
     # A delay past the clock's limit stops the arm at once.
-    if floor is not None and floor > CLOCK_LIMIT and row.issues != ("aborted",):
+    if ((floor is not None and floor > CLOCK_LIMIT) or beyond) and row.issues != (
+        "aborted",
+    ):
         raise ValueError(
             "A delay past the clock's limit ends its arm as Aborted at the delay"
         )
-    return injected, bool(pending) or owed is not None or bool(queue) or bool(before)
+    owing = any(owes for _, owes in parked.values())
+    return injected, (
+        bool(pending) or owed is not None or bool(queue) or bool(before) or owing
+    )
 
 
 # What each effect may record that it did. A built-in effect that ends the call

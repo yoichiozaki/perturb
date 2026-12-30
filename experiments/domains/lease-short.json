@@ -1,0 +1,17 @@
+{
+  "apiVersion": "perturb.dev/v3alpha1",
+  "name": "lease-short",
+  "target": "lease",
+  "hypothesis": "When the lease holder's refund stalls within its lease and a standby takes over, the refund posts once.",
+  "trials": 1,
+  "seed": 81,
+  "faults": [{"kind":"delay","operation":"issue_refund","agent":"worker-1","ms":5000}],
+  "domains": {"payments": ["issue_refund"]},
+  "checks": [
+    {"kind":"count","role":"refund","per":["subject"],"max":1},
+    {"kind":"reconciled","role":"refund","operation":"issue_refund"},
+    {"kind":"max","metric":"refunds","limit":1},
+    {"kind":"min","metric":"refunds","limit":1}
+  ],
+  "facts": [{"role":"refund","subject":[1,1],"value":[1,16]}]
+}
