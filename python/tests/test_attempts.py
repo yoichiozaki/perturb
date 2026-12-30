@@ -647,6 +647,23 @@ def test_a_committed_check_needs_v3alpha1_and_a_registered_write():
         plan.validate("inflight", {"refund": "read", "refund_status": "read"})
 
 
+def test_a_committed_check_makes_its_operation_a_write_before_any_host_binds():
+    # A replace fault answers a read, so it cannot land on the operation a
+    # committed check counts as a write, even before registration (#61).
+    definition = json.loads((ROOT / "experiments/attempts/inflight.json").read_bytes())
+    replaced = {"operation": "refund", "kind": "replace", "value": "v"}
+    try:
+        Experiment.parse({**definition, "faults": [replaced]})
+    except ValueError as error:
+        assert "both a read" in str(error), error
+    else:
+        raise AssertionError("a replace fault on a committed write parsed")
+    # Negative control: replacing the read beside it parses.
+    Experiment.parse(
+        {**definition, "faults": [{**replaced, "operation": "refund_status"}]}
+    )
+
+
 def test_a_committed_check_names_zero_when_nothing_committed():
     async def workload(s):
         async def refused():

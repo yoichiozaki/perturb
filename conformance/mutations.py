@@ -4162,6 +4162,8 @@ def check_dotnet():
                 "conformance/facts.json",
                 "conformance/sim-ledger.json",
                 "conformance/registered.json",
+                "conformance/manifest.json",
+                "conformance/markers.json",
                 "conformance/goals.json",
                 "conformance/sampling.json",
                 "conformance/outage.json",

@@ -1683,6 +1683,12 @@ macOS time limit: since `704e49c` no push run of main has passed. The macOS grou
 
 Next test: the next push to main, with all four macOS groups passing inside 90 minutes.
 
+Found by CI: push run [52652367967](https://github.com/yoichiozaki/perturb/actions/runs/52652367967) of `771a560` failed two mutation gates, neither from a wrong rule.
+- **C# baseline.** Every C# mutation shard failed its baseline on all three systems before any control ran. `PrivacyTests` (#68, in the oracle filter) reads `conformance/manifest.json` and `conformance/markers.json`, but `check_dotnet` copied neither into its scratch tree. Its static initializer then threw, and every test of the class failed. The run of #68's own commit had been cancelled, so this is the first run that showed it. Both files are now in the resource list. A scan of the oracle classes found no other file they read that the list lacks.
+- **Python control.** The control that drops committed checks from the parser's set of writes (#61) survived on Ubuntu and Windows. The only test that caught it was in `test_engine.py`, which the Python mutation run does not use, and it used `pytest.raises`, which the runner does not count. Since #71, the attempts vector and the `test_attempts.py` test that once caught it are refused earlier, by the registered-capability check. `test_a_committed_check_makes_its_operation_a_write_before_any_host_binds` now checks the rule in `test_attempts.py`, with a negative control that replaces the read beside the write. The C# twin had the same gap: `EngineTests`, which covers it, is outside the oracle filter. `AttemptTests.ACommittedCheckMakesItsOperationAWriteBeforeAnyHostBinds` closes it. Each mutant was checked by hand: Python failed with `AssertionError`, C# with one failed test. TypeScript core mutants run every suite, `engine.test.js` among them, so its twin was already caught.
+
+Next test: the push run of this fix, with every mutation shard past its baseline and no surviving control.
+
 ## TypeScript engine
 
 Slice 1 of the [TypeScript track](../ROADMAP.md#typescript--a-third-native-engine) adds a third native engine in `typescript/` ([ADR 0038](adr/0038-typescript-engine.md)): the model, the engine and the record reader for `v1alpha1`, `v1` and `v3alpha1` without facts, profiles, failure domains or timed events. Slice 2 adds its command line, and slice 3a its facts. It has no runtime dependency, and a feature of a later slice is refused, never ignored.

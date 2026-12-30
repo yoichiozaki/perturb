@@ -403,6 +403,23 @@ public sealed class AttemptTests
     }
 
     [Fact]
+    public void ACommittedCheckMakesItsOperationAWriteBeforeAnyHostBinds()
+    {
+        // A replace fault answers a read, so it cannot land on the operation a
+        // committed check counts as a write, even before registration (#61).
+        static string Replaced(string operation)
+        {
+            var node = JsonNode.Parse(Experiments("inflight"))!.AsObject();
+            node["faults"] = new JsonArray(new JsonObject { ["operation"] = operation, ["kind"] = "replace", ["value"] = "v" });
+            return node.ToJsonString();
+        }
+        var error = Assert.Throws<FormatException>(() => Experiment.Parse(Replaced("refund")));
+        Assert.Contains("both a read", error.Message);
+        // Negative control: replacing the read beside it parses.
+        Experiment.Parse(Replaced("refund_status"));
+    }
+
+    [Fact]
     public async Task ACommittedCheckNamesZeroWhenNothingCommitted()
     {
         var registry = new ScenarioRegistry();
