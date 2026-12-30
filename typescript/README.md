@@ -367,12 +367,19 @@ const result = await run(
 
 - `timeout` rejects with the `DOMException` named `TimeoutError` that `fetch`
   rejects with. `fail` and `server_error` answer 500, `rate_limit` 429 and
-  `overloaded` 503, each with `retry-after: 0`.
+  `overloaded` 503, each with `retry-after: 0` and `retry-after-ms: 1`, which
+  the SDK honours; pass `retryAfter: false` to send neither header and let the
+  SDK's own back-off decide the wait. `unauthorized` answers 401 and
+  `forbidden` 403, without retry headers: the SDK does not retry them.
 - `cut` returns the real status and headers, but the body stops after half
   of its bytes with the `TypeError` of a closed connection.
-- `truncate`, `content_filter` and `malformed_arguments` rewrite a Chat
-  Completions or Responses result, streamed or not, as the other two SDKs do,
-  and keep the exact text of every number they do not change.
+- `truncate`, `content_filter`, `malformed_arguments`, `unknown_tool`,
+  `wrong_type_arguments`, `repeated_call`, `refusal` and `stream_error`
+  rewrite a Chat Completions or Responses result, streamed or not, as the
+  other two SDKs do, and keep the exact text of every number they do not
+  change. `stream_error` changes only a stream: the Node.js SDK throws an
+  `APIError` for its error chunk on Chat Completions and for its `error` event
+  on Responses.
 - `prompt_filter` answers as Azure OpenAI answers a filtered prompt, without
   sending the request.
 - A rewrite of a request that calls neither API, or of a body that is not the
@@ -682,7 +689,9 @@ The tests run the shared conformance vectors:
   `semantic-rejections.json` for the semantic envelope;
 - `boundary.json` and `explore-varied.json` for exploration;
 - the rewrite vectors (`truncate.json`, `content-filter.json`,
-  `malformed-arguments.json`, `prompt-filter.json`), `proposal-swap.json` and
+  `malformed-arguments.json`, `unknown-tool.json`, `wrong-type-arguments.json`,
+  `repeated-call.json`, `refusal.json`, `stream-error.json`,
+  `prompt-filter.json`), `proposal-swap.json` and
   `explore-model.json` for the fetch adapter, through the OpenAI SDK for
   Node.js;
 - `mcp-wire.json` and `mcp-tools.json` for the MCP adapter, through the

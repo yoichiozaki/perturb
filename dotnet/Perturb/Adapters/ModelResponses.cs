@@ -77,12 +77,13 @@ public sealed class ProposalSwap
 // with the first half of its text by code points, no tool calls, and the API's length stop. content_filter: the same
 // with no text and the filter stop. malformed_arguments: the real one with the first half of each tool call's
 // arguments. conformance/truncate.json, conformance/content-filter.json and conformance/malformed-arguments.json pin
-// the rules for both languages.
+// the rules for both languages; the rules of ADR 0068 follow at the end.
 internal static class ModelResponses
 {
     /// <summary>Kinds that rewrite the real response of a model API.</summary>
-    public static readonly FrozenSet<string> Kinds =
-        FrozenSet.Create(StringComparer.Ordinal, "content_filter", "malformed_arguments", "truncate");
+    public static readonly FrozenSet<string> Kinds = FrozenSet.Create(StringComparer.Ordinal, "content_filter",
+        "malformed_arguments", "truncate", "unknown_tool", "wrong_type_arguments", "repeated_call", "refusal",
+        "stream_error");
 
     public const string Chat = "chat";
 
@@ -143,6 +144,8 @@ internal static class ModelResponses
             if (media == "application/json")
             {
                 var document = Object(Read(Json(body)));
+                if (RuleSet.TryGetValue(fault, out var json))
+                    return Encoding.UTF8.GetBytes(Write(api == Chat ? json.Completion(document) : json.Response(document)));
                 var rewritten = (api == Chat, stop) switch
                 {
                     (true, { } s) => Completion(document, s),
@@ -155,6 +158,11 @@ internal static class ModelResponses
             if (media == "text/event-stream")
             {
                 var blocks = Split(StrictUtf8.GetString(body)).Select(text => new Block(text)).ToList();
+                if (RuleSet.TryGetValue(fault, out var streamed))
+                {
+                    blocks = api == Chat ? streamed.Chunks(blocks) : streamed.Events(blocks);
+                    return Encoding.UTF8.GetBytes(string.Concat(blocks.Where(b => b.Kept).Select(b => b + "\n\n")));
+                }
                 Action<List<Block>> rewrite = (api == Chat, stop) switch
                 {
                     (true, { } s) => b => Chunks(b, s),
@@ -1012,5 +1020,685 @@ internal static class ModelResponses
                     break;
             }
         }
+    }
+
+    // unknown_tool, wrong_type_arguments, repeated_call, refusal and stream_error (ADR 0068). Each rewrites a function
+    // call, the text or the stream of a real answer; conformance/unknown-tool.json, wrong-type-arguments.json,
+    // repeated-call.json, refusal.json and stream-error.json pin the rules for the three runtimes. Every choice, tool
+    // call and output index these rules read is an integer, as Position reads it.
+    private const string UnknownTool = "perturb_unknown_tool";
+    private const string Refusal = "Perturb injected refusal: I'm sorry, but I can't help with that.";
+    private const string StreamError =
+        "Perturb injected stream_error: the server had an error while processing your request.";
+    private const string Copy = "_perturb";
+
+    // A kind's rule for each API and body: a Chat Completions or Responses JSON answer, and a stream of each.
+    private sealed record Rules(Func<JsonObject, JsonObject> Completion, Func<JsonObject, JsonObject> Response,
+        Func<List<Block>, List<Block>> Chunks, Func<List<Block>, List<Block>> Events);
+
+    private static readonly FrozenDictionary<string, Rules> RuleSet = new Dictionary<string, Rules>
+    {
+        ["unknown_tool"] = new(UnknownCompletion, UnknownResponse, UnknownChunks, UnknownEvents),
+        ["wrong_type_arguments"] = new(RetypedCompletion, RetypedResponse, RetypedChunks, RetypedEvents),
+        ["repeated_call"] = new(RepeatedCompletion, RepeatedResponse, RepeatedChunks, RepeatedEvents),
+        ["refusal"] = new(RefusedCompletion, RefusedResponse, RefusedChunks, RefusedEvents),
+        ["stream_error"] = new(document => { ChoiceList(document); return document; },
+            document => { OutputList(document); return document; }, ErroredChunks, ErroredEvents),
+    }.ToFrozenDictionary(StringComparer.Ordinal);
+
+    private static JsonArray ChoiceList(JsonObject document) =>
+        document["choices"] as JsonArray ?? throw new FormatException("a Chat Completions result has choices");
+
+    private static JsonArray OutputList(JsonObject document) =>
+        document["output"] as JsonArray ?? throw new FormatException("a Responses result has output");
+
+    // The message of each choice of a Chat Completions result.
+    private static List<JsonObject> Messages(JsonObject document)
+    {
+        List<JsonObject> found = [];
+        foreach (var choice in ChoiceList(document))
+            if (Object(choice)["message"] is JsonObject message) found.Add(message);
+        return found;
+    }
+
+    private static void ChatStream(List<Block> blocks)
+    {
+        if (!blocks.Any(b => b.Data?["choices"] is JsonArray))
+            throw new FormatException("a Chat Completions stream has choices");
+    }
+
+    private static void ResponseStream(List<Block> blocks)
+    {
+        if (!blocks.Any(b => b.Type?.StartsWith("response.", StringComparison.Ordinal) == true))
+            throw new FormatException("a Responses stream has response events");
+    }
+
+    private static bool IsFunctionCall(JsonNode? item) =>
+        item is JsonObject call && Text(call["type"]) == "function_call";
+
+    // The functions of a Chat Completions message or delta whose member is a string, keyed by tool call index: each
+    // tool call's in order, then the legacy function call's, with key null.
+    private static List<(int? Key, JsonObject Function)> Stating(JsonObject holder, string member)
+    {
+        List<(int?, JsonObject)> found = [];
+        if (holder["tool_calls"] is JsonArray calls)
+            foreach (var call in calls.OfType<JsonObject>())
+                if (call["function"] is JsonObject function && Text(function[member]) is not null)
+                    found.Add((Position(call["index"]), function));
+        if (holder["function_call"] is JsonObject legacy && Text(legacy[member]) is not null) found.Add((null, legacy));
+        return found;
+    }
+
+    // The data of an event, or null when it has none.
+    private static string? Payload(Block block)
+    {
+        var lines = block.Lines.Where(line => line.StartsWith("data:", StringComparison.Ordinal))
+            .Select(line => line[5..]).Select(value => value.StartsWith(' ') ? value[1..] : value).ToList();
+        return lines.Count > 0 ? string.Join('\n', lines) : null;
+    }
+
+    private static Block Event(JsonObject data, bool named) =>
+        new(named ? $"event: {Text(data["type"])}\ndata: {Write(data)}" : $"data: {Write(data)}");
+
+    // An integer as Python's type(value) is int sees it: a number written without a fraction or an exponent.
+    private static BigInteger? Int(JsonNode? node) =>
+        node is JsonValue value && value.GetValueKind() == JsonValueKind.Number ? Integer(value.ToJsonString()) : null;
+
+    // One after the largest integer sequence number of the events, or 0.
+    private static BigInteger Next(IEnumerable<Block> blocks)
+    {
+        var numbers = blocks.Select(b => Int(b.Data?["sequence_number"])).OfType<BigInteger>().ToList();
+        return numbers.Count > 0 ? numbers.Max() + 1 : BigInteger.Zero;
+    }
+
+    // Each choice's first named function call is named perturb_unknown_tool.
+    private static JsonObject UnknownCompletion(JsonObject document)
+    {
+        foreach (var message in Messages(document))
+            if (Stating(message, "name") is [var (_, first), ..]) first["name"] = UnknownTool;
+        return document;
+    }
+
+    private static JsonObject UnknownResponse(JsonObject document)
+    {
+        foreach (var item in OutputList(document))
+            if (IsFunctionCall(item) && Text(item!["name"]) is not null)
+            {
+                item["name"] = UnknownTool;
+                break;
+            }
+        return document;
+    }
+
+    // Per choice, every delta that names the call named first in the stream.
+    private static List<Block> UnknownChunks(List<Block> blocks)
+    {
+        ChatStream(blocks);
+        Dictionary<int, int?> chosen = [];
+        foreach (var block in blocks)
+            foreach (var choice in Choices(block))
+            {
+                var index = Position(choice["index"]);
+                foreach (var (key, function) in Stating(Delta(choice), "name"))
+                {
+                    if (!chosen.TryGetValue(index, out var first)) chosen[index] = first = key;
+                    if (first == key) function["name"] = UnknownTool;
+                }
+            }
+        return blocks;
+    }
+
+    // The name of the function call announced first, in its item events and its done event, and in the final response.
+    private static List<Block> UnknownEvents(List<Block> blocks)
+    {
+        ResponseStream(blocks);
+        int? target = null;
+        foreach (var block in blocks)
+        {
+            if (block.Data is not { } data) continue;
+            switch (block.Type)
+            {
+                case "response.output_item.added" or "response.output_item.done":
+                    var index = Position(data["output_index"], required: true);
+                    if (IsFunctionCall(data["item"]) && Text(data["item"]!["name"]) is not null)
+                    {
+                        target ??= index;
+                        if (index == target) data["item"]!["name"] = UnknownTool;
+                    }
+                    break;
+                case "response.function_call_arguments.done":
+                    if (Text(data["name"]) is not null && Position(data["output_index"], required: true) == target)
+                        data["name"] = UnknownTool;
+                    break;
+                case "response.completed" or "response.incomplete":
+                    UnknownResponse(Object(data["response"]));
+                    break;
+            }
+        }
+        return blocks;
+    }
+
+    // Where the first scalar value of a valid JSON text starts and ends; a member name is not a value.
+    private static (int Start, int Stop)? Scalar(string text)
+    {
+        int position = 0, end = text.Length;
+        while (position < end)
+        {
+            var c = text[position];
+            if (c == '"')
+            {
+                var stop = position + 1;
+                while (text[stop] != '"') stop += text[stop] == '\\' ? 2 : 1;
+                stop++;
+                var after = stop;
+                while (after < end && text[after] is ' ' or '\t' or '\n' or '\r') after++;
+                if (after < end && text[after] == ':')
+                {
+                    position = after + 1;
+                    continue;
+                }
+                return (position, stop);
+            }
+            if (c is '{' or '}' or '[' or ']' or ',' or ':' or ' ' or '\t' or '\n' or '\r')
+            {
+                position++;
+                continue;
+            }
+            var last = position;
+            while (last < end && text[last] is not (',' or ']' or '}' or ' ' or '\t' or '\n' or '\r')) last++;
+            return (position, last);
+        }
+        return null;
+    }
+
+    // Whether arguments are JSON (RFC 8259, without NaN or Infinity) for an object nested at most Depth deep, as
+    // Python's json.loads reads a str: a lone surrogate is a character, and a byte order mark is not JSON.
+    private static bool Retypable(string arguments)
+    {
+        if (arguments.StartsWith('\uFEFF')) return false;
+        try
+        {
+            var reader = new Utf8JsonReader(Encoding.UTF8.GetBytes(arguments), new JsonReaderOptions { MaxDepth = Depth });
+            if (!reader.Read() || reader.TokenType != JsonTokenType.StartObject) return false;
+            while (reader.Read()) { }
+            return true;
+        }
+        catch (JsonException)
+        {
+            return false;
+        }
+    }
+
+    // The length in code points of a valid JSON string token, as Python's json.loads decodes it: an escaped surrogate
+    // pair is one code point, a lone surrogate, escaped or not, is one, and a character as written is one.
+    private static int Length(string token)
+    {
+        static bool High(int c) => c is >= 0xD800 and <= 0xDBFF;
+        static bool Low(int c) => c is >= 0xDC00 and <= 0xDFFF;
+        static int Unit(string text, int at) =>
+            int.Parse(text.AsSpan(at, 4), NumberStyles.AllowHexSpecifier, CultureInfo.InvariantCulture);
+        var count = 0;
+        for (var i = 1; i < token.Length - 1; count++)
+        {
+            if (token[i] != '\\')
+            {
+                i += High(token[i]) && Low(token[i + 1]) ? 2 : 1;
+                continue;
+            }
+            if (token[i + 1] != 'u')
+            {
+                i += 2;
+                continue;
+            }
+            var unit = Unit(token, i + 2);
+            i += 6;
+            if (High(unit) && i + 6 <= token.Length - 1 && token[i] == '\\' && token[i + 1] == 'u' &&
+                Low(Unit(token, i + 2)))
+                i += 6;
+        }
+        return count;
+    }
+
+    // Arguments whose first scalar value has another JSON type: a string becomes its length in code points, any other
+    // value a string of its text, the rest of the text unchanged. Arguments that are not JSON for an object nested at
+    // most Depth deep, or that hold no scalar, are unchanged.
+    private static string Retyped(string arguments)
+    {
+        if (!Retypable(arguments) || Scalar(arguments) is not var (start, stop)) return arguments;
+        var token = arguments[start..stop];
+        var other = token.StartsWith('"') ? Length(token).ToString(CultureInfo.InvariantCulture) : "\"" + token + "\"";
+        return arguments[..start] + other + arguments[stop..];
+    }
+
+    private static JsonObject RetypedCompletion(JsonObject document)
+    {
+        foreach (var message in Messages(document))
+            foreach (var (_, function) in Stating(message, "arguments"))
+                function["arguments"] = Retyped(Text(function["arguments"])!);
+        return document;
+    }
+
+    private static void RetypedItem(JsonNode? item)
+    {
+        if (IsFunctionCall(item) && Text(item!["arguments"]) is { } arguments) item["arguments"] = Retyped(arguments);
+    }
+
+    private static JsonObject RetypedResponse(JsonObject document)
+    {
+        foreach (var item in OutputList(document)) RetypedItem(item);
+        return document;
+    }
+
+    // The pieces of each stream of arguments joined, retyped and spread over the same pieces.
+    private static void RetypedPieces(IEnumerable<List<(JsonObject Holder, string Key)>> streams)
+    {
+        foreach (var pieces in streams)
+        {
+            var texts = pieces.Select(p => Text(p.Holder[p.Key])!).ToList();
+            var spread = Spread(texts, Retyped(string.Concat(texts)));
+            for (var i = 0; i < pieces.Count; i++) pieces[i].Holder[pieces[i].Key] = spread[i];
+        }
+    }
+
+    // Each call's argument deltas, per choice and call index, joined, retyped and spread over the same deltas.
+    private static List<Block> RetypedChunks(List<Block> blocks)
+    {
+        ChatStream(blocks);
+        Dictionary<(int, int?), List<(JsonObject, string)>> pieces = [];
+        foreach (var block in blocks)
+            foreach (var choice in Choices(block))
+            {
+                var index = Position(choice["index"]);
+                foreach (var (key, function) in Stating(Delta(choice), "arguments"))
+                {
+                    if (!pieces.TryGetValue((index, key), out var list)) pieces[(index, key)] = list = [];
+                    list.Add((function, "arguments"));
+                }
+            }
+        RetypedPieces(pieces.Values);
+        return blocks;
+    }
+
+    // Each function call's argument deltas joined, retyped and spread over the same deltas; its done event, its items
+    // and the final response retyped.
+    private static List<Block> RetypedEvents(List<Block> blocks)
+    {
+        ResponseStream(blocks);
+        Dictionary<int, List<(JsonObject, string)>> deltas = [];
+        foreach (var block in blocks)
+        {
+            if (block.Data is not { } data) continue;
+            switch (block.Type)
+            {
+                case "response.function_call_arguments.delta":
+                    if (Text(data["delta"]) is not null)
+                    {
+                        var index = Position(data["output_index"], required: true);
+                        if (!deltas.TryGetValue(index, out var list)) deltas[index] = list = [];
+                        list.Add((data, "delta"));
+                    }
+                    break;
+                case "response.function_call_arguments.done":
+                    if (Text(data["arguments"]) is { } arguments) data["arguments"] = Retyped(arguments);
+                    break;
+                case "response.output_item.added" or "response.output_item.done":
+                    RetypedItem(data["item"]);
+                    break;
+                case "response.completed" or "response.incomplete":
+                    RetypedResponse(Object(data["response"]));
+                    break;
+            }
+        }
+        RetypedPieces(deltas.Values);
+        return blocks;
+    }
+
+    // A deep copy of a call, with _perturb after each of its keys that is a string.
+    private static JsonObject Copied(JsonObject value, params string[] keys)
+    {
+        var copy = value.DeepClone().AsObject();
+        foreach (var key in keys)
+            if (Text(copy[key]) is { } text) copy[key] = text + Copy;
+        return copy;
+    }
+
+    // Each choice's first function call is copied to the end of its calls.
+    private static JsonObject RepeatedCompletion(JsonObject document)
+    {
+        foreach (var message in Messages(document))
+            if (message["tool_calls"] is JsonArray calls &&
+                calls.OfType<JsonObject>().FirstOrDefault(call => call["function"] is JsonObject) is { } first)
+                calls.Add((JsonNode)Copied(first, "id"));
+        return document;
+    }
+
+    // The first function call item is copied to the end of the output.
+    private static JsonObject RepeatedResponse(JsonObject document)
+    {
+        var output = OutputList(document);
+        if (output.FirstOrDefault(IsFunctionCall) is JsonObject first) output.Add((JsonNode)Copied(first, "id", "call_id"));
+        return document;
+    }
+
+    // What a choice's tool call deltas state about one call: the chunk that first held it, whether it has a function,
+    // and its first id, type and name and its argument pieces.
+    private sealed class Held(JsonObject chunk)
+    {
+        public JsonObject Chunk { get; } = chunk;
+
+        public bool Function { get; set; }
+
+        public string? Id { get; set; }
+
+        public string? Kind { get; set; }
+
+        public string? Name { get; set; }
+
+        public List<string> Arguments { get; } = [];
+    }
+
+    private sealed class Stated
+    {
+        public List<(int Key, Held Call)> Calls { get; } = [];
+
+        public int? Finish { get; set; }
+
+        public int Top { get; set; } = -1;
+    }
+
+    // Where the stream's [DONE] is, or its end.
+    private static int Done(List<Block> blocks)
+    {
+        var done = blocks.FindIndex(b => b.Data is null && b.ToString().Contains("[DONE]", StringComparison.Ordinal));
+        return done < 0 ? blocks.Count : done;
+    }
+
+    // Per choice, one chunk that states the first function call whole again, at the next tool call index and with its
+    // id suffixed, before the choice's first finish reason, else before [DONE].
+    private static List<Block> RepeatedChunks(List<Block> blocks)
+    {
+        ChatStream(blocks);
+        List<(int Index, Stated State)> choices = [];
+        for (var position = 0; position < blocks.Count; position++)
+            foreach (var choice in Choices(blocks[position]))
+            {
+                var index = Position(choice["index"]);
+                var state = choices.Find(c => c.Index == index).State;
+                if (state is null) choices.Add((index, state = new Stated()));
+                if (Delta(choice)["tool_calls"] is JsonArray tools)
+                    foreach (var tool in tools.OfType<JsonObject>())
+                    {
+                        var key = Position(tool["index"]);
+                        state.Top = Math.Max(state.Top, key);
+                        var held = state.Calls.Find(c => c.Key == key).Call;
+                        if (held is null) state.Calls.Add((key, held = new Held(Object(blocks[position].Data))));
+                        if (held.Id is null && Text(tool["id"]) is { } id) held.Id = id;
+                        if (held.Kind is null && Text(tool["type"]) is { } type) held.Kind = type;
+                        if (tool["function"] is JsonObject stated)
+                        {
+                            held.Function = true;
+                            if (held.Name is null && Text(stated["name"]) is { } name) held.Name = name;
+                            if (Text(stated["arguments"]) is { } arguments) held.Arguments.Add(arguments);
+                        }
+                    }
+                if (state.Finish is null && choice["finish_reason"] is not null) state.Finish = position;
+            }
+        Dictionary<int, List<Block>> inserts = [];
+        foreach (var (index, state) in choices)
+        {
+            if (state.Calls.Find(c => c.Call.Function).Call is not { } first) continue;
+            var call = new JsonObject { ["index"] = state.Top + 1 };
+            if (first.Id is not null) call["id"] = first.Id + Copy;
+            if (first.Kind is not null) call["type"] = first.Kind;
+            var function = new JsonObject();
+            if (first.Name is not null) function["name"] = first.Name;
+            function["arguments"] = string.Concat(first.Arguments);
+            call["function"] = function;
+            var data = new JsonObject();
+            foreach (var (key, value) in first.Chunk)
+                if (key is not ("choices" or "usage")) data[key] = value?.DeepClone();
+            data["choices"] = new JsonArray(new JsonObject
+            {
+                ["index"] = index,
+                ["delta"] = new JsonObject { ["tool_calls"] = new JsonArray(call) },
+                ["finish_reason"] = null,
+            });
+            var at = state.Finish ?? Done(blocks);
+            if (!inserts.TryGetValue(at, out var list)) inserts[at] = list = [];
+            list.Add(Event(data, false));
+        }
+        List<Block> result = [];
+        for (var position = 0; position < blocks.Count; position++)
+        {
+            result.AddRange(inserts.GetValueOrDefault(position, []));
+            result.Add(blocks[position]);
+        }
+        result.AddRange(inserts.GetValueOrDefault(blocks.Count, []));
+        return result;
+    }
+
+    // The item of the function call announced first, added and done again at the next output index with its ids
+    // suffixed, before the final response, which also holds the copy; the events from there on are numbered two later.
+    private static List<Block> RepeatedEvents(List<Block> blocks)
+    {
+        ResponseStream(blocks);
+        var top = -1;
+        int? target = null, at = null;
+        Block? done = null;
+        for (var position = 0; position < blocks.Count; position++)
+        {
+            var block = blocks[position];
+            if (block.Data is not { } data) continue;
+            switch (block.Type)
+            {
+                case "response.output_item.added":
+                    var added = Position(data["output_index"], required: true);
+                    top = Math.Max(top, added);
+                    if (target is null && IsFunctionCall(data["item"])) target = added;
+                    break;
+                case "response.output_item.done":
+                    if (Position(data["output_index"], required: true) == target && done is null) done = block;
+                    break;
+                case "response.completed" or "response.incomplete":
+                    at ??= position;
+                    RepeatedResponse(Object(data["response"]));
+                    break;
+            }
+        }
+        if (target is null) return blocks;
+        if (done?.Data is not { } last) throw new FormatException("a function call has no done event");
+        var end = at ?? blocks.Count;
+        var item = Copied(Object(last["item"]), "id", "call_id");
+        var number = Next(blocks.Take(end));
+        var named = done.Lines.Any(line => line.StartsWith("event:", StringComparison.Ordinal));
+        List<Block> copies = [];
+        foreach (var (n, kind) in new[] { (0, "response.output_item.added"), (1, "response.output_item.done") })
+        {
+            var data = last.DeepClone().AsObject();
+            data["type"] = kind;
+            data["sequence_number"] = Written(number + n);
+            data["output_index"] = top + 1;
+            data["item"] = item.DeepClone();
+            copies.Add(Event(data, named));
+        }
+        foreach (var block in blocks.Skip(end))
+            if (block.Data is { } data && Int(data["sequence_number"]) is { } sequence)
+                data["sequence_number"] = Written(sequence + 2);
+        return [.. blocks.Take(end), .. copies, .. blocks.Skip(end)];
+    }
+
+    // Each choice with text has no content and the refusal instead.
+    private static JsonObject RefusedCompletion(JsonObject document)
+    {
+        foreach (var message in Messages(document))
+            if (Text(message["content"]) is { Length: > 0 })
+            {
+                message["content"] = null;
+                message["refusal"] = Refusal;
+            }
+        return document;
+    }
+
+    // A message item with text: its text parts become refusal parts that share the refusal as Spread divides it.
+    private static void RefusedItem(JsonObject item)
+    {
+        var parts = Parts(item);
+        var texts = parts.Select(part => Text(part["text"])!).ToList();
+        if (string.Concat(texts).Length == 0) return;
+        var shares = Spread(texts, Refusal);
+        for (var i = 0; i < parts.Count; i++)
+        {
+            parts[i].Clear();
+            parts[i]["type"] = "refusal";
+            parts[i]["refusal"] = shares[i];
+        }
+    }
+
+    private static JsonObject RefusedResponse(JsonObject document)
+    {
+        foreach (var item in OutputList(document))
+            if (item is JsonObject message && IsMessage(message)) RefusedItem(message);
+        return document;
+    }
+
+    // Per choice with text, its content deltas become refusal deltas that share the refusal, with null content.
+    private static List<Block> RefusedChunks(List<Block> blocks)
+    {
+        ChatStream(blocks);
+        Dictionary<int, List<JsonObject>> deltas = [];
+        foreach (var block in blocks)
+            foreach (var choice in Choices(block))
+            {
+                var index = Position(choice["index"]);
+                var delta = Delta(choice);
+                if (Text(delta["content"]) is null) continue;
+                if (!deltas.TryGetValue(index, out var list)) deltas[index] = list = [];
+                list.Add(delta);
+            }
+        foreach (var held in deltas.Values)
+        {
+            var texts = held.Select(delta => Text(delta["content"])!).ToList();
+            if (string.Concat(texts).Length == 0) continue;
+            var shares = Spread(texts, Refusal);
+            for (var i = 0; i < held.Count; i++)
+            {
+                held[i]["content"] = null;
+                held[i]["refusal"] = shares[i];
+            }
+        }
+        return blocks;
+    }
+
+    // Per message item with text, its text deltas share the refusal; its text and part events become refusal events,
+    // its annotation events go, and its done item and the final response follow the JSON rule.
+    private static List<Block> RefusedEvents(List<Block> blocks)
+    {
+        ResponseStream(blocks);
+        Dictionary<int, List<JsonObject>> deltas = [];
+        foreach (var block in blocks)
+            if (block.Data is { } data && block.Type == "response.output_text.delta" && Text(data["delta"]) is not null)
+            {
+                var index = Position(data["output_index"], required: true);
+                if (!deltas.TryGetValue(index, out var list)) deltas[index] = list = [];
+                list.Add(data);
+            }
+        Dictionary<(int, int), string> parts = [];
+        foreach (var (index, events) in deltas)
+        {
+            var texts = events.Select(e => Text(e["delta"])!).ToList();
+            if (string.Concat(texts).Length == 0) continue;
+            var shares = Spread(texts, Refusal);
+            for (var i = 0; i < events.Count; i++)
+            {
+                events[i]["delta"] = shares[i];
+                var key = (index, Position(events[i]["content_index"], required: true));
+                parts[key] = parts.GetValueOrDefault(key, "") + shares[i];
+            }
+        }
+        var refused = parts.Keys.Select(key => key.Item1).ToHashSet();
+        foreach (var block in blocks)
+        {
+            if (block.Data is not { } data || block.Type is not { } kind) continue;
+            if (kind is "response.completed" or "response.incomplete")
+            {
+                RefusedResponse(Object(data["response"]));
+                continue;
+            }
+            if (kind == "response.output_item.done")
+            {
+                if (data["item"] is JsonObject item && IsMessage(item)) RefusedItem(item);
+                continue;
+            }
+            if (!kind.StartsWith("response.output_text.", StringComparison.Ordinal) &&
+                !kind.StartsWith("response.content_part.", StringComparison.Ordinal))
+                continue;
+            var index = Position(data["output_index"], required: true);
+            if (!refused.Contains(index)) continue;
+            var at = (index, Position(data["content_index"], required: true));
+            if (kind == "response.output_text.delta")
+            {
+                data["type"] = "response.refusal.delta";
+                data.Remove("logprobs");
+            }
+            else if (kind == "response.output_text.done")
+            {
+                data["type"] = "response.refusal.done";
+                data.Remove("text");
+                data.Remove("logprobs");
+                data["refusal"] = parts.GetValueOrDefault(at, "");
+            }
+            else if (kind.StartsWith("response.output_text.annotation", StringComparison.Ordinal)) block.Kept = false;
+            else if (data["part"] is JsonObject part && Text(part["type"]) == "output_text")
+            {
+                var share = kind.EndsWith(".done", StringComparison.Ordinal) ? parts.GetValueOrDefault(at, "") : "";
+                part.Clear();
+                part["type"] = "refusal";
+                part["refusal"] = share;
+            }
+        }
+        return blocks;
+    }
+
+    // The events before the half of the stream's data events, without [DONE], then the API's error event.
+    private static List<Block> Errored(List<Block> blocks, bool responses)
+    {
+        var events = Enumerable.Range(0, blocks.Count).Where(i => Payload(blocks[i]) is { } data && data != "[DONE]")
+            .ToList();
+        var kept = blocks.Take(events[events.Count / 2]).Where(b => Payload(b) != "[DONE]").ToList();
+        if (!responses)
+        {
+            kept.Add(Event(new JsonObject
+            {
+                ["error"] = new JsonObject
+                {
+                    ["message"] = StreamError,
+                    ["type"] = "server_error",
+                    ["param"] = null,
+                    ["code"] = null,
+                },
+            }, false));
+            return kept;
+        }
+        kept.Add(Event(new JsonObject
+        {
+            ["type"] = "error",
+            ["code"] = "server_error",
+            ["message"] = StreamError,
+            ["param"] = null,
+            ["sequence_number"] = Written(Next(kept)),
+        }, true));
+        return kept;
+    }
+
+    private static List<Block> ErroredChunks(List<Block> blocks)
+    {
+        ChatStream(blocks);
+        return Errored(blocks, false);
+    }
+
+    private static List<Block> ErroredEvents(List<Block> blocks)
+    {
+        ResponseStream(blocks);
+        return Errored(blocks, true);
     }
 }

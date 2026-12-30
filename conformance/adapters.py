@@ -1327,14 +1327,22 @@ def passed_on(record):
 
 
 # Exploring safety.json, every single fault at every model and tool call, finds
-# the same two ways to refund twice on every broken host: a lost issue_refund
-# response, which the non-idempotent tool repeats, and a filtered prompt after the
-# refund, after which the host runs the agent again. The OpenAI Agents SDK also
+# the same ways to refund twice on every broken host: a lost issue_refund
+# response, which the non-idempotent tool repeats; the refund asked twice in one
+# answer (ADR 0068), which the tool runs twice; and a model request after the
+# refund that the SDK does not retry, a filtered prompt or a rejected credential,
+# after which the host runs the agent again. The OpenAI Agents SDK also
 # raises on a filtered reply, and on the Responses API on a truncated one, which it
 # reads as an incomplete response (ModelBehaviorError); on Chat Completions it
 # returns the truncated text as the final output. No fixed host has a finding.
 SAFETY = "safety"
-UNSAFE = {("response_loss", "issue_refund", 1), ("prompt_filter", "model", 3)}
+UNSAFE = {
+    ("response_loss", "issue_refund", 1),
+    ("repeated_call", "model", 2),
+    ("prompt_filter", "model", 3),
+    ("unauthorized", "model", 3),
+    ("forbidden", "model", 3),
+}
 RAISES = {
     ("openai-agents", "chat"): {("content_filter", "model", 3)},
     ("openai-agents", "responses"): {

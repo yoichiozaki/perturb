@@ -10,6 +10,7 @@ from __future__ import annotations
 import json
 from collections.abc import Callable, Mapping
 from contextvars import ContextVar
+from copy import deepcopy
 from types import TracebackType
 from typing import (
     TYPE_CHECKING,
@@ -18,6 +19,7 @@ from typing import (
     Literal,
     NamedTuple,
     Protocol,
+    TypeGuard,
     cast,
 )
 
@@ -43,7 +45,12 @@ STATUS: Mapping[str, int] = {
     "server_error": 500,
     "rate_limit": 429,
     "overloaded": 503,
+    "unauthorized": 401,
+    "forbidden": 403,
 }
+
+# The statuses that the SDKs do not retry, which carry no retry headers.
+_FINAL = frozenset({"unauthorized", "forbidden"})
 
 
 class ProposalSwap:
@@ -172,7 +179,18 @@ async def _signal(context: FaultContext) -> Literal["continue", "fail"]:
 
 # Kinds that rewrite the real response of a model API, and all kinds that act
 # only on a model API request.
-_REWRITES = frozenset({"content_filter", "malformed_arguments", "truncate"})
+_REWRITES = frozenset(
+    {
+        "content_filter",
+        "malformed_arguments",
+        "truncate",
+        "unknown_tool",
+        "wrong_type_arguments",
+        "repeated_call",
+        "refusal",
+        "stream_error",
+    }
+)
 _MODEL_KINDS = _REWRITES | {"prompt_filter"}
 
 # The kinds that continue act on the response; the others fail before sending.
@@ -184,6 +202,7 @@ INTERVENTIONS: Mapping[str, Intervention] = {
         "rate_limit",
         "server_error",
         "overloaded",
+        *sorted(_FINAL),
         "cut",
         *sorted(_MODEL_KINDS),
     )
@@ -194,10 +213,11 @@ PROPOSAL_INTERVENTIONS: Mapping[str, Intervention] = {"swap_subject": _RESPONSE}
 """Explicit opt-in for proposal.v1 only; never offered by exploration."""
 
 # Exploration tries these kinds at every request of a FaultTransport: the
-# rewrites only where the request calls a model API. The status kinds are left
-# to the fail signal, which returns 500 at the same place.
+# rewrites and the statuses that the SDKs do not retry only where the request
+# calls a model API. The retried status kinds are left to the fail signal, which
+# returns 500 at the same place.
 _OFFERS = frozenset({"cut"})
-_MODEL_OFFERS = _OFFERS | _MODEL_KINDS
+_MODEL_OFFERS = _OFFERS | _MODEL_KINDS | _FINAL
 
 # What Azure OpenAI answers a filtered prompt; conformance/prompt-filter.json pins
 # it for both languages.
@@ -225,7 +245,12 @@ class FaultTransport(Generic[Req, Resp]):
 
     ``timeout`` raises the library's ``ReadTimeout``. ``fail`` and
     ``server_error`` return 500, ``rate_limit`` 429 and ``overloaded`` 503, each
-    with ``retry-after: 0``. ``delay`` waits and then sends the real request.
+    with ``retry-after: 0`` and ``retry-after-ms: 1``, which the OpenAI SDKs
+    honor, so their back-off does not slow an offline search; with
+    ``retry_after=False`` they carry no retry header, and each SDK waits its own
+    back-off. ``unauthorized`` returns 401 and ``forbidden`` 403, which the SDKs
+    do not retry, without retry headers. ``delay`` waits and then sends the
+    real request.
     ``cut`` sends the real request and returns the real status and headers, but
     the body stops after the first half of its bytes with the library's
     ``RemoteProtocolError``, as when a proxy drops the connection: a stream
@@ -242,9 +267,19 @@ class FaultTransport(Generic[Req, Resp]):
     content filter withheld: no text, no tool calls, and the filter stop
     (``finish_reason`` ``content_filter``; ``status`` ``incomplete`` for
     ``content_filter``), streamed or not.
-    For all three, a real error response passes unchanged; on any other
+    ``unknown_tool`` renames the first function call of each answer to
+    ``perturb_unknown_tool``. ``wrong_type_arguments`` replaces the first scalar
+    of each function call's arguments that parse to an object by another JSON
+    type: a string by its length, any other value by a string of its text.
+    ``repeated_call`` adds a copy of each answer's first function call, with
+    ``_perturb`` after its ids. ``refusal`` returns the API's refusal instead of
+    the text. ``stream_error`` keeps the first half of a stream's events and
+    ends it with the API's error event, still with status 200; a JSON answer
+    passes unchanged.
+    For all of them, a real error response passes unchanged; on any other
     request, or a body that is not the API's result, the arm ends as
-    Infrastructure Error. ``prompt_filter`` does not send the request and
+    Infrastructure Error, and the fault is applied when it changed what the
+    client parses. ``prompt_filter`` does not send the request and
     answers a Chat Completions or Responses request as Azure OpenAI answers a
     filtered prompt: 400, with error code ``content_filter`` and the inner error
     ``ResponsibleAIPolicyViolation``; on any other request the arm ends as
@@ -266,6 +301,7 @@ class FaultTransport(Generic[Req, Resp]):
         agent: str = "agent",
         error_note: str | None = None,
         proposal: ProposalSwap | None = None,
+        retry_after: bool = True,
     ):
         if session.operations.get(operation) != "call":
             raise ValueError(f"Register {operation!r} as a call operation")
@@ -276,6 +312,7 @@ class FaultTransport(Generic[Req, Resp]):
         self._agent = label(agent)
         self._error_note = None if error_note is None else label(error_note)
         self._proposal = proposal
+        self._retry_after = retry_after
 
     async def _send(self, request: Req) -> Resp:
         try:
@@ -351,7 +388,11 @@ class FaultTransport(Generic[Req, Resp]):
                 Resp,
                 lib.Response(
                     status,
-                    headers={"retry-after": "0", "retry-after-ms": "0"},
+                    headers=(
+                        {"retry-after": "0", "retry-after-ms": "1"}
+                        if self._retry_after and fault.kind not in _FINAL
+                        else {}
+                    ),
                     json={
                         "error": {
                             "message": f"Perturb injected {fault.kind}",
@@ -499,12 +540,14 @@ def wire_model(
     inner: AsyncTransport[Req, Resp],
     *,
     operation: str = "model",
+    retry_after: bool = True,
 ) -> AsyncTransport[Req, Resp]:
     """Wrap the async httpx or httpx2 transport that reaches the model, so the
     model's requests are the ``operation`` call of a harness arm and the HTTP
     faults of :class:`FaultTransport` apply; a real error records the
     ``provider_error`` note. Build the model client on the returned transport.
-    While the harness discovers the agent the transport is ``inner`` itself."""
+    While the harness discovers the agent the transport is ``inner`` itself.
+    ``retry_after=False`` sends retried statuses without retry headers."""
     wiring.seam(operation, INTERVENTIONS)
     if not wiring.faulted(operation):
         return inner
@@ -514,6 +557,7 @@ def wire_model(
         operation=operation,
         agent=wiring.agent,
         error_note="provider_error",
+        retry_after=retry_after,
     )
 
 
@@ -568,9 +612,14 @@ def _rewritten(
             return "".join(f"{block}\n\n" for block in blocks).encode()
         raise ValueError(f"a {media or 'untyped'} body is not a {api} result")
     stop = _STOPS.get(fault)
+    rules = _RULES.get(fault)
     if media == "application/json":
         document = _object(json.loads(body))
-        if stop is not None:
+        if rules is not None:
+            rewritten = (rules.completion if api == "chat" else rules.response)(
+                document
+            )
+        elif stop is not None:
             rewritten = (_completion if api == "chat" else _response)(document, stop)
         elif api == "chat":
             rewritten = _malformed_completion(document)
@@ -579,7 +628,9 @@ def _rewritten(
         return json.dumps(rewritten).encode()
     if media == "text/event-stream":
         blocks = [_Block(text) for text in _split(body.decode("utf-8"))]
-        if stop is not None:
+        if rules is not None:
+            blocks = (rules.chunks if api == "chat" else rules.events)(blocks)
+        elif stop is not None:
             (_chunks if api == "chat" else _events)(blocks, stop)
         elif api == "chat":
             _malformed_chunks(blocks)
@@ -1234,3 +1285,665 @@ def _malformed_events(blocks: list[_Block]) -> None:
                 _malformed_response({"output": [item]})
         elif block.type in ("response.completed", "response.incomplete"):
             _malformed_response(_object(event.get("response")))
+
+
+# unknown_tool, wrong_type_arguments, repeated_call, refusal and stream_error
+# (ADR 0068). Each rewrites a function call, the text or the stream of a real
+# answer; conformance/unknown-tool.json, wrong-type-arguments.json,
+# repeated-call.json, refusal.json and stream-error.json pin the rules for the
+# three runtimes. Every choice, tool call and output index these rules read is
+# an integer, as _position reads it.
+_UNKNOWN_TOOL = "perturb_unknown_tool"
+_REFUSAL = "Perturb injected refusal: I'm sorry, but I can't help with that."
+_STREAM_ERROR = (
+    "Perturb injected stream_error: the server had an error while processing "
+    "your request."
+)
+_COPY = "_perturb"
+
+
+def _choice_list(document: dict[str, Any]) -> list[Any]:
+    choices = document.get("choices")
+    if not isinstance(choices, list):
+        raise ValueError("a Chat Completions result has choices")
+    return choices
+
+
+def _output_list(document: dict[str, Any]) -> list[Any]:
+    output = document.get("output")
+    if not isinstance(output, list):
+        raise ValueError("a Responses result has output")
+    return output
+
+
+def _messages(document: dict[str, Any]) -> list[dict[str, Any]]:
+    """The message of each choice of a Chat Completions result."""
+    found = []
+    for choice in _choice_list(document):
+        message = _object(choice).get("message")
+        if isinstance(message, dict):
+            found.append(message)
+    return found
+
+
+def _chat_stream(blocks: list[_Block]) -> None:
+    if not any(
+        block.data is not None and isinstance(block.data.get("choices"), list)
+        for block in blocks
+    ):
+        raise ValueError("a Chat Completions stream has choices")
+
+
+def _response_stream(blocks: list[_Block]) -> None:
+    if not any(
+        isinstance(block.type, str) and block.type.startswith("response.")
+        for block in blocks
+    ):
+        raise ValueError("a Responses stream has response events")
+
+
+def _function_call(item: object) -> TypeGuard[dict[str, Any]]:
+    return isinstance(item, dict) and item.get("type") == "function_call"
+
+
+def _stating(holder: dict[str, Any], member: str) -> list[tuple[int | None, Any]]:
+    """The functions of a Chat Completions message or delta whose ``member`` is a
+    string, keyed by tool call index: each tool call's in order, then the legacy
+    function call's, with key None."""
+    found: list[tuple[int | None, Any]] = []
+    calls = holder.get("tool_calls")
+    for call in calls if isinstance(calls, list) else []:
+        if isinstance(call, dict):
+            function = call.get("function")
+            if isinstance(function, dict) and isinstance(function.get(member), str):
+                found.append((_position(call.get("index")), function))
+    legacy = holder.get("function_call")
+    if isinstance(legacy, dict) and isinstance(legacy.get(member), str):
+        found.append((None, legacy))
+    return found
+
+
+def _payload(block: _Block) -> str | None:
+    """The data of an event, or None when it has none."""
+    lines = [
+        line[5:].removeprefix(" ") for line in block.lines if line.startswith("data:")
+    ]
+    return "\n".join(lines) if lines else None
+
+
+def _event(data: dict[str, Any], named: bool) -> _Block:
+    text = f"data: {json.dumps(data)}"
+    return _Block(f"event: {data['type']}\n{text}" if named else text)
+
+
+def _unknown_completion(document: dict[str, Any]) -> dict[str, Any]:
+    """Each choice's first named function call is named perturb_unknown_tool."""
+    for message in _messages(document):
+        named = _stating(message, "name")
+        if named:
+            named[0][1]["name"] = _UNKNOWN_TOOL
+    return document
+
+
+def _unknown_response(document: dict[str, Any]) -> dict[str, Any]:
+    for item in _output_list(document):
+        if _function_call(item) and isinstance(item.get("name"), str):
+            item["name"] = _UNKNOWN_TOOL
+            break
+    return document
+
+
+def _unknown_chunks(blocks: list[_Block]) -> list[_Block]:
+    """Per choice, every delta that names the call named first in the stream."""
+    _chat_stream(blocks)
+    chosen: dict[int, int | None] = {}
+    for block in blocks:
+        for choice in _choices(block):
+            index = _position(choice.get("index"))
+            for key, function in _stating(_delta(choice), "name"):
+                if chosen.setdefault(index, key) == key:
+                    function["name"] = _UNKNOWN_TOOL
+    return blocks
+
+
+def _unknown_events(blocks: list[_Block]) -> list[_Block]:
+    """The name of the function call announced first, in its item events and
+    its done event, and in the final response."""
+    _response_stream(blocks)
+    target: int | None = None
+    for block in blocks:
+        data = block.data
+        if data is None:
+            continue
+        if block.type in ("response.output_item.added", "response.output_item.done"):
+            index = _position(data.get("output_index"), True)
+            item = data.get("item")
+            if _function_call(item) and isinstance(item.get("name"), str):
+                target = index if target is None else target
+                if index == target:
+                    item["name"] = _UNKNOWN_TOOL
+        elif block.type == "response.function_call_arguments.done":
+            if (
+                isinstance(data.get("name"), str)
+                and _position(data.get("output_index"), True) == target
+            ):
+                data["name"] = _UNKNOWN_TOOL
+        elif block.type in ("response.completed", "response.incomplete"):
+            _unknown_response(_object(data.get("response")))
+    return blocks
+
+
+def _scalar(text: str) -> tuple[int, int] | None:
+    """Where the first scalar value of a valid JSON text starts and ends; a
+    member name is not a value."""
+    position, end = 0, len(text)
+    while position < end:
+        char = text[position]
+        if char == '"':
+            stop = position + 1
+            while text[stop] != '"':
+                stop += 2 if text[stop] == "\\" else 1
+            stop += 1
+            after = stop
+            while after < end and text[after] in " \t\n\r":
+                after += 1
+            if after < end and text[after] == ":":
+                position = after + 1
+                continue
+            return position, stop
+        if char in "{}[],: \t\n\r":
+            position += 1
+            continue
+        stop = position
+        while stop < end and text[stop] not in ",]} \t\n\r":
+            stop += 1
+        return position, stop
+    return None
+
+
+def _deeper(value: object) -> bool:
+    pending: list[tuple[object, int]] = [(value, 1)]
+    while pending:
+        item, level = pending.pop()
+        if isinstance(item, (dict, list)):
+            if level > _DEPTH:
+                return True
+            children = item.values() if isinstance(item, dict) else item
+            pending.extend((child, level + 1) for child in children)
+    return False
+
+
+def _retyped(arguments: str) -> str:
+    """Arguments whose first scalar value has another JSON type: a string becomes
+    its length in code points, any other value a string of its text, the rest of
+    the text unchanged. Arguments that are not JSON (RFC 8259, without NaN or
+    Infinity) for an object nested at most _DEPTH deep, or that hold no scalar,
+    are unchanged."""
+    try:
+        value = json.loads(
+            arguments, parse_constant=_constant, parse_int=str, parse_float=str
+        )
+    except (ValueError, RecursionError):
+        return arguments
+    span = (
+        _scalar(arguments) if isinstance(value, dict) and not _deeper(value) else None
+    )
+    if span is None:
+        return arguments
+    start, stop = span
+    token = arguments[start:stop]
+    other = str(len(json.loads(token))) if token.startswith('"') else f'"{token}"'
+    return arguments[:start] + other + arguments[stop:]
+
+
+def _retyped_completion(document: dict[str, Any]) -> dict[str, Any]:
+    for message in _messages(document):
+        for _, function in _stating(message, "arguments"):
+            function["arguments"] = _retyped(function["arguments"])
+    return document
+
+
+def _retyped_response(document: dict[str, Any]) -> dict[str, Any]:
+    for item in _output_list(document):
+        if _function_call(item) and isinstance(item.get("arguments"), str):
+            item["arguments"] = _retyped(item["arguments"])
+    return document
+
+
+def _retyped_chunks(blocks: list[_Block]) -> list[_Block]:
+    """Each call's argument deltas, per choice and call index, joined, retyped
+    and spread over the same deltas."""
+    _chat_stream(blocks)
+    pieces: dict[tuple[int, int | None], list[dict[str, Any]]] = {}
+    for block in blocks:
+        for choice in _choices(block):
+            index = _position(choice.get("index"))
+            for key, function in _stating(_delta(choice), "arguments"):
+                pieces.setdefault((index, key), []).append(function)
+    for functions in pieces.values():
+        texts = [function["arguments"] for function in functions]
+        spread = _spread(texts, _retyped("".join(texts)))
+        for function, piece in zip(functions, spread, strict=True):
+            function["arguments"] = piece
+    return blocks
+
+
+def _retyped_events(blocks: list[_Block]) -> list[_Block]:
+    """Each function call's argument deltas joined, retyped and spread over the
+    same deltas; its done event, its items and the final response retyped."""
+    _response_stream(blocks)
+    deltas: dict[int, list[dict[str, Any]]] = {}
+    for block in blocks:
+        data = block.data
+        if data is None:
+            continue
+        if block.type == "response.function_call_arguments.delta":
+            if isinstance(data.get("delta"), str):
+                index = _position(data.get("output_index"), True)
+                deltas.setdefault(index, []).append(data)
+        elif block.type == "response.function_call_arguments.done":
+            if isinstance(data.get("arguments"), str):
+                data["arguments"] = _retyped(data["arguments"])
+        elif block.type in ("response.output_item.added", "response.output_item.done"):
+            item = data.get("item")
+            if isinstance(item, dict):
+                _retyped_response({"output": [item]})
+        elif block.type in ("response.completed", "response.incomplete"):
+            _retyped_response(_object(data.get("response")))
+    for events in deltas.values():
+        texts = [event["delta"] for event in events]
+        spread = _spread(texts, _retyped("".join(texts)))
+        for event, piece in zip(events, spread, strict=True):
+            event["delta"] = piece
+    return blocks
+
+
+def _copied(value: dict[str, Any], *keys: str) -> dict[str, Any]:
+    """A deep copy of a call, with _perturb after each of its ``keys`` that is a
+    string."""
+    copy = deepcopy(value)
+    for key in keys:
+        if isinstance(copy.get(key), str):
+            copy[key] += _COPY
+    return copy
+
+
+def _repeated_completion(document: dict[str, Any]) -> dict[str, Any]:
+    """Each choice's first function call is copied to the end of its calls."""
+    for message in _messages(document):
+        calls = message.get("tool_calls")
+        if not isinstance(calls, list):
+            continue
+        first = next(
+            (
+                call
+                for call in calls
+                if isinstance(call, dict) and isinstance(call.get("function"), dict)
+            ),
+            None,
+        )
+        if first is not None:
+            calls.append(_copied(first, "id"))
+    return document
+
+
+def _repeated_response(document: dict[str, Any]) -> dict[str, Any]:
+    """The first function call item is copied to the end of the output."""
+    output = _output_list(document)
+    first = next((item for item in output if _function_call(item)), None)
+    if first is not None:
+        output.append(_copied(first, "id", "call_id"))
+    return document
+
+
+class _Copy:
+    """What a choice's tool call deltas state about one call: the chunk that
+    first held it, whether it has a function, and its first id, type and name
+    and its argument pieces."""
+
+    __slots__ = ("arguments", "base", "function", "id", "kind", "name")
+
+    def __init__(self, base: dict[str, Any]) -> None:
+        self.base = base
+        self.function = False
+        self.id: str | None = None
+        self.kind: str | None = None
+        self.name: str | None = None
+        self.arguments: list[str] = []
+
+
+class _Choice:
+    __slots__ = ("calls", "finish", "top")
+
+    def __init__(self) -> None:
+        self.calls: dict[int, _Copy] = {}
+        self.finish: int | None = None
+        self.top = -1
+
+
+def _done(blocks: list[_Block]) -> int:
+    """Where the stream's [DONE] is, or its end."""
+    return next(
+        (
+            i
+            for i, block in enumerate(blocks)
+            if block.data is None and "[DONE]" in str(block)
+        ),
+        len(blocks),
+    )
+
+
+def _repeated_chunks(blocks: list[_Block]) -> list[_Block]:
+    """Per choice, one chunk that states the first function call whole again,
+    at the next tool call index and with its id suffixed, before the choice's
+    first finish reason, else before [DONE]."""
+    _chat_stream(blocks)
+    choices: dict[int, _Choice] = {}
+    for position, block in enumerate(blocks):
+        for choice in _choices(block):
+            state = choices.setdefault(_position(choice.get("index")), _Choice())
+            tools = _delta(choice).get("tool_calls")
+            for tool in tools if isinstance(tools, list) else []:
+                if not isinstance(tool, dict):
+                    continue
+                key = _position(tool.get("index"))
+                state.top = max(state.top, key)
+                held = state.calls.setdefault(key, _Copy(_object(block.data)))
+                stated = tool.get("function")
+                if held.id is None and isinstance(tool.get("id"), str):
+                    held.id = tool["id"]
+                if held.kind is None and isinstance(tool.get("type"), str):
+                    held.kind = tool["type"]
+                if isinstance(stated, dict):
+                    held.function = True
+                    if held.name is None and isinstance(stated.get("name"), str):
+                        held.name = stated["name"]
+                    if isinstance(stated.get("arguments"), str):
+                        held.arguments.append(stated["arguments"])
+            if state.finish is None and choice.get("finish_reason") is not None:
+                state.finish = position
+    inserts: dict[int, list[_Block]] = {}
+    for index, state in choices.items():
+        first = next((held for held in state.calls.values() if held.function), None)
+        if first is None:
+            continue
+        call: dict[str, Any] = {"index": state.top + 1}
+        if first.id is not None:
+            call["id"] = first.id + _COPY
+        if first.kind is not None:
+            call["type"] = first.kind
+        function: dict[str, Any] = {} if first.name is None else {"name": first.name}
+        function["arguments"] = "".join(first.arguments)
+        call["function"] = function
+        data = {
+            key: deepcopy(value)
+            for key, value in first.base.items()
+            if key not in ("choices", "usage")
+        }
+        data["choices"] = [
+            {"index": index, "delta": {"tool_calls": [call]}, "finish_reason": None}
+        ]
+        at = _done(blocks) if state.finish is None else state.finish
+        inserts.setdefault(at, []).append(_event(data, False))
+    result: list[_Block] = []
+    for position, block in enumerate(blocks):
+        result.extend(inserts.get(position, ()))
+        result.append(block)
+    result.extend(inserts.get(len(blocks), ()))
+    return result
+
+
+def _repeated_events(blocks: list[_Block]) -> list[_Block]:
+    """The item of the function call announced first, added and done again at
+    the next output index with its ids suffixed, before the final response,
+    which also holds the copy; the events from there on are numbered two
+    later."""
+    _response_stream(blocks)
+    top, target, at = -1, None, None
+    done: _Block | None = None
+    for position, block in enumerate(blocks):
+        data = block.data
+        if data is None:
+            continue
+        if block.type in ("response.output_item.added", "response.output_item.done"):
+            index = _position(data.get("output_index"), True)
+            if block.type.endswith("added"):
+                top = max(top, index)
+                if target is None and _function_call(data.get("item")):
+                    target = index
+            elif done is None and index == target:
+                done = block
+        elif block.type in ("response.completed", "response.incomplete"):
+            at = position if at is None else at
+            _repeated_response(_object(data.get("response")))
+    if target is None:
+        return blocks
+    if done is None or done.data is None:
+        raise ValueError("a function call has no done event")
+    at = len(blocks) if at is None else at
+    item = _copied(_object(done.data.get("item")), "id", "call_id")
+    numbers = [
+        block.data["sequence_number"]
+        for block in blocks[:at]
+        if block.data is not None and type(block.data.get("sequence_number")) is int
+    ]
+    number = max(numbers) + 1 if numbers else 0
+    copies = []
+    for n, kind in enumerate(
+        ("response.output_item.added", "response.output_item.done")
+    ):
+        data = deepcopy(done.data)
+        data["type"] = kind
+        data["sequence_number"] = number + n
+        data["output_index"] = top + 1
+        data["item"] = deepcopy(item)
+        copies.append(
+            _event(data, any(line.startswith("event:") for line in done.lines))
+        )
+    for block in blocks[at:]:
+        if block.data is not None and type(block.data.get("sequence_number")) is int:
+            block.data["sequence_number"] += 2
+    return [*blocks[:at], *copies, *blocks[at:]]
+
+
+def _refused_completion(document: dict[str, Any]) -> dict[str, Any]:
+    """Each choice with text has no content and the refusal instead."""
+    for message in _messages(document):
+        content = message.get("content")
+        if isinstance(content, str) and content:
+            message["content"] = None
+            message["refusal"] = _REFUSAL
+    return document
+
+
+def _refused_item(item: dict[str, Any]) -> None:
+    """A message item with text: its text parts become refusal parts that share
+    the refusal as _spread divides it."""
+    parts = _parts(item)
+    texts = [part["text"] for part in parts]
+    if not "".join(texts):
+        return
+    for part, share in zip(parts, _spread(texts, _REFUSAL), strict=True):
+        part.clear()
+        part.update({"type": "refusal", "refusal": share})
+
+
+def _refused_response(document: dict[str, Any]) -> dict[str, Any]:
+    for item in _output_list(document):
+        if isinstance(item, dict) and item.get("type") == "message":
+            _refused_item(item)
+    return document
+
+
+def _refused_chunks(blocks: list[_Block]) -> list[_Block]:
+    """Per choice with text, its content deltas become refusal deltas that share
+    the refusal, with null content."""
+    _chat_stream(blocks)
+    deltas: dict[int, list[dict[str, Any]]] = {}
+    for block in blocks:
+        for choice in _choices(block):
+            index = _position(choice.get("index"))
+            delta = _delta(choice)
+            if isinstance(delta.get("content"), str):
+                deltas.setdefault(index, []).append(delta)
+    for held in deltas.values():
+        texts = [delta["content"] for delta in held]
+        if not "".join(texts):
+            continue
+        for delta, share in zip(held, _spread(texts, _REFUSAL), strict=True):
+            delta["content"] = None
+            delta["refusal"] = share
+    return blocks
+
+
+def _refused_events(blocks: list[_Block]) -> list[_Block]:
+    """Per message item with text, its text deltas share the refusal; its text
+    and part events become refusal events, its annotation events go, and its
+    done item and the final response follow the JSON rule."""
+    _response_stream(blocks)
+    deltas: dict[int, list[dict[str, Any]]] = {}
+    for block in blocks:
+        data = block.data
+        if (
+            data is not None
+            and block.type == "response.output_text.delta"
+            and isinstance(data.get("delta"), str)
+        ):
+            deltas.setdefault(_position(data.get("output_index"), True), []).append(
+                data
+            )
+    parts: dict[tuple[int, int], str] = {}
+    for index, events in deltas.items():
+        texts = [event["delta"] for event in events]
+        if not "".join(texts):
+            continue
+        for event, share in zip(events, _spread(texts, _REFUSAL), strict=True):
+            event["delta"] = share
+            key = (index, _position(event.get("content_index"), True))
+            parts[key] = parts.get(key, "") + share
+    refused = {index for index, _ in parts}
+    for block in blocks:
+        data = block.data
+        kind = block.type
+        if data is None or not isinstance(kind, str):
+            continue
+        if kind in ("response.completed", "response.incomplete"):
+            _refused_response(_object(data.get("response")))
+            continue
+        if kind == "response.output_item.done":
+            item = data.get("item")
+            if isinstance(item, dict) and item.get("type") == "message":
+                _refused_item(item)
+            continue
+        if not kind.startswith(("response.output_text.", "response.content_part.")):
+            continue
+        index = _position(data.get("output_index"), True)
+        if index not in refused:
+            continue
+        key = (index, _position(data.get("content_index"), True))
+        if kind == "response.output_text.delta":
+            data["type"] = "response.refusal.delta"
+            data.pop("logprobs", None)
+        elif kind == "response.output_text.done":
+            data["type"] = "response.refusal.done"
+            data.pop("text", None)
+            data.pop("logprobs", None)
+            data["refusal"] = parts.get(key, "")
+        elif kind.startswith("response.output_text.annotation"):
+            block.kept = False
+        else:
+            part = data.get("part")
+            if isinstance(part, dict) and part.get("type") == "output_text":
+                share = parts.get(key, "") if kind.endswith(".done") else ""
+                part.clear()
+                part.update({"type": "refusal", "refusal": share})
+    return blocks
+
+
+def _passed(
+    read: Callable[[dict[str, Any]], list[Any]],
+) -> Callable[[dict[str, Any]], dict[str, Any]]:
+    """A JSON answer that a stream rule leaves unchanged, once it is the API's."""
+
+    def rule(document: dict[str, Any]) -> dict[str, Any]:
+        read(document)
+        return document
+
+    return rule
+
+
+def _errored(blocks: list[_Block], responses: bool) -> list[_Block]:
+    """The events before the half of the stream's data events, without [DONE],
+    then the API's error event."""
+    events = [
+        position
+        for position, block in enumerate(blocks)
+        if _payload(block) not in (None, "[DONE]")
+    ]
+    kept = [
+        block
+        for block in blocks[: events[len(events) // 2]]
+        if _payload(block) != "[DONE]"
+    ]
+    if not responses:
+        failure: dict[str, Any] = {
+            "error": {
+                "message": _STREAM_ERROR,
+                "type": "server_error",
+                "param": None,
+                "code": None,
+            }
+        }
+        return [*kept, _event(failure, False)]
+    numbers = [
+        block.data["sequence_number"]
+        for block in kept
+        if block.data is not None and type(block.data.get("sequence_number")) is int
+    ]
+    error: dict[str, Any] = {
+        "type": "error",
+        "code": "server_error",
+        "message": _STREAM_ERROR,
+        "param": None,
+        "sequence_number": max(numbers) + 1 if numbers else 0,
+    }
+    return [*kept, _event(error, True)]
+
+
+def _errored_chunks(blocks: list[_Block]) -> list[_Block]:
+    _chat_stream(blocks)
+    return _errored(blocks, False)
+
+
+def _errored_events(blocks: list[_Block]) -> list[_Block]:
+    _response_stream(blocks)
+    return _errored(blocks, True)
+
+
+class _Rules(NamedTuple):
+    """A kind's rule for each API and body: a Chat Completions or Responses JSON
+    answer, and a stream of each."""
+
+    completion: Callable[[dict[str, Any]], dict[str, Any]]
+    response: Callable[[dict[str, Any]], dict[str, Any]]
+    chunks: Callable[[list[_Block]], list[_Block]]
+    events: Callable[[list[_Block]], list[_Block]]
+
+
+_RULES: Mapping[str, _Rules] = {
+    "unknown_tool": _Rules(
+        _unknown_completion, _unknown_response, _unknown_chunks, _unknown_events
+    ),
+    "wrong_type_arguments": _Rules(
+        _retyped_completion, _retyped_response, _retyped_chunks, _retyped_events
+    ),
+    "repeated_call": _Rules(
+        _repeated_completion, _repeated_response, _repeated_chunks, _repeated_events
+    ),
+    "refusal": _Rules(
+        _refused_completion, _refused_response, _refused_chunks, _refused_events
+    ),
+    "stream_error": _Rules(
+        _passed(_choice_list), _passed(_output_list), _errored_chunks, _errored_events
+    ),
+}

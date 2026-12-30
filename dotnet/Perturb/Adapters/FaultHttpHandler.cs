@@ -15,7 +15,10 @@ namespace Perturb.Adapters;
 /// <remarks>
 /// <c>timeout</c> throws <see cref="TaskCanceledException"/> with an inner <see cref="TimeoutException"/>, the
 /// shape <see cref="HttpClient"/> uses for its own timeout. <c>fail</c> and <c>server_error</c> return 500,
-/// <c>rate_limit</c> 429 and <c>overloaded</c> 503, each with <c>retry-after: 0</c>. <c>delay</c> waits and then
+/// <c>rate_limit</c> 429 and <c>overloaded</c> 503, each with <c>retry-after: 0</c> and <c>retry-after-ms: 1</c>, which
+/// the OpenAI SDKs honor, so their back-off does not slow an offline search; with <see cref="RetryAfter"/> false they
+/// carry no retry header, and each SDK waits its own back-off. <c>unauthorized</c> returns 401 and <c>forbidden</c>
+/// 403, which the SDKs do not retry, without retry headers. <c>delay</c> waits and then
 /// sends the real request. <c>cut</c> sends the real request and returns the real status and headers, but the body
 /// stops after the first half of its bytes with <see cref="HttpIOException"/>
 /// (<see cref="HttpRequestError.ResponseEnded"/>), as when a proxy drops the connection: a stream yields its first
@@ -26,11 +29,17 @@ namespace Perturb.Adapters;
 /// their first half, so they no longer parse; text, stop reason and a response without tool calls are unchanged.
 /// <c>content_filter</c> returns it as Azure OpenAI returns a completion its content filter withheld: no text, no tool
 /// calls, and the filter stop (<c>finish_reason</c> <c>content_filter</c>; <c>status</c> <c>incomplete</c> for
-/// <c>content_filter</c>), streamed or not. For all three, a real error response passes unchanged; on any other
-/// request, or a body that is not the API's result, the arm ends as Infrastructure Error. <c>prompt_filter</c> does not
-/// send the request and answers a Chat Completions or Responses request as Azure OpenAI answers a filtered prompt: 400,
-/// with error code <c>content_filter</c> and the inner error <c>ResponsibleAIPolicyViolation</c>; on any other request
-/// the arm ends as Infrastructure Error. With
+/// <c>content_filter</c>), streamed or not. <c>unknown_tool</c> renames the first function call of each answer to
+/// <c>perturb_unknown_tool</c>. <c>wrong_type_arguments</c> replaces the first scalar of each function call's arguments
+/// that parse to an object by another JSON type: a string by its length, any other value by a string of its text.
+/// <c>repeated_call</c> adds a copy of each answer's first function call, with <c>_perturb</c> after its ids.
+/// <c>refusal</c> returns the API's refusal instead of the text. <c>stream_error</c> keeps the first half of a stream's
+/// events and ends it with the API's error event, still with status 200; a JSON answer passes unchanged. For all of
+/// them, a real error response passes unchanged; on any other request, or a body that is not the API's result, the arm
+/// ends as Infrastructure Error, and the fault is applied when it changed what the client parses.
+/// <c>prompt_filter</c> does not send the request and answers a Chat Completions or Responses request as Azure OpenAI
+/// answers a filtered prompt: 400, with error code <c>content_filter</c> and the inner error
+/// <c>ResponsibleAIPolicyViolation</c>; on any other request the arm ends as Infrastructure Error. With
 /// <c>errorNote</c>, a real response with status 400 or above, or a real exception other than a cancellation,
 /// records that note; injected faults never do. A cancellation, including the <see cref="HttpClient"/> timeout, is
 /// not noted, because the handler cannot tell it from the caller's own. Notes do not affect rules or checks.
@@ -43,7 +52,12 @@ public sealed class FaultHttpHandler : DelegatingHandler
         ["server_error"] = HttpStatusCode.InternalServerError,
         ["rate_limit"] = HttpStatusCode.TooManyRequests,
         ["overloaded"] = HttpStatusCode.ServiceUnavailable,
+        ["unauthorized"] = HttpStatusCode.Unauthorized,
+        ["forbidden"] = HttpStatusCode.Forbidden,
     };
+
+    // The statuses that the SDKs do not retry, which carry no retry headers.
+    private static readonly FrozenSet<string> Final = FrozenSet.Create(StringComparer.Ordinal, "unauthorized", "forbidden");
 
     private readonly Port port;
     private readonly string operation;
@@ -68,12 +82,13 @@ public sealed class FaultHttpHandler : DelegatingHandler
 
     private static readonly AsyncLocal<Flight?> Sending = new();
 
-    // Exploration tries these kinds at every request of a handler: the rewrites only where the request calls a model
-    // API. The status kinds are left to the fail signal, which returns 500 at the same place.
+    // Exploration tries these kinds at every request of a handler: the rewrites and the statuses that the SDKs do not
+    // retry only where the request calls a model API. The retried status kinds are left to the fail signal, which
+    // returns 500 at the same place.
     private static readonly FrozenSet<string> Offers = FrozenSet.Create(StringComparer.Ordinal, "cut");
 
     private static readonly FrozenSet<string> ModelOffers =
-        FrozenSet.Create(StringComparer.Ordinal, ["cut", PromptFilter, .. ModelResponses.Kinds]);
+        FrozenSet.Create(StringComparer.Ordinal, ["cut", PromptFilter, .. ModelResponses.Kinds, .. Final]);
 
     private const string PromptFilter = "prompt_filter";
     private const string Swap = "swap_subject";
@@ -97,12 +112,25 @@ public sealed class FaultHttpHandler : DelegatingHandler
         ["rate_limit"] = Signal,
         ["server_error"] = Signal,
         ["overloaded"] = Signal,
+        ["unauthorized"] = Signal,
+        ["forbidden"] = Signal,
         ["cut"] = Response,
         ["truncate"] = Response,
         ["malformed_arguments"] = Response,
         ["content_filter"] = Response,
+        ["unknown_tool"] = Response,
+        ["wrong_type_arguments"] = Response,
+        ["repeated_call"] = Response,
+        ["refusal"] = Response,
+        ["stream_error"] = Response,
         [PromptFilter] = Signal,
     };
+
+    /// <summary>
+    /// Whether <c>fail</c>, <c>server_error</c>, <c>rate_limit</c> and <c>overloaded</c> carry <c>retry-after: 0</c>
+    /// and <c>retry-after-ms: 1</c>; when false they carry no retry header, and the SDK waits its own back-off.
+    /// </summary>
+    public bool RetryAfter { get; init; } = true;
 
     public FaultHttpHandler(Trial trial, HttpMessageHandler inner, string operation = "model", string agent = "agent",
         string? errorNote = null)
@@ -210,8 +238,11 @@ public sealed class FaultHttpHandler : DelegatingHandler
                 RequestMessage = request,
                 Content = new StringContent(body, Encoding.UTF8, "application/json"),
             };
-            response.Headers.RetryAfter = new RetryConditionHeaderValue(TimeSpan.Zero);
-            response.Headers.TryAddWithoutValidation("retry-after-ms", "0");
+            if (RetryAfter && !Final.Contains(fault.Kind))
+            {
+                response.Headers.RetryAfter = new RetryConditionHeaderValue(TimeSpan.Zero);
+                response.Headers.TryAddWithoutValidation("retry-after-ms", "1");
+            }
             return response;
         }
         finally

@@ -2792,7 +2792,10 @@ HTTP = [
     ),
     ("            _read(blocks)\n", ""),
     # What both SDKs read alike.
-    ("            if level > _DEPTH:", "            if level > _DEPTH + 1:"),
+    (
+        "            if level > _DEPTH:\n                raise ValueError",
+        "            if level > _DEPTH + 1:\n                raise ValueError",
+    ),
     (
         '            item.encode("utf-8")',
         '            item.encode("utf-8", "surrogatepass")',
@@ -2875,6 +2878,83 @@ REWRITE = [
         '_CALLS = frozenset({"function_call"})',
     ),
     ('            message.pop("function_call", None)\n', ""),
+]
+
+# The model and protocol faults of ADR 0068 (#84), caught by their rewrite
+# vectors, the SDK reads, the statuses and their retry headers, and the
+# exploration of a streamed answer.
+MODEL_FAULTS = [
+    ('    "forbidden": 403,', '    "forbidden": 500,'),
+    (
+        "if self._retry_after and fault.kind not in _FINAL",
+        "if fault.kind not in _FINAL",
+    ),
+    (
+        '{"retry-after": "0", "retry-after-ms": "1"}',
+        '{"retry-after": "0", "retry-after-ms": "0"}',
+    ),
+    (
+        '            named[0][1]["name"] = _UNKNOWN_TOOL',
+        '            named[-1][1]["name"] = _UNKNOWN_TOOL',
+    ),
+    (
+        "                if chosen.setdefault(index, key) == key:",
+        "                if True:",
+    ),
+    (
+        '            item["name"] = _UNKNOWN_TOOL\n            break\n',
+        '            item["name"] = _UNKNOWN_TOOL\n',
+    ),
+    (
+        "    other = str(len(json.loads(token))) if token.startswith('\"') else f'\"{token}\"'",
+        "    other = str(len(token) - 2) if token.startswith('\"') else f'\"{token}\"'",
+    ),
+    ('            if after < end and text[after] == ":":', "            if False:"),
+    (
+        "            if level > _DEPTH:\n                return True",
+        "            if level > _DEPTH + 1:\n                return True",
+    ),
+    (
+        "            arguments, parse_constant=_constant, parse_int=str",
+        "            arguments, parse_int=str",
+    ),
+    (
+        '            calls.append(_copied(first, "id"))',
+        "            calls.append(deepcopy(first))",
+    ),
+    (
+        '        call: dict[str, Any] = {"index": state.top + 1}',
+        '        call: dict[str, Any] = {"index": state.top}',
+    ),
+    (
+        "        at = _done(blocks) if state.finish is None else state.finish",
+        "        at = _done(blocks)",
+    ),
+    (
+        '            block.data["sequence_number"] += 2',
+        '            block.data["sequence_number"] += 1',
+    ),
+    (
+        "zip(parts, _spread(texts, _REFUSAL), strict=True)",
+        "zip(parts, [_REFUSAL] * len(texts), strict=True)",
+    ),
+    (
+        '        if not "".join(texts):\n            continue\n        for delta, share',
+        "        for delta, share",
+    ),
+    (
+        '            data.pop("logprobs", None)\n        elif kind == "response.output_text.done":',
+        '            pass\n        elif kind == "response.output_text.done":',
+    ),
+    ("blocks[: events[len(events) // 2]]", "blocks[: events[(len(events) + 1) // 2]]"),
+    (
+        '        "sequence_number": max(numbers) + 1 if numbers else 0,',
+        '        "sequence_number": max(numbers) if numbers else 0,',
+    ),
+    (
+        "        read(document)\n        return document",
+        "        read(document)\n        return {}",
+    ),
 ]
 
 # What the MCP wire adapter reads alike in a request (#43), caught by the MCP
@@ -3044,6 +3124,22 @@ ADAPTER_CONTROLS = [
     ),
     ("adapters/transport.py", "proposal", HTTP),
     ("adapters/transport.py", "rewriting_faults", REWRITE),
+    (
+        "adapters/transport.py",
+        "rewriting_faults or reads_each_model_response or native_sdk_errors"
+        " or retried_statuses",
+        MODEL_FAULTS,
+    ),
+    (
+        "adapters/transport.py",
+        "exploration_cuts",
+        [
+            (
+                "_MODEL_OFFERS = _OFFERS | _MODEL_KINDS | _FINAL",
+                "_MODEL_OFFERS = _OFFERS | _MODEL_KINDS",
+            )
+        ],
+    ),
     ("adapters/agent_framework.py", "harness", DRIVER),
     ("adapters/agent_framework.py", "middleware_keeps", RAISED),
     ("adapters/scripted.py", "harness", SCRIPTED),
@@ -3494,6 +3590,133 @@ GATHER_DOTNET = [
 ]
 
 
+# The model and protocol faults of ADR 0068 (#84) in FaultHttpHandler and
+# ModelResponses, caught by their rewrite vectors, the OpenAI .NET SDK's reads of
+# each kind, the statuses, their retry headers, the phases and the streamed
+# answer's exploration.
+MODEL_FAULTS_DOTNET = [
+    # 401 and 403, sent before the request and not retried.
+    (
+        "Adapters/FaultHttpHandler.cs",
+        '["unauthorized"] = HttpStatusCode.Unauthorized,',
+        '["unauthorized"] = HttpStatusCode.BadRequest,',
+    ),
+    (
+        "Adapters/FaultHttpHandler.cs",
+        '["forbidden"] = HttpStatusCode.Forbidden,',
+        '["forbidden"] = HttpStatusCode.InternalServerError,',
+    ),
+    # No retry headers on a final status.
+    (
+        "Adapters/FaultHttpHandler.cs",
+        "if (RetryAfter && !Final.Contains(fault.Kind))",
+        "if (RetryAfter)",
+    ),
+    # RetryAfter = false sends no retry header.
+    (
+        "Adapters/FaultHttpHandler.cs",
+        "if (RetryAfter && !Final.Contains(fault.Kind))",
+        "if (!Final.Contains(fault.Kind))",
+    ),
+    # retry-after-ms is 1.
+    (
+        "Adapters/FaultHttpHandler.cs",
+        'response.Headers.TryAddWithoutValidation("retry-after-ms", "1");',
+        'response.Headers.TryAddWithoutValidation("retry-after-ms", "0");',
+    ),
+    # Exploration offers 401 and 403 on model requests.
+    (
+        "Adapters/FaultHttpHandler.cs",
+        '["cut", PromptFilter, .. ModelResponses.Kinds, .. Final]',
+        '["cut", PromptFilter, .. ModelResponses.Kinds]',
+    ),
+    # unknown_tool: only the call named first is renamed, in a stream and in a JSON answer.
+    (
+        "Adapters/ModelResponses.cs",
+        'if (first == key) function["name"] = UnknownTool;',
+        'function["name"] = UnknownTool;',
+    ),
+    (
+        "Adapters/ModelResponses.cs",
+        '                item["name"] = UnknownTool;\n                break;',
+        '                item["name"] = UnknownTool;',
+    ),
+    # wrong_type_arguments: a member name is not a value.
+    (
+        "Adapters/ModelResponses.cs",
+        "if (after < end && text[after] == ':')",
+        "if (after < 0)",
+    ),
+    # wrong_type_arguments: a string's length counts a surrogate pair as one code point.
+    (
+        "Adapters/ModelResponses.cs",
+        "i += High(token[i]) && Low(token[i + 1]) ? 2 : 1;",
+        "i += 1;",
+    ),
+    # wrong_type_arguments: any other value becomes a string of its text.
+    (
+        "Adapters/ModelResponses.cs",
+        ': "\\"" + token + "\\"";',
+        ": token;",
+    ),
+    # repeated_call: the copy's id is suffixed.
+    (
+        "Adapters/ModelResponses.cs",
+        'calls.Add((JsonNode)Copied(first, "id"));',
+        "calls.Add((JsonNode)Copied(first));",
+    ),
+    # repeated_call: the copied chunk takes the next tool call index.
+    (
+        "Adapters/ModelResponses.cs",
+        'var call = new JsonObject { ["index"] = state.Top + 1 };',
+        'var call = new JsonObject { ["index"] = state.Top };',
+    ),
+    # repeated_call: the copied chunk goes before the choice's finish reason.
+    (
+        "Adapters/ModelResponses.cs",
+        "var at = state.Finish ?? Done(blocks);",
+        "var at = Done(blocks);",
+    ),
+    # repeated_call: the events after the copies are numbered two later.
+    (
+        "Adapters/ModelResponses.cs",
+        'data["sequence_number"] = Written(sequence + 2);',
+        'data["sequence_number"] = Written(sequence);',
+    ),
+    # refusal: the deltas share the refusal.
+    (
+        "Adapters/ModelResponses.cs",
+        'held[i]["refusal"] = shares[i];',
+        'held[i]["refusal"] = Refusal;',
+    ),
+    # refusal: deltas that are all empty are not text.
+    (
+        "Adapters/ModelResponses.cs",
+        '            var texts = held.Select(delta => Text(delta["content"])!).ToList();\n'
+        "            if (string.Concat(texts).Length == 0) continue;",
+        '            var texts = held.Select(delta => Text(delta["content"])!).ToList();',
+    ),
+    # stream_error: the stream breaks off at the half of its data events.
+    (
+        "Adapters/ModelResponses.cs",
+        "blocks.Take(events[events.Count / 2])",
+        "blocks.Take(events[events.Count - 1])",
+    ),
+    # stream_error: the Responses error event takes the next sequence number.
+    (
+        "Adapters/ModelResponses.cs",
+        '["sequence_number"] = Written(Next(kept)),',
+        '["sequence_number"] = Written(BigInteger.Zero),',
+    ),
+    # stream_error: a JSON answer passes through unchanged.
+    (
+        "Adapters/ModelResponses.cs",
+        "new(document => { ChoiceList(document); return document; },",
+        "new(document => { ChoiceList(document); return new JsonObject(); },",
+    ),
+]
+
+
 # A tool that threw (#51), the C# half of tools.py's controls.
 TOOLS_DOTNET = [
     (
@@ -3506,8 +3729,8 @@ TOOLS_DOTNET = [
 
 def check_http_dotnet():
     """Each control of HTTP_DOTNET must fail the proposal or rewrite tests, and
-    each of TOOLS_DOTNET the tests of a tool that threw; one scratch copy serves
-    both."""
+    each of TOOLS_DOTNET the tests of a tool that threw, in one scratch copy; each
+    of MODEL_FAULTS_DOTNET the model faults' tests, in another."""
     _check_extensions(
         "C# HTTP adapter and tools",
         "FullyQualifiedName~Proposal|FullyQualifiedName~RewritingFaults"
@@ -3517,6 +3740,16 @@ def check_http_dotnet():
             ("Perturb.Extensions.AI/PerturbTools.cs", old, new)
             for old, new in TOOLS_DOTNET
         ],
+    )
+    _check_extensions(
+        "C# model and protocol faults",
+        "FullyQualifiedName~RewritingFaultsChangeEachResponse"
+        "|FullyQualifiedName~TransportFaultsDriveNativeSdkErrorsAndRetries"
+        "|FullyQualifiedName~RetriedStatusesAskTheSdkToWaitOneMillisecond"
+        "|FullyQualifiedName~TheSdkReadsEachModelResponseFault"
+        "|FullyQualifiedName~TheAdaptersDeclareWhereTheirEffectsAct"
+        "|FullyQualifiedName~ExplorationCutsFiltersAndTruncatesEveryModelCallUnasked",
+        [(f"Perturb/{file}", old, new) for file, old, new in MODEL_FAULTS_DOTNET],
     )
 
 
@@ -7876,8 +8109,8 @@ TYPESCRIPT = [
     ),
     (
         "fetch.ts",
-        'new Set(["cut", ...MODEL_KINDS]);',
-        'new Set(["cut", ...REWRITES]);',
+        'new Set(["cut", ...MODEL_KINDS, ...FINAL]);',
+        'new Set(["cut", ...REWRITES, ...FINAL]);',
     ),
     (
         "fetch.ts",
@@ -7972,6 +8205,67 @@ TYPESCRIPT = [
         "fetch.ts",
         '  if (kind === "cut" || REWRITES.has(kind)) {',
         "  if (REWRITES.has(kind)) {",
+    ),
+    # The model and protocol faults of ADR 0068 (#84), caught by fetch.test.ts
+    # through their rewrite vectors, the OpenAI SDK's reads of each kind, the
+    # statuses, their retry headers and the streamed answer's exploration.
+    ("fetch.ts", "  unauthorized: 401,", "  unauthorized: 400,"),
+    ("fetch.ts", "  forbidden: 403,", "  forbidden: 400,"),
+    ("fetch.ts", "  if (retryAfter && !FINAL.has(kind)) {", "  if (retryAfter) {"),
+    (
+        "fetch.ts",
+        'headers["retry-after-ms"] = "1";',
+        'headers["retry-after-ms"] = "0";',
+    ),
+    ("fetch.ts", "    options.retryAfter ?? true,", "    true,"),
+    (
+        "fetch.ts",
+        'new Set(["cut", ...MODEL_KINDS, ...FINAL])',
+        'new Set(["cut", ...MODEL_KINDS])',
+    ),
+    (
+        "fetch.ts",
+        'if (chosen.get(index) === call) fn["name"] = UNKNOWN_TOOL;',
+        'fn["name"] = UNKNOWN_TOOL;',
+    ),
+    (
+        "fetch.ts",
+        'item["name"] = UNKNOWN_TOOL;\n      break;',
+        'item["name"] = UNKNOWN_TOOL;',
+    ),
+    ("fetch.ts", 'if (after < end && text[after] === ":") {', "if (false) {"),
+    (
+        "fetch.ts",
+        "String(size(JSON.parse(token) as string))",
+        "String((JSON.parse(token) as string).length)",
+    ),
+    ("fetch.ts", 'const COPY = "_perturb";', 'const COPY = "_copy";'),
+    (
+        "fetch.ts",
+        "const call: Json = { index: state.top + 1 };",
+        "const call: Json = { index: state.top };",
+    ),
+    (
+        "fetch.ts",
+        "const at = state.finish ?? doneAt(blocks);",
+        "const at = doneAt(blocks);",
+    ),
+    ("fetch.ts", "written(number + 2n)", "written(number + 1n)"),
+    ("fetch.ts", '      delta["content"] = null;\n', '      delta["content"] = "";\n'),
+    (
+        "fetch.ts",
+        "const half = data[Math.floor(data.length / 2)];",
+        "const half = data[Math.floor(data.length / 2) + 1];",
+    ),
+    (
+        "fetch.ts",
+        "sequence_number: written(nextNumber(kept)),",
+        "sequence_number: written(nextNumber(blocks)),",
+    ),
+    (
+        "fetch.ts",
+        "completion: (document) => void choiceList(document),",
+        'completion: (document) => void (document["choices"] = []),',
     ),
     # The proposal swap of the fetch adapter, caught by fetch.test.ts through
     # conformance/proposal-swap.json, the OpenAI SDK's broken and fixed hosts and

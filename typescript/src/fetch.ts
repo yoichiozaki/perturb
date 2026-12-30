@@ -6,8 +6,10 @@
  * own error types and retry policy run. Every attempt, including SDK retries,
  * is one invocation of the operation. This is the port of the Python
  * FaultTransport and the .NET FaultHttpHandler; conformance/truncate.json,
- * content-filter.json, malformed-arguments.json, prompt-filter.json and
- * proposal-swap.json pin what each kind makes of a response for all three.
+ * content-filter.json, malformed-arguments.json, unknown-tool.json,
+ * wrong-type-arguments.json, repeated-call.json, refusal.json,
+ * stream-error.json, prompt-filter.json and proposal-swap.json pin what each
+ * kind makes of a response for all three.
  */
 import {
   ExperimentStopped,
@@ -34,7 +36,12 @@ export const STATUS: Readonly<Record<string, number>> = Object.freeze({
   server_error: 500,
   rate_limit: 429,
   overloaded: 503,
+  unauthorized: 401,
+  forbidden: 403,
 });
+
+// The statuses that the SDKs do not retry, which carry no retry headers.
+const FINAL: ReadonlySet<string> = new Set(["unauthorized", "forbidden"]);
 
 type Api = "chat" | "responses";
 
@@ -148,7 +155,16 @@ class Flight {
 
 // Kinds that rewrite the real response of a model API, and all kinds that act
 // only on a model API request.
-const REWRITES: ReadonlySet<string> = new Set(["content_filter", "malformed_arguments", "truncate"]);
+const REWRITES: ReadonlySet<string> = new Set([
+  "content_filter",
+  "malformed_arguments",
+  "truncate",
+  "unknown_tool",
+  "wrong_type_arguments",
+  "repeated_call",
+  "refusal",
+  "stream_error",
+]);
 const MODEL_KINDS: ReadonlySet<string> = new Set([...REWRITES, "prompt_filter"]);
 const SWAP = "swap_subject";
 
@@ -199,21 +215,29 @@ export const INTERVENTIONS: Readonly<Record<string, Intervention>> = Object.free
   rate_limit: signal,
   server_error: signal,
   overloaded: signal,
+  forbidden: signal,
+  unauthorized: signal,
   cut: RESPONSE,
   content_filter: RESPONSE,
   malformed_arguments: RESPONSE,
   prompt_filter: signal,
+  refusal: RESPONSE,
+  repeated_call: RESPONSE,
+  stream_error: RESPONSE,
   truncate: RESPONSE,
+  unknown_tool: RESPONSE,
+  wrong_type_arguments: RESPONSE,
 });
 
 /** Pass to run(..., { interventions }) for proposal.v1 only; exploration never offers it. */
 export const PROPOSAL_INTERVENTIONS: Readonly<Record<string, Intervention>> = Object.freeze({ [SWAP]: RESPONSE });
 
-// Exploration tries these kinds at every request: the rewrites only where the
-// request calls a model API. The status kinds are left to the fail signal,
-// which returns 500 at the same place.
+// Exploration tries these kinds at every request: the rewrites and the statuses
+// that the SDKs do not retry only where the request calls a model API. The
+// retried status kinds are left to the fail signal, which returns 500 at the
+// same place.
 const OFFERS: ReadonlySet<string> = new Set(["cut"]);
-const MODEL_OFFERS: ReadonlySet<string> = new Set(["cut", ...MODEL_KINDS]);
+const MODEL_OFFERS: ReadonlySet<string> = new Set(["cut", ...MODEL_KINDS, ...FINAL]);
 const NONE: ReadonlySet<string> = new Set();
 
 // What Azure OpenAI answers a filtered prompt; conformance/prompt-filter.json pins it.
@@ -242,6 +266,8 @@ export interface FaultFetchOptions {
   readonly errorNote?: string;
   /** The arm's proposal.v1 swap; the operation must then be "model". */
   readonly proposal?: ProposalSwap;
+  /** Whether retried statuses carry retry headers; true by default. */
+  readonly retryAfter?: boolean;
 }
 
 /**
@@ -251,7 +277,11 @@ export interface FaultFetchOptions {
  *
  * timeout rejects with the DOMException named TimeoutError that fetch rejects
  * with when its signal times out. fail and server_error answer 500, rate_limit
- * 429 and overloaded 503, each with retry-after: 0. delay waits and then sends
+ * 429 and overloaded 503, each with retry-after: 0 and retry-after-ms: 1, which
+ * the OpenAI SDKs honor, so their back-off does not slow an offline search; with
+ * options.retryAfter false they carry no retry header, and each SDK waits its
+ * own back-off. unauthorized answers 401 and forbidden 403, which the SDKs do
+ * not retry, without retry headers. delay waits and then sends
  * the real request. cut sends the real request and returns the real status and
  * headers, but the body stops after the first half of its bytes with the
  * TypeError fetch raises when the connection closes, as when a proxy drops it:
@@ -267,9 +297,18 @@ export interface FaultFetchOptions {
  * without tool calls are unchanged. content_filter returns it as Azure OpenAI
  * returns a completion its content filter withheld: no text, no tool calls, and
  * the filter stop (finish_reason content_filter; status incomplete for
- * content_filter), streamed or not. For all three, a real error response passes
+ * content_filter), streamed or not. unknown_tool renames the first function
+ * call of each answer to perturb_unknown_tool. wrong_type_arguments replaces
+ * the first scalar of each function call's arguments that parse to an object
+ * by another JSON type: a string by its length, any other value by a string of
+ * its text. repeated_call adds a copy of each answer's first function call,
+ * with _perturb after its ids. refusal returns the API's refusal instead of the
+ * text. stream_error keeps the first half of a stream's events and ends it with
+ * the API's error event, still with status 200; a JSON answer passes unchanged.
+ * For all of them, a real error response passes
  * unchanged; on any other request, or a body that is not the API's result, the
- * arm ends as Infrastructure Error. A rewrite keeps the exact text of every
+ * arm ends as Infrastructure Error, and the fault is applied when it changed
+ * what the client parses. A rewrite keeps the exact text of every
  * number it does not change. prompt_filter does not send the request and
  * answers a Chat Completions or Responses request as Azure OpenAI answers a
  * filtered prompt: 400, with error code content_filter and the inner error
@@ -311,6 +350,7 @@ export function faultFetch(session: Session, inner: Fetch, options: FaultFetchOp
     label(options.agent ?? "agent"),
     options.errorNote === undefined ? null : label(options.errorNote),
     proposal,
+    options.retryAfter ?? true,
   );
   return (input, init) => adapter.send(input, init);
 }
@@ -323,6 +363,7 @@ class FaultFetch {
     private readonly agent: string,
     private readonly errorNote: string | null,
     private readonly proposal: ProposalSwap | null,
+    private readonly retryAfter: boolean,
   ) {}
 
   async send(input: string | URL | Request, init: RequestInit | undefined): Promise<Response> {
@@ -352,7 +393,7 @@ class FaultFetch {
         // A later rule or the real exchange ended the call first. An abort or a
         // stop leaves the effect unknown: nobody knows what it would have done.
         if (!(error instanceof ExperimentStopped) && !aborted(input, sent)) this.expose(flight, false);
-        if (error instanceof Injected) return injected(error.kind);
+        if (error instanceof Injected) return injected(error.kind, this.retryAfter);
         throw error;
       }
       if (flight.effect === "cut") {
@@ -470,7 +511,7 @@ class FaultFetch {
   }
 }
 
-function injected(kind: string): Response {
+function injected(kind: string, retryAfter: boolean): Response {
   if (kind === "timeout") throw new DOMException("Perturb injected a read timeout", "TimeoutError");
   if (kind === "prompt_filter") {
     return new Response(JSON.stringify(PROMPT_FILTERED), {
@@ -480,12 +521,14 @@ function injected(kind: string): Response {
   }
   // A custom kind may be named like an Object.prototype member, such as toString.
   const status = Object.hasOwn(STATUS, kind) ? (STATUS[kind] as number) : 500;
+  const headers: Record<string, string> = { "content-type": "application/json" };
+  if (retryAfter && !FINAL.has(kind)) {
+    headers["retry-after"] = "0";
+    headers["retry-after-ms"] = "1";
+  }
   return new Response(
     JSON.stringify({ error: { message: `Perturb injected ${kind}`, type: kind, code: String(status) } }),
-    {
-      status,
-      headers: { "content-type": "application/json", "retry-after": "0", "retry-after-ms": "0" },
-    },
+    { status, headers },
   );
 }
 
@@ -731,9 +774,13 @@ export function rewritten(
     throw new Unreadable(`a ${type || "untyped"} body is not a ${api} result`);
   }
   const stop = STOPS.get(fault);
+  const rules = RULES.get(fault);
   if (type === "application/json") {
     const document = object(parse(json(body)));
-    if (stop !== undefined) {
+    if (rules !== undefined) {
+      if (api === "chat") rules.completion(document);
+      else rules.response(document);
+    } else if (stop !== undefined) {
       if (api === "chat") completion(document, stop);
       else answer(document, stop);
     } else if (api === "chat") {
@@ -744,8 +791,10 @@ export function rewritten(
     return ENCODER.encode(JSON.stringify(document));
   }
   if (type === "text/event-stream") {
-    const blocks = split(utf8(body)).map((text) => new Block(text));
-    if (stop !== undefined) {
+    let blocks = split(utf8(body)).map((text) => new Block(text));
+    if (rules !== undefined) {
+      blocks = api === "chat" ? rules.chunks(blocks) : rules.events(blocks);
+    } else if (stop !== undefined) {
       if (api === "chat") chunks(blocks, stop);
       else events(blocks, stop);
     } else if (api === "chat") {
@@ -1395,3 +1444,660 @@ function swapEvents(blocks: readonly Block[], proposal: ProposalSwap): void {
   }
   swap(calls, proposal);
 }
+
+// unknown_tool, wrong_type_arguments, repeated_call, refusal and stream_error
+// (ADR 0068). Each rewrites a function call, the text or the stream of a real
+// answer; conformance/unknown-tool.json, wrong-type-arguments.json,
+// repeated-call.json, refusal.json and stream-error.json pin the rules for the
+// three runtimes. Every choice, tool call and output index these rules read is
+// an integer, as position reads it.
+const UNKNOWN_TOOL = "perturb_unknown_tool";
+const REFUSAL = "Perturb injected refusal: I'm sorry, but I can't help with that.";
+const STREAM_ERROR = "Perturb injected stream_error: the server had an error while processing your request.";
+const COPY = "_perturb";
+
+function choiceList(document: Json): unknown[] {
+  const choices = get(document, "choices");
+  if (!Array.isArray(choices)) throw new Unreadable("a Chat Completions result has choices");
+  return choices;
+}
+
+function outputList(document: Json): unknown[] {
+  const output = get(document, "output");
+  if (!Array.isArray(output)) throw new Unreadable("a Responses result has output");
+  return output;
+}
+
+/** The message of each choice of a Chat Completions result. */
+function messages(document: Json): Json[] {
+  const found: Json[] = [];
+  for (const choice of choiceList(document)) {
+    const message = get(object(choice), "message");
+    if (isObject(message)) found.push(message);
+  }
+  return found;
+}
+
+function chatStream(blocks: readonly Block[]): void {
+  if (!blocks.some((block) => block.data !== null && Array.isArray(get(block.data, "choices")))) {
+    throw new Unreadable("a Chat Completions stream has choices");
+  }
+}
+
+function responseStream(blocks: readonly Block[]): void {
+  if (!blocks.some((block) => typeof block.type === "string" && block.type.startsWith("response."))) {
+    throw new Unreadable("a Responses stream has response events");
+  }
+}
+
+function functionCall(item: unknown): item is Json {
+  return isObject(item) && get(item, "type") === "function_call";
+}
+
+/**
+ * The functions of a Chat Completions message or delta whose name member is a
+ * string, keyed by tool call index: each tool call's in order, then the legacy
+ * function call's, with key null.
+ */
+function stating(holder: Json, name: string): Array<[number | null, Json]> {
+  const found: Array<[number | null, Json]> = [];
+  const calls = get(holder, "tool_calls");
+  for (const call of Array.isArray(calls) ? calls : []) {
+    if (!isObject(call)) continue;
+    const fn = get(call, "function");
+    if (isObject(fn) && typeof get(fn, name) === "string") found.push([position(get(call, "index")), fn]);
+  }
+  const legacy = get(holder, "function_call");
+  if (isObject(legacy) && typeof get(legacy, name) === "string") found.push([null, legacy]);
+  return found;
+}
+
+/** The data of an event, or null when it has none. */
+function payload(block: Block): string | null {
+  const lines = block.lines
+    .filter((line) => line.startsWith("data:"))
+    .map((line) => (line.startsWith("data: ") ? line.slice(6) : line.slice(5)));
+  return lines.length > 0 ? lines.join("\n") : null;
+}
+
+function eventOf(data: Json, named: boolean): Block {
+  const text = `data: ${JSON.stringify(data)}`;
+  return new Block(named ? `event: ${String(data["type"])}\n${text}` : text);
+}
+
+/** An integer as Python's type(value) is int sees it: exactly, and no boolean. */
+function sequence(value: unknown): bigint | null {
+  return typeof value === "boolean" ? null : integral(value);
+}
+
+/** A deep copy of JSON values; a number kept as written is immutable and shared. */
+function copied<T>(value: T): T {
+  if (Array.isArray(value)) return value.map((item: unknown) => copied(item)) as T;
+  if (isObject(value)) return Object.fromEntries(Object.entries(value).map(([name, item]) => [name, copied(item)])) as T;
+  return value;
+}
+
+/** A deep copy of a call, with _perturb after each of its keys that is a string. */
+function suffixed(value: Json, ...keys: string[]): Json {
+  const copy = copied(value);
+  for (const name of keys) {
+    const text = get(copy, name);
+    if (typeof text === "string") copy[name] = text + COPY;
+  }
+  return copy;
+}
+
+/** Replace every member of target with those of values. */
+function replaced(target: Json, values: Json): void {
+  for (const name of Object.keys(target)) delete target[name];
+  Object.assign(target, values);
+}
+
+/** Each choice's first named function call is named perturb_unknown_tool. */
+function unknownCompletion(document: Json): void {
+  for (const message of messages(document)) {
+    const named = stating(message, "name");
+    if (named.length > 0) (named[0] as [number | null, Json])[1]["name"] = UNKNOWN_TOOL;
+  }
+}
+
+function unknownResponse(document: Json): void {
+  for (const item of outputList(document)) {
+    if (functionCall(item) && typeof get(item, "name") === "string") {
+      item["name"] = UNKNOWN_TOOL;
+      break;
+    }
+  }
+}
+
+/** Per choice, every delta that names the call named first in the stream. */
+function unknownChunks(blocks: Block[]): Block[] {
+  chatStream(blocks);
+  const chosen = new Map<number, number | null>();
+  for (const block of blocks) {
+    for (const choice of choicesOf(block)) {
+      const index = position(get(choice, "index"));
+      for (const [call, fn] of stating(deltaOf(choice), "name")) {
+        if (!chosen.has(index)) chosen.set(index, call);
+        if (chosen.get(index) === call) fn["name"] = UNKNOWN_TOOL;
+      }
+    }
+  }
+  return blocks;
+}
+
+/** The name of the function call announced first, in its item events and its done event, and in the final response. */
+function unknownEvents(blocks: Block[]): Block[] {
+  responseStream(blocks);
+  let target: number | null = null;
+  for (const block of blocks) {
+    const data = block.data;
+    if (data === null) continue;
+    if (block.type === "response.output_item.added" || block.type === "response.output_item.done") {
+      const index = position(get(data, "output_index"), true);
+      const item = get(data, "item");
+      if (functionCall(item) && typeof get(item, "name") === "string") {
+        target ??= index;
+        if (index === target) item["name"] = UNKNOWN_TOOL;
+      }
+    } else if (block.type === "response.function_call_arguments.done") {
+      if (typeof get(data, "name") === "string" && position(get(data, "output_index"), true) === target) {
+        data["name"] = UNKNOWN_TOOL;
+      }
+    } else if (block.type === "response.completed" || block.type === "response.incomplete") {
+      unknownResponse(object(get(data, "response")));
+    }
+  }
+  return blocks;
+}
+
+/** Where the first scalar value of a valid JSON text starts and ends; a member name is not a value. */
+function scalar(text: string): [number, number] | null {
+  let at = 0;
+  const end = text.length;
+  while (at < end) {
+    const c = text[at] as string;
+    if (c === '"') {
+      let stop = at + 1;
+      while (stop < end && text[stop] !== '"') stop += text[stop] === "\\" ? 2 : 1;
+      stop += 1;
+      let after = stop;
+      while (after < end && " \t\n\r".includes(text[after] as string)) after += 1;
+      if (after < end && text[after] === ":") {
+        at = after + 1;
+        continue;
+      }
+      return [at, stop];
+    }
+    if ("{}[],: \t\n\r".includes(c)) {
+      at += 1;
+      continue;
+    }
+    let stop = at;
+    while (stop < end && !",]} \t\n\r".includes(text[stop] as string)) stop += 1;
+    return [at, stop];
+  }
+  return null;
+}
+
+/** Whether a parsed value nests deeper than DEPTH. */
+function deeper(value: unknown): boolean {
+  const pending: Array<[unknown, number]> = [[value, 1]];
+  while (pending.length > 0) {
+    const [item, level] = pending.pop() as [unknown, number];
+    if (Array.isArray(item) || isObject(item)) {
+      if (level > DEPTH) return true;
+      for (const child of Array.isArray(item) ? item : Object.values(item)) pending.push([child, level + 1]);
+    }
+  }
+  return false;
+}
+
+/**
+ * Arguments whose first scalar value has another JSON type: a string becomes
+ * its length in code points, any other value a string of its text, the rest of
+ * the text unchanged. Arguments that are not JSON (RFC 8259, without NaN or
+ * Infinity) for an object nested at most DEPTH deep, or that hold no scalar,
+ * are unchanged.
+ */
+function retyped(args: string): string {
+  let value: unknown;
+  try {
+    value = JSON.parse(args);
+  } catch {
+    return args;
+  }
+  const span = isObject(value) && !deeper(value) ? scalar(args) : null;
+  if (span === null) return args;
+  const [start, stop] = span;
+  const token = args.slice(start, stop);
+  const other = token.startsWith('"') ? String(size(JSON.parse(token) as string)) : `"${token}"`;
+  return args.slice(0, start) + other + args.slice(stop);
+}
+
+function retypedCompletion(document: Json): void {
+  for (const message of messages(document)) {
+    for (const [, fn] of stating(message, "arguments")) fn["arguments"] = retyped(fn["arguments"] as string);
+  }
+}
+
+function retypedResponse(document: Json): void {
+  for (const item of outputList(document)) {
+    if (functionCall(item) && typeof get(item, "arguments") === "string") {
+      item["arguments"] = retyped(item["arguments"] as string);
+    }
+  }
+}
+
+/** Each call's argument pieces, joined, retyped and spread over the same pieces. */
+function respread(holders: Iterable<readonly Json[]>, name: string): void {
+  for (const held of holders) {
+    const texts = held.map((holder) => holder[name] as string);
+    const pieces = spread(texts, retyped(texts.join("")));
+    held.forEach((holder, n) => {
+      holder[name] = pieces[n];
+    });
+  }
+}
+
+/** Each call's argument deltas, per choice and call index, joined, retyped and spread over the same deltas. */
+function retypedChunks(blocks: Block[]): Block[] {
+  chatStream(blocks);
+  const pieces = new Map<string, Json[]>();
+  for (const block of blocks) {
+    for (const choice of choicesOf(block)) {
+      const index = position(get(choice, "index"));
+      for (const [call, fn] of stating(deltaOf(choice), "arguments")) {
+        const slot = `${index}:${call}`;
+        pieces.set(slot, [...(pieces.get(slot) ?? []), fn]);
+      }
+    }
+  }
+  respread(pieces.values(), "arguments");
+  return blocks;
+}
+
+/**
+ * Each function call's argument deltas joined, retyped and spread over the
+ * same deltas; its done event, its items and the final response retyped.
+ */
+function retypedEvents(blocks: Block[]): Block[] {
+  responseStream(blocks);
+  const deltas = new Map<number, Json[]>();
+  for (const block of blocks) {
+    const data = block.data;
+    if (data === null) continue;
+    if (block.type === "response.function_call_arguments.delta") {
+      if (typeof get(data, "delta") === "string") {
+        const index = position(get(data, "output_index"), true);
+        deltas.set(index, [...(deltas.get(index) ?? []), data]);
+      }
+    } else if (block.type === "response.function_call_arguments.done") {
+      if (typeof get(data, "arguments") === "string") data["arguments"] = retyped(data["arguments"] as string);
+    } else if (block.type === "response.output_item.added" || block.type === "response.output_item.done") {
+      const item = get(data, "item");
+      if (isObject(item)) retypedResponse({ output: [item] });
+    } else if (block.type === "response.completed" || block.type === "response.incomplete") {
+      retypedResponse(object(get(data, "response")));
+    }
+  }
+  respread(deltas.values(), "delta");
+  return blocks;
+}
+
+/** Each choice's first function call is copied to the end of its calls. */
+function repeatedCompletion(document: Json): void {
+  for (const message of messages(document)) {
+    const calls = get(message, "tool_calls");
+    if (!Array.isArray(calls)) continue;
+    const first = calls.find((call): call is Json => isObject(call) && isObject(get(call, "function")));
+    if (first !== undefined) calls.push(suffixed(first, "id"));
+  }
+}
+
+/** The first function call item is copied to the end of the output. */
+function repeatedResponse(document: Json): void {
+  const output = outputList(document);
+  const first = output.find(functionCall);
+  if (first !== undefined) output.push(suffixed(first, "id", "call_id"));
+}
+
+/**
+ * What a choice's tool call deltas state about one call: the chunk that first
+ * held it, whether it has a function, and its first id, type and name and its
+ * argument pieces.
+ */
+class Copy {
+  function = false;
+  id: string | null = null;
+  kind: string | null = null;
+  name: string | null = null;
+  readonly arguments: string[] = [];
+
+  constructor(readonly base: Json) {}
+}
+
+class ChoiceState {
+  readonly calls = new Map<number, Copy>();
+  finish: number | null = null;
+  top = -1;
+}
+
+/** Where the stream's [DONE] is, or its end. */
+function doneAt(blocks: readonly Block[]): number {
+  const done = blocks.findIndex((block) => block.data === null && block.toString().includes("[DONE]"));
+  return done === -1 ? blocks.length : done;
+}
+
+/**
+ * Per choice, one chunk that states the first function call whole again, at
+ * the next tool call index and with its id suffixed, before the choice's first
+ * finish reason, else before [DONE].
+ */
+function repeatedChunks(blocks: Block[]): Block[] {
+  chatStream(blocks);
+  const choices = new Map<number, ChoiceState>();
+  blocks.forEach((block, at) => {
+    for (const choice of choicesOf(block)) {
+      const index = position(get(choice, "index"));
+      let state = choices.get(index);
+      if (state === undefined) {
+        state = new ChoiceState();
+        choices.set(index, state);
+      }
+      const tools = get(deltaOf(choice), "tool_calls");
+      for (const tool of Array.isArray(tools) ? tools : []) {
+        if (!isObject(tool)) continue;
+        const call = position(get(tool, "index"));
+        state.top = Math.max(state.top, call);
+        let held = state.calls.get(call);
+        if (held === undefined) {
+          held = new Copy(object(block.data));
+          state.calls.set(call, held);
+        }
+        const id = get(tool, "id");
+        const kind = get(tool, "type");
+        const stated = get(tool, "function");
+        if (held.id === null && typeof id === "string") held.id = id;
+        if (held.kind === null && typeof kind === "string") held.kind = kind;
+        if (isObject(stated)) {
+          held.function = true;
+          const name = get(stated, "name");
+          const args = get(stated, "arguments");
+          if (held.name === null && typeof name === "string") held.name = name;
+          if (typeof args === "string") held.arguments.push(args);
+        }
+      }
+      if (state.finish === null && present(get(choice, "finish_reason"))) state.finish = at;
+    }
+  });
+  const inserts = new Map<number, Block[]>();
+  for (const [index, state] of choices) {
+    const first = [...state.calls.values()].find((held) => held.function);
+    if (first === undefined) continue;
+    const call: Json = { index: state.top + 1 };
+    if (first.id !== null) call["id"] = first.id + COPY;
+    if (first.kind !== null) call["type"] = first.kind;
+    const fn: Json = first.name === null ? {} : { name: first.name };
+    fn["arguments"] = first.arguments.join("");
+    call["function"] = fn;
+    const data = Object.fromEntries(
+      Object.entries(first.base)
+        .filter(([name]) => name !== "choices" && name !== "usage")
+        .map(([name, value]) => [name, copied(value)]),
+    ) as Json;
+    data["choices"] = [{ index, delta: { tool_calls: [call] }, finish_reason: null }];
+    const at = state.finish ?? doneAt(blocks);
+    inserts.set(at, [...(inserts.get(at) ?? []), eventOf(data, false)]);
+  }
+  const result: Block[] = [];
+  blocks.forEach((block, at) => {
+    result.push(...(inserts.get(at) ?? []), block);
+  });
+  result.push(...(inserts.get(blocks.length) ?? []));
+  return result;
+}
+
+/** The largest integer sequence number of blocks, plus one, or 0. */
+function nextNumber(blocks: readonly Block[]): bigint {
+  let top: bigint | null = null;
+  for (const block of blocks) {
+    const number = block.data === null ? null : sequence(get(block.data, "sequence_number"));
+    if (number !== null && (top === null || number > top)) top = number;
+  }
+  return top === null ? 0n : top + 1n;
+}
+
+/**
+ * The item of the function call announced first, added and done again at the
+ * next output index with its ids suffixed, before the final response, which
+ * also holds the copy; the events from there on are numbered two later.
+ */
+function repeatedEvents(blocks: Block[]): Block[] {
+  responseStream(blocks);
+  let top = -1;
+  let target: number | null = null;
+  let at: number | null = null;
+  let done: Block | null = null;
+  for (const [n, block] of blocks.entries()) {
+    const data = block.data;
+    if (data === null) continue;
+    if (block.type === "response.output_item.added" || block.type === "response.output_item.done") {
+      const index = position(get(data, "output_index"), true);
+      if (block.type === "response.output_item.added") {
+        top = Math.max(top, index);
+        if (target === null && functionCall(get(data, "item"))) target = index;
+      } else if (done === null && index === target) {
+        done = block;
+      }
+    } else if (block.type === "response.completed" || block.type === "response.incomplete") {
+      at ??= n;
+      repeatedResponse(object(get(data, "response")));
+    }
+  }
+  if (target === null) return blocks;
+  const found: Block | null = done;
+  if (found === null || found.data === null) throw new Unreadable("a function call has no done event");
+  const end = at ?? blocks.length;
+  const item = suffixed(object(get(found.data, "item")), "id", "call_id");
+  const number = nextNumber(blocks.slice(0, end));
+  const named = found.lines.some((line) => line.startsWith("event:"));
+  const copies = ["response.output_item.added", "response.output_item.done"].map((kind, n) => {
+    const data = copied(found.data as Json);
+    data["type"] = kind;
+    data["sequence_number"] = written(number + BigInt(n));
+    data["output_index"] = top + 1;
+    data["item"] = copied(item);
+    return eventOf(data, named);
+  });
+  for (const block of blocks.slice(end)) {
+    const number = block.data === null ? null : sequence(get(block.data, "sequence_number"));
+    if (number !== null) (block.data as Json)["sequence_number"] = written(number + 2n);
+  }
+  return [...blocks.slice(0, end), ...copies, ...blocks.slice(end)];
+}
+
+/** Each choice with text has no content and the refusal instead. */
+function refusedCompletion(document: Json): void {
+  for (const message of messages(document)) {
+    const content = get(message, "content");
+    if (typeof content === "string" && content !== "") {
+      message["content"] = null;
+      message["refusal"] = REFUSAL;
+    }
+  }
+}
+
+/** A message item with text: its text parts become refusal parts that share the refusal as spread divides it. */
+function refusedItem(item: Json): void {
+  const held = parts(item);
+  const texts = held.map((part) => part["text"] as string);
+  if (texts.join("") === "") return;
+  const shares = spread(texts, REFUSAL);
+  held.forEach((part, n) => replaced(part, { type: "refusal", refusal: shares[n] }));
+}
+
+function refusedResponse(document: Json): void {
+  for (const item of outputList(document)) {
+    if (isObject(item) && get(item, "type") === "message") refusedItem(item);
+  }
+}
+
+/** Per choice with text, its content deltas become refusal deltas that share the refusal, with null content. */
+function refusedChunks(blocks: Block[]): Block[] {
+  chatStream(blocks);
+  const deltas = new Map<number, Json[]>();
+  for (const block of blocks) {
+    for (const choice of choicesOf(block)) {
+      const index = position(get(choice, "index"));
+      const delta = deltaOf(choice);
+      if (typeof get(delta, "content") === "string") deltas.set(index, [...(deltas.get(index) ?? []), delta]);
+    }
+  }
+  for (const held of deltas.values()) {
+    const texts = held.map((delta) => delta["content"] as string);
+    if (texts.join("") === "") continue;
+    const shares = spread(texts, REFUSAL);
+    held.forEach((delta, n) => {
+      delta["content"] = null;
+      delta["refusal"] = shares[n];
+    });
+  }
+  return blocks;
+}
+
+/**
+ * Per message item with text, its text deltas share the refusal; its text and
+ * part events become refusal events, its annotation events go, and its done
+ * item and the final response follow the JSON rule.
+ */
+function refusedEvents(blocks: Block[]): Block[] {
+  responseStream(blocks);
+  const deltas = new Map<number, Json[]>();
+  for (const block of blocks) {
+    const data = block.data;
+    if (data !== null && block.type === "response.output_text.delta" && typeof get(data, "delta") === "string") {
+      const index = position(get(data, "output_index"), true);
+      deltas.set(index, [...(deltas.get(index) ?? []), data]);
+    }
+  }
+  const refusals = new Map<string, string>();
+  const refused = new Set<number>();
+  for (const [index, held] of deltas) {
+    const texts = held.map((data) => data["delta"] as string);
+    if (texts.join("") === "") continue;
+    const shares = spread(texts, REFUSAL);
+    held.forEach((data, n) => {
+      const share = shares[n] as string;
+      data["delta"] = share;
+      const slot = `${index}:${position(get(data, "content_index"), true)}`;
+      refusals.set(slot, (refusals.get(slot) ?? "") + share);
+      refused.add(index);
+    });
+  }
+  for (const block of blocks) {
+    const data = block.data;
+    const kind = block.type;
+    if (data === null || typeof kind !== "string") continue;
+    if (kind === "response.completed" || kind === "response.incomplete") {
+      refusedResponse(object(get(data, "response")));
+      continue;
+    }
+    if (kind === "response.output_item.done") {
+      const item = get(data, "item");
+      if (isObject(item) && get(item, "type") === "message") refusedItem(item);
+      continue;
+    }
+    if (!kind.startsWith("response.output_text.") && !kind.startsWith("response.content_part.")) continue;
+    const index = position(get(data, "output_index"), true);
+    if (!refused.has(index)) continue;
+    const slot = `${index}:${position(get(data, "content_index"), true)}`;
+    if (kind === "response.output_text.delta") {
+      data["type"] = "response.refusal.delta";
+      delete data["logprobs"];
+    } else if (kind === "response.output_text.done") {
+      data["type"] = "response.refusal.done";
+      delete data["text"];
+      delete data["logprobs"];
+      data["refusal"] = refusals.get(slot) ?? "";
+    } else if (kind.startsWith("response.output_text.annotation")) {
+      block.kept = false;
+    } else {
+      const part = get(data, "part");
+      if (isObject(part) && get(part, "type") === "output_text") {
+        replaced(part, { type: "refusal", refusal: kind.endsWith(".done") ? (refusals.get(slot) ?? "") : "" });
+      }
+    }
+  }
+  return blocks;
+}
+
+/** The events before the half of the stream's data events, without [DONE], then the API's error event. */
+function errored(blocks: readonly Block[], responses: boolean): Block[] {
+  const data: number[] = [];
+  blocks.forEach((block, n) => {
+    const text = payload(block);
+    if (text !== null && text !== "[DONE]") data.push(n);
+  });
+  const half = data[Math.floor(data.length / 2)];
+  if (half === undefined) throw new Unreadable("a stream has data events");
+  const kept = blocks.slice(0, half).filter((block) => payload(block) !== "[DONE]");
+  if (!responses) {
+    const failure = { error: { message: STREAM_ERROR, type: "server_error", param: null, code: null } };
+    return [...kept, eventOf(failure, false)];
+  }
+  const error = {
+    type: "error",
+    code: "server_error",
+    message: STREAM_ERROR,
+    param: null,
+    sequence_number: written(nextNumber(kept)),
+  };
+  return [...kept, eventOf(error, true)];
+}
+
+interface Rules {
+  /** A Chat Completions JSON answer. */
+  readonly completion: (document: Json) => void;
+  /** A Responses JSON answer. */
+  readonly response: (document: Json) => void;
+  /** A Chat Completions stream. */
+  readonly chunks: (blocks: Block[]) => Block[];
+  /** A Responses stream. */
+  readonly events: (blocks: Block[]) => Block[];
+}
+
+const RULES: ReadonlyMap<string, Rules> = new Map<string, Rules>([
+  [
+    "unknown_tool",
+    { completion: unknownCompletion, response: unknownResponse, chunks: unknownChunks, events: unknownEvents },
+  ],
+  [
+    "wrong_type_arguments",
+    { completion: retypedCompletion, response: retypedResponse, chunks: retypedChunks, events: retypedEvents },
+  ],
+  [
+    "repeated_call",
+    { completion: repeatedCompletion, response: repeatedResponse, chunks: repeatedChunks, events: repeatedEvents },
+  ],
+  [
+    "refusal",
+    { completion: refusedCompletion, response: refusedResponse, chunks: refusedChunks, events: refusedEvents },
+  ],
+  [
+    "stream_error",
+    {
+      // A JSON answer passes unchanged, once it is the API's.
+      completion: (document) => void choiceList(document),
+      response: (document) => void outputList(document),
+      chunks: (blocks) => {
+        chatStream(blocks);
+        return errored(blocks, false);
+      },
+      events: (blocks) => {
+        responseStream(blocks);
+        return errored(blocks, true);
+      },
+    },
+  ],
+]);

@@ -490,6 +490,15 @@ A `defer` waits only while another member of its gather is unfinished, and the r
 - **Runs.** In a gather whose other members have all finished, a gather of one included, a deferred call keeps its place: a spawned task's call, or any other call queued meanwhile, no longer goes first, and the deferral is `ineffective`. A run that relied on that reordering can go from Failed to Not Exercised. A gather with another unfinished member, and the tool calls of one model answer, behave as before.
 - **Records.** A `v3alpha1` record with an applied `defer` at a call without `gather` is refused with `A defer is applied only at a call in a gather`, so `replay` of such a record, which only the case above could produce, exits 2. `v1` records state no exposure and read as before.
 
+### Model and protocol faults (1.21.0)
+
+The HTTP adapters gain the custom kinds `unknown_tool`, `wrong_type_arguments`, `repeated_call`, `refusal`, `stream_error`, `unauthorized` and `forbidden` ([ADR 0068](adr/0068-model-and-protocol-faults.md), [#84](https://github.com/yoichiozaki/perturb/issues/84)). Definitions, records and readers do not change.
+
+- **Registrations.** Python `INTERVENTIONS`, C# `FaultHttpHandler.Faults` and TypeScript `INTERVENTIONS` hold the seven kinds. A host that registers a kind of its own under one of these names beside them must rename it.
+- **Searches.** With the HTTP kinds registered, a search offers the seven kinds at every Chat Completions or Responses request, so it runs more candidates, may report more findings, and may reach its budget sooner. A search record lists the offers of each call, so one written before this change still verifies. The streamed answer of `conformance/explore-model.json` has 42 candidates where it had 21.
+- **Retried statuses.** `fail`, `server_error`, `rate_limit` and `overloaded` carry `retry-after-ms: 1` where they carried `0`, so the Python and Node.js OpenAI SDKs retry after a millisecond rather than after their own back-off, and a run with retries ends sooner. Pass `retry_after=False` / `RetryAfter = false` / `retryAfter: false` to send them without retry headers and keep each SDK's own back-off, as the previous headers did.
+- **API.** Python `FaultTransport(..., retry_after=True)` and `wire_model(..., retry_after=True)`, keyword arguments with defaults; C# `FaultHttpHandler.RetryAfter`, an init-only property, so the constructor keeps its signature, and the overload `wiring.Model(inner, operation, retryAfter)` beside `wiring.Model(inner, operation = "model")`, which compiled callers keep; TypeScript `FaultFetchOptions.retryAfter`.
+
 ## Migrating from 0.1.0
 
 1. Old definitions run unchanged. A `v1alpha1` definition executes under v1 with the default 300,000 ms deadline and produces a v1 record. `perturb validate` marks it as legacy.

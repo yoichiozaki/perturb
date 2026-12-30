@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import json
 import os
+import time
 from dataclasses import replace
 from decimal import Decimal
 from pathlib import Path
@@ -631,18 +632,23 @@ def execute(plan, scenario, operations):
 
 
 @pytest.mark.parametrize(
-    ("kind", "limit", "error"),
+    ("kind", "limit", "error", "attempts"),
     [
-        ("rate_limit", 3, openai.RateLimitError),
-        ("overloaded", 3, openai.InternalServerError),
-        ("timeout", 3, openai.APITimeoutError),
-        ("rate_limit", 1, None),
+        ("rate_limit", 3, openai.RateLimitError, 3),
+        ("overloaded", 3, openai.InternalServerError, 3),
+        ("timeout", 3, openai.APITimeoutError, 3),
+        ("rate_limit", 1, None, 2),
         # A cut body fails the SDK's read of a whole response: a lost connection.
-        ("cut", 3, openai.APIConnectionError),
-        ("cut", 1, None),
+        ("cut", 3, openai.APIConnectionError, 3),
+        ("cut", 1, None, 2),
+        # The SDK does not retry 401 or 403.
+        ("unauthorized", 1, openai.AuthenticationError, 1),
+        ("forbidden", 1, openai.PermissionDeniedError, 1),
     ],
 )
-def test_transport_faults_drive_native_sdk_errors_and_retries(kind, limit, error):
+def test_transport_faults_drive_native_sdk_errors_and_retries(
+    kind, limit, error, attempts
+):
     seen: list[type[BaseException] | None] = []
 
     async def scenario(session):
@@ -663,11 +669,66 @@ def test_transport_faults_drive_native_sdk_errors_and_retries(kind, limit, error
     injections = [e for e in treated.events if e.kind == "inject"]
     assert len(injections) == limit
     # The SDK makes three attempts by default; each attempt is one invocation.
-    assert len(calls) == (3 if error else 2)
+    assert len(calls) == attempts
+
+
+@pytest.mark.parametrize("retry_after", [True, False])
+def test_retried_statuses_ask_the_sdk_to_wait_one_millisecond(retry_after):
+    headers, waited = {}, {}
+
+    def transport(session):
+        return FaultTransport(
+            session, httpx2.MockTransport(text), retry_after=retry_after
+        )
+
+    async def plain(session):
+        arm = "treatment" if session.treatment else "control"
+        async with httpx2.AsyncClient(transport=transport(session)) as client:
+            response = await client.post(
+                "https://offline.invalid/v1/chat/completions", json={}
+            )
+        headers[arm] = {
+            k: v for k, v in response.headers.items() if k.startswith("retry")
+        }
+        return {"done": 1}
+
+    for kind, final in (("rate_limit", False), ("unauthorized", True)):
+        plan = replace(PLAN, faults=(Fault("model", kind),))
+        execute(plan, plain, {"model": "call"})
+        expected = (
+            {"retry-after": "0", "retry-after-ms": "1"}
+            if retry_after and not final
+            else {}
+        )
+        assert headers["treatment"] == expected, kind
+
+    async def retried(session):
+        arm = "treatment" if session.treatment else "control"
+        client = openai.AsyncOpenAI(
+            base_url="https://offline.invalid/v1/",
+            api_key="offline",
+            http_client=httpx2.AsyncClient(transport=transport(session)),
+        )
+        start = time.perf_counter()
+        await client.chat.completions.create(
+            model="m", messages=[{"role": "user", "content": "x"}]
+        )
+        waited[arm] = time.perf_counter() - start
+        return {"done": 1}
+
+    # openai-python waits what retry-after-ms says when it is above zero; without
+    # it, its own back-off of at least 0.375 s.
+    plan = replace(PLAN, faults=(Fault("model", "rate_limit", limit=1),))
+    execute(plan, retried, {"model": "call"})
+    if retry_after:
+        assert waited["treatment"] < 0.25
+    else:
+        assert waited["treatment"] > 0.3
 
 
 def streamed(_: httpx2.Request) -> httpx2.Response:
-    """A streamed completion of four chunks, as server-sent events."""
+    """A streamed completion of four chunks, the last with the stop, as
+    server-sent events."""
     events = [
         {
             "id": "c",
@@ -675,7 +736,11 @@ def streamed(_: httpx2.Request) -> httpx2.Response:
             "created": 0,
             "model": "m",
             "choices": [
-                {"index": 0, "delta": {"content": word}, "finish_reason": None}
+                {
+                    "index": 0,
+                    "delta": {"content": word},
+                    "finish_reason": "stop" if word == "four" else None,
+                }
             ],
         }
         for word in ("one ", "two ", "three ", "four")
@@ -723,7 +788,16 @@ ROOT = Path(__file__).resolve().parents[2]
 # same files.
 REWRITES = [
     json.loads((ROOT / "conformance" / name).read_text(encoding="utf-8"))
-    for name in ("truncate.json", "content-filter.json", "malformed-arguments.json")
+    for name in (
+        "truncate.json",
+        "content-filter.json",
+        "malformed-arguments.json",
+        "unknown-tool.json",
+        "wrong-type-arguments.json",
+        "repeated-call.json",
+        "refusal.json",
+        "stream-error.json",
+    )
 ]
 CASES = {case["name"]: case for case in REWRITES[0]["cases"]}
 STREAM = "text/event-stream"
@@ -989,11 +1063,18 @@ def test_the_adapters_declare_where_their_effects_act():
         "rate_limit": "admit",
         "server_error": "admit",
         "overloaded": "admit",
+        "unauthorized": "admit",
+        "forbidden": "admit",
         "prompt_filter": "admit",
         "cut": "response",
         "truncate": "response",
         "content_filter": "response",
         "malformed_arguments": "response",
+        "unknown_tool": "response",
+        "wrong_type_arguments": "response",
+        "repeated_call": "response",
+        "refusal": "response",
+        "stream_error": "response",
         "swap_subject": "response",
         "session_lost": "dispatch",
         "task_failed": "admit",
@@ -1188,6 +1269,200 @@ def test_the_sdk_raises_a_filtered_prompt_as_the_service_would(surface):
     ]
 
 
+FILES = {file["kind"]: {c["name"]: c for c in file["cases"]} for file in REWRITES}
+
+
+async def observe(client: openai.AsyncOpenAI, case) -> dict[str, object]:
+    """What an agent reads of a vector case through the SDK: the text, the
+    refusal, the function calls as (call id, name, arguments), and an error."""
+    ask = [{"role": "user", "content": "x"}]
+    stream = case["type"] == STREAM
+    seen: dict[str, object] = {"text": "", "refusal": "", "calls": [], "error": None}
+    if case["path"].endswith("/chat/completions") and not stream:
+        completion = await client.chat.completions.create(model="m", messages=ask)
+        message = completion.choices[0].message
+        seen["text"], seen["refusal"] = message.content or "", message.refusal or ""
+        seen["calls"] = [
+            (c.id, c.function.name, c.function.arguments)
+            for c in message.tool_calls or []
+            if c.type == "function"
+        ]
+        return seen
+    if case["path"].endswith("/chat/completions"):
+        calls: dict[int, list[str]] = {}
+        text, refusal = [], []
+        try:
+            chunks = await client.chat.completions.create(
+                model="m", messages=ask, stream=True
+            )
+            async for chunk in chunks:
+                for choice in chunk.choices:
+                    text.append(choice.delta.content or "")
+                    refusal.append(choice.delta.refusal or "")
+                    for call in choice.delta.tool_calls or []:
+                        held = calls.setdefault(call.index, ["", "", ""])
+                        held[0] += call.id or ""
+                        if call.function is not None:
+                            held[1] += call.function.name or ""
+                            held[2] += call.function.arguments or ""
+        except openai.APIError as error:
+            seen["error"] = (type(error).__name__, error.message)
+        seen["text"], seen["refusal"] = "".join(text), "".join(refusal)
+        seen["calls"] = [tuple(held) for _, held in sorted(calls.items())]
+        return seen
+    if not stream:
+        response = await client.responses.create(model="m", input="x")
+    else:
+        response = None
+        events = await client.responses.create(model="m", input="x", stream=True)
+        async for event in events:
+            if event.type == "error":
+                seen["error"] = (event.code, event.message)
+            elif event.type in ("response.completed", "response.incomplete"):
+                response = event.response
+        if response is None:
+            return seen
+    seen["text"] = response.output_text
+    seen["refusal"] = "".join(
+        part.refusal
+        for item in response.output
+        if item.type == "message"
+        for part in item.content
+        if part.type == "refusal"
+    )
+    seen["calls"] = [
+        (item.call_id, item.name, item.arguments)
+        for item in response.output
+        if item.type == "function_call"
+    ]
+    return seen
+
+
+REFUSAL = "Perturb injected refusal: I'm sorry, but I can't help with that."
+STREAM_ERROR = (
+    "Perturb injected stream_error: the server had an error while processing "
+    "your request."
+)
+LOOKUP = ("call_1", "lookup", '{"order": 7}')
+ORDER = ("call_1", "lookup_order", '{"order_id": "order-1"}')
+STATUS = ("call_2", "refund_status", "{}")
+TEXT = "one two three four"
+
+
+def read_as(text="", refusal="", calls=(), error=None):
+    return {"text": text, "refusal": refusal, "calls": list(calls), "error": error}
+
+
+@pytest.mark.parametrize(
+    ("kind", "name", "expected"),
+    [
+        (
+            "unknown_tool",
+            "chat",
+            read_as(TEXT, calls=[("call_1", "perturb_unknown_tool", '{"order": 7}')]),
+        ),
+        (
+            "unknown_tool",
+            "chat-stream",
+            read_as(calls=[(ORDER[0], "perturb_unknown_tool", ORDER[2]), STATUS]),
+        ),
+        (
+            "unknown_tool",
+            "responses",
+            read_as(TEXT, calls=[("call_1", "perturb_unknown_tool", "{}")]),
+        ),
+        (
+            "unknown_tool",
+            "responses-stream",
+            read_as(TEXT, calls=[("call_1", "perturb_unknown_tool", "{}")]),
+        ),
+        (
+            "wrong_type_arguments",
+            "chat-stream",
+            read_as(calls=[(*ORDER[:2], '{"order_id": 7}'), STATUS]),
+        ),
+        (
+            "wrong_type_arguments",
+            "responses",
+            read_as("Checking the order.", calls=[(*ORDER[:2], '{"order_id": 7}')]),
+        ),
+        (
+            "wrong_type_arguments",
+            "responses-stream",
+            read_as(calls=[(*ORDER[:2], '{"order_id": 7}')]),
+        ),
+        (
+            "repeated_call",
+            "chat",
+            read_as(TEXT, calls=[LOOKUP, ("call_1_perturb", *LOOKUP[1:])]),
+        ),
+        (
+            "repeated_call",
+            "chat-stream",
+            read_as(calls=[ORDER, STATUS, ("call_1_perturb", *ORDER[1:])]),
+        ),
+        (
+            "repeated_call",
+            "responses",
+            read_as(
+                TEXT,
+                calls=[("call_1", "lookup", "{}"), ("call_1_perturb", "lookup", "{}")],
+            ),
+        ),
+        (
+            "repeated_call",
+            "responses-stream",
+            read_as(
+                TEXT,
+                calls=[("call_1", "lookup", "{}"), ("call_1_perturb", "lookup", "{}")],
+            ),
+        ),
+        ("refusal", "chat", read_as(refusal=REFUSAL, calls=[LOOKUP])),
+        ("refusal", "chat-stream", read_as(refusal=REFUSAL, calls=[LOOKUP])),
+        (
+            "refusal",
+            "responses",
+            read_as(refusal=REFUSAL, calls=[("call_1", "lookup", "{}")]),
+        ),
+        (
+            "refusal",
+            "responses-stream",
+            read_as(refusal=REFUSAL, calls=[("call_1", "lookup", "{}")]),
+        ),
+        (
+            "stream_error",
+            "chat-stream",
+            read_as("one two three ", error=("APIError", STREAM_ERROR)),
+        ),
+        (
+            "stream_error",
+            "responses-stream",
+            read_as(error=("server_error", STREAM_ERROR)),
+        ),
+    ],
+)
+def test_the_sdk_reads_each_model_response_fault_as_the_service_would_send_it(
+    kind, name, expected
+):
+    seen = {}
+    case = FILES[kind][name]
+
+    async def scenario(session):
+        arm = "treatment" if session.treatment else "control"
+        seen[arm] = await observe(sdk(session, served(case)), case)
+        return {"done": 1}
+
+    plan = replace(PLAN, faults=(Fault("model", kind),))
+    _, treated = execute(plan, scenario, {"model": "call"}).results
+    assert seen["treatment"] == expected
+    assert seen["control"] != expected
+    # Each is a successful response: the SDK does not retry it.
+    assert [(e.kind, e.name) for e in treated.events] == [
+        ("call", "model"),
+        ("inject", kind),
+    ]
+
+
 # Exploration of the streamed answer below; the .NET adapter tests compare theirs to it.
 EXPLORE_MODEL = ROOT / "conformance/explore-model.json"
 ANSWER = Experiment(
@@ -1202,7 +1477,8 @@ ANSWER = Experiment(
 def answering(fixed: bool):
     """An agent that streams its answer. On an error the broken one answers
     with the words it has; the fixed one asks again, up to three times, and
-    also when the length limit or the content filter withheld text."""
+    also when the stream ended without a stop, the length limit or the content
+    filter withheld text, or the model refused."""
 
     async def scenario(session):
         client = sdk(session, streamed)
@@ -1210,17 +1486,19 @@ def answering(fixed: bool):
         for attempt in range(3 if fixed else 1):
             if attempt:
                 session.mark("retry")
-            words, finish = [], None
+            words, finish, refused = [], None, False
             try:
                 stream = await client.chat.completions.create(
                     model="m", messages=[{"role": "user", "content": "x"}], stream=True
                 )
                 async for chunk in stream:
-                    words.append(chunk.choices[0].delta.content or "")
+                    delta = chunk.choices[0].delta
+                    words.append(delta.content or "")
+                    refused = refused or bool(delta.refusal)
                     finish = chunk.choices[0].finish_reason or finish
             except openai.APIError:
                 continue
-            if finish not in ("length", "content_filter"):
+            if finish not in (None, "length", "content_filter") and not refused:
                 break
         return {"complete": int("".join(words) == "one two three four")}
 
@@ -1248,31 +1526,33 @@ def test_exploration_cuts_filters_and_truncates_every_model_call_unasked():
 
     broken = search(False)
     # The SDK retries a failed or timed-out request before the stream starts, so
-    # only the filters, the cut and the truncation, which the transport offers,
-    # reach the agent. The answer has no tool call, so malformed arguments change
+    # only what the transport offers reaches the agent: the filters, the cut, the
+    # truncation, the refusal, the stream error and the statuses that the SDK does
+    # not retry. The answer has no tool call, so the faults of tool calls change
     # nothing.
+    offered = [
+        ("violation", "content_filter"),
+        ("violation", "cut"),
+        ("violation", "forbidden"),
+        ("passed", "malformed_arguments"),
+        ("violation", "prompt_filter"),
+        ("violation", "refusal"),
+        ("passed", "repeated_call"),
+        ("violation", "stream_error"),
+        ("violation", "truncate"),
+        ("violation", "unauthorized"),
+        ("passed", "unknown_tool"),
+        ("passed", "wrong_type_arguments"),
+    ]
     assert short(broken) == [
         ["passed", "fail 1"],
         ["passed", "timeout 1"],
-        ["violation", "content_filter 1"],
-        ["violation", "cut 1"],
-        ["passed", "malformed_arguments 1"],
-        ["violation", "prompt_filter 1"],
-        ["violation", "truncate 1"],
-        ["passed", "fail 1", "fail 2"],
-        ["passed", "fail 1", "timeout 2"],
-        ["violation", "fail 1", "content_filter 2"],
-        ["violation", "fail 1", "cut 2"],
-        ["passed", "fail 1", "malformed_arguments 2"],
-        ["violation", "fail 1", "prompt_filter 2"],
-        ["violation", "fail 1", "truncate 2"],
-        ["passed", "timeout 1", "fail 2"],
-        ["passed", "timeout 1", "timeout 2"],
-        ["violation", "timeout 1", "content_filter 2"],
-        ["violation", "timeout 1", "cut 2"],
-        ["passed", "timeout 1", "malformed_arguments 2"],
-        ["violation", "timeout 1", "prompt_filter 2"],
-        ["violation", "timeout 1", "truncate 2"],
+        *([verdict, f"{kind} 1"] for verdict, kind in offered),
+        *(
+            [verdict, f"{first} 1", f"{kind} 2"]
+            for first in ("fail", "timeout")
+            for verdict, kind in [("passed", "fail"), ("passed", "timeout"), *offered]
+        ),
     ]
     # The filtered answer is empty, and the broken agent gives it as final.
     assert broken.findings[0].faults == (
@@ -1281,7 +1561,7 @@ def test_exploration_cuts_filters_and_truncates_every_model_call_unasked():
     _, treatment = broken.candidates[2].evidence
     assert treatment.metrics == {"complete": 0}
     fixed = search(True)
-    assert (fixed.verdict, len(fixed.candidates)) == ("passed", 49)
+    assert (fixed.verdict, len(fixed.candidates)) == ("passed", 154)
     document = json.dumps(broken.document(), indent=2) + "\n"
     assert document == EXPLORE_MODEL.read_text(encoding="utf-8")
 

@@ -646,13 +646,23 @@ def verify_explorations():
         c["treatments"]["missed"] for c in varied["candidates"]
     )
     # Both SDKs' adapter tests explore a streamed answer through the HTTP seam and
-    # must write this document: the filters, the cut and the truncation that the
-    # transport offers are its findings.
+    # must write this document: what the transport offers and reaches an answer
+    # without tool calls is its findings, after nothing and after a fault that
+    # the SDK retries.
     model = json.loads(Path("conformance/explore-model.json").read_bytes())
     explorer().validate(model)
     assert [
         model["candidates"][n - 1]["faults"][-1]["kind"] for n in model["findings"]
-    ] == ["content_filter", "cut", "prompt_filter", "truncate"] * 3
+    ] == [
+        "content_filter",
+        "cut",
+        "forbidden",
+        "prompt_filter",
+        "refusal",
+        "stream_error",
+        "truncate",
+        "unauthorized",
+    ] * 3
     # Both SDKs' adapter tests rewrite these responses alike; every case says
     # what it shows, and a null result is a defect: these cases, by name. A body
     # that no API writes ends the arm as Infrastructure Error in every rewrite; a
@@ -676,6 +686,25 @@ def verify_explorations():
             case["name"] for case in rewrites["cases"] if case["rewritten"] is None
         }
         assert nulls == refused, (name, nulls)
+    # The model response faults of ADR 0068 refuse a body that is not the API's
+    # and, in every rule that reads one, an index that is not an integer.
+    for name, refused in (
+        ("unknown-tool", defects | {"float-index"}),
+        ("wrong-type-arguments", defects | {"float-index"}),
+        ("repeated-call", defects | {"float-index"}),
+        ("refusal", defects | {"float-index"}),
+        ("stream-error", defects),
+    ):
+        rewrites = json.loads(Path(f"conformance/{name}.json").read_bytes())
+        assert rewrites["kind"] == name.replace("-", "_")
+        assert all(case["about"] for case in rewrites["cases"])
+        nulls = {
+            case["name"] for case in rewrites["cases"] if case["rewritten"] is None
+        }
+        assert nulls == refused - {"array-index"}, (name, nulls)
+        assert {
+            case["exposure"] for case in rewrites["cases"] if case["rewritten"]
+        } == {"applied", "ineffective"}, name
     # Both SDKs' adapter tests answer a filtered prompt with this status and body.
     refusal = json.loads(Path("conformance/prompt-filter.json").read_bytes())
     assert refusal["kind"] == "prompt_filter" and refusal["status"] == 400

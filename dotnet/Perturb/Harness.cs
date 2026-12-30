@@ -146,8 +146,10 @@ public sealed record Capabilities(string Name, string Framework, IReadOnlyList<C
                     writes.Length > 0 ? $"supported on {string.Join(", ", writes)}" : "needs a write tool with a commit probe"),
                 ("Stale read (replace)", Stale.Count > 0 ? $"supported on {string.Join(", ", Stale)}"
                     : reads ? "needs a stale fixture" : "needs a read tool and a stale fixture"),
-                ("Model errors (fail as 500, timeout; rate_limit 429 on request)", model ? "supported" : unwired),
-                ("Model responses (cut, truncate, malformed_arguments, content_filter, prompt_filter)",
+                ("Model errors (fail as 500, timeout, unauthorized 401, forbidden 403; rate_limit 429 on request)",
+                    model ? "supported" : unwired),
+                ("Model responses (cut, truncate, malformed_arguments, content_filter, prompt_filter, unknown_tool, " +
+                    "wrong_type_arguments, repeated_call, refusal, stream_error)",
                     model ? "supported on Chat Completions and Responses" : unwired),
                 ("Reordered parallel tool calls (defer)", Tools.Count == 0 ? "no tools"
                     : Gathers ? "supported when the framework runs an answer's tool calls at once"

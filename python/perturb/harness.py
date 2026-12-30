@@ -246,12 +246,14 @@ class Capabilities:
         model = "model" in self.seams
         rows += [
             (
-                "Model errors (fail as 500, timeout; rate_limit 429 on request)",
+                "Model errors (fail as 500, timeout, unauthorized 401, forbidden 403; "
+                "rate_limit 429 on request)",
                 "supported" if model else "model not wired through Perturb",
             ),
             (
                 "Model responses (cut, truncate, malformed_arguments, content_filter, "
-                "prompt_filter)",
+                "prompt_filter, unknown_tool, wrong_type_arguments, repeated_call, "
+                "refusal, stream_error)",
                 "supported on Chat Completions and Responses"
                 if model
                 else "model not wired through Perturb",
@@ -1618,9 +1620,16 @@ _DOES = {
     "malformed_arguments": "returned tool arguments that do not parse",
     "content_filter": "had its reply withheld by the content filter",
     "prompt_filter": "had its prompt rejected by the content filter",
+    "unknown_tool": "named a tool that does not exist",
+    "wrong_type_arguments": "returned tool arguments of the wrong type",
+    "repeated_call": "returned its first tool call twice",
+    "refusal": "refused to answer",
+    "stream_error": "broke off its stream with an error",
     "rate_limit": "was refused with 429 Too Many Requests",
     "server_error": "failed with 500",
     "overloaded": "was refused with 503",
+    "unauthorized": "was refused with 401 Unauthorized",
+    "forbidden": "was refused with 403 Forbidden",
 }
 
 
@@ -1674,6 +1683,10 @@ def _steps(row: Trial, agent: str) -> tuple[str, ...]:
     return tuple(steps)
 
 
+_CREDENTIALS = (
+    "The provider rejected the credentials. Look at whether the agent stops and "
+    "says so instead of repeating work it already did."
+)
 _HINTS = {
     "response_loss": "A write committed but its reply was lost. If the agent wrote "
     "again, look at idempotency keys and at whether it reads the system of record "
@@ -1700,6 +1713,19 @@ _HINTS = {
     "a tool already acted.",
     "truncate": "The model's response hit the output limit. Look at how the agent "
     "treats an incomplete answer.",
+    "unknown_tool": "The model called a tool that does not exist. Look at how the "
+    "framework answers an unknown tool and at whether the agent goes on as if the "
+    "call ran.",
+    "wrong_type_arguments": "The model's tool call had an argument of the wrong "
+    "type. Look at whether the tool validates its arguments before it acts.",
+    "repeated_call": "The model asked for the same tool call twice. If a write "
+    "took effect twice, look at idempotency keys.",
+    "refusal": "The model refused a turn. Look at how the agent handles a refusal "
+    "after a tool already acted.",
+    "stream_error": "The model's stream broke off with an error. Look at retries "
+    "of a whole turn after a tool already acted.",
+    "unauthorized": _CREDENTIALS,
+    "forbidden": _CREDENTIALS,
 }
 
 

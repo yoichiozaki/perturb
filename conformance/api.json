@@ -3,6 +3,7 @@
     "Perturb.Adapters.A2AWireHandler.System.Collections.Generic.IReadOnlyDictionary`2[System.String,Perturb.FaultHandler] Faults read:True write:",
     "Perturb.Adapters.A2AWireHandler.Void .ctor(Perturb.Trial, System.Net.Http.HttpMessageHandler, System.Collections.Generic.IReadOnlyDictionary`2[System.String,System.String], System.Collections.Generic.IReadOnlyDictionary`2[System.String,System.Func`2[System.Threading.CancellationToken,System.Threading.Tasks.ValueTask`1[System.Object]]], System.Collections.Generic.IReadOnlyDictionary`2[System.String,System.Func`3[System.String,System.Text.Json.JsonElement,System.Text.Json.Nodes.JsonNode]], System.String) trial,inner,agents,commits=,fixtures=,agent=agent",
     "Perturb.Adapters.A2AWireHandler: System.Net.Http.DelegatingHandler System.IDisposable",
+    "Perturb.Adapters.FaultHttpHandler.Boolean RetryAfter read:True write:True",
     "Perturb.Adapters.FaultHttpHandler.Perturb.Adapters.ProposalSwap Proposal read:True write:True",
     "Perturb.Adapters.FaultHttpHandler.System.Collections.Generic.IReadOnlyDictionary`2[System.String,Perturb.FaultHandler] Faults read:True write:",
     "Perturb.Adapters.FaultHttpHandler.System.Collections.Generic.IReadOnlyDictionary`2[System.String,Perturb.FaultHandler] ProposalFaults read:True write:",
@@ -15,6 +16,7 @@
     "Perturb.Adapters.McpWireHandler.Void .ctor(Perturb.Trial, System.Net.Http.HttpMessageHandler, System.Collections.Generic.IReadOnlyDictionary`2[System.String,System.Func`2[System.Threading.CancellationToken,System.Threading.Tasks.ValueTask`1[System.Object]]], System.Collections.Generic.IReadOnlyDictionary`2[System.String,System.Func`3[System.String,System.Text.Json.JsonElement,System.Text.Json.Nodes.JsonNode]], System.String) trial,inner,commits=,fixtures=,agent=agent",
     "Perturb.Adapters.McpWireHandler: System.Net.Http.DelegatingHandler System.IDisposable",
     "Perturb.Adapters.ModelWiring.System.Net.Http.HttpMessageHandler Model[TEnv](Perturb.Wiring`1[TEnv], System.Net.Http.HttpMessageHandler, System.String) wiring,inner,operation=model",
+    "Perturb.Adapters.ModelWiring.System.Net.Http.HttpMessageHandler Model[TEnv](Perturb.Wiring`1[TEnv], System.Net.Http.HttpMessageHandler, System.String, Boolean) wiring,inner,operation,retryAfter",
     "Perturb.Adapters.ModelWiring: System.Object ",
     "Perturb.Adapters.ProposalSwap.Void .ctor(Perturb.Tape, System.String, System.String, System.String, System.String, System.String, Int32) tape,function,subjectField,amountField,requested,substitute,amount",
     "Perturb.Adapters.ProposalSwap: System.Object ",
@@ -1179,14 +1181,14 @@
     "adapters.tools.wire_tools": "def wire_tools(wiring: Wiring[Any], functions: Iterable[Tool], *, agent: str | None=None) -> list[Tool]",
     "adapters.transport.AsyncTransport.aclose": "async def aclose(self) -> None",
     "adapters.transport.AsyncTransport.handle_async_request": "async def handle_async_request(self, request: RequestT) -> ResponseT",
-    "adapters.transport.FaultTransport.__init__": "def __init__(self, session: Session, inner: AsyncTransport[Req, Resp], *, operation: str='model', agent: str='agent', error_note: str | None=None, proposal: ProposalSwap | None=None)",
+    "adapters.transport.FaultTransport.__init__": "def __init__(self, session: Session, inner: AsyncTransport[Req, Resp], *, operation: str='model', agent: str='agent', error_note: str | None=None, proposal: ProposalSwap | None=None, retry_after: bool=True)",
     "adapters.transport.FaultTransport.aclose": "async def aclose(self) -> None",
     "adapters.transport.FaultTransport.handle_async_request": "async def handle_async_request(self, request: Req) -> Resp",
     "adapters.transport.INTERVENTIONS": "Mapping[str, Intervention]",
     "adapters.transport.PROPOSAL_INTERVENTIONS": "Mapping[str, Intervention]",
     "adapters.transport.ProposalSwap.__init__": "def __init__(self, tape: Tape, *, function: str, subject_field: str, amount_field: str, requested: str, substitute: str, amount: int) -> None",
     "adapters.transport.STATUS": "Mapping[str, int]",
-    "adapters.transport.wire_model": "def wire_model(wiring: Wiring[Any], inner: AsyncTransport[Req, Resp], *, operation: str='model') -> AsyncTransport[Req, Resp]",
+    "adapters.transport.wire_model": "def wire_model(wiring: Wiring[Any], inner: AsyncTransport[Req, Resp], *, operation: str='model', retry_after: bool=True) -> AsyncTransport[Req, Resp]",
     "attach": "def attach(agent: Factory[E, A], *, environment: Callable[[], object], send: Send[A], instrument: Instrument[A, E] | None=None, name: str='agent', framework: str='custom', reads: Iterable[str]=(), commits: Mapping[str, Callable[[E], object]] | None=None, stale: Mapping[str, Callable[[E, Mapping[str, Any]], object]] | None=None, calls: Iterable[str]=(), trials: int=1, seed: int=0, max_calls: int=64, deadline_ms: int=300000, answers: bool=True, manifest: Mapping[str, str] | None=None) -> Harness[E, A]",
     "evaluate": "def evaluate(plan: Experiment, events: tuple[Event, ...], metrics: Mapping[str, int], *, treatment: bool, trial: int=1, evaluators: Mapping[str, Evaluator] | None=None, facts: tuple[Fact, ...]=(), control: tuple[Fact, ...] | None=None) -> tuple[Outcome, tuple[str, ...]]",
     "explore": "async def explore(plan: Experiment, scenario: Scenario, *, target: str, operations: Mapping[str, Capability], variant: str='custom', depth: int=2, budget: int=256, stop: Callable[[], bool]=lambda: False, evaluators: Mapping[str, Evaluator] | None=None, interventions: Mapping[str, Intervention] | None=None, manifest: Mapping[str, str] | None=None, alone: Iterable[str]=(), progress: Callable[[int], None] | None=None) -> Exploration",
@@ -1619,7 +1621,7 @@
       "export declare function exploreSemantic(data: Uint8Array, options?: SemanticSearchOptions): Promise<SemanticSearch>;"
     ],
     "fetch.FaultFetchOptions": [
-      "export interface FaultFetchOptions { readonly operation?: string; readonly agent?: string; readonly errorNote?: string; readonly proposal?: ProposalSwap; }"
+      "export interface FaultFetchOptions { readonly operation?: string; readonly agent?: string; readonly errorNote?: string; readonly proposal?: ProposalSwap; readonly retryAfter?: boolean; }"
     ],
     "fetch.Fetch": [
       "export type Fetch = (input: string | URL | Request, init?: RequestInit) => Promise<Response>;"

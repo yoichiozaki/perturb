@@ -1,0 +1,1198 @@
+{
+  "about": "What the wrong_type_arguments fault of FaultTransport, FaultHttpHandler and faultFetch makes of a real model response: it replaces the first scalar value of each function call's arguments by another JSON type: a string by its length in code points, a number, true, false or null by a string of its text. The adapter test suites of Python, .NET and TypeScript serve each body, apply the fault, and compare the result with 'rewritten' after parsing both: JSON for application/json, server-sent events for text/event-stream, text otherwise. A body, event data or argument text given as a string is sent or compared as that text. Parsing reads JSON as Python's json.loads does. Every choice, tool call and output index the rule reads is an integer; any other is not the API's result. A null 'rewritten' means the arm ends as Infrastructure Error, even when the host swallows the exception; 'exposure' says whether the fault changed what the client parses (ADR 0068).",
+  "kind": "wrong_type_arguments",
+  "cases": [
+    {
+      "name": "arguments",
+      "about": "The first scalar in text order changes type, member names skipped, the rest of the text kept byte for byte: a string becomes its length in code points (a lone surrogate counts once), a number, true or null a string of its text. Arguments that hold no scalar, are not an object, use NaN or do not parse are unchanged.",
+      "path": "/v1/chat/completions",
+      "type": "application/json",
+      "body": {
+        "id": "c",
+        "object": "chat.completion",
+        "created": 0,
+        "model": "m",
+        "choices": [
+          {
+            "index": 0,
+            "finish_reason": "tool_calls",
+            "message": {
+              "role": "assistant",
+              "content": null,
+              "tool_calls": [
+                {
+                  "id": "call_1",
+                  "type": "function",
+                  "function": {
+                    "name": "f",
+                    "arguments": "{\"order_id\": \"order-1\", \"amount_cents\": 3500}"
+                  }
+                },
+                {
+                  "id": "call_2",
+                  "type": "function",
+                  "function": {
+                    "name": "f",
+                    "arguments": "{\"amount_cents\": 3500, \"note\": \"x\"}"
+                  }
+                },
+                {
+                  "id": "call_3",
+                  "type": "function",
+                  "function": {
+                    "name": "f",
+                    "arguments": "{\"flag\": true}"
+                  }
+                },
+                {
+                  "id": "call_4",
+                  "type": "function",
+                  "function": {
+                    "name": "f",
+                    "arguments": "{\"items\": [{\"sku\": null}]}"
+                  }
+                },
+                {
+                  "id": "call_5",
+                  "type": "function",
+                  "function": {
+                    "name": "f",
+                    "arguments": "{}"
+                  }
+                },
+                {
+                  "id": "call_6",
+                  "type": "function",
+                  "function": {
+                    "name": "f",
+                    "arguments": "[1, 2]"
+                  }
+                },
+                {
+                  "id": "call_7",
+                  "type": "function",
+                  "function": {
+                    "name": "f",
+                    "arguments": "{\"x\": NaN}"
+                  }
+                },
+                {
+                  "id": "call_8",
+                  "type": "function",
+                  "function": {
+                    "name": "f",
+                    "arguments": "{\"emoji\": \"\ud83d\ude42a\"}"
+                  }
+                },
+                {
+                  "id": "call_9",
+                  "type": "function",
+                  "function": {
+                    "name": "f",
+                    "arguments": "{\"a\" : -1.5e3 }"
+                  }
+                },
+                {
+                  "id": "call_10",
+                  "type": "function",
+                  "function": {
+                    "name": "f",
+                    "arguments": "{\"k\\\"ey\": \"v\"}"
+                  }
+                },
+                {
+                  "id": "call_11",
+                  "type": "function",
+                  "function": {
+                    "name": "f",
+                    "arguments": "{\"a\": \"x\""
+                  }
+                },
+                {
+                  "id": "call_12",
+                  "type": "function",
+                  "function": {
+                    "name": "f",
+                    "arguments": "{\"a\": \"\\ud800b\"}"
+                  }
+                }
+              ]
+            }
+          }
+        ]
+      },
+      "rewritten": {
+        "id": "c",
+        "object": "chat.completion",
+        "created": 0,
+        "model": "m",
+        "choices": [
+          {
+            "index": 0,
+            "finish_reason": "tool_calls",
+            "message": {
+              "role": "assistant",
+              "content": null,
+              "tool_calls": [
+                {
+                  "id": "call_1",
+                  "type": "function",
+                  "function": {
+                    "name": "f",
+                    "arguments": "{\"order_id\": 7, \"amount_cents\": 3500}"
+                  }
+                },
+                {
+                  "id": "call_2",
+                  "type": "function",
+                  "function": {
+                    "name": "f",
+                    "arguments": "{\"amount_cents\": \"3500\", \"note\": \"x\"}"
+                  }
+                },
+                {
+                  "id": "call_3",
+                  "type": "function",
+                  "function": {
+                    "name": "f",
+                    "arguments": "{\"flag\": \"true\"}"
+                  }
+                },
+                {
+                  "id": "call_4",
+                  "type": "function",
+                  "function": {
+                    "name": "f",
+                    "arguments": "{\"items\": [{\"sku\": \"null\"}]}"
+                  }
+                },
+                {
+                  "id": "call_5",
+                  "type": "function",
+                  "function": {
+                    "name": "f",
+                    "arguments": "{}"
+                  }
+                },
+                {
+                  "id": "call_6",
+                  "type": "function",
+                  "function": {
+                    "name": "f",
+                    "arguments": "[1, 2]"
+                  }
+                },
+                {
+                  "id": "call_7",
+                  "type": "function",
+                  "function": {
+                    "name": "f",
+                    "arguments": "{\"x\": NaN}"
+                  }
+                },
+                {
+                  "id": "call_8",
+                  "type": "function",
+                  "function": {
+                    "name": "f",
+                    "arguments": "{\"emoji\": 2}"
+                  }
+                },
+                {
+                  "id": "call_9",
+                  "type": "function",
+                  "function": {
+                    "name": "f",
+                    "arguments": "{\"a\" : \"-1.5e3\" }"
+                  }
+                },
+                {
+                  "id": "call_10",
+                  "type": "function",
+                  "function": {
+                    "name": "f",
+                    "arguments": "{\"k\\\"ey\": 1}"
+                  }
+                },
+                {
+                  "id": "call_11",
+                  "type": "function",
+                  "function": {
+                    "name": "f",
+                    "arguments": "{\"a\": \"x\""
+                  }
+                },
+                {
+                  "id": "call_12",
+                  "type": "function",
+                  "function": {
+                    "name": "f",
+                    "arguments": "{\"a\": 2}"
+                  }
+                }
+              ]
+            }
+          }
+        ]
+      },
+      "exposure": "applied"
+    },
+    {
+      "name": "depth",
+      "about": "Arguments nested 64 deep are retyped; 65 deep they are not read and stay unchanged.",
+      "path": "/v1/chat/completions",
+      "type": "application/json",
+      "body": {
+        "id": "c",
+        "object": "chat.completion",
+        "created": 0,
+        "model": "m",
+        "choices": [
+          {
+            "index": 0,
+            "finish_reason": "tool_calls",
+            "message": {
+              "role": "assistant",
+              "content": null,
+              "tool_calls": [
+                {
+                  "id": "call_1",
+                  "type": "function",
+                  "function": {
+                    "name": "f",
+                    "arguments": "{\"a\": {\"a\": {\"a\": {\"a\": {\"a\": {\"a\": {\"a\": {\"a\": {\"a\": {\"a\": {\"a\": {\"a\": {\"a\": {\"a\": {\"a\": {\"a\": {\"a\": {\"a\": {\"a\": {\"a\": {\"a\": {\"a\": {\"a\": {\"a\": {\"a\": {\"a\": {\"a\": {\"a\": {\"a\": {\"a\": {\"a\": {\"a\": {\"a\": {\"a\": {\"a\": {\"a\": {\"a\": {\"a\": {\"a\": {\"a\": {\"a\": {\"a\": {\"a\": {\"a\": {\"a\": {\"a\": {\"a\": {\"a\": {\"a\": {\"a\": {\"a\": {\"a\": {\"a\": {\"a\": {\"a\": {\"a\": {\"a\": {\"a\": {\"a\": {\"a\": {\"a\": {\"a\": {\"a\": {\"a\": 1}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}"
+                  }
+                },
+                {
+                  "id": "call_2",
+                  "type": "function",
+                  "function": {
+                    "name": "f",
+                    "arguments": "{\"a\": {\"a\": {\"a\": {\"a\": {\"a\": {\"a\": {\"a\": {\"a\": {\"a\": {\"a\": {\"a\": {\"a\": {\"a\": {\"a\": {\"a\": {\"a\": {\"a\": {\"a\": {\"a\": {\"a\": {\"a\": {\"a\": {\"a\": {\"a\": {\"a\": {\"a\": {\"a\": {\"a\": {\"a\": {\"a\": {\"a\": {\"a\": {\"a\": {\"a\": {\"a\": {\"a\": {\"a\": {\"a\": {\"a\": {\"a\": {\"a\": {\"a\": {\"a\": {\"a\": {\"a\": {\"a\": {\"a\": {\"a\": {\"a\": {\"a\": {\"a\": {\"a\": {\"a\": {\"a\": {\"a\": {\"a\": {\"a\": {\"a\": {\"a\": {\"a\": {\"a\": {\"a\": {\"a\": {\"a\": {\"a\": 1}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}"
+                  }
+                }
+              ]
+            }
+          }
+        ]
+      },
+      "rewritten": {
+        "id": "c",
+        "object": "chat.completion",
+        "created": 0,
+        "model": "m",
+        "choices": [
+          {
+            "index": 0,
+            "finish_reason": "tool_calls",
+            "message": {
+              "role": "assistant",
+              "content": null,
+              "tool_calls": [
+                {
+                  "id": "call_1",
+                  "type": "function",
+                  "function": {
+                    "name": "f",
+                    "arguments": "{\"a\": {\"a\": {\"a\": {\"a\": {\"a\": {\"a\": {\"a\": {\"a\": {\"a\": {\"a\": {\"a\": {\"a\": {\"a\": {\"a\": {\"a\": {\"a\": {\"a\": {\"a\": {\"a\": {\"a\": {\"a\": {\"a\": {\"a\": {\"a\": {\"a\": {\"a\": {\"a\": {\"a\": {\"a\": {\"a\": {\"a\": {\"a\": {\"a\": {\"a\": {\"a\": {\"a\": {\"a\": {\"a\": {\"a\": {\"a\": {\"a\": {\"a\": {\"a\": {\"a\": {\"a\": {\"a\": {\"a\": {\"a\": {\"a\": {\"a\": {\"a\": {\"a\": {\"a\": {\"a\": {\"a\": {\"a\": {\"a\": {\"a\": {\"a\": {\"a\": {\"a\": {\"a\": {\"a\": {\"a\": \"1\"}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}"
+                  }
+                },
+                {
+                  "id": "call_2",
+                  "type": "function",
+                  "function": {
+                    "name": "f",
+                    "arguments": "{\"a\": {\"a\": {\"a\": {\"a\": {\"a\": {\"a\": {\"a\": {\"a\": {\"a\": {\"a\": {\"a\": {\"a\": {\"a\": {\"a\": {\"a\": {\"a\": {\"a\": {\"a\": {\"a\": {\"a\": {\"a\": {\"a\": {\"a\": {\"a\": {\"a\": {\"a\": {\"a\": {\"a\": {\"a\": {\"a\": {\"a\": {\"a\": {\"a\": {\"a\": {\"a\": {\"a\": {\"a\": {\"a\": {\"a\": {\"a\": {\"a\": {\"a\": {\"a\": {\"a\": {\"a\": {\"a\": {\"a\": {\"a\": {\"a\": {\"a\": {\"a\": {\"a\": {\"a\": {\"a\": {\"a\": {\"a\": {\"a\": {\"a\": {\"a\": {\"a\": {\"a\": {\"a\": {\"a\": {\"a\": {\"a\": 1}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}"
+                  }
+                }
+              ]
+            }
+          }
+        ]
+      },
+      "exposure": "applied"
+    },
+    {
+      "name": "chat-legacy-call",
+      "about": "The legacy function call's arguments are retyped too.",
+      "path": "/v1/chat/completions",
+      "type": "application/json",
+      "body": {
+        "id": "c",
+        "object": "chat.completion",
+        "created": 0,
+        "model": "m",
+        "choices": [
+          {
+            "index": 0,
+            "finish_reason": "function_call",
+            "message": {
+              "role": "assistant",
+              "content": "abcd",
+              "function_call": {
+                "name": "lookup",
+                "arguments": "{\"id\": 1}"
+              }
+            }
+          }
+        ]
+      },
+      "rewritten": {
+        "id": "c",
+        "object": "chat.completion",
+        "created": 0,
+        "model": "m",
+        "choices": [
+          {
+            "index": 0,
+            "finish_reason": "function_call",
+            "message": {
+              "role": "assistant",
+              "content": "abcd",
+              "function_call": {
+                "name": "lookup",
+                "arguments": "{\"id\": \"1\"}"
+              }
+            }
+          }
+        ]
+      },
+      "exposure": "applied"
+    },
+    {
+      "name": "chat-text",
+      "about": "An answer without a function call passes unchanged.",
+      "path": "/v1/chat/completions",
+      "type": "application/json",
+      "body": {
+        "id": "c",
+        "object": "chat.completion",
+        "created": 0,
+        "model": "m",
+        "choices": [
+          {
+            "index": 0,
+            "finish_reason": "stop",
+            "message": {
+              "role": "assistant",
+              "content": "abc"
+            }
+          }
+        ]
+      },
+      "rewritten": {
+        "id": "c",
+        "object": "chat.completion",
+        "created": 0,
+        "model": "m",
+        "choices": [
+          {
+            "index": 0,
+            "finish_reason": "stop",
+            "message": {
+              "role": "assistant",
+              "content": "abc"
+            }
+          }
+        ]
+      },
+      "exposure": "ineffective"
+    },
+    {
+      "name": "chat-stream",
+      "about": "Each call's argument deltas are joined, retyped and spread back: each delta but the last keeps its length in code points, and the last takes the rest.",
+      "path": "/v1/chat/completions",
+      "type": "text/event-stream",
+      "body": [
+        {
+          "data": {
+            "id": "c",
+            "object": "chat.completion.chunk",
+            "created": 0,
+            "model": "m",
+            "choices": [
+              {
+                "index": 0,
+                "delta": {
+                  "role": "assistant",
+                  "content": null
+                },
+                "finish_reason": null
+              }
+            ]
+          }
+        },
+        {
+          "data": {
+            "id": "c",
+            "object": "chat.completion.chunk",
+            "created": 0,
+            "model": "m",
+            "choices": [
+              {
+                "index": 0,
+                "delta": {
+                  "tool_calls": [
+                    {
+                      "index": 0,
+                      "id": "call_1",
+                      "type": "function",
+                      "function": {
+                        "name": "lookup_order",
+                        "arguments": ""
+                      }
+                    }
+                  ]
+                },
+                "finish_reason": null
+              }
+            ]
+          }
+        },
+        {
+          "data": {
+            "id": "c",
+            "object": "chat.completion.chunk",
+            "created": 0,
+            "model": "m",
+            "choices": [
+              {
+                "index": 0,
+                "delta": {
+                  "tool_calls": [
+                    {
+                      "index": 0,
+                      "function": {
+                        "arguments": "{\"order"
+                      }
+                    }
+                  ]
+                },
+                "finish_reason": null
+              }
+            ]
+          }
+        },
+        {
+          "data": {
+            "id": "c",
+            "object": "chat.completion.chunk",
+            "created": 0,
+            "model": "m",
+            "choices": [
+              {
+                "index": 0,
+                "delta": {
+                  "tool_calls": [
+                    {
+                      "index": 0,
+                      "function": {
+                        "arguments": "_id\": \"ord"
+                      }
+                    }
+                  ]
+                },
+                "finish_reason": null
+              }
+            ]
+          }
+        },
+        {
+          "data": {
+            "id": "c",
+            "object": "chat.completion.chunk",
+            "created": 0,
+            "model": "m",
+            "choices": [
+              {
+                "index": 0,
+                "delta": {
+                  "tool_calls": [
+                    {
+                      "index": 0,
+                      "function": {
+                        "arguments": "er-1\"}"
+                      }
+                    }
+                  ]
+                },
+                "finish_reason": null
+              }
+            ]
+          }
+        },
+        {
+          "data": {
+            "id": "c",
+            "object": "chat.completion.chunk",
+            "created": 0,
+            "model": "m",
+            "choices": [
+              {
+                "index": 0,
+                "delta": {
+                  "tool_calls": [
+                    {
+                      "index": 1,
+                      "id": "call_2",
+                      "type": "function",
+                      "function": {
+                        "name": "refund_status",
+                        "arguments": ""
+                      }
+                    }
+                  ]
+                },
+                "finish_reason": null
+              }
+            ]
+          }
+        },
+        {
+          "data": {
+            "id": "c",
+            "object": "chat.completion.chunk",
+            "created": 0,
+            "model": "m",
+            "choices": [
+              {
+                "index": 0,
+                "delta": {
+                  "tool_calls": [
+                    {
+                      "index": 1,
+                      "function": {
+                        "arguments": "{}"
+                      }
+                    }
+                  ]
+                },
+                "finish_reason": null
+              }
+            ]
+          }
+        },
+        {
+          "data": {
+            "id": "c",
+            "object": "chat.completion.chunk",
+            "created": 0,
+            "model": "m",
+            "choices": [
+              {
+                "index": 0,
+                "delta": {},
+                "finish_reason": "tool_calls"
+              }
+            ]
+          }
+        },
+        {
+          "data": "[DONE]"
+        }
+      ],
+      "rewritten": [
+        {
+          "data": {
+            "id": "c",
+            "object": "chat.completion.chunk",
+            "created": 0,
+            "model": "m",
+            "choices": [
+              {
+                "index": 0,
+                "delta": {
+                  "role": "assistant",
+                  "content": null
+                },
+                "finish_reason": null
+              }
+            ]
+          }
+        },
+        {
+          "data": {
+            "id": "c",
+            "object": "chat.completion.chunk",
+            "created": 0,
+            "model": "m",
+            "choices": [
+              {
+                "index": 0,
+                "delta": {
+                  "tool_calls": [
+                    {
+                      "index": 0,
+                      "id": "call_1",
+                      "type": "function",
+                      "function": {
+                        "name": "lookup_order",
+                        "arguments": ""
+                      }
+                    }
+                  ]
+                },
+                "finish_reason": null
+              }
+            ]
+          }
+        },
+        {
+          "data": {
+            "id": "c",
+            "object": "chat.completion.chunk",
+            "created": 0,
+            "model": "m",
+            "choices": [
+              {
+                "index": 0,
+                "delta": {
+                  "tool_calls": [
+                    {
+                      "index": 0,
+                      "function": {
+                        "arguments": "{\"order"
+                      }
+                    }
+                  ]
+                },
+                "finish_reason": null
+              }
+            ]
+          }
+        },
+        {
+          "data": {
+            "id": "c",
+            "object": "chat.completion.chunk",
+            "created": 0,
+            "model": "m",
+            "choices": [
+              {
+                "index": 0,
+                "delta": {
+                  "tool_calls": [
+                    {
+                      "index": 0,
+                      "function": {
+                        "arguments": "_id\": 7}"
+                      }
+                    }
+                  ]
+                },
+                "finish_reason": null
+              }
+            ]
+          }
+        },
+        {
+          "data": {
+            "id": "c",
+            "object": "chat.completion.chunk",
+            "created": 0,
+            "model": "m",
+            "choices": [
+              {
+                "index": 0,
+                "delta": {
+                  "tool_calls": [
+                    {
+                      "index": 0,
+                      "function": {
+                        "arguments": ""
+                      }
+                    }
+                  ]
+                },
+                "finish_reason": null
+              }
+            ]
+          }
+        },
+        {
+          "data": {
+            "id": "c",
+            "object": "chat.completion.chunk",
+            "created": 0,
+            "model": "m",
+            "choices": [
+              {
+                "index": 0,
+                "delta": {
+                  "tool_calls": [
+                    {
+                      "index": 1,
+                      "id": "call_2",
+                      "type": "function",
+                      "function": {
+                        "name": "refund_status",
+                        "arguments": ""
+                      }
+                    }
+                  ]
+                },
+                "finish_reason": null
+              }
+            ]
+          }
+        },
+        {
+          "data": {
+            "id": "c",
+            "object": "chat.completion.chunk",
+            "created": 0,
+            "model": "m",
+            "choices": [
+              {
+                "index": 0,
+                "delta": {
+                  "tool_calls": [
+                    {
+                      "index": 1,
+                      "function": {
+                        "arguments": "{}"
+                      }
+                    }
+                  ]
+                },
+                "finish_reason": null
+              }
+            ]
+          }
+        },
+        {
+          "data": {
+            "id": "c",
+            "object": "chat.completion.chunk",
+            "created": 0,
+            "model": "m",
+            "choices": [
+              {
+                "index": 0,
+                "delta": {},
+                "finish_reason": "tool_calls"
+              }
+            ]
+          }
+        },
+        {
+          "data": "[DONE]"
+        }
+      ],
+      "exposure": "applied"
+    },
+    {
+      "name": "float-index",
+      "about": "A choice index that is not an integer is not the API's: the arm ends as Infrastructure Error.",
+      "path": "/v1/chat/completions",
+      "type": "text/event-stream",
+      "body": [
+        {
+          "data": {
+            "id": "c",
+            "object": "chat.completion.chunk",
+            "created": 0,
+            "model": "m",
+            "choices": [
+              {
+                "index": 0,
+                "delta": {
+                  "content": "hi"
+                },
+                "finish_reason": null
+              }
+            ]
+          }
+        },
+        {
+          "data": "{\"id\": \"c\", \"object\": \"chat.completion.chunk\", \"created\": 0, \"model\": \"m\", \"choices\": [{\"index\": 1.0, \"delta\": {\"content\": \"yo\"}, \"finish_reason\": \"stop\"}]}"
+        },
+        {
+          "data": "[DONE]"
+        }
+      ],
+      "rewritten": null
+    },
+    {
+      "name": "responses",
+      "about": "Function call items are retyped; the message and the custom tool call are unchanged.",
+      "path": "/v1/responses",
+      "type": "application/json",
+      "body": {
+        "id": "resp_1",
+        "object": "response",
+        "created_at": 0,
+        "status": "completed",
+        "model": "m",
+        "output": [
+          {
+            "type": "message",
+            "id": "msg_1",
+            "role": "assistant",
+            "status": "completed",
+            "content": [
+              {
+                "type": "output_text",
+                "text": "Checking the order.",
+                "annotations": []
+              }
+            ]
+          },
+          {
+            "type": "function_call",
+            "id": "fc_1",
+            "call_id": "call_1",
+            "name": "lookup_order",
+            "arguments": "{\"order_id\": \"order-1\"}",
+            "status": "completed"
+          },
+          {
+            "type": "custom_tool_call",
+            "id": "ctc_1",
+            "call_id": "call_2",
+            "name": "notes",
+            "input": "free text, not JSON",
+            "status": "completed"
+          }
+        ],
+        "incomplete_details": null,
+        "parallel_tool_calls": true,
+        "tool_choice": "auto",
+        "tools": []
+      },
+      "rewritten": {
+        "id": "resp_1",
+        "object": "response",
+        "created_at": 0,
+        "status": "completed",
+        "model": "m",
+        "output": [
+          {
+            "type": "message",
+            "id": "msg_1",
+            "role": "assistant",
+            "status": "completed",
+            "content": [
+              {
+                "type": "output_text",
+                "text": "Checking the order.",
+                "annotations": []
+              }
+            ]
+          },
+          {
+            "type": "function_call",
+            "id": "fc_1",
+            "call_id": "call_1",
+            "name": "lookup_order",
+            "arguments": "{\"order_id\": 7}",
+            "status": "completed"
+          },
+          {
+            "type": "custom_tool_call",
+            "id": "ctc_1",
+            "call_id": "call_2",
+            "name": "notes",
+            "input": "free text, not JSON",
+            "status": "completed"
+          }
+        ],
+        "incomplete_details": null,
+        "parallel_tool_calls": true,
+        "tool_choice": "auto",
+        "tools": []
+      },
+      "exposure": "applied"
+    },
+    {
+      "name": "responses-stream",
+      "about": "The deltas are spread as in Chat Completions; the done event, the done item and the final response hold the whole retyped arguments.",
+      "path": "/v1/responses",
+      "type": "text/event-stream",
+      "body": [
+        {
+          "event": "response.created",
+          "data": {
+            "type": "response.created",
+            "sequence_number": 0,
+            "response": {
+              "id": "resp_1",
+              "object": "response",
+              "created_at": 0,
+              "status": "in_progress",
+              "model": "m",
+              "output": [],
+              "incomplete_details": null,
+              "parallel_tool_calls": true,
+              "tool_choice": "auto",
+              "tools": []
+            }
+          }
+        },
+        {
+          "event": "response.output_item.added",
+          "data": {
+            "type": "response.output_item.added",
+            "sequence_number": 1,
+            "output_index": 0,
+            "item": {
+              "type": "function_call",
+              "id": "fc_1",
+              "call_id": "call_1",
+              "name": "lookup_order",
+              "arguments": "",
+              "status": "in_progress"
+            }
+          }
+        },
+        {
+          "event": "response.function_call_arguments.delta",
+          "data": {
+            "type": "response.function_call_arguments.delta",
+            "sequence_number": 2,
+            "item_id": "fc_1",
+            "output_index": 0,
+            "delta": "{\"order"
+          }
+        },
+        {
+          "event": "response.function_call_arguments.delta",
+          "data": {
+            "type": "response.function_call_arguments.delta",
+            "sequence_number": 3,
+            "item_id": "fc_1",
+            "output_index": 0,
+            "delta": "_id\": \"ord"
+          }
+        },
+        {
+          "event": "response.function_call_arguments.delta",
+          "data": {
+            "type": "response.function_call_arguments.delta",
+            "sequence_number": 4,
+            "item_id": "fc_1",
+            "output_index": 0,
+            "delta": "er-1\"}"
+          }
+        },
+        {
+          "event": "response.function_call_arguments.done",
+          "data": {
+            "type": "response.function_call_arguments.done",
+            "sequence_number": 5,
+            "item_id": "fc_1",
+            "output_index": 0,
+            "arguments": "{\"order_id\": \"order-1\"}"
+          }
+        },
+        {
+          "event": "response.output_item.done",
+          "data": {
+            "type": "response.output_item.done",
+            "sequence_number": 6,
+            "output_index": 0,
+            "item": {
+              "type": "function_call",
+              "id": "fc_1",
+              "call_id": "call_1",
+              "name": "lookup_order",
+              "arguments": "{\"order_id\": \"order-1\"}",
+              "status": "completed"
+            }
+          }
+        },
+        {
+          "event": "response.completed",
+          "data": {
+            "type": "response.completed",
+            "sequence_number": 7,
+            "response": {
+              "id": "resp_1",
+              "object": "response",
+              "created_at": 0,
+              "status": "completed",
+              "model": "m",
+              "output": [
+                {
+                  "type": "function_call",
+                  "id": "fc_1",
+                  "call_id": "call_1",
+                  "name": "lookup_order",
+                  "arguments": "{\"order_id\": \"order-1\"}",
+                  "status": "completed"
+                }
+              ],
+              "incomplete_details": null,
+              "parallel_tool_calls": true,
+              "tool_choice": "auto",
+              "tools": []
+            }
+          }
+        }
+      ],
+      "rewritten": [
+        {
+          "event": "response.created",
+          "data": {
+            "type": "response.created",
+            "sequence_number": 0,
+            "response": {
+              "id": "resp_1",
+              "object": "response",
+              "created_at": 0,
+              "status": "in_progress",
+              "model": "m",
+              "output": [],
+              "incomplete_details": null,
+              "parallel_tool_calls": true,
+              "tool_choice": "auto",
+              "tools": []
+            }
+          }
+        },
+        {
+          "event": "response.output_item.added",
+          "data": {
+            "type": "response.output_item.added",
+            "sequence_number": 1,
+            "output_index": 0,
+            "item": {
+              "type": "function_call",
+              "id": "fc_1",
+              "call_id": "call_1",
+              "name": "lookup_order",
+              "arguments": "",
+              "status": "in_progress"
+            }
+          }
+        },
+        {
+          "event": "response.function_call_arguments.delta",
+          "data": {
+            "type": "response.function_call_arguments.delta",
+            "sequence_number": 2,
+            "item_id": "fc_1",
+            "output_index": 0,
+            "delta": "{\"order"
+          }
+        },
+        {
+          "event": "response.function_call_arguments.delta",
+          "data": {
+            "type": "response.function_call_arguments.delta",
+            "sequence_number": 3,
+            "item_id": "fc_1",
+            "output_index": 0,
+            "delta": "_id\": 7}"
+          }
+        },
+        {
+          "event": "response.function_call_arguments.delta",
+          "data": {
+            "type": "response.function_call_arguments.delta",
+            "sequence_number": 4,
+            "item_id": "fc_1",
+            "output_index": 0,
+            "delta": ""
+          }
+        },
+        {
+          "event": "response.function_call_arguments.done",
+          "data": {
+            "type": "response.function_call_arguments.done",
+            "sequence_number": 5,
+            "item_id": "fc_1",
+            "output_index": 0,
+            "arguments": "{\"order_id\": 7}"
+          }
+        },
+        {
+          "event": "response.output_item.done",
+          "data": {
+            "type": "response.output_item.done",
+            "sequence_number": 6,
+            "output_index": 0,
+            "item": {
+              "type": "function_call",
+              "id": "fc_1",
+              "call_id": "call_1",
+              "name": "lookup_order",
+              "arguments": "{\"order_id\": 7}",
+              "status": "completed"
+            }
+          }
+        },
+        {
+          "event": "response.completed",
+          "data": {
+            "type": "response.completed",
+            "sequence_number": 7,
+            "response": {
+              "id": "resp_1",
+              "object": "response",
+              "created_at": 0,
+              "status": "completed",
+              "model": "m",
+              "output": [
+                {
+                  "type": "function_call",
+                  "id": "fc_1",
+                  "call_id": "call_1",
+                  "name": "lookup_order",
+                  "arguments": "{\"order_id\": 7}",
+                  "status": "completed"
+                }
+              ],
+              "incomplete_details": null,
+              "parallel_tool_calls": true,
+              "tool_choice": "auto",
+              "tools": []
+            }
+          }
+        }
+      ],
+      "exposure": "applied"
+    },
+    {
+      "name": "error-status",
+      "about": "A real error response passes unchanged.",
+      "path": "/v1/responses",
+      "status": 500,
+      "type": "application/json",
+      "body": {
+        "error": {
+          "message": "server error",
+          "type": "server_error",
+          "code": "500"
+        }
+      },
+      "rewritten": {
+        "error": {
+          "message": "server error",
+          "type": "server_error",
+          "code": "500"
+        }
+      },
+      "exposure": "ineffective"
+    },
+    {
+      "name": "other-endpoint",
+      "about": "A request that is neither Chat Completions nor Responses: the arm ends as Infrastructure Error.",
+      "path": "/v1/embeddings",
+      "type": "application/json",
+      "body": {
+        "object": "list",
+        "data": []
+      },
+      "rewritten": null
+    },
+    {
+      "name": "unreadable-body",
+      "about": "A successful body that is not the API's JSON cannot be rewritten: the arm ends as Infrastructure Error.",
+      "path": "/v1/chat/completions",
+      "type": "text/plain",
+      "body": "upstream says hi",
+      "rewritten": null
+    }
+  ]
+}
