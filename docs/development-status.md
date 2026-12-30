@@ -1,6 +1,6 @@
-# Development status — 2026-12-26
+# Development status — 2026-12-31
 
-**Version 1.19.0, with the work of roadmap 1.1 to 1.19 and the first issues of 1.20 in the [change log](../CHANGELOG.md); not published to PyPI or nuget.org.** The initial release passed the [qualification matrix](#verification); the latest changes have not been verified on hosted runners. Live acceptance is still open for [1.1.3 and 1.1.4](reviews/1.1.0.md#live-acceptance-check-2026-12-26). Publication also needs reserved package names and signing. The Python import name and command, both `perturb`, are also used by an unrelated project on PyPI.
+**Version 1.20.0, with the work of roadmap 1.1 to 1.20 in the [change log](../CHANGELOG.md); not published to PyPI or nuget.org.** The initial release passed the [qualification matrix](#verification); the latest changes have not been verified on hosted runners. Live acceptance is still open for [1.1.3 and 1.1.4](reviews/1.1.0.md#live-acceptance-check-2026-12-26). Publication also needs reserved package names and signing. The Python import name and command, both `perturb`, are also used by an unrelated project on PyPI.
 
 ## Fault model reassessment
 
@@ -58,7 +58,7 @@ Both systems built a byte-identical wheel, and so did the three hosted runners. 
 6387d8f4cbdbf14813e85b41b4f4269e58364368888c4d696bf1f2676df9be06  perturb_agents-1.0.0-py3-none-any.whl
 ```
 
-Packages built from this repository carry version 1.19.0 and contain the changes listed under 1.19.0 in the [change log](../CHANGELOG.md). Those changes alter the wheel (for example its macOS classifier), so its checksum differs from the 1.0.0 one above.
+Packages built from this repository carry version 1.20.0 and contain the changes listed under 1.20.0 and earlier in the [change log](../CHANGELOG.md). Those changes alter the wheel (for example its macOS classifier), so its checksum differs from the 1.0.0 one above.
 
 ## 1.1 progress
 
@@ -1682,7 +1682,7 @@ Evidence:
 - **Negative controls.** The same loop without a `calls` check stays `Aborted` and out of the statistics; a host defect latched in the arm keeps it `Aborted`; a `calls` check on another agent's calls is not broken, so that arm stays `Aborted` too.
 - **Vectors.** [`conformance/budgets.json`](../conformance/budgets.json) holds canonical forms, 12 refused definitions, an unregistered operation, 7 runs and 14 forged records, which the three suites read. Three forgeries also flip the verdict, so a reader that dropped a rule would not refuse them for the verdict alone.
 - **Mutation controls.** 25 Python, 24 C# and 21 TypeScript controls were caught by hand. Two were dropped as untestable here: Python's exclusion of an exhausted row from the decisions, which a row stopped by the cap never reaches, and the TypeScript reader's `ended` for an exhausted row, which only a custom handler left unresolved by the cap would need; the code stays in all three runtimes. A scan of all core controls finds every target exactly once, after retargeting seven that the change rewrote.
-- **API.** See [compatibility](compatibility.md#call-budgets-unreleased).
+- **API.** See [compatibility](compatibility.md#call-budgets-1200).
 
 Next test: the hosted CI of this push; then #78. Run [52785322166](https://github.com/yoichiozaki/perturb/actions/runs/52785322166) failed every C# mutation shard at the baseline: `BudgetTests` read `conformance/budgets.json` and the two search-down definitions, which the C# mutation worker does not copy into its scratch tree unless they are listed. They are listed with #78's files; the hand checks had mutated the sources in place, where every file is present.
 
@@ -1697,7 +1697,7 @@ Evidence:
 - **Negative controls.** A task spawned inside a call names it only while the call runs and none after it returned, which the check fails as `unobserved`; a handler that fails its call and a deferred call name their calls; a host-stated call ends the arm as Infrastructure Error; a `v2` tape refuses a fact with a call.
 - **Vectors.** [`conformance/reconciled.json`](../conformance/reconciled.json) holds canonical forms, 12 refused definitions, 3 unrunnable ones, 21 operator cases, 4 runs and 17 forged records, which the three suites read. One forgery, a refund moved outside every call with its decision rewritten to `unobserved`, keeps the verdict and is accepted: readers cannot tell a fact the system never held. `facts.json`, `profiles.json` and `sim-ledger.json` gained the calls of their facts.
 - **Mutation controls.** 34 Python, 32 C# and 34 TypeScript controls were caught by hand. The TypeScript control that dropped `reconciled` from the `v3alpha1` guard of fact checks survived and is gone: a `v1` definition has no declared facts, so its check is refused for naming an undeclared role. A scan of all 1,673 core controls finds every target exactly once, after retargeting nine that the change rewrote.
-- **API.** See [compatibility](compatibility.md#reconciled-facts-unreleased).
+- **API.** See [compatibility](compatibility.md#reconciled-facts-1200).
 
 Next test: the hosted CI of this push; then #91.
 
@@ -1714,7 +1714,7 @@ Evidence:
 - **Mutation controls.** `APPROVAL_PYTHON`, `APPROVAL_DOTNET` and `APPROVAL_TYPESCRIPT`, seven each, all caught on the workstation; they run in the `mutations-python`, `mutations-dotnet` and `mutations-typescript` jobs. Two mutants survive and are not controls (the [review log](reviews/2.0.0-review.md) says why).
 - **CI fix.** Since #78 the proposal adapter test compared a `v2` run's facts with a `v3alpha1` run's that name their call, and failed all 26 cases in `adapter-tests` and the adapter mutation baseline; it now drops the call, and the 26 pass.
 
-Next test: the hosted CI of this push; then the release of 1.20.0 and #80.
+Next test: the hosted CI of this push and of the release of 1.20.0 that follows it; then #80.
 
 ### Progress on the 2.0 issues
 
@@ -1743,9 +1743,9 @@ Waiting on CI before the issues close:
 - The delegated #60: the run of pull request #98 failed one C# mutation baseline on Linux, in `CancellationTests` case "a cancelled deferral that holds a fail": `Not Exercised` where `Infrastructure Error` was expected. The pull request changes only Python. The case's request bound, 50 ms of real time, starts before the port records the call, so on a loaded runner it could expire before the deferral held `x`, whose faults then never applied. Every case of [`conformance/cancellation.json`](../conformance/cancellation.json) now bounds its request at 300 ms, and `y`'s delay is 2,000 ms, so the bound still ends long before the deferral would release `x`. The three suites read the vector, so no code changed, and the latch's mutation controls are unchanged. Pull request #98 was updated with main to run again.
 - `98e124a` and everything before it: push run [52685753933](https://github.com/yoichiozaki/perturb/actions/runs/52685753933) passed all 40 jobs, macOS included, so #46 to #59, #61 to #71 and #92 can close. The run of `cff6a2b` failed one macOS baseline, `mutations-dotnet-1-2-typescript-1`, and pull request #98's run failed the Linux `mutations-dotnet-3` baseline, both on the same deferral case at 300 ms. A gather hands each member its turn through a `TaskCompletionSource` that runs continuations asynchronously, so in .NET the held call and the other member record their calls only when a thread-pool thread is free, while the request bound runs in real time; a pool starved at the start of a parallel baseline delayed that past 300 ms. The deferral case now bounds its request at 1,000 ms and its other member waits 3,000 ms, as the other real-time deadlines in the suites give 1,000 ms, and `CancellationTests` raises the thread-pool minimum to 64 so threads start at once. The other cases keep 300 ms: they hand no turn to another member.
 
-Remaining, in this order: with #60 merged, milestones 1.17 to 1.19 are complete and the version is 1.19.0 (the change log's 1.19.0 also holds #76, #79 and #92 of milestone 1.20, which were done first); then #80 to #86 and #88 to #96 (milestones 1.20 to 1.24, without the closed #92 and the done #76 to #79). The coding agent ended #79 and #87 without a change (pull requests #102 and #103, closed): #79 is done here in milestone order, and #87 went back to the coding agent with its two open rules decided (a finding moved if some longest common subsequence maps its call; a call at the same position persists rather than moves, so the issue's second exit case is one persisting and one new finding, exit 1), to be recorded in ADR 0059. `.github/copilot-instructions.md` now requires the coding agent to change code rather than end with a plan or a question. Each still needs the three runtimes, shared vectors where a record or command line shows the behavior, and a green hosted CI.
+Remaining, in this order: milestones 1.17 to 1.20 are complete and the version is 1.20.0 (the change log's 1.19.0 also holds #76, #79 and #92 of milestone 1.20, which were done first); then #80 to #86 and #88 to #96 (milestones 1.21 to 1.24). The coding agent ended #79 and #87 without a change (pull requests #102 and #103, closed): #79 is done here in milestone order, and #87 went back to the coding agent with its two open rules decided (a finding moved if some longest common subsequence maps its call; a call at the same position persists rather than moves, so the issue's second exit case is one persisting and one new finding, exit 1), to be recorded in ADR 0059. `.github/copilot-instructions.md` now requires the coding agent to change code rather than end with a plan or a question. Each still needs the three runtimes, shared vectors where a record or command line shows the behavior, and a green hosted CI.
 
-Next: the release of 1.20.0, then #80.
+Next: #80.
 
 ## Qualification speed
 

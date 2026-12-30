@@ -423,7 +423,7 @@ A `perturb.dev/v3alpha1` search places the failures that last and the outages th
 - **Comparisons.** `compare-search` takes a later finding of a failure that lasts as `masked` by an earlier finding of the single fail it contains, so a comparison that reported it `new` now passes.
 - **API.** `SearchedCall` gains `ordinal` after `invocation`: a Python field, a C# positional parameter and a TypeScript constructor parameter. Code that constructs one must pass it.
 
-### Call budgets (unreleased)
+### Call budgets (1.20.0)
 
 A `perturb.dev/v3alpha1` definition may state a `calls` check, and a `v3alpha1` arm that the call cap stops after it broke one is `Failed` with the issue `exhausted` ([ADR 0062](adr/0062-call-budgets.md), [#77](https://github.com/yoichiozaki/perturb/issues/77)). `v1` definitions and records do not change, and a definition without a `calls` check runs and reads as before.
 
@@ -432,7 +432,7 @@ A `perturb.dev/v3alpha1` definition may state a `calls` check, and a `v3alpha1` 
 - **Built-in targets.** The registry gains `search`.
 - **API.** Python `Check` gains `agent` as its last field and C# `Check` the init property `Agent`; TypeScript `Check` gains `agent` and `FactCheckFields` an optional `agent`. The Python `Harness` gains `limit(operation, *, at_most)` and `limits`, and the C# `Harness` gains `Limit(operation, atMost)`.
 
-### Reconciled facts (unreleased)
+### Reconciled facts (1.20.0)
 
 A `perturb.dev/v3alpha1` fact names the call that reported it, and a definition may state a `reconciled` check ([ADR 0063](adr/0063-reconciled-facts.md), [#78](https://github.com/yoichiozaki/perturb/issues/78)). `v1` definitions and records and `v2` semantic records do not change.
 

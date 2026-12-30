@@ -15,7 +15,7 @@ export const VERSION = "perturb.dev/v1";
 export const LEGACY = "perturb.dev/v1alpha1";
 /** Opt-in evidence contract for 2.0: every injection and commit names its call. */
 export const V3 = "perturb.dev/v3alpha1";
-export const SDK_VERSION = "1.19.0-preview";
+export const SDK_VERSION = "1.20.0-preview";
 export const DEADLINE_MS = 300000;
 /** The most virtual milliseconds an arm's clock reaches (ADR 0030). */
 export const CLOCK_LIMIT = 86_400_000;

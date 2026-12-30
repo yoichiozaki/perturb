@@ -180,7 +180,7 @@ Run them offline with the scripted model:
 ```powershell
 python -m venv .venv-agents
 .\.venv-agents\Scripts\python -m pip install --require-hashes -r integrations\agents\requirements.lock
-.\.venv-agents\Scripts\python -m pip install --no-index dist\perturb_agents-1.19.0-py3-none-any.whl
+.\.venv-agents\Scripts\python -m pip install --no-index dist\perturb_agents-1.20.0-py3-none-any.whl
 .\.venv-agents\Scripts\python integrations\agents\refund_agent.py integrations\agents\ack-loss.json --variant broken --out out\py-broken
 dotnet run --project integrations\agents -- integrations\agents\ack-loss.json --variant broken --out out\cs-broken
 ```
@@ -366,7 +366,7 @@ Three more hosts run the same refund agent on other frameworks: [`integrations/o
 ```powershell
 python -m venv .venv-langgraph
 .\.venv-langgraph\Scripts\python -m pip install --require-hashes -r integrations\langgraph\requirements.lock
-.\.venv-langgraph\Scripts\python -m pip install --no-index dist\perturb_agents-1.19.0-py3-none-any.whl
+.\.venv-langgraph\Scripts\python -m pip install --no-index dist\perturb_agents-1.20.0-py3-none-any.whl
 .\.venv-langgraph\Scripts\python integrations\langgraph\refund_langgraph.py integrations\agents\ack-loss.json --variant broken --out out\lg-broken
 dotnet run --project integrations\semantic_kernel -- integrations\agents\ack-loss.json --variant broken --out out\sk-broken
 ```

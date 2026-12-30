@@ -126,7 +126,7 @@ public sealed partial class Experiment
     /// </summary>
     public const string V3 = "perturb.dev/v3alpha1";
     /// <summary>The SDK release recorded as the perturb.version manifest entry.</summary>
-    public const string SdkVersion = "1.19.0";
+    public const string SdkVersion = "1.20.0";
     public const int ByteLimit = 65536;
     /// <summary>The most virtual milliseconds an arm's clock can reach (ADR 0030).</summary>
     public const int ClockLimit = 86_400_000;
