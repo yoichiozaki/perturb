@@ -25,6 +25,8 @@ The wire format has its own version, separate from the package version:
 
 To adopt [v2](../spec/contract.md#semantic-evidence-v2), retain historical records and run a new experiment with a versioned profile, instrumented producers and a fresh control. Do not relabel old metrics. Use `semantic verify` for a run and `semantic verify-search` for a catalog result. V1 statistics, comparison and pooling do not consume these files. A profile change is a new design even when trial counts and host labels match. The only changed existing Python signature adds an optional keyword-only `proposal` to `FaultTransport`; .NET adds an opt-in property without changing its constructor.
 
+The v2 search reader now measures embedded run budgets on compact ASCII JSON in all three runtimes ([ADR 0044](adr/0044-semantic-search-run-budget.md)). Previously C# could refuse a valid search solely because whitespace inside a run exceeded its raw 4 MiB limit. The outer raw-byte limit and standalone run limits are unchanged; no record fields or public APIs change.
+
 Readers use case-sensitive keys and reject unknown fields. A new required field, a changed default or a changed event meaning needs a new contract version and migration fixtures. [ADR 0005](adr/0005-contract-v1.md) records what v1 added: a per-arm deadline, a provenance manifest, custom fault kinds and comparison statistics.
 
 1.1 adds one optional field to v1 records, `verdict`, which writers always emit and readers verify when present ([ADR 0007](adr/0007-verdict-field.md)). Readers from 1.1 on accept v1 records with or without it. A 1.0.0 reader rejects a record that has it; 1.0.0 was never published to a package registry, so this affects only builds made from this repository's first commit.

@@ -896,6 +896,19 @@ def verify_semantic_profiles():
     assert [
         partial[k] for k in ("eligible", "attempted", "observed", "violated", "unknown")
     ] == [2, 1, 1, 1, 0]
+    limits = json.loads(Path("conformance/semantic-search-budgets.json").read_bytes())
+    compact = json.dumps(partial, separators=(",", ":")).encode()
+    padded = compact.replace(
+        b'"runs":[{', b'"runs":[{' + b" " * limits["raw_padding"], 1
+    )
+    assert padded != compact
+    source.write_bytes(padded)
+    for _, cli in THREE:
+        invoke(cli, "semantic", "verify-search", source, expected=1)
+    oversized = deepcopy(partial)
+    oversized["runs"][0]["variant"] = "a" * limits["run_limit"]
+    reject(oversized, "verify-search")
+    reject(compact + b" " * limits["search_limit"], "verify-search")
     pair(catalog, "fixed", "incomplete", "explore", ("--budget", "1"))
     pair(catalog, "fixed", "incomplete", "explore", ("--stop-file", source))
     pair({**catalog, "cases": []}, "fixed", "incomplete", "explore")

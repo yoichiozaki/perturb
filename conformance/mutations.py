@@ -171,6 +171,7 @@ ORACLE = "|".join(
     for name in (
         "RefundReconcilesAnActualLostAcknowledgement",
         "WrongPredicateFailsOnlySupportAndQueueDriftFailsOnlyPair",
+        "SearchRunBudgetIgnoresWhitespaceButNotOuterBytes",
         "GlobalApprovalAndOnePostingCannotDistinguishWrongSubject",
         "AttemptTests",
         "PhaseTests",
@@ -309,6 +310,11 @@ def _caught(verify, caught):
 
 def check():
     cases = [
+        (
+            "semantic_search.py",
+            'json.dumps(r, separators=(",", ":")).encode()',
+            "json.dumps(r).encode()",
+        ),
         ("engine.py", "if result.committed:", "if not result.committed:"),
         ("engine.py", "metrics[c.metric] <= c.limit", "metrics[c.metric] < c.limit"),
         ("scenarios.py", "key = order if fixed else", "key = order if True else"),
@@ -1379,6 +1385,7 @@ def check():
             "sim",
             "semantic_policy",
             "semantic_authority",
+            "evidence",
             "attempts",
             "phases",
             "port",
@@ -2380,6 +2387,11 @@ def check_reference_dotnet():
 
 def check_dotnet():
     cases = [
+        (
+            "SemanticSearch.cs",
+            "SemanticRun.Parse(CompactRun(r))",
+            "SemanticRun.Parse(Encoding.UTF8.GetBytes(r.GetRawText()))",
+        ),
         (
             "SemanticPolicy.cs",
             "claim.Subject, claim.Role, claim.Value",
@@ -4020,6 +4032,7 @@ def check_dotnet():
                 "python/perturb/semantic.html",
                 "conformance/semantic-authority.json",
                 "conformance/semantic-policy.json",
+                "conformance/semantic-search-budgets.json",
                 "conformance/attempts.json",
                 "conformance/fault-pairs.json",
                 "conformance/phases.json",
