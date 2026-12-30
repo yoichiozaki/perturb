@@ -191,11 +191,29 @@ public sealed partial class Experiment
         int deadlineMs) =>
         Create(name, target, hypothesis, faults, checks, trials, seed, maxCalls, customFaults, deadlineMs, Version);
 
+    /// <summary>Keeps the original factory's binary signature.</summary>
+    [System.ComponentModel.EditorBrowsable(System.ComponentModel.EditorBrowsableState.Never)]
+    public static Experiment Create(string name, string target, string hypothesis, IReadOnlyList<Fault> faults,
+        IReadOnlyList<Check> checks, int trials, int seed, int maxCalls,
+        IReadOnlySet<string>? customFaults, int deadlineMs, string apiVersion) =>
+        Create(name, target, hypothesis, faults, checks, trials, seed, maxCalls, customFaults, deadlineMs, apiVersion,
+            null, null, null, null, null, null);
+
+    /// <summary>Builds and validates a definition, including the optional v3 fields, through the same parser as JSON.</summary>
     public static Experiment Create(string name, string target, string hypothesis, IReadOnlyList<Fault> faults,
         IReadOnlyList<Check> checks, int trials = 1, int seed = 0, int maxCalls = 64,
-        IReadOnlySet<string>? customFaults = null, int deadlineMs = DefaultDeadlineMs, string apiVersion = Version) =>
+        IReadOnlySet<string>? customFaults = null, int deadlineMs = DefaultDeadlineMs, string apiVersion = Version,
+        string? sampling = null, int? tolerance = null, int? confidence = null,
+        IReadOnlyList<Declaration>? facts = null, IReadOnlyDictionary<string, IReadOnlyList<string>>? domains = null,
+        ProfileCase? profile = null) =>
         Parse(JsonSerializer.Serialize(
-            new Document(apiVersion, name, target, hypothesis, trials, seed, maxCalls, deadlineMs, faults, checks),
+            new Document(apiVersion, name, target, hypothesis, trials, seed, maxCalls, deadlineMs, faults, checks,
+                Facts: facts,
+                Profile: profile,
+                Sampling: sampling,
+                Tolerance: tolerance,
+                Confidence: confidence)
+            { Domains = domains },
             DefinitionJson.Contract<Document>()), customFaults);
 
     /// <summary>

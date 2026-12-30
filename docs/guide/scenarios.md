@@ -116,6 +116,18 @@ result.AssertPassed();           // throws unless every arm passed
 
 `new Runner(registry, faults, evaluators, stop)` holds the registered targets, custom fault handlers, named `Evaluator` delegates and a kill-switch callback. Register every target before sharing a runner. `RunAsync` has the same control and treatment semantics as Python. Cancelling your token cancels the arm and its children and then throws `OperationCanceledException`; any other `OperationCanceledException` that escapes the scenario ends the arm as Infrastructure Error. `Experiment.Create(...)` builds a plan in code. `Statistics.Compute(run)` and `Comparison.Compute(before, after)` produce the same JSON as the Python reporting module, `Run.Parse(bytes)` loads and verifies a record, and `run.ExitCode` gives the CLI's exit code.
 
+For `v3alpha1`, `Experiment.Create` also accepts `sampling`, `tolerance`, `confidence`, `facts` (a list of `Declaration`), `domains` (a dictionary of operation lists) and `profile` (a `ProfileCase`). For example:
+
+```csharp
+var plan = Experiment.Create("outage", "outage", "The host recovers.",
+    [new Fault("model", "fail", After: "refunded")],
+    [new Check("max", "refunds", 1)],
+    trials: 59, apiVersion: Experiment.V3, sampling: "independent", tolerance: 500);
+// plan.Confidence is 9500.
+```
+
+The factory uses the same validation and canonical defaults as `Experiment.Parse`; omitted options remain absent, while explicitly empty `facts` or `domains` are refused.
+
 `AssertPassed()` throws `InvalidOperationException` with one line per arm that did not pass, naming the exception behind an Infrastructure Error. Each `Result` keeps that exception in memory as `Error`; records never contain it.
 
 ### Write a scenario

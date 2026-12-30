@@ -173,6 +173,7 @@ ORACLE = "|".join(
         "WrongPredicateFailsOnlySupportAndQueueDriftFailsOnlyPair",
         "SearchRunBudgetIgnoresWhitespaceButNotOuterBytes",
         "GlobalApprovalAndOnePostingCannotDistinguishWrongSubject",
+        "ExperimentCreateTests",
         "AttemptTests",
         "PhaseTests",
         "PortTests",
@@ -2406,6 +2407,12 @@ def check_reference_dotnet():
 
 def check_dotnet():
     cases = [
+        ("Experiment.cs", "Facts: facts,", "Facts: null,"),
+        ("Experiment.cs", "Profile: profile,", "Profile: null,"),
+        ("Experiment.cs", "Sampling: sampling,", "Sampling: null,"),
+        ("Experiment.cs", "Tolerance: tolerance,", "Tolerance: null,"),
+        ("Experiment.cs", "Confidence: confidence)", "Confidence: null)"),
+        ("Experiment.cs", "{ Domains = domains },", "{ Domains = null },"),
         (
             "SemanticSearch.cs",
             "SemanticRun.Parse(CompactRun(r))",
