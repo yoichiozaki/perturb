@@ -5,6 +5,8 @@ Usage: python conformance/adapters.py [--part hosts [--shard K/N | --gather N]
 """
 
 import argparse
+import ast
+import html
 import json
 import os
 import shutil
@@ -315,6 +317,15 @@ def sdk_tests(python):
     subprocess.run(["dotnet", agent, "--test-tasks"], check=True, timeout=120)
     adapter_tests(ROOT / "dotnet/Perturb.Extensions.AI.Tests", OUT / "proposals")
     reference(python)
+    # The marker check with the agents' stack, whose pytest runs the
+    # perturb_report fixture with a parametrized test id (#68).
+    printed = subprocess.run(
+        [python, ROOT / "conformance/markers.py"],
+        capture_output=True,
+        check=True,
+        timeout=300,
+    ).stdout
+    assert b"a parametrized pytest test" in printed, printed
 
 
 def tests_only():
@@ -613,6 +624,7 @@ def agents(with_tests=True, typed=True, shard=None):
         )
         return
     checked(*collected(runs))
+    unwritten(runs)
 
 
 def host_runs():
@@ -713,7 +725,52 @@ def gather(count):
     assert sorted(ran) == sorted(runs), "the shards did not run every host run once"
     assert phased == 1, f"{phased} shards checked the phase refusals"
     checked(*collected(runs))
+    unwritten(runs)
     print(f"agents: the {len(runs)} host runs of {count} shards checked together")
+
+
+def private_texts():
+    """The reference agent's request, its instructions and its order lookup's
+    reply, which every host shares: no host run may write them (#68)."""
+    tree = ast.parse(
+        (ROOT / "integrations/agents/refund_agent.py").read_text(encoding="utf-8")
+    )
+    values = {
+        node.targets[0].id: ast.literal_eval(node.value)
+        for node in tree.body
+        if isinstance(node, ast.Assign)
+        and len(node.targets) == 1
+        and isinstance(node.targets[0], ast.Name)
+        and node.targets[0].id in ("REQUEST", "PROMPTS", "ORDERS")
+    }
+    return [
+        values["REQUEST"],
+        *values["PROMPTS"].values(),
+        json.dumps(values["ORDERS"]["order-1"]),
+    ]
+
+
+def unwritten(runs):
+    """No file of a host run holds the reference agent's private texts, apart
+    from a transcript, which lists the replies the model read by request."""
+    texts = private_texts()
+    # A text inside a JSON string or an HTML page is escaped there.
+    forms = {
+        form: text[:40]
+        for text in texts
+        for form in (text, json.dumps(text)[1:-1], html.escape(text))
+    }
+    scanned = 0
+    for key in runs:
+        for path in (OUT / "agents" / Path(*key)).rglob("*"):
+            if not path.is_file() or path.name == "transcript.json":
+                continue
+            content = path.read_text(encoding="utf-8", errors="replace")
+            leaked = sorted({text for form, text in forms.items() if form in content})
+            assert not leaked, (key, path.name, leaked)
+            scanned += 1
+    assert scanned, "no host run wrote a file"
+    print(f"agents: no prompt or reply in the {scanned} files of the host runs")
 
 
 def checked(records, served, transcripts):

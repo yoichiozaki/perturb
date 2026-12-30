@@ -281,8 +281,9 @@ refund-duplicates broken explored 11 candidates of up to 2 faults: violation, 1 
 ```
 
 `explore` takes `--variant`, `--depth` (1 to 16, default 2), `--budget` (1 to
-10,000, default 256) and `--out`, and writes `explore.json`, `explore.html`
-and a `finding-N.json` per finding, the same bytes as the Python command line.
+10,000, default 256) and `--out`, and writes `explore.json`, `explore.html`,
+a JUnit `junit.xml` and a `finding-N.json` per finding, the same bytes as the
+Python command line.
 A search enumerates schedules, so it refuses a definition with `independent`
 sampling or a profile.
 
@@ -290,8 +291,8 @@ sampling or a profile.
 definition and fails only on a finding that is new
 ([ADR 0039](../docs/adr/0039-search-comparison.md)); in code,
 `compareSearches`, `reportSearchComparison` and `searchLines`. It writes
-`changes.json` and a JUnit `changes.xml`, the same bytes as the Python
-command line:
+`changes.json`, a JUnit `changes.xml` and `changes.html`, a standalone page of
+the comparison, the same bytes as the Python command line:
 
 ```text
 refund-gate fixed to broken: violation; 1 new, 0 persisting, 0 fixed, 0 unresolved

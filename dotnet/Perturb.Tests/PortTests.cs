@@ -123,7 +123,7 @@ public sealed class PortTests
         }
         var (_, plan) = Build("fail", 1, inner);
         var found = await Runner(64).ExploreAsync(plan, "custom", depth: 1);
-        Assert.Equal(64, found.Boundary!.Kinds.Count);
+        Assert.Equal(64, found.Registered!.Kinds.Count);
         Assert.Equal(found.ToJson(), Exploration.Parse(System.Text.Encoding.UTF8.GetBytes(found.ToJson())).ToJson());
         calls = 0;
         var refused = await Assert.ThrowsAsync<ArgumentException>(() => Runner(65).ExploreAsync(plan, "custom", depth: 1));

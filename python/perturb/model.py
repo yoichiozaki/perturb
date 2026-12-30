@@ -28,6 +28,12 @@ Capability = Literal["read", "write", "call"]
 # the call is sent; at most one effect acts in each later phase. replace is the
 # built-in dispatch effect and response_loss the only acknowledge effect.
 Phase = Literal["admit", "dispatch", "response", "acknowledge"]
+# The phases a custom kind can declare (ADR 0023).
+CustomPhase = Literal["admit", "dispatch", "response"]
+# The most operations and custom kinds a perturb.dev/v3alpha1 record registers
+# (ADR 0052).
+MAX_OPERATIONS = 256
+MAX_KINDS = 64
 # How the trials of a v3alpha1 definition relate (ADR 0027): replays of one
 # script, or independent samples of the system under test.
 Sampling = Literal["scripted", "independent"]
@@ -57,6 +63,23 @@ def text(value: object, maximum: int) -> str:
     return value
 
 
+@dataclass(frozen=True)
+class Registered:
+    """What the host registered for a perturb.dev/v3alpha1 run or search
+    (ADR 0052): the capability of each operation and the phase of each custom
+    kind. A record lists them in ordinal order; they are declarations, which
+    readers hold the design and the evidence to."""
+
+    operations: Mapping[str, Capability]
+    kinds: Mapping[str, CustomPhase]
+
+    def document(self) -> dict[str, object]:
+        return {
+            "operations": dict(sorted(self.operations.items())),
+            "kinds": dict(sorted(self.kinds.items())),
+        }
+
+
 def fingerprint(content: str) -> str:
     """Stable identifier for a prompt or schema without recording its content."""
     digest = hashlib.sha256(content.encode("utf-8")).hexdigest()
@@ -71,8 +94,16 @@ _SECRET_ENDINGS = ("apikey", "accesskey", "accountkey", "token", "secret", "pass
 _SECRET_VALUE = re.compile(
     r"sk-[A-Za-z0-9_-]{16,}|gh[pousr]_[A-Za-z0-9]{20,}|github_pat_|"
     r"eyJ[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.|AKIA[0-9A-Z]{16}|xox[abprs]-|"
-    r"-----BEGIN|(?i:accountkey=|sharedaccesssignature|sig=|password=|pwd=|bearer )"
+    r"-----BEGIN|(?i:accountkey=|sharedaccesssignature|sig=|password=|pwd=|bearer )|"
+    r"ASIA[0-9A-Z]{16}|AIza[0-9A-Za-z_-]{35}|hf_[A-Za-z0-9]{30,}|"
+    r"[rs]k_(?:live|test)_[0-9A-Za-z]{10,}|glpat-[0-9A-Za-z_-]{20,}|"
+    r"npm_[A-Za-z0-9]{36}|[A-Za-z0-9+/]{86}==|"
+    r"[A-Za-z][A-Za-z0-9+.-]*://[^/?#@ :]*:[^/?#@ ]+@"
 )
+# 32 bare hex digits are an Azure or service key under such keys, and a digest
+# or an identifier elsewhere.
+_HEX_KEYS = ("endpoint", "deployment", "resource", "account", "api", "service")
+_HEX_VALUE = re.compile(r"(?<![0-9A-Fa-f])[0-9A-Fa-f]{32}(?![0-9A-Fa-f])")
 
 
 def check_manifest(entries: Mapping[str, str]) -> dict[str, str]:
@@ -85,9 +116,17 @@ def check_manifest(entries: Mapping[str, str]) -> dict[str, str]:
             raise ValueError("The perturb. manifest prefix is reserved")
         text(value, 128)
         parts = [part.lower() for part in re.split(r"[._-]", key)]
-        if any(
-            part in _SECRET_WORDS or part.endswith(_SECRET_ENDINGS) for part in parts
-        ) or _SECRET_VALUE.search(value):
+        if (
+            any(
+                part in _SECRET_WORDS or part.endswith(_SECRET_ENDINGS)
+                for part in parts
+            )
+            or _SECRET_VALUE.search(value)
+            or (
+                any(word in key.lower() for word in _HEX_KEYS)
+                and _HEX_VALUE.search(value)
+            )
+        ):
             raise ValueError(
                 f"Manifest entry {key!r} looks like a credential; records keep "
                 "manifest values verbatim, so leave it out or record fingerprint(value)"
@@ -285,6 +324,10 @@ class Check:
     # A seal role: until the arm reports it complete, a decision that more
     # facts could change is unknown.
     closed: str | None = None
+    # A min or max check that judges only controls (v3alpha1, ADR 0053): a
+    # goal that the agent must reach without faults, which a treatment that
+    # stops safely does not break.
+    arm: str | None = None
 
     @property
     def roles(self) -> tuple[str, ...]:
@@ -351,8 +394,17 @@ class Check:
                 raise ValueError("A metric cannot be its own reference")
             return cls(kind, metric, reference=reference)
         if kind in ("max", "min"):
-            d = _fields(item, "kind metric limit")
-            return cls(kind, label(d["metric"]), integer(d["limit"], 0, 1000000))
+            d = _fields(item, "kind metric limit", "arm")
+            if "arm" in d and d["arm"] != "control":
+                raise ValueError(
+                    "A check judges every arm, or with arm control only the controls"
+                )
+            return cls(
+                kind,
+                label(d["metric"]),
+                integer(d["limit"], 0, 1000000),
+                arm="control" if "arm" in d else None,
+            )
         if kind == "require":
             return cls(kind, event=label(_fields(item, "kind event")["event"]))
         if kind == "before":
@@ -715,6 +767,11 @@ class Experiment:
             Fault.parse(f, custom, legacy) for f in _items(obj["faults"], 16)
         )
         checks = tuple(Check.parse(c, legacy) for c in _items(obj["checks"], 32))
+        if obj["apiVersion"] != V3 and any(c.arm is not None for c in checks):
+            raise ValueError(
+                f"A check that judges only controls needs apiVersion {V3}: earlier "
+                "readers judge every check in every arm"
+            )
         if obj["apiVersion"] != V3 and any(c.kind == "committed" for c in checks):
             raise ValueError(
                 f"A committed check needs apiVersion {V3}: earlier records do not "
@@ -894,6 +951,13 @@ class Experiment:
             label(name)
             if capability not in ("read", "write", "call"):
                 raise ValueError(f"Declare {name!r} as read, write or call")
+        if self.api_version == V3 and (
+            len(operations) > MAX_OPERATIONS or len(custom) > MAX_KINDS
+        ):
+            raise ValueError(
+                f"Register at most {MAX_OPERATIONS} operations and {MAX_KINDS} "
+                "custom kinds, the most a record lists"
+            )
         if self.profile is not None:
             fixed = _PROFILES[self.profile.name].operations
             if dict(operations) != dict(fixed):

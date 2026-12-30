@@ -403,6 +403,23 @@ public sealed class AttemptTests
     }
 
     [Fact]
+    public void ACommittedCheckMakesItsOperationAWriteBeforeAnyHostBinds()
+    {
+        // A replace fault answers a read, so it cannot land on the operation a
+        // committed check counts as a write, even before registration (#61).
+        static string Replaced(string operation)
+        {
+            var node = JsonNode.Parse(Experiments("inflight"))!.AsObject();
+            node["faults"] = new JsonArray(new JsonObject { ["operation"] = operation, ["kind"] = "replace", ["value"] = "v" });
+            return node.ToJsonString();
+        }
+        var error = Assert.Throws<FormatException>(() => Experiment.Parse(Replaced("refund")));
+        Assert.Contains("both a read", error.Message);
+        // Negative control: replacing the read beside it parses.
+        Experiment.Parse(Replaced("refund_status"));
+    }
+
+    [Fact]
     public async Task ACommittedCheckNamesZeroWhenNothingCommitted()
     {
         var registry = new ScenarioRegistry();
@@ -644,7 +661,8 @@ public sealed class AttemptTests
     public async Task ACommittedCheckNamesAWriteThatNeverCommits()
     {
         // The write posts nothing in any arm, so no event and no fault shows that it is a write: only the committed
-        // check does. A boundary that lists its call as a plain call is a document no host could produce (#61).
+        // check and the registrations do. A boundary that lists its call as a plain call is a document no host could
+        // produce (#61, #71).
         var registry = new ScenarioRegistry();
         registry.Register("zero", new Dictionary<string, OperationKind> { ["post"] = OperationKind.Write },
             _ => new Lambda(async (t, ct) =>
@@ -683,6 +701,6 @@ public sealed class AttemptTests
             (Exploration.Parse(Encoding.UTF8.GetBytes(document.ToJsonString())).Verdict, found.Verdict));
         document["boundary"]!["calls"]![0]!["capability"] = "call";
         var error = Assert.Throws<FormatException>(() => Exploration.Parse(Encoding.UTF8.GetBytes(document.ToJsonString())));
-        Assert.Contains("capability must be the one its evidence", error.Message);
+        Assert.Contains("registered capability", error.Message);
     }
 }

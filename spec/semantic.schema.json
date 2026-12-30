@@ -80,6 +80,7 @@
     },
     "count":{"type":"integer","minimum":0,"maximum":2},
     "search":{
+      "description":"Readers apply the outer raw-byte and structural budgets before decoding, and the run budgets to each embedded run's compact ASCII JSON representation; see the contract.",
       "type":"object","additionalProperties":false,
       "required":["apiVersion","variant","budget","plans","runs","eligible","attempted","observed","passed","violated","unknown","omitted","verdict"],
       "properties":{"apiVersion":{"$ref":"#/$defs/version"},"variant":{"$ref":"#/$defs/variant"},"budget":{"type":"integer","minimum":1,"maximum":2},

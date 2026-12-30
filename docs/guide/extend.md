@@ -20,7 +20,7 @@ An adapter connects a framework's extension point to the session, so the agent's
 An adapter turns a framework's traffic into operations. Build it on a `Port`, the surface the shipped adapters use ([ADR 0024](../adr/0024-port.md)). A port adds what only an adapter knows to the scenario API:
 
 - `offers`, the custom kinds it can apply at a call, so `explore` tries them there. A kind no handler is registered for is dropped.
-- `defect(error)` / `Defect(error)`, which ends the arm as Infrastructure Error even if the framework swallows the exception. Raise or throw what it returns.
+- `defect(error)` / `Defect(error)`, which ends the arm as Infrastructure Error even if the framework swallows the exception. Raise or throw what it returns. A summary names that exception by its type only, since its message can quote the wire ([ADR 0050](../adr/0050-what-a-record-and-a-summary-keep.md)); the row's error keeps it.
 - `expose(attempt, rule, applied)` / `Expose(...)`, its report of what a continued effect did ([above](attempts.md#a-fault-that-changed-nothing)).
 - In C#, the request's own `CancellationToken`, and `Port.Interrupted(error, token)` to leave a cancelled or stopped request's effects unknown. In TypeScript, the request's own `AbortSignal` as `signal` in `PortOptions` and `PortReadOptions`: an aborted request is refused before its call is counted, and its delays, deferrals and custom handlers stop waiting when it aborts. The shipped `fetch`, MCP and A2A wrappers pass the signal of the request they wrap. In Python, cancellation and the arm's stop derive from `BaseException`, so `except Exception` never sees them.
 

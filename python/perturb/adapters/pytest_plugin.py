@@ -40,12 +40,8 @@ def perturb_report(
 
     def write(result: Run, *, before: Run | None = None) -> Path:
         nonlocal calls
-        nodeid = request.node.nodeid
-        # Truncated ids can collide, so a digest of the full id keeps folders distinct.
-        digest = hashlib.sha256(nodeid.encode("utf-8")).hexdigest()[:8]
-        name = re.sub(r"[^A-Za-z0-9_.-]+", "_", nodeid)[-100:] + "-" + digest
         calls += 1
-        folder = Path(base) / name if base else tmp_path / "perturb"
+        folder = Path(base) / _folder(request.node) if base else tmp_path / "perturb"
         directory = folder / str(calls)
         report(result, directory, before)
         request.node.user_properties.append(
@@ -54,3 +50,16 @@ def perturb_report(
         return directory
 
     return write
+
+
+def _folder(node: pytest.Item | pytest.Collector) -> str:
+    """The test's folder: its id without its parameters, whose ids can hold
+    test data that a path and the JUnit property would keep (ADR 0050), and a
+    digest of the whole id, which keeps parametrized tests and truncated ids
+    apart."""
+    nodeid, name = node.nodeid, node.name
+    test = (nodeid[: -len(name)] if nodeid.endswith(name) else "") + name.partition(
+        "["
+    )[0]
+    digest = hashlib.sha256(nodeid.encode("utf-8")).hexdigest()[:8]
+    return re.sub(r"[^A-Za-z0-9_.-]+", "_", test)[-100:] + "-" + digest

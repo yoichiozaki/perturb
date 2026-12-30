@@ -1,0 +1,11 @@
+{
+  "description": "Synthetic markers for the privacy check (#68, ADR 0050): each stands for a host's private data. conformance/markers.py and the privacy tests of the three SDKs plant them and require that none reaches a record, a report, a path or a summary; a finding-N.json keeps the hypothesis, as the contract says.",
+  "markers": {
+    "prompt": "perturb-marker-prompt-5f1c",
+    "argument": "perturb-marker-argument-8a2d",
+    "reply": "perturb-marker-reply-3b7e",
+    "exception": "perturb-marker-exception-9c4a",
+    "hypothesis": "perturb-marker-hypothesis-2e6f",
+    "test id": "perturb-marker-test-id-7d0b"
+  }
+}

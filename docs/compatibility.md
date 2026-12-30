@@ -27,6 +27,8 @@ The wire format has its own version, separate from the package version:
 
 To adopt [v2](../spec/contract.md#semantic-evidence-v2), retain historical records and run a new experiment with a versioned profile, instrumented producers and a fresh control. Do not relabel old metrics. Use `semantic verify` for a run and `semantic verify-search` for a catalog result. V1 statistics, comparison and pooling do not consume these files. A profile change is a new design even when trial counts and host labels match. The only changed existing Python signature adds an optional keyword-only `proposal` to `FaultTransport`; .NET adds an opt-in property without changing its constructor.
 
+The v2 search reader now measures embedded run budgets on compact ASCII JSON in all three runtimes ([ADR 0044](adr/0044-semantic-search-run-budget.md)). Previously C# could refuse a valid search solely because whitespace inside a run exceeded its raw 4 MiB limit. The outer raw-byte limit and standalone run limits are unchanged; no record fields or public APIs change.
+
 Readers use case-sensitive keys and reject unknown fields. A new required field, a changed default or a changed event meaning needs a new contract version and migration fixtures. [ADR 0005](adr/0005-contract-v1.md) records what v1 added: a per-arm deadline, a provenance manifest, custom fault kinds and comparison statistics.
 
 1.1 adds one optional field to v1 records, `verdict`, which writers always emit and readers verify when present ([ADR 0007](adr/0007-verdict-field.md)). Readers from 1.1 on accept v1 records with or without it. A 1.0.0 reader rejects a record that has it; 1.0.0 was never published to a package registry, so this affects only builds made from this repository's first commit.
@@ -332,6 +334,51 @@ CI runs every Python minor the package names, the runtimes state one release, an
 - **Azure Pipelines.** The pipeline publishes `artifacts/parity/passing/*.xml`, the JUnit of the runs that must pass; its old pattern matched no file.
 
 What a runtime writes, apart from TypeScript's version, and the API's signatures do not change; the value of TypeScript's exported `SDK_VERSION` is the only change to the API snapshot.
+
+### What a record and a summary keep (unreleased)
+
+The manifest refuses more credential forms, summaries print only the exception messages Perturb wrote, and the pytest plugin keeps a test's parameters out of its report folder ([ADR 0050](adr/0050-what-a-record-and-a-summary-keep.md), [#68](https://github.com/yoichiozaki/perturb/issues/68)). What changes:
+
+- **Manifest.** `run` refuses a manifest value that holds an AWS temporary key, a Google, Hugging Face, Stripe, GitLab or npm token, an 86-character base64 string ending `==`, or a URL with a password, and 32 bare hex digits under a key that contains `endpoint`, `deployment`, `resource`, `account`, `api` or `service`. A host that recorded such a value now gets the usual refusal: record `fingerprint(value)` instead. A 40-digit commit, a GUID, a fingerprint, 32 hex digits under `dataset` and an endpoint without credentials still pass.
+- **Summaries.** A run's summary, `assert_passed` and the harness summary name an exception that the scenario, a fault handler, a replacement, `Port.defect` or the host raised as `Type (message not shown; read the row's error)`, where they printed `Type: message`. Injected faults, refused metrics and the defects the core reports keep their message. The row's `error` (`Result.Error` in C#) still holds the exception. A test that matched a host exception's message in `assert_passed` should read the row's error instead.
+- **Handler errors.** A custom handler that returns something other than `continue` or `fail` reads `The handler for 'kind' must return 'continue' or 'fail'`, without the value it returned.
+- **pytest.** A report's folder is the test's id without its parameters, `-` and 8 hex digits of the id's SHA-256 digest; a parametrized test's reports move to new folders.
+
+Records, definitions, schemas and the public API's signatures do not change.
+
+### One wire module per runtime (unreleased)
+
+The wire helpers that the MCP and A2A adapters shared now live in one internal module per runtime ([ADR 0051](adr/0051-one-wire-module-per-runtime.md), [#69](https://github.com/yoichiozaki/perturb/issues/69)). The module is internal: Python's `perturb.adapters._wire`, C#'s `internal` class `Wire` and TypeScript's `wire.ts`, which neither the package index nor its exports name. Nothing a runtime writes, reads or refuses changes, and the API snapshot is unchanged. A private C# field of the semantic proposal check was renamed. An extension outside the repository is not affected; one inside it may import its runtime's wire module and still no other adapter.
+
+### What a record registered (unreleased)
+
+A `perturb.dev/v3alpha1` run record and exploration state what the host registered, and an exploration carries a manifest ([ADR 0052](adr/0052-what-a-record-registered.md), [#71](https://github.com/yoichiozaki/perturb/issues/71)). `v3alpha1` is unreleased, so its shape changes without a new contract version. What changes:
+
+- **Records.** `run.json` has `registered` after `design`, and `explore.json` has `registered` and then `manifest` after `design`; `boundary.kinds` is gone, as the registered kinds now live in `registered.kinds`. A reader refuses a `v3alpha1` document written before this change, which has neither. Rerun the definition, or explore it again, to write a new one.
+- **Readers.** A row may call only a registered operation and commit, or leave unknown, only a registered write; a listed call must state its operation's registered capability; and the design must fit the registrations as the runtime's own validation requires. A host that edited records to rename operations now gets a refusal.
+- **Limits.** A `v3alpha1` definition is refused with more than 256 registered operations or 64 custom kinds, before any arm runs; `v1` keeps no limit.
+- **Pools and comparisons.** `pool` refuses `v3alpha1` records whose registrations differ. `comparison.json` of two `v3alpha1` records adds `registered`, and `changes.json` always has `registered` and `manifest`; [changes.schema.json](../spec/changes.schema.json) requires both, so a consumer that rejects unknown fields must accept them. `compare-search` prints their lines after the reasons. The `perturb.*` entries are never compared.
+- **API.** Python adds `Registered`, `Run.registered`, `Exploration.registered`, `Exploration.manifest` and `explore(..., manifest=)`; C# adds `Registered`, `Registrations`, `RegisteredChange`, `ManifestChange`, `Run.Registered`, `Exploration.Registered`, `Exploration.Manifest`, `Comparison.Registered`, `SearchComparison.Registered` and `SearchComparison.Manifest`, and `Runner.ExploreAsync` gains a trailing optional `manifest` parameter, which is source compatible and not binary compatible; TypeScript adds `Registered`, `CustomPhase`, `Registrations`, `RegisteredChange`, `ManifestChange`, `Run.registered`, `Exploration.registered`, `Exploration.manifest` and `ExploreOptions.manifest`. `Boundary` loses `kinds` and its constructor that parameter in all three. `perturb explore` takes `--manifest KEY=VALUE`.
+
+### Goals (unreleased)
+
+A `perturb.dev/v3alpha1` `min` or `max` check may state `"arm": "control"`, written after `limit` ([ADR 0053](adr/0053-checks-that-judge-only-controls.md), [#72](https://github.com/yoichiozaki/perturb/issues/72)). It judges only controls. A definition or record without it means what it meant, and `v1` is unchanged: a `v1` definition that states `arm` is refused. A reader from before this change refuses a `v3alpha1` definition or record with a goal, as it refuses any field it does not know. The Python `Check` gains `arm` as its last field, C#'s `Check` an `Arm` property and TypeScript's `Check` an `arm` member, set through `FactCheckFields`.
+
+### Operations tried alone (unreleased)
+
+A `perturb.dev/v3alpha1` `explore.json` now states `boundary.alone`, after `calls`, and `boundary.omitted.alone`, after `varied` ([ADR 0054](adr/0054-operations-tried-alone.md), [#72](https://github.com/yoichiozaki/perturb/issues/72)). `spec/explore.schema.json` requires both, and every reader refuses a `v3alpha1` `explore.json` without them, so one written before this change no longer validates or verifies: explore again. A search that names no operation proposes the same candidates in the same order as before. `v1` explorations are unchanged byte for byte, and a `v1` search refuses `alone`. The size a search reserves for its counts grew from 13 to 14 times nine digits, so a search near the 96 MiB limit may end one candidate earlier. Public API changes, all additive at the source level: Python `explore(..., alone=)` and the last `Boundary` fields `alone` and `combined`; C# `Runner.ExploreAsync(..., alone:)` as a new last optional parameter, which changes the method's binary signature as `manifest` did, and the init-only `Boundary.Alone` and `Boundary.Combined`; TypeScript `ExploreOptions.alone` and the last `Boundary` constructor parameters `alone` and `combined`.
+
+### C# factory with v3alpha1 fields (unreleased)
+
+C# `Experiment.Create` gains an overload whose last optional parameters are `sampling`, `tolerance`, `confidence`, `facts`, `domains` and `profile` ([#70](https://github.com/yoichiozaki/perturb/issues/70)), so a `v3alpha1` definition with them can be built in code. It validates through the same parser as JSON, so an omitted option stays absent and an explicitly empty `facts` or `domains` is refused. The earlier factory signatures remain for compiled callers; the overload that ended with `apiVersion` keeps its binary signature but loses its optional-parameter defaults, which move to the extended overload so that source calls stay unambiguous. Reflection that reads that overload's parameter defaults must read the extended overload's instead. Definitions, schemas and record behavior are unchanged, and Python and TypeScript build these definitions from their constructors as before.
+
+### SimLedger and ReplicaView (unreleased)
+
+`SimLedger`, `ReplicaView`, `Entry` and the errors `RevisionConflict`, `IdempotencyConflict` and `AlreadyReversed` are new public names in the three runtimes ([#92](https://github.com/yoichiozaki/perturb/issues/92), [API](api.md#simledger-and-replicaview)). They are host-side library code over the existing session hooks: nothing a runtime writes, reads or refuses changes, and existing records verify as before. A scenario that already defines a name `SimLedger` or `ReplicaView` and imports the package's names with a wildcard now shadows or is shadowed by them; import them explicitly.
+
+### Exploration JUnit and comparison page (unreleased)
+
+`explore` and the exploration writers now also write `junit.xml`, and `compare-search` and the comparison writers also write `changes.html` ([ADR 0055](adr/0055-search-reports.md), [#72](https://github.com/yoichiozaki/perturb/issues/72)). No definition, record, `explore.json` or `changes.json` changes, and no public API changes. Two behaviors change for a folder you reuse: writing an exploration replaces a `junit.xml` there, and writing a run, a pool or an exploration removes a `changes.html`, as it already removed `changes.json` and `changes.xml`. A harness stage folder may now hold `junit.xml`. A CI job that uploads the output folder as test results now sees one failed testcase per finding; a job that reads only `explore.json` sees no change.
 
 ## Migrating from 0.1.0
 

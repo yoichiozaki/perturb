@@ -35,6 +35,7 @@ def _search(name):
             variant=settings["variant"],
             depth=settings["depth"],
             budget=settings["budget"],
+            alone=settings.get("alone", ()),
         )
     )
 
@@ -96,6 +97,48 @@ def test_a_budget_cut_search_reports_what_it_left_unrun(tmp_path):
     assert read_exploration(tmp_path / "explore.json").boundary == cut.boundary
 
 
+def test_a_fault_on_an_operation_tried_alone_is_never_combined():
+    # #72: the search tries every fault on stock by itself and extends no
+    # candidate that holds one; the rest of the search still combines.
+    every, alone = _search("hold"), _search("hold-alone")
+    assert every.boundary is not None and alone.boundary is not None
+    combined = [c.faults for c in alone.candidates if len(c.faults) > 1]
+    assert combined and not any(f.operation == "stock" for s in combined for f in s)
+    singles = [c.faults for c in every.candidates if len(c.faults) == 1]
+    assert [c.faults for c in alone.candidates if len(c.faults) == 1] == singles
+    assert any(f.operation == "stock" for (f,) in singles)
+    assert (alone.boundary.alone, alone.boundary.combined) == (("stock",), 12)
+    # Negative control: the same search without it combines stock faults.
+    assert any(
+        f.operation == "stock"
+        for c in every.candidates
+        if len(c.faults) > 1
+        for f in c.faults
+    )
+    assert (every.boundary.alone, every.boundary.combined) == ((), 0)
+
+
+def test_only_a_v3alpha1_search_tries_registered_operations_alone():
+    workload, ops = builtin("inflight", "fixed")
+
+    def refusal(name, alone):
+        plan = Experiment.load(ROOT / "experiments/attempts" / name)
+        try:
+            asyncio.run(
+                explore(plan, workload, target=plan.target, operations=ops, alone=alone)
+            )
+        except ValueError as error:
+            return str(error)
+        raise AssertionError(f"explored {name} with {alone} alone")
+
+    assert "'transfer' is tried alone but not registered" in refusal(
+        "inflight.json", ["transfer"]
+    )
+    assert "records the operations it tries alone" in refusal(
+        "inflight-v1.json", ["refund"]
+    )
+
+
 def test_a_v1_search_records_no_boundary():
     plan = Experiment.load(ROOT / "experiments/attempts/inflight-v1.json")
     workload, ops = builtin(plan.target, "fixed")
@@ -134,13 +177,13 @@ def test_a_search_ends_before_its_record_outgrows_what_a_reader_reads(
 ):
     full = _search("full")
     whole = len(json.dumps(full.document(), separators=(",", ":")))
-    # The search bounds its record from above: its thirteen counts may still
+    # The search bounds its record from above: its fourteen counts may still
     # take nine digits each, false and incomplete are a byte longer than true
     # and violation, and the first entry of each list it filled has no comma.
     # Every runtime stops at the same candidate.
-    monkeypatch.setattr(exploration, "RECORD_LIMIT", whole + 13 * 9 + 2 + 3)
+    monkeypatch.setattr(exploration, "RECORD_LIMIT", whole + 14 * 9 + 2 + 3)
     assert _search.__wrapped__("full").document() == full.document()
-    monkeypatch.setattr(exploration, "RECORD_LIMIT", whole + 13 * 9 + 2 + 2)
+    monkeypatch.setattr(exploration, "RECORD_LIMIT", whole + 14 * 9 + 2 + 2)
     last = _search.__wrapped__("full")
     assert last.boundary is not None
     assert (len(last.candidates), last.boundary.size) == (8, 1)

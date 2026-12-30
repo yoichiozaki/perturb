@@ -22,6 +22,7 @@ import {
   type Tape,
 } from "./engine.js";
 import { ValidationError, decode, integer, label } from "./model.js";
+import { DEPTH, DIGITS, DROPPED, read, Unreadable } from "./wire.js";
 import { Fact } from "./obligations.js";
 
 /** The fetch function a client calls: the global one, or any with its signature. */
@@ -228,9 +229,6 @@ const PROMPT_FILTERED = {
     innererror: { code: "ResponsibleAIPolicyViolation" },
   },
 };
-
-// A rewritten body is decoded and has a new length.
-const DROPPED: ReadonlySet<string> = new Set(["content-length", "content-encoding", "transfer-encoding"]);
 
 // Statuses whose response has no body.
 const BODILESS: ReadonlySet<number> = new Set([101, 103, 204, 205, 304]);
@@ -463,6 +461,7 @@ class FaultFetch {
         new Error(`Fault kind '${flight.effect}' cannot rewrite this response: ${(error as Error).message}`),
       );
     }
+    // A rewritten body is decoded and has a new length.
     const headers = new Headers();
     for (const [name, value] of response.headers) {
       if (!DROPPED.has(name.toLowerCase())) headers.append(name, value);
@@ -522,9 +521,6 @@ function same(a: Uint8Array, b: Uint8Array): boolean {
 // points, no tool calls, and the API's length stop. content_filter: the same
 // with no text and the filter stop. malformed_arguments: the real one with the
 // first half of each tool call's arguments.
-
-/** A body that is not the result of the API a request called. */
-class Unreadable extends Error {}
 
 type Json = { [key: string]: unknown };
 
@@ -1101,13 +1097,9 @@ function malformedEvents(blocks: Block[]): void {
 
 // A proposal fixture is read as .NET reads it and written back as the other
 // SDKs write it: each JSON object it holds has unique member names, nests at
-// most this deep, and has no NaN or Infinity, every string and name Unicode
-// text, and every number one that Python reads exactly or finitely.
-const DEPTH = 64;
-
-// CPython reads no integer of more than this many digits by default.
-const DIGITS = 4300;
-
+// most DEPTH deep, and has no NaN or Infinity, every string and name Unicode
+// text, and every number one that Python reads exactly or finitely (an integer
+// of at most DIGITS digits).
 const LONE = /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/;
 
 /** A JSON object of a proposal fixture, read alike in all three SDKs; its numbers keep their text, as parse keeps it. */
@@ -1183,24 +1175,6 @@ function readFixtures(blocks: readonly Block[]): void {
       fixture(data);
     }
   }
-}
-
-/** The bytes of a request's body, and the init that sends the same body again. */
-async function read(
-  input: string | URL | Request,
-  init: RequestInit | undefined,
-): Promise<[Uint8Array, RequestInit | undefined]> {
-  const body = init?.body;
-  if (body === undefined || body === null) {
-    if (input instanceof Request) return [new Uint8Array(await input.clone().arrayBuffer()), init];
-    return [new Uint8Array(), init];
-  }
-  if (body instanceof ReadableStream) {
-    const [mine, theirs] = body.tee();
-    const bytes = new Uint8Array(await new Response(mine).arrayBuffer());
-    return [bytes, { ...init, body: theirs, duplex: "half" } as RequestInit];
-  }
-  return [new Uint8Array(await new Response(body).arrayBuffer()), init];
 }
 
 /** The function tools of a JSON answer, in the order the SDKs consume them. */

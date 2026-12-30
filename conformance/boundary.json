@@ -1,5 +1,5 @@
 {
-  "description": "perturb.dev/v3alpha1 search boundaries. Each search explores the definition against the built-in simulation of its target with the variant, depth and budget given, with trials or faults in place of the definition's when a search names them, and with its own definition when it names one. A case applies its edits, in order, to that search's explore.json: path names object keys and array indices; value replaces what is there, remove deletes it and move takes the array element at the first index and inserts it at the second. Without edits the document must be accepted with the verdict and counts given; every forgery must be refused, even when its counts are consistent with each other.",
+  "description": "perturb.dev/v3alpha1 search boundaries. Each search explores the definition against the built-in simulation of its target with the variant, depth and budget given, with trials or faults in place of the definition's when a search names them, trying the faults on the operations of its alone only by themselves when it names them (#72), and with its own definition when it names one. A case applies its edits, in order, to that search's explore.json: path names object keys and array indices; value replaces what is there, remove deletes it and move takes the array element at the first index and inserts it at the second. Without edits the document must be accepted with the verdict and counts given; every forgery must be refused, even when its counts are consistent with each other.",
   "definition": "experiments/attempts/inflight.json",
   "searches": {
     "cut": {"variant": "fixed", "depth": 1, "budget": 2},
@@ -12,7 +12,9 @@
       {"kind": "replace", "operation": "refund_status", "value": "stale"}
     ]},
     "hold": {"definition": "experiments/stock/hold.json", "variant": "fixed", "depth": 2, "budget": 256},
-    "archived": {"definition": "experiments/explore/grounded-archived.json", "variant": "fixed", "depth": 1, "budget": 256}
+    "archived": {"definition": "experiments/explore/grounded-archived.json", "variant": "fixed", "depth": 1, "budget": 256},
+    "alone": {"variant": "fixed", "depth": 2, "budget": 256, "alone": ["refund_status"]},
+    "hold-alone": {"definition": "experiments/stock/hold.json", "variant": "fixed", "depth": 2, "budget": 256, "alone": ["stock"]}
   },
   "cases": [
     {
@@ -29,7 +31,7 @@
         "incomplete": 0,
         "ineffective": 0,
         "exposed": 2,
-        "omitted": {"incompatible": 3, "superset": 0, "varied": 0, "budget": 7, "stopped": 0, "size": 0}
+        "omitted": {"incompatible": 3, "superset": 0, "varied": 0, "alone": 0, "budget": 7, "stopped": 0, "size": 0}
       }
     },
     {
@@ -46,7 +48,7 @@
         "incomplete": 0,
         "ineffective": 1,
         "exposed": 8,
-        "omitted": {"incompatible": 3, "superset": 0, "varied": 0, "budget": 0, "stopped": 0, "size": 0}
+        "omitted": {"incompatible": 3, "superset": 0, "varied": 0, "alone": 0, "budget": 0, "stopped": 0, "size": 0}
       }
     },
     {
@@ -63,7 +65,7 @@
         "incomplete": 0,
         "ineffective": 4,
         "exposed": 20,
-        "omitted": {"incompatible": 16, "superset": 12, "varied": 0, "budget": 0, "stopped": 0, "size": 0}
+        "omitted": {"incompatible": 16, "superset": 12, "varied": 0, "alone": 0, "budget": 0, "stopped": 0, "size": 0}
       }
     },
     {
@@ -80,7 +82,7 @@
         "incomplete": 0,
         "ineffective": 2,
         "exposed": 8,
-        "omitted": {"incompatible": 2, "superset": 0, "varied": 0, "budget": 0, "stopped": 0, "size": 0}
+        "omitted": {"incompatible": 2, "superset": 0, "varied": 0, "alone": 0, "budget": 0, "stopped": 0, "size": 0}
       }
     },
     {
@@ -97,7 +99,7 @@
         "incomplete": 0,
         "ineffective": 1,
         "exposed": 8,
-        "omitted": {"incompatible": 3, "superset": 0, "varied": 0, "budget": 0, "stopped": 0, "size": 0}
+        "omitted": {"incompatible": 3, "superset": 0, "varied": 0, "alone": 0, "budget": 0, "stopped": 0, "size": 0}
       }
     },
     {
@@ -114,7 +116,7 @@
         "incomplete": 1,
         "ineffective": 1,
         "exposed": 9,
-        "omitted": {"incompatible": 3, "superset": 0, "varied": 0, "budget": 0, "stopped": 0, "size": 0}
+        "omitted": {"incompatible": 3, "superset": 0, "varied": 0, "alone": 0, "budget": 0, "stopped": 0, "size": 0}
       }
     },
     {
@@ -235,7 +237,7 @@
     {
       "name": "kinds-out-of-order",
       "search": "full",
-      "edits": [{"path": ["boundary", "kinds"], "value": ["gate", "cut"]}]
+      "edits": [{"path": ["registered", "kinds"], "value": {"gate": "admit", "cut": "admit"}}]
     },
     {
       "name": "unknown-field",
@@ -420,7 +422,7 @@
         "incomplete": 0,
         "ineffective": 10,
         "exposed": 45,
-        "omitted": {"incompatible": 9, "superset": 0, "varied": 0, "budget": 0, "stopped": 0, "size": 0}
+        "omitted": {"incompatible": 9, "superset": 0, "varied": 0, "alone": 0, "budget": 0, "stopped": 0, "size": 0}
       }
     },
     {
@@ -466,7 +468,7 @@
         "incomplete": 1,
         "ineffective": 0,
         "exposed": 3,
-        "omitted": {"incompatible": 2, "superset": 0, "varied": 0, "budget": 0, "stopped": 0, "size": 0}
+        "omitted": {"incompatible": 2, "superset": 0, "varied": 0, "alone": 0, "budget": 0, "stopped": 0, "size": 0}
       }
     },
     {
@@ -514,6 +516,96 @@
       "edits": [
         {"path": ["boundary", "omitted", "size"], "value": 8},
         {"path": ["boundary", "omitted", "budget"], "value": 0}
+      ]
+    },
+    {
+      "name": "alone-in-place-of-supersets",
+      "search": "alone",
+      "edits": [],
+      "accepted": {
+        "verdict": "violation",
+        "complete": true,
+        "alone": ["refund_status"],
+        "eligible": 24,
+        "attempted": 24,
+        "passed": 14,
+        "violation": 6,
+        "incomplete": 0,
+        "ineffective": 4,
+        "exposed": 20,
+        "omitted": {"incompatible": 16, "superset": 0, "varied": 0, "alone": 12, "budget": 0, "stopped": 0, "size": 0}
+      }
+    },
+    {
+      "name": "alone-never-extended",
+      "search": "hold-alone",
+      "edits": [],
+      "accepted": {
+        "verdict": "passed",
+        "complete": true,
+        "alone": ["stock"],
+        "eligible": 22,
+        "attempted": 22,
+        "passed": 19,
+        "violation": 0,
+        "incomplete": 0,
+        "ineffective": 3,
+        "exposed": 19,
+        "omitted": {"incompatible": 6, "superset": 0, "varied": 0, "alone": 12, "budget": 0, "stopped": 0, "size": 0}
+      }
+    },
+    {
+      "name": "alone-unstated",
+      "search": "alone",
+      "edits": [{"path": ["boundary", "alone"], "value": []}]
+    },
+    {
+      "name": "alone-claimed",
+      "search": "deep",
+      "edits": [{"path": ["boundary", "alone"], "value": ["refund_status"]}]
+    },
+    {
+      "name": "alone-unregistered",
+      "search": "hold-alone",
+      "edits": [{"path": ["boundary", "alone"], "value": ["stock", "transfer"]}]
+    },
+    {
+      "name": "alone-twice",
+      "search": "hold-alone",
+      "edits": [{"path": ["boundary", "alone"], "value": ["stock", "stock"]}]
+    },
+    {
+      "name": "alone-out-of-order",
+      "search": "hold-alone",
+      "edits": [{"path": ["boundary", "alone"], "value": ["stock", "release"]}]
+    },
+    {
+      "name": "alone-not-a-list",
+      "search": "hold-alone",
+      "edits": [{"path": ["boundary", "alone"], "value": "stock"}]
+    },
+    {
+      "name": "alone-missing",
+      "search": "hold-alone",
+      "edits": [{"path": ["boundary", "alone"], "remove": true}]
+    },
+    {
+      "name": "combined-understated",
+      "search": "hold-alone",
+      "edits": [{"path": ["boundary", "omitted", "alone"], "value": 11}]
+    },
+    {
+      "name": "combined-missing",
+      "search": "hold-alone",
+      "edits": [{"path": ["boundary", "omitted", "alone"], "remove": true}]
+    },
+    {
+      "name": "combined-called-supersets",
+      "search": "alone",
+      "edits": [
+        {"path": ["boundary", "omitted", "alone"], "value": 0},
+        {"path": ["boundary", "omitted", "superset"], "value": 12},
+        {"path": ["boundary", "eligible"], "value": 36}
       ]
     }
   ]

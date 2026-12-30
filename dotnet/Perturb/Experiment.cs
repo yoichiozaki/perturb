@@ -70,6 +70,13 @@ public sealed record Check(string Kind, string? Metric = null, int? Limit = null
     /// complete.
     /// </summary>
     public string? Closed { get; init; }
+
+    /// <summary>
+    /// <c>control</c> when a <c>min</c> or <c>max</c> check judges only controls (<see cref="Experiment.V3"/>, ADR 0053):
+    /// a goal that the agent must reach without faults, which a treatment that stops safely does not break. Null judges
+    /// every arm.
+    /// </summary>
+    public string? Arm { get; init; }
 }
 
 /// <summary>
@@ -184,11 +191,29 @@ public sealed partial class Experiment
         int deadlineMs) =>
         Create(name, target, hypothesis, faults, checks, trials, seed, maxCalls, customFaults, deadlineMs, Version);
 
+    /// <summary>Keeps the original factory's binary signature.</summary>
+    [System.ComponentModel.EditorBrowsable(System.ComponentModel.EditorBrowsableState.Never)]
+    public static Experiment Create(string name, string target, string hypothesis, IReadOnlyList<Fault> faults,
+        IReadOnlyList<Check> checks, int trials, int seed, int maxCalls,
+        IReadOnlySet<string>? customFaults, int deadlineMs, string apiVersion) =>
+        Create(name, target, hypothesis, faults, checks, trials, seed, maxCalls, customFaults, deadlineMs, apiVersion,
+            null, null, null, null, null, null);
+
+    /// <summary>Builds and validates a definition, including the optional v3 fields, through the same parser as JSON.</summary>
     public static Experiment Create(string name, string target, string hypothesis, IReadOnlyList<Fault> faults,
         IReadOnlyList<Check> checks, int trials = 1, int seed = 0, int maxCalls = 64,
-        IReadOnlySet<string>? customFaults = null, int deadlineMs = DefaultDeadlineMs, string apiVersion = Version) =>
+        IReadOnlySet<string>? customFaults = null, int deadlineMs = DefaultDeadlineMs, string apiVersion = Version,
+        string? sampling = null, int? tolerance = null, int? confidence = null,
+        IReadOnlyList<Declaration>? facts = null, IReadOnlyDictionary<string, IReadOnlyList<string>>? domains = null,
+        ProfileCase? profile = null) =>
         Parse(JsonSerializer.Serialize(
-            new Document(apiVersion, name, target, hypothesis, trials, seed, maxCalls, deadlineMs, faults, checks),
+            new Document(apiVersion, name, target, hypothesis, trials, seed, maxCalls, deadlineMs, faults, checks,
+                Facts: facts,
+                Profile: profile,
+                Sampling: sampling,
+                Tolerance: tolerance,
+                Confidence: confidence)
+            { Domains = domains },
             DefinitionJson.Contract<Document>()), customFaults);
 
     /// <summary>
@@ -295,6 +320,9 @@ public sealed partial class Experiment
                 throw new FormatException($"Fault {i + 1}: the delay must be shorter than deadline_ms.");
         Domains = ReadDomains(root, version, Faults);
         Checks = Array.AsReadOnly(Items(root, "checks", 32).Select(c => ReadCheck(c, legacy)).ToArray());
+        if (version != V3 && Checks.Any(c => c.Arm is not null))
+            throw new FormatException(
+                $"A check that judges only controls needs apiVersion {V3}: earlier readers judge every check in every arm.");
         if (version != V3 && Checks.Any(c => c.Kind == "committed"))
             throw new FormatException(
                 $"A committed check needs apiVersion {V3}: earlier records do not name the call that committed.");
@@ -536,8 +564,13 @@ public sealed partial class Experiment
                 if (metric == reference) throw new FormatException("A metric cannot be its own reference.");
                 return new(kind, metric) { Reference = reference };
             case "max" or "min":
-                Fields(item, "kind", "metric", "limit");
-                return new(kind, Label(item, "metric"), Number(item, "limit", 0, 1_000_000));
+                Fields(item, "kind", "metric", "limit", "arm");
+                if (item.TryGetProperty("arm", out var arm) && (arm.ValueKind != JsonValueKind.String || arm.GetString() != "control"))
+                    throw new FormatException("A check judges every arm, or with arm control only the controls.");
+                return new(kind, Label(item, "metric"), Number(item, "limit", 0, 1_000_000))
+                {
+                    Arm = item.TryGetProperty("arm", out _) ? "control" : null
+                };
             case "require":
                 Fields(item, "kind", "event");
                 return new(kind, Event: Label(item, "event"));

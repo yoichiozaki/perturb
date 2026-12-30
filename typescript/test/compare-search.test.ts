@@ -15,6 +15,7 @@ import {
   Experiment,
   Exploration,
   Fault,
+  Registered,
   Treatments,
   VariedCall,
   builtin,
@@ -69,28 +70,11 @@ function rebuilt(
     kinds?: readonly string[];
   },
 ): Exploration {
-  const b = e.boundary as Boundary;
-  const boundary =
+  const stated = e.registered as Registered;
+  const registered =
     parts.kinds === undefined
-      ? b
-      : new Boundary(
-          parts.kinds,
-          b.baseline,
-          b.extended,
-          b.calls,
-          b.eligible,
-          b.attempted,
-          b.passed,
-          b.violation,
-          b.incomplete,
-          b.ineffective,
-          b.exposed,
-          b.incompatible,
-          b.superset,
-          b.varied,
-          b.budget,
-          b.stopped,
-        );
+      ? stated
+      : new Registered(stated.operations, new Map(parts.kinds.map((k) => [k, "response"] as const)));
   return new Exploration(
     e.design,
     e.variant,
@@ -100,12 +84,17 @@ function rebuilt(
     parts.candidates ?? e.candidates,
     e.complete,
     parts.varied ?? e.varied,
-    boundary,
+    e.boundary,
     e.baseline,
+    registered,
+    e.manifest,
   );
 }
 
-function edited(c: Candidate, parts: { verdict?: "incomplete"; issues?: string[]; faults?: Fault[] }): Candidate {
+function edited(
+  c: Candidate,
+  parts: { verdict?: "incomplete" | "ineffective"; issues?: string[]; faults?: Fault[] },
+): Candidate {
   return new Candidate(
     parts.faults ?? c.faults,
     parts.verdict ?? c.verdict,
@@ -433,7 +422,135 @@ test("the report fails a new finding in JUnit and never mixes folders", async ()
     reportExploration(broken, changes);
     assert.equal(existsSync(join(changes, "changes.json")), false);
     assert.equal(existsSync(join(changes, "changes.xml")), false);
+    assert.equal(existsSync(join(changes, "changes.html")), false);
   } finally {
     rmSync(directory, { recursive: true, force: true });
+  }
+});
+
+/** The changes.json a written changes.html embeds. */
+function embedded(path: string): unknown {
+  assert.ok(existsSync(path));
+  const page = readFileSync(path, "utf8");
+  const marker = '<script type="application/json" id="perturb-data">';
+  assert.equal(page.split(marker).length, 2);
+  assert.equal(page.includes("__PERTURB_DATA__"), false);
+  const start = page.indexOf(marker) + marker.length;
+  return JSON.parse(page.slice(start, page.indexOf("</script>", start))) as unknown;
+}
+
+test("the comparison page embeds the document it states", async () => {
+  const fixed = await search("fixed");
+  const broken = await search("broken");
+  const directory = scratch();
+  try {
+    const change = reportSearchComparison(fixed, broken, join(directory, "changes"));
+    assert.deepEqual(embedded(join(directory, "changes", "changes.html")), JSON.parse(JSON.stringify(change)));
+    // Negative control: another comparison embeds another document.
+    const other = reportSearchComparison(broken, fixed, join(directory, "other"));
+    assert.notDeepEqual(JSON.parse(JSON.stringify(other)), JSON.parse(JSON.stringify(change)));
+    assert.deepEqual(embedded(join(directory, "other", "changes.html")), JSON.parse(JSON.stringify(other)));
+  } finally {
+    rmSync(directory, { recursive: true, force: true });
+  }
+});
+
+/** The junit.xml reportExploration writes: its tests, failures, errors and skipped, then each testcase. */
+function junit(exploration: Exploration): { counts: string; cases: string[] } {
+  const directory = scratch();
+  try {
+    reportExploration(exploration, directory);
+    const path = join(directory, "junit.xml");
+    assert.ok(existsSync(path));
+    const xml = readFileSync(path, "utf8");
+    const head = /<testsuite name="[^"]*" tests="(\d+)" failures="(\d+)" errors="(\d+)" skipped="(\d+)">/.exec(xml);
+    assert.ok(head, xml);
+    const cases = [
+      ...xml.matchAll(
+        /<testcase classname="[^"]*" name="([^"]*)"(?: \/>|><(\w+) message="([^"]*)"(?: \/>|>([^<]*)<\/\w+>)<\/testcase>)/g,
+      ),
+    ].map(([, name, tag, message, text]) => (tag === undefined ? String(name) : `${name} ${tag} ${message}: ${text ?? ""}`));
+    return { counts: head.slice(1).join(" "), cases };
+  } finally {
+    rmSync(directory, { recursive: true, force: true });
+  }
+}
+
+test("an exploration report fails each finding in JUnit", async () => {
+  assert.deepEqual(junit(await search("broken")), {
+    counts: "2 1 0 0",
+    cases: ["search", "response_loss on issue_refund #1 by agent failure finding-1.json: check-1"],
+  });
+  // Negative control: the fixed agent passes every candidate, and nothing fails.
+  assert.deepEqual(junit(await search("fixed")), { counts: "1 0 0 0", cases: ["search"] });
+});
+
+test("an exploration JUnit errs when the search cannot vouch", async () => {
+  const fixed = await search("fixed");
+  const cut = await search("broken", 2);
+  const b = fixed.boundary as Boundary;
+  const sized = new Exploration(
+    fixed.design,
+    fixed.variant,
+    fixed.depth,
+    fixed.budget,
+    fixed.control,
+    fixed.candidates,
+    false,
+    fixed.varied,
+    new Boundary(
+      b.baseline,
+      b.extended,
+      b.calls,
+      b.eligible,
+      b.attempted,
+      b.passed,
+      b.violation,
+      b.incomplete,
+      b.ineffective,
+      b.exposed,
+      b.incompatible,
+      b.superset,
+      b.varied,
+      b.budget,
+      b.stopped,
+      1,
+      b.alone,
+      b.combined,
+    ),
+    fixed.baseline,
+    fixed.registered,
+    fixed.manifest,
+  );
+  const still = rebuilt(fixed, { candidates: fixed.candidates.map((c) => edited(c, { verdict: "ineffective" })) });
+  const stalled = rebuilt(fixed, { candidates: fixed.candidates.map((c) => edited(c, { verdict: "incomplete" })) });
+  const empty = rebuilt(fixed, { candidates: [] });
+  const failing = await search(
+    "fixed",
+    256,
+    plan((d) => {
+      d["checks"] = [{ kind: "max", metric: "refunds", limit: 0 }];
+    }),
+  );
+  for (const [e, reason] of [
+    [cut, "the budget or a stop ended the search"],
+    [sized, "the size of explore.json ended the search"],
+    [still, "every candidate changed nothing"],
+    [stalled, `${fixed.candidates.length} candidates did not finish with evidence`],
+    [empty, "the search ran no candidate"],
+  ] as const) {
+    assert.deepEqual(junit(e), { counts: "1 0 1 0", cases: [`search error incomplete: ${reason}`] });
+  }
+  assert.deepEqual(junit(failing), {
+    counts: "1 1 0 0",
+    cases: ["search failure violation: the control is violation: the control must pass to explore"],
+  });
+  // Negative control: a complete search vouches, and the report fails exactly
+  // when the command lines exit 1 and errs whenever they exit 3.
+  assert.deepEqual(junit(fixed), { counts: "1 0 0 0", cases: ["search"] });
+  for (const e of [await search("broken"), fixed, cut, sized, still, stalled, empty, failing]) {
+    const [, failures, errors] = junit(e).counts.split(" ");
+    assert.equal(failures !== "0", e.verdict === "violation", e.verdict);
+    assert.equal(errors !== "0", e.verdict === "incomplete", e.verdict);
   }
 });

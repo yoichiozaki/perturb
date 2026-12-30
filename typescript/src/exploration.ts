@@ -13,7 +13,9 @@
  */
 
 import {
+  environment,
   killed,
+  registrations,
   runArms,
   type Evaluator,
   type Facts,
@@ -25,28 +27,31 @@ import {
 } from "./engine.js";
 import {
   Fault,
+  MAX_KINDS,
   V3,
   ValidationError,
+  checkManifest,
   integer,
   isObject,
+  label,
   pythonJson,
   type Capability,
   type Experiment,
   type JsonObject,
+  type Registered,
 } from "./model.js";
 
 export const MAX_DEPTH = 16;
 export const MAX_BUDGET = 10000;
-const MAX_KINDS = 64;
 /**
  * The most a reader reads of a record (RECORD_LIMIT). A v3alpha1 search stops
  * before a candidate would take its compact explore.json past it (#62); only
  * tests lower it.
  */
 export const SEARCH_LIMIT = { bytes: 96 * 1024 * 1024 };
-// Room for the digits of the boundary's thirteen counts, which the size a
+// Room for the digits of the boundary's fourteen counts, which the size a
 // search tracks takes as zeros.
-const DIGITS = 13 * 9;
+const DIGITS = 14 * 9;
 // Signals every boundary can raise; the definition's own effects follow them.
 const SIGNALS: readonly string[] = ["fail", "timeout", "response_loss"];
 /** A search enumerates fault schedules and judges each by its arms; it does not sample a failure rate (ADR 0027). */
@@ -192,12 +197,16 @@ export class Extension {
  * budget, a stop or the size of the record ended the search: the next
  * candidate would have taken explore.json past what a reader reads.
  * incompatible counts placements where the effect
- * cannot act and varied the calls only some arms made. kinds, baseline,
- * extended and calls are what a reader needs to replay the search.
+ * cannot act, varied the calls only some arms made and combined the fault sets
+ * that would add a fault on an operation of alone to others; none is
+ * eligible. A fault on an operation of alone is tried only by itself, and a
+ * candidate that holds one is never extended (#72). baseline, extended and
+ * calls are what a reader needs to replay the search, with the exploration's
+ * registrations. The offers of calls are declarations of the host; the rest
+ * of each call is shown by the arms that made it.
  */
 export class Boundary {
   constructor(
-    readonly kinds: readonly string[],
     readonly baseline: readonly Trial[],
     readonly extended: readonly Extension[],
     readonly calls: readonly SearchedCall[],
@@ -214,6 +223,8 @@ export class Boundary {
     readonly budget: number,
     readonly stopped: number,
     readonly size = 0,
+    readonly alone: readonly string[] = [],
+    readonly combined = 0,
   ) {}
 }
 
@@ -226,7 +237,9 @@ export class Boundary {
  * perturb.dev/v3alpha1 and null in v1. baseline holds the rows of the
  * definition's control arms, the only arms of the definition that a search
  * runs, with their errors, in memory only; a v3alpha1 record keeps them in
- * boundary, and a search read from a file has none.
+ * boundary, and a search read from a file has none. A perturb.dev/v3alpha1
+ * search also states what the host registered (ADR 0052) and its manifest,
+ * the provenance a run records.
  */
 export class Exploration {
   constructor(
@@ -240,6 +253,8 @@ export class Exploration {
     readonly varied: readonly VariedCall[] = [],
     readonly boundary: Boundary | null = null,
     readonly baseline: readonly Trial[] = [],
+    readonly registered: Registered | null = null,
+    readonly manifest: Readonly<Record<string, string>> = {},
   ) {}
 
   /**
@@ -284,6 +299,11 @@ export class Exploration {
     };
     if (this.boundary !== null) doc["boundary"] = boundaryDocument(this.boundary, facts);
     doc["design"] = orderedDefinition(this.design.withHypothesis("redacted").definition());
+    if (v3) {
+      if (this.registered === null) throw new ValidationError(`A ${V3} exploration states what the host registered`);
+      doc["registered"] = this.registered.document();
+      doc["manifest"] = { ...this.manifest };
+    }
     return doc;
   }
 }
@@ -310,10 +330,10 @@ function sizeOf(part: unknown): number {
 
 function boundaryDocument(b: Boundary, facts: boolean): JsonObject {
   return {
-    kinds: [...b.kinds],
     baseline: b.baseline.map((row) => rowDocument(row, true, facts)),
     extended: b.extended.map((x) => extensionDocument(x, facts)),
     calls: b.calls.map((c) => c.document()),
+    alone: [...b.alone],
     eligible: b.eligible,
     attempted: b.attempted,
     passed: b.passed,
@@ -325,6 +345,7 @@ function boundaryDocument(b: Boundary, facts: boolean): JsonObject {
       incompatible: b.incompatible,
       superset: b.superset,
       varied: b.varied,
+      alone: b.combined,
       budget: b.budget,
       stopped: b.stopped,
       size: b.size,
@@ -666,8 +687,10 @@ export function sameFaults(a: readonly Fault[], b: readonly Fault[]): boolean {
  * The order a search proposes fault sets in and what it counts. Frontiers are
  * (prefix, sites) pairs, first in first out; each proposes its prefix plus one
  * effect at one site, site by site. A proposal already run is skipped, as is a
- * superset of a finding. Both explore and the reader of its document drive
- * this, so they cannot disagree about the boundary.
+ * superset of a finding. A fault on an operation of alone goes only on the
+ * empty prefix; added to another it is counted, not proposed. Both explore and
+ * the reader of its document drive this, so they cannot disagree about the
+ * boundary.
  */
 export class Search {
   private readonly frontiers: [readonly Fault[], readonly Site[]][] = [];
@@ -677,8 +700,12 @@ export class Search {
   private readonly fitting = new Set<string>();
   private readonly unfit = new Set<string>();
   private readonly supersets = new Set<string>();
+  private readonly combinations = new Set<string>();
 
-  constructor(private readonly effects: readonly Effect[]) {
+  constructor(
+    private readonly effects: readonly Effect[],
+    private readonly alone: ReadonlySet<string> = new Set(),
+  ) {
     this.proposals = this.propose();
   }
 
@@ -708,8 +735,9 @@ export class Search {
               e.value,
             ),
           ];
-          if (e.fits(site)) yield proposal;
-          else this.unfit.add(setKey(proposal));
+          if (!e.fits(site)) this.unfit.add(setKey(proposal));
+          else if (prefix.length > 0 && this.alone.has(site.operation)) this.combinations.add(setKey(proposal));
+          else yield proposal;
         }
       }
     }
@@ -755,6 +783,10 @@ export class Search {
   get incompatible(): number {
     return [...this.unfit].filter((key) => !this.fitting.has(key)).length;
   }
+
+  get combined(): number {
+    return this.combinations.size;
+  }
 }
 
 function bounded(name: string, value: unknown, maximum: number): number {
@@ -767,7 +799,6 @@ function bounded(name: string, value: unknown, maximum: number): number {
 }
 
 export function boundaryOf(
-  kinds: readonly string[],
   baseline: readonly Trial[],
   extended: readonly Extension[],
   calls: readonly SearchedCall[],
@@ -777,10 +808,10 @@ export function boundaryOf(
   budget: number,
   stopped: number,
   size = 0,
+  alone: readonly string[] = [],
 ): Boundary {
   const count = (verdict: CandidateVerdict): number => candidates.filter((c) => c.verdict === verdict).length;
   return new Boundary(
-    kinds,
     baseline,
     extended,
     calls,
@@ -797,6 +828,8 @@ export function boundaryOf(
     budget,
     stopped,
     size,
+    alone,
+    search.combined,
   );
 }
 
@@ -812,6 +845,14 @@ export interface ExploreOptions {
   readonly stop?: () => boolean;
   readonly evaluators?: ReadonlyMap<string, Evaluator> | Readonly<Record<string, Evaluator>>;
   readonly interventions?: ReadonlyMap<string, Intervention> | Readonly<Record<string, Intervention>>;
+  /** Provenance labels a perturb.dev/v3alpha1 search records, with the rules of a run's manifest. */
+  readonly manifest?: Readonly<Record<string, string>>;
+  /**
+   * Registered operations, such as a model an adapter observes, whose faults
+   * are tried only by themselves: no candidate adds one to another fault and
+   * none that holds one is extended (perturb.dev/v3alpha1 searches).
+   */
+  readonly alone?: readonly string[];
   /** Cancels the search: the current arm stops and explore rejects with the signal's reason. */
   readonly signal?: AbortSignal;
 }
@@ -834,9 +875,21 @@ function keys(value: unknown): string[] {
  * supersets of a violation are skipped. A perturb.dev/v3alpha1 search also
  * ends before it records a candidate that would take its compact explore.json
  * past RECORD_LIMIT, which a reader reads at most; that candidate and the sets
- * after it are omitted by size.
+ * after it are omitted by size. Its record states the registered operations
+ * and kinds and the manifest, with the rules of a run's. A fault on an
+ * operation of alone, such as a model an adapter observes, is tried only by
+ * itself, so one search tries the model's faults alone and combines the
+ * tools'.
  */
 export async function explore(plan: Experiment, scenario: Scenario, options: ExploreOptions): Promise<Exploration> {
+  const provenance = { ...environment(), ...checkManifest(options.manifest ?? {}) };
+  if (Object.keys(options.manifest ?? {}).length > 0 && plan.apiVersion !== V3) {
+    throw new ValidationError(`Only a ${V3} exploration records a manifest`);
+  }
+  const lone = [...new Set((options.alone ?? []).map(label))].sort(ordinal);
+  if (lone.length > 0 && plan.apiVersion !== V3) {
+    throw new ValidationError(`Only a ${V3} exploration records the operations it tries alone`);
+  }
   const depth = bounded("depth", options.depth ?? 2, MAX_DEPTH);
   const budget = bounded("budget", options.budget ?? 256, MAX_BUDGET);
   if (plan.sampling === "independent") throw new ValidationError(SAMPLED);
@@ -850,6 +903,9 @@ export async function explore(plan: Experiment, scenario: Scenario, options: Exp
     options.operations instanceof Map
       ? options.operations
       : new Map(Object.entries(isObject(options.operations) ? options.operations : {}));
+  const unknown = lone.find((name) => !operations.has(name));
+  if (unknown !== undefined) throw new ValidationError(`Operation '${unknown}' is tried alone but not registered`);
+  const single: ReadonlySet<string> = new Set(lone);
   const settings: RunOptions = {
     target: options.target,
     operations: options.operations,
@@ -878,7 +934,15 @@ export async function explore(plan: Experiment, scenario: Scenario, options: Exp
       ? "passed"
       : "incomplete";
   const kinds = keys(options.interventions).sort(ordinal);
-  const search = new Search(effects(plan, kinds));
+  const stated = v3
+    ? registrations(
+        operations,
+        options.interventions instanceof Map
+          ? options.interventions
+          : new Map(Object.entries(isObject(options.interventions) ? options.interventions : {})),
+      )
+    : null;
+  const search = new Search(effects(plan, kinds), single);
   const varied: VariedCall[] = [];
   const calls: SearchedCall[] = [];
   const extended: Extension[] = [];
@@ -909,8 +973,21 @@ export async function explore(plan: Experiment, scenario: Scenario, options: Exp
   // past what a reader reads (#62).
   let used = 0;
   if (v3) {
-    const empty = boundaryOf(kinds, baseline, [], [], [], new Search([]), 0, 0, 0);
-    const skeleton = new Exploration(plan, variant, depth, budget, control, [], false, [], empty);
+    const empty = boundaryOf(baseline, [], [], [], new Search([]), 0, 0, 0, 0, lone);
+    const skeleton = new Exploration(
+      plan,
+      variant,
+      depth,
+      budget,
+      control,
+      [],
+      false,
+      [],
+      empty,
+      [],
+      stated,
+      provenance,
+    );
     used = sizeOf(skeleton.document()) - 1 + DIGITS;
   }
   if (complete) {
@@ -947,7 +1024,7 @@ export async function explore(plan: Experiment, scenario: Scenario, options: Exp
       v3 ? exposedCount(rows, faults.length) : 0,
     );
     const number = candidates.length + 1;
-    const grows = verdict === "passed" && faults.length < depth;
+    const grows = verdict === "passed" && faults.length < depth && !faults.some((f) => single.has(f.operation));
     const [every, found, others] = grows
       ? frontier(
           number,
@@ -987,7 +1064,6 @@ export async function explore(plan: Experiment, scenario: Scenario, options: Exp
   const over = candidates.length >= budget;
   const boundary = v3
     ? boundaryOf(
-        kinds,
         baseline,
         extended,
         calls,
@@ -997,7 +1073,21 @@ export async function explore(plan: Experiment, scenario: Scenario, options: Exp
         over ? pending : 0,
         over || sized ? 0 : pending,
         sized ? pending : 0,
+        lone,
       )
     : null;
-  return new Exploration(plan, variant, depth, budget, control, candidates, complete, varied, boundary, baseline);
+  return new Exploration(
+    plan,
+    variant,
+    depth,
+    budget,
+    control,
+    candidates,
+    complete,
+    varied,
+    boundary,
+    baseline,
+    stated,
+    v3 ? provenance : {},
+  );
 }

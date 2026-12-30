@@ -654,9 +654,11 @@ public sealed class Trial
     /// </summary>
     internal Exception? Cause { get; set; }
 
-    // Latch a defect, so the arm fails closed even if a framework swallows the exception.
-    internal Exception Fail(Exception error)
+    // Latch a defect, so the arm fails closed even if a framework swallows the exception. An exception the host raised
+    // is not authored: a summary names its type and not its message (ADR 0050).
+    internal Exception Fail(Exception error, bool authored = true)
     {
+        if (authored) Authored.By(error);
         lock (events) failure ??= error;
         return error;
     }
@@ -671,7 +673,7 @@ public sealed class Trial
 
     private InjectedFault Signal(string kind)
     {
-        var signal = new InjectedFault(kind);
+        var signal = Authored.By(new InjectedFault(kind));
         lock (signals) signals.Add(signal);
         return signal;
     }
@@ -830,7 +832,7 @@ public sealed class Trial
                                 }
                                 catch (Exception error)
                                 {
-                                    Fail(error);
+                                    Fail(error, authored: false);
                                     throw;
                                 }
                             case "timeout" or "fail":
@@ -852,7 +854,7 @@ public sealed class Trial
                                 catch (OperationCanceledException) when (effective.IsCancellationRequested) { throw; }
                                 catch (Exception error)
                                 {
-                                    Fail(error);
+                                    Fail(error, authored: false);
                                     throw;
                                 }
                                 if (effect == FaultEffect.Fail)

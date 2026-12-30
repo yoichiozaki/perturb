@@ -49,12 +49,12 @@ public sealed class Port
 
     /// <summary>
     /// Latch an adapter or host defect and return <paramref name="error"/> to throw: the arm ends as Infrastructure
-    /// Error even if a framework swallows it.
+    /// Error even if a framework swallows it. A summary names its type and not its message, which can hold a payload.
     /// </summary>
     public Exception Defect(Exception error)
     {
         ArgumentNullException.ThrowIfNull(error);
-        return trial.Fail(error);
+        return trial.Fail(error, authored: false);
     }
 
     /// <summary><see cref="Trial.Expose"/>: what a continued effect did.</summary>

@@ -7,7 +7,6 @@ invocation of the operation.
 
 from __future__ import annotations
 
-import importlib
 import json
 from collections.abc import Callable, Mapping
 from contextvars import ContextVar
@@ -19,13 +18,22 @@ from typing import (
     Literal,
     NamedTuple,
     Protocol,
-    TypeVar,
     cast,
 )
 
 from ..engine import FaultContext, Injected, Intervention, Port, Session, phased
 from ..evidence import Fact, Tape
 from ..model import decode, integer, label
+from ._wire import (
+    _DEPTH,
+    _DIGITS,
+    Req,
+    RequestT,
+    Resp,
+    ResponseT,
+    _constant,
+    _library,
+)
 
 if TYPE_CHECKING:
     from ..harness import Wiring
@@ -204,12 +212,6 @@ _PROMPT_FILTERED: Mapping[str, object] = {
         "innererror": {"code": "ResponsibleAIPolicyViolation"},
     }
 }
-
-
-RequestT = TypeVar("RequestT", contravariant=True)
-ResponseT = TypeVar("ResponseT", covariant=True)
-Req = TypeVar("Req")
-Resp = TypeVar("Resp")
 
 
 class AsyncTransport(Protocol[RequestT, ResponseT]):
@@ -514,12 +516,6 @@ def wire_model(
         agent=wiring.agent,
         error_note="provider_error",
     )
-
-
-def _library(request: object) -> Any:
-    # The request type belongs to the client library (httpx or httpx2), even
-    # when the inner transport is a wrapper defined elsewhere.
-    return importlib.import_module(type(request).__module__.partition(".")[0])
 
 
 # What the rewriting kinds make of a model response. truncate: the real one as if
@@ -895,24 +891,15 @@ def _proposals(document: dict[str, Any], api: str) -> list[dict[str, Any]]:
 
 
 # A proposal fixture is read as .NET reads it and written back as both SDKs
-# write it: each JSON object it holds has unique member names, nests at most this
-# deep, and has no NaN or Infinity, every string and name Unicode text, and every
-# number one that Python reads exactly or finitely.
-_DEPTH = 64
-
-# CPython reads no integer of more than this many digits by default.
-_DIGITS = 4300
-
-
+# write it: each JSON object it holds has unique member names, nests at most
+# _DEPTH deep, and has no NaN or Infinity, every string and name Unicode text,
+# and every number one that Python reads exactly or finitely (at most _DIGITS
+# digits for an integer).
 def _pairs(pairs: list[tuple[str, object]]) -> dict[str, object]:
     found = dict(pairs)
     if len(found) != len(pairs):
         raise ValueError("Expected unique member names")
     return found
-
-
-def _constant(name: str) -> object:
-    raise ValueError(f"{name} is not JSON")
 
 
 def _integer(text: str) -> int:

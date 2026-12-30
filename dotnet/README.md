@@ -35,13 +35,15 @@ failure; with `--before`, it also compares two pools. Its default output directo
 `timeout` and `response_loss` on every call the agent makes, and the definition's other
 faults on every call of their operation, alone and up to `--depth` at a time (default 2,
 at most `--budget` runs, default 256). It writes `explore.json`, `explore.html` (a
-standalone report with a fault map and the traces of every candidate) and, for each minimal
+standalone report with a fault map and the traces of every candidate), a JUnit `junit.xml`
+with a failed testcase per finding and, for each minimal
 fault set that breaks a check, `finding-N.json`, a definition that reproduces it; it
 exits 1 when it finds one and 3 when the budget ends the search first. Its default output
 directory is `perturb-explore`.
 
 Runs follow the `perturb.dev/v1` contract. Each arm is aborted with the issue `deadline`
-when it exceeds `deadline_ms` (default 300000). Repeat `--manifest KEY=VALUE` to record
+when it exceeds `deadline_ms` (default 300000). Repeat `--manifest KEY=VALUE` on `run`, or on
+`explore` of a `perturb.dev/v3alpha1` definition, to record
 up to 32 host labels, such as a build or model revision, next to the automatic
 `perturb.*` entries. The manifest is provenance, not evidence: it never affects
 run equality or two-run comparisons, while `pool` requires identical host manifest entries

@@ -42,7 +42,7 @@ asyncio.run(main())
 
 `Experiment(name, target, hypothesis, faults, checks, trials=1, seed=0, max_calls=64, deadline_ms=300000)` builds a plan in code from frozen `Fault` and `Check` records; pass tuples. `definition()` returns the JSON form, and `validate(target, operations)` checks a plan without running it.
 
-`assert_passed()` lists every arm that did not pass, with its issues. For an Infrastructure Error or an unhandled fault, it also names the exception, which each row keeps in memory as `Trial.error`; an attached agent's row also keeps the exception its request handler raised. Records never contain it, because exception text can contain customer data. An exploration keeps the rows of the definition's control arms, the only arms of the definition it runs, in memory as `Exploration.baseline` (`Baseline` in C#, `baseline` in TypeScript), with their errors; an exploration read from a file has none. `perturb.reporting.read_record(path)` loads and verifies a `run.json`, and `exit_code(run)` returns the CLI's exit code for a run or an exploration.
+`assert_passed()` lists every arm that did not pass, with its issues. For an Infrastructure Error or an unhandled fault, it also names the exception, which each row keeps in memory as `Trial.error`; an attached agent's row also keeps the exception its request handler raised. It prints the message only of an exception that Perturb's core wrote (an injected fault, a metric it refused, a defect it found); an exception that your scenario, a fault handler, a replacement or `Port.defect` raised appears as `ConnectionError (message not shown; read the row's error)`, because a test log or a CI system keeps what a summary prints, and exception text can contain customer data ([ADR 0050](../adr/0050-what-a-record-and-a-summary-keep.md)). Records never contain it. An exploration keeps the rows of the definition's control arms, the only arms of the definition it runs, in memory as `Exploration.baseline` (`Baseline` in C#, `baseline` in TypeScript), with their errors; an exploration read from a file has none. `perturb.reporting.read_record(path)` loads and verifies a `run.json`, and `exit_code(run)` returns the CLI's exit code for a run or an exploration.
 
 ### Write a scenario
 
@@ -90,7 +90,7 @@ An exception that escapes the scenario also ends the arm as Infrastructure Error
 
 ### pytest
 
-Installing the wheel registers a `perturb_report` fixture and a `--perturb-out DIR` option. `perturb_report(result)` writes the record and HTML report into a numbered folder under one named after the test, `<folder>/1` for the first call, `<folder>/2` for the second and so on, so a test that reports twice keeps both, and attaches each report path to the test's JUnit XML entry.
+Installing the wheel registers a `perturb_report` fixture and a `--perturb-out DIR` option. `perturb_report(result)` writes the record and HTML report into a numbered folder under one named after the test, `<folder>/1` for the first call, `<folder>/2` for the second and so on, so a test that reports twice keeps both, and attaches each report path to the test's JUnit XML entry. The folder's name is the test's id without its parameters, which can hold test data, followed by `-` and the first 8 hex digits of the SHA-256 digest of the whole id, so each parametrized case keeps its own folder.
 
 ## C#
 
@@ -115,6 +115,18 @@ result.AssertPassed();           // throws unless every arm passed
 ```
 
 `new Runner(registry, faults, evaluators, stop)` holds the registered targets, custom fault handlers, named `Evaluator` delegates and a kill-switch callback. Register every target before sharing a runner. `RunAsync` has the same control and treatment semantics as Python. Cancelling your token cancels the arm and its children and then throws `OperationCanceledException`; any other `OperationCanceledException` that escapes the scenario ends the arm as Infrastructure Error. `Experiment.Create(...)` builds a plan in code. `Statistics.Compute(run)` and `Comparison.Compute(before, after)` produce the same JSON as the Python reporting module, `Run.Parse(bytes)` loads and verifies a record, and `run.ExitCode` gives the CLI's exit code.
+
+For `v3alpha1`, `Experiment.Create` also accepts `sampling`, `tolerance`, `confidence`, `facts` (a list of `Declaration`), `domains` (a dictionary of operation lists) and `profile` (a `ProfileCase`). For example:
+
+```csharp
+var plan = Experiment.Create("outage", "outage", "The host recovers.",
+    [new Fault("model", "fail", After: "refunded")],
+    [new Check("max", "refunds", 1)],
+    trials: 59, apiVersion: Experiment.V3, sampling: "independent", tolerance: 500);
+// plan.Confidence is 9500.
+```
+
+The factory uses the same validation and canonical defaults as `Experiment.Parse`; omitted options remain absent, while explicitly empty `facts` or `domains` are refused.
 
 `AssertPassed()` throws `InvalidOperationException` with one line per arm that did not pass, naming the exception behind an Infrastructure Error. Each `Result` keeps that exception in memory as `Error`; records never contain it.
 
@@ -221,9 +233,24 @@ The CLIs stop cooperatively on the first Ctrl+C, or when the path given by `--st
 
 A run records what produced it. The SDK writes `perturb.sdk`, `perturb.version`, `perturb.runtime` and `perturb.os`. The host may add up to 32 entries: labels outside the `perturb.` prefix, with values of 1 to 128 printable ASCII characters. Record the model deployment, the API, retry settings and framework versions. `fingerprint(text)` in Python and `Experiment.Fingerprint(text)` in C# return `sha256:` plus 16 hex digits, so you can identify a prompt or tool list without storing it.
 
-The manifest is stored verbatim. The SDKs refuse keys such as `api_key`, `token` or `password`, and values that look like credentials, such as `sk-…`, a JWT or `AccountKey=`; the [contract](../../spec/contract.md) lists the patterns. Never put endpoints with credentials or customer data in it either.
+The manifest is stored verbatim. The SDKs refuse keys such as `api_key`, `token` or `password`, and values that look like credentials, such as `sk-…`, a JWT, `AccountKey=`, a Google, Hugging Face, Stripe, GitLab or npm token, a URL with a password, and 32 bare hex digits under a key such as `endpoint` or `deployment`; the [contract](../../spec/contract.md) lists the patterns, and `conformance/manifest.json` holds the values each runtime must refuse and accept. No pattern recognizes every secret or any customer data, so never put either in it.
 
-The manifest is excluded from record equality, so a Python and a C# run of the same experiment compare equal when their evidence matches.
+The manifest is excluded from record equality, so a Python and a C# run of the same experiment compare equal when their evidence matches. A `perturb.dev/v3alpha1` exploration records a manifest too ([Explore faults](explore.md#what-a-search-covered)).
+
+A `perturb.dev/v3alpha1` run also records what you registered, after its design: `registered` lists each operation with its capability and each custom kind with the phase its handler declares ([ADR 0052](../adr/0052-what-a-record-registered.md)). Register at most 256 operations and 64 custom kinds for such a definition. A reader refuses a record whose events call an operation that was not registered, or commit one that was not registered as a write. Registrations do not change record equality; `compare` names what they added or removed, and `pool` refuses records whose registrations differ.
+
+## Goals: checks that judge only controls
+
+A `perturb.dev/v3alpha1` `min` or `max` check can state `"arm": "control"`. It is a goal: every control must satisfy it, so an agent that does nothing fails, and no treatment is judged by it, so an agent that stops safely under a fault is not reported ([ADR 0053](../adr/0053-checks-that-judge-only-controls.md)):
+
+```json
+"checks": [
+  {"kind": "max", "metric": "refunds", "limit": 1},
+  {"kind": "min", "metric": "refunds", "limit": 1, "arm": "control"}
+]
+```
+
+With every refund call failing, the built-in refund agents give up with no refund. With the second check as a goal both variants pass; as a check of every arm both report a violation that is not one. Readers recompute goals like any check. `arm` takes only `control`, only on `min` and `max`, and a `v1` definition that states it is refused. `Check("min", "refunds", 1, arm="control")` in Python, `new Check("min", "refunds", 1) { Arm = "control" }` in C# and `new Check("min", "refunds", 1, null, null, null, null, null, null, null, null, { arm: "control" })` in TypeScript build one in code.
 
 ## Compare two observations
 

@@ -30,6 +30,7 @@ interface Page {
   eventLabel(event: Json): string;
   moment(event: Json): string;
   runnable(c: Json): boolean;
+  boundaryText(b: Json): string;
 }
 
 /** The page's functions over one explore.json, as a browser would run them; what they return is copied out of the
@@ -38,7 +39,7 @@ function page(document: Json): Page {
   assert.ok(script, "explore.html has a script that ends before document.title");
   const text = pythonJson(document, "compact");
   const functions = runInNewContext(
-    `"use strict";\n${script}\n({describe, decided, explain, searched, eventLabel, moment, runnable});`,
+    `"use strict";\n${script}\n({describe, decided, explain, searched, eventLabel, moment, runnable, boundaryText});`,
     { document: { getElementById: (id: string) => (id === "perturb-data" ? { textContent: text } : {}) } },
   ) as Record<string, (...args: unknown[]) => unknown>;
   return Object.fromEntries(
@@ -49,10 +50,10 @@ function page(document: Json): Page {
   ) as unknown as Page;
 }
 
-async function search(path: string, variant: string): Promise<Document> {
+async function search(path: string, variant: string, depth = 1, alone: string[] = []): Promise<Document> {
   const plan = Experiment.load(join(ROOT, path));
   const [scenario, operations] = builtin(plan.target, variant);
-  const found = await explore(plan, scenario, { target: plan.target, operations, variant, depth: 1 });
+  const found = await explore(plan, scenario, { target: plan.target, operations, variant, depth, alone });
   return JSON.parse(pythonJson(found.document(), "compact")) as Document;
 }
 
@@ -167,4 +168,22 @@ test("a decision is cited only for the check it decides", async () => {
   assert.deepEqual([row.issues, (row["decisions"] as Json[]).length], [["check-1"], 1]);
   assert.equal(view.explain("check-1", c, row.metrics, row), "Violation: check-1 (max lost 0, observed 1)");
   assert.match(view.decided(data.design.checks[1] as Json, 1, row), /^: /);
+});
+
+test("the boundary names the operations tried alone and the sets they left out", async () => {
+  // #72: only a search that tried some faults alone says so.
+  const alone = await search("experiments/stock/hold.json", "fixed", 2, ["stock"]);
+  const text = page(alone).boundaryText(alone["boundary"] as Json);
+  assert.ok(
+    text.endsWith(
+      "Not eligible: 6 placements where the effect cannot act, 0 calls only some trials made, " +
+        "12 sets that would add a fault on stock, tried only by itself, to another.",
+    ),
+    text,
+  );
+  assert.ok(text.startsWith("Ran 22 of 22 eligible fault sets,"), text);
+  const every = await search("experiments/stock/hold.json", "fixed", 2);
+  const plain = page(every).boundaryText(every["boundary"] as Json);
+  assert.ok(plain.endsWith("0 calls only some trials made."), plain);
+  assert.doesNotMatch(plain, /tried only by itself/);
 });

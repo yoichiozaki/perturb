@@ -31,10 +31,12 @@ from .model import (
     VERSION,
     Capability,
     Check,
+    CustomPhase,
     Experiment,
     Fault,
     Outcome,
     Phase,
+    Registered,
     check_manifest,
     integer,
     label,
@@ -58,6 +60,27 @@ Reason = Literal[
 ]
 # Bounds what one arm adds to a record, so the largest record stays readable.
 MAX_METRICS = 256
+# The mark of an exception whose message the core wrote (ADR 0050). Exceptions
+# take no weak references, so the mark is an attribute that holds this object.
+_AUTHORED = object()
+E = TypeVar("E", bound=BaseException)
+
+
+def _authored(error: E) -> E:
+    """Mark ``error`` as one whose message the core wrote: it names labels and
+    limits, never a payload, so a summary may print it."""
+    error._perturb_authored = _AUTHORED  # type: ignore[attr-defined]
+    return error
+
+
+def _cause(error: BaseException) -> str:
+    """An exception as a summary states it: the message only when the core
+    wrote it. Any other message can hold a prompt, a reply or customer data; a
+    test log or JUnit file would keep it, so the row's error holds it in memory."""
+    name = type(error).__name__
+    if getattr(error, "_perturb_authored", None) is _AUTHORED:
+        return f"{name}: {error}"
+    return f"{name} (message not shown; read the row's error)"
 
 
 class Injected(Exception):
@@ -307,6 +330,9 @@ class Run:
     # Provenance differs by SDK and host; two runs with the same evidence are equal.
     manifest: Mapping[str, str] = field(default_factory=dict, compare=False)
     api_version: str = VERSION
+    # What the host registered (ADR 0052), stated by perturb.dev/v3alpha1
+    # records only; a declaration, not evidence.
+    registered: Registered | None = field(default=None, compare=False)
 
     def document(self) -> dict[str, object]:
         facts = bool(self.design.facts) or self.design.profile is not None
@@ -333,6 +359,10 @@ class Run:
             "results": [row(r) for r in self.results],
             "design": self.design.definition(self.api_version),
         }
+        if self.api_version == V3:
+            if self.registered is None:
+                raise ValueError(f"A {V3} record states what the host registered")
+            doc["registered"] = self.registered.document()
         if self.api_version != LEGACY:
             doc["verdict"] = self.verdict
             if (assurance := self.assurance) is not None:
@@ -387,7 +417,7 @@ class Run:
             if r.outcome != "Passed":
                 line = f"  trial {r.trial} {r.arm}: {r.outcome} {list(r.issues)}"
                 if r.error is not None:
-                    line += f" caused by {type(r.error).__name__}: {r.error}"
+                    line += f" caused by {_cause(r.error)}"
                 lines.append(line)
         if len(self.results) < 2 * self.design.trials:
             lines.append(
@@ -874,15 +904,18 @@ class Session:
         for child in (*self._children, *self._members):
             child.cancel()
 
-    def _fail(self, error: BaseException) -> BaseException:
+    def _fail(self, error: BaseException, *, authored: bool = True) -> BaseException:
         """Latch a host or adapter defect: the arm ends as Infrastructure Error
-        even if a framework swallows the exception."""
+        even if a framework swallows the exception. ``authored`` is false for an
+        exception the host raised, whose message a summary must not print."""
+        if authored:
+            _authored(error)
         if self._failure is None:
             self._failure = error
         return error
 
     def _signal(self, kind: str) -> Injected:
-        signal = Injected(kind)
+        signal = _authored(Injected(kind))
         self._signals.append(signal)
         return signal
 
@@ -1308,17 +1341,19 @@ class Session:
                         try:
                             effect = await self._interventions[f.kind](context)
                         except Exception as exc:
-                            self._fail(exc)
+                            self._fail(exc, authored=False)
                             raise
                         if effect == "fail":
                             self._exposed(injection, "applied")
                             await self._defer(member, held, deferrals)
                             raise self._signal(f.kind)
                         if effect != "continue":
+                            # The message never quotes what the handler
+                            # returned, which can be a payload.
                             raise self._fail(
                                 ValueError(
                                     f"The handler for {f.kind!r} must return "
-                                    f"'continue' or 'fail', not {effect!r}"
+                                    "'continue' or 'fail'"
                                 )
                             )
                         if self._schedule.at_commit:
@@ -1338,7 +1373,7 @@ class Session:
                         try:
                             return replacement(f.value)
                         except Exception as exc:
-                            self._fail(exc)
+                            self._fail(exc, authored=False)
                             raise
                     else:
                         owed = True
@@ -1517,8 +1552,9 @@ class Port:
 
     def defect(self, error: BaseException) -> BaseException:
         """Latch an adapter or host defect and return ``error`` to raise: the
-        arm ends as Infrastructure Error even if a framework swallows it."""
-        return self._session._fail(error)
+        arm ends as Infrastructure Error even if a framework swallows it. A
+        summary names its type and not its message, which can hold a payload."""
+        return self._session._fail(error, authored=False)
 
     def expose(self, attempt: int, rule: int, applied: bool) -> None:
         """``session.expose``: what a continued effect did."""
@@ -1532,6 +1568,10 @@ class Port:
 def _check(
     c: Check, events: tuple[Event, ...], metrics: Mapping[str, int], treatment: bool
 ) -> bool | None:
+    if c.arm == "control" and treatment:
+        # A goal judges the controls only: a treatment neither breaks nor
+        # misses it (ADR 0053).
+        return True
     if c.kind in ("agrees", "changed"):
         if c.metric is None or c.reference is None:
             raise ValueError("Metric relations require a metric and reference")
@@ -1666,6 +1706,35 @@ async def _execute(
     return observed, await session._finish()
 
 
+def registrations(
+    operations: Mapping[str, Capability],
+    interventions: Mapping[str, Intervention] | None = None,
+) -> Registered:
+    """What a perturb.dev/v3alpha1 record states the host registered: each
+    operation's capability and each custom kind's phase (ADR 0052)."""
+    return Registered(
+        dict(sorted(operations.items())),
+        {
+            kind: _custom_phase(handler)
+            for kind, handler in sorted((interventions or {}).items())
+        },
+    )
+
+
+_CUSTOM_PHASES: dict[str, CustomPhase] = {
+    "admit": "admit",
+    "dispatch": "dispatch",
+    "response": "response",
+}
+
+
+def _custom_phase(handler: Intervention) -> CustomPhase:
+    phase = _CUSTOM_PHASES.get(phase_of(handler))
+    if phase is None:
+        raise ValueError("A custom kind acts in admit, dispatch or response")
+    return phase
+
+
 async def run(
     plan: Experiment,
     scenario: Scenario,
@@ -1733,6 +1802,8 @@ async def _run(
     rows: list[Trial] = []
     design = replace(plan, hypothesis="redacted")
 
+    stated = registrations(ops, overrides) if plan.api_version == V3 else None
+
     def finished() -> Run:
         return Run(
             plan.name,
@@ -1742,6 +1813,7 @@ async def _run(
             design,
             provenance,
             plan.api_version,
+            stated,
         )
 
     for number in range(1, plan.trials + 1):
@@ -1782,17 +1854,23 @@ async def _run(
                     except asyncio.CancelledError as cancelled:
                         # The caller's cancellation propagates above; one raised
                         # inside the scenario is an error of the arm (R-OUT-7).
-                        raise RuntimeError(
-                            "The scenario raised a cancellation that no caller "
-                            "requested"
+                        raise _authored(
+                            RuntimeError(
+                                "The scenario raised a cancellation that no caller "
+                                "requested"
+                            )
                         ) from cancelled
-                    if len(observed) > MAX_METRICS:
-                        raise ValueError(
-                            f"A scenario returns at most {MAX_METRICS} metrics"
-                        )
-                    metrics = {
-                        label(k): integer(v, 0, 1000000) for k, v in observed.items()
-                    }
+                    try:
+                        if len(observed) > MAX_METRICS:
+                            raise ValueError(
+                                f"A scenario returns at most {MAX_METRICS} metrics"
+                            )
+                        metrics = {
+                            label(k): integer(v, 0, 1000000)
+                            for k, v in observed.items()
+                        }
+                    except ValueError as refused:
+                        raise _authored(refused) from None
                     reported = tuple(session._observed)
                     # A treatment follows the passing control of its trial.
                     control = rows[-1].facts if treatment else None

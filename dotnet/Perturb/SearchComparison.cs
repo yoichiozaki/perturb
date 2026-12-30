@@ -45,6 +45,16 @@ public sealed record SearchComparison(string Name, string Target, SearchSide Bef
     IReadOnlyList<SearchChange> Unsearched, IReadOnlyList<SearchChange> Fixed, IReadOnlyList<SearchChange> Unresolved,
     IReadOnlyList<LostCall> Lost, IReadOnlyList<string> Reasons)
 {
+    /// <summary>
+    /// What the hosts of the two searches registered differently (ADR 0052). It never decides the verdict: a kind only
+    /// the later search registered makes the findings that use it unsearched.
+    /// </summary>
+    public RegisteredChange Registered { get; init; } = RegisteredChange.None;
+
+    /// <summary>The host's manifest entries that differ between the two searches, in ordinal order; they never decide
+    /// the verdict. The perturb.* entries describe the SDK, not the system, and are never compared.</summary>
+    public IReadOnlyList<ManifestChange> Manifest { get; init; } = [];
+
     /// <summary>0 passed, 1 violation, 3 incomplete, as the command lines exit.</summary>
     public int ExitCode => Verdict switch { "passed" => 0, "violation" => 1, _ => 3 };
 
@@ -60,8 +70,8 @@ public sealed record SearchComparison(string Name, string Target, SearchSide Bef
         var found = before.Candidates.Where(c => c.Verdict == "violation")
             .Select((c, i) => (Number: i + 1, Set: Set(c.Faults), Candidate: c)).ToList();
         var stalledBefore = before.Candidates.Where(c => c.Verdict == "incomplete").Select(c => Set(c.Faults)).ToList();
-        var registered = (before.Boundary?.Kinds ?? []).ToHashSet(StringComparer.Ordinal);
-        var unregistered = (after.Boundary?.Kinds ?? []).Where(k => !registered.Contains(k))
+        var registered = (before.Registered?.Kinds.Keys ?? []).ToHashSet(StringComparer.Ordinal);
+        var unregistered = (after.Registered?.Kinds.Keys ?? []).Where(k => !registered.Contains(k))
             .ToHashSet(StringComparer.Ordinal);
         bool Uncovered(HashSet<string> set, Candidate c) => c.Faults.Count > before.Depth || !before.Complete ||
             c.Faults.Any(f => unregistered.Contains(f.Kind)) || stalledBefore.Any(part => part.IsSubsetOf(set));
@@ -138,8 +148,20 @@ public sealed record SearchComparison(string Name, string Target, SearchSide Bef
             : reasons.Count > 0 ? "incomplete" : "passed";
         return new(after.Design.Name, after.Design.Target, Side(before), Side(after), verdict, fresh.AsReadOnly(),
             persisting.AsReadOnly(), masked.AsReadOnly(), unsearched.AsReadOnly(), repaired.AsReadOnly(),
-            unresolved.AsReadOnly(), lost.AsReadOnly(), reasons.AsReadOnly());
+            unresolved.AsReadOnly(), lost.AsReadOnly(), reasons.AsReadOnly())
+        {
+            Registered = Perturb.Registered.Change(Stated(before), Stated(after)),
+            // The perturb.* entries describe the SDK, not the system under test.
+            Manifest = [.. before.Manifest.Keys.Union(after.Manifest.Keys, StringComparer.Ordinal)
+                .Where(k => !k.StartsWith("perturb.", StringComparison.Ordinal))
+                .Order(StringComparer.Ordinal)
+                .Where(k => before.Manifest.GetValueOrDefault(k) != after.Manifest.GetValueOrDefault(k))
+                .Select(k => new ManifestChange(k, before.Manifest.GetValueOrDefault(k), after.Manifest.GetValueOrDefault(k)))],
+        };
     }
+
+    private static Registered Stated(Exploration e) => e.Registered
+        ?? new(new Dictionary<string, OperationKind>(), new Dictionary<string, FaultPhase>());
 
     private static SearchSide Side(Exploration e) => new(e.Variant, e.Depth, e.Budget, e.Control, e.Complete,
         e.Verdict, e.Candidates.Count, e.Candidates.Count(c => c.Verdict == "violation"));
@@ -230,6 +252,17 @@ public sealed record SearchComparison(string Name, string Target, SearchSide Bef
             w.WriteStartArray("reasons");
             foreach (var reason in Reasons) w.WriteStringValue(reason);
             w.WriteEndArray();
+            Registered.Write(w);
+            w.WriteStartArray("manifest");
+            foreach (var m in Manifest)
+            {
+                w.WriteStartObject();
+                w.WriteString("entry", m.Entry);
+                w.WriteString("before", m.Before);
+                w.WriteString("after", m.After);
+                w.WriteEndObject();
+            }
+            w.WriteEndArray();
             w.WriteEndObject();
         }
         return Encoding.UTF8.GetString(buffer.ToArray());
@@ -274,6 +307,8 @@ public sealed record SearchComparison(string Name, string Target, SearchSide Bef
         lines.AddRange(Lost.Select(call =>
             $"  lost: {Place(call)} (made in only {Plural(call.Trials, "later trial", "later trials")})"));
         lines.AddRange(Reasons.Select(reason => $"  {reason}"));
+        lines.AddRange(Registered.Lines());
+        lines.AddRange(Manifest.Select(m => $"  manifest {m.Entry}: {m.Before ?? "(none)"} to {m.After ?? "(none)"}"));
         return lines.AsReadOnly();
     }
 
@@ -312,13 +347,57 @@ public sealed record SearchComparison(string Name, string Target, SearchSide Bef
         cases.AddRange(Lost.Select(call => (Place(call),
             ((string, string, string)?)("error", "lost",
                 $"made in only {Plural(call.Trials, "later trial", "later trials")}"))));
+        return Suite(Name, Target, cases);
+    }
+
+    /// <summary>
+    /// Why one search cannot vouch for what it did not find: the reasons <see cref="Compute"/> states for a later
+    /// search, and the size of explore.json where the command lines name it.
+    /// </summary>
+    internal static List<string> ExplorationReasons(Exploration e)
+    {
+        if (e.Control != "passed") return [$"the control is {e.Control}: the control must pass to explore"];
+        var reasons = new List<string>();
+        if (e.Candidates.Count == 0) reasons.Add("the search ran no candidate");
+        else if (e.Candidates.All(c => c.Verdict == "ineffective")) reasons.Add("every candidate changed nothing");
+        if (!e.Complete)
+            reasons.Add(e.Boundary is { Size: > 0 } ? "the size of explore.json ended the search"
+                : "the budget or a stop ended the search");
+        int stalled = e.Candidates.Count(c => c.Verdict == "incomplete");
+        if (stalled > 0) reasons.Add($"{stalled} candidate{(stalled != 1 ? "s" : "")} did not finish with evidence");
+        return reasons;
+    }
+
+    /// <summary>
+    /// An exploration's <c>junit.xml</c> (#72): one testcase for the search and one failing testcase per finding. The
+    /// search fails when the control violated a check and is an error when it cannot vouch for what it did not find, so
+    /// the report fails exactly when the command lines exit 1 and holds an error whenever they exit 3.
+    /// </summary>
+    internal static string ExplorationJUnit(Exploration e)
+    {
+        var reasons = ExplorationReasons(e);
+        string text = string.Join("; ", reasons);
+        var cases = new List<(string Name, (string Tag, string Message, string Text)? Outcome)>
+        {
+            ("search", e.Control == "violation" ? ("failure", "violation", text)
+                : reasons.Count > 0 ? ("error", "incomplete", text) : null)
+        };
+        cases.AddRange(e.Candidates.Where(c => c.Verdict == "violation").Select((c, i) => (Trigger(c.Faults),
+            ((string, string, string)?)("failure", $"finding-{i + 1}.json", string.Join(' ', c.Issues)))));
+        return Suite(e.Design.Name, e.Design.Target, cases);
+    }
+
+    // A JUnit suite of named testcases, each passed or with its tag, message and text.
+    private static string Suite(string name, string target,
+        List<(string Name, (string Tag, string Message, string Text)? Outcome)> cases)
+    {
         int Count(string tag) => cases.Count(c => c.Outcome?.Tag == tag);
         var xml = new StringBuilder("<?xml version='1.0' encoding='utf-8'?>").Append(Environment.NewLine)
-            .Append($"<testsuite name=\"{Attribute(Name)}\" tests=\"{cases.Count}\" failures=\"{Count("failure")}\" ")
+            .Append($"<testsuite name=\"{Attribute(name)}\" tests=\"{cases.Count}\" failures=\"{Count("failure")}\" ")
             .Append($"errors=\"{Count("error")}\" skipped=\"{Count("skipped")}\">");
-        foreach (var (name, outcome) in cases)
+        foreach (var (caseName, outcome) in cases)
         {
-            xml.Append($"<testcase classname=\"{Attribute(Target)}\" name=\"{Attribute(name)}\"");
+            xml.Append($"<testcase classname=\"{Attribute(target)}\" name=\"{Attribute(caseName)}\"");
             if (outcome is not { } o)
             {
                 xml.Append(" />");

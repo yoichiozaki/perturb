@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <!-- CSP hashes cover the literal contents of the two executable scripts and style, with LF line endings. -->
-<meta http-equiv="Content-Security-Policy" content="default-src 'none'; base-uri 'none'; form-action 'none'; script-src 'sha256-sFb337aMZWuXnQCEek4c/nhZdYHvZafjKHGC+geaiig=' 'sha256-+K49k6NhJF77Ks21C3GLgOTkOaXMXH6g7T+Bi97w+8E='; style-src 'sha256-JRTCeOyHY+VTM351EVfmQNdCvodYOHEmUJ9ZAwpsmoU='">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; base-uri 'none'; form-action 'none'; script-src 'sha256-sFb337aMZWuXnQCEek4c/nhZdYHvZafjKHGC+geaiig=' 'sha256-2l6pcgqzvpA3CBvXAUMvPYCcniFaFpW/5vZr2zgu7eg='; style-src 'sha256-JRTCeOyHY+VTM351EVfmQNdCvodYOHEmUJ9ZAwpsmoU='">
 <title>Exploration report · Perturb</title>
 <!--
 The visual design follows the Fluent 2 design system (https://fluent2.microsoft.design/).
@@ -716,6 +716,18 @@ function searched() {
   return {placed, unplaced};
 }
 
+// What a v3alpha1 search covered and what it left out, by reason.
+function boundaryText(b) {
+  const o = b.omitted;
+  return `Ran ${number.format(b.attempted)} of ${number.format(b.eligible)} eligible fault sets, ` +
+    `of which ${number.format(b.ineffective)} ${b.ineffective === 1 ? "placement" : "placements"} changed nothing; ` +
+    `${number.format(o.superset)} skipped as supersets of a finding, ${number.format(o.budget)} left by the budget, ` +
+    `${number.format(o.stopped)} by a stop${o.size ? `, ${number.format(o.size)} by the size of explore.json` : ""}. Every fault applied in ${number.format(b.exposed)} of the candidates run. ` +
+    `Not eligible: ${number.format(o.incompatible)} placements where the effect cannot act, ` +
+    `${number.format(o.varied)} ${o.varied === 1 ? "call" : "calls"} only some trials made` +
+    (b.alone.length ? `, ${number.format(o.alone)} ${o.alone === 1 ? "set" : "sets"} that would add a fault on ${b.alone.join(" or ")}, tried only by itself, to another.` : ".");
+}
+
 function renderOverview() {
   const search = el("article", null, "card");
   search.append(el("h3", "Search"));
@@ -756,16 +768,7 @@ function renderOverview() {
     for (const text of unplaced) rules.append(el("li", text));
     pairs.splice(1, 0, ["Not searched", rules]);
   }
-  if (data.boundary) {
-    const b = data.boundary;
-    const o = b.omitted;
-    pairs.push(["Boundary", `Ran ${number.format(b.attempted)} of ${number.format(b.eligible)} eligible fault sets, ` +
-      `of which ${number.format(b.ineffective)} ${b.ineffective === 1 ? "placement" : "placements"} changed nothing; ` +
-      `${number.format(o.superset)} skipped as supersets of a finding, ${number.format(o.budget)} left by the budget, ` +
-      `${number.format(o.stopped)} by a stop${o.size ? `, ${number.format(o.size)} by the size of explore.json` : ""}. Every fault applied in ${number.format(b.exposed)} of the candidates run. ` +
-      `Not eligible: ${number.format(o.incompatible)} placements where the effect cannot act, ` +
-      `${number.format(o.varied)} ${o.varied === 1 ? "call" : "calls"} only some trials made.`]);
-  }
+  if (data.boundary) pairs.push(["Boundary", boundaryText(data.boundary)]);
   for (const [term, value] of pairs) {
     const detail = el("dd");
     detail.append(value);

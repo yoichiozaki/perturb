@@ -1,0 +1,556 @@
+{
+  "description": "perturb.dev/v3alpha1 registrations (ADR 0052, #71). Each run executes its definition against the built-in simulation of its target with its variant, and each search explores it with its depth and budget, as in boundary.json. Every record states the registrations given, with its fields in the order keys lists. Renames: each suite renames, one document at a time, the operation of every call, commit and unknown event of every row (a search's baseline, its extended rows and its candidates' evidence, in that order) and of every call a search lists, to the label rename; every renamed document must be refused, and there are as many as renamed says. Agents are not registered: renaming the agent of every event of a run alike is accepted. A case applies its edits as in boundary.json; operations replaces the registered operations with the run's and generated ones (o000, o001, ...) up to that many, in ordinal order. A case is refused unless accepted says otherwise. Each comparison explores its search twice, with the before and after manifests (and the after registrations and environment when given, edited in memory after the search: the environment overwrites perturb.* entries, which describe the SDK, not the system, and are never compared): compare-search gives the verdict, registered change and manifest entries stated, and prints the lines stated after its reasons.",
+  "rename": "lookx",
+  "runs": {
+    "hold": {
+      "definition": "experiments/stock/hold.json",
+      "variant": "broken",
+      "registered": {
+        "operations": {
+          "hold": "write",
+          "release": "write",
+          "stock": "read"
+        },
+        "kinds": {}
+      },
+      "keys": [
+        "apiVersion",
+        "name",
+        "target",
+        "variant",
+        "results",
+        "design",
+        "registered",
+        "verdict",
+        "manifest"
+      ],
+      "renamed": 36
+    },
+    "inflight": {
+      "definition": "experiments/attempts/inflight.json",
+      "variant": "fixed",
+      "registered": {
+        "operations": {
+          "refund": "write",
+          "refund_status": "read"
+        },
+        "kinds": {}
+      },
+      "keys": [
+        "apiVersion",
+        "name",
+        "target",
+        "variant",
+        "results",
+        "design",
+        "registered",
+        "verdict",
+        "manifest"
+      ],
+      "renamed": 24
+    }
+  },
+  "searches": {
+    "hold": {
+      "definition": "experiments/stock/hold.json",
+      "variant": "fixed",
+      "depth": 1,
+      "budget": 256,
+      "registered": {
+        "operations": {
+          "hold": "write",
+          "release": "write",
+          "stock": "read"
+        },
+        "kinds": {}
+      },
+      "keys": [
+        "apiVersion",
+        "name",
+        "target",
+        "variant",
+        "depth",
+        "budget",
+        "control",
+        "complete",
+        "verdict",
+        "candidates",
+        "findings",
+        "varied",
+        "boundary",
+        "design",
+        "registered",
+        "manifest"
+      ],
+      "renamed": 98
+    }
+  },
+  "cases": [
+    {
+      "name": "registrations-missing",
+      "run": "hold",
+      "edits": [
+        {
+          "path": [
+            "registered"
+          ],
+          "remove": true
+        }
+      ]
+    },
+    {
+      "name": "unknown-field",
+      "run": "hold",
+      "edits": [
+        {
+          "path": [
+            "registered",
+            "extra"
+          ],
+          "value": {}
+        }
+      ]
+    },
+    {
+      "name": "no-operations",
+      "run": "hold",
+      "edits": [
+        {
+          "path": [
+            "registered",
+            "operations"
+          ],
+          "value": {}
+        }
+      ]
+    },
+    {
+      "name": "operations-out-of-order",
+      "run": "hold",
+      "edits": [
+        {
+          "path": [
+            "registered",
+            "operations"
+          ],
+          "value": {
+            "stock": "read",
+            "hold": "write",
+            "release": "write"
+          }
+        }
+      ]
+    },
+    {
+      "name": "operation-left-out",
+      "run": "hold",
+      "edits": [
+        {
+          "path": [
+            "registered",
+            "operations",
+            "release"
+          ],
+          "remove": true
+        }
+      ]
+    },
+    {
+      "name": "a-write-registered-as-a-read",
+      "run": "hold",
+      "edits": [
+        {
+          "path": [
+            "registered",
+            "operations",
+            "hold"
+          ],
+          "value": "read"
+        }
+      ]
+    },
+    {
+      "name": "a-write-registered-as-a-call",
+      "run": "hold",
+      "edits": [
+        {
+          "path": [
+            "registered",
+            "operations",
+            "release"
+          ],
+          "value": "call"
+        }
+      ]
+    },
+    {
+      "name": "unknown-capability",
+      "run": "hold",
+      "edits": [
+        {
+          "path": [
+            "registered",
+            "operations",
+            "hold"
+          ],
+          "value": "commit"
+        }
+      ]
+    },
+    {
+      "name": "a-built-in-kind",
+      "run": "hold",
+      "edits": [
+        {
+          "path": [
+            "registered",
+            "kinds"
+          ],
+          "value": {
+            "defer": "admit"
+          }
+        }
+      ]
+    },
+    {
+      "name": "unknown-phase",
+      "run": "hold",
+      "edits": [
+        {
+          "path": [
+            "registered",
+            "kinds"
+          ],
+          "value": {
+            "gate": "acknowledge"
+          }
+        }
+      ]
+    },
+    {
+      "name": "a-kind-that-is-not-a-label",
+      "run": "hold",
+      "edits": [
+        {
+          "path": [
+            "registered",
+            "kinds"
+          ],
+          "value": {
+            "1gate": "admit"
+          }
+        }
+      ]
+    },
+    {
+      "name": "kinds-out-of-order",
+      "run": "hold",
+      "edits": [
+        {
+          "path": [
+            "registered",
+            "kinds"
+          ],
+          "value": {
+            "gate": "admit",
+            "cut": "response"
+          }
+        }
+      ]
+    },
+    {
+      "name": "an-unused-kind",
+      "run": "hold",
+      "edits": [
+        {
+          "path": [
+            "registered",
+            "kinds"
+          ],
+          "value": {
+            "gate": "response"
+          }
+        }
+      ],
+      "accepted": true
+    },
+    {
+      "name": "an-unused-operation",
+      "run": "hold",
+      "edits": [
+        {
+          "path": [
+            "registered",
+            "operations"
+          ],
+          "value": {
+            "audit": "call",
+            "hold": "write",
+            "release": "write",
+            "stock": "read"
+          }
+        }
+      ],
+      "accepted": true
+    },
+    {
+      "name": "a-read-nothing-shows-registered-as-a-call",
+      "run": "hold",
+      "edits": [
+        {
+          "path": [
+            "registered",
+            "operations",
+            "stock"
+          ],
+          "value": "call"
+        }
+      ],
+      "accepted": true
+    },
+    {
+      "name": "256-operations",
+      "run": "hold",
+      "operations": 256,
+      "accepted": true
+    },
+    {
+      "name": "257-operations",
+      "run": "hold",
+      "operations": 257
+    },
+    {
+      "name": "search-registrations-missing",
+      "search": "hold",
+      "edits": [
+        {
+          "path": [
+            "registered"
+          ],
+          "remove": true
+        }
+      ]
+    },
+    {
+      "name": "search-manifest-missing",
+      "search": "hold",
+      "edits": [
+        {
+          "path": [
+            "manifest"
+          ],
+          "remove": true
+        }
+      ]
+    },
+    {
+      "name": "search-manifest-value-empty",
+      "search": "hold",
+      "edits": [
+        {
+          "path": [
+            "manifest",
+            "model"
+          ],
+          "value": ""
+        }
+      ]
+    },
+    {
+      "name": "search-manifest-key-not-a-label",
+      "search": "hold",
+      "edits": [
+        {
+          "path": [
+            "manifest",
+            "1model"
+          ],
+          "value": "gpt"
+        }
+      ]
+    },
+    {
+      "name": "search-manifest-entry",
+      "search": "hold",
+      "edits": [
+        {
+          "path": [
+            "manifest",
+            "model"
+          ],
+          "value": "gpt-5.4-nano"
+        }
+      ],
+      "accepted": true
+    },
+    {
+      "name": "search-listed-capability-differs",
+      "search": "hold",
+      "edits": [
+        {
+          "path": [
+            "registered",
+            "operations",
+            "stock"
+          ],
+          "value": "call"
+        }
+      ]
+    },
+    {
+      "name": "search-a-kind-no-call-offered",
+      "search": "hold",
+      "edits": [
+        {
+          "path": [
+            "registered",
+            "kinds"
+          ],
+          "value": {
+            "gate": "admit"
+          }
+        }
+      ]
+    },
+    {
+      "name": "search-boundary-kinds",
+      "search": "hold",
+      "edits": [
+        {
+          "path": [
+            "boundary",
+            "kinds"
+          ],
+          "value": []
+        }
+      ]
+    }
+  ],
+  "comparisons": [
+    {
+      "name": "two-models",
+      "search": "hold",
+      "before": {
+        "manifest": {
+          "model": "model-a"
+        }
+      },
+      "after": {
+        "manifest": {
+          "model": "model-b"
+        }
+      },
+      "verdict": "passed",
+      "registered": {
+        "added": {
+          "operations": {},
+          "kinds": {}
+        },
+        "removed": {
+          "operations": {},
+          "kinds": {}
+        }
+      },
+      "manifest": [
+        {
+          "entry": "model",
+          "before": "model-a",
+          "after": "model-b"
+        }
+      ],
+      "lines": [
+        "  manifest model: model-a to model-b"
+      ]
+    },
+    {
+      "name": "registrations-changed",
+      "search": "hold",
+      "before": {
+        "manifest": {
+          "model": "model-a"
+        }
+      },
+      "after": {
+        "manifest": {
+          "model": "model-a",
+          "prompt": "p2"
+        },
+        "registered": {
+          "operations": {
+            "audit": "call",
+            "hold": "write",
+            "release": "call",
+            "stock": "read"
+          },
+          "kinds": {
+            "gate": "response"
+          }
+        }
+      },
+      "verdict": "passed",
+      "registered": {
+        "added": {
+          "operations": {
+            "audit": "call",
+            "release": "call"
+          },
+          "kinds": {
+            "gate": "response"
+          }
+        },
+        "removed": {
+          "operations": {
+            "release": "write"
+          },
+          "kinds": {}
+        }
+      },
+      "manifest": [
+        {
+          "entry": "prompt",
+          "before": null,
+          "after": "p2"
+        }
+      ],
+      "lines": [
+        "  registered: added operation audit (call)",
+        "  registered: added operation release (call)",
+        "  registered: added kind gate (response)",
+        "  registered: removed operation release (write)",
+        "  manifest prompt: (none) to p2"
+      ]
+    },
+    {
+      "name": "another-sdk",
+      "search": "hold",
+      "before": {
+        "manifest": {
+          "model": "model-a"
+        }
+      },
+      "after": {
+        "manifest": {
+          "model": "model-a"
+        },
+        "environment": {
+          "perturb.sdk": "another",
+          "perturb.runtime": "another 1.0",
+          "perturb.os": "another"
+        }
+      },
+      "verdict": "passed",
+      "registered": {
+        "added": {
+          "operations": {},
+          "kinds": {}
+        },
+        "removed": {
+          "operations": {},
+          "kinds": {}
+        }
+      },
+      "manifest": [],
+      "lines": []
+    }
+  ]
+}

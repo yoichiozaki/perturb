@@ -51,6 +51,18 @@ public sealed record Run(string ApiVersion, string Name, string Target, string V
     internal IReadOnlyDictionary<string, string>? Document => ApiVersion == Experiment.LegacyVersion ? null : Manifest;
 
     /// <summary>
+    /// What the host registered (ADR 0052), stated by <see cref="Experiment.V3"/> records only; a declaration, not
+    /// evidence. Runs with the same evidence are equal whatever they registered.
+    /// </summary>
+    [JsonIgnore]
+    public Registered? Registered { get; init; }
+
+    [JsonInclude, JsonPropertyName("registered"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    internal Registrations? RegisteredDocument => ApiVersion != Experiment.V3 ? null
+        : (Registered ?? throw new InvalidOperationException($"A {Experiment.V3} record states what the host registered."))
+            .Document();
+
+    /// <summary>
     /// The run's result in one word, as run.json states it: <c>passed</c> when every planned arm passed,
     /// <c>violation</c> when an arm is Failed (a check was violated or an injected signal went unhandled), and
     /// <c>incomplete</c> when the run did not pass for any other reason. They match <see cref="ExitCode"/> 0, 1 and 3.
@@ -123,7 +135,7 @@ public sealed record Run(string ApiVersion, string Name, string Target, string V
 
     internal sealed record Record(string ApiVersion, string Name, string Target, string Variant,
         IReadOnlyList<Row> Results, JsonElement Design, JsonElement Manifest = default, JsonElement Verdict = default,
-        JsonElement Assurance = default);
+        JsonElement Assurance = default, JsonElement Registered = default);
 
     [JsonIgnore]
     public bool Passed => Verdict == "passed";
@@ -152,7 +164,7 @@ public sealed record Run(string ApiVersion, string Name, string Target, string V
         PythonJson.Layout.Compact, Order);
 
     private static readonly string[] RecordFields =
-        ["apiVersion", "name", "target", "variant", "results", "design", "verdict", "assurance", "manifest"];
+        ["apiVersion", "name", "target", "variant", "results", "design", "registered", "verdict", "assurance", "manifest"];
 
     // The order of Python's definition(): its fields, then apiVersion, then the declarations that came later.
     private static readonly string[] DesignFields =
@@ -174,7 +186,7 @@ public sealed record Run(string ApiVersion, string Name, string Target, string V
         var lines = new List<string> { $"{Name} ({Variant}) did not pass:" };
         foreach (var r in Results.Where(r => r.Outcome != "Passed"))
             lines.Add($"  trial {r.Trial} {r.Arm}: {r.Outcome} [{string.Join(", ", r.Issues)}]" +
-                (r.Error is { } error ? $" caused by {error.GetType().Name}: {error.Message}" : ""));
+                (r.Error is { } error ? $" caused by {Authored.Cause(error)}" : ""));
         int planned = 2 * Design.GetProperty("trials").GetInt32();
         if (Results.Count < planned)
             lines.Add($"  {Results.Count} of {planned} arms ran; a failed control skips its treatment and a terminal outcome ends the run");
@@ -215,42 +227,38 @@ public sealed record Run(string ApiVersion, string Name, string Target, string V
         return FromRecord(run);
     }
 
-    // With controls, a record of control arms only, as an exploration's baseline holds (#54).
-    internal static Run FromRecord(Record run, bool controls = false)
+    // With controls, a record of control arms only, as an exploration's baseline holds (#54). An exploration's rows
+    // pass the registrations it read and fitted to its design.
+    internal static Run FromRecord(Record run, bool controls = false, Registered? given = null)
     {
         if (run.ApiVersion is not (Experiment.Version or Experiment.LegacyVersion or Experiment.V3)
             || run.Results.Count is < 1 or > 200)
             throw new FormatException("Invalid run version or result count.");
         bool legacy = run.ApiVersion == Experiment.LegacyVersion;
         if (legacy != (run.Manifest.ValueKind == JsonValueKind.Undefined)) throw new FormatException("Invalid manifest.");
+        bool fit = run.ApiVersion == Experiment.V3 && given is null;
+        if (fit != (run.Registered.ValueKind != JsonValueKind.Undefined))
+            throw new FormatException($"A {Experiment.V3} record states what the host registered; no other record does.");
+        var registered = fit ? Perturb.Registered.Read(run.Registered) : given;
         Experiment.ValidateLabel(run.Name);
         Experiment.ValidateLabel(run.Target);
         Experiment.ValidateLabel(run.Variant);
         if (run.Design.ValueKind != JsonValueKind.Object || !run.Design.TryGetProperty("faults", out var rules)
             || rules.ValueKind != JsonValueKind.Array) throw new FormatException("Missing design.");
-        var kinds = new HashSet<string>(StringComparer.Ordinal);
+        // A v3alpha1 design may name only the custom kinds its record registered.
+        var kinds = new HashSet<string>(registered?.Kinds.Keys ?? [], StringComparer.Ordinal);
         foreach (var rule in rules.EnumerateArray())
         {
             if (rule.ValueKind != JsonValueKind.Object || !rule.TryGetProperty("kind", out var kind)
                 || kind.ValueKind != JsonValueKind.String) throw new FormatException("Invalid rule.");
-            kinds.Add(kind.GetString()!);
+            if (registered is null) kinds.Add(kind.GetString()!);
         }
         var plan = Experiment.ParseElement(run.Design, kinds);
         if (plan.Name != run.Name || plan.Target != run.Target || plan.Hypothesis != "redacted"
             || (plan.ApiVersion == Experiment.V3) != (run.ApiVersion == Experiment.V3)
             || !JsonElement.DeepEquals(plan.Definition(version: run.ApiVersion), run.Design)) throw new FormatException("Invalid design.");
-        var manifest = new Dictionary<string, string>(StringComparer.Ordinal);
-        if (!legacy)
-        {
-            if (run.Manifest.ValueKind != JsonValueKind.Object) throw new FormatException("Invalid manifest.");
-            foreach (var entry in run.Manifest.EnumerateObject())
-            {
-                if (manifest.Count == 40 || entry.Value.ValueKind != JsonValueKind.String
-                    || entry.Value.GetString() is not { } value || !Runner.ManifestValue().IsMatch(value)
-                    || !manifest.TryAdd(Experiment.ValidateLabel(entry.Name), value))
-                    throw new FormatException("Invalid manifest.");
-            }
-        }
+        if (fit) registered!.Fits(plan);
+        var manifest = legacy ? new Dictionary<string, string>(StringComparer.Ordinal) : ReadManifest(run.Manifest);
         int trial = 1;
         string arm = "control";
         var results = new List<Result>(run.Results.Count);
@@ -260,6 +268,13 @@ public sealed record Run(string ApiVersion, string Name, string Target, string V
             var row = new Result(raw.Trial, raw.Arm, raw.Outcome, raw.Issues, raw.Metrics, raw.Events);
             if (trial > plan.Trials || row.Trial != trial || row.Arm != arm || arm == "ended")
                 throw new FormatException("Invalid trial ordering.");
+            // A profile's operations are the registered ones, so this holds a profiled row to its profile too.
+            if (registered is not null && row.Events is { } events && events.Any(e => e is { Kind: "call" }
+                    && !registered.Operations.ContainsKey(e.Name)
+                || e is { Kind: "commit" or "unknown" }
+                    && (!registered.Operations.TryGetValue(e.Name, out var capability) || capability != OperationKind.Write)))
+                throw new FormatException("A row calls only registered operations, and only a registered write commits " +
+                    "or leaves its effect unknown.");
             // A treatment follows the passing control of its trial.
             var control = arm == "treatment" ? results[^1].Facts : null;
             row = Obligated(row, raw, plan, control);
@@ -277,7 +292,8 @@ public sealed record Run(string ApiVersion, string Name, string Target, string V
             throw new FormatException("Incomplete trial record.");
         var parsed = new Run(run.ApiVersion, run.Name, run.Target, run.Variant, results.AsReadOnly(), run.Design)
         {
-            Manifest = new ReadOnlyDictionary<string, string>(manifest)
+            Manifest = new ReadOnlyDictionary<string, string>(manifest),
+            Registered = registered,
         };
         if (run.Verdict.ValueKind != JsonValueKind.Undefined && (legacy || run.Verdict.ValueKind != JsonValueKind.String
             || run.Verdict.GetString() != parsed.Verdict))
@@ -289,9 +305,22 @@ public sealed record Run(string ApiVersion, string Name, string Target, string V
         return parsed;
     }
 
+    internal static Dictionary<string, string> ReadManifest(JsonElement raw)
+    {
+        var manifest = new Dictionary<string, string>(StringComparer.Ordinal);
+        if (raw.ValueKind != JsonValueKind.Object) throw new FormatException("Invalid manifest.");
+        foreach (var entry in raw.EnumerateObject())
+        {
+            if (manifest.Count == 40 || entry.Value.ValueKind != JsonValueKind.String
+                || entry.Value.GetString() is not { } value || !Runner.ManifestValue().IsMatch(value)
+                || !manifest.TryAdd(Experiment.ValidateLabel(entry.Name), value))
+                throw new FormatException("Invalid manifest.");
+        }
+        return manifest;
+    }
+
     // The facts and decisions of a row (ADR 0026): a row that ended without a decision keeps no facts, as no metrics;
-    // every other row states the decisions its facts give. A profile's rows keep facts too, and call only the
-    // profile's operations (ADR 0028).
+    // every other row states the decisions its facts give. A profile's rows keep facts too (ADR 0028).
     private static Result Obligated(Result row, Row raw, Experiment plan, IReadOnlyList<Fact>? control)
     {
         if (plan.Facts.Count == 0 && plan.Profile is null)
@@ -302,13 +331,6 @@ public sealed record Run(string ApiVersion, string Name, string Target, string V
         }
         if (row.Issues == null || row.Events == null) throw new FormatException("Invalid row.");
         bool terminal = row.Outcome is "Aborted" or "Infrastructure Error" || row.Issues is ["unhandled"];
-        if (plan.Profile is { } profile)
-        {
-            var operations = Semantic.Resolve(profile.Name).Operations;
-            if (row.Events.Any(e => e is { Kind: "call" } && !operations.ContainsKey(e.Name)
-                || e is { Kind: "commit" or "unknown" } && (!operations.TryGetValue(e.Name, out var kind) || kind != OperationKind.Write)))
-                throw new FormatException("The row calls an operation outside its profile.");
-        }
         var facts = Obligations.ReadFacts(plan, raw.Facts, row.Events.Count);
         if (terminal && facts.Count != 0) throw new FormatException("A row that ended without a decision keeps no facts.");
         var expected = terminal ? [] : Obligations.Decide(plan, facts, control, row.Events);

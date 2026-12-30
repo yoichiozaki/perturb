@@ -1,6 +1,6 @@
 {
   "$schema":"https://json-schema.org/draft/2020-12/schema",
-  "title":"Perturb experiment (perturb.dev/v1; perturb.dev/v1alpha1 accepted for migration; perturb.dev/v3alpha1 opts into attempt evidence, committed checks, facts with the count and permits checks, declared sampling with a tolerance, and semantic profiles whose SDK evaluators decide attested checks)",
+  "title":"Perturb experiment (perturb.dev/v1; perturb.dev/v1alpha1 accepted for migration; perturb.dev/v3alpha1 opts into attempt evidence, committed checks, facts with the count and permits checks, declared sampling with a tolerance, semantic profiles whose SDK evaluators decide attested checks, and goals that judge only controls)",
   "type":"object","additionalProperties":false,
   "required":["apiVersion","name","target","trials","seed","hypothesis","faults","checks"],
   "properties":{
@@ -28,7 +28,7 @@
     }
   },
   "allOf":[
-    {"if":{"properties":{"apiVersion":{"const":"perturb.dev/v3alpha1"}}},"else":{"not":{"anyOf":[{"required":["facts"]},{"required":["profile"]},{"required":["sampling"]},{"required":["tolerance"]},{"required":["confidence"]},{"required":["domains"]}]},"properties":{"faults":{"items":{"properties":{"kind":{"not":{"const":"outage"}}}}},"checks":{"items":{"properties":{"kind":{"not":{"enum":["committed","count","permits","attested"]}}}}}}}},
+    {"if":{"properties":{"apiVersion":{"const":"perturb.dev/v3alpha1"}}},"else":{"not":{"anyOf":[{"required":["facts"]},{"required":["profile"]},{"required":["sampling"]},{"required":["tolerance"]},{"required":["confidence"]},{"required":["domains"]}]},"properties":{"faults":{"items":{"properties":{"kind":{"not":{"const":"outage"}}}}},"checks":{"items":{"properties":{"kind":{"not":{"enum":["committed","count","permits","attested"]}}},"not":{"required":["arm"]}}}}}},
     {"if":{"required":["tolerance"]},"then":{"required":["sampling"],"properties":{"sampling":{"const":"independent"}}}},
     {"if":{"required":["confidence"]},"then":{"required":["tolerance"]}},
     {"if":{"required":["profile"]},"then":{"not":{"required":["facts"]},"properties":{"sampling":{"const":"scripted"},"faults":{"maxItems":1,"items":{"properties":{"invocation":{"const":1}},"required":["invocation"]}},"checks":{"items":{"properties":{"kind":{"const":"attested"}}}}}},"else":{"properties":{"checks":{"items":{"properties":{"kind":{"not":{"const":"attested"}}}}}}}},
@@ -65,7 +65,7 @@
     "check":{
       "type":"object","required":["kind"],"unevaluatedProperties":false,
       "oneOf":[
-        {"properties":{"kind":{"enum":["min","max"]},"metric":{"$ref":"#/$defs/label"},"limit":{"$ref":"#/$defs/number"}},"required":["metric","limit"]},
+        {"properties":{"kind":{"enum":["min","max"]},"metric":{"$ref":"#/$defs/label"},"limit":{"$ref":"#/$defs/number"},"arm":{"const":"control","description":"perturb.dev/v3alpha1 only (ADR 0053). A goal: the check judges only controls, so a treatment neither breaks nor misses it."}},"required":["metric","limit"]},
         {"properties":{"kind":{"enum":["agrees","changed"]},"metric":{"$ref":"#/$defs/label"},"reference":{"$ref":"#/$defs/label","description":"A distinct, independently supplied metric in the same arm."}},"required":["metric","reference"]},
         {"properties":{"kind":{"const":"require"},"event":{"$ref":"#/$defs/label"}},"required":["event"]},
         {"properties":{"kind":{"const":"before"},"event":{"$ref":"#/$defs/label"},"prior":{"$ref":"#/$defs/label"},"reset":{"$ref":"#/$defs/label"}},"required":["event","prior"]},

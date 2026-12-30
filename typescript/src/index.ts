@@ -69,6 +69,7 @@ export {
   Fault,
   LEGACY,
   ProfileCase,
+  Registered,
   SDK_VERSION,
   V3,
   VERSION,
@@ -77,6 +78,7 @@ export {
   decode,
   fingerprint,
   type Capability,
+  type CustomPhase,
   type FactCheckFields,
   type Outcome,
   type Phase,
@@ -105,12 +107,26 @@ export {
   type Pool,
   type PoolOptions,
   type LostCall,
+  type ManifestChange,
   type Output,
+  type RegisteredChange,
+  type Registrations,
   type SearchChange,
   type SearchComparison,
   type SearchSide,
   type Statistics,
 } from "./report.js";
+export {
+  AlreadyReversed,
+  Entry,
+  IdempotencyConflict,
+  ReplicaView,
+  RevisionConflict,
+  SimLedger,
+  type PostOptions,
+  type ReplicaReadOptions,
+  type SimLedgerOptions,
+} from "./sim.js";
 export { builtin } from "./targets.js";
 // Registers the semantic profiles (ADR 0028) when the package loads.
 import "./semantics.js";

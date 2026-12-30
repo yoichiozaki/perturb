@@ -1,0 +1,269 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<!-- CSP hashes cover the literal contents of the two executable scripts and style, with LF line endings. -->
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; base-uri 'none'; form-action 'none'; script-src 'sha256-sFb337aMZWuXnQCEek4c/nhZdYHvZafjKHGC+geaiig=' 'sha256-AnelDetbN1vmtU6Bzfus1dKQgx+/5oCjgSMsBU/4GAo='; style-src 'sha256-+Sz0W60Vypf+K5wXMO4XH1D3LmcTzxxui03G6cpW2EA='">
+<title>Search changes · Perturb</title>
+<!--
+The colors, font families and corner radii follow the Fluent 2 design system (https://fluent2.microsoft.design/):
+they are CSS variables with the names and values of the web light and dark themes in @fluentui/tokens
+1.0.0-alpha.25, as in explore.html. It is published under the MIT License:
+
+@fluentui/tokens: Copyright (c) Microsoft Corporation
+
+Permission is hereby granted, free of charge, to any person obtaining a copy of this software and
+associated documentation files (the "Software"), to deal in the Software without restriction,
+including without limitation the rights to use, copy, modify, merge, publish, distribute,
+sublicense, and/or sell copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all copies or
+substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLIED, INCLUDING BUT
+NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND
+NONINFRINGEMENT. IN NO EVENT SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES
+OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN
+CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
+-->
+<script>
+  (() => {
+    const param = new URLSearchParams(window.location.search).get("theme");
+    const theme = ["light", "dark"].includes(param) ? param
+      : window.matchMedia("(prefers-color-scheme: dark)").matches ? "dark" : "light";
+    document.documentElement.setAttribute("data-theme", theme);
+  })();
+</script>
+<style>
+:root {
+  color-scheme: light;
+  --fontFamilyBase: "Segoe UI", "Segoe UI Web (West European)", -apple-system, BlinkMacSystemFont, Roboto, "Helvetica Neue", sans-serif;
+  --fontFamilyMonospace: Consolas, "Courier New", Courier, monospace;
+  --borderRadiusMedium: 4px;
+  --borderRadiusLarge: 6px;
+  --colorNeutralForeground1: #242424;
+  --colorNeutralForeground2: #424242;
+  --colorNeutralForeground3: #616161;
+  --colorNeutralBackground1: #ffffff;
+  --colorNeutralBackground3: #f5f5f5;
+  --colorNeutralStroke1: #d1d1d1;
+  --colorNeutralStroke2: #e0e0e0;
+  --colorStatusSuccessBackground1: #f1faf1;
+  --colorStatusSuccessBorder1: #9fd89f;
+  --colorStatusSuccessForeground1: #0e700e;
+  --colorStatusWarningBackground1: #fff9f5;
+  --colorStatusWarningBorder1: #fdcfb4;
+  --colorStatusWarningForeground3: #bc4b09;
+  --colorStatusDangerBackground1: #fdf3f4;
+  --colorStatusDangerBorder1: #eeacb2;
+  --colorStatusDangerForeground1: #b10e1c;
+}
+html[data-theme="dark"] {
+  color-scheme: dark;
+  --colorNeutralForeground1: #ffffff;
+  --colorNeutralForeground2: #d6d6d6;
+  --colorNeutralForeground3: #adadad;
+  --colorNeutralBackground1: #292929;
+  --colorNeutralBackground3: #141414;
+  --colorNeutralStroke1: #666666;
+  --colorNeutralStroke2: #525252;
+  --colorStatusSuccessBackground1: #052505;
+  --colorStatusSuccessBorder1: #107c10;
+  --colorStatusSuccessForeground1: #54b054;
+  --colorStatusWarningBackground1: #4a1e04;
+  --colorStatusWarningBorder1: #f7630c;
+  --colorStatusWarningForeground3: #f98845;
+  --colorStatusDangerBackground1: #3b0509;
+  --colorStatusDangerBorder1: #c50f1f;
+  --colorStatusDangerForeground1: #dc626d;
+}
+* { box-sizing: border-box; }
+body {
+  margin: 0;
+  background: var(--colorNeutralBackground3);
+  color: var(--colorNeutralForeground1);
+  font: 14px/20px var(--fontFamilyBase);
+}
+main { max-width: 72rem; margin: 0 auto; padding: 32px 24px 48px; }
+h1 { margin: 0; font-size: 28px; line-height: 36px; font-weight: 600; overflow-wrap: anywhere; }
+h2 { margin: 0 0 4px; font-size: 20px; line-height: 28px; font-weight: 600; }
+p { margin: 0; }
+code, .faults { font-family: var(--fontFamilyMonospace); overflow-wrap: anywhere; }
+.context, .note, .hint { color: var(--colorNeutralForeground3); }
+.card {
+  margin-top: 16px;
+  padding: 16px 20px;
+  border: 1px solid var(--colorNeutralStroke2);
+  border-radius: var(--borderRadiusLarge);
+  background: var(--colorNeutralBackground1);
+}
+.verdict { display: flex; gap: 12px; align-items: baseline; flex-wrap: wrap; }
+.badge {
+  padding: 2px 10px;
+  border: 1px solid;
+  border-radius: var(--borderRadiusMedium);
+  font-weight: 600;
+}
+.passed { background: var(--colorStatusSuccessBackground1); border-color: var(--colorStatusSuccessBorder1); color: var(--colorStatusSuccessForeground1); }
+.incomplete { background: var(--colorStatusWarningBackground1); border-color: var(--colorStatusWarningBorder1); color: var(--colorStatusWarningForeground3); }
+.violation { background: var(--colorStatusDangerBackground1); border-color: var(--colorStatusDangerBorder1); color: var(--colorStatusDangerForeground1); }
+table { width: 100%; border-collapse: collapse; margin-top: 8px; }
+th, td { padding: 6px 8px; border-bottom: 1px solid var(--colorNeutralStroke2); text-align: left; vertical-align: top; }
+th { color: var(--colorNeutralForeground2); font-weight: 600; }
+td.number, th.number { text-align: right; font-variant-numeric: tabular-nums; }
+ul { margin: 8px 0 0; padding-left: 20px; }
+li { margin: 4px 0; }
+</style>
+</head>
+<body>
+<main>
+  <h1 id="name">Search changes</h1>
+  <p class="context" id="context"></p>
+  <section class="card" aria-labelledby="verdict-title">
+    <div class="verdict">
+      <h2 id="verdict-title">Verdict</h2>
+      <span class="badge" id="verdict"></span>
+      <span id="meaning"></span>
+    </div>
+    <p class="faults" id="summary"></p>
+    <table>
+      <thead><tr><th scope="col">Search</th><th scope="col">Variant</th><th class="number" scope="col">Depth</th><th class="number" scope="col">Budget</th><th scope="col">Control</th><th scope="col">Complete</th><th scope="col">Verdict</th><th class="number" scope="col">Candidates</th><th class="number" scope="col">Findings</th></tr></thead>
+      <tbody id="sides"></tbody>
+    </table>
+  </section>
+  <div id="sections"></div>
+  <p class="note card">This page states what <code>perturb compare-search</code> prints, from the changes.json beside it.
+  Both explore.json files recompute it: <code>perturb compare-search BEFORE AFTER</code>.
+  A comparison holds only what the two searches ran; it is no proof that a fault set neither ran is safe.</p>
+</main>
+<script type="application/json" id="perturb-data">__PERTURB_DATA__</script>
+<script>
+"use strict";
+const $ = (id) => document.getElementById(id);
+const data = JSON.parse($("perturb-data").textContent);
+const SECTIONS = [
+  ["new", "New findings", "Fault sets that break a check the earlier search did not break. Each fails the comparison."],
+  ["persisting", "Persisting findings", "Findings the earlier search also found, breaking no other check."],
+  ["masked", "Masked findings", "Fault sets the earlier search skipped as supersets of its own findings."],
+  ["unsearched", "Unsearched findings", "Findings the earlier search could not reach: a deeper set, a kind it did not register, a search cut short or a part that did not finish."],
+  ["fixed", "Fixed findings", "Earlier findings whose fault set the later search ran and passed."],
+  ["unresolved", "Unresolved findings", "Earlier findings the later search left incomplete or ineffective, or did not run."],
+  ["lost", "Lost calls", "Calls the earlier search placed faults on that the later search made in only some trials, so it explored them no more."],
+  ["reasons", "Why the comparison cannot vouch", "What the comparison cannot vouch for. Any reason makes it incomplete unless it is a violation."],
+  ["registered", "Registrations", "Operations and fault kinds the hosts registered differently. They never decide the verdict."],
+  ["manifest", "Manifest", "Entries of the hosts' manifests that differ. They never decide the verdict."],
+];
+const MEANING = {
+  violation: "A new finding or a failing later control: the command exits 1.",
+  incomplete: "The comparison cannot vouch for what it did not find: the command exits 3.",
+  passed: "No new finding, and nothing the comparison could not search: the command exits 0.",
+};
+
+function plural(n, one, many) {
+  return `${n} ${n === 1 ? one : many}`;
+}
+
+// Exact faults as the command lines print them.
+function trigger(faults) {
+  return faults.map((f) => `${f.kind}${"ms" in f ? ` ${f.ms} ms` : "value" in f ? ` ${f.value}` : ""}`
+    + ` on ${f.operation} #${f.invocation} by ${f.agent}`).join(" then ");
+}
+
+function by(c) {
+  return (c.by || []).map((n) => `finding-${n}`).join(", ");
+}
+
+// A lost call as the command lines name it.
+function place(call) {
+  return `${call.operation} #${call.invocation} by ${call.agent}`
+    + (call.faults.length ? ` after ${trigger(call.faults)}` : "");
+}
+
+function head(c) {
+  return `${c.name} ${c.before.variant} to ${c.after.variant}: ${c.verdict}; `
+    + `${c.new.length} new, ${c.persisting.length} persisting, ${c.masked.length} masked, `
+    + `${c.unsearched.length} unsearched, ${c.fixed.length} fixed, ${c.unresolved.length} unresolved, `
+    + `${c.lost.length} lost`;
+}
+
+// Each line after the first that the command lines print, with its section, in their order.
+function entries(c) {
+  const registered = ["added", "removed"].flatMap((side) => [["operation", "operations"], ["kind", "kinds"]]
+    .flatMap(([what, field]) => Object.keys(c.registered[side][field]).map((name) =>
+      ["registered", `registered: ${side} ${what} ${name} (${c.registered[side][field][name]})`])));
+  return [
+    ...c.new.map((x) => ["new",
+      `new finding-${x.finding}: ${trigger(x.faults)} (before: ${x.before}): ${x.issues.join(" ")}`]),
+    ...c.persisting.map((x) => ["persisting",
+      `persisting finding-${x.finding}: ${trigger(x.faults)}: ${x.issues.join(" ")}`]),
+    ...c.masked.map((x) => ["masked",
+      `masked finding-${x.finding}: ${trigger(x.faults)} (by ${by(x)} before): ${x.issues.join(" ")}`]),
+    ...c.unsearched.map((x) => ["unsearched",
+      `unsearched finding-${x.finding}: ${trigger(x.faults)} (before: ${x.before}): ${x.issues.join(" ")}`]),
+    ...c.fixed.map((x) => ["fixed", `fixed: ${trigger(x.faults)} (finding-${x.finding} before)`]),
+    ...c.unresolved.map((x) => ["unresolved", `unresolved: ${trigger(x.faults)} (after: ${x.after})`]),
+    ...c.lost.map((call) => ["lost",
+      `lost: ${place(call)} (made in only ${plural(call.trials, "later trial", "later trials")})`]),
+    ...c.reasons.map((reason) => ["reasons", reason]),
+    ...registered,
+    ...c.manifest.map((m) => ["manifest",
+      `manifest ${m.entry}: ${m.before || "(none)"} to ${m.after || "(none)"}`]),
+  ];
+}
+
+// The comparison as the command lines print it.
+function lines(c) {
+  return [head(c), ...entries(c).map(([, text]) => `  ${text}`)];
+}
+
+function el(tag, text, className) {
+  const node = document.createElement(tag);
+  if (text != null) node.textContent = text;
+  if (className) node.className = className;
+  return node;
+}
+
+document.title = `${data.name} · search changes · Perturb`;
+$("name").textContent = data.name;
+$("context").textContent = `Target: ${data.target} · ${data.before.variant} to ${data.after.variant}`;
+$("verdict").textContent = data.verdict;
+$("verdict").classList.add(data.verdict);
+$("meaning").textContent = MEANING[data.verdict] || "";
+$("summary").textContent = head(data);
+for (const [label, side] of [["Earlier", data.before], ["Later", data.after]]) {
+  const row = $("sides").insertRow();
+  const header = el("th", label);
+  header.scope = "row";
+  row.append(header);
+  row.insertCell().textContent = side.variant;
+  for (const value of [side.depth, side.budget]) {
+    const cell = row.insertCell();
+    cell.textContent = String(value);
+    cell.className = "number";
+  }
+  row.insertCell().textContent = side.control;
+  row.insertCell().textContent = side.complete ? "Yes" : "No";
+  row.insertCell().textContent = side.verdict;
+  for (const value of [side.candidates, side.findings]) {
+    const cell = row.insertCell();
+    cell.textContent = String(value);
+    cell.className = "number";
+  }
+}
+const listed = entries(data);
+for (const [key, title, hint] of SECTIONS) {
+  const items = listed.filter(([section]) => section === key);
+  if (!items.length) continue;
+  const section = el("section", null, "card");
+  section.append(el("h2", `${title} (${items.length})`), el("p", hint, "hint"));
+  const list = el("ul");
+  for (const [, text] of items) list.append(el("li", text, "faults"));
+  section.append(list);
+  $("sections").append(section);
+}
+if (!listed.length) $("sections").append(el("p", "Nothing changed between the two searches.", "card"));
+</script>
+</body>
+</html>

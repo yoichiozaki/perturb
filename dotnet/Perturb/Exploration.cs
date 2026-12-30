@@ -69,16 +69,25 @@ public sealed record Extension(int After, IReadOnlyList<Result> Rows);
 /// ended the search: the next candidate would have taken <c>explore.json</c> past what a reader reads. Pending sets are
 /// those the search had discovered; the candidates it did not run could have extended it. <c>Incompatible</c> counts
 /// placements on a matching call where the effect cannot act (<c>defer</c> outside a gather, <c>replace</c> off a
-/// read, <c>response_loss</c> on a write that did not commit, a kind the adapter did not offer), and <c>Varied</c> the
-/// calls only some arms made; neither is eligible. <c>Kinds</c>, <c>Baseline</c> (the definition's control arms, which
-/// made the first calls), <c>Extended</c> (an <see cref="Extension"/> per extended candidate when the
-/// definition has several trials) and <c>Calls</c> are what a reader needs to replay the search. <c>Kinds</c> and the
-/// offers of <c>Calls</c> are declarations of the host; the rest of each call is shown by the arms that made it.
+/// read, <c>response_loss</c> on a write that did not commit, a kind the adapter did not offer), <c>Varied</c> the
+/// calls only some arms made, and <c>Combined</c> the fault sets that would add a fault on an operation of
+/// <c>Alone</c> to others; none is eligible. A fault on an operation of <c>Alone</c> is tried only by itself, and a
+/// candidate that holds one is never extended (#72). <c>Baseline</c> (the definition's control arms, which made the first
+/// calls), <c>Extended</c> (an <see cref="Extension"/> per extended candidate when the definition has several trials)
+/// and <c>Calls</c> are what a reader needs to replay the search, with the exploration's registrations. The offers of
+/// <c>Calls</c> are declarations of the host; the rest of each call is shown by the arms that made it.
 /// </summary>
-public sealed record Boundary(IReadOnlyList<string> Kinds, IReadOnlyList<Result> Baseline,
+public sealed record Boundary(IReadOnlyList<Result> Baseline,
     IReadOnlyList<Extension> Extended, IReadOnlyList<SearchedCall> Calls, int Eligible,
     int Attempted, int Passed, int Violation, int Incomplete, int Ineffective, int Exposed, int Incompatible,
-    int Superset, int Varied, int Budget, int Stopped, int Size = 0);
+    int Superset, int Varied, int Budget, int Stopped, int Size = 0)
+{
+    /// <summary>The operations whose faults the search tried only by themselves, in ordinal order.</summary>
+    public IReadOnlyList<string> Alone { get; init; } = [];
+
+    /// <summary>The fault sets that would have added a fault on an operation of <see cref="Alone"/> to others.</summary>
+    public int Combined { get; init; }
+}
 
 /// <summary>
 /// The fault sets <see cref="Runner.ExploreAsync"/> ran, in order, and what they found. <c>Control</c> is the verdict of
@@ -98,6 +107,15 @@ public sealed partial record Exploration(Experiment Design, string Variant, int 
     /// read from a file has none.
     /// </summary>
     public IReadOnlyList<Result> Baseline { get; init; } = [];
+
+    /// <summary>What the host registered (ADR 0052), stated by an <see cref="Experiment.V3"/> search; null in v1.</summary>
+    public Registered? Registered { get; init; }
+
+    /// <summary>
+    /// The provenance an <see cref="Experiment.V3"/> search records, with the rules of a run's manifest: automatic
+    /// perturb.* entries followed by host entries. A v1 search records none.
+    /// </summary>
+    public IReadOnlyDictionary<string, string> Manifest { get; init; } = FrozenDictionary<string, string>.Empty;
 
     /// <summary>The most faults one candidate combines, as a definition holds at most 16.</summary>
     public const int MaxDepth = 16;
@@ -178,6 +196,14 @@ public sealed partial record Exploration(Experiment Design, string Variant, int 
             if (Boundary is { } b) WriteBoundary(w, b);
             w.WritePropertyName("design");
             Design.Definition(redact: true).WriteTo(w);
+            if (Design.ApiVersion == Experiment.V3)
+            {
+                (Registered ?? throw new InvalidOperationException(
+                    $"A {Experiment.V3} exploration states what the host registered.")).Write(w);
+                w.WriteStartObject("manifest");
+                foreach (var (key, value) in Manifest) w.WriteString(key, value);
+                w.WriteEndObject();
+            }
             w.WriteEndObject();
         }
         return Encoding.UTF8.GetString(buffer.ToArray());
@@ -277,9 +303,6 @@ public sealed partial record Exploration(Experiment Design, string Variant, int 
     private static void WriteBoundary(Utf8JsonWriter w, Boundary b)
     {
         w.WriteStartObject("boundary");
-        w.WriteStartArray("kinds");
-        foreach (var kind in b.Kinds) w.WriteStringValue(kind);
-        w.WriteEndArray();
         w.WriteStartArray("baseline");
         foreach (var row in b.Baseline) WriteRow(w, row);
         w.WriteEndArray();
@@ -288,6 +311,9 @@ public sealed partial record Exploration(Experiment Design, string Variant, int 
         w.WriteEndArray();
         w.WriteStartArray("calls");
         foreach (var c in b.Calls) WriteCall(w, c);
+        w.WriteEndArray();
+        w.WriteStartArray("alone");
+        foreach (var operation in b.Alone) w.WriteStringValue(operation);
         w.WriteEndArray();
         w.WriteNumber("eligible", b.Eligible);
         w.WriteNumber("attempted", b.Attempted);
@@ -300,6 +326,7 @@ public sealed partial record Exploration(Experiment Design, string Variant, int 
         w.WriteNumber("incompatible", b.Incompatible);
         w.WriteNumber("superset", b.Superset);
         w.WriteNumber("varied", b.Varied);
+        w.WriteNumber("alone", b.Combined);
         w.WriteNumber("budget", b.Budget);
         w.WriteNumber("stopped", b.Stopped);
         w.WriteNumber("size", b.Size);
@@ -376,9 +403,6 @@ public sealed partial class Runner
     // Signals every boundary can raise; the definition's own effects follow them.
     private static readonly string[] Signals = ["fail", "timeout", "response_loss"];
 
-    // The most custom kinds an exploration record lists.
-    private const int MaxKinds = 64;
-
     internal sealed record Site(string Operation, string Agent, int Invocation, OperationKind Capability, bool Committed,
         bool Concurrent, IReadOnlySet<string> Offers);
 
@@ -432,12 +456,15 @@ public sealed partial class Runner
     /// <summary>
     /// The order a search proposes fault sets in and what it counts. Frontiers are (prefix, sites) pairs, first in
     /// first out; each proposes its prefix plus one effect at one site, site by site. A proposal already run is
-    /// skipped, as is a superset of a finding. Both <see cref="ExploreAsync"/> and the reader of its document drive
-    /// this, so they cannot disagree about the boundary.
+    /// skipped, as is a superset of a finding. A fault on an operation of <c>alone</c> goes only on the empty prefix;
+    /// added to another it is counted, not proposed. Both <see cref="ExploreAsync"/> and the reader of its document
+    /// drive this, so they cannot disagree about the boundary.
     /// </summary>
     internal sealed class Search
     {
         private readonly IReadOnlyList<Effect> effects;
+        private readonly IReadOnlySet<string> alone;
+        private readonly HashSet<string> combined = new(StringComparer.Ordinal);
         private readonly Queue<(Fault[] Prefix, IReadOnlyList<Site> Sites)> frontiers = new();
         private readonly IEnumerator<Fault[]> proposals;
         private readonly HashSet<string> seen = new(StringComparer.Ordinal);
@@ -446,9 +473,10 @@ public sealed partial class Runner
         private readonly HashSet<string> incompatible = new(StringComparer.Ordinal);
         private readonly HashSet<string> superset = new(StringComparer.Ordinal);
 
-        public Search(IReadOnlyList<Effect> effects)
+        public Search(IReadOnlyList<Effect> effects, IReadOnlySet<string>? alone = null)
         {
             this.effects = effects;
+            this.alone = alone ?? new HashSet<string>(StringComparer.Ordinal);
             proposals = Propose().GetEnumerator();
         }
 
@@ -463,8 +491,9 @@ public sealed partial class Runner
                         if (!effect.Matches(site)) continue;
                         Fault[] proposal = [.. frontier.Prefix, new Fault(site.Operation, effect.Kind, site.Agent,
                             Invocation: site.Invocation, Ms: effect.Ms, Value: effect.Value)];
-                        if (effect.Fits(site)) yield return proposal;
-                        else incompatible.Add(Key(proposal));
+                        if (!effect.Fits(site)) incompatible.Add(Key(proposal));
+                        else if (frontier.Prefix.Length > 0 && alone.Contains(site.Operation)) combined.Add(Key(proposal));
+                        else yield return proposal;
                     }
         }
 
@@ -505,6 +534,8 @@ public sealed partial class Runner
         public int Superset => superset.Count;
 
         public int Incompatible => incompatible.Count(key => !fitting.Contains(key));
+
+        public int Combined => combined.Count;
     }
 
     /// <summary>
@@ -519,11 +550,23 @@ public sealed partial class Runner
     /// only on writes that committed. A candidate that passes is extended, up to <paramref name="depth"/> faults, by the
     /// calls every one of its treatments made after its last injection; calls that only some arms made are recorded in
     /// <see cref="Exploration.Varied"/> instead. At most <paramref name="budget"/> candidates run; supersets of a
-    /// violation are skipped. The Runner's stop predicate ends the search early.
+    /// violation are skipped. The Runner's stop predicate ends the search early. An <see cref="Experiment.V3"/> search
+    /// states the registered operations and kinds and the <paramref name="manifest"/>, with the rules of a run's.
     /// </summary>
+    /// <param name="manifest">
+    /// Host provenance such as a model or prompt fingerprint, as <see cref="RunAsync"/> takes it; only an
+    /// <see cref="Experiment.V3"/> search records one.
+    /// </param>
+    /// <param name="alone">
+    /// Registered operations, such as a model an adapter observes, whose faults are tried only by themselves: no
+    /// candidate adds one to another fault and none that holds one is extended, so one search tries the model's faults
+    /// alone and combines the tools'. Only an <see cref="Experiment.V3"/> search records them.
+    /// </param>
     public async Task<Exploration> ExploreAsync(Experiment experiment, string variant = "fixed", int depth = 2,
-        int budget = 256, CancellationToken cancellationToken = default)
+        int budget = 256, CancellationToken cancellationToken = default,
+        IReadOnlyDictionary<string, string>? manifest = null, IEnumerable<string>? alone = null)
     {
+        var provenance = Provenance(manifest);
         if (depth is < 1 or > Exploration.MaxDepth)
             throw new ArgumentOutOfRangeException(nameof(depth), $"depth must be from 1 to {Exploration.MaxDepth}.");
         if (budget is < 1 or > Exploration.MaxBudget)
@@ -531,10 +574,21 @@ public sealed partial class Runner
         ArgumentNullException.ThrowIfNull(experiment);
         if (experiment.Sampling == "independent") throw new ArgumentException(Exploration.Sampled, nameof(experiment));
         if (experiment.Profile is not null) throw new ArgumentException(Exploration.Profiled, nameof(experiment));
-        if (handlers.Count > MaxKinds)
-            throw new ArgumentException($"A search registers at most {MaxKinds} custom kinds, the most its record lists.",
+        if (manifest is { Count: > 0 } && experiment.ApiVersion != Experiment.V3)
+            throw new ArgumentException($"Only a {Experiment.V3} exploration records a manifest.", nameof(manifest));
+        string[] lone = [.. (alone ?? []).Distinct(StringComparer.Ordinal).Order(StringComparer.Ordinal)];
+        if (lone.Length > 0 && experiment.ApiVersion != Experiment.V3)
+            throw new ArgumentException($"Only a {Experiment.V3} exploration records the operations it tries alone.",
+                nameof(alone));
+        if (handlers.Count > Registered.MaxKinds)
+            throw new ArgumentException(
+                $"A search registers at most {Registered.MaxKinds} custom kinds, the most its record lists.",
                 nameof(experiment));
         var target = Resolve(experiment);
+        if (lone.Any(o => o is null)) throw new ArgumentNullException(nameof(alone));
+        if (lone.FirstOrDefault(o => !target.Operations.ContainsKey(o)) is { } unknown)
+            throw new ArgumentException($"Operation '{unknown}' is tried alone but not registered.", nameof(alone));
+        var single = lone.ToHashSet(StringComparer.Ordinal);
         var custom = handlers.Keys.ToHashSet(StringComparer.Ordinal);
         // The definition's own treatments are not candidates, and one that ended its run would keep the later
         // controls from running (#54).
@@ -543,13 +597,14 @@ public sealed partial class Runner
             : controls.Length == experiment.Trials && controls.All(a => a.Row.Outcome == "Passed") ? "passed"
             : "incomplete";
         string[] kinds = [.. handlers.Keys.Order(StringComparer.Ordinal)];
-        var search = new Search(Effects(experiment, kinds));
+        var search = new Search(Effects(experiment, kinds), single);
         var blockers = Blockers(experiment);
         List<Candidate> candidates = [];
         List<VariedCall> varied = [];
         List<SearchedCall> calls = [];
         List<Extension> extended = [];
         bool v3 = experiment.ApiVersion == Experiment.V3;
+        var stated = v3 ? Registered.Of(target.Operations, handlers) : null;
         var rows = controls.Select(a => a.Row).ToArray().AsReadOnly();
         bool complete = control == "passed";
         // The compact explore.json the search has recorded so far, with its counts at their widest: a v3alpha1 search
@@ -559,7 +614,9 @@ public sealed partial class Runner
         {
             var skeleton = new Exploration(experiment, variant, depth, budget, control, [], false, [])
             {
-                Boundary = BoundaryOf(kinds, rows, [], [], [], new Search([]), 0, 0, 0),
+                Boundary = BoundaryOf(rows, [], [], [], new Search([]), 0, 0, 0, alone: lone),
+                Registered = stated,
+                Manifest = provenance,
             };
             used = PythonJson.Write(skeleton.ToJson(indented: false), PythonJson.Layout.Compact).Length + Digits;
         }
@@ -597,7 +654,7 @@ public sealed partial class Runner
                 Exposed = v3 ? Exposed(treated, faults.Length) : 0,
             };
             int number = candidates.Count + 1;
-            bool grows = verdict == "passed" && faults.Length < depth;
+            bool grows = verdict == "passed" && faults.Length < depth && !faults.Any(f => single.Contains(f.Operation));
             var (every, found, others) = grows ? Frontier(number, [.. arms.Where(a => a.Row.Arm == "treatment")])
                 : ([], [], []);
             var later = grows && v3 && experiment.Trials > 1
@@ -632,10 +689,12 @@ public sealed partial class Runner
             varied.AsReadOnly())
         {
             Boundary = v3
-                ? BoundaryOf(kinds, rows, extended, calls, candidates, search, varied.Count, over ? pending : 0,
-                    over || sized ? 0 : pending, sized ? pending : 0)
+                ? BoundaryOf(rows, extended, calls, candidates, search, varied.Count, over ? pending : 0,
+                    over || sized ? 0 : pending, sized ? pending : 0, lone)
                 : null,
             Baseline = rows,
+            Registered = stated,
+            Manifest = v3 ? provenance : FrozenDictionary<string, string>.Empty,
         };
 
         async Task<(Run Result, Arm[] Arms)> RunArmsAsync(Experiment design, bool controls = false)
@@ -670,18 +729,22 @@ public sealed partial class Runner
     // The most a reader reads of explore.json (Exploration.ByteLimit), unless a test lowers it for its own flow.
     private static readonly AsyncLocal<int?> SearchLimit = new();
 
-    // Room for the digits of the boundary's thirteen counts, which the size a search tracks takes as zeros.
-    private const int Digits = 13 * 9;
+    // Room for the digits of the boundary's fourteen counts, which the size a search tracks takes as zeros.
+    private const int Digits = 14 * 9;
 
-    internal static Boundary BoundaryOf(IReadOnlyList<string> kinds, IReadOnlyList<Result> baseline,
+    internal static Boundary BoundaryOf(IReadOnlyList<Result> baseline,
         IReadOnlyList<Extension> extended, IReadOnlyList<SearchedCall> calls, IReadOnlyList<Candidate> candidates,
-        Search search, int varied, int budget, int stopped, int size = 0) =>
-        new(kinds.ToArray().AsReadOnly(), baseline.ToArray().AsReadOnly(), extended.ToArray().AsReadOnly(),
+        Search search, int varied, int budget, int stopped, int size = 0, IReadOnlyList<string>? alone = null) =>
+        new(baseline.ToArray().AsReadOnly(), extended.ToArray().AsReadOnly(),
             calls.ToArray().AsReadOnly(),
             candidates.Count + search.Superset + budget + stopped + size, candidates.Count,
             candidates.Count(c => c.Verdict == "passed"), candidates.Count(c => c.Verdict == "violation"),
             candidates.Count(c => c.Verdict == "incomplete"), candidates.Count(c => c.Verdict == "ineffective"),
-            candidates.Count(c => c.Exposed > 0), search.Incompatible, search.Superset, varied, budget, stopped, size);
+            candidates.Count(c => c.Exposed > 0), search.Incompatible, search.Superset, varied, budget, stopped, size)
+        {
+            Alone = (alone ?? []).ToArray().AsReadOnly(),
+            Combined = search.Combined,
+        };
 
     // A treatment that changed nothing: Not Exercised only because rules that fired never applied (unexposed-N), and
     // every injection of those rules was ineffective, never unknown (#50).

@@ -26,7 +26,9 @@ Reports.WriteExploration(found, "found");
 3. Candidates run breadth first, calls in trace order and, at each call, `fail`, `timeout`, `response_loss`, `defer`, the offered kinds in ordinal order, then the definition's other effects in its order. A candidate that passes, with fewer than `depth` faults (1 to 16, default 2), is extended by the calls every one of its treatments made after its last fault. A candidate that contains a previously observed finding never runs (an incomplete prefix is not extended, so a smaller violating subset under it may not have run). At most `budget` candidates run (1 to 10,000, default 256); `PERTURB_STOP=1` or the host stop predicate also ends the search with `complete: false`.
 4. `explore.json` lists each candidate's faults, verdict, treatment counts, issues and evidence, the numbers of the findings, the calls it did not explore, `complete` and the overall `verdict`. A candidate is a finding when a treatment failed with every fault fired and every declared `changed` check confirmed. In a `perturb.dev/v3alpha1` search, a candidate whose every treatment changed nothing, such as a `defer` on a call that no other call was waiting to overtake, is `ineffective`: neither a pass nor a gap, and not extended ([ADR 0040](../adr/0040-ineffective-placements.md)). A fault whose effect stayed `unknown`, because no adapter reported it, leaves its candidate `incomplete`; `treatments` counts its trials that passed, failed and missed a fault, so a finding that failed in 1 of 3 trials says so. A candidate's evidence holds the control and treatment rows, as in `run.json`, of the first trial that shows its verdict: for a pass, its first trial, so you can see how the agent recovered. `finding-N.json` is a definition that reproduces the N-th finding: commit it as a regression test, and it passes once the agent handles that fault.
 
-   It is indented when it fits in the 64 KiB that `run` reads, and written without whitespace otherwise; a finding that does not fit even then is refused before any file is written ([ADR 0048](../adr/0048-search-record-bounds.md)). `explore.html` is a standalone report of the search with no network access: a fault map of calls by faults, the calls it did not explore, the evidence of every candidate with both traces, and the list of candidates in the order they ran; link to one with `#candidate-N`. It describes every check by its own fields and explains each issue: a violated or unevaluated check with its decision when it is a `count`, `permits` or `attested` check, and a missed or unexposed rule with the rule's text. Events are shown at their virtual time, and the rules a search does not place, such as an `outage`, are listed under "Not searched". Writing an exploration replaces its files whole, removes finding files of an earlier exploration, and refuses a folder that holds `run.json`, `pool.json` or a semantic `explore.json` ([output folders](ci.md#output-folders)).
+   It is indented when it fits in the 64 KiB that `run` reads, and written without whitespace otherwise; a finding that does not fit even then is refused before any file is written ([ADR 0048](../adr/0048-search-record-bounds.md)). `explore.html` is a standalone report of the search with no network access: a fault map of calls by faults, the calls it did not explore, the evidence of every candidate with both traces, and the list of candidates in the order they ran; link to one with `#candidate-N`. It describes every check by its own fields and explains each issue: a violated or unevaluated check with its decision when it is a `count`, `permits` or `attested` check, and a missed or unexposed rule with the rule's text. Events are shown at their virtual time, and the rules a search does not place, such as an `outage`, are listed under "Not searched".
+
+   `junit.xml` is a JUnit suite for your test reporter ([ADR 0055](../adr/0055-search-reports.md)): a testcase `search`, then one failed testcase per finding, named by its faults, whose message names its `finding-N.json`. `search` fails when the control failed, and is an error that says why when the search cannot vouch for what it did not find: the control did not pass, no candidate ran or every one changed nothing, the budget, a stop or the size ended it, or candidates did not finish. So the suite fails exactly when the command exits 1 and holds an error whenever it exits 3. Writing an exploration replaces its files whole, removes finding files of an earlier exploration, and refuses a folder that holds `run.json`, `pool.json` or a semantic `explore.json` ([output folders](ci.md#output-folders)).
 
 The exit code is 1 when there is a finding (or the control has a Failed arm), 3 when the control or a candidate is incomplete, no candidate passed (none ran, or every one changed nothing) or the search ended early, and 0 otherwise. An `ineffective` candidate alone does not make a search incomplete. `exploration.verdict` / `Exploration.Verdict` give the same word. A queue can be `complete` but empty: no call occurred in every control. An `unhandled` treatment with only part of a candidate's rules recorded counts as missed, not as a finding. It remains a failure of the run.
 
@@ -61,9 +63,41 @@ Console.WriteLine($"{found.Boundary!.Eligible} {found.Boundary.Budget} {found.Co
 
 The reader checks every candidate's evidence against its faults and verdict and rebuilds each frontier from every arm that made it: the definition's controls, stored as `boundary.baseline`, which must hold no treatment, or a passed candidate's treatments, its evidence and the later trials stored in `boundary.extended`. A `v3alpha1` record states which calls ran in a gather (`"gather": true`) and which committed, so the rebuilt sites, their `committed` and `concurrent` flags and the `varied` calls must be the ones the file lists. It then replays the search, and refuses the file (exit 2) unless the candidates are the fault sets it proposes in that order and the counts, `complete`, verdict and findings are the ones it derives. Otherwise it prints the findings and exits by the verdict, like `explore`. It refuses a `v1` `explore.json`, which has no boundary.
 
-What it cannot check: the registered `kinds` and the kinds each call's adapter offered are declarations of the host, which no record shows, and neither is the capability of an operation that no fault names and that never commits. A file edited to misstate them can drop placements, and findings with them, and still verify ([#42](https://github.com/yoichiozaki/perturb/issues/42)). A reader checks that a file agrees with itself, so one whose records were edited consistently still verifies. `verify-search` catches inconsistent summaries and disagreeing writers, not a forger who controls the file; it authenticates nothing. It also refuses counts no run shows: more passed and failed treatments than exposed ones, an issue that names a check or rule the candidate lacks, issues in another order than the first trial shows them, and, with one trial, counts other than its evidence's. The later trials make `explore.json` larger: about 2 × `trials` rows for each extended candidate. A `v3alpha1` search writes `explore.json` without whitespace and stops before it would exceed the 96 MiB that readers accept, so a wide search with many trials ends with `complete: false` and `omitted.size` rather than a file no reader opens.
+A `perturb.dev/v3alpha1` search also states what the host registered and what produced it ([ADR 0052](../adr/0052-what-a-record-registered.md)): `registered` lists each operation with its capability and each custom kind with its phase, and `manifest` holds the `perturb.*` entries and yours. Pass the model, prompt or commit as you would to `run`: `explore(..., manifest={"model": "gpt-5.4-nano"})`, `runner.ExploreAsync(..., manifest: ...)`, `explore(..., { manifest })` or `perturb explore ... --manifest model=gpt-5.4-nano`; a `v1` exploration records neither and refuses a manifest. The reader holds every event and listed call to the registrations, so an operation renamed anywhere in the file, or a listed call whose capability differs from its registration, is refused.
+
+What it cannot check: the kinds each call's adapter offered are a declaration of the host, which no record shows; a file edited to misstate them can drop placements, and findings with them, and still verify ([#42](https://github.com/yoichiozaki/perturb/issues/42)). Agents are not registered, so an agent renamed alike in every event still verifies ([#71](https://github.com/yoichiozaki/perturb/issues/71)). A reader checks that a file agrees with itself, so one whose records were edited consistently still verifies. `verify-search` catches inconsistent summaries and disagreeing writers, not a forger who controls the file; it authenticates nothing. It also refuses counts no run shows: more passed and failed treatments than exposed ones, an issue that names a check or rule the candidate lacks, issues in another order than the first trial shows them, and, with one trial, counts other than its evidence's. The later trials make `explore.json` larger: about 2 × `trials` rows for each extended candidate. A `v3alpha1` search writes `explore.json` without whitespace and stops before it would exceed the 96 MiB that readers accept, so a wide search with many trials ends with `complete: false` and `omitted.size` rather than a file no reader opens.
 
 Check safety rules, such as "at most one refund", rather than liveness rules such as "a refund happens", which fail under every fault that rightly ends in a handoff. An agent whose model varies is explored only at the calls every trial made ([ADR 0010](../adr/0010-exploring-agents-that-vary.md)). Give such an agent several `trials` and inspect `varied`. Always run the original definition separately: a search does not judge the original treatments or generate two effects at the same site. See [the search boundary](../architecture/domain.md#search-is-not-a-proof-of-completeness).
+
+## Try some faults alone
+
+Some operations end or reshape a turn whenever they fail, such as a model that an adapter observes. Combining their faults with others multiplies the search and finds nothing new. Name them with `alone` ([ADR 0054](../adr/0054-operations-tried-alone.md)). The search then tries each of their faults by itself, at the control's calls. It never adds one to another fault and never extends a candidate that holds one, while it still combines the rest. Only a `perturb.dev/v3alpha1` search takes them, and each name must be registered.
+
+```powershell
+perturb explore experiments\stock\hold.json --depth 2 --alone stock --out held
+```
+
+```python
+found = await explore(plan, workload, target=plan.target, operations=ops, depth=2, alone=["stock"])
+```
+
+```csharp
+var found = await runner.ExploreAsync(plan, depth: 2, alone: ["stock"]);
+```
+
+```typescript
+const found = await explore(plan, scenario, { target: plan.target, operations, depth: 2, alone: ["stock"] });
+```
+
+`boundary.alone` lists the names, and `omitted.alone` counts the sets the search left out for them, outside `eligible`. The CLI adds that count to the omitted line:
+
+```text
+last-unit-hold fixed explored 22 candidates of up to 2 faults: passed, 0 findings
+  searched 22 of 22 eligible fault sets: 19 passed, 0 violation, 0 incomplete, 3 placements changed nothing; every fault applied in 19
+  omitted 0 superset, 0 over budget, 0 stopped; not eligible: 6 incompatible placements, 0 varied calls, 12 combining a fault on stock with another
+```
+
+Without `--alone stock` the same search runs 55 candidates. The 12 sets it counts would add a stock fault to a candidate that passed; the sets that would extend a candidate holding a stock fault are not counted, as those past the depth are not. A reader replays the search with the stated names, and refuses a list that is not registered names, each once, in ordinal order.
 
 ## Compare two searches in a pull request
 
@@ -111,7 +145,16 @@ changes\changes.json
 
 The fixed agent retries a failed notification once, so two failures in a row are the broken agent's finding, masked; it also sends every second refund to a new payments API, so the baseline's faults on `issue_refund` no longer run. With one trial ([`canary.json`](../../experiments/compare/canary.json)) nothing varies and the comparison passes.
 
-`changes.json` ([schema](../../spec/changes.schema.json)) lists both sides, with their depth and budget, and every change; `changes.xml` is a JUnit suite with one testcase per change, so a new finding shows as a failed test, a persisting, masked or unresolved one as a skipped test, and an unsearched finding or a lost call as an error. Both inputs are verified as `verify-search` verifies them, and the designs must be equal apart from the hypothesis, so a baseline edited inconsistently or taken from another definition is refused (exit 2); a consistent edit still verifies, so protect the baseline file by review. A `v1` search is refused, as are the stage searches that the attach harness writes, which are `v1`. The output folder must not hold `run.json`, `pool.json` or `explore.json`.
+`changes.json` ([schema](../../spec/changes.schema.json)) lists both sides, with their depth and budget, and every change; `changes.xml` is a JUnit suite with one testcase per change, so a new finding shows as a failed test, a persisting, masked or unresolved one as a skipped test, and an unsearched finding or a lost call as an error. `changes.html` is a standalone page for the reviewer: the verdict, both sides, and the lines the command prints, grouped by what they state ([ADR 0055](../adr/0055-search-reports.md)). Both inputs are verified as `verify-search` verifies them, and the designs must be equal apart from the hypothesis, so a baseline edited inconsistently or taken from another definition is refused (exit 2); a consistent edit still verifies, so protect the baseline file by review. A `v1` search is refused, as are the stage searches that the attach harness writes, which are `v1`. The output folder must not hold `run.json`, `pool.json` or `explore.json`.
+
+`changes.json` also names what the two hosts registered and recorded differently, and neither decides the verdict: `registered` lists the operations and kinds the later search registered that the baseline did not (`added`) and the reverse (`removed`), and `manifest` lists your manifest entries whose values differ; the `perturb.*` entries describe the SDK, so a baseline written by another runtime compares the same. The lines after the reasons say the same:
+
+```text
+  registered: added operation audit (call)
+  manifest model: gpt-5.4-nano to gpt-5.4-mini
+```
+
+Two searches that find the same thing with different models compare as `passed` and name both models.
 
 ```python
 from pathlib import Path
@@ -145,7 +188,7 @@ const change = reportSearchComparison(
 console.log(searchLines(change).join("\n"), change.verdict);
 ```
 
-`compare_searches` / `SearchComparison.Compute` / `compareSearches` compute the same comparison without writing. In CI, keep the baseline where a reviewer can see it change, for example a committed `explore.json` that a pull request updates on purpose, and publish `changes.xml` with your test reporter:
+`compare_searches` / `SearchComparison.Compute` / `compareSearches` compute the same comparison without writing. In CI, keep the baseline where a reviewer can see it change, for example a committed `explore.json` that a pull request updates on purpose, publish `changes.xml` with your test reporter, and upload `changes.html` for the reviewer:
 
 ```yaml
 - name: Explore the agent

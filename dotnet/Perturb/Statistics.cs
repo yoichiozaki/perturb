@@ -171,6 +171,8 @@ public sealed record Pool(
                 .FirstOrDefault(k => host.GetValueOrDefault(k) != other.GetValueOrDefault(k));
             if (key is not null)
                 throw new ArgumentException($"Pool records of one system: the manifest entry {key} differs.", nameof(runs));
+            if (!Equals(run.Registered, first.Registered))
+                throw new ArgumentException("Pool records of one system: the registrations differ.", nameof(runs));
         }
         return runs;
     }
@@ -420,6 +422,11 @@ public sealed record Comparison(
     [JsonPropertyName("paired")]
     public Paired? Paired { get; init; }
 
+    /// <summary>What the hosts of two <see cref="Experiment.V3"/> sides registered differently (ADR 0052); null
+    /// otherwise.</summary>
+    [JsonPropertyName("registered"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public RegisteredChange? Registered { get; init; }
+
     /// <exception cref="ArgumentException">The records come from different executable definitions.</exception>
     public static Comparison Compute(Run before, Run after)
     {
@@ -471,7 +478,12 @@ public sealed record Comparison(
             }
         }
         if (attrition && result.Verdict == "improved") result = result with { Verdict = "insufficient" };
-        return result with { Paired = Perturb.Paired.Compute(left, right, result.Method, attrition) };
+        return result with
+        {
+            Paired = Perturb.Paired.Compute(left, right, result.Method, attrition),
+            Registered = left[0].Registered is { } b0 && right[0].Registered is { } a0
+                ? Perturb.Registered.Change(b0, a0) : null,
+        };
     }
 
     public string ToJson() => JsonSerializer.Serialize(this, Statistics.Json.Contract<Comparison>());

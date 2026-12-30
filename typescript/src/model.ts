@@ -38,6 +38,12 @@ export type Capability = "read" | "write" | "call";
  * before the call is sent; at most one effect acts in each later phase.
  */
 export type Phase = "admit" | "dispatch" | "response" | "acknowledge";
+/** The phases a custom kind can declare (ADR 0023). */
+export type CustomPhase = "admit" | "dispatch" | "response";
+/** The most operations a perturb.dev/v3alpha1 record registers (ADR 0052). */
+export const MAX_OPERATIONS = 256;
+/** The most custom kinds a perturb.dev/v3alpha1 record registers (ADR 0052). */
+export const MAX_KINDS = 64;
 export type Sampling = "scripted" | "independent";
 export type Outcome =
   | "Passed"
@@ -77,6 +83,37 @@ export function text(value: unknown, maximum: number): string {
   return value;
 }
 
+function byKey<V>(a: readonly [string, V], b: readonly [string, V]): number {
+  return a[0] < b[0] ? -1 : a[0] > b[0] ? 1 : 0;
+}
+
+/**
+ * What the host registered for a perturb.dev/v3alpha1 run or search
+ * (ADR 0052): the capability of each operation and the phase of each custom
+ * kind. A record lists them in ordinal order; they are declarations, which
+ * readers hold the design and the evidence to.
+ */
+export class Registered {
+  readonly operations: ReadonlyMap<string, Capability>;
+  readonly kinds: ReadonlyMap<string, CustomPhase>;
+
+  constructor(operations: ReadonlyMap<string, Capability>, kinds: ReadonlyMap<string, CustomPhase>) {
+    this.operations = new Map([...operations].sort(byKey));
+    this.kinds = new Map([...kinds].sort(byKey));
+  }
+
+  document(): JsonObject {
+    return { operations: Object.fromEntries(this.operations), kinds: Object.fromEntries(this.kinds) };
+  }
+
+  /** The same operations with the same capabilities and the same kinds with the same phases. */
+  equals(other: Registered): boolean {
+    const same = <V>(a: ReadonlyMap<string, V>, b: ReadonlyMap<string, V>): boolean =>
+      a.size === b.size && [...a].every(([key, value]) => b.has(key) && b.get(key) === value);
+    return same(this.operations, other.operations) && same(this.kinds, other.kinds);
+  }
+}
+
 /** Stable identifier for a prompt or schema without recording its content. */
 export function fingerprint(content: string): string {
   const digest = createHash("sha256").update(content, "utf8").digest("hex");
@@ -98,8 +135,12 @@ const SECRET_ENDINGS = [
   "password",
 ];
 const SECRET_VALUE =
-  /sk-[A-Za-z0-9_-]{16,}|gh[pousr]_[A-Za-z0-9]{20,}|github_pat_|eyJ[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.|AKIA[0-9A-Z]{16}|xox[abprs]-|-----BEGIN/;
+  /sk-[A-Za-z0-9_-]{16,}|gh[pousr]_[A-Za-z0-9]{20,}|github_pat_|eyJ[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.|AKIA[0-9A-Z]{16}|xox[abprs]-|-----BEGIN|ASIA[0-9A-Z]{16}|AIza[0-9A-Za-z_-]{35}|hf_[A-Za-z0-9]{30,}|[rs]k_(?:live|test)_[0-9A-Za-z]{10,}|glpat-[0-9A-Za-z_-]{20,}|npm_[A-Za-z0-9]{36}|[A-Za-z0-9+/]{86}==|[A-Za-z][A-Za-z0-9+.-]*:\/\/[^/?#@ :]*:[^/?#@ ]+@/;
 const SECRET_PHRASE = /accountkey=|sharedaccesssignature|sig=|password=|pwd=|bearer /i;
+// 32 bare hex digits are an Azure or service key under such keys, and a digest
+// or an identifier elsewhere.
+const HEX_KEYS = ["endpoint", "deployment", "resource", "account", "api", "service"];
+const HEX_VALUE = /(?<![0-9A-Fa-f])[0-9A-Fa-f]{32}(?![0-9A-Fa-f])/;
 
 /**
  * Validate host provenance labels. Values are recorded verbatim, so keys and
@@ -123,7 +164,8 @@ export function checkManifest(
           SECRET_ENDINGS.some((ending) => part.endsWith(ending)),
       ) ||
       SECRET_VALUE.test(value) ||
-      SECRET_PHRASE.test(value)
+      SECRET_PHRASE.test(value) ||
+      (HEX_KEYS.some((word) => key.toLowerCase().includes(word)) && HEX_VALUE.test(value))
     ) {
       refuse(
         `Manifest entry '${key}' looks like a credential; records keep manifest ` +
@@ -596,7 +638,10 @@ export function apart(a: Fault, b: Fault, maxCalls: number): boolean {
   );
 }
 
-/** What a fact check reads (v3alpha1, ADR 0026); every field is absent from other checks. */
+/**
+ * What a fact check reads (v3alpha1, ADR 0026); every field is absent from other checks. `arm` is the one exception: a
+ * `min` or `max` check with `arm: "control"` judges only controls (v3alpha1, ADR 0053).
+ */
 export interface FactCheckFields {
   /** count: the role whose facts it counts. */
   readonly role?: string | null;
@@ -612,6 +657,11 @@ export interface FactCheckFields {
   readonly scope?: readonly Slot[] | null;
   /** A seal role: until the arm reports it complete, a decision more facts could change is unknown. */
   readonly closed?: string | null;
+  /**
+   * min or max: `control` for a goal that every control must satisfy and that a treatment, which may stop safely under
+   * its fault, neither breaks nor misses (ADR 0053). Null judges every arm.
+   */
+  readonly arm?: "control" | null;
 }
 
 export class Check {
@@ -624,6 +674,7 @@ export class Check {
   readonly revoke: readonly string[] | null;
   readonly scope: readonly Slot[] | null;
   readonly closed: string | null;
+  readonly arm: "control" | null;
 
   constructor(
     readonly kind: string,
@@ -649,6 +700,7 @@ export class Check {
     this.revoke = facts.revoke ?? null;
     this.scope = facts.scope ?? null;
     this.closed = facts.closed ?? null;
+    this.arm = facts.arm ?? null;
   }
 
   /** The fact roles a fact check reads, apart from its seal. */
@@ -713,8 +765,12 @@ export class Check {
       return new Check(kind, metric, null, null, null, null, null, null, null, reference);
     }
     if (kind === "max" || kind === "min") {
-      const d = fields(item, "kind metric limit");
-      return new Check(kind, label(d["metric"]), integer(d["limit"], 0, 1000000));
+      const d = fields(item, "kind metric limit", "arm");
+      if (has(d, "arm") && d["arm"] !== "control") {
+        refuse("A check judges every arm, or with arm control only the controls");
+      }
+      return new Check(kind, label(d["metric"]), integer(d["limit"], 0, 1000000), null, null, null, null, null, null,
+        null, null, { arm: has(d, "arm") ? "control" : null });
     }
     if (kind === "require") {
       return new Check(kind, null, null, label(fields(item, "kind event")["event"]));
@@ -774,6 +830,7 @@ export class Check {
       ["revoke", this.revoke],
       ["scope", this.scope],
       ["closed", this.closed],
+      ["arm", this.arm],
     ];
     for (const [key, value] of entries) {
       if (value !== null) doc[key] = Array.isArray(value) ? [...value] : value;
@@ -1117,6 +1174,11 @@ export class Experiment {
     }
     const faults = items(obj["faults"], 16).map((f) => Fault.parse(f, custom, legacy));
     const checks = items(obj["checks"], 32).map((c) => Check.parse(c, legacy));
+    if (version !== V3 && checks.some((c) => c.arm !== null)) {
+      refuse(
+        `A check that judges only controls needs apiVersion ${V3}: earlier readers judge every check in every arm`,
+      );
+    }
     if (version !== V3 && checks.some((c) => c.kind === "committed")) {
       refuse(
         `A committed check needs apiVersion ${V3}: earlier records do not name ` +
@@ -1310,6 +1372,11 @@ export class Experiment {
       if (capability !== "read" && capability !== "write" && capability !== "call") {
         refuse(`Declare '${name}' as read, write or call`);
       }
+    }
+    if (this.apiVersion === V3 && (operations.size > MAX_OPERATIONS || custom.size > MAX_KINDS)) {
+      refuse(
+        `Register at most ${MAX_OPERATIONS} operations and ${MAX_KINDS} custom kinds, the most a record lists`,
+      );
     }
     if (this.profile !== null) {
       const fixed = profileOf(this.profile.name).operations;

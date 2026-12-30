@@ -198,10 +198,12 @@ public sealed class SearchComparisonTests
         var cut = Edited(deep, c => ReferenceEquals(c, pair)
             ? c with { Faults = [c.Faults[0], c.Faults[1] with { Kind = "cut" }] }
             : c);
-        cut = cut with { Boundary = deep.Boundary! with { Kinds = ["cut"] } };
+        var registered = new Registered(deep.Registered!.Operations,
+            new Dictionary<string, FaultPhase> { ["cut"] = FaultPhase.Response });
+        cut = cut with { Registered = registered };
         Assert.Equal(["fail refund 1 + cut refund 2"],
             SearchComparison.Compute(deeper, cut).Unsearched.Select(c => Named(c.Faults)));
-        var known = deeper with { Boundary = deeper.Boundary! with { Kinds = ["cut"] } };
+        var known = deeper with { Registered = registered };
         Assert.Empty(SearchComparison.Compute(known, cut).Unsearched);
     }
 
@@ -319,6 +321,108 @@ public sealed class SearchComparisonTests
             Reports.WriteExploration(broken, changes);
             Assert.False(File.Exists(Path.Combine(changes, "changes.json")));
             Assert.False(File.Exists(Path.Combine(changes, "changes.xml")));
+            Assert.False(File.Exists(Path.Combine(changes, "changes.html")));
+        }
+        finally
+        {
+            Directory.Delete(directory, recursive: true);
+        }
+    }
+
+    // The junit.xml WriteExploration writes: its tests, failures and errors, then each testcase's name and outcome.
+    private static (string Counts, string[] Cases) JUnit(Exploration exploration)
+    {
+        string directory = Temporary();
+        try
+        {
+            Reports.WriteExploration(exploration, directory);
+            string path = Path.Combine(directory, "junit.xml");
+            Assert.True(File.Exists(path));
+            var suite = XDocument.Load(path).Root!;
+            string counts = string.Join(' ', new[] { "tests", "failures", "errors", "skipped" }
+                .Select(a => (string?)suite.Attribute(a)));
+            return (counts, [.. suite.Elements("testcase").Select(c => (string?)c.Attribute("name") + string.Concat(
+                c.Elements().Select(o => $" {o.Name.LocalName} {(string?)o.Attribute("message")}: {o.Value}")))]);
+        }
+        finally
+        {
+            Directory.Delete(directory, recursive: true);
+        }
+    }
+
+    [Fact]
+    public async Task AnExplorationReportFailsEachFindingInJUnit()
+    {
+        var (counts, cases) = JUnit(await Search("broken"));
+        Assert.Equal("2 1 0 0", counts);
+        Assert.Equal(["search", "response_loss on issue_refund #1 by agent failure finding-1.json: check-1"], cases);
+        // Negative control: the fixed agent passes every candidate, and nothing fails.
+        (counts, cases) = JUnit(await Search("fixed"));
+        Assert.Equal(("1 0 0 0", "search"), (counts, Assert.Single(cases)));
+    }
+
+    [Fact]
+    public async Task AnExplorationJUnitErrsWhenTheSearchCannotVouch()
+    {
+        var fixedSearch = await Search("fixed");
+        var cut = await Search("broken", budget: 2);
+        var sized = fixedSearch with { Complete = false, Boundary = fixedSearch.Boundary! with { Size = 1 } };
+        var still = Edited(fixedSearch, c => c with { Verdict = "ineffective" });
+        var stalled = Edited(fixedSearch, c => c with { Verdict = "incomplete" });
+        var empty = fixedSearch with { Candidates = [] };
+        string strict = Definition().Replace("\"limit\":1", "\"limit\":0", StringComparison.Ordinal);
+        var failing = await Search("fixed", definition: strict);
+        foreach (var (search, reason) in new[]
+        {
+            (cut, "the budget or a stop ended the search"),
+            (sized, "the size of explore.json ended the search"),
+            (still, "every candidate changed nothing"),
+            (stalled, $"{fixedSearch.Candidates.Count} candidates did not finish with evidence"),
+            (empty, "the search ran no candidate")
+        })
+        {
+            var (counts, cases) = JUnit(search);
+            Assert.Equal(("1 0 1 0", $"search error incomplete: {reason}"), (counts, cases[0]));
+        }
+        var (failed, failures) = JUnit(failing);
+        Assert.Equal(("1 1 0 0", "search failure violation: the control is violation: the control must pass to explore"),
+            (failed, Assert.Single(failures)));
+        // Negative control: a complete search vouches, and the report fails exactly when the command lines exit 1 and
+        // errs whenever they exit 3.
+        var (vouched, passed) = JUnit(fixedSearch);
+        Assert.Equal(("1 0 0 0", "search"), (vouched, Assert.Single(passed)));
+        foreach (var search in new[] { await Search("broken"), fixedSearch, cut, sized, still, stalled, empty, failing })
+        {
+            string[] counts = JUnit(search).Counts.Split(' ');
+            Assert.Equal(search.Verdict == "violation", counts[1] != "0");
+            Assert.Equal(search.Verdict == "incomplete", counts[2] != "0");
+        }
+    }
+
+    [Fact]
+    public async Task TheComparisonPageEmbedsTheDocumentItStates()
+    {
+        var fixedSearch = await Search("fixed");
+        var broken = await Search("broken");
+        string directory = Temporary();
+        try
+        {
+            foreach (var (before, after, name) in new[] { (fixedSearch, broken, "regressed"), (broken, fixedSearch, "repaired") })
+            {
+                string changes = Path.Combine(directory, name);
+                Reports.WriteSearchComparison(before, after, changes);
+                string page = File.ReadAllText(Path.Combine(changes, "changes.html"));
+                const string Marker = "<script type=\"application/json\" id=\"perturb-data\">";
+                Assert.DoesNotContain("__PERTURB_DATA__", page, StringComparison.Ordinal);
+                int start = page.IndexOf(Marker, StringComparison.Ordinal) + Marker.Length;
+                Assert.True(start >= Marker.Length);
+                using var embedded = JsonDocument.Parse(page[start..page.IndexOf("</script>", start, StringComparison.Ordinal)]);
+                using var written = JsonDocument.Parse(File.ReadAllText(Path.Combine(changes, "changes.json")));
+                Assert.True(JsonElement.DeepEquals(embedded.RootElement, written.RootElement), name);
+            }
+            // Negative control: the two comparisons embed different documents.
+            Assert.NotEqual(File.ReadAllText(Path.Combine(directory, "regressed", "changes.json")),
+                File.ReadAllText(Path.Combine(directory, "repaired", "changes.json")));
         }
         finally
         {

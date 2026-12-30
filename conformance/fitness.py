@@ -16,8 +16,12 @@ ROOT = Path(__file__).resolve().parents[1]
 PY = ROOT / "python/perturb"
 CS = ROOT / "dotnet/Perturb"
 BASELINE = ROOT / "conformance/api.json"
-# Each optional adapter may import only the standard library, the core and its vendor.
+# Each optional adapter may import only the standard library, the core, its vendor
+# and the wire module, which itself imports only the standard library and the
+# core (ADR 0051).
+WIRE = "_wire"
 ADAPTERS = {
+    WIRE: set(),
     "a2a": set(),
     "agent_framework": {"agent_framework"},
     "mcp": set(),
@@ -150,6 +154,35 @@ def _reaches_in(tree: ast.AST, privates: set[str]) -> list[str]:
     ]
 
 
+def _adapter_imports(name: str, tree: ast.Module, vendors: set[str]) -> list[object]:
+    """The imports of adapter ``name`` that its layer refuses: two dots reach the
+    core, one dot reaches the wire module, the only sibling an adapter may
+    import, and the wire module imports no sibling and no vendor."""
+    refused: list[object] = []
+    for node in ast.walk(tree):
+        if isinstance(node, ast.ImportFrom) and node.level:
+            core = node.level == 2 and (
+                node.module in CORE
+                or (name == "transport" and node.module == "evidence")
+            )
+            wire = node.level == 1 and node.module == WIRE and name != WIRE
+            if not (core or wire):
+                refused.append(node.module)
+        elif isinstance(node, (ast.Import, ast.ImportFrom)):
+            names = (
+                [node.module]
+                if isinstance(node, ast.ImportFrom)
+                else [n.name for n in node.names]
+            )
+            refused += [
+                n
+                for n in names
+                if n is not None
+                and n.split(".")[0] not in sys.stdlib_module_names | vendors
+            ]
+    return refused
+
+
 def py_adapters():
     api: dict[str, object] = {}
     found = {p.stem for p in (PY / "adapters").glob("*.py")} - {"__init__"}
@@ -159,28 +192,30 @@ def py_adapters():
     for probe in ("session._fail(error)", "self._session._dispatch(name)"):
         assert _reaches_in(ast.parse(probe), privates), probe
     assert not _reaches_in(ast.parse("self._dispatch(name)"), privates)
+    # And the imports: a sibling other than the wire module, a vendor or a
+    # sibling in the wire module, and the wire module importing itself.
+    for name, probe in (
+        ("a2a", "from .mcp import _body"),
+        ("a2a", "from .transport import Req"),
+        (WIRE, "import httpx"),
+        (WIRE, "from .mcp import INTERVENTIONS"),
+        (WIRE, "from ._wire import Probe"),
+        ("mcp", "from ..semantics import Case"),
+    ):
+        assert _adapter_imports(name, ast.parse(probe), ADAPTERS[name]), probe
+    assert not _adapter_imports("a2a", ast.parse("from ._wire import _body"), set())
     for name, vendors in sorted(ADAPTERS.items()):
         path = PY / "adapters" / f"{name}.py"
         tree = ast.parse(path.read_text(encoding="utf-8"))
         reached = _reaches_in(tree, privates)
         assert not reached, f"{path} reaches into the core: {reached}"
-        for node in ast.walk(tree):
-            if isinstance(node, ast.ImportFrom) and node.level:
-                # Two dots reach the core; one dot would reach a sibling adapter.
-                assert node.level == 2 and (
-                    node.module in CORE
-                    or (name == "transport" and node.module == "evidence")
-                ), (path, node.module)
-            elif isinstance(node, (ast.Import, ast.ImportFrom)):
-                names = (
-                    [node.module]
-                    if isinstance(node, ast.ImportFrom)
-                    else [n.name for n in node.names]
-                )
-                for n in names:
-                    root = n.split(".")[0]
-                    assert root in sys.stdlib_module_names | vendors, (path, n)
-        api.update(_extract_members(tree, f"adapters.{name}.", include_constants=True))
+        refused = _adapter_imports(name, tree, vendors)
+        assert not refused, (path, refused)
+        # The wire module is private; its names reach users through no adapter.
+        if name != WIRE:
+            api.update(
+                _extract_members(tree, f"adapters.{name}.", include_constants=True)
+            )
     return api
 
 
@@ -194,10 +229,47 @@ PUBLISHED = {CS / "Perturb.csproj"} | {
 }
 
 
+def _cs_adapter_refusals(
+    name: str, code: str, groups: dict[str, str], types: dict[str, set[str]]
+) -> list[str]:
+    """What the layer refuses in adapter file ``name`` (comments removed): a
+    using other than the BCL, the core and the wire module, a reach into the
+    trial, and a sibling adapter's type. Every adapter may use the wire module,
+    which uses no adapter (ADR 0051)."""
+    refused: list[str] = []
+    usings = re.findall(r"^using\s+(?:static\s+)?([\w.]+)\s*;", code, re.MULTILINE)
+    refused += [
+        f"using {u}"
+        for u in usings
+        if not (
+            u == "Perturb"
+            or u.split(".")[0] == "System"
+            or u == "Perturb.Adapters.Wire"
+        )
+    ]
+    # An adapter checks the registered operations when it is built and then drives
+    # the trial through a Port, as an adapter outside the assembly must.
+    refused += re.findall(r"\b[Tt]rial\.(?!Operations\b)\w+", code)
+    shared = types.get("wire", set())
+    own = types[groups[name]]
+    others = (
+        set().union(*types.values())
+        - own
+        - (shared if groups[name] != "wire" else set())
+    )
+    refused += [
+        f"sibling adapter {other}"
+        for other in sorted(others)
+        if re.search(rf"\b{re.escape(other)}\b", code)
+    ]
+    return refused
+
+
 def dotnet_layers():
-    """The core namespace never names its in-assembly adapters; adapters use only the BCL and the core,
-    and sibling adapters do not reference each other's public types."""
+    """The core namespace never names its in-assembly adapters; adapters use only the BCL, the core and the wire
+    module, and sibling adapters do not reference each other's public types."""
     adapter_groups = {
+        "Wire.cs": "wire",
         "FaultHttpHandler.cs": "http",
         "ModelResponses.cs": "http",
         "ModelWiring.cs": "http",
@@ -225,25 +297,33 @@ def dotnet_layers():
             )
         )
     all_adapter_types = set().union(*adapter_types.values()) if adapter_types else set()
+    # The rule sees what it exists to refuse, and lets every adapter use the wire module.
+    for probe_name, probe in (
+        ("McpWireHandler.cs", "var x = A2AWireHandler.Faults;"),
+        ("A2AWireHandler.cs", "using static Perturb.Adapters.McpTools;"),
+        ("Wire.cs", "var x = McpWireHandler.Faults;"),
+        ("Wire.cs", "var x = trial.Seed;"),
+        ("ModelResponses.cs", "using Microsoft.Extensions.AI;"),
+    ):
+        assert _cs_adapter_refusals(probe_name, probe, adapter_groups, adapter_types), (
+            probe
+        )
+    assert not _cs_adapter_refusals(
+        "A2AWireHandler.cs",
+        "using static Perturb.Adapters.Wire;\nvar x = Wire.Depth;",
+        adapter_groups,
+        adapter_types,
+    )
     for path in CS.rglob("*.cs"):
         if {"bin", "obj"} & set(path.relative_to(CS).parts):
             continue
         text = path.read_text(encoding="utf-8")
         code = re.sub(r"//[^\n]*|/\*.*?\*/", "", text, flags=re.S)
-        usings = re.findall(r"^using\s+(?:static\s+)?([\w.]+)\s*;", code, re.MULTILINE)
         if path.parent.name == "Adapters":
-            assert all(
-                (u == "Perturb" or u.split(".")[0] == "System") for u in usings
-            ), (path, usings)
-            # An adapter checks the registered operations when it is built and then drives
-            # the trial through a Port, as an adapter outside the assembly must.
-            reached = re.findall(r"\b[Tt]rial\.(?!Operations\b)\w+", code)
-            assert not reached, f"{path} uses the trial instead of a Port: {reached}"
-            others = all_adapter_types - adapter_types[adapter_groups[path.name]]
-            for other in others:
-                assert not re.search(rf"\b{re.escape(other)}\b", code), (
-                    f"{path} references sibling adapter {other}"
-                )
+            refused = _cs_adapter_refusals(
+                path.name, code, adapter_groups, adapter_types
+            )
+            assert not refused, (path, refused)
         else:
             assert "Perturb.Adapters" not in code, path
             for adapter_type in all_adapter_types:
@@ -298,6 +378,7 @@ TS_LAYERS = {
     "model": set(),
     "obligations": {"model"},
     "engine": {"model", "obligations"},
+    "sim": {"model", "engine", "obligations"},
     "exploration": {"model", "engine", "obligations"},
     "reader": {"model", "engine", "obligations", "exploration"},
     "semantic_refund": TS_PROFILE,
@@ -314,12 +395,14 @@ TS_LAYERS = {
     "envelope": {"model", "engine", "obligations", "reader", "report", "semantics"},
     # The adapters for fetch, for MCP over HTTP and for A2A, subpaths of the
     # package, as Python's transports are modules of perturb.adapters: each
-    # drives the engine through its port, and none imports another. fetch also
-    # reports the facts of the proposal swap, as Python's transport reports
+    # drives the engine through its port, and none imports another; they share
+    # the internal wire module, which imports only the core (ADR 0051). fetch
+    # also reports the facts of the proposal swap, as Python's transport reports
     # them through perturb.evidence.
-    "fetch": {"model", "engine", "obligations"},
-    "mcp": {"model", "engine"},
-    "a2a": {"model", "engine"},
+    "wire": {"model", "engine"},
+    "fetch": {"model", "engine", "obligations", "wire"},
+    "mcp": {"model", "engine", "wire"},
+    "a2a": {"model", "engine", "wire"},
     "cli": {
         "model",
         "engine",
@@ -340,6 +423,7 @@ TS_LAYERS = {
         "report",
         "targets",
         "semantics",
+        "sim",
     },
 }
 # The only packages the TypeScript engine has, all to build and test it: the
@@ -502,6 +586,7 @@ def ts_surface(names: list[str]) -> dict[str, list[str]]:
         "model",
         "obligations",
         "engine",
+        "sim",
         "exploration",
         "reader",
         "report",
@@ -568,6 +653,20 @@ def typescript_contract():
     assert ts_problems(manifest, lock, {**sources, "a2a": 'import "./mcp.js";'})
     assert ts_problems(
         manifest, lock, {**sources, "a2a": 'import { Client } from "@a2a-js/sdk";'}
+    )
+    # The wire module imports no adapter and no package, and the package
+    # exports it neither from its root nor as a subpath.
+    assert ts_problems(manifest, lock, {**sources, "wire": 'import "./mcp.js";'})
+    assert ts_problems(manifest, lock, {**sources, "wire": 'import "./fetch.js";'})
+    assert ts_problems(manifest, lock, {**sources, "wire": 'import x from "openai";'})
+    assert ts_problems(
+        manifest, lock, {**sources, "index": 'export * from "./wire.js";'}
+    )
+    assert ts_problems(
+        {**manifest, "exports": {**manifest["exports"], "./wire": {}}}, lock, sources
+    )
+    assert not ts_problems(
+        manifest, lock, {**sources, "a2a": 'import { DEPTH } from "./wire.js";'}
     )
     tools = dict(manifest["devDependencies"])
     del tools["@a2a-js/sdk"]

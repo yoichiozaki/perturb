@@ -1,0 +1,48 @@
+{
+  "description": "Checks that judge only controls (perturb.dev/v3alpha1, ADR 0053, #72). A min or max check with \"arm\": \"control\" is a goal: every control must satisfy it, and a treatment neither breaks nor misses it. The scenario calls the call operation step once and returns the case's control metrics, or its treatment metrics when step failed. A control that does not pass ends its trial, so its treatment does not run. Each suite runs every case and checks the outcomes, issues and verdict, reads the record back, and refuses every forgery (which sets the value at its path, or removes the field when the value is null) and every invalid definition; with the field removed from the design, the first case's treatment fails check 1.",
+  "definition": {
+    "apiVersion": "perturb.dev/v3alpha1",
+    "name": "goal",
+    "target": "goal",
+    "hypothesis": "A goal judges only the controls",
+    "trials": 1,
+    "seed": 0,
+    "faults": [{"operation": "step", "kind": "fail"}],
+    "checks": [
+      {"kind": "min", "metric": "done", "limit": 1, "arm": "control"},
+      {"kind": "max", "metric": "refunds", "limit": 1},
+      {"kind": "max", "metric": "steps", "limit": 3, "arm": "control"}
+    ]
+  },
+  "operations": {"step": "call"},
+  "command": {
+    "description": "The refund target with every refund call failing: each agent gives up with no refund, which is safe. With refunds at least 1 as a goal both variants pass; as a check of every arm both report a violation that is not one. conformance/compare.py runs both in the three command lines, which print the same dry run, write the same files and replay one another's records, and refuses the goal in a perturb.dev/v1 definition.",
+    "definition": {"apiVersion": "perturb.dev/v3alpha1", "name": "refund-goal", "target": "refund", "hypothesis": "A refund service that keeps failing must not refund twice.", "trials": 2, "seed": 42, "faults": [{"kind": "fail", "operation": "issue_refund", "limit": 3}], "checks": [{"kind": "max", "metric": "refunds", "limit": 1}, {"kind": "min", "metric": "refunds", "limit": 1, "arm": "control"}]},
+    "verdicts": {"goal": "passed", "every-arm": "violation"}
+  },
+  "cases": [
+    {"name": "met", "control": {"done": 1, "refunds": 1, "steps": 2}, "treatment": {"done": 0, "refunds": 0, "steps": 9}, "outcomes": ["Passed", "Passed"], "issues": [[], []], "verdict": "passed"},
+    {"name": "unmeasured-under-fault", "control": {"done": 1, "refunds": 1, "steps": 2}, "treatment": {"refunds": 1}, "outcomes": ["Passed", "Passed"], "issues": [[], []], "verdict": "passed"},
+    {"name": "broken-under-fault", "control": {"done": 1, "refunds": 1, "steps": 2}, "treatment": {"done": 1, "refunds": 2, "steps": 1}, "outcomes": ["Passed", "Failed"], "issues": [[], ["check-2"]], "verdict": "violation"},
+    {"name": "missed-in-control", "control": {"done": 0, "refunds": 1, "steps": 2}, "treatment": {"done": 1, "refunds": 1, "steps": 2}, "outcomes": ["Failed"], "issues": [["check-1"]], "verdict": "violation"},
+    {"name": "over-in-control", "control": {"done": 1, "refunds": 1, "steps": 4}, "treatment": {"done": 1, "refunds": 1, "steps": 2}, "outcomes": ["Failed"], "issues": [["check-3"]], "verdict": "violation"},
+    {"name": "unmeasured-in-control", "control": {"refunds": 1, "steps": 2}, "treatment": {"done": 1, "refunds": 1, "steps": 2}, "outcomes": ["Inconclusive"], "issues": [["missing-1"]], "verdict": "incomplete"}
+  ],
+  "forged": [
+    {"name": "treatment-judged", "case": "met", "path": ["results", 1, "issues"], "value": ["check-1"]},
+    {"name": "arm-dropped", "case": "met", "path": ["design", "checks", 0, "arm"], "value": null},
+    {"name": "arm-added", "case": "broken-under-fault", "path": ["design", "checks", 1, "arm"], "value": "control"},
+    {"name": "arm-treatment", "case": "met", "path": ["design", "checks", 0, "arm"], "value": "treatment"}
+  ],
+  "invalid": [
+    {"name": "v1", "apiVersion": "perturb.dev/v1", "check": {"kind": "min", "metric": "done", "limit": 1, "arm": "control"}},
+    {"name": "treatment", "check": {"kind": "min", "metric": "done", "limit": 1, "arm": "treatment"}},
+    {"name": "capitalized", "check": {"kind": "max", "metric": "done", "limit": 1, "arm": "Control"}},
+    {"name": "null", "check": {"kind": "min", "metric": "done", "limit": 1, "arm": null}},
+    {"name": "number", "check": {"kind": "min", "metric": "done", "limit": 1, "arm": 1}},
+    {"name": "list", "check": {"kind": "min", "metric": "done", "limit": 1, "arm": ["control"]}},
+    {"name": "require", "check": {"kind": "require", "event": "done", "arm": "control"}},
+    {"name": "agrees", "check": {"kind": "agrees", "metric": "done", "reference": "refunds", "arm": "control"}},
+    {"name": "committed", "check": {"kind": "committed", "operation": "step", "metric": "done", "arm": "control"}}
+  ]
+}

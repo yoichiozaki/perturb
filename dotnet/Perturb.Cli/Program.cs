@@ -57,7 +57,8 @@ namespace Perturb.Cli
                                      at a confidence of 5000 to 9999, default 9500)
               explore PATH           search the faults a definition allows for minimal sets
                   [--variant {fixed,broken}] [--depth N] [--budget N] [--out DIR]
-                  [--stop-file PATH] that violate it
+                  [--stop-file PATH] [--manifest KEY=VALUE] that violate it
+                  [--alone OP]       try faults on OP only by themselves
               verify-search PATH     verify a perturb.dev/v3alpha1 explore.json and print
                                      the space it searched
               compare-search BEFORE PATH [--out DIR]
@@ -313,13 +314,7 @@ namespace Perturb.Cli
             string directory = options.Out ?? "perturb-out", variant = options.Variant;
             string? stopFile = options.StopFile is { } given ? Path.GetFullPath(given) : null;
             int? seed = options.Integer("--seed");
-            Dictionary<string, string> manifest = new(StringComparer.Ordinal);
-            foreach (var item in options.Manifest)
-            {
-                int split = item.IndexOf('=', StringComparison.Ordinal);
-                if (split < 0) throw new ArgumentException("Use --manifest KEY=VALUE.", nameof(options));
-                manifest[item[..split]] = item[(split + 1)..];
-            }
+            var manifest = Manifest(options);
             Run? before = null;
             Run after;
             if (command != "run" || !options.DryRun) Reports.Claim(directory, "report");
@@ -358,15 +353,31 @@ namespace Perturb.Cli
             return after.ExitCode;
         }
 
+        // The --manifest KEY=VALUE entries; a later entry for a key replaces an earlier one.
+        private static Dictionary<string, string> Manifest(Options options)
+        {
+            Dictionary<string, string> manifest = new(StringComparer.Ordinal);
+            foreach (var item in options.Manifest)
+            {
+                int split = item.IndexOf('=', StringComparison.Ordinal);
+                if (split < 0) throw new ArgumentException("Use --manifest KEY=VALUE.", nameof(options));
+                manifest[item[..split]] = item[(split + 1)..];
+            }
+            return manifest;
+        }
+
         private static async Task<int> ExploreAsync(Options options, CancellationToken token, Func<bool>? stopRequested)
         {
             string directory = options.Out ?? "perturb-explore", variant = options.Variant;
             int depth = options.Integer("--depth") ?? 2, budget = options.Integer("--budget") ?? 256;
             string? stopFile = options.StopFile is { } given ? Path.GetFullPath(given) : null;
+            var manifest = Manifest(options);
+            _ = Runner.Provenance(manifest);
             Reports.Claim(directory, "exploration");
             var runner = new Runner(ScenarioRegistry.BuiltIns(),
                 stop: () => stopRequested?.Invoke() == true || (stopFile is not null && Path.Exists(stopFile)));
-            var exploration = await runner.ExploreAsync(LoadExperiment(options.Path, runner), variant, depth, budget, token);
+            var exploration = await runner.ExploreAsync(LoadExperiment(options.Path, runner), variant, depth, budget, token,
+                manifest, options.Alone);
             Reports.WriteExploration(exploration, directory);
             foreach (var line in Findings(exploration)) Console.WriteLine(line);
             Console.WriteLine(Path.Combine(directory, "explore.html"));
@@ -401,7 +412,8 @@ namespace Perturb.Cli
                     $"placement{(b.Ineffective != 1 ? "s" : "")} changed nothing; every fault applied in {b.Exposed}";
                 yield return $"  omitted {b.Superset} superset, {b.Budget} over budget, {b.Stopped} stopped" +
                     (b.Size > 0 ? $", {b.Size} past the size limit" : "") + "; " +
-                    $"not eligible: {b.Incompatible} incompatible placements, {b.Varied} varied calls";
+                    $"not eligible: {b.Incompatible} incompatible placements, {b.Varied} varied calls" +
+                    (b.Alone.Count > 0 ? $", {b.Combined} combining a fault on {string.Join(" or ", b.Alone)} with another" : "");
             }
         }
 
@@ -498,7 +510,7 @@ namespace Perturb.Cli
                     ("reset", c.Reset), ("then", c.Then), ("steps", c.Steps), ("name", c.Name),
                     ("reference", c.Reference), ("operation", c.Operation), ("role", c.Role), ("min", c.Min),
                     ("max", c.Max), ("per", c.Per), ("grant", c.Grant), ("consume", c.Consume),
-                    ("revoke", c.Revoke), ("scope", c.Scope), ("closed", c.Closed)
+                    ("revoke", c.Revoke), ("scope", c.Scope), ("closed", c.Closed), ("arm", c.Arm)
                 }.Where(p => p.Value is not null)
                     .Select(p => $"\"{p.Key}\": {Json(p.Value!)}");
                 yield return $"  check {++n}: {c.Kind} {{{string.Join(", ", detail)}}}";

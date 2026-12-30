@@ -432,9 +432,15 @@ def test_a_failing_control_names_the_broken_rule_or_the_exception(tmp_path):
         "ConnectionError)"
     ) in summary
     assert "    Last steps observed:\n      1. lookup called\n" in summary
-    assert "    error: ConnectionError: cannot reach the CRM at startup" in summary
+    # The agent's message can hold customer data: the summary names its type,
+    # and the row keeps it in memory (ADR 0050).
+    assert (
+        "    error: ConnectionError (message not shown; read the row's error)"
+        in summary
+    )
+    assert "cannot reach" not in summary
     assert "  Run the prompt without faults to debug it." in summary
-    # The message is in the summary only, never in a file.
+    # The message is in no file either.
     crashed.write(tmp_path)
     written = [p for p in tmp_path.rglob("*") if p.is_file()]
     assert written

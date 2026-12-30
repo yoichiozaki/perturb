@@ -365,14 +365,31 @@ describe("semantic searches", () => {
   });
 
   test("each run of a search is held to a record's budget as Python writes it, in ASCII", async () => {
+    const limits = JSON.parse(readFileSync(join(ROOT, "conformance", "semantic-search-budgets.json"), "utf8")) as {
+      run_limit: number; search_limit: number; raw_padding: number; non_ascii_count: number;
+    };
     const search = plain((await exploreSemantic(CATALOG)).document());
     const runs = search["runs"] as Json[];
+    const text = JSON.stringify(search);
+    const padded = text.replace('"runs":[{', `"runs":[{${" ".repeat(limits.raw_padding)}`);
+    assert.notEqual(padded, text);
+    assert.deepEqual(SemanticSearch.parse(bytes(padded)).document(), search);
+    assert.throws(
+      () => SemanticSearch.parse(bytes(text + " ".repeat(limits.search_limit))),
+      /Semantic search exceeds structural budget/,
+    );
     const widened = (n: number): string =>
       JSON.stringify({ ...search, runs: [{ ...runs[0], variant: "\u00e9".repeat(n) }, ...runs.slice(1)] });
+    const empty = { ...runs[0], variant: "" };
+    const length = Buffer.byteLength(pythonJson(empty, "compact"));
+    const boundary = (n: number): string =>
+      JSON.stringify({ ...search, runs: [{ ...empty, variant: "a".repeat(n) }, ...runs.slice(1)] });
+    assert.throws(() => SemanticSearch.parse(bytes(boundary(limits.run_limit - length))), (error: Error) =>
+      !error.message.includes("record exceeds structural budget"));
+    assert.throws(() => SemanticSearch.parse(bytes(boundary(limits.run_limit - length + 1))), /Semantic record exceeds structural budget/);
     // 1.4 MB as UTF-8, but 4.2 MB once each character is written as an escape: the run is over budget.
-    assert.throws(() => SemanticSearch.parse(bytes(widened(700000))), /^ValidationError: Semantic record exceeds structural budget$/);
+    assert.throws(() => SemanticSearch.parse(bytes(widened(limits.non_ascii_count))), /^ValidationError: Semantic record exceeds structural budget$/);
     assert.throws(() => SemanticSearch.parse(bytes(widened(10))), /Expected a short ASCII label/);
-    const text = JSON.stringify(search);
     const forged = text.replace('"fact":0,', '"fact":1e400,');
     assert.notEqual(forged, text);
     assert.throws(() => SemanticSearch.parse(bytes(forged)), /^ValidationError: Semantic derivation differs from evidence$/);

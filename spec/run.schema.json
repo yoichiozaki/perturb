@@ -13,14 +13,14 @@
     {"if":{"properties":{"apiVersion":{"const":"perturb.dev/v1"}}},
      "then":{"properties":{"design":{"properties":{"apiVersion":{"const":"perturb.dev/v1"}}}}}},
     {"if":{"properties":{"apiVersion":{"const":"perturb.dev/v3alpha1"}}},
-     "then":{"properties":{
+     "then":{"required":["registered"],"properties":{
        "design":{"properties":{"apiVersion":{"const":"perturb.dev/v3alpha1"}}},
        "results":{"items":{"properties":{"events":{"items":{"$ref":"#/$defs/attempt"}}}}}
      },
      "if":{"properties":{"design":{"required":["sampling"],"properties":{"sampling":{"const":"independent"}}}}},
      "then":{"required":["assurance"]},
      "else":{"not":{"required":["assurance"]}}},
-     "else":{"not":{"required":["assurance"]},"properties":{"results":{"items":{"not":{"anyOf":[{"required":["facts"]},{"required":["decisions"]}]},"properties":{"events":{"items":{"not":{"anyOf":[{"required":["call"]},{"required":["stop"]},{"required":["exposure"]},{"required":["gather"]},{"required":["time"]},{"required":["kind"],"properties":{"kind":{"enum":["unknown","outage","release"]}}}]}}}}}}}}},
+     "else":{"not":{"anyOf":[{"required":["assurance"]},{"required":["registered"]}]},"properties":{"results":{"items":{"not":{"anyOf":[{"required":["facts"]},{"required":["decisions"]}]},"properties":{"events":{"items":{"not":{"anyOf":[{"required":["call"]},{"required":["stop"]},{"required":["exposure"]},{"required":["gather"]},{"required":["time"]},{"required":["kind"],"properties":{"kind":{"enum":["unknown","outage","release"]}}}]}}}}}}}}},
     {"if":{"properties":{"design":{"required":["domains"]}}},
      "then":{"properties":{"results":{"items":{"properties":{"events":{"items":{"required":["time"]}}}}}}},
      "else":{"properties":{"results":{"items":{"properties":{"events":{"items":{"not":{"anyOf":[{"required":["time"]},{"required":["kind"],"properties":{"kind":{"enum":["outage","release"]}}}]}}}}}}}}},
@@ -38,9 +38,18 @@
     "manifest":{"type":"object","maxProperties":40,"propertyNames":{"$ref":"#/$defs/label"},"additionalProperties":{"type":"string","pattern":"^[ -~]{1,128}(?!\\n)$"},"description":"Provenance labels. Keys starting with perturb. are written by the SDK."},
     "name":{"$ref":"#/$defs/label"},"target":{"$ref":"#/$defs/label"},"variant":{"$ref":"#/$defs/label"},
     "design":{"$ref":"experiment.schema.json","required":["max_calls"],"properties":{"hypothesis":{"const":"redacted"},"faults":{"items":{"required":["chance","start","end","limit"]}}}},
-    "results":{"type":"array","minItems":1,"maxItems":200,"items":{"$ref":"#/$defs/row"}}
+    "results":{"type":"array","minItems":1,"maxItems":200,"items":{"$ref":"#/$defs/row"}},
+    "registered":{"$ref":"#/$defs/registered"}
   },
   "$defs":{
+    "registered":{
+      "description":"perturb.dev/v3alpha1 only (ADR 0052). What the host registered: the capability of each operation and the phase of each custom kind, each in ordinal order. Readers require the design, every call, commit and unknown effect, and an exploration's listed calls to fit it.",
+      "type":"object","additionalProperties":false,"required":["operations","kinds"],
+      "properties":{
+        "operations":{"type":"object","maxProperties":256,"propertyNames":{"$ref":"#/$defs/label"},"additionalProperties":{"enum":["read","write","call"]}},
+        "kinds":{"type":"object","maxProperties":64,"propertyNames":{"$ref":"#/$defs/label","not":{"enum":["fail","timeout","delay","response_loss","replace","defer","outage"]}},"additionalProperties":{"enum":["admit","dispatch","response"]}}
+      }
+    },
     "assurance":{
       "description":"perturb.dev/v3alpha1 with independent sampling only (ADR 0027). Whether the evaluable treatments rule out the declared tolerance at its confidence. bound and confidence copy the design's tolerance and confidence; required is the fewest failure-free evaluable treatments that rule it out. All three are null when no tolerance is declared. Readers recompute it from the rows and refuse a record whose assurance differs.",
       "type":"object","additionalProperties":false,"required":["bound","confidence","evaluated","failed","required","verdict","reason"],

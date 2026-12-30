@@ -39,6 +39,7 @@ from .engine import (
     Session,
     Trial,
     Verdict,
+    _cause,
 )
 from .engine import run as _run
 from .exploration import MAX_BUDGET, MAX_DEPTH, Exploration, _bounded
@@ -752,10 +753,11 @@ class Search:
             raise AssertionError(self.summary())
 
     def write(self, directory: str | Path) -> Path:
-        """Write one finding-N.json per finding and, for each stage, explore.json
-        and explore.html in ``stage-N``. Finding files and stage folders of an
-        earlier search are removed; a stage folder that holds anything else is
-        left alone. Every folder is claimed before anything is written."""
+        """Write one finding-N.json per finding and, for each stage,
+        explore.json, explore.html and junit.xml in ``stage-N``. Finding files
+        and stage folders of an earlier search are removed; a stage folder that
+        holds anything else is left alone. Every folder is claimed before
+        anything is written."""
         path = Path(directory)
         for evidence in ("run.json", "pool.json", "explore.json"):
             if (path / evidence).exists():
@@ -789,7 +791,8 @@ class Search:
             if files and all(
                 f.is_file()
                 and re.fullmatch(
-                    r"explore\.json|explore\.html|finding-[0-9]+\.json", f.name
+                    r"explore\.json|explore\.html|junit\.xml|finding-[0-9]+\.json",
+                    f.name,
                 )
                 for f in files
             ):
@@ -1369,12 +1372,12 @@ def _error(error: BaseException) -> str:
 
 
 def _described(error: BaseException) -> str:
-    """An exception with its message, for a summary only, never a file."""
+    """An exception with its message when the core wrote it, for a summary
+    only, never a file (ADR 0050)."""
     text = _error(error)
-    message = str(error)
-    if text != type(error).__name__ or not message:
+    if text != type(error).__name__:
         return text
-    return f"{text}: {message}"
+    return _cause(error)
 
 
 def _signals(error: BaseException) -> bool:

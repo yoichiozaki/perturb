@@ -86,7 +86,8 @@ after any command prints this text, and --version prints the version.
                          at a confidence of 5000 to 9999, default 9500)
   explore PATH           search the faults a definition allows for minimal sets
       [--variant {fixed,broken}] [--depth N] [--budget N] [--out DIR]
-      [--stop-file PATH] that violate it
+      [--stop-file PATH] [--manifest KEY=VALUE] that violate it
+      [--alone OP]       try faults on OP only by themselves
   verify-search PATH     verify a perturb.dev/v3alpha1 explore.json and print
                          the space it searched
   compare-search BEFORE PATH [--out DIR]
@@ -118,6 +119,7 @@ interface Options {
   readonly dryRun: boolean;
   readonly stopFile: string | null;
   readonly manifest: readonly string[];
+  readonly alone: readonly string[];
   readonly seed: string | null;
   readonly depth: string | null;
   readonly budget: string | null;
@@ -164,7 +166,7 @@ function parse(command: string, args: readonly string[]): Options {
     "compare-search": ["--out"],
     pool: ["--before", "--out", "--bound", "--confidence"],
     run: ["--variant", "--dry-run", "--stop-file", "--manifest", "--seed", "--out"],
-    explore: ["--variant", "--depth", "--budget", "--out", "--stop-file"],
+    explore: ["--variant", "--depth", "--budget", "--out", "--stop-file", "--manifest", "--alone"],
     "semantic run": ["--variant", "--out", "--stop-file"],
     "semantic explore": ["--variant", "--out", "--stop-file", "--budget"],
     "semantic verify": [],
@@ -173,6 +175,7 @@ function parse(command: string, args: readonly string[]): Options {
   const known = allowed[command] ?? [];
   const values = new Map<string, string>();
   const manifest: string[] = [];
+  const alone: string[] = [];
   let before: string[] | null = null;
   // Options argparse does not know, with the place each had, for the message at the end.
   const unknown: [number, string][] = [];
@@ -237,8 +240,8 @@ function parse(command: string, args: readonly string[]): Options {
     if (name === "--stop-file" && BLANK.test(text)) {
       throw new UsageError("argument --stop-file: an empty path names no file");
     }
-    if (name === "--manifest") {
-      manifest.push(text);
+    if (name === "--manifest" || name === "--alone") {
+      (name === "--manifest" ? manifest : alone).push(text);
       continue;
     }
     if (values.has(name)) throw new UsageError(`option ${name} specified more than once`);
@@ -281,6 +284,7 @@ function parse(command: string, args: readonly string[]): Options {
     dryRun: values.has("--dry-run"),
     stopFile: values.get("--stop-file") ?? null,
     manifest,
+    alone,
     seed: values.get("--seed") ?? null,
     depth: values.get("--depth") ?? null,
     budget: values.get("--budget") ?? null,
@@ -297,6 +301,19 @@ function say(stream: NodeJS.WriteStream, text: string): void {
 
 function print(...parts: unknown[]): void {
   say(process.stdout, parts.map(String).join(" "));
+}
+
+/** The --manifest KEY=VALUE entries, checked as a run's manifest is. */
+function manifestOf(entries: readonly string[]): Record<string, string> {
+  return checkManifest(
+    ordered(
+      entries.map((item) => {
+        const equals = item.indexOf("=");
+        if (equals < 0) throw new ValidationError("Use --manifest KEY=VALUE");
+        return [item.slice(0, equals), item.slice(equals + 1)];
+      }),
+    ),
+  );
 }
 
 function withSeed(plan: Experiment, seed: number): Experiment {
@@ -526,7 +543,8 @@ function findings(found: Exploration): string[] {
     lines.push(
       `  omitted ${b.superset} superset, ${b.budget} over budget, ` +
         `${b.stopped} stopped${b.size > 0 ? `, ${b.size} past the size limit` : ""}; ` +
-        `not eligible: ${b.incompatible} incompatible placements, ${b.varied} varied calls`,
+        `not eligible: ${b.incompatible} incompatible placements, ${b.varied} varied calls` +
+        (b.alone.length > 0 ? `, ${b.combined} combining a fault on ${b.alone.join(" or ")} with another` : ""),
     );
   }
   return lines;
@@ -689,6 +707,7 @@ async function main(argv: readonly string[]): Promise<number> {
       return exitCode(summary.assurance ?? summary);
     }
     if (command === "explore") {
+      const manifest = manifestOf(args.manifest);
       const out = args.out ?? "perturb-explore";
       claim(out, "exploration");
       const plan = Experiment.load(args.path);
@@ -702,6 +721,8 @@ async function main(argv: readonly string[]): Promise<number> {
             depth: args.depth === null ? 2 : Number(args.depth),
             budget: args.budget === null ? 256 : Number(args.budget),
             stop,
+            manifest,
+            alone: args.alone,
           }),
         args.stopFile,
       );
@@ -742,15 +763,7 @@ async function main(argv: readonly string[]): Promise<number> {
     let result: Run;
     let before: Run | null = null;
     if (command === "run") {
-      const manifest = checkManifest(
-        ordered(
-          args.manifest.map((item) => {
-            const equals = item.indexOf("=");
-            if (equals < 0) throw new ValidationError("Use --manifest KEY=VALUE");
-            return [item.slice(0, equals), item.slice(equals + 1)];
-          }),
-        ),
-      );
+      const manifest = manifestOf(args.manifest);
       if (!args.dryRun) claim(args.out ?? "perturb-out", "report");
       let plan = Experiment.load(args.path);
       if (args.seed !== null) plan = withSeed(plan, integer(Number(args.seed), 0, 1000000));

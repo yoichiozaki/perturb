@@ -12,13 +12,14 @@ public sealed partial record Exploration
 
     internal sealed record Document(string ApiVersion, string Name, string Target, string Variant, int Depth,
         int Budget, string Control, bool Complete, string Verdict, CandidateDocument[] Candidates, int[] Findings,
-        VariedCall[] Varied, BoundaryDocument Boundary, JsonElement Design);
+        VariedCall[] Varied, BoundaryDocument Boundary, JsonElement Design, JsonElement Registered,
+        JsonElement Manifest);
 
     internal sealed record CandidateDocument(JsonElement[] Faults, string Verdict, Treatments Treatments,
         Exposure[] Exposures, int Exposed, string[] Issues, IReadOnlyList<Run.Row> Evidence);
 
-    internal sealed record BoundaryDocument(string[] Kinds, IReadOnlyList<Run.Row> Baseline,
-        ExtensionDocument[] Extended, CallDocument[] Calls, int Eligible, int Attempted,
+    internal sealed record BoundaryDocument(IReadOnlyList<Run.Row> Baseline,
+        ExtensionDocument[] Extended, CallDocument[] Calls, string[] Alone, int Eligible, int Attempted,
         int Passed, int Violation, int Incomplete, int Ineffective, int Exposed, OmittedDocument Omitted);
 
     internal sealed record ExtensionDocument(int After, IReadOnlyList<Run.Row> Rows);
@@ -26,7 +27,8 @@ public sealed partial record Exploration
     internal sealed record CallDocument(int After, string Operation, string Agent, int Invocation, string Capability,
         bool Committed, bool Concurrent, string[] Offers);
 
-    internal sealed record OmittedDocument(int Incompatible, int Superset, int Varied, int Budget, int Stopped, int Size);
+    internal sealed record OmittedDocument(int Incompatible, int Superset, int Varied, int Alone, int Budget, int Stopped,
+        int Size);
 
     [GeneratedRegex(@"\A(?:(check|missing|miss|unexposed)-([1-9][0-9]?)|unhandled|aborted|deadline|infrastructure)\z")]
     private static partial Regex IssuePattern();
@@ -52,7 +54,8 @@ public sealed partial record Exploration
     /// proposes, in that order, and the boundary, completeness, verdict and findings must be the ones it derives. The
     /// calls each frontier lists must be those its arms made, with the gathers and commits their events show: the
     /// definition's controls for the first, an extended candidate's treatments (its evidence and its later trials) for
-    /// the others. Only the registered kinds and the offers at each call are taken as the host declared them.
+    /// the others. Only the registrations and the offers at each call are taken as the host declared them; the design,
+    /// every row and every listed call must fit the registrations (ADR 0052).
     /// </summary>
     /// <exception cref="FormatException">The document is not one the search could have written.</exception>
     public static Exploration Parse(ReadOnlySpan<byte> utf8)
@@ -78,32 +81,17 @@ public sealed partial record Exploration
             throw new FormatException($"Invalid exploration: {ex.Message}", ex);
         }
 
-        if (doc.Design.ValueKind != JsonValueKind.Object || !doc.Design.TryGetProperty("faults", out var rules)
-            || rules.ValueKind != JsonValueKind.Array || rules.GetArrayLength() is < 1 or > 16)
-            throw new FormatException("Missing design.");
-        var named = new HashSet<string>(StringComparer.Ordinal);
-        foreach (var rule in rules.EnumerateArray())
-            if (rule.ValueKind == JsonValueKind.Object)
-            {
-                if (!rule.TryGetProperty("kind", out var kind) || kind.ValueKind != JsonValueKind.String)
-                    throw new FormatException("Invalid rule.");
-                named.Add(Experiment.ValidateLabel(kind.GetString()!));
-            }
-        named.RemoveWhere(Experiment.IsBuiltIn);
-        var plan = Experiment.ParseElement(doc.Design, named);
+        var registered = Perturb.Registered.Read(doc.Registered);
+        string[] kinds = [.. registered.Kinds.Keys];
+        if (doc.Design.ValueKind != JsonValueKind.Object) throw new FormatException("Missing design.");
+        var plan = Experiment.ParseElement(doc.Design, kinds.ToHashSet(StringComparer.Ordinal));
         if (plan.Sampling == "independent") throw new FormatException(Exploration.Sampled);
         if (plan.Profile is not null) throw new FormatException(Exploration.Profiled);
         if (plan.ApiVersion != Experiment.V3 || plan.Name != doc.Name || plan.Target != doc.Target
             || plan.Hypothesis != "redacted" || !JsonElement.DeepEquals(plan.Definition(), doc.Design))
             throw new FormatException("Exploration and design must match.");
-
-        var kinds = doc.Boundary.Kinds;
-        if (kinds.Length > 64 || kinds.Any(k => k is null)) throw new FormatException("Invalid registered kinds.");
-        foreach (var kind in kinds) Experiment.ValidateLabel(kind);
-        if (!kinds.SequenceEqual(kinds.Distinct(StringComparer.Ordinal).Order(StringComparer.Ordinal))
-            || kinds.Any(Experiment.IsBuiltIn))
-            throw new FormatException("Registered kinds are distinct custom kinds in ordinal order.");
-        if (!named.IsSubsetOf(kinds)) throw new FormatException("The design names a kind that was not registered.");
+        registered.Fits(plan);
+        var manifest = Run.ReadManifest(doc.Manifest);
         Experiment.ValidateLabel(doc.Variant);
         if (doc.Depth is < 1 or > MaxDepth || doc.Budget is < 1 or > MaxBudget || !Verdicts.Contains(doc.Control))
             throw new FormatException("Invalid search settings.");
@@ -111,21 +99,31 @@ public sealed partial record Exploration
             throw new FormatException("Invalid baseline.");
         IReadOnlyList<Result> baseline = doc.Boundary.Baseline.Count == 0 ? [] : Run.FromRecord(new Run.Record(
             Experiment.V3, plan.Name, plan.Target, doc.Variant, doc.Boundary.Baseline, plan.Definition(redact: true),
-            JsonElement.Parse("{}")), controls: true).Results;
+            JsonElement.Parse("{}")), controls: true, registered).Results;
         var controls = baseline.Where(r => r.Arm == "control").ToArray();
         string control = controls.Any(r => r.Outcome == "Failed") ? "violation"
             : controls.Length == plan.Trials && controls.All(r => r.Outcome == "Passed") ? "passed" : "incomplete";
         if (doc.Control != control) throw new FormatException("The baseline must show the control's verdict.");
         if (doc.Candidates.Length > doc.Budget) throw new FormatException("More candidates than the budget.");
         var custom = kinds.ToHashSet(StringComparer.Ordinal);
-        var candidates = doc.Candidates.Select(c => ReadCandidate(c, doc, plan, custom)).ToArray();
+        var candidates = doc.Candidates.Select(c => ReadCandidate(c, doc, plan, custom, registered)).ToArray();
+        string[] alone = doc.Boundary.Alone;
+        if (alone.Length > registered.Operations.Count || alone.Any(a => a is null))
+            throw new FormatException("Invalid operations tried alone.");
+        foreach (var operation in alone) Experiment.ValidateLabel(operation);
+        if (!alone.SequenceEqual(alone.Distinct(StringComparer.Ordinal).Order(StringComparer.Ordinal))
+            || !alone.All(registered.Operations.ContainsKey))
+            throw new FormatException(
+                "The operations a search tries alone are registered ones, each once, in ordinal order.");
+        var single = alone.ToHashSet(StringComparer.Ordinal);
 
         bool Extends(int n) => n == 0 ? control == "passed"
-            : n <= candidates.Length && candidates[n - 1].Verdict == "passed" && candidates[n - 1].Faults.Count < doc.Depth;
+            : n <= candidates.Length && candidates[n - 1].Verdict == "passed" && candidates[n - 1].Faults.Count < doc.Depth
+                && !candidates[n - 1].Faults.Any(f => single.Contains(f.Operation));
 
         if (doc.Boundary.Extended.Length > doc.Budget) throw new FormatException("More extensions than the budget.");
-        var extended = doc.Boundary.Extended.Select(x => ReadExtension(x, doc, plan, candidates, custom, Extends))
-            .ToArray();
+        var extended = doc.Boundary.Extended
+            .Select(x => ReadExtension(x, doc, plan, candidates, custom, Extends, registered)).ToArray();
         if (!extended.Select(x => x.After).SequenceEqual(Enumerable.Range(1, candidates.Length)
                 .Where(n => plan.Trials > 1 && Extends(n))))
             throw new FormatException("The boundary holds the later trials of each candidate it extended, in order.");
@@ -136,7 +134,7 @@ public sealed partial record Exploration
         if (doc.Boundary.Calls.Length > listed
             || doc.Varied.Length > (long)(1 + extended.Length) * plan.Trials * plan.MaxCalls)
             throw new FormatException("More calls than the search can list.");
-        var calls = doc.Boundary.Calls.Select(c => ReadCall(c, kinds, plan)).ToArray();
+        var calls = doc.Boundary.Calls.Select(c => ReadCall(c, registered, plan)).ToArray();
         foreach (var v in doc.Varied)
         {
             if (v is null || v.After is < 0 or > MaxBudget || v.Invocation < 1 || v.Invocation > plan.MaxCalls
@@ -144,27 +142,6 @@ public sealed partial record Exploration
                 throw new FormatException("Invalid varied call.");
             Experiment.ValidateLabel(v.Operation);
             Experiment.ValidateLabel(v.Agent);
-        }
-        var capabilities = new Dictionary<string, OperationKind>(StringComparer.Ordinal);
-        foreach (var call in calls)
-            if (!capabilities.TryAdd(call.Operation, call.Capability) && capabilities[call.Operation] != call.Capability)
-                throw new FormatException("An operation has one capability.");
-        // The runtime refuses replace off a read and response_loss off a write, a committed check names a write, and
-        // only a write commits or leaves its effect unknown, so the faults, the checks and the evidence decide the
-        // capability of the operations they name.
-        var observed = baseline.Concat(candidates.SelectMany(c => c.Evidence)).Concat(extended.SelectMany(x => x.Rows));
-        var namedFaults = plan.Faults.Concat(candidates.SelectMany(c => c.Faults)).ToArray();
-        var writes = observed.SelectMany(r => r.Events).Where(e => e.Kind is "commit" or "unknown")
-            .Select(e => e.Name).ToHashSet(StringComparer.Ordinal);
-        writes.UnionWith(namedFaults.Where(f => f.Kind == "response_loss").Select(f => f.Operation));
-        writes.UnionWith(plan.Checks.Where(c => c.Kind == "committed").Select(c => c.Operation!));
-        var reads = namedFaults.Where(f => f.Kind == "replace").Select(f => f.Operation).ToHashSet(StringComparer.Ordinal);
-        foreach (var call in calls)
-        {
-            var known = writes.Contains(call.Operation) ? OperationKind.Write
-                : reads.Contains(call.Operation) ? OperationKind.Read : call.Capability;
-            if (known != call.Capability)
-                throw new FormatException("A call's capability must be the one its evidence shows.");
         }
 
         int[] afters = [.. calls.Select(c => c.After)];
@@ -185,10 +162,8 @@ public sealed partial record Exploration
             var listedSites = sites.GetValueOrDefault(n, []);
             var offers = new Dictionary<(string, string, int), IReadOnlyList<string>>();
             foreach (var c in listedSites) offers.TryAdd((c.Operation, c.Agent, c.Invocation), c.Offers);
-            var operations = new Dictionary<string, OperationKind>(StringComparer.Ordinal);
-            foreach (var e in rows.SelectMany(r => r.Events))
-                if (e.Kind == "call") operations[e.Name] = capabilities.GetValueOrDefault(e.Name, OperationKind.Call);
-            var (every, some) = Runner.Sites([.. rows.Select(r => new Runner.Arm(r, Shown(r, offers)))], operations);
+            var (every, some) = Runner.Sites([.. rows.Select(r => new Runner.Arm(r, Shown(r, offers)))],
+                registered.Operations);
             if (!every.Select(s => SiteKey(n, s.Operation, s.Agent, s.Invocation, s.Capability, s.Committed,
                     s.Concurrent, s.Offers.Order(StringComparer.Ordinal)))
                 .SequenceEqual(listedSites.Select(c => SiteKey(c.After, c.Operation, c.Agent, c.Invocation, c.Capability,
@@ -199,7 +174,7 @@ public sealed partial record Exploration
                     : $"The calls listed after candidate {n} must be the ones its arms made.");
         }
 
-        var search = new Runner.Search(Runner.Effects(plan, kinds));
+        var search = new Runner.Search(Runner.Effects(plan, kinds), single);
         void Frontier(int n, Fault[] prefix)
         {
             if (sites.TryGetValue(n, out var listedSites))
@@ -229,8 +204,10 @@ public sealed partial record Exploration
         var exploration = new Exploration(plan, doc.Variant, doc.Depth, doc.Budget, doc.Control,
             Array.AsReadOnly(candidates), doc.Control == "passed" && pending == 0, Array.AsReadOnly(doc.Varied))
         {
-            Boundary = Runner.BoundaryOf(kinds, baseline, extended, calls, candidates, search, doc.Varied.Length,
-                over ? pending : 0, over || sized ? 0 : pending, sized ? pending : 0),
+            Boundary = Runner.BoundaryOf(baseline, extended, calls, candidates, search, doc.Varied.Length,
+                over ? pending : 0, over || sized ? 0 : pending, sized ? pending : 0, alone),
+            Registered = registered,
+            Manifest = new System.Collections.ObjectModel.ReadOnlyDictionary<string, string>(manifest),
         };
         if (!JsonElement.DeepEquals(root, JsonElement.Parse(exploration.ToJson())))
             throw new FormatException(
@@ -265,7 +242,7 @@ public sealed partial record Exploration
         $"{after} {operation} {agent} {invocation} {capability} {committed} {concurrent} {string.Join(' ', offers)}";
 
     private static Extension ReadExtension(ExtensionDocument? x, Document doc, Experiment plan, Candidate[] candidates,
-        HashSet<string> custom, Func<int, bool> extends)
+        HashSet<string> custom, Func<int, bool> extends, Registered registered)
     {
         if (x is null || x.After is < 1 or > MaxBudget || plan.Trials == 1 || !extends(x.After))
             throw new FormatException("Only a candidate the search extended has later trials.");
@@ -275,7 +252,7 @@ public sealed partial record Exploration
         var design = plan.Derive(candidate.Faults, custom, trials: plan.Trials - 1);
         var record = Run.FromRecord(new Run.Record(Experiment.V3, plan.Name, plan.Target, doc.Variant,
             [.. x.Rows.Select(r => r with { Trial = r.Trial - 1 })], design.Definition(redact: true),
-            JsonElement.Parse("{}")));
+            JsonElement.Parse("{}")), given: registered);
         var rows = record.Results.Select(r => r with { Trial = r.Trial + 1 }).ToArray().AsReadOnly();
         if (rows.Any(r => r.Outcome != "Passed"))
             throw new FormatException("A candidate that passed passed in every trial.");
@@ -287,7 +264,8 @@ public sealed partial record Exploration
         return new Extension(x.After, rows);
     }
 
-    private static Candidate ReadCandidate(CandidateDocument? c, Document doc, Experiment plan, HashSet<string> custom)
+    private static Candidate ReadCandidate(CandidateDocument? c, Document doc, Experiment plan, HashSet<string> custom,
+        Registered registered)
     {
         if (c is null) throw new FormatException("Invalid candidate.");
         if (c.Faults.Length < 1 || c.Faults.Length > doc.Depth) throw new FormatException("Invalid candidate faults.");
@@ -332,7 +310,7 @@ public sealed partial record Exploration
             var single = plan.Derive(faults, custom, trials: 1);
             var record = Run.FromRecord(new Run.Record(Experiment.V3, plan.Name, plan.Target, doc.Variant,
                 [.. c.Evidence.Select(r => r with { Trial = 1 })], single.Definition(redact: true),
-                JsonElement.Parse("{}")));
+                JsonElement.Parse("{}")), given: registered);
             evidence = record.Results.Select(r => r with { Trial = trial }).ToArray().AsReadOnly();
         }
         int size = faults.Count;
@@ -376,13 +354,14 @@ public sealed partial record Exploration
         };
     }
 
-    private static SearchedCall ReadCall(CallDocument? c, string[] kinds, Experiment plan)
+    private static SearchedCall ReadCall(CallDocument? c, Registered registered, Experiment plan)
     {
-        if (c is null || c.Offers.Length > kinds.Length || c.Offers.Any(k => k is null))
+        var kinds = registered.Kinds;
+        if (c is null || c.Offers.Length > kinds.Count || c.Offers.Any(k => k is null))
             throw new FormatException("Invalid searched call.");
         foreach (var kind in c.Offers) Experiment.ValidateLabel(kind);
         if (!c.Offers.SequenceEqual(c.Offers.Distinct(StringComparer.Ordinal).Order(StringComparer.Ordinal))
-            || !c.Offers.All(kinds.Contains))
+            || !c.Offers.All(kinds.ContainsKey))
             throw new FormatException("A call offers registered kinds, in ordinal order.");
         var capability = c.Capability switch
         {
@@ -391,10 +370,13 @@ public sealed partial record Exploration
             "call" => OperationKind.Call,
             _ => throw new FormatException("Invalid capability."),
         };
+        string operation = Experiment.ValidateLabel(c.Operation);
+        if (!registered.Operations.TryGetValue(operation, out var stated) || stated != capability)
+            throw new FormatException("A listed call has its operation's registered capability.");
         if (c.Committed && capability != OperationKind.Write) throw new FormatException("Only a write commits.");
         if (c.After is < 0 or > MaxBudget || c.Invocation < 1 || c.Invocation > plan.MaxCalls)
             throw new FormatException("Invalid searched call.");
-        return new SearchedCall(c.After, Experiment.ValidateLabel(c.Operation), Experiment.ValidateLabel(c.Agent),
+        return new SearchedCall(c.After, operation, Experiment.ValidateLabel(c.Agent),
             c.Invocation, capability, c.Committed, c.Concurrent, Array.AsReadOnly(c.Offers));
     }
 }

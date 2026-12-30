@@ -92,6 +92,8 @@ For an SDK host, supply `scenario(session, tape)` in Python or `scenario: async 
 - [Swap a valid proposal before SDK parsing](../semantic-proposal.md) in an explicitly registered host. Both CLIs verify the resulting records; neither runs that host for you.
 - [Search declared transformations](../semantic-policy.md#reproduce): `perturb semantic explore experiments\semantic\pairs.json --variant broken --out pairs`, then `perturb semantic verify-search pairs\explore.json` or `perturb semantic run pairs\finding-1.json --variant fixed --out corrected`. SDK equivalents are `explore_semantic` / `SemanticSearch.ExploreAsync` and `SemanticSearch.parse` / `SemanticSearch.Parse`.
 
+Search readers check the original file against the outer size and structural limits, then check each embedded run against the 4 MiB run budget using compact ASCII JSON. Whitespace inside a run therefore does not consume its nested budget. Standalone run readers still check the original bytes.
+
 ## A semantic profile as an ordinary run
 
 The [semantic profiles](#semantic-evidence-opt-in-v2) also run inside a `v3alpha1` definition, so their decisions get statistics, JUnit, pools and comparisons ([contract](../../spec/contract.md#semantic-profiles), [ADR 0028](../adr/0028-semantic-profiles.md)). The definition names the profile and case and states what the profile fixes: the target, the one fault that delivers the case and the profile's checks, in order, as `attested`:

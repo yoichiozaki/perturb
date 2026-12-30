@@ -35,7 +35,7 @@ namespace Perturb.Cli
     /// <summary>A command's arguments: its positional paths and the value of each option it was given.</summary>
     internal sealed record Options(IReadOnlyList<string> Positional, IReadOnlyList<string>? Before, string Variant,
         bool DryRun, string? StopFile, IReadOnlyList<string> Manifest, IReadOnlyDictionary<string, int> Integers,
-        string? Out)
+        string? Out, IReadOnlyList<string> Alone)
     {
         /// <summary>The last positional argument: the definition, record or later exploration.</summary>
         public string Path => Positional.Count == 0 ? "" : Positional[^1];
@@ -63,7 +63,7 @@ namespace Perturb.Cli
             ["compare-search"] = ["--out"],
             ["pool"] = ["--before", "--out", "--bound", "--confidence"],
             ["run"] = ["--variant", "--dry-run", "--stop-file", "--manifest", "--seed", "--out"],
-            ["explore"] = ["--variant", "--depth", "--budget", "--out", "--stop-file"],
+            ["explore"] = ["--variant", "--depth", "--budget", "--out", "--stop-file", "--manifest", "--alone"],
             ["semantic run"] = ["--variant", "--out", "--stop-file"],
             ["semantic explore"] = ["--variant", "--out", "--stop-file", "--budget"],
             ["semantic verify"] = [],
@@ -99,6 +99,7 @@ namespace Perturb.Cli
             var values = new Dictionary<string, string>(StringComparer.Ordinal);
             var integers = new Dictionary<string, int>(StringComparer.Ordinal);
             var manifest = new List<string>();
+            var alone = new List<string>();
             List<string>? before = null;
             // Options argparse does not know, with the place each had, for the message at the end.
             var unknown = new List<(int At, string Arg)>();
@@ -164,9 +165,9 @@ namespace Perturb.Cli
                 }
                 if (name == "--stop-file" && Blank().IsMatch(text))
                     throw new UsageException("argument --stop-file: an empty path names no file");
-                if (name == "--manifest")
+                if (name is "--manifest" or "--alone")
                 {
-                    manifest.Add(text);
+                    (name == "--manifest" ? manifest : alone).Add(text);
                     continue;
                 }
                 if (!values.TryAdd(name, text)) throw new UsageException($"option {name} specified more than once");
@@ -204,7 +205,7 @@ namespace Perturb.Cli
                 positional = [.. all.Select(x => x.Arg)];
             }
             return new Options(positional, before, values.GetValueOrDefault("--variant", "fixed"), values.ContainsKey("--dry-run"),
-                values.GetValueOrDefault("--stop-file"), manifest, integers, values.GetValueOrDefault("--out"));
+                values.GetValueOrDefault("--stop-file"), manifest, integers, values.GetValueOrDefault("--out"), alone);
         }
 
         /// <summary>

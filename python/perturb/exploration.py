@@ -13,7 +13,7 @@ from __future__ import annotations
 
 import json
 from collections import deque
-from collections.abc import Callable, Iterator, Mapping, Sequence
+from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
 from dataclasses import asdict, dataclass, field, replace
 from typing import Literal
 
@@ -23,11 +23,23 @@ from .engine import (
     Scenario,
     Trial,
     Verdict,
+    _environment,
     _Facts,
     _killed,
     _run,
+    registrations,
 )
-from .model import V3, Capability, Experiment, Fault, integer
+from .model import (
+    MAX_KINDS,
+    V3,
+    Capability,
+    Experiment,
+    Fault,
+    Registered,
+    check_manifest,
+    integer,
+    label,
+)
 from .obligations import decision_document, fact_document
 
 # A candidate's verdict adds ``ineffective`` to an exploration's: a placement
@@ -36,13 +48,12 @@ CandidateVerdict = Literal["passed", "violation", "incomplete", "ineffective"]
 
 MAX_DEPTH = 16
 MAX_BUDGET = 10000
-MAX_KINDS = 64
 # The most a reader reads of a record. A v3alpha1 search stops before a
 # candidate would take its compact explore.json past it (#62).
 RECORD_LIMIT = 96 * 1024 * 1024
-# Room for the digits of the boundary's thirteen counts, which the size a
+# Room for the digits of the boundary's fourteen counts, which the size a
 # search tracks takes as zeros.
-_DIGITS = 13 * 9
+_DIGITS = 14 * 9
 # Signals every boundary can raise; the definition's own effects follow them.
 _SIGNALS = ("fail", "timeout", "response_loss")
 # A search enumerates fault schedules and judges each by its arms; it does not
@@ -169,15 +180,17 @@ class Boundary:
     ``incompatible`` counts placements on a matching call where the effect
     cannot act (``defer`` outside a gather, ``replace`` off a read,
     ``response_loss`` on a write that did not commit, a kind the adapter did not
-    offer), and ``varied`` the calls only some arms made; neither is eligible.
-    ``kinds``, ``baseline`` (the definition's control arms, which made the
-    first calls), ``extended`` (an :class:`Extension` per extended
-    candidate when the definition has several trials) and ``calls`` are what a
-    reader needs to replay the search. ``kinds`` and the offers of ``calls``
-    are declarations of the host; the rest of each call is shown by the arms
-    that made it."""
+    offer), ``varied`` the calls only some arms made, and ``combined`` the fault
+    sets that would add a fault on an operation of ``alone`` to others; none is
+    eligible. A fault on an operation of ``alone`` is tried only by itself, and
+    a candidate that holds one is never extended (#72).
+    ``baseline`` (the definition's control arms, which made the first calls),
+    ``extended`` (an :class:`Extension` per extended candidate when the
+    definition has several trials) and ``calls`` are what a reader needs to
+    replay the search, with the exploration's registrations. The offers of
+    ``calls`` are declarations of the host; the rest of each call is shown by
+    the arms that made it."""
 
-    kinds: tuple[str, ...]
     baseline: tuple[Trial, ...]
     extended: tuple[Extension, ...]
     calls: tuple[SearchedCall, ...]
@@ -194,6 +207,8 @@ class Boundary:
     budget: int
     stopped: int
     size: int = 0
+    alone: tuple[str, ...] = ()
+    combined: int = 0
 
 
 @dataclass(frozen=True)
@@ -208,7 +223,9 @@ class Exploration:
     them. ``boundary`` is the searched space in perturb.dev/v3alpha1 and None
     in v1. ``baseline`` holds the rows of the definition's control arms, the
     only arms of the definition that a search runs, with their errors in memory
-    only; a v3alpha1 record keeps them in ``boundary``.
+    only; a v3alpha1 record keeps them in ``boundary``. A perturb.dev/v3alpha1
+    search also states what the host ``registered`` (ADR 0052) and its
+    ``manifest``, the provenance a run records.
     """
 
     design: Experiment
@@ -221,6 +238,8 @@ class Exploration:
     varied: tuple[VariedCall, ...] = ()
     boundary: Boundary | None = None
     baseline: tuple[Trial, ...] = field(default=(), compare=False, repr=False)
+    registered: Registered | None = field(default=None, compare=False)
+    manifest: Mapping[str, str] = field(default_factory=dict, compare=False)
 
     @property
     def verdict(self) -> Verdict:
@@ -274,7 +293,21 @@ class Exploration:
             "design": _ordered(
                 replace(self.design, hypothesis="redacted").definition()
             ),
+            **(
+                {
+                    "registered": _registered(self).document(),
+                    "manifest": dict(self.manifest),
+                }
+                if v3
+                else {}
+            ),
         }
+
+
+def _registered(e: Exploration) -> Registered:
+    if e.registered is None:
+        raise ValueError(f"A {V3} exploration states what the host registered")
+    return e.registered
 
 
 def _candidate(c: Candidate, v3: bool, facts: bool) -> dict[str, object]:
@@ -311,10 +344,10 @@ def _size(part: object) -> int:
 
 def _boundary(b: Boundary, facts: bool = False) -> dict[str, object]:
     return {
-        "kinds": list(b.kinds),
         "baseline": [_row(row, True, facts) for row in b.baseline],
         "extended": [_extension(x, facts) for x in b.extended],
         "calls": [_call(c) for c in b.calls],
+        "alone": list(b.alone),
         "eligible": b.eligible,
         "attempted": b.attempted,
         "passed": b.passed,
@@ -326,6 +359,7 @@ def _boundary(b: Boundary, facts: bool = False) -> dict[str, object]:
             "incompatible": b.incompatible,
             "superset": b.superset,
             "varied": b.varied,
+            "alone": b.combined,
             "budget": b.budget,
             "stopped": b.stopped,
             "size": b.size,
@@ -605,11 +639,17 @@ class _Search:
 
     Frontiers are (prefix, sites) pairs, first in first out; each proposes its
     prefix plus one effect at one site, site by site. A proposal already run is
-    skipped, as is a superset of a finding. Both ``explore`` and the reader of
-    its document drive this, so they cannot disagree about the boundary."""
+    skipped, as is a superset of a finding. A fault on an operation of
+    ``alone`` goes only on the empty prefix; added to another it is counted,
+    not proposed. Both ``explore`` and the reader of its document drive this,
+    so they cannot disagree about the boundary."""
 
-    def __init__(self, effects: Sequence[_Effect]) -> None:
+    def __init__(
+        self, effects: Sequence[_Effect], alone: frozenset[str] = frozenset()
+    ) -> None:
         self._effects = effects
+        self._alone = alone
+        self._combined: set[frozenset[Fault]] = set()
         self._frontiers: deque[tuple[tuple[Fault, ...], Sequence[_Site]]] = deque()
         self._proposals = self._propose()
         self._seen: set[frozenset[Fault]] = set()
@@ -639,10 +679,12 @@ class _Search:
                             value=e.value,
                         ),
                     )
-                    if e.fits(site):
-                        yield proposal
-                    else:
+                    if not e.fits(site):
                         self._incompatible.add(frozenset(proposal))
+                    elif prefix and site.operation in self._alone:
+                        self._combined.add(frozenset(proposal))
+                    else:
+                        yield proposal
 
     def next(self) -> tuple[Fault, ...] | None:
         """The next fault set to run, or None when no frontier has one."""
@@ -679,6 +721,10 @@ class _Search:
     def incompatible(self) -> int:
         return len(self._incompatible - self._fitting)
 
+    @property
+    def combined(self) -> int:
+        return len(self._combined)
+
 
 def _bounded(name: str, value: int, maximum: int) -> int:
     try:
@@ -699,6 +745,8 @@ async def explore(
     stop: Callable[[], bool] = lambda: False,
     evaluators: Mapping[str, Evaluator] | None = None,
     interventions: Mapping[str, Intervention] | None = None,
+    manifest: Mapping[str, str] | None = None,
+    alone: Iterable[str] = (),
 ) -> Exploration:
     """Search the faults ``plan`` allows for minimal sets that violate its checks.
 
@@ -718,7 +766,25 @@ async def explore(
     perturb.dev/v3alpha1 search also ends before it records a candidate that
     would take its compact explore.json past ``RECORD_LIMIT``, which a reader
     reads at most; that candidate and the sets after it are omitted by size.
+    Its record states the registered operations and kinds and the
+    ``manifest``, with the rules of a run's. A fault on an operation of
+    ``alone``, such as a model an adapter observes, is tried only by itself:
+    no candidate adds it to another fault and none that holds it is extended,
+    so one search tries the model's faults alone and combines the tools'.
     """
+    provenance = {**_environment(), **check_manifest(manifest or {})}
+    if manifest and plan.api_version != V3:
+        raise ValueError(f"Only a {V3} exploration records a manifest")
+    lone = frozenset(label(name) for name in alone)
+    if lone and plan.api_version != V3:
+        raise ValueError(
+            f"Only a {V3} exploration records the operations it tries alone"
+        )
+    if lone - set(operations):
+        raise ValueError(
+            f"Operation {min(lone - set(operations))!r} is tried alone but not "
+            "registered"
+        )
     depth = _bounded("depth", depth, MAX_DEPTH)
     budget = _bounded("budget", budget, MAX_BUDGET)
     if plan.sampling == "independent":
@@ -762,7 +828,10 @@ async def explore(
         else "incomplete"
     )
     kinds = tuple(sorted(interventions or {}))
-    search = _Search(_effects(plan, kinds))
+    stated = (
+        registrations(operations, interventions) if plan.api_version == V3 else None
+    )
+    search = _Search(_effects(plan, kinds), lone)
     varied: list[VariedCall] = []
     calls: list[SearchedCall] = []
     extended: list[Extension] = []
@@ -814,9 +883,21 @@ async def explore(
     # past what a reader reads (#62).
     used = 0
     if v3:
-        empty = _boundary_of(kinds, baseline, (), (), (), _Search(()), 0, 0, 0)
+        empty = _boundary_of(
+            baseline, (), (), (), _Search(()), 0, 0, 0, alone=tuple(sorted(lone))
+        )
         skeleton = Exploration(
-            plan, variant, depth, budget, control, (), False, (), empty
+            plan,
+            variant,
+            depth,
+            budget,
+            control,
+            (),
+            False,
+            (),
+            empty,
+            registered=stated,
+            manifest=provenance,
         )
         used = _size(skeleton.document()) - 1 + _DIGITS
     if complete:
@@ -855,7 +936,11 @@ async def explore(
             _exposed(rows, len(faults)) if v3 else 0,
         )
         number = len(candidates) + 1
-        grows = verdict == "passed" and len(faults) < depth
+        grows = (
+            verdict == "passed"
+            and len(faults) < depth
+            and not any(f.operation in lone for f in faults)
+        )
         every, found, others = (
             frontier(number, [arm for arm in arms if arm[0].arm == "treatment"])
             if grows
@@ -890,7 +975,6 @@ async def explore(
     if v3:
         over = len(candidates) >= budget
         boundary = _boundary_of(
-            kinds,
             baseline,
             tuple(extended),
             tuple(calls),
@@ -900,6 +984,7 @@ async def explore(
             pending if over else 0,
             0 if over or sized else pending,
             pending if sized else 0,
+            alone=tuple(sorted(lone)),
         )
     return Exploration(
         plan,
@@ -912,11 +997,12 @@ async def explore(
         tuple(varied),
         boundary,
         baseline,
+        stated,
+        provenance if v3 else {},
     )
 
 
 def _boundary_of(
-    kinds: tuple[str, ...],
     baseline: tuple[Trial, ...],
     extended: tuple[Extension, ...],
     calls: tuple[SearchedCall, ...],
@@ -926,10 +1012,11 @@ def _boundary_of(
     budget: int,
     stopped: int,
     size: int = 0,
+    *,
+    alone: tuple[str, ...] = (),
 ) -> Boundary:
     verdicts = [c.verdict for c in candidates]
     return Boundary(
-        kinds,
         baseline,
         extended,
         calls,
@@ -946,4 +1033,6 @@ def _boundary_of(
         budget,
         stopped,
         size,
+        alone,
+        search.combined,
     )

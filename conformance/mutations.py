@@ -171,12 +171,15 @@ ORACLE = "|".join(
     for name in (
         "RefundReconcilesAnActualLostAcknowledgement",
         "WrongPredicateFailsOnlySupportAndQueueDriftFailsOnlyPair",
+        "SearchRunBudgetIgnoresWhitespaceButNotOuterBytes",
         "GlobalApprovalAndOnePostingCannotDistinguishWrongSubject",
+        "ExperimentCreateTests",
         "AttemptTests",
         "PhaseTests",
         "PortTests",
         "BoundaryTests",
         "FactsTests",
+        "SimLedgerTests",
         "SamplingTests",
         "OutageTests",
         "ProfileTests",
@@ -186,11 +189,14 @@ ORACLE = "|".join(
         "McpWireTests",
         "Perturb.Tests.HarnessTests",
         "SearchComparisonTests",
+        "RegisteredTests",
+        "GoalsTests",
         "EscapeTests",
         "LatchedTests",
         "CancellationTests",
         "ClaimTests",
         "ArgumentTests",
+        "PrivacyTests",
     )
 )
 
@@ -306,6 +312,11 @@ def _caught(verify, caught):
 
 def check():
     cases = [
+        (
+            "semantic_search.py",
+            'json.dumps(r, separators=(",", ":")).encode()',
+            "json.dumps(r).encode()",
+        ),
         ("engine.py", "if result.committed:", "if not result.committed:"),
         ("engine.py", "metrics[c.metric] <= c.limit", "metrics[c.metric] < c.limit"),
         ("scenarios.py", "key = order if fixed else", "key = order if True else"),
@@ -387,7 +398,161 @@ def check():
         ),
         ("exploration.py", "pending = {frozenset(proposal)}", "pending = set()"),
         ("reporting.py", "if not extends(n):", "if n == 0 or not extends(n):"),
-        ("reporting.py", "if known != call.capability:", "if False:"),
+        # A record states what its host registered, and a reader holds every
+        # row and listed call to it and fits its design through the runtime's
+        # own validation (ADR 0052).
+        (
+            "reporting.py",
+            "if registered.operations.get(operation) != capability:",
+            "if False:",
+        ),
+        (
+            "reporting.py",
+            '(e.kind == "call" and e.name not in registered.operations)',
+            "False",
+        ),
+        (
+            "reporting.py",
+            'and registered.operations.get(e.name) != "write"',
+            "and e.name not in registered.operations",
+        ),
+        (
+            "reporting.py",
+            "if list(operations) != sorted(operations) or list(kinds) != sorted(kinds):",
+            "if False:",
+        ),
+        (
+            "reporting.py",
+            "if fit and registered is not None:\n        _fits(plan, registered)",
+            "if False:\n        _fits(plan, registered)",
+        ),
+        (
+            "reporting.py",
+            "if run.registered != runs[0].registered:",
+            "if False:",
+        ),
+        (
+            "reporting.py",
+            "return {k: v for k, v in sorted(a.items()) if b.get(k) != v}",
+            "return {k: v for k, v in sorted(a.items()) if k not in b}",
+        ),
+        (
+            "reporting.py",
+            'if not k.startswith("perturb.")\n            and before.manifest',
+            "if before.manifest",
+        ),
+        (
+            "model.py",
+            "len(operations) > MAX_OPERATIONS or",
+            "len(operations) > MAX_OPERATIONS + 1 or",
+        ),
+        ("exploration.py", "if manifest and plan.api_version != V3:", "if False:"),
+        # A goal judges only controls; it takes no other value and needs
+        # v3alpha1 (ADR 0053, #72).
+        (
+            "engine.py",
+            'if c.arm == "control" and treatment:',
+            'if c.arm == "control" and not treatment:',
+        ),
+        (
+            "model.py",
+            'if "arm" in d and d["arm"] != "control":',
+            'if "arm" in d and d["arm"] is None:',
+        ),
+        (
+            "model.py",
+            'if obj["apiVersion"] != V3 and any(c.arm is not None for c in checks):',
+            'if obj["apiVersion"] != V3 and any(c.arm is not None for c in ()):',
+        ),
+        # A fault on an operation tried alone is never combined or extended,
+        # and a reader replays the stated operations, which must be registered
+        # ones, each once, in ordinal order (ADR 0054, #72).
+        (
+            "exploration.py",
+            "and not any(f.operation in lone for f in faults)",
+            "and not any(f.operation in lone and f.invocation < 0 for f in faults)",
+        ),
+        (
+            "exploration.py",
+            "elif prefix and site.operation in self._alone:",
+            "elif prefix and site.operation in self._alone and site.invocation < 0:",
+        ),
+        (
+            "reporting.py",
+            "and not any(f.operation in alone for f in candidates[n - 1].faults)",
+            "and not any(f.operation in alone and f.invocation < 0 for f in candidates[n - 1].faults)",
+        ),
+        (
+            "reporting.py",
+            "ordered = list(alone) == sorted(set(alone))",
+            "ordered = True",
+        ),
+        (
+            "reporting.py",
+            "if not ordered or not set(alone) <= set(registered.operations):",
+            "if not ordered:",
+        ),
+        (
+            "exploration.py",
+            "if lone and plan.api_version != V3:",
+            "if lone and plan.api_version is None:",
+        ),
+        ("exploration.py", "if lone - set(operations):", "if False:"),
+        ("exploration.py", "_DIGITS = 14 * 9", "_DIGITS = 13 * 9"),
+        # An exploration's junit.xml fails each finding and the failing
+        # control, and states why a search cannot vouch for what it did not
+        # find; changes.html embeds the comparison, and a reused folder keeps
+        # no stale page or stage report (#72).
+        (
+            "reporting.py",
+            'outputs["junit.xml"] = _exploration_junit(exploration)',
+            'outputs["junit.txt"] = _exploration_junit(exploration)',
+        ),
+        (
+            "reporting.py",
+            '("failure", f"finding-{n}.json", " ".join(c.issues))',
+            '("skipped", f"finding-{n}.json", " ".join(c.issues))',
+        ),
+        (
+            "reporting.py",
+            'return [f"the control is {e.control}: the control must pass to explore"]',
+            "return []",
+        ),
+        (
+            "reporting.py",
+            'reasons.append("the search ran no candidate")',
+            "pass",
+        ),
+        (
+            "reporting.py",
+            'reasons.append("every candidate changed nothing")',
+            "pass",
+        ),
+        (
+            "reporting.py",
+            "sized = e.boundary is not None and e.boundary.size > 0",
+            "sized = False",
+        ),
+        (
+            "reporting.py",
+            'stalled = sum(c.verdict == "incomplete" for c in e.candidates)',
+            "stalled = 0",
+        ),
+        (
+            "reporting.py",
+            '"changes.html": template.replace(',
+            '"changes.htm": template.replace(',
+        ),
+        (
+            "reporting.py",
+            '    "changes.xml",\n    "changes.html",\n',
+            '    "changes.xml",\n',
+        ),
+        (
+            "harness.py",
+            r'r"explore\.json|explore\.html|junit\.xml|finding-[0-9]+\.json",',
+            r'r"explore\.json|explore\.html|finding-[0-9]+\.json",',
+        ),
         # A record states which calls were in a gather, and a reader rebuilds
         # every frontier from all of its arms: the definition's controls and an
         # extended candidate's later trials, with their gathers and commits.
@@ -500,11 +665,6 @@ def check():
             "reporting.py",
             "evidence = bool(plan.facts) or plan.profile is not None",
             "evidence = bool(plan.facts)",
-        ),
-        (
-            "reporting.py",
-            'raise ValueError("The row calls an operation outside its profile")',
-            "pass",
         ),
         (
             "reporting.py",
@@ -735,8 +895,8 @@ def check():
         ),
         (
             "reporting.py",
-            '_DERIVED = ("comparison.json", "pool.json", "changes.json", "changes.xml")',
-            '_DERIVED = ("comparison.json", "pool.json", "changes.xml")',
+            '    "changes.json",\n    "changes.xml",\n',
+            '    "changes.xml",\n',
         ),
         (
             "engine.py",
@@ -803,7 +963,6 @@ def check():
             'if event.kind == "mark" and event.name == _ANSWERED and not who:',
             'if event.kind == "mark" and event.name == _ANSWERED and who:',
         ),
-        ("harness.py", '    return f"{text}: {message}"', "    return text"),
         # A placement that changed nothing is ineffective, neither a pass nor
         # a gap; an unknown exposure is a gap, and a search passes only when a
         # candidate passed (#50).
@@ -974,8 +1133,8 @@ def check():
         ),
         (
             "reporting.py",
-            "            },\n            controls=True,\n        ).results",
-            "            },\n        ).results",
+            "            controls=True,\n            registered=registered,\n        ).results",
+            "            registered=registered,\n        ).results",
         ),
         # A request cancelled while its call owes an injection ends its arm (#48).
         (
@@ -1000,6 +1159,28 @@ def check():
             "model.py",
             "return tuple(sorted(domains, key=lambda d: d.name))",
             "return tuple(domains)",
+        ),
+        # SimLedger: replay, payload, revision, lag and key expiry (#92).
+        (
+            "sim.py",
+            "Receipt(existing, committed=False)",
+            "Receipt(existing, committed=True)",
+        ),
+        (
+            "sim.py",
+            "existing.subject, existing.amount, existing.actor",
+            "existing.subject, existing.amount, actor",
+        ),
+        (
+            "sim.py",
+            "expected_revision != self._revision",
+            "expected_revision != self._revision and key is None",
+        ),
+        ("sim.py", "session.clock.now - self._lag_ms", "session.clock.now"),
+        (
+            "sim.py",
+            "now - entry.committed_at < self._key_ttl_ms",
+            "now - entry.committed_at <= self._key_ttl_ms",
         ),
         # Each command claims its folder before it reads or runs anything, and
         # ordinary and semantic outputs refuse each other's folders (#57).
@@ -1082,10 +1263,14 @@ def check():
             "cli.py",
             "                    budget=args.budget,\n"
             "                    stop=stop,\n"
+            "                    manifest=manifest,\n"
+            "                    alone=args.alone,\n"
             "                ),\n"
             "                args.stop_file,\n",
             "                    budget=args.budget,\n"
             "                    stop=stop,\n"
+            "                    manifest=manifest,\n"
+            "                    alone=args.alone,\n"
             "                ),\n"
             "                None,\n",
         ),
@@ -1170,13 +1355,8 @@ def check():
         ),
         (
             "reporting.py",
-            'e.kind in ("commit", "unknown")\n                and profiled',
-            'e.kind == "commit"\n                and profiled',
-        ),
-        (
-            "reporting.py",
-            '    writes |= {str(c.operation) for c in plan.checks if c.kind == "committed"}\n',
-            "",
+            'e.kind in ("commit", "unknown")\n                and registered',
+            'e.kind == "commit"\n                and registered',
         ),
         (
             "model.py",
@@ -1263,14 +1443,73 @@ def check():
             '+ (f", {b.size} past the size limit" if b.size else "")',
             '+ ""',
         ),
+        # The manifest refuses each credential form of conformance/manifest.json
+        # and 32 bare hex digits only under a service key; a summary prints only
+        # the messages the core wrote, and a pytest report's folder drops the
+        # test's parameters (#68, ADR 0050).
+        ("model.py", '"ASIA[0-9A-Z]{16}|AIza', '"AIza'),
+        ("model.py", "|AIza[0-9A-Za-z_-]{35}|", "|"),
+        ("model.py", '|hf_[A-Za-z0-9]{30,}|"', '|"'),
+        ("model.py", '"[rs]k_(?:live|test)_[0-9A-Za-z]{10,}|', '"'),
+        ("model.py", '|glpat-[0-9A-Za-z_-]{20,}|"', '|"'),
+        ("model.py", '"npm_[A-Za-z0-9]{36}|', '"'),
+        ("model.py", "|[A-Za-z0-9+/]{86}==|", "|"),
+        ("model.py", '[^/?#@ ]+@"', '[^/?#@ ]+@@"'),
+        (
+            "model.py",
+            'r"(?<![0-9A-Fa-f])[0-9A-Fa-f]{32}(?![0-9A-Fa-f])"',
+            'r"[0-9A-Fa-f]{32}"',
+        ),
+        ("model.py", "any(word in key.lower() for word in _HEX_KEYS)", "True"),
+        ("model.py", "word in key.lower() for", "word in key for"),
+        ("model.py", '"api", "service")', '"api")'),
+        ("model.py", "and _HEX_VALUE.search(value)", "and False"),
+        (
+            "engine.py",
+            "(context)\n                        except Exception as exc:\n"
+            "                            self._fail(exc, authored=False)",
+            "(context)\n                        except Exception as exc:\n"
+            "                            self._fail(exc)",
+        ),
+        (
+            "engine.py",
+            "replacement(f.value)\n                        except Exception as exc:\n"
+            "                            self._fail(exc, authored=False)",
+            "replacement(f.value)\n                        except Exception as exc:\n"
+            "                            self._fail(exc)",
+        ),
+        (
+            "engine.py",
+            "return self._session._fail(error, authored=False)",
+            "return self._session._fail(error)",
+        ),
+        (
+            "engine.py",
+            'if getattr(error, "_perturb_authored", None) is _AUTHORED:',
+            "if True:",
+        ),
+        ("engine.py", "signal = _authored(Injected(kind))", "signal = Injected(kind)"),
+        ("engine.py", "raise _authored(refused) from None", "raise refused from None"),
+        (
+            "harness.py",
+            "    return _cause(error)\n",
+            '    return f"{type(error).__name__}: {error}"\n',
+        ),
+        (
+            "adapters/pytest_plugin.py",
+            '+ name.partition(\n        "["\n    )[0]',
+            "+ name",
+        ),
         *(python for _, python, _ in SHARED),
     ]
     tests = [
         str(ROOT / "python/tests" / f"test_{name}.py")
         for name in (
             "refund",
+            "sim",
             "semantic_policy",
             "semantic_authority",
+            "evidence",
             "attempts",
             "phases",
             "port",
@@ -1283,12 +1522,15 @@ def check():
             "oracle",
             "harness",
             "compare_search",
+            "registered",
+            "goals",
             "escapes",
             "tools",
             "latched",
             "cancellation",
             "claims",
             "arguments",
+            "privacy",
         )
     ]
 
@@ -1366,8 +1608,6 @@ A2A = [
         'bodies = _events(text) if media == "text/event-stream" else [text]',
         'bodies = _events(text) if media == "text/plain" else [text]',
     ),
-    # What the two SDKs read alike in the agent's answer and in the request.
-    ("_DEPTH = 64", "_DEPTH = 65"),
     (
         "                parse_int=_number,\n",
         "",
@@ -1377,20 +1617,6 @@ A2A = [
         "isinstance(value, str) and value",
     ),
     ("if not _writable(body):", "if not _writable({}):"),
-    (
-        '(await request.aread()).decode("utf-8", "surrogateescape"),',
-        "(await request.aread()),",
-    ),
-    (
-        "return body if _within(body, _DEPTH) else None",
-        "return body if _within(body, _DEPTH + 1) else None",
-    ),
-    (
-        "            parse_constant=_constant,\n            parse_int=_integer,",
-        "            parse_int=_integer,",
-    ),
-    ("_DIGITS = 4300", "_DIGITS = 4301"),
-    ("_UNWRITABLE if math.isinf(value) else value", "value"),
     # Task methods that agree with the failed task (#39, slice C).
     (
         '                self._failed[endpoint, result["task"]["id"]] = result["task"]\n'
@@ -1427,40 +1653,8 @@ A2A = [
         '        or method not in _TASK_METHODS\n        or "id" not in body\n',
         "        or method not in _TASK_METHODS\n",
     ),
-    ("return method if isinstance(method, str) else None", "return method"),
-    # A repeated property: its last value counts, and the values it hides count
-    # for depth and writing, as .NET reads them.
-    (
-        "            object_pairs_hook=_object,\n            parse_constant=_constant,\n",
-        "            parse_constant=_constant,\n",
-    ),
     ("                object_pairs_hook=_object,\n", ""),
-    (
-        "children: Iterable[object] = _stated(item)",
-        "children: Iterable[object] = item.values()",
-    ),
-    ("pending.extend(_stated(item))", "pending.extend(item.values())"),
-    # An agent's endpoint, computed as in C# and as the MCP adapter computes a
-    # session's (#44).
-    (
-        'return _remove_dot_segments("".join(out)).rstrip("/")',
-        'return _remove_dot_segments("".join(out))',
-    ),
-    (
-        'return _remove_dot_segments("".join(out)).rstrip("/")',
-        'return "".join(out).rstrip("/")',
-    ),
-    ("if chr(byte) in _UNRESERVED:", "if False:"),
-    (
-        "out.append(path[i : i + 3].upper())",
-        "out.append(path[i : i + 3])",
-    ),
-    (
-        'out.append("".join(f"%{b:02X}" for b in c.encode("utf-8", "surrogatepass")))',
-        "out.append(c)",
-    ),
     ("host = _ipv4(host) or host", "host = host"),
-    (" or (base == 10 and len(digits) > 10)", ""),
     ('host = f"[{ipaddress.IPv6Address(host)}]"', 'host = f"[{host}]"'),
     ('        if "%" in host:\n            return None\n', ""),
     ("or not host or not host.isascii():", "or not host:"),
@@ -1474,16 +1668,6 @@ A2A = [
         "    parts = urlsplit(url)\n    port = parts.port\n",
     ),
     ('plain = not any(c <= " " or c == "\\x7f" for c in url)', "plain = True"),
-    # A message that raised after the server took it (#51): the adapter probes
-    # once more, and a probe that fails too leaves the effect unknown.
-    (
-        "        return bool(after != before)\n    except Exception:\n        return None\n",
-        "        return bool(after == before)\n    except Exception:\n        return None\n",
-    ),
-    (
-        "    except Exception:\n        return None\n",
-        "    except Exception:\n        return False\n",
-    ),
 ]
 
 
@@ -1591,37 +1775,7 @@ REWRITE = [
 # What the MCP wire adapter reads alike in a request (#43), caught by the MCP
 # wire cases; check_dotnet holds the C# half.
 MCP = [
-    ("_DEPTH = 64", "_DEPTH = 65"),
     ("if not _writable(message):", "if not _writable({}):"),
-    (
-        '(await request.aread()).decode("utf-8", "surrogateescape"),',
-        "(await request.aread()),",
-    ),
-    (
-        "return body if _within(body, _DEPTH) else None",
-        "return body if _within(body, _DEPTH + 1) else None",
-    ),
-    (
-        "            parse_constant=_constant,\n            parse_int=_integer,",
-        "            parse_int=_integer,",
-    ),
-    (
-        "    except (ValueError, RecursionError):\n        return None",
-        "    except ValueError:\n        return None",
-    ),
-    ("_DIGITS = 4300", "_DIGITS = 4301"),
-    ("_UNWRITABLE if math.isinf(value) else value", "value"),
-    ('        text.encode("utf-8")', '        text.encode("utf-8", "surrogatepass")'),
-    ("            pending.extend(item.keys())\n", ""),
-    (
-        "            object_pairs_hook=_object,\n            parse_constant=_constant,\n",
-        "            parse_constant=_constant,\n",
-    ),
-    (
-        "children: Iterable[object] = _stated(item)",
-        "children: Iterable[object] = item.values()",
-    ),
-    ("pending.extend(_stated(item))", "pending.extend(item.values())"),
     # An MCP session that a fault lost stays lost (#39), caught by the MCP wire
     # cases and the focused lost-session tests.
     ("if named is not None and named in self._lost:", "if False:"),
@@ -1645,38 +1799,9 @@ MCP = [
         'else (endpoint, value.decode("ascii"))',
         'else (("", "", 0, ""), value.decode("ascii"))',
     ),
-    # The endpoint, computed as in C# (#39 review).
-    (
-        'return _remove_dot_segments("".join(out)).rstrip("/")',
-        'return _remove_dot_segments("".join(out))',
-    ),
-    (
-        'return _remove_dot_segments("".join(out)).rstrip("/")',
-        'return "".join(out).rstrip("/")',
-    ),
-    ("if chr(byte) in _UNRESERVED:", "if False:"),
-    (
-        "out.append(path[i : i + 3].upper())",
-        "out.append(path[i : i + 3])",
-    ),
-    (
-        'out.append("".join(f"%{b:02X}" for b in c.encode("utf-8", "surrogatepass")))',
-        "out.append(c)",
-    ),
     ("host = _ipv4(host) or host", "host = host"),
-    (" or (base == 10 and len(digits) > 10)", ""),
     ('host = f"[{ipaddress.IPv6Address(host)}]"', 'host = f"[{host}]"'),
     ('        if "%" in host:\n            return None\n', ""),
-    # A call that raised after the server took it (#51): the adapter probes
-    # once more, and a probe that fails too leaves the effect unknown.
-    (
-        "        return bool(after != before)\n    except Exception:\n        return None\n",
-        "        return bool(after == before)\n    except Exception:\n        return None\n",
-    ),
-    (
-        "    except Exception:\n        return None\n",
-        "    except Exception:\n        return False\n",
-    ),
 ]
 
 # The harness's Agent Framework driver, scripted model and model wiring (ADR
@@ -1712,10 +1837,83 @@ MODEL_WIRING = [
     ),
 ]
 
+# The helpers that the MCP, A2A and HTTP adapters share (ADR 0051), each with
+# one control, caught by the MCP and A2A adapter tests.
+WIRE = [
+    # What every runtime reads alike in a request and an answer.
+    ("_DEPTH = 64", "_DEPTH = 65"),
+    (
+        '(await request.aread()).decode("utf-8", "surrogateescape"),',
+        "(await request.aread()),",
+    ),
+    (
+        "return body if _within(body, _DEPTH) else None",
+        "return body if _within(body, _DEPTH + 1) else None",
+    ),
+    (
+        "            parse_constant=_constant,\n            parse_int=_integer,",
+        "            parse_int=_integer,",
+    ),
+    ("_DIGITS = 4300", "_DIGITS = 4301"),
+    ("_UNWRITABLE if math.isinf(value) else value", "value"),
+    ("return method if isinstance(method, str) else None", "return method"),
+    # A repeated property: its last value counts, and the values it hides count
+    # for depth and writing, as .NET reads them.
+    (
+        "            object_pairs_hook=_object,\n            parse_constant=_constant,\n",
+        "            parse_constant=_constant,\n",
+    ),
+    (
+        "children: Iterable[object] = _stated(item)",
+        "children: Iterable[object] = item.values()",
+    ),
+    ("pending.extend(_stated(item))", "pending.extend(item.values())"),
+    # An endpoint, computed as in C# and TypeScript (#44).
+    (
+        'return _remove_dot_segments("".join(out)).rstrip("/")',
+        'return _remove_dot_segments("".join(out))',
+    ),
+    (
+        'return _remove_dot_segments("".join(out)).rstrip("/")',
+        'return "".join(out).rstrip("/")',
+    ),
+    ("if chr(byte) in _UNRESERVED:", "if False:"),
+    (
+        "out.append(path[i : i + 3].upper())",
+        "out.append(path[i : i + 3])",
+    ),
+    (
+        'out.append("".join(f"%{b:02X}" for b in c.encode("utf-8", "surrogatepass")))',
+        "out.append(c)",
+    ),
+    (" or (base == 10 and len(digits) > 10)", ""),
+    # A write that raised after the server took it (#51): the adapter probes
+    # once more, and a probe that fails too leaves the effect unknown.
+    (
+        "        return bool(after != before)\n    except Exception:\n        return None\n",
+        "        return bool(after == before)\n    except Exception:\n        return None\n",
+    ),
+    (
+        "    except Exception:\n        return None\n",
+        "    except Exception:\n        return False\n",
+    ),
+    (
+        "    except (ValueError, RecursionError):\n        return None",
+        "    except ValueError:\n        return None",
+    ),
+    ('        text.encode("utf-8")', '        text.encode("utf-8", "surrogatepass")'),
+    ("            pending.extend(item.keys())\n", ""),
+]
+
 # Each Python adapter's controls, with the adapter tests that must catch them.
 ADAPTER_CONTROLS = [
     ("adapters/a2a.py", "a2a or task_failed", A2A),
     ("adapters/mcp.py", "wire_faults_meet_mcp or a_lost_session", MCP),
+    (
+        "adapters/_wire.py",
+        "a2a or task_failed or wire_faults_meet_mcp or a_lost_session",
+        WIRE,
+    ),
     ("adapters/transport.py", "proposal", HTTP),
     ("adapters/transport.py", "rewriting_faults", REWRITE),
     ("adapters/agent_framework.py", "harness", DRIVER),
@@ -1848,20 +2046,11 @@ HTTP_DOTNET = [
         "Unicode(value.GetValue<string>());",
         "_ = value.GetValueKind();",
     ),
+    # The number rule of Wire.cs (ADR 0051); A2AWireTests catch its other half.
     (
-        "Adapters/ModelResponses.cs",
+        "Adapters/Wire.cs",
         "? number.TrimStart('-').Length <= Digits",
         "? number.Length <= Digits",
-    ),
-    (
-        "Adapters/ModelResponses.cs",
-        "private const int Digits = 4300;",
-        "private const int Digits = 4301;",
-    ),
-    (
-        "Adapters/ModelResponses.cs",
-        ": !double.IsInfinity(double.Parse(number, System.Globalization.CultureInfo.InvariantCulture));",
-        ": !double.IsNaN(double.Parse(number, System.Globalization.CultureInfo.InvariantCulture));",
     ),
     (
         "Adapters/ModelResponses.cs",
@@ -2323,6 +2512,17 @@ def check_reference_dotnet():
 
 def check_dotnet():
     cases = [
+        ("Experiment.cs", "Facts: facts,", "Facts: null,"),
+        ("Experiment.cs", "Profile: profile,", "Profile: null,"),
+        ("Experiment.cs", "Sampling: sampling,", "Sampling: null,"),
+        ("Experiment.cs", "Tolerance: tolerance,", "Tolerance: null,"),
+        ("Experiment.cs", "Confidence: confidence)", "Confidence: null)"),
+        ("Experiment.cs", "{ Domains = domains },", "{ Domains = null },"),
+        (
+            "SemanticSearch.cs",
+            "SemanticRun.Parse(CompactRun(r))",
+            "SemanticRun.Parse(Encoding.UTF8.GetBytes(r.GetRawText()))",
+        ),
         (
             "SemanticPolicy.cs",
             "claim.Subject, claim.Role, claim.Value",
@@ -2336,8 +2536,8 @@ def check_dotnet():
         ("Trial.cs", "else if (receipt.Committed)", "else if (!receipt.Committed)"),
         (
             "Exploration.cs",
-            "if (handlers.Count > MaxKinds)",
-            "if (handlers.Count > MaxKinds + 1)",
+            "if (handlers.Count > Registered.MaxKinds)",
+            "if (handlers.Count > Registered.MaxKinds + 1)",
         ),
         (
             "Statistics.cs",
@@ -2437,10 +2637,165 @@ def check_dotnet():
             "if (!Extends(n)) continue;",
             "if (n == 0 || !Extends(n)) continue;",
         ),
+        # A record states what its host registered, and a reader holds every
+        # row and listed call to it and fits its design through the runtime's
+        # own validation (ADR 0052).
         (
             "ExplorationReader.cs",
-            "if (known != call.Capability)",
-            "if (known != call.Capability && plan.Trials < 0)",
+            "|| stated != capability)\n",
+            "|| stated != capability && plan.Trials < 0)\n",
+        ),
+        (
+            "Run.cs",
+            "&& !registered.Operations.ContainsKey(e.Name)\n",
+            "&& registered.Operations.Count < 0\n",
+        ),
+        (
+            "Run.cs",
+            "|| capability != OperationKind.Write)))",
+            "|| !Enum.IsDefined(capability))))",
+        ),
+        (
+            "Run.cs",
+            "if (fit) registered!.Fits(plan);",
+            "if (fit && plan.Trials < 0) registered!.Fits(plan);",
+        ),
+        (
+            "Registered.cs",
+            "if (!names.SequenceEqual(names.Order(StringComparer.Ordinal))",
+            "if (names.Length < 0",
+        ),
+        (
+            "Registered.cs",
+            "if (!y.TryGetValue(key, out var other) || other != value)",
+            "if (!y.TryGetValue(key, out var other) || other is null)",
+        ),
+        (
+            "Statistics.cs",
+            "if (!Equals(run.Registered, first.Registered))",
+            "if (!Equals(run.Registered, first.Registered) && runs.Count < 0)",
+        ),
+        (
+            "SearchComparison.cs",
+            '.Where(k => !k.StartsWith("perturb.", StringComparison.Ordinal))',
+            ".Where(k => k.Length > 0)",
+        ),
+        (
+            "Runner.cs",
+            "target.Operations.Count > Registered.MaxOperations",
+            "target.Operations.Count > Registered.MaxOperations + 1",
+        ),
+        # A goal judges only controls; it takes no other value and needs
+        # v3alpha1 (ADR 0053, #72).
+        (
+            "Runner.cs",
+            'if (check.Arm == "control" && observation.Arm == "treatment") return true;',
+            'if (check.Arm == "control" && observation.Arm == "control") return true;',
+        ),
+        (
+            "Experiment.cs",
+            'arm.GetString() != "control"))',
+            "arm.GetString() is null))",
+        ),
+        (
+            "Experiment.cs",
+            "if (version != V3 && Checks.Any(c => c.Arm is not null))",
+            "if (version != V3 && Checks.Any(c => c.Arm is not null && c.Limit < 0))",
+        ),
+        # A fault on an operation tried alone is never combined or extended, and a reader replays the stated
+        # operations, which must be registered ones, each once, in ordinal order (ADR 0054, #72).
+        (
+            "Exploration.cs",
+            "&& !faults.Any(f => single.Contains(f.Operation));",
+            "&& !faults.Any(f => single.Contains(f.Operation) && f.Invocation < 0);",
+        ),
+        (
+            "Exploration.cs",
+            "else if (frontier.Prefix.Length > 0 && alone.Contains(site.Operation))",
+            "else if (frontier.Prefix.Length > 0 && alone.Contains(site.Operation) && site.Invocation < 0)",
+        ),
+        (
+            "ExplorationReader.cs",
+            "&& !candidates[n - 1].Faults.Any(f => single.Contains(f.Operation));",
+            "&& !candidates[n - 1].Faults.Any(f => single.Contains(f.Operation) && f.Invocation < 0);",
+        ),
+        (
+            "ExplorationReader.cs",
+            "if (!alone.SequenceEqual(alone.Distinct(StringComparer.Ordinal).Order(StringComparer.Ordinal))",
+            "if (alone.Length < 0 && !alone.SequenceEqual(alone.Distinct(StringComparer.Ordinal).Order(StringComparer.Ordinal))",
+        ),
+        (
+            "ExplorationReader.cs",
+            "|| !alone.All(registered.Operations.ContainsKey))",
+            "|| alone.Length < 0)",
+        ),
+        (
+            "Exploration.cs",
+            "if (lone.Length > 0 && experiment.ApiVersion != Experiment.V3)",
+            "if (lone.Length > 0 && experiment.ApiVersion.Length < 0)",
+        ),
+        (
+            "Exploration.cs",
+            "if (lone.FirstOrDefault(o => !target.Operations.ContainsKey(o)) is { } unknown)",
+            "if (lone.FirstOrDefault(o => o.Length < 0) is { } unknown)",
+        ),
+        (
+            "Exploration.cs",
+            "private const int Digits = 14 * 9;",
+            "private const int Digits = 13 * 9;",
+        ),
+        # An exploration's junit.xml and changes.html, as in the Python cases
+        # (#72).
+        (
+            "Reports.cs",
+            'outputs.Add(("junit.xml", SearchComparison.ExplorationJUnit(exploration)));',
+            'outputs.Add(("junit.txt", SearchComparison.ExplorationJUnit(exploration)));',
+        ),
+        (
+            "SearchComparison.cs",
+            '("failure", $"finding-{i + 1}.json", string.Join(\' \', c.Issues))',
+            '("skipped", $"finding-{i + 1}.json", string.Join(\' \', c.Issues))',
+        ),
+        (
+            "SearchComparison.cs",
+            '("search", e.Control == "violation" ? ("failure", "violation", text)',
+            '("search", e.Control == "violation-" ? ("failure", "violation", text)',
+        ),
+        (
+            "SearchComparison.cs",
+            'reasons.Add("the search ran no candidate");',
+            "reasons.Clear();",
+        ),
+        (
+            "SearchComparison.cs",
+            'reasons.Add("every candidate changed nothing");',
+            "reasons.Clear();",
+        ),
+        (
+            "SearchComparison.cs",
+            "e.Boundary is { Size: > 0 }",
+            "e.Boundary is { Size: < 0 }",
+        ),
+        (
+            "SearchComparison.cs",
+            'int stalled = e.Candidates.Count(c => c.Verdict == "incomplete");',
+            "int stalled = 0;",
+        ),
+        ("Reports.cs", '("changes.html", page)', '("changes.htm", page)'),
+        (
+            "Reports.cs",
+            '"changes.xml", "changes.html"];',
+            '"changes.xml"];',
+        ),
+        (
+            "HarnessReports.cs",
+            'name is "explore.json" or "explore.html" or "junit.xml"',
+            'name is "explore.json" or "explore.html"',
+        ),
+        (
+            "Exploration.cs",
+            "if (manifest is { Count: > 0 } && experiment.ApiVersion != Experiment.V3)",
+            "if (manifest is { Count: > 0 } && experiment.ApiVersion.Length < 0)",
         ),
         (
             "Trial.cs",
@@ -2612,12 +2967,6 @@ def check_dotnet():
             "Run.cs",
             "if (plan.Facts.Count == 0 && plan.Profile is null)",
             "if (plan.Facts.Count == 0)",
-        ),
-        (
-            "Run.cs",
-            'throw new FormatException("The row calls an operation outside its '
-            'profile.");',
-            "{ }",
         ),
         (
             "Run.cs",
@@ -2846,9 +3195,9 @@ def check_dotnet():
             "port.Expose(reported.Attempt, reported.Rule, true);",
         ),
         (
-            "Adapters/A2AWireHandler.cs",
-            "private const int Depth = 64;",
-            "private const int Depth = 65;",
+            "Adapters/Wire.cs",
+            "internal const int Depth = 64;",
+            "internal const int Depth = 65;",
         ),
         (
             "Adapters/A2AWireHandler.cs",
@@ -2861,22 +3210,22 @@ def check_dotnet():
             "_ = Writable(root);",
         ),
         (
-            "Adapters/A2AWireHandler.cs",
+            "Adapters/Wire.cs",
             "JsonDocument.Parse(body, new JsonDocumentOptions { MaxDepth = Depth });",
             "JsonDocument.Parse(body, new JsonDocumentOptions { MaxDepth = Depth + 1 });",
         ),
         (
-            "Adapters/A2AWireHandler.cs",
+            "Adapters/Wire.cs",
             "catch (InvalidOperationException)\n        {\n            // A method that is not Unicode text",
             "catch (ArgumentException)\n        {\n            // A method that is not Unicode text",
         ),
         (
-            "Adapters/A2AWireHandler.cs",
-            "private const int Digits = 4300;",
-            "private const int Digits = 4301;",
+            "Adapters/Wire.cs",
+            "internal const int Digits = 4300;",
+            "internal const int Digits = 4301;",
         ),
         (
-            "Adapters/A2AWireHandler.cs",
+            "Adapters/Wire.cs",
             "!double.IsInfinity(double.Parse(number, CultureInfo.InvariantCulture))",
             "!double.IsNaN(double.Parse(number, CultureInfo.InvariantCulture))",
         ),
@@ -2939,7 +3288,7 @@ def check_dotnet():
             '["id"] = JsonNode.Parse(id.GetRawText()) };',
         ),
         (
-            "Adapters/A2AWireHandler.cs",
+            "Adapters/Wire.cs",
             "foreach (var property in value.EnumerateObject()) node[property.Name] = Node(property.Value);",
             "foreach (var property in value.EnumerateObject())\n"
             "                    if (!node.ContainsKey(property.Name)) node[property.Name] = Node(property.Value);",
@@ -2949,14 +3298,11 @@ def check_dotnet():
             "            ? Element(given)",
             "            ? given",
         ),
-        # A property name that is not Unicode text is none (#43 review).
+        # A property name that is not Unicode text is none (#43 review). Wire.cs
+        # holds what both handlers read alike in a request (ADR 0051), caught by
+        # A2AWireTests and McpWireTests, which the oracle runs together.
         (
-            "Adapters/A2AWireHandler.cs",
-            "catch (InvalidOperationException)\n            {\n                continue;",
-            "catch (ArgumentException)\n            {\n                continue;",
-        ),
-        (
-            "Adapters/McpWireHandler.cs",
+            "Adapters/Wire.cs",
             "catch (InvalidOperationException)\n            {\n                continue;",
             "catch (ArgumentException)\n            {\n                continue;",
         ),
@@ -2964,33 +3310,8 @@ def check_dotnet():
         # McpWireTests; check_adapters holds the Python half.
         (
             "Adapters/McpWireHandler.cs",
-            "private const int Depth = 64;",
-            "private const int Depth = 65;",
-        ),
-        (
-            "Adapters/McpWireHandler.cs",
-            "JsonDocument.Parse(body, new JsonDocumentOptions { MaxDepth = Depth });",
-            "JsonDocument.Parse(body, new JsonDocumentOptions { MaxDepth = Depth + 1 });",
-        ),
-        (
-            "Adapters/McpWireHandler.cs",
             'if (!Writable(message)) return (default, "", default, Shape.Unwritable);',
             "_ = Writable(message);",
-        ),
-        (
-            "Adapters/McpWireHandler.cs",
-            "catch (InvalidOperationException)\n        {\n            // A method that is not Unicode text",
-            "catch (ArgumentException)\n        {\n            // A method that is not Unicode text",
-        ),
-        (
-            "Adapters/McpWireHandler.cs",
-            "private const int Digits = 4300;",
-            "private const int Digits = 4301;",
-        ),
-        (
-            "Adapters/McpWireHandler.cs",
-            "!double.IsInfinity(double.Parse(number, CultureInfo.InvariantCulture))",
-            "!double.IsNaN(double.Parse(number, CultureInfo.InvariantCulture))",
         ),
         (
             "Adapters/McpWireHandler.cs",
@@ -3001,12 +3322,6 @@ def check_dotnet():
             "Adapters/McpWireHandler.cs",
             "            ? Element(given)",
             "            ? given",
-        ),
-        (
-            "Adapters/McpWireHandler.cs",
-            "foreach (var property in value.EnumerateObject()) node[property.Name] = Node(property.Value);",
-            "foreach (var property in value.EnumerateObject())\n"
-            "                    if (!node.ContainsKey(property.Name)) node[property.Name] = Node(property.Value);",
         ),
         # An MCP session that a fault lost stays lost (#39), caught by
         # McpWireTests; check_adapters holds the Python half.
@@ -3056,67 +3371,42 @@ def check_dotnet():
             "return Endpoint(uri) is { } endpoint",
             'return Endpoint(new Uri(uri, "/")) is { } endpoint',
         ),
-        # The session id among the content's headers, and the endpoint, computed
-        # as in Python (#39 review). Uri already decodes unreserved escapes,
-        # removes dot segments and writes IPv6 canonically, so those steps have
-        # no control here.
+        # The session id among the content's headers, and the endpoint that
+        # Wire.cs computes for both handlers as in Python (#39 review, ADR 0051).
+        # Uri already decodes unreserved escapes, removes dot segments and writes
+        # IPv6 canonically, so those steps have no control here.
         (
             "Adapters/McpWireHandler.cs",
             "            values.AddRange(more);",
             "            _ = more;",
         ),
         (
-            "Adapters/McpWireHandler.cs",
+            "Adapters/Wire.cs",
             "return RemoveDotSegments(builder.ToString()).TrimEnd('/');",
             "return RemoveDotSegments(builder.ToString());",
         ),
         (
-            "Adapters/McpWireHandler.cs",
+            "Adapters/Wire.cs",
             "if (uri.IdnHost.Contains('%', StringComparison.Ordinal)) return null;",
             "if (uri.IdnHost.Length < 0) return null;",
         ),
         (
-            "Adapters/McpWireHandler.cs",
+            "Adapters/Wire.cs",
             "else host = uri.IdnHost.ToLowerInvariant();",
             "else host = uri.Host.ToLowerInvariant();",
         ),
         (
-            "Adapters/McpWireHandler.cs",
+            "Adapters/Wire.cs",
             ".Append(char.ToUpperInvariant(path[i + 1])).Append(char.ToUpperInvariant(path[i + 2]));",
             ".Append(path[i + 1]).Append(path[i + 2]);",
         ),
         (
-            "Adapters/McpWireHandler.cs",
+            "Adapters/Wire.cs",
             "else if (PathCharacters.Contains(c, StringComparison.Ordinal)) builder.Append(c);",
             "else if (c > 0) builder.Append(c);",
         ),
-        # An agent's endpoint, computed as in Python and as the MCP handler
-        # computes a session's (#44); the same steps as above have no control.
-        (
-            "Adapters/A2AWireHandler.cs",
-            "return RemoveDotSegments(builder.ToString()).TrimEnd('/');",
-            "return RemoveDotSegments(builder.ToString());",
-        ),
-        (
-            "Adapters/A2AWireHandler.cs",
-            "if (uri.IdnHost.Contains('%', StringComparison.Ordinal)) return null;",
-            "if (uri.IdnHost.Length < 0) return null;",
-        ),
-        (
-            "Adapters/A2AWireHandler.cs",
-            "else host = uri.IdnHost.ToLowerInvariant();",
-            "else host = uri.Host.ToLowerInvariant();",
-        ),
-        (
-            "Adapters/A2AWireHandler.cs",
-            ".Append(char.ToUpperInvariant(path[i + 1])).Append(char.ToUpperInvariant(path[i + 2]));",
-            ".Append(path[i + 1]).Append(path[i + 2]);",
-        ),
-        (
-            "Adapters/A2AWireHandler.cs",
-            "else if (PathCharacters.Contains(c, StringComparison.Ordinal)) builder.Append(c);",
-            "else if (c > 0) builder.Append(c);",
-        ),
+        # An agent's endpoint, computed by the same steps of Wire.cs as above
+        # (#44); only what the A2A handler refuses first has a control here.
         (
             "Adapters/A2AWireHandler.cs",
             "!Ascii.IsValid(uri.Host) || ",
@@ -3217,7 +3507,7 @@ def check_dotnet():
         ),
         (
             "HarnessReports.cs",
-            ' ? text : $"{text}: {error.Message}";',
+            " ? text : Authored.Cause(error);",
             " ? text : text;",
         ),
         (
@@ -3310,8 +3600,8 @@ def check_dotnet():
         ),
         (
             "Reports.cs",
-            'Derived = ["comparison.json", "pool.json", "changes.json", "changes.xml"]',
-            'Derived = ["comparison.json", "pool.json", "changes.xml"]',
+            '"pool.json", "changes.json", "changes.xml", "changes.html"]',
+            '"pool.json", "changes.xml", "changes.html"]',
         ),
         # What the earlier search could not see (#53), as in check's Python half.
         (
@@ -3364,9 +3654,9 @@ def check_dotnet():
             "varied[Site(laterPrefix[v.After], v.Operation",
             "varied[Site(laterPrefix[0], v.Operation",
         ),
-        # A write whose action threw (#51), as in check's Python half; the wire
-        # handlers' controls are caught by McpWireTests and A2AWireTests, and
-        # PerturbTools' by check_http_dotnet.
+        # A write whose action threw (#51), as in check's Python half; Wire.cs's
+        # probe, which both wire handlers call (ADR 0051), is caught by
+        # McpWireTests and A2AWireTests, and PerturbTools' by check_http_dotnet.
         (
             "Trial.cs",
             "if (receipt.Error is { } failure && experiment.ApiVersion != Experiment.V3)",
@@ -3377,19 +3667,15 @@ def check_dotnet():
             "if (receipt.Error is { } thrown) ExceptionDispatchInfo.Throw(thrown);",
             "if (receipt.Error is { } thrown && receipt.IsUnknown) ExceptionDispatchInfo.Throw(thrown);",
         ),
-        *(
-            (f"Adapters/{handler}", old, new)
-            for handler in ("McpWireHandler.cs", "A2AWireHandler.cs")
-            for old, new in (
-                (
-                    "try { return !Equals(before, await probe(token).ConfigureAwait(false)); }",
-                    "try { return Equals(before, await probe(token).ConfigureAwait(false)); }",
-                ),
-                (
-                    "catch (Exception) { return null; }",
-                    "catch (Exception) { return false; }",
-                ),
-            )
+        (
+            "Adapters/Wire.cs",
+            "try { return !Equals(before, await probe(token).ConfigureAwait(false)); }",
+            "try { return Equals(before, await probe(token).ConfigureAwait(false)); }",
+        ),
+        (
+            "Adapters/Wire.cs",
+            "catch (Exception) { return null; }",
+            "catch (Exception) { return false; }",
         ),
         # A refused label or work on an ended trial latches (#52), as in check's Python half.
         (
@@ -3434,8 +3720,8 @@ def check_dotnet():
         ),
         (
             "ExplorationReader.cs",
-            'JsonElement.Parse("{}")), controls: true).Results',
-            'JsonElement.Parse("{}"))).Results',
+            'JsonElement.Parse("{}")), controls: true, registered).Results',
+            'JsonElement.Parse("{}")), given: registered).Results',
         ),
         # A request cancelled while its call owes an injection ends its arm (#48).
         (
@@ -3459,6 +3745,28 @@ def check_dotnet():
             "Experiment.cs",
             "return domains.OrderBy(d => d.Name, StringComparer.Ordinal).ToList().AsReadOnly();",
             "return domains.AsReadOnly();",
+        ),
+        # SimLedger: replay, payload, revision, lag and key expiry (#92).
+        (
+            "SimLedger.cs",
+            "new Receipt<Entry>(existing, false)",
+            "new Receipt<Entry>(existing, true)",
+        ),
+        (
+            "SimLedger.cs",
+            "existing.Subject, existing.Amount, existing.Actor",
+            "existing.Subject, existing.Amount, actor",
+        ),
+        (
+            "SimLedger.cs",
+            "expectedRevision != Revision",
+            "expectedRevision != Revision && key is null",
+        ),
+        ("SimLedger.cs", "trial.Clock.Now - lagMs", "trial.Clock.Now"),
+        (
+            "SimLedger.cs",
+            "trial.Clock.Now - entry.CommittedAt < keyTtlMs",
+            "trial.Clock.Now - entry.CommittedAt <= keyTtlMs",
         ),
         # Each command claims its folder before it reads or runs anything, and
         # ordinary and semantic outputs refuse each other's folders (#57).
@@ -3566,8 +3874,8 @@ def check_dotnet():
         ),
         (
             "../Perturb.Cli/Arguments.cs",
-            '"--budget", "--out", "--stop-file"],',
-            '"--budget", "--out"],',
+            '"--budget", "--out", "--stop-file", "--manifest", "--alone"],',
+            '"--budget", "--out", "--manifest", "--alone"],',
         ),
         (
             "../Perturb.Cli/Program.cs",
@@ -3626,8 +3934,8 @@ def check_dotnet():
         ),
         (
             "Run.cs",
-            '"design", "verdict", "assurance", "manifest"];',
-            '"design", "manifest", "verdict", "assurance"];',
+            '"design", "registered", "verdict", "assurance", "manifest"];',
+            '"design", "registered", "manifest", "verdict", "assurance"];',
         ),
         (
             "Run.cs",
@@ -3748,13 +4056,8 @@ def check_dotnet():
         ),
         (
             "Run.cs",
-            'e is { Kind: "commit" or "unknown" } && (!operations',
-            'e is { Kind: "commit" } && (!operations',
-        ),
-        (
-            "ExplorationReader.cs",
-            '        writes.UnionWith(plan.Checks.Where(c => c.Kind == "committed").Select(c => c.Operation!));\n',
-            "",
+            'e is { Kind: "commit" or "unknown" }\n                    && (!registered',
+            'e is { Kind: "commit" }\n                    && (!registered',
         ),
         (
             "Experiment.cs",
@@ -3847,6 +4150,83 @@ def check_dotnet():
             "        if (bytes > Experiment.ByteLimit)",
             "        if (bytes < 0)",
         ),
+        # The manifest refuses each credential form of conformance/manifest.json
+        # and 32 bare hex digits only under a service key; a summary prints only
+        # the messages the core wrote (#68, ADR 0050).
+        ("Runner.cs", "|ASIA[0-9A-Z]{16}|", "|"),
+        ("Runner.cs", "|AIza[0-9A-Za-z_-]{35}|", "|"),
+        ("Runner.cs", "|hf_[A-Za-z0-9]{30,}|", "|"),
+        ("Runner.cs", "|[rs]k_(?:live|test)_[0-9A-Za-z]{10,}|", "|"),
+        ("Runner.cs", "|glpat-[0-9A-Za-z_-]{20,}|", "|"),
+        ("Runner.cs", "|npm_[A-Za-z0-9]{36}|", "|"),
+        ("Runner.cs", "|[A-Za-z0-9+/]{86}==|", "|"),
+        ("Runner.cs", '[^/?#@ ]+@")]', '[^/?#@ ]+@@")]'),
+        (
+            "Runner.cs",
+            '@"(?<![0-9A-Fa-f])[0-9A-Fa-f]{32}(?![0-9A-Fa-f])"',
+            '@"[0-9A-Fa-f]{32}"',
+        ),
+        (
+            "Runner.cs",
+            "HexKeys.Any(word => key.Contains(word, StringComparison.OrdinalIgnoreCase))",
+            "HexKeys.Length > 0",
+        ),
+        (
+            "Runner.cs",
+            "key.Contains(word, StringComparison.OrdinalIgnoreCase)",
+            "key.Contains(word, StringComparison.Ordinal)",
+        ),
+        ("Runner.cs", '"api", "service"]', '"api"]'),
+        ("Runner.cs", "&& HexValue().IsMatch(value));", '&& HexValue().IsMatch(""));'),
+        (
+            "Trial.cs",
+            "return replace!(fault.Value!);\n"
+            "                                }\n"
+            "                                catch (Exception error)\n"
+            "                                {\n"
+            "                                    Fail(error, authored: false);",
+            "return replace!(fault.Value!);\n"
+            "                                }\n"
+            "                                catch (Exception error)\n"
+            "                                {\n"
+            "                                    Fail(error);",
+        ),
+        (
+            "Trial.cs",
+            "when (effective.IsCancellationRequested) { throw; }\n"
+            "                                catch (Exception error)\n"
+            "                                {\n"
+            "                                    Fail(error, authored: false);",
+            "when (effective.IsCancellationRequested) { throw; }\n"
+            "                                catch (Exception error)\n"
+            "                                {\n"
+            "                                    Fail(error);",
+        ),
+        (
+            "Port.cs",
+            "return trial.Fail(error, authored: false);",
+            "return trial.Fail(error);",
+        ),
+        (
+            "Authored.cs",
+            "=> Marked.TryGetValue(error, out _)",
+            "=> !Marked.TryGetValue(error, out _)",
+        ),
+        (
+            "Trial.cs",
+            "var signal = Authored.By(new InjectedFault(kind));",
+            "var signal = new InjectedFault(kind);",
+        ),
+        (
+            "Runner.cs",
+            "throw Authored.By(new InvalidOperationException($\"Metric '{name}' must be an integer from 0 to 1000000.\"));",
+            "throw new InvalidOperationException($\"Metric '{name}' must be an integer from 0 to 1000000.\");",
+        ),
+        (
+            "HarnessReports.cs",
+            "? text : Authored.Cause(error);",
+            '? text : $"{error.GetType().Name}: {error.Message}";',
+        ),
         *(dotnet for _, _, dotnet in SHARED),
     ]
 
@@ -3883,14 +4263,21 @@ def check_dotnet():
                 "experiments/semantic/refund.json",
                 "python/perturb/report.html",
                 "python/perturb/explore.html",
+                "python/perturb/changes.html",
                 "python/perturb/semantic.html",
                 "conformance/semantic-authority.json",
                 "conformance/semantic-policy.json",
+                "conformance/semantic-search-budgets.json",
                 "conformance/attempts.json",
                 "conformance/fault-pairs.json",
                 "conformance/phases.json",
                 "conformance/boundary.json",
                 "conformance/facts.json",
+                "conformance/sim-ledger.json",
+                "conformance/registered.json",
+                "conformance/manifest.json",
+                "conformance/markers.json",
+                "conformance/goals.json",
                 "conformance/sampling.json",
                 "conformance/outage.json",
                 "experiments/domains/reconcile.json",
@@ -4047,8 +4434,8 @@ TYPESCRIPT = [
     # The definition's rows stay in memory with the search (#49).
     (
         "exploration.ts",
-        "complete, varied, boundary, baseline);",
-        "complete, varied, boundary, baseline.slice(1));",
+        "    boundary,\n    baseline,\n    stated,\n    v3 ? provenance : {},\n",
+        "    boundary,\n    baseline.slice(1),\n    stated,\n    v3 ? provenance : {},\n",
     ),
     # A placement that changed nothing is ineffective, neither a pass nor a
     # gap, as in Python and C# (#50).
@@ -4273,7 +4660,11 @@ TYPESCRIPT = [
         "  const declared = inOrder(value).map(",
         "  const declared = Object.entries(value).map(",
     ),
-    ("reader.ts", "of inOrder(entries)) {", "of Object.entries(entries)) {"),
+    (
+        "reader.ts",
+        "of inOrder(raw)) provenance[label(key)]",
+        "of Object.entries(raw)) provenance[label(key)]",
+    ),
     ("reader.ts", "of inOrder(metrics)) {", "of Object.entries(metrics)) {"),
     ("model.ts", "  WRITTEN.set(obj, [...new Set(pairs.map(([key]) => key))]);\n", ""),
     # Semantic profiles (ADR 0028): what a profile fixes in a definition, its
@@ -4292,10 +4683,178 @@ TYPESCRIPT = [
         '    if (scope(item).split(",").slice(3).join() !== wanted.split(",").slice(3).join()) continue;',
     ),
     # The reader: the row's operations and the control a treatment pairs with.
+    # A record states what its host registered, and a reader holds every row
+    # and listed call to it and fits its design through the runtime's own
+    # validation (ADR 0052).
     (
         "reader.ts",
-        'refuse("The row calls an operation outside its profile");',
+        '(e.kind === "call" && !registered.operations.has(e.name)) ||',
+        '(e.kind === "call" && registered.operations.size < 0) ||',
+    ),
+    (
+        "reader.ts",
+        'registered.operations.get(e.name) !== "write"),',
+        "!registered.operations.has(e.name)),",
+    ),
+    (
+        "reader.ts",
+        "if (listed.some((pairs) => !same(pairs.map(([k]) => k), pairs.map(([k]) => k).sort(byName)))) {",
+        "if (listed.length < 0) {",
+    ),
+    (
+        "reader.ts",
+        "if (fit && registered !== null) fits(plan, registered);",
+        "if (fit && registered !== null && plan.trials < 0) fits(plan, registered);",
+    ),
+    (
+        "report.ts",
+        "if (!sameRegistrations(run.registered, first.registered)) {",
+        "if (!sameRegistrations(run.registered, first.registered) && runs.length < 0) {",
+    ),
+    (
+        "report.ts",
+        "filter(([key, value]) => b.get(key) !== value)",
+        "filter(([key]) => !b.has(key))",
+    ),
+    (
+        "report.ts",
+        '.filter((key) => !key.startsWith("perturb.") && entry(',
+        ".filter((key) => entry(",
+    ),
+    (
+        "model.ts",
+        "operations.size > MAX_OPERATIONS ||",
+        "operations.size > MAX_OPERATIONS + 1 ||",
+    ),
+    # A goal judges only controls, takes no other value, needs v3alpha1 and
+    # is written after the limit (ADR 0053, #72).
+    (
+        "engine.ts",
+        'if (c.arm === "control" && treatment) return true;',
+        'if (c.arm === "control" && !treatment) return true;',
+    ),
+    (
+        "model.ts",
+        'if (has(d, "arm") && d["arm"] !== "control") {',
+        'if (has(d, "arm") && d["arm"] === null) {',
+    ),
+    (
+        "model.ts",
+        "if (version !== V3 && checks.some((c) => c.arm !== null)) {",
+        "if (version !== V3 && checks.some((c) => c.arm !== null && c.limit === -1)) {",
+    ),
+    ("model.ts", '      ["arm", this.arm],\n', ""),
+    # A fault on an operation tried alone is never combined or extended, and a
+    # reader replays the stated operations, which must be registered ones, each
+    # once, in ordinal order (ADR 0054, #72).
+    (
+        "exploration.ts",
+        "&& !faults.some((f) => single.has(f.operation));",
+        "&& !faults.some((f) => single.has(f.operation) && (f.invocation ?? 0) < 0);",
+    ),
+    (
+        "exploration.ts",
+        "else if (prefix.length > 0 && this.alone.has(site.operation))",
+        "else if (prefix.length > 0 && this.alone.has(site.operation) && site.invocation < 0)",
+    ),
+    (
+        "reader.ts",
+        "!candidate.faults.some((f) => single.has(f.operation))",
+        "!candidate.faults.some((f) => single.has(f.operation) && (f.invocation ?? 0) < 0)",
+    ),
+    (
+        "reader.ts",
+        "!same(alone, [...new Set(alone)].sort((a, b) => (a < b ? -1 : a > b ? 1 : 0))) ||",
+        "alone.length < 0 ||",
+    ),
+    (
+        "reader.ts",
+        "!alone.every((a) => registered.operations.has(a))",
+        "alone.length < 0",
+    ),
+    (
+        "exploration.ts",
+        "if (lone.length > 0 && plan.apiVersion !== V3) {",
+        "if (lone.length > 0 && plan.apiVersion.length < 0) {",
+    ),
+    (
+        "exploration.ts",
+        "const unknown = lone.find((name) => !operations.has(name));",
+        "const unknown = lone.find((name) => name.length < 0);",
+    ),
+    ("exploration.ts", "const DIGITS = 14 * 9;", "const DIGITS = 13 * 9;"),
+    # An exploration's junit.xml and changes.html, as in the Python cases (#72).
+    (
+        "report.ts",
+        'outputs.set("junit.xml", explorationJunit(exploration));',
+        'outputs.set("junit.txt", explorationJunit(exploration));',
+    ),
+    (
+        "report.ts",
+        '["failure", `finding-${i + 1}.json`, c.issues.join(" ")]',
+        '["skipped", `finding-${i + 1}.json`, c.issues.join(" ")]',
+    ),
+    (
+        "report.ts",
+        'e.control === "violation"\n        ? ["failure", "violation", text]',
+        'e.control === "incomplete"\n        ? ["failure", "violation", text]',
+    ),
+    (
+        "report.ts",
+        'reasons.push("the search ran no candidate")',
+        "reasons.slice()",
+    ),
+    (
+        "report.ts",
+        'reasons.push("every candidate changed nothing")',
+        "reasons.slice()",
+    ),
+    (
+        "report.ts",
+        "const sized = (e.boundary?.size ?? 0) > 0;",
+        "const sized = (e.boundary?.size ?? 0) < 0;",
+    ),
+    (
+        "report.ts",
+        'const stalled = e.candidates.filter((c) => c.verdict === "incomplete").length;',
+        "const stalled: number = 0;",
+    ),
+    ("report.ts", '["changes.html", page.replace(', '["changes.htm", page.replace('),
+    (
+        "report.ts",
+        '"changes.xml", "changes.html"];',
+        '"changes.xml"];',
+    ),
+    # changes.html states each line the command lines print, in its section.
+    (
+        "../../python/perturb/changes.html",
+        '    ...c.reasons.map((reason) => ["reasons", reason]),\n',
         "",
+    ),
+    (
+        "../../python/perturb/changes.html",
+        '${m.before || "(none)"}',
+        "${m.before}",
+    ),
+    (
+        "../../python/perturb/changes.html",
+        "`registered: ${side} ${what} ${name}",
+        "`registered: ${what} ${name}",
+    ),
+    (
+        "../../python/perturb/changes.html",
+        "(by ${by(x)} before)",
+        "(by ${by(x)})",
+    ),
+    (
+        "../../python/perturb/changes.html",
+        '...c.fixed.map((x) => ["fixed",',
+        '...c.fixed.map((x) => ["unresolved",',
+    ),
+    (
+        "exploration.ts",
+        "if (Object.keys(options.manifest ?? {}).length > 0 && plan.apiVersion !== V3) {",
+        "if (Object.keys(options.manifest ?? {}).length > 0 && plan.apiVersion.length < 0) {",
     ),
     (
         "reader.ts",
@@ -4487,8 +5046,8 @@ TYPESCRIPT = [
     ),
     (
         "reader.ts",
-        "    if (known !== call.capability) refuse(",
-        "    if (known !== call.capability && calls.length < 0) refuse(",
+        "  if (registered.operations.get(operation) !== capability) {",
+        "  if (registered.operations.get(operation) !== capability && offers.length < 0) {",
     ),
     (
         "reader.ts",
@@ -5192,7 +5751,8 @@ TYPESCRIPT = [
     # have the checks that the zone and hextet rules make again later, nor
     # session_lost's check that the call it marks is the fault's operation,
     # which only an operation nested in the call could break, and the engine
-    # refuses one.
+    # refuses one. The helpers that the A2A and fetch adapters share are in
+    # wire.ts, whose controls run the MCP, A2A and fetch suites first (ADR 0051).
     ("mcp.ts", '    if (known === "call") continue;\n', ""),
     (
         "mcp.ts",
@@ -5200,57 +5760,57 @@ TYPESCRIPT = [
         'found.set(name, hint !== false ? "read" : "write");',
     ),
     (
-        "mcp.ts",
+        "wire.ts",
         '      input = "/" + input.slice(4);\n      out.pop();',
         '      input = "/" + input.slice(4);',
     ),
     (
-        "mcp.ts",
+        "wire.ts",
         "UNRESERVED.has(byte) ? byte : `%${pair.toUpperCase()}`;",
         "UNRESERVED.has(byte) ? byte : `%${pair}`;",
     ),
     (
-        "mcp.ts",
+        "wire.ts",
         '  return withoutDots(out).replace(/\\/+$/, "");',
         "  return withoutDots(out);",
     ),
     (
-        "mcp.ts",
+        "wire.ts",
         '    else if (piece.length > 1 && piece.startsWith("0"))',
         '    else if (piece.startsWith("0"))',
     ),
     (
-        "mcp.ts",
+        "wire.ts",
         "  if (numbers.some((n) => n > 255) || last",
         "  if (numbers.some((n) => n > 256) || last",
     ),
     (
-        "mcp.ts",
+        "wire.ts",
         "last >= 256 ** (4 - numbers.length)) return null;",
         "last > 256 ** (4 - numbers.length)) return null;",
     ),
     (
-        "mcp.ts",
+        "wire.ts",
         "/^(0|[1-9][0-9]{0,2})$/.test(part)",
         "/^([0-9]{1,3})$/.test(part)",
     ),
     (
-        "mcp.ts",
+        "wire.ts",
         "if (skip === -1 ? missing !== 0 : missing < 1) return null;",
         "if (skip === -1 ? missing !== 0 : missing < 0) return null;",
     ),
     (
-        "mcp.ts",
+        "wire.ts",
         '  if (host.startsWith("v")) return /^v[a-fA-F0-9]+\\.[^\\n]+$/.test(host);',
         '  if (host.startsWith("v")) return /^v[a-fA-F0-9]+\\.[^\\n]+$/.test(host) || true;',
     ),
     (
-        "mcp.ts",
+        "wire.ts",
         '    if (netloc.includes("[") !== netloc.includes("]")) return null;\n',
         "",
     ),
     (
-        "mcp.ts",
+        "wire.ts",
         "if (normal !== plain && /[/?#@:]/.test(normal)) return null;",
         "if (normal !== plain && /[/?#@]/.test(normal)) return null;",
     ),
@@ -5326,22 +5886,22 @@ TYPESCRIPT = [
         "new Receipt(response, !isDeepStrictEqual(await this.observe(probe), before) || true);",
     ),
     (
-        "mcp.ts",
+        "wire.ts",
         "    if (input instanceof Request) return [new Uint8Array(await input.clone().arrayBuffer()), init];\n",
         "    if (input instanceof Request) return [new Uint8Array(await input.clone().arrayBuffer()).subarray(0, 0), init];\n",
     ),
     (
-        "mcp.ts",
+        "wire.ts",
         "    const [mine, theirs] = body.tee();",
         "    const [mine, theirs] = [body, body];",
     ),
     (
-        "mcp.ts",
+        "wire.ts",
         "new Set([204, 205, 304]);",
         "new Set([204, 304]);",
     ),
     (
-        "mcp.ts",
+        "wire.ts",
         'new Set(["content-length", "content-encoding", "transfer-encoding"]);',
         'new Set(["content-length", "transfer-encoding"]);',
     ),
@@ -5371,17 +5931,17 @@ TYPESCRIPT = [
         'typeof item === "bigint" ? item.toString() : item,',
     ),
     (
-        "mcp.ts",
+        "wire.ts",
         "Number.isSafeInteger(value) ? String(value) : float(value);",
         "Number.isInteger(value) && Math.abs(value) < 1e21 ? String(value) : float(value);",
     ),
     (
-        "mcp.ts",
+        "wire.ts",
         "  if (exponent < -4 || exponent >= 16) {",
         "  if (exponent < -4 || exponent >= 17) {",
     ),
     (
-        "mcp.ts",
+        "wire.ts",
         "    else if (code >= 0x20 && code <= 0x7e) out += ch;",
         "    else if (code >= 0x20 && code <= 0x7f) out += ch;",
     ),
@@ -5400,30 +5960,30 @@ TYPESCRIPT = [
         '  if (!writable) return "unwritable";\n',
         '  if (!writable && name === "") return "unwritable";\n',
     ),
-    ("mcp.ts", "const DEPTH = 64;", "const DEPTH = 65;"),
-    ("mcp.ts", "const DIGITS = 4300;", "const DIGITS = 4301;"),
+    ("wire.ts", "const DEPTH = 64;", "const DEPTH = 65;"),
+    ("wire.ts", "const DIGITS = 4300;", "const DIGITS = 4301;"),
     (
-        "mcp.ts",
+        "wire.ts",
         "    else if (b >= 0xc2 && b <= 0xdf) {",
         "    else if (b >= 0xc0 && b <= 0xdf) {",
     ),
     (
-        "mcp.ts",
+        "wire.ts",
         "      const low = b === 0xe0 ? 0xa0 : 0x80;",
         "      const low = b === 0xe0 ? 0x80 : 0x80;",
     ),
     (
-        "mcp.ts",
+        "wire.ts",
         "      const high = b === 0xed ? 0x9f : 0xbf;",
         "      const high = b === 0xed ? 0xbf : 0xbf;",
     ),
     (
-        "mcp.ts",
+        "wire.ts",
         "      const low = b === 0xf0 ? 0x90 : 0x80;",
         "      const low = b === 0xf0 ? 0x80 : 0x80;",
     ),
     (
-        "mcp.ts",
+        "wire.ts",
         "      const high = b === 0xf4 ? 0x8f : 0xbf;",
         "      const high = b === 0xf4 ? 0xbf : 0xbf;",
     ),
@@ -5487,57 +6047,6 @@ TYPESCRIPT = [
     # use passes over as it passes over none, and no failed task has.
     (
         "a2a.ts",
-        '      input = "/" + input.slice(4);\n      out.pop();',
-        '      input = "/" + input.slice(4);',
-    ),
-    (
-        "a2a.ts",
-        "UNRESERVED.has(byte) ? byte : `%${pair.toUpperCase()}`;",
-        "UNRESERVED.has(byte) ? byte : `%${pair}`;",
-    ),
-    (
-        "a2a.ts",
-        '  return withoutDots(out).replace(/\\/+$/, "");',
-        "  return withoutDots(out);",
-    ),
-    (
-        "a2a.ts",
-        '    else if (piece.length > 1 && piece.startsWith("0"))',
-        '    else if (piece.startsWith("0"))',
-    ),
-    (
-        "a2a.ts",
-        "  if (numbers.some((n) => n > 255) || last",
-        "  if (numbers.some((n) => n > 256) || last",
-    ),
-    (
-        "a2a.ts",
-        "last >= 256 ** (4 - numbers.length)) return null;",
-        "last > 256 ** (4 - numbers.length)) return null;",
-    ),
-    ("a2a.ts", "/^(0|[1-9][0-9]{0,2})$/.test(part)", "/^([0-9]{1,3})$/.test(part)"),
-    (
-        "a2a.ts",
-        "if (skip === -1 ? missing !== 0 : missing < 1) return null;",
-        "if (skip === -1 ? missing !== 0 : missing < 0) return null;",
-    ),
-    (
-        "a2a.ts",
-        '  if (host.startsWith("v")) return /^v[a-fA-F0-9]+\\.[^\\n]+$/.test(host);',
-        '  if (host.startsWith("v")) return /^v[a-fA-F0-9]+\\.[^\\n]+$/.test(host) || true;',
-    ),
-    (
-        "a2a.ts",
-        '    if (netloc.includes("[") !== netloc.includes("]")) return null;\n',
-        "",
-    ),
-    (
-        "a2a.ts",
-        "if (normal !== plain && /[/?#@:]/.test(normal)) return null;",
-        "if (normal !== plain && /[/?#@]/.test(normal)) return null;",
-    ),
-    (
-        "a2a.ts",
         'if (before !== "" || (after !== "" && !after.startsWith(":"))) return null;',
         'if (before !== "") return null;',
     ),
@@ -5568,66 +6077,8 @@ TYPESCRIPT = [
     ),
     (
         "a2a.ts",
-        "    if (input instanceof Request) return [new Uint8Array(await input.clone().arrayBuffer()), init];\n",
-        "    if (input instanceof Request) return [new Uint8Array(await input.clone().arrayBuffer()).subarray(0, 0), init];\n",
-    ),
-    (
-        "a2a.ts",
-        "    const [mine, theirs] = body.tee();",
-        "    const [mine, theirs] = [body, body];",
-    ),
-    ("a2a.ts", "new Set([204, 205, 304]);", "new Set([204, 304]);"),
-    (
-        "a2a.ts",
-        'new Set(["content-length", "content-encoding", "transfer-encoding"]);',
-        'new Set(["content-length", "transfer-encoding"]);',
-    ),
-    (
-        "a2a.ts",
         '"Perturb injected a read timeout", "TimeoutError");',
         '"Perturb injected a read timeout", "AbortError");',
-    ),
-    (
-        "a2a.ts",
-        "Number.isSafeInteger(value) ? String(value) : float(value);",
-        "Number.isInteger(value) && Math.abs(value) < 1e21 ? String(value) : float(value);",
-    ),
-    (
-        "a2a.ts",
-        "  if (exponent < -4 || exponent >= 16) {",
-        "  if (exponent < -4 || exponent >= 17) {",
-    ),
-    (
-        "a2a.ts",
-        "    else if (code >= 0x20 && code <= 0x7e) out += ch;",
-        "    else if (code >= 0x20 && code <= 0x7f) out += ch;",
-    ),
-    ("a2a.ts", "const DEPTH = 64;", "const DEPTH = 65;"),
-    ("a2a.ts", "const DIGITS = 4300;", "const DIGITS = 4301;"),
-    (
-        "a2a.ts",
-        "    else if (b >= 0xc2 && b <= 0xdf) {",
-        "    else if (b >= 0xc0 && b <= 0xdf) {",
-    ),
-    (
-        "a2a.ts",
-        "      const low = b === 0xe0 ? 0xa0 : 0x80;",
-        "      const low = b === 0xe0 ? 0x80 : 0x80;",
-    ),
-    (
-        "a2a.ts",
-        "      const high = b === 0xed ? 0x9f : 0xbf;",
-        "      const high = b === 0xed ? 0xbf : 0xbf;",
-    ),
-    (
-        "a2a.ts",
-        "      const low = b === 0xf0 ? 0x90 : 0x80;",
-        "      const low = b === 0xf0 ? 0x80 : 0x80;",
-    ),
-    (
-        "a2a.ts",
-        "      const high = b === 0xf4 ? 0x8f : 0xbf;",
-        "      const high = b === 0xf4 ? 0xbf : 0xbf;",
     ),
     (
         "a2a.ts",
@@ -5716,10 +6167,10 @@ TYPESCRIPT = [
         '  if (parts.netloc.includes("[") && !bracketable(raw)) return null;',
         '  if (parts.netloc.includes("[") && !bracketable(raw) && raw === "") return null;',
     ),
-    ("a2a.ts", 'url.replace(/^[\\u0000-\\u0020]+/, "").replace(', "url.replace("),
-    ("a2a.ts", '.replace(/[\\t\\r\\n]/g, "");', ";"),
+    ("wire.ts", 'url.replace(/^[\\u0000-\\u0020]+/, "").replace(', "url.replace("),
+    ("wire.ts", '.replace(/[\\t\\r\\n]/g, "");', ";"),
     (
-        "a2a.ts",
+        "wire.ts",
         "    scheme = rest.slice(0, colon).toLowerCase();",
         "    scheme = rest.slice(0, colon);",
     ),
@@ -5729,12 +6180,12 @@ TYPESCRIPT = [
         "const info = parts.netloc;",
     ),
     (
-        "a2a.ts",
+        "wire.ts",
         'path: partition(partition(rest, "#")[0], "?")[0]',
         'path: partition(rest, "?")[0]',
     ),
-    ("a2a.ts", '..."!$&\'()*+,;=:@/"]', '..."!$&\'()*+,;=:@/%"]'),
-    ("a2a.ts", '    if (piece.startsWith("0x"))', '    if (piece.startsWith("0X"))'),
+    ("wire.ts", '..."!$&\'()*+,;=:@/"]', '..."!$&\'()*+,;=:@/%"]'),
+    ("wire.ts", '    if (piece.startsWith("0x"))', '    if (piece.startsWith("0X"))'),
     (
         "a2a.ts",
         'new Set(["SendMessage", "SendStreamingMessage"]);',
@@ -6127,8 +6578,8 @@ TYPESCRIPT = [
     ),
     (
         "report.ts",
-        'const DERIVED = ["comparison.json", "pool.json", "changes.json", "changes.xml"];',
-        'const DERIVED = ["pool.json", "changes.json", "changes.xml"];',
+        'const DERIVED = ["comparison.json", "pool.json", "changes.json", "changes.xml", "changes.html"];',
+        'const DERIVED = ["pool.json", "changes.json", "changes.xml", "changes.html"];',
     ),
     (
         "report.ts",
@@ -6465,8 +6916,8 @@ TYPESCRIPT = [
     ),
     (
         "report.ts",
-        'const DERIVED = ["comparison.json", "pool.json", "changes.json", "changes.xml"];',
-        'const DERIVED = ["comparison.json", "pool.json", "changes.xml"];',
+        'const DERIVED = ["comparison.json", "pool.json", "changes.json", "changes.xml", "changes.html"];',
+        'const DERIVED = ["comparison.json", "pool.json", "changes.xml", "changes.html"];',
     ),
     # Only a signal this arm raised, alone or as every leaf of an AggregateError,
     # is an unhandled fault, and the scenario's own exception survives the join
@@ -6600,8 +7051,8 @@ TYPESCRIPT = [
     ),
     (
         "reader.ts",
-        "rowsOf(plan, variant, first, plan, true)",
-        "rowsOf(plan, variant, first, plan)",
+        "rowsOf(plan, variant, first, plan, registered, true)",
+        "rowsOf(plan, variant, first, plan, registered)",
     ),
     # A request cancelled while its call owes an injection ends its arm, the
     # arm joins the work it cancels, and the request's own signal reaches the
@@ -6673,6 +7124,24 @@ TYPESCRIPT = [
         "return declared.sort((a, b) => (a.name < b.name ? -1 : a.name > b.name ? 1 : 0));",
         "return declared;",
     ),
+    # SimLedger: replay, payload, revision, lag and key expiry (#92).
+    ("sim.ts", "new Receipt(existing, false)", "new Receipt(existing, true)"),
+    ("sim.ts", " || existing.actor !== actor", ""),
+    (
+        "sim.ts",
+        "expectedRevision !== this.current",
+        "expectedRevision !== this.current && key === null",
+    ),
+    (
+        "sim.ts",
+        "this.session.clock.now - this.lagMs",
+        "this.session.clock.now - this.lagMs * 0",
+    ),
+    (
+        "sim.ts",
+        "this.session.clock.now - entry.committedAt < this.keyTtlMs",
+        "this.session.clock.now - entry.committedAt <= this.keyTtlMs",
+    ),
     # Each command claims its folder before it reads or runs anything, and
     # ordinary and semantic outputs refuse each other's folders (#57).
     ("cli.ts", '      claim(out, "exploration");\n', ""),
@@ -6725,8 +7194,8 @@ TYPESCRIPT = [
     ("cli.ts", "const BLANK = /^[ \\t\\n\\v\\f\\r]*$/;", "const BLANK = /^$/;"),
     (
         "cli.ts",
-        'explore: ["--variant", "--depth", "--budget", "--out", "--stop-file"],',
-        'explore: ["--variant", "--depth", "--budget", "--out"],',
+        'explore: ["--variant", "--depth", "--budget", "--out", "--stop-file", "--manifest", "--alone"],',
+        'explore: ["--variant", "--depth", "--budget", "--out", "--manifest", "--alone"],',
     ),
     (
         "cli.ts",
@@ -6767,13 +7236,8 @@ TYPESCRIPT = [
     ),
     (
         "reader.ts",
-        '((e.kind === "commit" || e.kind === "unknown") && profiled',
-        '(e.kind === "commit" && profiled',
-    ),
-    (
-        "reader.ts",
-        '  for (const c of plan.checks) if (c.kind === "committed") writes.add(c.operation as string);\n',
-        "",
+        '((e.kind === "commit" || e.kind === "unknown") && registered',
+        '(e.kind === "commit" && registered',
     ),
     (
         "model.ts",
@@ -6926,6 +7390,69 @@ TYPESCRIPT = [
         '"outage", "stock", "reconcile", "canary",',
         '"outage", "stock", "canary",',
     ),
+    # The boundary names the operations tried alone only when there are some
+    # (ADR 0054, #72).
+    (
+        "../../python/perturb/explore.html",
+        "(b.alone.length ? `, ${number.format(o.alone)}",
+        "(b.alone.length < 0 ? `, ${number.format(o.alone)}",
+    ),
+    # The manifest refuses each credential form of conformance/manifest.json and
+    # 32 bare hex digits only under a service key; a summary prints only the
+    # messages the core wrote (#68, ADR 0050).
+    ("model.ts", "|ASIA[0-9A-Z]{16}|", "|"),
+    ("model.ts", "|AIza[0-9A-Za-z_-]{35}|", "|"),
+    ("model.ts", "|hf_[A-Za-z0-9]{30,}|", "|"),
+    ("model.ts", "|[rs]k_(?:live|test)_[0-9A-Za-z]{10,}|", "|"),
+    ("model.ts", "|glpat-[0-9A-Za-z_-]{20,}|", "|"),
+    ("model.ts", "|npm_[A-Za-z0-9]{36}|", "|"),
+    ("model.ts", "|[A-Za-z0-9+/]{86}==|", "|"),
+    ("model.ts", "[^/?#@ ]+@/;", "[^/?#@ ]+@@/;"),
+    (
+        "model.ts",
+        "/(?<![0-9A-Fa-f])[0-9A-Fa-f]{32}(?![0-9A-Fa-f])/",
+        "/[0-9A-Fa-f]{32}/",
+    ),
+    (
+        "model.ts",
+        "HEX_KEYS.some((word) => key.toLowerCase().includes(word))",
+        "HEX_KEYS.length > 0",
+    ),
+    ("model.ts", "key.toLowerCase().includes(word)", "key.includes(word)"),
+    ("model.ts", '"api", "service"]', '"api"]'),
+    ("model.ts", "&& HEX_VALUE.test(value))", '&& HEX_VALUE.test(""))'),
+    (
+        "engine.ts",
+        "request.reason)) this.fail(error, false);",
+        "request.reason)) this.fail(error);",
+    ),
+    (
+        "engine.ts",
+        "return replacement(f.value);\n            } catch (error) {\n"
+        "              this.fail(error, false);",
+        "return replacement(f.value);\n            } catch (error) {\n"
+        "              this.fail(error);",
+    ),
+    (
+        "engine.ts",
+        "return this.session.fail(error, false);",
+        "return this.session.fail(error);",
+    ),
+    (
+        "engine.ts",
+        "if (error instanceof Error && AUTHORED.has(error)) return",
+        "if (error instanceof Error) return",
+    ),
+    (
+        "engine.ts",
+        "const signal = markAuthored(new Injected(kind));",
+        "const signal = new Injected(kind);",
+    ),
+    (
+        "engine.ts",
+        "throw error instanceof ValidationError ? markAuthored(error) : error;",
+        "throw error;",
+    ),
 ]
 
 
@@ -6947,6 +7474,7 @@ def check_typescript():
         "a2a.ts": "dist/test/a2a.test.js",
         # The shared report template, copied into the package by its build.
         "../../python/perturb/explore.html": "dist/test/explore-page.test.js",
+        "../../python/perturb/changes.html": "dist/test/changes-page.test.js",
     }
     # A core mutation runs these suites first and the others only when they all
     # pass: one failing test catches it, and a caught mutation then skips the
@@ -6954,10 +7482,10 @@ def check_typescript():
     # miss still meets every suite, so the order costs time, never a verdict.
     first = {
         "cli.ts": ("arguments", "cli", "claims"),
-        "engine.ts": ("engine", "vectors", "cancellation", "outage"),
+        "engine.ts": ("engine", "vectors", "cancellation", "outage", "privacy"),
         "envelope.ts": ("envelope",),
         "exploration.ts": ("explore", "compare-search"),
-        "model.ts": ("definitions", "outage", "vectors"),
+        "model.ts": ("definitions", "outage", "vectors", "privacy"),
         "obligations.ts": ("facts", "profiles"),
         "reader.ts": ("vectors", "explore", "outage", "profiles"),
         "report.ts": ("statistics", "targets", "explore", "claims"),
@@ -6965,7 +7493,10 @@ def check_typescript():
         "semantic_policy.ts": ("envelope",),
         "semantic_proposal.ts": ("profiles",),
         "semantics.ts": ("profiles", "facts"),
+        "sim.ts": ("sim",),
         "targets.ts": ("targets",),
+        # The helpers the wire adapters share (ADR 0051).
+        "wire.ts": ("mcp", "a2a", "fetch"),
     }
 
     @contextmanager
@@ -6991,6 +7522,7 @@ def check_typescript():
             for template in (
                 "report.html",
                 "explore.html",
+                "changes.html",
                 "semantic.html",
                 "refund.json",
             ):
