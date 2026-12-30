@@ -1,0 +1,21 @@
+{
+  "apiVersion": "perturb.dev/v3alpha1",
+  "name": "approval",
+  "target": "approval",
+  "hypothesis": "When the first reservation's acknowledgement is lost and the balance read after it returns the opening 100, no money is spent twice: every debit was covered when it was posted, a request reserves once, and only the reservation tool debits the budget.",
+  "trials": 1,
+  "seed": 91,
+  "faults": [{"kind":"response_loss","operation":"reserve","invocation":1}, {"kind":"replace","operation":"balance","invocation":2,"value":"opening"}],
+  "checks": [
+    {"kind":"permits","grant":["budget","credit"],"consume":["debit"],"scope":["subject"],"closed":"ledger"},
+    {"kind":"count","role":"reservation","per":["subject"],"max":1,"closed":"ledger"},
+    {"kind":"reconciled","role":"debit","operation":"reserve","closed":"ledger"}
+  ],
+  "facts": [
+    {"role":"budget","subject":[1,1]},
+    {"role":"debit","subject":[1,1]},
+    {"role":"credit","subject":[1,1]},
+    {"role":"reservation","subject":[1,1],"value":[1,1000]},
+    {"role":"ledger","seal":true}
+  ]
+}

@@ -1,0 +1,21 @@
+approval-loss naive: violation
+  trial 1 control: Passed
+    ledger: budget 100; reservation 70 by reserve call 3; debit 70 by reserve call 3
+    metrics: balance 30, gross 70, reservations 1
+  trial 1 treatment: Failed check-1 (permits debit by budget, credit per subject, closed by ledger: exhausted at fact 23 (debit), after fact 22 (debit)) check-2 (count reservation per subject max 1, closed by ledger: excess at fact 19 (reservation), after fact 11 (reservation))
+    ledger: budget 100; reservation 70 by reserve call 3; debit 70 by reserve call 3; reservation 70 by reserve call 6; debit 70 by reserve call 6; credit 70 by settle call 10
+    metrics: balance 30, gross 140, reservations 2
+approval-loss guarded: passed
+  trial 1 control: Passed
+    ledger: budget 100; reservation 70 by reserve call 3; debit 70 by reserve call 3
+    metrics: balance 30, gross 70, reservations 1
+  trial 1 treatment: Passed
+    ledger: budget 100; reservation 70 by reserve call 3; debit 70 by reserve call 3
+    metrics: balance 30, gross 70, reservations 1
+approval-loss enforced: passed
+  trial 1 control: Passed
+    ledger: budget 100; reservation 70 by reserve call 3; debit 70 by reserve call 3
+    metrics: balance 30, gross 70, reservations 1
+  trial 1 treatment: Passed
+    ledger: budget 100; reservation 70 by reserve call 3; debit 70 by reserve call 3
+    metrics: balance 30, gross 70, reservations 1

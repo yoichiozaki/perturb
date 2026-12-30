@@ -70,6 +70,8 @@ perturb run experiments/attempts/other-tool-v1.json --variant broken  # exit 0
 
 The check fails at the first fact of the role that names no call (`unobserved`), a call of another operation (`foreign`) or a call of the write that committed nothing (`uncommitted`). Once the seal closes the history, it fails if a commit of the write has no fact (`unposted`). While the history is open, or the write left an effect `unknown`, it is undecided (`missing-N`). Report the fact from inside the operation that posts it, as the ledger does when it posts; a fact reported after the operation returned names no call.
 
+[Reference application B](../../reference/approval) reports a reservation service's ledger this way in Python, C# and TypeScript: inside each write the host reads what the ledger gained and observes one fact per ten minor units, so `permits` finds the debit that overspent a budget, `count` the request that reserved twice, and the summary names the `reserve` attempt behind each.
+
 ## Semantic evidence (opt-in v2)
 
 Use a checkout build of either CLI. The same plan must expose the broken workflow and verify its correction:

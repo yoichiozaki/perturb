@@ -263,6 +263,7 @@ def gates(job=None, quick=False, gather=False):
     ]
     if group is None:
         yield [PY, "conformance/compare.py"]
+        yield [PY, "reference/approval/check.py"]
         yield [PY, "conformance/mutations.py"]
     # The memory, latency and leak budgets in miniature; run hours-long soaks with
     # --seconds on a quiet machine (docs/measurement.md).
@@ -324,6 +325,8 @@ def split(group, shard):
         yield ["dotnet", "build", "dotnet/Perturb.Cli", "-c", "Release", "--no-restore"]
         yield from TYPESCRIPT[:2]
         yield [PY, "conformance/compare.py"]
+        # Reference application B in three languages, its records in three CLIs.
+        yield [PY, "reference/approval/check.py"]
     elif group == "mutations-typescript":
         # Wrong rules in the TypeScript engine; each worker builds its own copy.
         yield TYPESCRIPT[0]

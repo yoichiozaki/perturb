@@ -226,6 +226,8 @@ Finding 1: response_loss on change_plan #1
 
 The guarded policy, which only tells the model to check the change's status before retrying, still has 3 findings; the enforced policy, which keeps the rules in code, has none. [Attach an existing agent](docs/guide/attach.md) describes the API, and [ADR 0037](docs/adr/0037-attach-an-existing-agent.md) the design.
 
+[`reference/approval`](reference/approval) is a second agent with a budget, in Python, C# and TypeScript: an approver that reserves a purchase of 70 against a budget of 100. When the first reservation's reply is lost and the balance read before the retry is stale, the naive and guarded approvers spend 140 and fail `permits` and `count` over the ledger's facts, each debit naming the attempt that posted it, and the enforced approver, which reserves under the request's alias, spends 70 once. A check of the final balance passes all three, because settlement reverses the overdraft before the end.
+
 To run a harness from the command line and in CI, a program of your own hands it to `perturb.host.main` or `PerturbHost.RunAsync`, which add `explore`, `accept`, `gate` and `reproduce`; the [gate action](.github/actions/gate/action.yml) fails a pull request on a new finding. `perturb init --agent plain` writes a toy agent and such a program to start from ([guide](docs/guide/attach.md#a-command-line-for-the-harness)).
 
 ## Put your own agent under test

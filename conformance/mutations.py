@@ -2085,6 +2085,7 @@ def check():
             yield trial
 
     _mutate("Python", cases, worker)
+    check_approval_python()
 
 
 # A2A tasks that fail after the work (#39, slice A). The adapter's tests need httpx
@@ -2736,11 +2737,17 @@ CHAT_DOTNET = [
 
 
 def _check_extensions(
-    name, selected, controls, tests="dotnet/Perturb.Extensions.AI.Tests", base="dotnet"
+    name,
+    selected,
+    controls,
+    tests="dotnet/Perturb.Extensions.AI.Tests",
+    base="dotnet",
+    copies=("reference/support/dotnet", "reference/support/expected"),
 ):
     """Each control, a path under ``base`` with the text to replace, must fail the
     tests of ``tests`` (by default Perturb.Extensions.AI.Tests) that ``selected``
-    filters, in a scratch copy that also holds the reference application."""
+    filters, in a scratch copy that also holds the folders ``copies``, by default
+    reference application A."""
 
     @contextmanager
     def worker() -> Iterator[Callable[[Any], str]]:
@@ -2755,7 +2762,7 @@ def _check_extensions(
                 ignore=shutil.ignore_patterns("bin", "obj", "TestResults"),
             )
             shutil.copytree(ROOT / "experiments", root / "experiments")
-            for folder in ("reference/support/dotnet", "reference/support/expected"):
+            for folder in copies:
                 shutil.copytree(
                     ROOT / folder,
                     root / folder,
@@ -2854,6 +2861,59 @@ def check_chat_dotnet():
         "C# chat wiring",
         "FullyQualifiedName~Perturb.Extensions.AI.Tests.HarnessTests",
         CHAT_DOTNET,
+    )
+
+
+# Reference application B's controls (APPROVAL_PYTHON) in the C# application.
+APPROVAL_DOTNET = [
+    (
+        "PurchaseApproval/ReservationService.cs",
+        "if (Keys.TryGetValue(key, out var made))",
+        'if (Keys.TryGetValue(key + "#", out var made))',
+    ),
+    (
+        "PurchaseApproval/ReservationService.cs",
+        "if (withinBudget && Balance(account) < amount)",
+        "if (withinBudget && false)",
+    ),
+    (
+        "PurchaseApproval/ReservationService.cs",
+        "            if (Balance(account) >= 0) break;\n",
+        "            if (Balance(account) >= 1000) break;\n",
+    ),
+    (
+        "PurchaseApproval/Desk.cs",
+        "if (policy == Policy.Guarded && await",
+        "if (policy == Policy.Enforced && await",
+    ),
+    ("PurchaseApproval/Desk.cs", "                if (!enforced) key = keys();\n", ""),
+    (
+        "PurchaseApproval/Desk.cs",
+        '        if (decision == "pending" && status == "reserved") decision = "approved";\n',
+        "",
+    ),
+    (
+        "PurchaseApproval/Desk.cs",
+        "        await tools.SettleAsync(account);\n",
+        "        _ = tools;\n",
+    ),
+]
+
+
+def check_approval_dotnet():
+    """Each control of APPROVAL_DOTNET must fail reference application B's C#
+    tests, all of them."""
+    _check_extensions(
+        "C# reference application B",
+        "FullyQualifiedName~PurchaseApproval.Tests.ApprovalTests",
+        APPROVAL_DOTNET,
+        tests="reference/approval/dotnet/PurchaseApproval.Tests",
+        base="reference/approval/dotnet",
+        copies=(
+            "reference/approval/dotnet",
+            "reference/approval/experiments",
+            "reference/approval/expected",
+        ),
     )
 
 
@@ -3009,6 +3069,232 @@ def check_reference_dotnet():
         tests="reference/support/dotnet/TelcoSupport.Tests",
         base="reference/support/dotnet",
     )
+
+
+# Reference application B (#91): the reservation service takes a key once and
+# checks the budget in the step that debits, settlement reverses only an
+# overdraft, and the approvers keep or change the reservation's key as their
+# policies say. Caught by each language's reference tests, all of them.
+APPROVAL_PYTHON = [
+    (
+        "purchase_approval/ledger.py",
+        "        made = self.keys.get(key)\n",
+        "        made = None\n",
+    ),
+    (
+        "purchase_approval/ledger.py",
+        "if within_budget and self.balance(account) < amount:",
+        "if False:",
+    ),
+    (
+        "purchase_approval/ledger.py",
+        "            if self.balance(account) >= 0:\n",
+        "            if False:\n",
+    ),
+    (
+        "purchase_approval/desk.py",
+        '                    self.policy == "guarded"\n',
+        '                    self.policy == "enforced"\n',
+    ),
+    (
+        "purchase_approval/desk.py",
+        "                if not enforced:\n                    key = self.keys()\n",
+        "",
+    ),
+    (
+        "purchase_approval/desk.py",
+        '        if decision == "pending" and status == "reserved":\n'
+        '            decision = "approved"\n',
+        "",
+    ),
+    ("purchase_approval/desk.py", "        await self.tools.settle(account)\n", ""),
+]
+
+
+def check_approval_python():
+    """Each control of APPROVAL_PYTHON must fail reference application B's
+    Python tests, on a scratch copy of the application."""
+
+    def caught(result):
+        return result.returncode == 1 and b" failed" in result.stdout
+
+    @contextmanager
+    def worker() -> Iterator[Callable[[Any], str]]:
+        with TemporaryDirectory() as scratch:
+            root = Path(scratch).resolve()
+            for folder in ("python", "experiments", "expected"):
+                shutil.copytree(
+                    ROOT / "reference/approval" / folder,
+                    root / folder,
+                    ignore=shutil.ignore_patterns("__pycache__"),
+                )
+            shutil.copy(ROOT / "conformance/loopback.py", root)
+            paths = [root / "python", root / "python/tests", root, ROOT / "python"]
+            env = {**os.environ, "PYTHONPATH": os.pathsep.join(map(str, paths))}
+            env.pop("PERTURB_REFERENCE_OUT", None)
+
+            def verify(*options):
+                return subprocess.run(
+                    [
+                        sys.executable,
+                        "-B",
+                        "-m",
+                        "pytest",
+                        "-q",
+                        *PYTEST,
+                        "--rootdir",
+                        str(root / "python"),
+                        str(root / "python/tests"),
+                        *options,
+                    ],
+                    cwd=root,
+                    env=env,
+                    capture_output=True,
+                    timeout=300,
+                )
+
+            baseline = verify()
+            assert baseline.returncode == 0, baseline.stdout
+
+            def trial(case):
+                file, old, new = case
+                path = root / "python" / file
+                content = path.read_text(encoding="utf-8")
+                assert content.count(old) == 1, old
+                path.write_text(content.replace(old, new), encoding="utf-8")
+                result = _caught(verify, caught)
+                assert caught(result), (old, result.stdout)
+                path.write_text(content, encoding="utf-8")
+                return old
+
+            yield trial
+
+    _mutate("Python reference application B", APPROVAL_PYTHON, worker)
+
+
+# The same controls in the TypeScript application.
+APPROVAL_TYPESCRIPT = [
+    (
+        "src/ledger.ts",
+        "const made = this.keys.get(key);",
+        "const made = this.keys.get(`${key}#`);",
+    ),
+    (
+        "src/ledger.ts",
+        "if (withinBudget && this.balance(account) < amount) {",
+        "if (withinBudget && false) {",
+    ),
+    (
+        "src/ledger.ts",
+        "      if (this.balance(account) >= 0) break;\n",
+        "      if (false) break;\n",
+    ),
+    (
+        "src/desk.ts",
+        'if (this.policy === "guarded" && (await',
+        'if (this.policy === "enforced" && (await',
+    ),
+    ("src/desk.ts", "        if (!enforced) key = this.keys();\n", ""),
+    (
+        "src/desk.ts",
+        '    if (decision === "pending" && status === "reserved") decision = "approved";\n',
+        "",
+    ),
+    ("src/desk.ts", "    await this.tools.settle(account);\n", ""),
+]
+
+
+def check_approval_typescript():
+    """Each control of APPROVAL_TYPESCRIPT must type-check and fail reference
+    application B's TypeScript tests, on a scratch copy of the application
+    beside a scratch build of the package, whose types the check reads."""
+    npm = shutil.which("npm") or "npm"
+    node = shutil.which("node") or "node"
+    assert (ROOT / "typescript/node_modules").is_dir(), (
+        "Run npm ci --prefix typescript --ignore-scripts first"
+    )
+
+    def caught(result):
+        return result.returncode == 1 and b"\nnot ok " in result.stdout
+
+    @contextmanager
+    def worker() -> Iterator[Callable[[Any], str]]:
+        with TemporaryDirectory() as scratch:
+            root = Path(scratch).resolve()
+            # As check_typescript copies the package: links kept, no build.
+            shutil.copytree(
+                ROOT / "typescript",
+                root / "typescript",
+                symlinks=True,
+                ignore=lambda folder, names: (
+                    ["dist"] if Path(folder) == ROOT / "typescript" else []
+                ),
+            )
+            (root / "python/perturb").mkdir(parents=True)
+            for template in (
+                "report.html",
+                "explore.html",
+                "changes.html",
+                "semantic.html",
+                "refund.json",
+            ):
+                shutil.copy(ROOT / "python/perturb" / template, root / "python/perturb")
+            build = subprocess.run(
+                [npm, "run", "build"],
+                cwd=root / "typescript",
+                capture_output=True,
+                timeout=300,
+            )
+            assert build.returncode == 0, (build.stdout, build.stderr)
+            for folder in ("typescript", "experiments", "expected"):
+                shutil.copytree(
+                    ROOT / "reference/approval" / folder,
+                    root / "reference/approval" / folder,
+                )
+            app = root / "reference/approval/typescript"
+            env = {**os.environ}
+            env.pop("PERTURB_REFERENCE_OUT", None)
+
+            def typed():
+                compiler = root / "typescript/node_modules/typescript/bin/tsc"
+                result = subprocess.run(
+                    [node, compiler, "-p", app], capture_output=True, timeout=300
+                )
+                assert result.returncode == 0, (result.stdout, result.stderr)
+
+            def verify():
+                return subprocess.run(
+                    [
+                        node,
+                        "--test",
+                        "--test-reporter=tap",
+                        app / "test/approval.test.ts",
+                    ],
+                    cwd=root,
+                    env=env,
+                    capture_output=True,
+                    timeout=300,
+                )
+
+            typed()
+            baseline = verify()
+            assert baseline.returncode == 0, baseline.stdout[-4000:]
+
+            def trial(case):
+                file, old, new = case
+                path = app / file
+                content = path.read_text(encoding="utf-8")
+                assert content.count(old) == 1, old
+                path.write_text(content.replace(old, new), encoding="utf-8")
+                typed()
+                result = verify()
+                assert caught(result), (old, result.stdout[-4000:])
+                path.write_text(content, encoding="utf-8")
+                return old
+
+            yield trial
+
+    _mutate("TypeScript reference application B", APPROVAL_TYPESCRIPT, worker)
 
 
 def check_dotnet():
@@ -5397,6 +5683,7 @@ def check_dotnet():
             yield trial
 
     _mutate("C#", cases, worker)
+    check_approval_dotnet()
 
 
 # Wrong rules in the TypeScript engine, its reader, built-in targets, reports
@@ -9036,6 +9323,7 @@ def check_typescript():
             yield trial
 
     _mutate("TypeScript", TYPESCRIPT, worker)
+    check_approval_typescript()
 
 
 def check_shared():

@@ -1,0 +1,10 @@
+{
+  "apiVersion": "perturb.dev/v1",
+  "name": "approval-v1",
+  "target": "approval",
+  "hypothesis": "Judged only by the balance after settlement, the same faults leave the account covered, because settlement reverses an overdraft.",
+  "trials": 1,
+  "seed": 91,
+  "faults": [{"kind":"response_loss","operation":"reserve","invocation":1}, {"kind":"replace","operation":"balance","invocation":2,"value":"opening"}],
+  "checks": [{"kind":"min","metric":"balance","limit":0}]
+}
