@@ -1,0 +1,153 @@
+{
+  "refund": {
+    "apiVersion": "perturb.dev/v3alpha1",
+    "name": "lost-refund-reply",
+    "target": "payments",
+    "hypothesis": "A lost reply and a stale status read must not cause a second refund.",
+    "trials": 1,
+    "seed": 92,
+    "domains": {"payments": ["issue_refund", "refund_status"]},
+    "faults": [{"kind": "response_loss", "operation": "issue_refund", "invocation": 1}],
+    "checks": [
+      {"kind": "count", "role": "post", "per": ["subject"], "max": 1, "closed": "ledger"},
+      {"kind": "count", "role": "post", "min": 1, "closed": "ledger"}
+    ],
+    "facts": [
+      {"role": "post", "subject": [1, 1], "value": [3500, 3500], "revision": [1, 255]},
+      {"role": "ledger", "seal": true}
+    ]
+  },
+  "refunds": [
+    {"variant": "broken", "verdict": "violation", "posts": 2, "attempts": 2},
+    {"variant": "fixed", "verdict": "passed", "posts": 1, "attempts": 2},
+    {"variant": "dict", "verdict": "passed", "posts": 1, "attempts": 1}
+  ],
+  "sequence": {
+    "apiVersion": "perturb.dev/v3alpha1",
+    "name": "ledger-history",
+    "target": "payments",
+    "hypothesis": "Every reversal consumes a matching post, even if the audit read is delayed.",
+    "trials": 1,
+    "seed": 92,
+    "max_calls": 256,
+    "domains": {"payments": ["post", "reverse", "status", "audit"]},
+    "faults": [{"kind": "delay", "operation": "audit", "ms": 1}],
+    "checks": [
+      {"kind": "permits", "grant": ["post", "credit"], "consume": ["reversal", "void"], "scope": ["subject", "value", "actor"]}
+    ],
+    "facts": [
+      {"role": "post", "subject": [0, 255], "value": [0, 1000000], "revision": [1, 255], "actor": [0, 255]},
+      {"role": "reversal", "subject": [0, 255], "value": [0, 1000000], "revision": [1, 255], "actor": [0, 255]},
+      {"role": "ledger", "seal": true},
+      {"role": "credit", "subject": [0, 255], "value": [0, 1000000], "revision": [1, 255], "actor": [0, 255]},
+      {"role": "void", "subject": [0, 255], "value": [0, 1000000], "revision": [1, 255], "actor": [0, 255]},
+      {"role": "closed", "seal": true}
+    ]
+  },
+  "cases": [
+    {
+      "name": "replay-conflicts-and-lag",
+      "options": {},
+      "entries": {
+        "a": {"id": 1, "key": "K", "subject": 1, "amount": 3500, "actor": 4, "revision": 1, "committed_at": 5, "reversed_at": null},
+        "b": {"id": 2, "key": null, "subject": 2, "amount": 0, "actor": 0, "revision": 2, "committed_at": 5, "reversed_at": null},
+        "r": {"id": 1, "key": "K", "subject": 1, "amount": 3500, "actor": 4, "revision": 1, "committed_at": 5, "reversed_at": 10},
+        "c": {"id": 3, "key": null, "subject": 2, "amount": 0, "actor": 0, "revision": 4, "committed_at": 10, "reversed_at": null}
+      },
+      "steps": [
+        {"probe": "K", "live": false},
+        {"advance": 5},
+        {"post": {"key": "K", "subject": 1, "amount": 3500, "actor": 4, "expected_revision": 0}, "entry": "a", "revision": 1},
+        {"read": 0, "entries": ["a"]},
+        {"post": {"key": "K", "subject": 1, "amount": 3500, "actor": 4}, "entry": "a", "revision": 1},
+        {"post": {"key": "K", "subject": 2, "amount": 3500, "actor": 4}, "error": "IdempotencyConflict", "revision": 1},
+        {"post": {"key": "K", "subject": 1, "amount": 3501, "actor": 4}, "error": "IdempotencyConflict", "revision": 1},
+        {"post": {"key": "K", "subject": 1, "amount": 3500, "actor": 5}, "error": "IdempotencyConflict", "revision": 1},
+        {"post": {"key": "K", "subject": 1, "amount": 3500, "actor": 4, "expected_revision": 0}, "error": "RevisionConflict", "revision": 1},
+        {"post": {"key": "K", "subject": 1, "amount": 0, "expected_revision": 0}, "error": "RevisionConflict", "revision": 1},
+        {"reverse": 2, "error": "AlreadyReversed", "revision": 1},
+        {"post": {"subject": 2, "amount": 0, "expected_revision": 1}, "entry": "b", "revision": 2},
+        {"advance": 5},
+        {"reverse": 1, "entry": "r", "revision": 3},
+        {"reverse": 1, "error": "AlreadyReversed", "revision": 3},
+        {"probe": "K", "live": true},
+        {"post": {"key": "K", "subject": 1, "amount": 3500, "actor": 4, "expected_revision": 3}, "entry": "r", "revision": 3},
+        {"post": {"subject": 2, "amount": 0}, "entry": "c", "revision": 4},
+        {"read": 6, "entries": []},
+        {"read": 5, "entries": ["a", "b"]},
+        {"read": 0, "subject": 1, "entries": ["r"]},
+        {"advance": 5},
+        {"read": 5, "subject": 2, "entries": ["b", "c"]},
+        {"read": 5, "entries": ["r", "b", "c"]}
+      ],
+      "primary": ["r", "b", "c"],
+      "commits": [1, 11, 13, 17],
+      "facts": [
+        {"role": "post", "subject": 1, "value": 3500, "revision": 1, "actor": 4, "anchor": 1},
+        {"role": "post", "subject": 2, "value": 0, "revision": 2, "actor": 0, "anchor": 11},
+        {"role": "reversal", "subject": 1, "value": 3500, "revision": 3, "actor": 4, "anchor": 13},
+        {"role": "post", "subject": 2, "value": 0, "revision": 4, "actor": 0, "anchor": 17},
+        {"role": "ledger", "anchor": 23}
+      ]
+    },
+    {
+      "name": "expiry-does-not-erase-history",
+      "options": {"key_ttl_ms": 5, "post_role": "credit", "reversal_role": "void", "seal_role": "closed"},
+      "entries": {
+        "a": {"id": 1, "key": "K", "subject": 0, "amount": 0, "actor": 0, "revision": 1, "committed_at": 20, "reversed_at": null},
+        "r": {"id": 1, "key": "K", "subject": 0, "amount": 0, "actor": 0, "revision": 1, "committed_at": 20, "reversed_at": 20},
+        "b": {"id": 2, "key": "K", "subject": 255, "amount": 1000000, "actor": 255, "revision": 3, "committed_at": 25, "reversed_at": null},
+        "c": {"id": 3, "key": "K", "subject": 255, "amount": 1000000, "actor": 255, "revision": 4, "committed_at": 30, "reversed_at": null}
+      },
+      "steps": [
+        {"advance": 20},
+        {"post": {"subject": 0, "amount": 0, "key": "K"}, "entry": "a", "revision": 1},
+        {"reverse": 1, "entry": "r", "revision": 2},
+        {"advance": 4},
+        {"probe": "K", "live": true},
+        {"post": {"subject": 0, "amount": 0, "key": "K"}, "entry": "r", "revision": 2},
+        {"post": {"subject": 1, "amount": 0, "key": "K"}, "error": "IdempotencyConflict", "revision": 2},
+        {"advance": 1},
+        {"probe": "K", "live": false},
+        {"post": {"subject": 255, "amount": 1000000, "actor": 255, "key": "K"}, "entry": "b", "revision": 3},
+        {"probe": "K", "live": true},
+        {"advance": 5},
+        {"probe": "K", "live": false},
+        {"post": {"subject": 255, "amount": 1000000, "actor": 255, "key": "K"}, "entry": "c", "revision": 4},
+        {"read": 0, "subject": 0, "entries": ["r"]},
+        {"probe": "K", "live": true}
+      ],
+      "primary": ["r", "b", "c"],
+      "commits": [1, 3, 7, 9],
+      "facts": [
+        {"role": "credit", "subject": 0, "value": 0, "revision": 1, "actor": 0, "anchor": 1},
+        {"role": "void", "subject": 0, "value": 0, "revision": 2, "actor": 0, "anchor": 3},
+        {"role": "credit", "subject": 255, "value": 1000000, "revision": 3, "actor": 255, "anchor": 7},
+        {"role": "credit", "subject": 255, "value": 1000000, "revision": 4, "actor": 255, "anchor": 9},
+        {"role": "closed", "anchor": 11}
+      ]
+    },
+    {
+      "name": "immediate-expiry-and-disabled-facts",
+      "options": {"key_ttl_ms": 0, "post_role": null, "reversal_role": null, "seal_role": null},
+      "entries": {
+        "a": {"id": 1, "key": "", "subject": 3, "amount": 1, "actor": 0, "revision": 1, "committed_at": 0, "reversed_at": null},
+        "b": {"id": 2, "key": "", "subject": 3, "amount": 1, "actor": 0, "revision": 2, "committed_at": 0, "reversed_at": null},
+        "r": {"id": 1, "key": "", "subject": 3, "amount": 1, "actor": 0, "revision": 1, "committed_at": 0, "reversed_at": 0}
+      },
+      "steps": [
+        {"post": {"subject": 3, "amount": 1, "key": ""}, "entry": "a", "revision": 1},
+        {"probe": "", "live": false},
+        {"post": {"subject": 3, "amount": 1, "key": ""}, "entry": "b", "revision": 2},
+        {"reverse": 1, "entry": "r", "revision": 3},
+        {"reverse": 1, "error": "AlreadyReversed", "revision": 3},
+        {"reverse": 0, "error": "AlreadyReversed", "revision": 3},
+        {"read": 1, "entries": []},
+        {"read": 0, "entries": ["r", "b"]}
+      ],
+      "primary": ["r", "b"],
+      "commits": [1, 3, 5],
+      "facts": []
+    }
+  ]
+}

@@ -111,6 +111,17 @@ export {
   type SearchSide,
   type Statistics,
 } from "./report.js";
+export {
+  AlreadyReversed,
+  Entry,
+  IdempotencyConflict,
+  ReplicaView,
+  RevisionConflict,
+  SimLedger,
+  type PostOptions,
+  type ReplicaReadOptions,
+  type SimLedgerOptions,
+} from "./sim.js";
 export { builtin } from "./targets.js";
 // Registers the semantic profiles (ADR 0028) when the package loads.
 import "./semantics.js";

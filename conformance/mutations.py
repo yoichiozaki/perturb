@@ -177,6 +177,7 @@ ORACLE = "|".join(
         "PortTests",
         "BoundaryTests",
         "FactsTests",
+        "SimLedgerTests",
         "SamplingTests",
         "OutageTests",
         "ProfileTests",
@@ -988,6 +989,28 @@ def check():
             "return tuple(sorted(domains, key=lambda d: d.name))",
             "return tuple(domains)",
         ),
+        # SimLedger: replay, payload, revision, lag and key expiry (#92).
+        (
+            "sim.py",
+            "Receipt(existing, committed=False)",
+            "Receipt(existing, committed=True)",
+        ),
+        (
+            "sim.py",
+            "existing.subject, existing.amount, existing.actor",
+            "existing.subject, existing.amount, actor",
+        ),
+        (
+            "sim.py",
+            "expected_revision != self._revision",
+            "expected_revision != self._revision and key is None",
+        ),
+        ("sim.py", "session.clock.now - self._lag_ms", "session.clock.now"),
+        (
+            "sim.py",
+            "now - entry.committed_at < self._key_ttl_ms",
+            "now - entry.committed_at <= self._key_ttl_ms",
+        ),
         # Each command claims its folder before it reads or runs anything, and
         # ordinary and semantic outputs refuse each other's folders (#57).
         (
@@ -1313,6 +1336,7 @@ def check():
         str(ROOT / "python/tests" / f"test_{name}.py")
         for name in (
             "refund",
+            "sim",
             "semantic_policy",
             "semantic_authority",
             "attempts",
@@ -3393,6 +3417,28 @@ def check_dotnet():
             "return domains.OrderBy(d => d.Name, StringComparer.Ordinal).ToList().AsReadOnly();",
             "return domains.AsReadOnly();",
         ),
+        # SimLedger: replay, payload, revision, lag and key expiry (#92).
+        (
+            "SimLedger.cs",
+            "new Receipt<Entry>(existing, false)",
+            "new Receipt<Entry>(existing, true)",
+        ),
+        (
+            "SimLedger.cs",
+            "existing.Subject, existing.Amount, existing.Actor",
+            "existing.Subject, existing.Amount, actor",
+        ),
+        (
+            "SimLedger.cs",
+            "expectedRevision != Revision",
+            "expectedRevision != Revision && key is null",
+        ),
+        ("SimLedger.cs", "trial.Clock.Now - lagMs", "trial.Clock.Now"),
+        (
+            "SimLedger.cs",
+            "trial.Clock.Now - entry.CommittedAt < keyTtlMs",
+            "trial.Clock.Now - entry.CommittedAt <= keyTtlMs",
+        ),
         # Each command claims its folder before it reads or runs anything, and
         # ordinary and semantic outputs refuse each other's folders (#57).
         (
@@ -3901,6 +3947,7 @@ def check_dotnet():
                 "conformance/phases.json",
                 "conformance/boundary.json",
                 "conformance/facts.json",
+                "conformance/sim-ledger.json",
                 "conformance/sampling.json",
                 "conformance/outage.json",
                 "experiments/domains/reconcile.json",
@@ -6575,6 +6622,24 @@ TYPESCRIPT = [
         "return declared.sort((a, b) => (a.name < b.name ? -1 : a.name > b.name ? 1 : 0));",
         "return declared;",
     ),
+    # SimLedger: replay, payload, revision, lag and key expiry (#92).
+    ("sim.ts", "new Receipt(existing, false)", "new Receipt(existing, true)"),
+    ("sim.ts", " || existing.actor !== actor", ""),
+    (
+        "sim.ts",
+        "expectedRevision !== this.current",
+        "expectedRevision !== this.current && key === null",
+    ),
+    (
+        "sim.ts",
+        "this.session.clock.now - this.lagMs",
+        "this.session.clock.now - this.lagMs * 0",
+    ),
+    (
+        "sim.ts",
+        "this.session.clock.now - entry.committedAt < this.keyTtlMs",
+        "this.session.clock.now - entry.committedAt <= this.keyTtlMs",
+    ),
     # Each command claims its folder before it reads or runs anything, and
     # ordinary and semantic outputs refuse each other's folders (#57).
     ("cli.ts", '      claim(out, "exploration");\n', ""),
@@ -6923,6 +6988,7 @@ def check_typescript():
         "semantic_policy.ts": ("envelope",),
         "semantic_proposal.ts": ("profiles",),
         "semantics.ts": ("profiles", "facts"),
+        "sim.ts": ("sim",),
         "targets.ts": ("targets",),
         # The helpers the wire adapters share (ADR 0051).
         "wire.ts": ("mcp", "a2a", "fetch"),

@@ -42,8 +42,17 @@ from .model import (
 )
 from .semantic_search import SemanticSearch, explore_semantic
 from .semantics import SemanticPlan, SemanticRun, run_semantic
+from .sim import (
+    AlreadyReversed,
+    Entry,
+    IdempotencyConflict,
+    ReplicaView,
+    RevisionConflict,
+    SimLedger,
+)
 
 __all__ = [
+    "AlreadyReversed",
     "Boundary",
     "Candidate",
     "Capability",
@@ -52,6 +61,7 @@ __all__ = [
     "Decision",
     "Declaration",
     "Domain",
+    "Entry",
     "Event",
     "Experiment",
     "ExperimentStopped",
@@ -63,12 +73,15 @@ __all__ = [
     "FaultContext",
     "Harness",
     "HarnessError",
+    "IdempotencyConflict",
     "Injected",
     "Observation",
     "Phase",
     "Port",
     "ProfileCase",
     "Receipt",
+    "ReplicaView",
+    "RevisionConflict",
     "Run",
     "Scenario",
     "Search",
@@ -77,6 +90,7 @@ __all__ = [
     "SemanticRun",
     "SemanticSearch",
     "Session",
+    "SimLedger",
     "Tape",
     "Tool",
     "Treatments",
