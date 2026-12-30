@@ -10,6 +10,8 @@ The `perturb-agents` wheel and the `Perturb`, `Perturb.Cli` and `Perturb.Extensi
 
 `conformance/fitness.py` compares the exported API of both SDKs and all adapters with the snapshot on every build, so an unintended change fails CI. The snapshot covers declarations, not every runtime behavior; the conformance vectors and the [compatibility corpus](#compatibility-corpus) cover behavior.
 
+The Python plain-tool adapter now observes calls with invalid arguments even when a read fixture is configured. Such calls can receive injected faults instead of escaping before observation; existing definitions, record shapes and public signatures are unchanged.
+
 Each runtime states the same release: the version of the newest released heading of [`CHANGELOG.md`](../CHANGELOG.md), with `-preview` in the TypeScript package until it is supported. Completing a milestone raises the SDK constants and package files of all three together with a new heading, and `conformance/fitness.py` fails when one differs ([ADR 0049](adr/0049-release-hygiene.md)). `perturb.version` in a record's manifest is that version.
 
 ## Contract versions

@@ -143,17 +143,25 @@ def _wrap(
             return await session.call(name, invoke, agent=agent)
         if kind == "read":
             replacement = None
+            bad_arguments = False
             if fixture is not None:
-                bound = signature.bind(*args, **kwargs)
-                bound.apply_defaults()
-                arguments = dict(bound.arguments)
 
                 def replacement(label: str) -> Any:
-                    return fixture(label, arguments)
+                    nonlocal bad_arguments
+                    try:
+                        bound = signature.bind(*args, **kwargs)
+                    except TypeError:
+                        bad_arguments = True
+                        return None
+                    bound.apply_defaults()
+                    return fixture(label, dict(bound.arguments))
 
-            return await session.read(
+            result = await session.read(
                 name, invoke, agent=agent, replacement=replacement
             )
+            if bad_arguments:
+                return await invoke()
+            return result
         assert probe is not None
 
         async def write() -> Receipt[Any]:
