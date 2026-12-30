@@ -81,6 +81,8 @@ replaces `boundary.kinds` of [ADR 0025](0025-search-boundary.md).
   explorations across runtimes now strip the manifest, as those of runs do.
 - The harness still writes `v1` stage files and takes no manifest; a `v3`
   harness search is [#72](https://github.com/yoichiozaki/perturb/issues/72).
+  (Done in [ADR 0056](0056-harness-cases.md): the harness writes `v3alpha1`
+  and takes a manifest.)
 - C# `Runner.ExploreAsync` gains a trailing optional `manifest` parameter,
   which is source compatible and not binary compatible.
 - Eleven mutation controls in each runtime remove the listed-capability rule,

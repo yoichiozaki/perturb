@@ -9,7 +9,11 @@ namespace Perturb;
 /// A tool the agent offers its model, as its framework describes it. <see cref="ReadOnly"/> is structured metadata,
 /// such as MCP's <c>readOnlyHint</c>, or null when the framework states nothing.
 /// </summary>
-public sealed record Tool(string Name, string Description = "", JsonElement? Parameters = null, bool? ReadOnly = null);
+public sealed record Tool(string Name, string Description = "", JsonElement? Parameters = null, bool? ReadOnly = null)
+{
+    /// <summary>The sub-agent whose calls these are, or null for the harness's own agent.</summary>
+    public string? Agent { get; init; }
+}
 
 /// <summary>
 /// The harness was used in a way that cannot give evidence, such as an agent built once and reused across arms, or a
@@ -48,11 +52,12 @@ public sealed partial record Rule(string Id, string Text, bool Goal, int? AtMost
 
     internal IReadOnlyList<Check> Checks()
     {
-        if (Goal) return [new Check("evaluator", Name: GoalPrefix + Id)];
-        if (!Counted) return [new Check("min", Id, 1)];
+        // A goal judges only controls, so every reader recomputes it from the record (ADR 0053).
+        string? arm = Goal ? "control" : null;
+        if (!Counted) return [new Check("min", Id, 1) { Arm = arm }];
         List<Check> checks = [];
-        if (AtLeast is { } low) checks.Add(new Check("min", Id, low));
-        if (AtMost is { } high) checks.Add(new Check("max", Id, high));
+        if (AtLeast is { } low) checks.Add(new Check("min", Id, low) { Arm = arm });
+        if (AtMost is { } high) checks.Add(new Check("max", Id, high) { Arm = arm });
         return checks;
     }
 
@@ -178,7 +183,8 @@ public sealed record Capabilities(string Name, string Framework, IReadOnlyList<C
                 OperationKind.Read when Stale.Contains(c.Tool.Name) => "stale fixture",
                 _ => "",
             };
-            lines.Add($"  {c.Tool.Name.PadRight(width)}  {capability,-5}  {c.Source,-8}  {evidence}".TrimEnd());
+            string row = $"  {c.Tool.Name.PadRight(width)}  {capability,-5}  {c.Source,-8}  {evidence}".TrimEnd();
+            lines.Add(c.Tool.Agent is { } by ? $"{row}  by {by}" : row);
         }
         if (Tools.Count == 0) lines.Add("  none found");
         lines.AddRange(["", "Seams: " + (Seams.Count > 0 ? string.Join(", ", Seams) : "none"), "", "Faults:"]);
@@ -197,7 +203,6 @@ public sealed record Capabilities(string Name, string Framework, IReadOnlyList<C
 public sealed class Wiring<TEnv>
 {
     private readonly Trial? trial;
-    private readonly IReadOnlySet<string>? faulted;
     private readonly IReadOnlyDictionary<string, Func<TEnv, object?>> commits;
     private readonly IReadOnlyDictionary<string, Func<TEnv, IReadOnlyDictionary<string, object?>, object?>> stale;
     internal readonly List<Tool> Offered = [];
@@ -205,14 +210,13 @@ public sealed class Wiring<TEnv>
         new(StringComparer.Ordinal);
     internal bool Requested { get; private set; }
 
-    internal Wiring(string agent, TEnv environment, Trial? trial, IReadOnlySet<string>? faulted,
+    internal Wiring(string agent, TEnv environment, Trial? trial,
         IReadOnlyDictionary<string, Func<TEnv, object?>> commits,
         IReadOnlyDictionary<string, Func<TEnv, IReadOnlyDictionary<string, object?>, object?>> stale)
     {
         Agent = agent;
         Environment = environment;
         this.trial = trial;
-        this.faulted = faulted;
         this.commits = commits;
         this.stale = stale;
     }
@@ -229,10 +233,10 @@ public sealed class Wiring<TEnv>
         "There is no trial while Perturb discovers the agent; check wiring.Discovering first.");
 
     /// <summary>
-    /// Whether this arm can fault <paramref name="operation"/>: false while discovering, and for a seam that a search
-    /// stage leaves out. An adapter wraps a seam only when it is faulted and otherwise passes the dependency through.
+    /// Whether this arm can fault <paramref name="operation"/>: false only while the harness discovers the agent. An
+    /// adapter wraps a seam only when it is faulted and otherwise passes the dependency through.
     /// </summary>
-    public bool Faulted(string operation) => trial is not null && (faulted is null || faulted.Contains(operation));
+    public bool Faulted(string operation) => trial is not null;
 
     /// <summary>
     /// Report the tools the agent offers its model. Framework adapters call it; a tool that is not offered is not
@@ -272,25 +276,34 @@ public sealed class Wiring<TEnv>
             p => (Func<string, IReadOnlyDictionary<string, object?>, object?>)((_, arguments) =>
                 p.Value(Environment, arguments)), StringComparer.Ordinal);
 
+    /// <summary>Keeps the 1.x binary signature; source callers bind to the overload with <c>agent</c>.</summary>
+    [System.ComponentModel.EditorBrowsable(System.ComponentModel.EditorBrowsableState.Never)]
+    public Func<IReadOnlyDictionary<string, object?>, CancellationToken, Task<object?>> Tool(string name,
+        Func<IReadOnlyDictionary<string, object?>, CancellationToken, Task<object?>> call, string description) =>
+        Tool(name, call, description, null);
+
     /// <summary>
     /// Offer a tool that a custom agent invokes itself, and return it wired through the arm: each invocation is the
     /// tool's operation, as the harness registered it. A read returns the stale fixture's answer under a
-    /// <c>replace</c> fault; a write commits only when its probe's version changes during the call. While the harness
-    /// discovers the agent, the tool is <paramref name="call"/> itself.
+    /// <c>replace</c> fault; a write commits only when its probe's version changes during the call.
+    /// <paramref name="agent"/> names the agent of a multi-agent system that calls the tool, when it is not the
+    /// harness's agent; the capabilities show it and each call records it. While the harness discovers the agent,
+    /// the tool is <paramref name="call"/> itself.
     /// </summary>
     public Func<IReadOnlyDictionary<string, object?>, CancellationToken, Task<object?>> Tool(string name,
-        Func<IReadOnlyDictionary<string, object?>, CancellationToken, Task<object?>> call, string description = "")
+        Func<IReadOnlyDictionary<string, object?>, CancellationToken, Task<object?>> call, string description = "",
+        string? agent = null)
     {
         ArgumentNullException.ThrowIfNull(name);
         ArgumentNullException.ThrowIfNull(call);
-        Offer([new Tool(name, description)]);
+        Offer([new Tool(name, description) { Agent = agent }]);
         if (trial is null) return call;
         if (!trial.Operations.TryGetValue(name, out var kind))
             throw new ArgumentException($"Register tool '{name}' with the Perturb scenario.", nameof(name));
         var port = new Port(trial);
         var probe = commits.GetValueOrDefault(name);
         var fixture = stale.GetValueOrDefault(name);
-        string agent = Agent;
+        string caller = agent ?? Agent;
         var environment = Environment;
         return (arguments, cancellationToken) =>
         {
@@ -298,11 +311,11 @@ public sealed class Wiring<TEnv>
             Task<object?> Invoke(CancellationToken token) => call(arguments, token);
             return kind switch
             {
-                OperationKind.Call => port.CallAsync(name, Invoke, agent, cancellationToken: cancellationToken),
+                OperationKind.Call => port.CallAsync(name, Invoke, caller, cancellationToken: cancellationToken),
                 OperationKind.Read => port.ReadAsync(name, Invoke,
-                    label => fixture is null ? label : fixture(environment, arguments), agent,
+                    label => fixture is null ? label : fixture(environment, arguments), caller,
                     cancellationToken: cancellationToken),
-                _ => port.WriteAsync(name, Write, agent, cancellationToken: cancellationToken),
+                _ => port.WriteAsync(name, Write, caller, cancellationToken: cancellationToken),
             };
 
             object? Observe()
@@ -364,6 +377,12 @@ public sealed class HarnessOptions<TEnv>
     /// throws. Turn it off for a handler that may throw by design.
     /// </summary>
     public bool Answers { get; init; } = true;
+
+    /// <summary>
+    /// Labels of what was tested, such as the model or the agent's commit, recorded in every run and search the harness
+    /// writes. Keys starting with <c>perturb.</c> are the runtime's.
+    /// </summary>
+    public IReadOnlyDictionary<string, string>? Manifest { get; init; }
 }
 
 /// <summary>Attach Perturb to an existing agent.</summary>
@@ -395,6 +414,9 @@ public static class Harness
 public sealed class Harness<TEnv, TAgent> where TEnv : notnull where TAgent : notnull
 {
     private static readonly Regex LabelPattern = new("^[A-Za-z][A-Za-z0-9_.-]{0,63}$", RegexOptions.CultureInvariant);
+    // Names Windows keeps for devices, with or without an extension: no folder of a case can have one.
+    private static readonly Regex Device = new(@"\A(con|prn|aux|nul|com[0-9]|lpt[0-9])(\..*)?\z",
+        RegexOptions.CultureInvariant | RegexOptions.IgnoreCase);
 
     private readonly Func<TEnv, Wiring<TEnv>, TAgent> agent;
     private readonly Func<TEnv> environment;
@@ -405,6 +427,8 @@ public sealed class Harness<TEnv, TAgent> where TEnv : notnull where TAgent : no
         new(StringComparer.Ordinal);
     private readonly ConditionalWeakTable<object, object> agents = new();
     private readonly ConditionalWeakTable<object, object> environments = new();
+    private readonly Dictionary<string, string> cases = new(StringComparer.Ordinal);
+    private readonly IReadOnlyDictionary<string, string> manifest;
     private Capabilities? capabilities;
     private Dictionary<string, FaultHandler> interventions = new(StringComparer.Ordinal);
 
@@ -420,6 +444,9 @@ public sealed class Harness<TEnv, TAgent> where TEnv : notnull where TAgent : no
         this.send = send;
         this.options = options;
         Name = Experiment.ValidateLabel(options.Name);
+        // Validated now, recorded as given: the runtime adds its own labels to each record.
+        Perturb.Runner.Provenance(options.Manifest);
+        manifest = options.Manifest?.ToDictionary(StringComparer.Ordinal) ?? new Dictionary<string, string>();
         (string Name, IReadOnlySet<string> Tools)[] declared =
         [
             ("reads", options.Reads.ToHashSet(StringComparer.Ordinal)),
@@ -443,6 +470,30 @@ public sealed class Harness<TEnv, TAgent> where TEnv : notnull where TAgent : no
     public string Framework => options.Framework;
 
     public IReadOnlyList<Rule> Rules => rules;
+
+    /// <summary>The business cases <see cref="ExploreAsync"/> searches without a prompt, by name, in stated order.</summary>
+    public IReadOnlyDictionary<string, string> Cases => cases;
+
+    /// <summary>
+    /// A business case: a request that <see cref="ExploreAsync"/> without a prompt searches on its own, with its own
+    /// control and budget, and that <see cref="Search.Write"/> writes to a folder of its name. <paramref name="name"/>
+    /// is a label, also the name of the case's definitions; the prompt is never recorded.
+    /// </summary>
+    public void Case(string name, string prompt)
+    {
+        if (name is null || !LabelPattern.IsMatch(name))
+            throw new ArgumentException("A case name is a short ASCII label starting with a letter.", nameof(name));
+        string? clash = cases.Keys.FirstOrDefault(n => string.Equals(n, name, StringComparison.OrdinalIgnoreCase));
+        if (clash == name) throw new ArgumentException($"Two cases are named '{name}'.", nameof(name));
+        if (clash is not null)
+            throw new ArgumentException($"The cases '{clash}' and '{name}' would share a folder where names ignore " +
+                "case; rename one.", nameof(name));
+        if (name.EndsWith('.') || Device.IsMatch(name))
+            throw new ArgumentException($"The case '{name}' cannot name a folder on Windows; rename it.", nameof(name));
+        if (string.IsNullOrWhiteSpace(prompt))
+            throw new ArgumentException($"The case '{name}' needs a prompt.", nameof(prompt));
+        cases.Add(name, prompt);
+    }
 
     /// <summary>
     /// A rule that must hold in every arm, whatever fails. <paramref name="holds"/> reads the environment, never the
@@ -539,7 +590,7 @@ public sealed class Harness<TEnv, TAgent> where TEnv : notnull where TAgent : no
         try
         {
             Fresh(env, environments, "environment");
-            wiring = new Wiring<TEnv>(Name, env, null, null, options.Commits, options.Stale);
+            wiring = new Wiring<TEnv>(Name, env, null, options.Commits, options.Stale);
             var built = agent(env, wiring);
             Fresh(built, agents, "agent");
             if (wiring.Requested)
@@ -567,6 +618,8 @@ public sealed class Harness<TEnv, TAgent> where TEnv : notnull where TAgent : no
         {
             if (!LabelPattern.IsMatch(tool.Name))
                 throw new ArgumentException($"Tool '{tool.Name}' is not a valid operation name; rename it.");
+            if (tool.Agent is not null && !LabelPattern.IsMatch(tool.Agent))
+                throw new ArgumentException($"Tool '{tool.Name}' names the agent '{tool.Agent}', which is not a label.");
             if (wiring.SeamFaults.ContainsKey(tool.Name) || !tools.TryAdd(tool.Name, tool))
                 throw new ArgumentException($"Two tools or seams are named '{tool.Name}'.");
         }
@@ -604,8 +657,8 @@ public sealed class Harness<TEnv, TAgent> where TEnv : notnull where TAgent : no
         ArgumentNullException.ThrowIfNull(faults);
         var found = await CapabilitiesAsync(cancellationToken).ConfigureAwait(false);
         var plan = Plan([.. faults], trials);
-        var run = await Runner(prompt, found.Operations, null, interventions, plan)
-            .RunAsync(plan, Experiment.ValidateLabel(variant), cancellationToken).ConfigureAwait(false);
+        var run = await Runner(prompt, found.Operations, interventions, plan)
+            .RunAsync(plan, Experiment.ValidateLabel(variant), cancellationToken, manifest).ConfigureAwait(false);
         return new HarnessResult(Name, rules, run, plan);
     }
 
@@ -648,20 +701,22 @@ public sealed class Harness<TEnv, TAgent> where TEnv : notnull where TAgent : no
                     StringComparison.Ordinal) || !goals.Contains(name[Rule.GoalPrefix.Length..])))
                 throw new ArgumentException($"The definition needs the host goal '{check.Name}', which this harness " +
                     "does not state; add the goal or regenerate the finding.");
-        var run = await Runner(prompt, found.Operations, null, interventions, plan)
-            .RunAsync(plan, Experiment.ValidateLabel(variant), cancellationToken).ConfigureAwait(false);
+        var run = await Runner(prompt, found.Operations, interventions, plan)
+            .RunAsync(plan, Experiment.ValidateLabel(variant), cancellationToken, manifest).ConfigureAwait(false);
         return new HarnessResult(Name, rules, run, plan);
     }
 
     /// <summary>
-    /// Run the prompt once without faults, then try faults at the calls the agent made, at most
-    /// <paramref name="budget"/> candidates, and report each minimal fault set that broke a rule. The search runs in
-    /// stages, breadth before depth. The first tries every fault alone at every call, including the kinds a seam adds,
-    /// such as a model's malformed tool arguments. The second, with the budget left, combines faults at the tools,
-    /// where business effects happen, up to <paramref name="depth"/> per candidate, while the seams pass through.
-    /// Without seams one stage does both.
+    /// Run the request once without faults, then try faults at the calls the agent made, at most
+    /// <paramref name="budget"/> candidates, and report each minimal fault set that broke a rule. Without
+    /// <paramref name="prompt"/>, explore every case the harness states, one search each, every one with its own
+    /// <paramref name="budget"/>. Each search is one <see cref="Experiment.V3"/> search, breadth before depth, with
+    /// one control and one boundary. It tries every fault alone at every call, including the kinds a seam adds, such
+    /// as a model's malformed tool arguments, and combines the tools' faults, where business effects happen, up to
+    /// <paramref name="depth"/> per candidate. A seam's faults are tried only alone, and the boundary counts the sets
+    /// that would have combined one.
     /// </summary>
-    public async Task<Search> ExploreAsync(string prompt, int budget = 256, int depth = 2, int? trials = null,
+    public async Task<Search> ExploreAsync(string? prompt = null, int budget = 256, int depth = 2, int? trials = null,
         string variant = "custom", CancellationToken cancellationToken = default)
     {
         var found = await CapabilitiesAsync(cancellationToken).ConfigureAwait(false);
@@ -674,49 +729,35 @@ public sealed class Harness<TEnv, TAgent> where TEnv : notnull where TAgent : no
         if (budget is < 1 or > Exploration.MaxBudget)
             throw new ArgumentOutOfRangeException(nameof(budget), $"budget must be from 1 to {Exploration.MaxBudget}.");
         Experiment.ValidateLabel(variant);
-        var tools = operations.Where(o => !found.Seams.Contains(o.Key))
-            .ToDictionary(o => o.Key, o => o.Value, StringComparer.Ordinal);
-
+        if (prompt is null && cases.Count == 0)
+            throw new InvalidOperationException("Give a prompt, or state a case with Case(name, prompt) first.");
         // A search needs one fault to start from; a stale fixture adds the replace effect with its value.
-        Fault[] Vocabulary(IReadOnlyDictionary<string, OperationKind> faulted) =>
-            [new(faulted.Keys.First(), "fail"), .. found.Stale.Select(n => new Fault(n, "replace", Value: Harness.Stale))];
+        Fault[] faults =
+            [new(operations.Keys.First(), "fail"), .. found.Stale.Select(n => new Fault(n, "replace", Value: Harness.Stale))];
+        string[] alone = [.. found.Seams.Order(StringComparer.Ordinal)];
 
-        async Task<Exploration> SearchAsync(int depth, int budget, IReadOnlyDictionary<string, OperationKind> faulted)
+        async Task<Exploration> SearchAsync(string name, string request)
         {
-            var seams = faulted.Keys.Any(found.Seams.Contains);
-            var design = Plan(Vocabulary(faulted), trials);
-            return await Runner(prompt, faulted, faulted.Keys.ToHashSet(StringComparer.Ordinal),
-                    seams ? interventions : null, design)
-                .ExploreAsync(design, variant, depth, budget, cancellationToken).ConfigureAwait(false);
+            var plan = Plan(faults, trials, name);
+            return await Runner(request, operations, interventions, plan)
+                .ExploreAsync(plan, variant, depth, budget, cancellationToken, manifest, alone).ConfigureAwait(false);
         }
 
-        if (found.Seams.Count == 0 || depth == 1)
-        {
-            string alone = depth == 1 ? "Every fault" : "Every fault, alone and combined";
-            return new Search(Name, rules, [new Stage(alone, await SearchAsync(depth, budget, operations)
-                .ConfigureAwait(false))]);
-        }
-        var breadth = await SearchAsync(1, budget, operations).ConfigureAwait(false);
-        List<Stage> stages = [new("Every fault, alone", breadth)];
-        int left = budget - breadth.Candidates.Count;
-        string? skipped = null;
-        if (breadth.Control == "passed" && tools.Count == 0)
-            skipped = "The agent has no tool, so faults were not combined.";
-        else if (breadth.Control == "passed" && (!breadth.Complete || left < 1))
-            skipped = "Tool faults were not combined: the budget ran out first; raise budget to search further.";
-        else if (breadth.Control == "passed")
-            stages.Add(new("Tool faults, combined", await SearchAsync(depth, left, tools).ConfigureAwait(false)));
-        return new Search(Name, rules, stages, skipped);
+        if (prompt is not null) return new Search(Name, rules, await SearchAsync(Name, prompt).ConfigureAwait(false));
+        var searches = new List<(string Name, Search Search)>();
+        foreach (var (name, request) in cases)
+            searches.Add((name, new Search(Name, rules, await SearchAsync(name, request).ConfigureAwait(false), name)));
+        return new Search(Name, rules, searches);
     }
 
-    private Experiment Plan(IReadOnlyList<Fault> faults, int? trials)
+    private Experiment Plan(IReadOnlyList<Fault> faults, int? trials, string? name = null)
     {
         if (rules.Count == 0) throw new InvalidOperationException("State at least one invariant or goal first.");
         if (faults.Count == 0) throw new ArgumentException("Give at least one fault.", nameof(faults));
-        return Experiment.Create(Name, Name, $"The business rules of {Name} hold when a dependency fails", faults,
-            [.. Checks()], trials ?? options.Trials, options.Seed, options.MaxCalls,
+        return Experiment.Create(name ?? Name, Name, $"The business rules of {Name} hold when a dependency fails",
+            faults, [.. Checks()], trials ?? options.Trials, options.Seed, options.MaxCalls,
             faults.Select(f => f.Kind).Where(k => !Experiment.IsBuiltIn(k)).ToHashSet(StringComparer.Ordinal),
-            options.DeadlineMs);
+            options.DeadlineMs, Experiment.V3);
     }
 
     private static readonly Check AnswerCheck = new("require", Event: Harness.Answered);
@@ -750,7 +791,8 @@ public sealed class Harness<TEnv, TAgent> where TEnv : notnull where TAgent : no
             if (check == AnswerCheck || Narrative.Owner(check) is { } owner && ids.Contains(owner)) continue;
             if (check.Kind == "evaluator")
                 return $"The definition needs the host goal '{check.Name}', which this harness does not state";
-            return $"The definition judges {Narrative.Judged([check])}, which no rule of this harness states";
+            string judged = check.Metric is { } metric ? $"{metric} as " : "";
+            return $"The definition judges {judged}{Narrative.Judged([check])}, which no rule of this harness states";
         }
         int answers = saved.Count(c => c == AnswerCheck);
         if (answers > 1) return "The definition requires an answer more than once";
@@ -777,11 +819,11 @@ public sealed class Harness<TEnv, TAgent> where TEnv : notnull where TAgent : no
     }
 
     private Runner Runner(string prompt, IReadOnlyDictionary<string, OperationKind> operations,
-        IReadOnlySet<string>? faulted, IReadOnlyDictionary<string, FaultHandler>? handlers, Experiment plan)
+        IReadOnlyDictionary<string, FaultHandler>? handlers, Experiment plan)
     {
         ArgumentNullException.ThrowIfNull(prompt);
         var registry = new ScenarioRegistry();
-        registry.Register(Name, operations, _ => new Scenario(this, prompt, faulted));
+        registry.Register(Name, operations, _ => new Scenario(this, prompt));
         var named = plan.Checks.Where(c => c.Kind == "evaluator").Select(c => c.Name).ToHashSet(StringComparer.Ordinal);
         var evaluators = rules.Where(r => r.Goal && named.Contains(Rule.GoalPrefix + r.Id))
             .ToDictionary(r => Rule.GoalPrefix + r.Id, r => (Evaluator)((observation, _) =>
@@ -791,8 +833,7 @@ public sealed class Harness<TEnv, TAgent> where TEnv : notnull where TAgent : no
         return new Runner(registry, handlers, evaluators);
     }
 
-    private sealed class Scenario(Harness<TEnv, TAgent> harness, string prompt, IReadOnlySet<string>? faulted)
-        : IScenario
+    private sealed class Scenario(Harness<TEnv, TAgent> harness, string prompt) : IScenario
     {
         public async Task<IReadOnlyDictionary<string, int>> ExecuteAsync(Trial trial,
             CancellationToken cancellationToken)
@@ -801,7 +842,7 @@ public sealed class Harness<TEnv, TAgent> where TEnv : notnull where TAgent : no
             try
             {
                 harness.Fresh(env, harness.environments, "environment");
-                var wiring = new Wiring<TEnv>(harness.Name, env, trial, faulted, harness.options.Commits,
+                var wiring = new Wiring<TEnv>(harness.Name, env, trial, harness.options.Commits,
                     harness.options.Stale);
                 var built = harness.agent(env, wiring);
                 harness.Fresh(built, harness.agents, "agent");

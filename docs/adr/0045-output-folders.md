@@ -64,7 +64,10 @@ exploration they would mix with, but only when they wrote:
   writing removes each `stage-N` folder beyond its stages that holds only
   `explore.json`, `explore.html` and `finding-K.json` files. A stage folder
   that holds anything else is left alone. `Search.summary` counts a call that
-  only some trials made once, by operation, agent and invocation.
+  only some trials made once, by operation, agent and invocation. (Amended by
+  [ADR 0056](0056-harness-cases.md): a harness writes one search, or one per
+  case into a folder of its name, claims every case folder before it writes
+  any, and has no stage folders.)
 - The pytest plugin writes the k-th `perturb_report` call of a test into
   `<folder>/k` and records each report's path.
 

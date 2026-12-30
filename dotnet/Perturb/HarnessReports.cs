@@ -15,7 +15,7 @@ public sealed record Finding(int Number, IReadOnlyList<Fault> Faults, IReadOnlyL
     int Treatments, IReadOnlyList<string> Steps, IReadOnlyList<string> Hints, Experiment Definition,
     bool Unhandled = false)
 {
-    public string Trigger => string.Join("; ", Faults.Select(Narrative.Fault));
+    public string Trigger => string.Join("; ", Faults.Select(f => Narrative.Fault(f, Definition.Target)));
 }
 
 /// <summary>
@@ -36,9 +36,6 @@ public sealed record FindingGroup(IReadOnlyList<string> Rules, string Operation,
         }
     }
 }
-
-/// <summary>One search of an exploration: what it tried and the core exploration that records every candidate it ran.</summary>
-public sealed record Stage(string Title, Exploration Exploration);
 
 /// <summary>The outcome of a run or a reproduction, with the rules it broke.</summary>
 public sealed class HarnessResult
@@ -103,10 +100,12 @@ public sealed class HarnessResult
 public sealed class HarnessAssertionException(string message) : Exception(message);
 
 /// <summary>
-/// The outcome of an exploration: its findings, each with the rule it broke, the trigger, what happened and how to
-/// reproduce it. An exploration runs in stages, each a complete core search with its own control;
-/// <see cref="Skipped"/> says why a planned stage did not run. A fault set that an earlier stage already reported is
-/// not reported again.
+/// The outcome of exploring one request, or every case of a harness: its findings, each with the rule it broke, the
+/// trigger, what happened and how to reproduce it. A search of one request holds its core <see cref="Exploration"/>:
+/// one complete <see cref="Experiment.V3"/> search with one control, one budget and one boundary, which tries the
+/// seams' faults only alone and combines the tools'. A search of the harness's cases holds one such search per case in
+/// <see cref="Cases"/>, in the order they were stated, and no exploration of its own; its findings and groups are
+/// theirs, in that order, each numbered within its case.
 /// </summary>
 public sealed class Search
 {
@@ -117,42 +116,32 @@ public sealed class Search
     private readonly IReadOnlyList<Rule> rules;
     private string? written;
 
-    internal Search(string name, IReadOnlyList<Rule> rules, IReadOnlyList<Stage> stages, string? skipped = null)
+    internal Search(string name, IReadOnlyList<Rule> rules, Exploration exploration, string? @case = null)
     {
-        if (stages.Count == 0) throw new ArgumentException("A search has at least one stage.", nameof(stages));
         this.name = name;
         this.rules = [.. rules];
         goals = rules.Any(r => r.Goal);
-        Stages = [.. stages];
-        Skipped = skipped;
+        Exploration = exploration;
+        Case = @case;
+        Cases = new Dictionary<string, Search>(StringComparer.Ordinal);
+        var e = exploration;
+        var violating = e.Candidates.Where(c => c.Verdict == "violation").ToArray();
+        var definitions = e.Findings;
         List<Finding> found = [];
-        var reported = new HashSet<string>(StringComparer.Ordinal);
-        foreach (var stage in Stages)
+        for (int i = 0; i < violating.Length; i++)
         {
-            var e = stage.Exploration;
-            var violating = e.Candidates.Where(c => c.Verdict == "violation").ToArray();
-            var definitions = e.Findings;
-            for (int i = 0; i < violating.Length; i++)
-            {
-                var candidate = violating[i];
-                if (!reported.Add(Key(candidate.Faults))) continue;
-                int n = found.Count + 1;
-                var rows = candidate.Evidence;
-                var treatment = rows.FirstOrDefault(r => r.Arm == "treatment");
-                var row = rows.FirstOrDefault(r => r.Outcome == "Failed") ?? treatment;
-                var definition = definitions[i];
-                string stem = e.Design.Name.Length > 50 ? e.Design.Name[..50] : e.Design.Name;
-                found.Add(new Finding(n, candidate.Faults,
-                    row is null ? [] : Narrative.Violations(row, e.Design, rules),
-                    candidate.Treatments.Failed,
-                    candidate.Treatments.Failed + candidate.Treatments.Passed + candidate.Treatments.Missed,
-                    treatment is null ? [] : Narrative.Steps(treatment, name),
-                    Narrative.Hints(candidate.Faults),
-                    definition.Derive(definition.Faults, definition.Faults.Select(f => f.Kind)
-                        .Where(k => !Experiment.IsBuiltIn(k)).ToHashSet(StringComparer.Ordinal),
-                        name: $"{stem}-finding-{n}"),
-                    row is not null && row.Issues.Contains("unhandled")));
-            }
+            var candidate = violating[i];
+            var rows = candidate.Evidence;
+            var treatment = rows.FirstOrDefault(r => r.Arm == "treatment");
+            var row = rows.FirstOrDefault(r => r.Outcome == "Failed") ?? treatment;
+            found.Add(new Finding(i + 1, candidate.Faults,
+                row is null ? [] : Narrative.Violations(row, e.Design, this.rules),
+                candidate.Treatments.Failed,
+                candidate.Treatments.Failed + candidate.Treatments.Passed + candidate.Treatments.Missed,
+                treatment is null ? [] : Narrative.Steps(treatment, name),
+                Narrative.Hints(candidate.Faults),
+                definitions[i],
+                row is not null && row.Issues.Contains("unhandled")));
         }
         Findings = found;
         var grouped = new List<((string Rules, string Operation, bool Unhandled) Key, List<Finding> Members)>();
@@ -169,63 +158,89 @@ public sealed class Search
             [.. g.Members.OrderBy(f => f.Faults.Count).ThenBy(f => f.Number)], g.Key.Unhandled))];
     }
 
-    private static string Key(IReadOnlyList<Fault> faults) =>
-        string.Join("\n", faults.Select(f => f.ToString()).Order(StringComparer.Ordinal));
+    internal Search(string name, IReadOnlyList<Rule> rules, IReadOnlyList<(string Name, Search Search)> cases)
+    {
+        if (cases.Count == 0) throw new ArgumentException("A search has an exploration or cases.", nameof(cases));
+        this.name = name;
+        this.rules = [.. rules];
+        goals = rules.Any(r => r.Goal);
+        var byName = new Dictionary<string, Search>(StringComparer.Ordinal);
+        foreach (var (key, search) in cases) byName.Add(key, search);
+        Cases = byName;
+        ordered = [.. cases];
+        Findings = [.. Order.SelectMany(s => s.Findings)];
+        Groups = [.. Order.SelectMany(s => s.Groups)];
+    }
 
-    public IReadOnlyList<Stage> Stages { get; }
+    // The cases in the order they were stated: a dictionary does not promise one.
+    private readonly (string Name, Search Search)[] ordered = [];
 
-    public string? Skipped { get; }
+    private IEnumerable<Search> Order => ordered.Select(c => c.Search);
+
+    /// <summary>The core search of one request, or null for a search of cases.</summary>
+    public Exploration? Exploration { get; }
+
+    /// <summary>The search of each case, by name, for a search of cases; empty otherwise.</summary>
+    public IReadOnlyDictionary<string, Search> Cases { get; }
+
+    /// <summary>The case this search belongs to, or null.</summary>
+    public string? Case { get; }
 
     public IReadOnlyList<Finding> Findings { get; }
 
     public IReadOnlyList<FindingGroup> Groups { get; }
 
-    /// <summary>How the agent did without faults: every stage's control must pass.</summary>
-    public string Control
-    {
-        get
-        {
-            var controls = Stages.Select(s => s.Exploration.Control).ToHashSet(StringComparer.Ordinal);
-            return controls.Contains("violation") ? "violation" : controls.Contains("incomplete") ? "incomplete"
-                : "passed";
-        }
-    }
+    /// <summary>How the agent did without faults: every case's control must pass.</summary>
+    public string Control => Exploration?.Control ?? Worst(Order.Select(s => s.Control));
 
-    /// <summary>Whether every planned stage ran every candidate it proposed.</summary>
-    public bool Complete => Skipped is null && Stages.All(s => s.Exploration.Complete);
+    /// <summary>Whether every search ran every candidate it proposed.</summary>
+    public bool Complete => Exploration?.Complete ?? Order.All(s => s.Complete);
 
-    public string Verdict
-    {
-        get
-        {
-            if (Control != "passed") return Control;
-            var verdicts = Stages.Select(s => s.Exploration.Verdict).ToHashSet(StringComparer.Ordinal);
-            if (verdicts.Contains("violation")) return "violation";
-            return verdicts.SetEquals(["passed"]) && Skipped is null ? "passed" : "incomplete";
-        }
-    }
+    public string Verdict => Exploration is null ? Worst(Order.Select(s => s.Verdict))
+        : Control != "passed" ? Control : Exploration.Verdict;
 
     public bool Passed => Verdict == "passed";
 
-    private string Where(Finding? finding) => written is null
-        ? $"{(finding is null ? "finding-N.json" : $"finding-{finding.Number}.json")} (call Write())"
-        : finding is null ? written : Path.Combine(written, $"finding-{finding.Number}.json");
+    private static string Worst(IEnumerable<string> verdicts)
+    {
+        var seen = verdicts.ToHashSet(StringComparer.Ordinal);
+        return seen.Contains("violation") ? "violation" : seen.Contains("incomplete") ? "incomplete" : "passed";
+    }
+
+    private string Where(Finding? finding)
+    {
+        if (written is null)
+        {
+            string file = finding is null ? "finding-N.json" : $"finding-{finding.Number}.json";
+            return $"{(Case is null ? file : $"{Case}/{file}")} (call Write())";
+        }
+        return finding is null ? written : Path.Combine(written, $"finding-{finding.Number}.json");
+    }
 
     public string Summary()
     {
-        var e = Stages[0].Exploration;
+        if (Exploration is not { } e)
+        {
+            int n = ordered.Length;
+            List<string> all =
+                [$"Perturb explored {n} case{(n != 1 ? "s" : "")} of {name} ({ordered[0].Search.Exploration!.Variant}): " +
+                    $"{Verdict}."];
+            foreach (var search in Order) all.AddRange(["", search.Summary()]);
+            return string.Join("\n", all);
+        }
+        string subject = Case is null ? name : $"{name}, case {Case}";
         List<string> lines = [];
         if (Control != "passed")
         {
-            lines.Add($"{name} {e.Variant}: the agent did not pass without faults ({Control}), so no fault was explored.");
-            lines.AddRange(FailedControl());
+            lines.Add($"{subject} {e.Variant}: the agent did not pass without faults ({Control}), so no fault was explored.");
+            lines.AddRange(FailedControl(e));
             return string.Join("\n", lines);
         }
         int count = Findings.Count, groups = Groups.Count;
         lines.Add(count > 0
-            ? $"Perturb found {count} finding{(count != 1 ? "s" : "")} in {name} ({e.Variant}), in {groups} " +
+            ? $"Perturb found {count} finding{(count != 1 ? "s" : "")} in {subject} ({e.Variant}), in {groups} " +
                 $"group{(groups != 1 ? "s" : "")}."
-            : $"Perturb found no finding in {name} ({e.Variant}).");
+            : $"Perturb found no finding in {subject} ({e.Variant}).");
         for (int g = 0; g < Groups.Count; g++)
         {
             var group = Groups[g];
@@ -257,30 +272,39 @@ public sealed class Search
         if (groups < count)
             lines.AddRange(["", "Findings that break the same rules after a fault at the same operation are grouped; " +
                 "a group may still have more than one cause."]);
-        lines.Add("");
-        foreach (var stage in Stages)
-        {
-            var s = stage.Exploration;
-            int ran = s.Candidates.Count;
-            string state = s.Complete ? "complete"
-                : "incomplete: the budget or a stop ended it before every candidate ran";
-            lines.Add($"{stage.Title}: {ran} candidate{(ran != 1 ? "s" : "")} of up to {s.Depth} " +
-                $"fault{(s.Depth != 1 ? "s" : "")}; {state}.");
-        }
-        if (Skipped is not null) lines.Add(Skipped);
-        var candidates = Stages.SelectMany(s => s.Exploration.Candidates).ToArray();
-        int incomplete = candidates.Count(c => c.Verdict == "incomplete");
+        int ran = e.Candidates.Count;
+        var alone = e.Boundary?.Alone ?? [];
+        string trying = alone.Count > 0 ? $", trying faults on {string.Join(", ", alone)} only alone" : "";
+        lines.AddRange(["", $"Searched {ran} candidate{(ran != 1 ? "s" : "")} of up to {e.Depth} " +
+            $"fault{(e.Depth != 1 ? "s" : "")}{trying}; {Ended(e)}."]);
+        int incomplete = e.Candidates.Count(c => c.Verdict == "incomplete");
         if (incomplete > 0)
             lines.Add($"{incomplete} candidate{(incomplete != 1 ? "s" : "")} did not finish with evidence (a fault that " +
                 "never fired, a missing measure or an infrastructure error); they are not passes.");
-        if (candidates.Length == 0)
+        if (ran == 0)
             lines.Add("No candidate ran: the control made no call that Perturb could fault.");
-        int varied = Stages.SelectMany(s => s.Exploration.Varied).Select(v => (v.Operation, v.Agent, v.Invocation))
-            .Distinct().Count();
+        int varied = e.Varied.Select(v => (v.Operation, v.Agent, v.Invocation)).Distinct().Count();
         if (varied > 0)
             lines.Add($"{varied} call{(varied != 1 ? "s" : "")} that only some trials made were not explored.");
         if (!goals) lines.Add("No goal was stated, so an agent that does nothing would pass too.");
         return string.Join("\n", lines);
+    }
+
+    // Whether a search ran every candidate, and if not, what ended it with how many discovered candidates still
+    // pending.
+    private static string Ended(Exploration e)
+    {
+        if (e.Complete) return "complete";
+        var b = e.Boundary;
+        foreach (var (pending, cause) in new[]
+        {
+            (b?.Budget ?? 0, "the budget ran out"),
+            (b?.Stopped ?? 0, "the search was stopped"),
+            (b?.Size ?? 0, "explore.json reached its size limit"),
+        })
+            if (pending > 0)
+                return $"incomplete: {cause} with {pending} candidate{(pending != 1 ? "s" : "")} pending";
+        return "incomplete: it ended before every candidate ran";
     }
 
     public void AssertPassed()
@@ -290,76 +314,49 @@ public sealed class Search
 
     // Why the first control that did not pass failed: the rules it broke, its last steps and its exception, which only
     // this text shows.
-    private List<string> FailedControl()
+    private List<string> FailedControl(Exploration e)
     {
-        foreach (var stage in Stages)
+        var row = e.Baseline.FirstOrDefault(r => r.Arm == "control" && r.Outcome != "Passed");
+        if (row is null) return [];
+        List<string> lines = [$"  trial {row.Trial} control: {row.Outcome}"];
+        foreach (var v in Narrative.Violations(row, e.Design, rules))
+            lines.Add($"    broke: {v.Rule} (expected {v.Expected}, actual {v.Actual})");
+        var steps = Narrative.Steps(row, name);
+        if (steps.Count > 0)
         {
-            var e = stage.Exploration;
-            var row = e.Baseline.FirstOrDefault(r => r.Arm == "control" && r.Outcome != "Passed");
-            if (row is null) continue;
-            List<string> lines = [$"  trial {row.Trial} control: {row.Outcome}"];
-            foreach (var v in Narrative.Violations(row, e.Design, rules))
-                lines.Add($"    broke: {v.Rule} (expected {v.Expected}, actual {v.Actual})");
-            var steps = Narrative.Steps(row, name);
-            if (steps.Count > 0)
-            {
-                lines.Add("    Last steps observed:");
-                int first = Math.Max(0, steps.Count - LastSteps);
-                lines.AddRange(steps.Skip(first).Select((s, i) => $"      {first + i + 1}. {s}"));
-            }
-            if (row.Outcome != "Failed" || row.Issues.Contains("unhandled"))
-                lines.Add($"    issues: {string.Join(", ", row.Issues)}");
-            if (row.Error is { } error) lines.Add($"    error: {Narrative.Described(error)}");
-            lines.Add("  Run the prompt without faults to debug it.");
-            return lines;
+            lines.Add("    Last steps observed:");
+            int first = Math.Max(0, steps.Count - LastSteps);
+            lines.AddRange(steps.Skip(first).Select((s, i) => $"      {first + i + 1}. {s}"));
         }
-        return [];
+        if (row.Outcome != "Failed" || row.Issues.Contains("unhandled"))
+            lines.Add($"    issues: {string.Join(", ", row.Issues)}");
+        if (row.Error is { } error) lines.Add($"    error: {Narrative.Described(error)}");
+        lines.Add("  Run the prompt without faults to debug it.");
+        return lines;
     }
 
     /// <summary>
-    /// Write one finding-N.json per finding and, for each stage, explore.json, explore.html and junit.xml in
-    /// <c>stage-N</c>. Finding files and stage folders of an earlier search are removed; a stage folder that holds
-    /// anything else is left alone. Every folder is claimed before anything is written.
+    /// Write the search as <see cref="Reports.WriteExploration"/> writes an exploration: explore.json, explore.html,
+    /// junit.xml and one finding-N.json per finding, in <paramref name="directory"/> for one request, and for cases in
+    /// one folder per case, named after it. Every folder is claimed before anything is written; a folder of cases
+    /// holds no evidence of its own.
     /// </summary>
     public string Write(string directory)
     {
         ArgumentException.ThrowIfNullOrEmpty(directory);
-        foreach (var evidence in new[] { "run.json", "pool.json", "explore.json" })
-            if (File.Exists(Path.Combine(directory, evidence)))
-                throw new ArgumentException($"{directory} holds {evidence}; write the search to another folder.",
-                    nameof(directory));
-        for (int n = 0; n < Stages.Count; n++) Reports.Claim(Path.Combine(directory, $"stage-{n + 1}"), "exploration");
-        // A finding run cannot read is refused before anything is written.
-        var outputs = Findings.Select(f => ($"finding-{f.Number}.json", Reports.Finding(f.Definition, f.Number)))
-            .ToList();
-        for (int n = 0; n < Stages.Count; n++)
-            Reports.WriteExploration(Stages[n].Exploration, Path.Combine(directory, $"stage-{n + 1}"));
-        var stale = Directory.GetFiles(directory, "finding-*.json").Where(p =>
+        if (Exploration is { } e) Reports.WriteExploration(e, directory);
+        else
         {
-            string file = Path.GetFileName(p);
-            return file.Length > 13 && file[8..^5].All(char.IsAsciiDigit) && !outputs.Any(o => o.Item1 == file);
-        }).ToList();
-        Reports.Publish(directory, outputs, stale);
-        foreach (var folder in Directory.GetDirectories(directory, "stage-*"))
-        {
-            string number = Path.GetFileName(folder)[6..];
-            if (number.Length == 0 || number[0] == '0' || !number.All(char.IsAsciiDigit)
-                || (number.Length < 10 && int.Parse(number, CultureInfo.InvariantCulture) <= Stages.Count))
-                continue;
-            var entries = Directory.GetFileSystemEntries(folder);
-            if (entries.Length > 0 && entries.All(e => File.Exists(e) && OwnStageFile(Path.GetFileName(e))))
-            {
-                foreach (var entry in entries) File.Delete(entry);
-                Directory.Delete(folder);
-            }
+            foreach (var evidence in new[] { "run.json", "pool.json", "explore.json" })
+                if (File.Exists(Path.Combine(directory, evidence)))
+                    throw new ArgumentException($"{directory} holds {evidence}; write the cases to another folder.",
+                        nameof(directory));
+            foreach (var (key, _) in ordered) Reports.Claim(Path.Combine(directory, key), "exploration");
+            foreach (var (key, search) in ordered) search.Write(Path.Combine(directory, key));
         }
         written = directory;
         return directory;
     }
-
-    private static bool OwnStageFile(string name) => name is "explore.json" or "explore.html" or "junit.xml"
-        || (name.StartsWith("finding-", StringComparison.Ordinal) && name.EndsWith(".json", StringComparison.Ordinal)
-            && name.Length > 13 && name[8..^5].All(char.IsAsciiDigit));
 }
 
 internal static class Narrative
@@ -401,8 +398,9 @@ internal static class Narrative
         ["truncate"] = "The model's response hit the output limit. Look at how the agent treats an incomplete answer.",
     };
 
-    public static string Fault(Fault fault) =>
-        $"{fault.Kind} on {(fault.Invocation is { } n ? $"{fault.Operation} #{n}" : fault.Operation)}";
+    public static string Fault(Fault fault, string? agent = null) =>
+        $"{fault.Kind} on {(fault.Invocation is { } n ? $"{fault.Operation} #{n}" : fault.Operation)}" +
+        (fault.Agent is { } by && agent is not null && by != agent ? $" by {by}" : "");
 
     // An agent's exception can hold customer data; the harness's own errors are about the test, so they are worth
     // reading. An injected fault has one name in both SDKs.
@@ -466,8 +464,8 @@ internal static class Narrative
     public static string Judged(IEnumerable<Check> checks) => string.Join(" and ", checks.Select(c => c.Kind switch
     {
         "evaluator" => "a goal",
-        "min" => $"at least {c.Limit}",
-        "max" => $"at most {c.Limit}",
+        "min" => $"at least {c.Limit}{(c.Arm == "control" ? " in every control" : "")}",
+        "max" => $"at most {c.Limit}{(c.Arm == "control" ? " in every control" : "")}",
         _ => $"a {c.Kind} check",
     }));
 

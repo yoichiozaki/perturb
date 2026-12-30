@@ -48,7 +48,8 @@ can read that finding.
   `capabilities()` builds one environment and agent outside any arm and
   reports the tools, how each was registered, the faults that can reach each
   and the gaps.
-- **A staged search.** `explore(prompt, budget, depth)` runs two core
+- **A staged search** (replaced by one search per request or case,
+  [ADR 0056](0056-harness-cases.md)). `explore(prompt, budget, depth)` ran two core
   explorations. The first tries every fault alone, at depth 1, at every
   operation, including the kinds a seam such as the model adds. The second
   spends the budget that is left on tool faults combined up to `depth`, while
@@ -58,8 +59,8 @@ can read that finding.
   form one group. The summary says a group may still have more than one cause.
 - **Wiring.** The core `Wiring` offers tools, declares seams and tells an
   adapter whether an operation is faulted in this arm; it is not faulted while
-  the harness discovers the agent or in a stage that leaves a seam out, and
-  the adapter then passes the dependency through. Adapters wrap the model and
+  the harness discovers the agent (or, before ADR 0056, in a stage that left a
+  seam out), and the adapter then passes the dependency through. Adapters wrap the model and
   the tools:
   - Python: `wire_model(wiring, transport)` in `perturb.adapters.transport`
     and `wire_tools(wiring, functions)` in `perturb.adapters.tools`. Python

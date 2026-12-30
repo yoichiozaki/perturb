@@ -27,15 +27,20 @@ Fixture = Callable[[str, Mapping[str, Any]], object]
 Tool = Callable[..., Awaitable[Any]]
 
 
-def wire_tools(wiring: Wiring[Any], functions: Iterable[Tool]) -> list[Tool]:
+def wire_tools(
+    wiring: Wiring[Any], functions: Iterable[Tool], *, agent: str | None = None
+) -> list[Tool]:
     """Offer plain async tool functions to a harness arm and return them wired
     through it with :func:`instrument`, with their names, signatures and
     docstrings, for frameworks that build tools from functions. The arm's commit
-    probes and stale fixtures apply. While the harness discovers the agent, the
-    tools are the functions themselves."""
+    probes and stale fixtures apply. ``agent`` names the agent of a multi-agent
+    system that calls these tools, when it is not the harness's agent; the
+    capabilities show it and each call records it. While the harness discovers
+    the agent, the tools are the functions themselves."""
     functions = list(functions)
     wiring.offer(
-        Offered(getattr(f, "__name__", ""), inspect.getdoc(f) or "") for f in functions
+        Offered(getattr(f, "__name__", ""), inspect.getdoc(f) or "", agent=agent)
+        for f in functions
     )
     if wiring.discovering:
         return functions
@@ -44,7 +49,7 @@ def wire_tools(wiring: Wiring[Any], functions: Iterable[Tool]) -> list[Tool]:
         functions,
         commits=wiring.probes(),
         fixtures=wiring.fixtures(),
-        agent=wiring.agent,
+        agent=wiring.agent if agent is None else agent,
     )
 
 

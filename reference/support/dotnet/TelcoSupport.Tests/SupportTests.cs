@@ -1,5 +1,6 @@
 using System.ClientModel;
 using System.ClientModel.Primitives;
+using System.Collections.Concurrent;
 using Microsoft.Agents.AI;
 using Microsoft.Extensions.AI;
 using OpenAI;
@@ -80,6 +81,15 @@ public sealed class SupportTests(ITestOutputHelper output)
         return harness;
     }
 
+    // Where the searches are also written, for the command lines to verify and compare (conformance/adapters.py).
+    private static readonly string? Out = System.Environment.GetEnvironmentVariable("PERTURB_REFERENCE_OUT");
+
+    private static readonly ConcurrentDictionary<Policy, Lazy<Task<Search>>> Searches = new();
+
+    // Each policy's search, run once for every test that reads it.
+    private static Task<Search> Searched(Policy policy) => Searches.GetOrAdd(policy, p => new(() =>
+        Support(p).ExploreAsync(SupportModel.Request, variant: p.ToString().ToLowerInvariant()))).Value;
+
     private static string Folder()
     {
         var folder = Path.Combine(Path.GetTempPath(), "telco-support-" + Guid.NewGuid().ToString("N"));
@@ -130,7 +140,8 @@ public sealed class SupportTests(ITestOutputHelper output)
     {
         var expected = Expected[policy];
         string variant = policy.ToString().ToLowerInvariant();
-        var found = await Support(policy).ExploreAsync(SupportModel.Request, variant: variant);
+        var found = await Searched(policy);
+        if (Out is not null) found.Write(Path.Combine(Out, "dotnet", variant));
         string folder = Folder();
         try
         {
@@ -148,6 +159,37 @@ public sealed class SupportTests(ITestOutputHelper output)
             string summary = found.Summary().Replace(folder + Path.DirectorySeparatorChar, "", StringComparison.Ordinal);
             Assert.Equal(File.ReadAllText(Path.Combine(AppContext.BaseDirectory, "expected", $"{variant}.txt")),
                 summary + "\n");
+        }
+        finally
+        {
+            Directory.Delete(folder, recursive: true);
+        }
+    }
+
+    [Fact]
+    public async Task APolicyChangeIsJudgedByCompareSearch()
+    {
+        // One definition across the policies: the guarded agent fixes the naive agent's findings and leaves three that
+        // the naive search skipped as supersets of its own; going back is a regression (#72).
+        string folder = Folder();
+        try
+        {
+            var read = new Dictionary<Policy, Exploration>();
+            foreach (var policy in new[] { Policy.Naive, Policy.Guarded, Policy.Enforced })
+            {
+                string path = Path.Combine(folder, policy.ToString().ToLowerInvariant());
+                (await Searched(policy)).Write(path);
+                read[policy] = Exploration.Parse(File.ReadAllBytes(Path.Combine(path, "explore.json")));
+            }
+            var fixedOnes = SearchComparison.Compute(read[Policy.Naive], read[Policy.Guarded]);
+            Assert.Equal("passed", fixedOnes.Verdict);
+            Assert.Equal((17, 3, 0), (fixedOnes.Fixed.Count, fixedOnes.Masked.Count, fixedOnes.New.Count));
+            var back = SearchComparison.Compute(read[Policy.Guarded], read[Policy.Naive]);
+            Assert.Equal("violation", back.Verdict);
+            Assert.Equal((17, 3), (back.New.Count, back.Unresolved.Count));
+            var same = SearchComparison.Compute(read[Policy.Enforced], read[Policy.Enforced]);
+            Assert.Equal("passed", same.Verdict);
+            Assert.Empty(same.New.Concat(same.Masked).Concat(same.Fixed).Concat(same.Unresolved));
         }
         finally
         {
@@ -226,7 +268,7 @@ public sealed class SupportTests(ITestOutputHelper output)
     [Fact]
     public async Task AFindingIsARegressionTest()
     {
-        var found = await Support(Policy.Naive).ExploreAsync(SupportModel.Request, variant: "naive");
+        var found = await Searched(Policy.Naive);
         string folder = Folder();
         try
         {

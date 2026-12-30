@@ -548,11 +548,6 @@ def check():
             '    "changes.xml",\n    "changes.html",\n',
             '    "changes.xml",\n',
         ),
-        (
-            "harness.py",
-            r'r"explore\.json|explore\.html|junit\.xml|finding-[0-9]+\.json",',
-            r'r"explore\.json|explore\.html|finding-[0-9]+\.json",',
-        ),
         # A record states which calls were in a gather, and a reader rebuilds
         # every frontier from all of its arms: the definition's controls and an
         # extended candidate's later trials, with their gathers and commits.
@@ -814,23 +809,82 @@ def check():
             "wait = min(2 * wait, 60000) if fixed else wait",
             "wait = min(wait, 60000) if fixed else wait",
         ),
-        # The harness (ADR 0037): a stage that leaves a seam out passes it
-        # through, every arm builds its own agent, a fault set is reported once,
-        # escaped faults are grouped apart, the stages share the budget and a
-        # goal judges only controls.
+        # The harness (ADR 0037, #72): an adapter wraps a seam only in an arm,
+        # every arm builds its own agent, escaped faults are grouped apart, a
+        # goal judges only controls, a search tries the seams only alone and
+        # labels every record with the manifest, a tool of another agent is
+        # faulted and shown by that agent, and a budget that runs out names
+        # what is pending.
         (
             "harness.py",
-            "self._faulted is None or operation in self._faulted",
-            "True",
+            "        return self._session is not None\n",
+            "        return True\n",
         ),
         ("harness.py", "if any(r() is value for r in seen):", "if False:"),
-        ("harness.py", "if key in reported:", "if False:"),
         (
             "harness.py",
             "(rules, f.faults[-1].operation, f.unhandled)",
             "(rules, f.faults[-1].operation, False)",
         ),
-        ("harness.py", "left = budget - len(breadth.candidates)", "left = budget"),
+        ("harness.py", 'arm = "control" if self.goal else None', "arm = None"),
+        ("harness.py", "alone=sorted(capabilities.seams),", "alone=(),"),
+        (
+            "harness.py",
+            "                manifest=self.manifest,\n                alone=",
+            "                alone=",
+        ),
+        (
+            "harness.py",
+            "            interventions=self._interventions,\n"
+            "            manifest=self.manifest,\n",
+            "            interventions=self._interventions,\n",
+        ),
+        (
+            "harness.py",
+            "if tool.agent is not None and not _LABEL.fullmatch(tool.agent):",
+            "if False:",
+        ),
+        (
+            "adapters/tools.py",
+            "agent=wiring.agent if agent is None else agent,",
+            "agent=wiring.agent,",
+        ),
+        (
+            "adapters/tools.py",
+            'inspect.getdoc(f) or "", agent=agent)',
+            'inspect.getdoc(f) or "")',
+        ),
+        (
+            "harness.py",
+            'lines.append(f"{row}  by {c.tool.agent}" if c.tool.agent else row)',
+            "lines.append(row)",
+        ),
+        (
+            "harness.py",
+            "if fault.agent is not None and agent is not None and fault.agent != agent",
+            "if False",
+        ),
+        (
+            "harness.py",
+            "trying = f\", trying faults on {', '.join(alone)} only alone\" if alone "
+            'else ""',
+            'trying = ""',
+        ),
+        (
+            "harness.py",
+            "        if pending:\n            return (",
+            "        if False:\n            return (",
+        ),
+        (
+            "harness.py",
+            'subject = f"{check.metric} as " if check.metric else ""',
+            'subject = ""',
+        ),
+        (
+            "harness.py",
+            'where = " in every control" if check.arm == "control" else ""',
+            'where = ""',
+        ),
         (
             "harness.py",
             "        if observation.treatment:\n            return True\n",
@@ -1224,22 +1278,39 @@ def check():
             "        obsolete += [\n",
             "        obsolete = obsolete or [\n",
         ),
+        # Cases (#72): each case is its own search written to its own folder,
+        # every folder is claimed first, a folder of cases holds no evidence
+        # of its own, two names that would share a folder are refused, and the
+        # cases' verdict and findings are theirs.
+        ("harness.py", "search.write(path / name)", "search.write(path)"),
         (
             "harness.py",
-            "            (v.operation, v.agent, v.invocation)\n            for s in self.stages",
-            "            v\n            for s in self.stages",
-        ),
-        (
-            "harness.py",
-            "            if files and all(",
-            "            if files and any(",
-        ),
-        ("harness.py", "                folder.rmdir()\n", ""),
-        (
-            "harness.py",
-            "        for n in range(1, len(self.stages) + 1):\n"
-            '            claim(path / f"stage-{n}", "exploration")\n',
+            "            for name in self.cases:\n"
+            '                claim(path / name, "exploration")\n',
             "",
+        ),
+        ("harness.py", '("run.json", "pool.json", "explore.json")', "()"),
+        ("harness.py", "n.lower() == name.lower()", "n == name"),
+        (
+            "harness.py",
+            'if name.endswith(".") or _DEVICE.fullmatch(name):',
+            'if name.endswith("."):',
+        ),
+        (
+            "harness.py",
+            "self.findings = tuple(f for s in self.cases.values() for f in s.findings)",
+            "self.findings = ()",
+        ),
+        ("harness.py", 'name = f"{self.case}/{name}"', 'name = f"{name}"'),
+        (
+            "harness.py",
+            "        if verdict in seen:",
+            "        if verdict in seen and False:",
+        ),
+        (
+            "harness.py",
+            "varied = {(v.operation, v.agent, v.invocation) for v in e.varied}",
+            "varied = list(e.varied)",
         ),
         (
             "adapters/pytest_plugin.py",
@@ -2788,11 +2859,6 @@ def check_dotnet():
             '"changes.xml"];',
         ),
         (
-            "HarnessReports.cs",
-            'name is "explore.json" or "explore.html" or "junit.xml"',
-            'name is "explore.json" or "explore.html"',
-        ),
-        (
             "Exploration.cs",
             "if (manifest is { Count: > 0 } && experiment.ApiVersion != Experiment.V3)",
             "if (manifest is { Count: > 0 } && experiment.ApiVersion.Length < 0)",
@@ -3417,11 +3483,11 @@ def check_dotnet():
             "if (url.Any(c => c <= ' ' || c == '\\x7f') || ",
             "if (",
         ),
-        # The harness (ADR 0037), as in Python.
+        # The harness (ADR 0037, #72), as in Python.
         (
             "Harness.cs",
-            "trial is not null && (faulted is null || faulted.Contains(operation))",
-            "trial is not null && (faulted is null || faulted.Count >= 0)",
+            "public bool Faulted(string operation) => trial is not null;",
+            "public bool Faulted(string operation) => true;",
         ),
         (
             "Harness.cs",
@@ -3430,18 +3496,69 @@ def check_dotnet():
         ),
         (
             "HarnessReports.cs",
-            "if (!reported.Add(Key(candidate.Faults))) continue;",
-            "reported.Add(Key(candidate.Faults));",
-        ),
-        (
-            "HarnessReports.cs",
             "f.Faults[^1].Operation,\n                f.Unhandled);",
             "f.Faults[^1].Operation,\n                false);",
         ),
+        ("Harness.cs", 'string? arm = Goal ? "control" : null;', "string? arm = null;"),
         (
             "Harness.cs",
-            "int left = budget - breadth.Candidates.Count;",
-            "int left = budget;",
+            "string[] alone = [.. found.Seams.Order(StringComparer.Ordinal)];",
+            "string[] alone = [];",
+        ),
+        (
+            "Harness.cs",
+            "cancellationToken, manifest, alone)",
+            "cancellationToken, null, alone)",
+        ),
+        (
+            "Harness.cs",
+            "cancellationToken, manifest).ConfigureAwait(false);\n"
+            "        return new HarnessResult(Name, rules, run, plan);\n    }\n\n    /// <summary>\n"
+            "    /// Run a finding again",
+            "cancellationToken, null).ConfigureAwait(false);\n"
+            "        return new HarnessResult(Name, rules, run, plan);\n    }\n\n    /// <summary>\n"
+            "    /// Run a finding again",
+        ),
+        (
+            "Harness.cs",
+            "if (tool.Agent is not null && !LabelPattern.IsMatch(tool.Agent))",
+            "if (tool.Agent is not null && tool.Agent.Length < 0)",
+        ),
+        ("Harness.cs", "string caller = agent ?? Agent;", "string caller = Agent;"),
+        (
+            "Harness.cs",
+            "Offer([new Tool(name, description) { Agent = agent }]);",
+            "Offer([new Tool(name, description)]);",
+        ),
+        (
+            "Harness.cs",
+            'lines.Add(c.Tool.Agent is { } by ? $"{row}  by {by}" : row);',
+            "lines.Add(row);",
+        ),
+        (
+            "HarnessReports.cs",
+            'by != agent ? $" by {by}" : "");',
+            'by != agent ? "" : "");',
+        ),
+        (
+            "HarnessReports.cs",
+            'string trying = alone.Count > 0 ? $", trying faults on {string.Join(", ", alone)} only alone" : "";',
+            'string trying = "";',
+        ),
+        (
+            "HarnessReports.cs",
+            "            if (pending > 0)\n",
+            "            if (pending < 0)\n",
+        ),
+        (
+            "Harness.cs",
+            'string judged = check.Metric is { } metric ? $"{metric} as " : "";',
+            'string judged = "";',
+        ),
+        (
+            "HarnessReports.cs",
+            '"min" => $"at least {c.Limit}{(c.Arm == "control" ? " in every control" : "")}",',
+            '"min" => $"at least {c.Limit}",',
         ),
         (
             "Harness.cs",
@@ -3497,8 +3614,8 @@ def check_dotnet():
         ),
         (
             "HarnessReports.cs",
-            "lines.AddRange(FailedControl());",
-            "lines.AddRange(FailedControl().Take(0));",
+            "lines.AddRange(FailedControl(e));",
+            "lines.AddRange(FailedControl(e).Take(0));",
         ),
         (
             "HarnessReports.cs",
@@ -3828,16 +3945,46 @@ def check_dotnet():
             ".Select(v => (v.Operation, v.Agent, v.Invocation))",
             "",
         ),
+        # Cases (#72), as in Python.
         (
             "HarnessReports.cs",
-            "entries.All(e => File.Exists(e) && OwnStageFile(",
-            "entries.Any(e => File.Exists(e) && OwnStageFile(",
+            "search.Write(Path.Combine(directory, key));",
+            "search.Write(directory);",
         ),
-        ("HarnessReports.cs", "                Directory.Delete(folder);\n", ""),
         (
             "HarnessReports.cs",
-            'for (int n = 0; n < Stages.Count; n++) Reports.Claim(Path.Combine(directory, $"stage-{n + 1}"), "exploration");\n',
+            '            foreach (var (key, _) in ordered) Reports.Claim(Path.Combine(directory, key), "exploration");\n',
             "",
+        ),
+        (
+            "HarnessReports.cs",
+            'new[] { "run.json", "pool.json", "explore.json" }',
+            "Array.Empty<string>()",
+        ),
+        (
+            "Harness.cs",
+            "string.Equals(n, name, StringComparison.OrdinalIgnoreCase)",
+            "string.Equals(n, name, StringComparison.Ordinal)",
+        ),
+        (
+            "Harness.cs",
+            "if (name.EndsWith('.') || Device.IsMatch(name))",
+            "if (name.EndsWith('.'))",
+        ),
+        (
+            "HarnessReports.cs",
+            "Findings = [.. Order.SelectMany(s => s.Findings)];",
+            "Findings = [];",
+        ),
+        (
+            "HarnessReports.cs",
+            '{(Case is null ? file : $"{Case}/{file}")}',
+            "{file}",
+        ),
+        (
+            "HarnessReports.cs",
+            'seen.Contains("violation") ? "violation"',
+            'seen.Contains("never") ? "violation"',
         ),
         # One command-line grammar and the same bytes in the three command
         # lines (#58, ADR 0046).

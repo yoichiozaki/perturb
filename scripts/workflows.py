@@ -30,12 +30,12 @@ MATRIX = "${{ fromJSON(needs.changes.outputs.matrix) }}"
 HOSTS = {"os": "${{ fromJSON(needs.changes.outputs.hosts) }}"}
 # The jobs that end with checks: checks, and the group that runs it last.
 CHECKSUMS = "endsWith(matrix.job, 'checks')"
-# The jobs that build the TypeScript engine: checks tests it, compare runs its
-# command line beside the other two and the TypeScript mutation shards build a
-# copy for each control.
+# The jobs that build the TypeScript engine: checks tests it, compare and
+# adapter-tests run its command line beside the other two and the TypeScript
+# mutation shards build a copy for each control.
 NODE = (
     "endsWith(matrix.job, 'checks') || contains(matrix.job, 'compare') "
-    "|| contains(matrix.job, 'typescript')"
+    "|| contains(matrix.job, 'typescript') || matrix.job == 'adapter-tests'"
 )
 GATHER = scope.GATHER
 # A Python minor as the package's classifiers name it, and as CI must quote it.
@@ -231,13 +231,18 @@ def required(jobs):
 
 def node(steps):
     """Why the qualify job's Node.js setup does not match the jobs that build the
-    TypeScript engine, or None. Only the jobs whose names end with checks or
-    contain compare or typescript run its gates, and each must get the pinned
-    Node.js rather than the runner's own."""
+    TypeScript engine, or None. Only adapter-tests and the jobs whose names end
+    with checks or contain compare or typescript run its gates, and each must
+    get the pinned Node.js rather than the runner's own."""
     names = [*JOBS, *(g for g in GROUPS if g not in JOBS)]
     typed = {j for j in names if any(g in TYPESCRIPT for g in gates(j))}
     named = {
-        j for j in names if j.endswith("checks") or "compare" in j or "typescript" in j
+        j
+        for j in names
+        if j.endswith("checks")
+        or "compare" in j
+        or "typescript" in j
+        or j == "adapter-tests"
     }
     if typed != named:
         return f"the TypeScript gates run in {sorted(typed)}"

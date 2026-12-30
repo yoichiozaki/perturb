@@ -116,7 +116,8 @@ public sealed class HarnessTests
     {
         var found = await Build(api).ExploreAsync("Move c-1 to max");
         Assert.Equal("violation", found.Verdict);
-        Assert.Equal(["Every fault, alone", "Tool faults, combined"], found.Stages.Select(s => s.Title));
+        var e = found.Exploration!;
+        Assert.Equal(["model"], e.Boundary!.Alone);
         var groups = found.Groups.ToDictionary(g => g.Title);
         var group = groups[$"{Once}, after a fault on change_plan"];
         Assert.Equal("response_loss on change_plan #1", group.Findings[0].Trigger);
@@ -125,14 +126,14 @@ public sealed class HarnessTests
         // answer.
         var crash = groups["The request gets an answer, after a fault on model"].Findings[0];
         Assert.StartsWith("the request handler raised ", crash.Violations[0].Actual, StringComparison.Ordinal);
-        // The model's own faults run alone; when tool faults are combined the model passes through unobserved.
-        var (first, second) = (found.Stages[0].Exploration, found.Stages[1].Exploration);
-        Assert.Contains("malformed_arguments", first.Candidates.SelectMany(c => c.Faults).Select(f => f.Kind));
-        Assert.DoesNotContain(second.Candidates.SelectMany(c => c.Evidence).SelectMany(r => r.Events),
-            e => e.Name == "model");
-        Assert.Contains(second.Candidates, c => c.Faults.Count == 2);
-        Assert.True(second.Complete);
-        Assert.DoesNotContain(second.Candidates, c => c.Verdict == "incomplete");
+        // The model's own faults run alone; only the tools' faults are combined.
+        Assert.Contains("malformed_arguments", e.Candidates.SelectMany(c => c.Faults).Select(f => f.Kind));
+        var combined = e.Candidates.Where(c => c.Faults.Count == 2).ToArray();
+        Assert.NotEmpty(combined);
+        Assert.DoesNotContain(combined.SelectMany(c => c.Faults), f => f.Operation == "model");
+        Assert.True(e.Boundary.Combined > 0);
+        Assert.True(e.Complete);
+        Assert.DoesNotContain(combined, c => c.Verdict == "incomplete");
     }
 
     [Fact]

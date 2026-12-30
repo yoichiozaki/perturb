@@ -39,7 +39,9 @@ byte alike ([#72](https://github.com/yoichiozaki/perturb/issues/72)).
   findings, lost calls, reasons, registrations and manifest entries.
 - A writer of another output removes `changes.html` from a reused folder, as it
   removes `changes.json` and `changes.xml`. The harness's stage folders hold
-  `junit.xml` too, so its cleanup of stale stage folders accepts it.
+  `junit.xml` too, so its cleanup of stale stage folders accepts it. (Since
+  [ADR 0056](0056-harness-cases.md) the harness writes one search and has no
+  stage folders.)
 
 ## Consequences
 

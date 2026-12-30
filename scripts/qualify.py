@@ -343,7 +343,8 @@ def split(group, shard):
         part = group.removeprefix("adapter-")
         if part == "tests":
             # The proposal tests replay records with the Release CLI, which in a
-            # full run the C# test gate builds.
+            # full run the C# test gate builds, and the reference application's
+            # searches are verified and compared in the three command lines.
             yield ["dotnet", "restore", "dotnet/Perturb.Cli", "--locked-mode"]
             yield [
                 "dotnet",
@@ -353,6 +354,7 @@ def split(group, shard):
                 "Release",
                 "--no-restore",
             ]
+            yield from TYPESCRIPT[:2]
         yield [
             PY,
             "conformance/adapters.py",

@@ -9,6 +9,7 @@ Run from the repository root, in an environment with the agent's packages:
 from __future__ import annotations
 
 import asyncio
+import functools
 import os
 from collections.abc import Callable
 from pathlib import Path
@@ -20,10 +21,11 @@ import pytest
 from agent_framework import Agent
 from agent_framework.openai import OpenAIChatCompletionClient
 from model import REQUEST, careless_model, fallback_model, support_model
-from perturb import Fault, Harness, Wiring
+from perturb import Fault, Harness, Search, Wiring
 from perturb.adapters.agent_framework import attach
 from perturb.adapters.scripted import ScriptedModel, ToolCall, Turn
 from perturb.adapters.transport import wire_model
+from perturb.reporting import compare_searches, read_exploration
 from telco_support import (
     FOLLOW_UP,
     Crm,
@@ -37,6 +39,9 @@ Script = Callable[[Turn], ToolCall | str]
 
 # The summary each policy's exploration prints, in both languages.
 SUMMARIES = Path(__file__).resolve().parents[2] / "expected"
+# Where the searches are also written, for the command lines to verify and
+# compare (conformance/adapters.py).
+OUT = os.environ.get("PERTURB_REFERENCE_OUT")
 
 
 class Environment:
@@ -164,9 +169,17 @@ EXPECTED = {
 }
 
 
+@functools.cache
+def searched(policy: Policy) -> Search:
+    """Each policy's search, run once for every test that reads it."""
+    return asyncio.run(support(policy).explore(REQUEST, variant=policy))
+
+
 @pytest.mark.parametrize("policy", ["naive", "guarded", "enforced"])
 def test_explore(policy: Policy, tmp_path: Path) -> None:
-    found = asyncio.run(support(policy).explore(REQUEST, variant=policy))
+    found = searched(policy)
+    if OUT is not None:
+        found.write(Path(OUT) / "python" / policy)
     found.write(tmp_path)
     print(found.summary())
     assert found.control == "passed"
@@ -184,6 +197,27 @@ def test_explore(policy: Policy, tmp_path: Path) -> None:
     # The C# reference application reports the same, word for word.
     summary = found.summary().replace(f"{tmp_path}{os.sep}", "")
     assert summary + "\n" == (SUMMARIES / f"{policy}.txt").read_text(encoding="utf-8")
+
+
+def test_a_policy_change_is_judged_by_compare_search(tmp_path: Path) -> None:
+    # One definition across the policies: the guarded agent fixes the naive
+    # agent's findings and leaves three that the naive search skipped as
+    # supersets of its own; going back is a regression (#72).
+    for policy in ("naive", "guarded", "enforced"):
+        searched(policy).write(tmp_path / policy)
+    naive, guarded, enforced = (
+        read_exploration(tmp_path / p / "explore.json")
+        for p in ("naive", "guarded", "enforced")
+    )
+    fixed = compare_searches(naive, guarded)
+    assert fixed["verdict"] == "passed"
+    assert (len(fixed["fixed"]), len(fixed["masked"]), len(fixed["new"])) == (17, 3, 0)
+    back = compare_searches(guarded, naive)
+    assert back["verdict"] == "violation"
+    assert (len(back["new"]), len(back["unresolved"])) == (17, 3)
+    same = compare_searches(enforced, enforced)
+    assert same["verdict"] == "passed"
+    assert not any(same[k] for k in ("new", "masked", "fixed", "unresolved"))
 
 
 def test_the_application_holds_its_rules_whatever_the_model_does() -> None:
@@ -265,7 +299,7 @@ def test_a_promised_follow_up_has_a_ticket() -> None:
 
 
 def test_a_finding_is_a_regression_test(tmp_path: Path) -> None:
-    found = asyncio.run(support("naive").explore(REQUEST, variant="naive"))
+    found = searched("naive")
     found.write(tmp_path)
     (finding,) = [
         f for f in found.findings if f.trigger == "response_loss on change_plan #1"
