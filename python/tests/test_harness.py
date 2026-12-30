@@ -796,6 +796,13 @@ def test_a_v1_finding_reproduces_only_as_saved(tmp_path):
     asyncio.run(
         fixed.reproduce(path, "Charge order o-1", historical=True)
     ).assert_passed()
+    # The goal's evaluator judges only the controls: a timeout before dispatch
+    # leaves the order uncharged under the fixed agent, which still passes.
+    document["faults"][0]["kind"] = "timeout"
+    uncharged = _saved(tmp_path, document, "v1-timeout.json")
+    asyncio.run(
+        fixed.reproduce(uncharged, "Charge order o-1", historical=True)
+    ).assert_passed()
 
 
 def test_a_finding_file_is_read_as_a_definition(tmp_path):

@@ -920,6 +920,12 @@ public sealed class HarnessTests
             Assert.Equal("violation", old.Verdict);
             Assert.Equal("perturb.dev/v1", old.Design.ApiVersion);
             (await Build(retries: false).ReproduceAsync(path, "Charge order o-1", historical: true)).AssertPassed();
+            // The goal's evaluator judges only the controls: a timeout before dispatch leaves the order uncharged
+            // under the fixed agent, which still passes.
+            document["faults"]![0]!["kind"] = "timeout";
+            string uncharged = Saved(folder, document, "v1-timeout.json");
+            (await Build(retries: false).ReproduceAsync(uncharged, "Charge order o-1", historical: true))
+                .AssertPassed();
         }
         finally
         {
