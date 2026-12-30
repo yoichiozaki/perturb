@@ -29,23 +29,43 @@ export const LEGACY_BUILT_INS: ReadonlySet<string> = new Set([
 /**
  * outage (v3alpha1 with domains, ADR 0030) takes down a declared domain rather
  * than acting on the calls of one operation. late (v3alpha1, ADR 0064) times a
- * write out and completes its request after the agent moved on.
+ * write out and completes its request after the agent moved on. redeliver
+ * (v3alpha1, ADR 0066) delivers a write twice in a row.
  */
 export const BUILT_INS: ReadonlySet<string> = new Set([
   ...LEGACY_BUILT_INS,
   "defer",
   "outage",
   "late",
+  "redeliver",
 ]);
 
 export type Capability = "read" | "write" | "call";
 /**
  * Where an effect acts on a call. Any number of admit effects run in order
  * before the call is sent; at most one effect acts in each later phase.
+ * replace, late and redeliver are the built-in dispatch effects and
+ * response_loss the only acknowledge effect.
  */
 export type Phase = "admit" | "dispatch" | "response" | "acknowledge";
 /** The phases a custom kind can declare (ADR 0023). */
 export type CustomPhase = "admit" | "dispatch" | "response";
+/**
+ * The order of the phases: a search puts a second effect on a call only in a
+ * later phase than the first (ADR 0066).
+ */
+export const PHASES: readonly Phase[] = ["admit", "dispatch", "response", "acknowledge"];
+
+/**
+ * The phase an effect of `kind` acts in: replace, late and redeliver at
+ * dispatch, response_loss at acknowledge, a custom kind where its host
+ * declared, and every other kind at admit (ADR 0023).
+ */
+export function phaseOfKind(kind: string, declared: ReadonlyMap<string, Phase>): Phase {
+  if (kind === "replace" || kind === "late" || kind === "redeliver") return "dispatch";
+  if (kind === "response_loss") return "acknowledge";
+  return declared.get(kind) ?? "admit";
+}
 /** The most operations a perturb.dev/v3alpha1 record registers (ADR 0052). */
 export const MAX_OPERATIONS = 256;
 /** The most custom kinds a perturb.dev/v3alpha1 record registers (ADR 0052). */
@@ -540,7 +560,7 @@ export class Fault {
     if (!BUILT_INS.has(kind) && !custom.has(kind)) {
       refuse(
         `Unknown fault kind '${kind}': use delay, timeout, fail, replace, ` +
-          "response_loss, defer, outage or late, or register a custom kind (custom " +
+          "response_loss, defer, outage, late or redeliver, or register a custom kind (custom " +
           "when loading, interventions when running)",
       );
     }
@@ -1269,6 +1289,12 @@ export class Experiment {
           "that completes after its call ended",
       );
     }
+    if (version !== V3 && faults.some((f) => f.kind === "redeliver")) {
+      refuse(
+        `A redeliver fault needs apiVersion ${V3}: earlier records cannot ` +
+          "show two commits of one call",
+      );
+    }
     const facts = has(obj, "facts") ? items(obj["facts"], 32).map((d) => Declaration.parse(d)) : [];
     bindFacts(facts, checks);
     const [kind, tolerance, confidence] = sampling(obj);
@@ -1302,10 +1328,13 @@ export class Experiment {
       }
     });
     // Before any host binds operations: replace needs a read, and
-    // response_loss, late and a committed or reconciled check a write.
+    // response_loss, late, redeliver and a committed or reconciled check a
+    // write.
     const replaced = new Set(faults.filter((f) => f.kind === "replace").map((f) => f.operation));
     const conflict = [
-      ...faults.filter((f) => f.kind === "response_loss" || f.kind === "late").map((f) => f.operation),
+      ...faults
+        .filter((f) => f.kind === "response_loss" || f.kind === "late" || f.kind === "redeliver")
+        .map((f) => f.operation),
       ...checks
         .filter((c) => c.kind === "committed" || c.kind === "reconciled")
         .map((c) => c.operation as string),
@@ -1314,7 +1343,7 @@ export class Experiment {
       .sort()[0];
     if (conflict !== undefined) {
       refuse(
-        `Operation '${conflict}' cannot be both a read (replace) and a write (response_loss, late, committed or reconciled)`,
+        `Operation '${conflict}' cannot be both a read (replace) and a write (response_loss, late, redeliver, committed or reconciled)`,
       );
     }
     return new Experiment(
@@ -1499,6 +1528,9 @@ export class Experiment {
       if (f.kind === "late" && cap !== "write") {
         refuse(`Fault ${n}: late requires a write with a commit receipt`);
       }
+      if (f.kind === "redeliver" && cap !== "write") {
+        refuse(`Fault ${n}: redeliver requires a write with a commit receipt`);
+      }
       if (f.kind === "replace" && cap !== "read") {
         refuse(`Fault ${n}: replace requires a read boundary returning a label`);
       }
@@ -1538,19 +1570,14 @@ export class Experiment {
 
   /**
    * Refuse two rules that can act in one later phase of one call. Only a custom
-   * kind continues past its phase; replace, late and response_loss end the
-   * call, so a later rule never acts after them.
+   * kind and redeliver continue past their phase; replace, late and
+   * response_loss end the call, so a later rule never acts after them.
    */
   private refusePhases(declared: ReadonlyMap<string, Phase>): void {
-    const phase = (kind: string): Phase =>
-      kind === "replace" || kind === "late"
-        ? "dispatch"
-        : kind === "response_loss"
-          ? "acknowledge"
-          : (declared.get(kind) ?? "admit");
+    const phase = (kind: string): Phase => phaseOfKind(kind, declared);
     this.faults.forEach((a, i) => {
       const shared = phase(a.kind);
-      if (shared === "admit" || BUILT_INS.has(a.kind)) return;
+      if (shared === "admit" || (BUILT_INS.has(a.kind) && a.kind !== "redeliver")) return;
       for (let j = i + 1; j < this.faults.length; j += 1) {
         const b = this.faults[j] as Fault;
         if (

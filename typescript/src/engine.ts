@@ -1916,6 +1916,8 @@ export class Session {
         const deferrals: number[] = [];
         // Whether a cancelled request would leave the call owing an injection (#48).
         let owed = false;
+        // The redeliver injection whose action runs twice (ADR 0066).
+        let again: number | null = null;
         try {
           for (const [position, [idx, f]] of rules.entries()) {
             if (f.kind === "response_loss") continue;
@@ -1923,17 +1925,22 @@ export class Session {
             this.schedule.hits[idx] = (this.schedule.hits[idx] ?? 0) + 1;
             const custom = f.kind !== "defer" && this.interventions.has(f.kind);
             // A custom effect ends the call unless its handler says continue. A
-            // deferral changes nothing until another call goes first, and a
-            // late request until it completes; a custom effect is unknown until
-            // it fails or an adapter reports.
+            // deferral changes nothing until another call goes first, a late
+            // request until it completes and a redelivery until the second
+            // delivery runs; a custom effect is unknown until it fails or an
+            // adapter reports.
             this.emit(
               "inject",
               f.kind,
               agent,
               idx + 1,
               call,
-              f.kind !== "delay" && f.kind !== "defer",
-              f.kind === "defer" || f.kind === "late" ? "ineffective" : custom ? "unknown" : "applied",
+              f.kind !== "delay" && f.kind !== "defer" && f.kind !== "redeliver",
+              f.kind === "defer" || f.kind === "late" || f.kind === "redeliver"
+                ? "ineffective"
+                : custom
+                  ? "unknown"
+                  : "applied",
             );
             const injection = this.events.length - 1;
             if (f.kind === "defer") {
@@ -1955,6 +1962,10 @@ export class Session {
               await this.defer(member, held, deferrals, request);
               request?.throwIfAborted();
               throw this.raise("timeout");
+            } else if (f.kind === "redeliver") {
+              // The action runs twice once the call's other effects have acted
+              // (ADR 0066).
+              again = injection;
             } else if (custom) {
               const handler = this.interventions.get(f.kind) as Intervention;
               const context = new FaultContext(f, this.trial, idx + 1, this.schedule.calls, agent, call);
@@ -2031,6 +2042,8 @@ export class Session {
           }
           // A v1 record cannot say what a failed write did.
           if (result.error !== undefined && this.plan.apiVersion !== V3) throw result.error;
+          // Both deliveries run before either is recorded (ADR 0066).
+          const copy = again !== null ? await this.redeliver(name, action, again, request) : null;
           if (result.committed === null) {
             if (this.plan.apiVersion !== V3) {
               throw this.fail(
@@ -2041,6 +2054,10 @@ export class Session {
           } else if (result.committed) {
             this.emit("commit", name, agent, 0, call);
             facts.committed = true;
+          }
+          if (copy !== null) this.redelivered(name, agent, call, copy, facts);
+          if (facts.committed) {
+            // The reply is lost after the last delivery when one committed.
             const lost = this.schedule.lost(rules);
             if (lost !== null) {
               this.schedule.hits[lost] = (this.schedule.hits[lost] ?? 0) + 1;
@@ -2055,6 +2072,49 @@ export class Session {
         this.running.delete(call);
       }
     });
+  }
+
+  /**
+   * Deliver a write's request a second time, right after the first (ADR
+   * 0066). The redelivery is applied once its action runs. The agent gets the
+   * first result, so the second's exception, or its error, is dropped; its
+   * receipt, if any, is what it did.
+   */
+  private async redeliver(
+    name: string,
+    action: () => Promise<unknown>,
+    injection: number,
+    request: AbortSignal | null,
+  ): Promise<Receipt<unknown> | null> {
+    this.exposed(injection, "applied");
+    let copy: unknown;
+    try {
+      copy = await action();
+    } catch (error) {
+      if (error instanceof ExperimentStopped) throw error;
+      if (request?.aborted === true && error === request.reason) throw error;
+      this.guard();
+      return null;
+    }
+    this.guard();
+    if (!(copy instanceof Receipt) || !(copy.committed === null || typeof copy.committed === "boolean")) {
+      throw this.fail(
+        new TypeError(
+          `The action for write '${name}' must return new Receipt(value, committed), each time it is delivered`,
+        ),
+      );
+    }
+    return copy;
+  }
+
+  /** Record what the second delivery did, after the first. */
+  private redelivered(name: string, agent: string, call: number, copy: Receipt<unknown>, facts: Facts): void {
+    if (copy.committed === null) {
+      this.emit("unknown", name, agent, 0, call);
+    } else if (copy.committed) {
+      this.emit("commit", name, agent, 0, call);
+      facts.committed = true;
+    }
   }
 }
 

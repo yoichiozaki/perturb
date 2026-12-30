@@ -355,6 +355,9 @@ public sealed partial class Experiment
             throw new FormatException(
                 $"A late fault needs apiVersion {V3}: earlier records cannot show a request that completes after its " +
                 "call ended.");
+        if (version != V3 && Faults.Any(f => f.Kind == "redeliver"))
+            throw new FormatException(
+                $"A redeliver fault needs apiVersion {V3}: earlier records cannot show two commits of one call.");
         for (int i = 0; i < Faults.Count; i++)
             if (Faults[i] is { Kind: "late", Ms: not null } && Domains.Count == 0)
                 throw new FormatException(
@@ -365,18 +368,18 @@ public sealed partial class Experiment
         BindFacts(Facts, Checks);
         (Sampling, Tolerance, Confidence) = ReadSampling(root, version);
         Profile = ReadProfile(root, version);
-        // Before any host binds operations: replace needs a read, and response_loss, late and a committed or reconciled
-        // check a write.
+        // Before any host binds operations: replace needs a read, and response_loss, late, redeliver and a committed or
+        // reconciled check a write.
         string? conflict = Faults.Where(f => f.Kind == "replace").Select(f => f.Operation)
             .Intersect(
-                Faults.Where(f => f.Kind is "response_loss" or "late").Select(f => f.Operation)
+                Faults.Where(f => f.Kind is "response_loss" or "late" or "redeliver").Select(f => f.Operation)
                     .Concat(Checks.Where(c => c.Kind is "committed" or "reconciled").Select(c => c.Operation!)),
                 StringComparer.Ordinal)
             .Order(StringComparer.Ordinal).FirstOrDefault();
         if (conflict is not null)
             throw new FormatException(
-                $"Operation '{conflict}' cannot be both a read (replace) and a write (response_loss, late, committed or " +
-                "reconciled).");
+                $"Operation '{conflict}' cannot be both a read (replace) and a write (response_loss, late, redeliver, " +
+                "committed or reconciled).");
     }
 
     // The profile a definition names, and what it fixes: the target, the one fault that delivers the case and the
@@ -537,7 +540,7 @@ public sealed partial class Experiment
             throw new FormatException($"Fault kind '{kind}' needs apiVersion {Version}; {LegacyVersion} has built-in kinds only.");
         if (!IsBuiltIn(kind) && customFaults?.Contains(kind) != true)
             throw new FormatException($"Unknown fault kind '{kind}': use delay, timeout, fail, replace, response_loss, defer, " +
-                "outage or late, or register a handler for a custom kind with the Runner.");
+                "outage, late or redeliver, or register a handler for a custom kind with the Runner.");
         bool late = kind == "late";
         if (late)
         {
@@ -584,7 +587,8 @@ public sealed partial class Experiment
         };
     }
 
-    internal static bool IsBuiltIn(string kind) => IsLegacyBuiltIn(kind) || kind is "defer" or "outage" or "late";
+    internal static bool IsBuiltIn(string kind) =>
+        IsLegacyBuiltIn(kind) || kind is "defer" or "outage" or "late" or "redeliver";
 
     private static bool IsLegacyBuiltIn(string kind) =>
         kind is "delay" or "replace" or "timeout" or "fail" or "response_loss";

@@ -178,7 +178,7 @@ test("the boundary names the operations tried alone and the sets they left out",
   const text = page(alone).boundaryText(alone["boundary"] as Json);
   assert.ok(
     text.endsWith(
-      "Not eligible: 6 placements where the effect cannot act, 0 calls only some trials made, " +
+      "Not eligible: 7 placements where the effect cannot act, 0 calls only some trials made, " +
         "12 sets that would add a fault on stock, tried only by itself, to another.",
     ),
     text,

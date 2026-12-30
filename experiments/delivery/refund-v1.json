@@ -1,0 +1,14 @@
+{
+  "apiVersion": "perturb.dev/v1",
+  "name": "delivery-refund-v1",
+  "target": "delivery",
+  "hypothesis": "A refund message whose key was lost posts one refund; v1 cannot deliver it twice, so a search never meets the duplicate.",
+  "trials": 1,
+  "seed": 82,
+  "faults": [
+    {"kind":"lost_key","operation":"send_refund"}
+  ],
+  "checks": [
+    {"kind":"max","metric":"refunds","limit":1}
+  ]
+}

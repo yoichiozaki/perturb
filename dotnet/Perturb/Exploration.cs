@@ -52,9 +52,15 @@ public sealed record VariedCall(int After, string Operation, string Agent, int I
 /// <c>Ordinal</c> is its number among the arm's calls when every arm made it at the same one, else 0; a failure that
 /// lasts or an outage starts there, so it goes only on a call with an ordinal (#76). <c>Committed</c>,
 /// <c>Concurrent</c> and <c>Offers</c> hold in every one of those arms; they decide which effects can act there.
+/// <see cref="Phase"/> is set on the call that candidate's last fault hit when that effect continued the call in every
+/// arm: the search puts only effects of a later phase there (ADR 0066).
 /// </summary>
 public sealed record SearchedCall(int After, string Operation, string Agent, int Invocation, int Ordinal,
-    OperationKind Capability, bool Committed, bool Concurrent, IReadOnlyList<string> Offers);
+    OperationKind Capability, bool Committed, bool Concurrent, IReadOnlyList<string> Offers)
+{
+    /// <summary>The phase of the effect that call already holds, or null for a call made after the last injection.</summary>
+    public FaultPhase? Phase { get; init; }
+}
 
 /// <summary>
 /// The rows of trials 2 to <c>Trials</c> of candidate <c>After</c>, which passed and was extended. Its treatments, with
@@ -337,6 +343,7 @@ public sealed partial record Exploration(Experiment Design, string Variant, int 
         w.WriteStartArray("offers");
         foreach (var kind in c.Offers) w.WriteStringValue(kind);
         w.WriteEndArray();
+        if (c.Phase is { } phase) w.WriteString("phase", FaultPhases.Name(phase));
         w.WriteEndObject();
     }
 
@@ -444,9 +451,11 @@ public sealed partial class Runner
     // Signals every boundary can raise; the definition's own effects follow them.
     private static readonly string[] Signals = ["fail", "timeout", "response_loss"];
 
-    // Ordinal is the call's number in every arm, or 0 when the arms made it at different ones (#76).
+    // Ordinal is the call's number in every arm, or 0 when the arms made it at different ones (#76). Phase is that of
+    // the continuing effect the candidate's last fault put on this call, which it already holds; only a later phase
+    // goes there (ADR 0066).
     internal sealed record Site(string Operation, string Agent, int Invocation, OperationKind Capability, bool Committed,
-        bool Concurrent, IReadOnlySet<string> Offers, int Ordinal = 0);
+        bool Concurrent, IReadOnlySet<string> Offers, int Ordinal = 0, FaultPhase? Phase = null);
 
     // An arm's row and the facts the engine kept about its calls.
     internal sealed record Arm(Result Row, IReadOnlyDictionary<int, CallFacts> Facts);
@@ -454,10 +463,12 @@ public sealed partial class Runner
     // A fault without its place. A definition's effect keeps its operation and agent: a replace value, for one, is a
     // value of that read's type. A failure that lasts fails up to Limit calls of the site's operation and agent from
     // the site's call on; an outage takes Domain down from there with the Limit, Ms and Until of the definition's
-    // rule (#76). A late effect keeps the Calls of the definition's rule (ADR 0064).
+    // rule (#76). A late effect keeps the Calls of the definition's rule (ADR 0064). Phase is where it acts on a call
+    // (ADR 0023).
     internal sealed record Effect(string Kind, int? Ms = null, string? Value = null, string? Operation = null,
         string? Agent = null, bool Offered = false, bool Lasts = false, string? Domain = null,
-        IReadOnlySet<string>? Members = null, int Limit = 256, string? Until = null, int? Calls = null)
+        IReadOnlySet<string>? Members = null, int Limit = 256, string? Until = null, int? Calls = null,
+        FaultPhase Phase = FaultPhase.Admit)
     {
         // Whether it belongs there: its operation and agent, if it names them, or a member of the domain it takes
         // down.
@@ -471,7 +482,7 @@ public sealed partial class Runner
             {
                 "defer" => site.Concurrent,
                 "replace" => site.Capability == OperationKind.Read,
-                "response_loss" or "late" => site.Capability == OperationKind.Write && site.Committed,
+                "response_loss" or "late" or "redeliver" => site.Capability == OperationKind.Write && site.Committed,
                 _ => true
             };
 
@@ -499,16 +510,20 @@ public sealed partial class Runner
     // rule is placed from each call into its domain on, with its limit, ms and until. A search places neither unless
     // the definition names it: a fault that does not end would fail every goal the checks set, whatever the agent
     // does. A late rule the definition names is placed, like response_loss, at each call of its write that committed
-    // in every arm (ADR 0064).
-    internal static List<Effect> Effects(Experiment experiment, IEnumerable<string> kinds)
+    // in every arm (ADR 0064), and so is a redeliver rule (ADR 0066). Each effect states its phase, from the custom
+    // kinds' phases.
+    internal static List<Effect> Effects(Experiment experiment, IEnumerable<string> kinds,
+        IReadOnlyDictionary<string, FaultPhase>? phases = null)
     {
+        var declared = phases ?? FrozenDictionary<string, FaultPhase>.Empty;
+        FaultPhase Phase(string kind) => FaultPhases.OfKind(kind, declared);
         string[] automatic = [.. Signals, "defer"];
-        List<Effect> effects = [.. automatic.Select(kind => new Effect(kind))];
-        effects.AddRange(kinds.Select(kind => new Effect(kind, Offered: true)));
+        List<Effect> effects = [.. automatic.Select(kind => new Effect(kind, Phase: Phase(kind)))];
+        effects.AddRange(kinds.Select(kind => new Effect(kind, Offered: true, Phase: Phase(kind))));
         foreach (var f in experiment.Faults)
             // An outage takes down a domain, not a call; it is placed below.
             if (f.Kind != "outage" && !(automatic.Contains(f.Kind) && f.Ms is null && f.Value is null))
-                effects.Add(new Effect(f.Kind, f.Ms, f.Value, f.Operation, f.Agent, Calls: f.Calls));
+                effects.Add(new Effect(f.Kind, f.Ms, f.Value, f.Operation, f.Agent, Calls: f.Calls, Phase: Phase(f.Kind)));
         if (experiment.ApiVersion != Experiment.V3) return effects;
         foreach (var f in experiment.Faults)
             if (f.Kind == "outage")
@@ -575,7 +590,9 @@ public sealed partial class Runner
                 foreach (var site in frontier.Sites)
                     foreach (var effect in effects)
                     {
-                        if (!effect.Matches(site)) continue;
+                        // A call that holds a continuing effect takes only an effect of a later phase (ADR 0066); the
+                        // phases are declared in their order.
+                        if (!effect.Matches(site) || (site.Phase is { } held && effect.Phase <= held)) continue;
                         var fault = effect.At(site);
                         Fault[] proposal = [.. frontier.Prefix, fault];
                         if (!effect.Fits(site)) incompatible.Add(Key(proposal));
@@ -696,14 +713,17 @@ public sealed partial class Runner
             : controls.Length == experiment.Trials && controls.All(a => a.Row.Outcome == "Passed") ? "passed"
             : "incomplete";
         string[] kinds = [.. handlers.Keys.Order(StringComparer.Ordinal)];
-        var search = new Search(Effects(experiment, kinds), single);
+        bool v3 = experiment.ApiVersion == Experiment.V3;
+        var stated = v3 ? Registered.Of(target.Operations, handlers) : null;
+        // The phases of the registered kinds, which a v3alpha1 search uses to put a second effect on a call that its
+        // last one continued.
+        var phases = stated?.Kinds;
+        var search = new Search(Effects(experiment, kinds, phases), single);
         var blockers = Blockers(experiment);
         List<Candidate> candidates = [];
         List<VariedCall> varied = [];
         List<SearchedCall> calls = [];
         List<Extension> extended = [];
-        bool v3 = experiment.ApiVersion == Experiment.V3;
-        var stated = v3 ? Registered.Of(target.Operations, handlers) : null;
         var rows = controls.Select(a => a.Row).ToArray().AsReadOnly();
         bool complete = control == "passed";
         // The compact explore.json the search has recorded so far, with its counts at their widest: a v3alpha1 search
@@ -807,11 +827,11 @@ public sealed partial class Runner
 
         (List<Site> Every, SearchedCall[] Found, VariedCall[] Others) Frontier(int after, IReadOnlyList<Arm> arms)
         {
-            var (every, some) = Sites(arms, target.Operations);
+            var (every, some) = Sites(arms, target.Operations, phases, experiment.Timed);
             return (every,
                 [.. every.Select(s => new SearchedCall(after, s.Operation, s.Agent, s.Invocation, s.Ordinal,
                     s.Capability, s.Committed, s.Concurrent,
-                    Array.AsReadOnly(s.Offers.Order(StringComparer.Ordinal).ToArray())))],
+                    Array.AsReadOnly(s.Offers.Order(StringComparer.Ordinal).ToArray())) { Phase = s.Phase })],
                 [.. some.Select(s => new VariedCall(after, s.Site.Operation, s.Site.Agent, s.Site.Invocation, s.Trials))]);
         }
 
@@ -931,9 +951,12 @@ public sealed partial class Runner
     // only some made, with how many. A call is the k-th invocation of its operation by its agent, counted from the
     // start. A write is committed, a call concurrent (made inside a gather with another member) and a kind offered
     // there when that holds in every arm; its ordinal is its number among the arm's calls when that is the same in
-    // every arm (#76).
+    // every arm (#76). With phases, a v3alpha1 search's, the same call comes first when every arm's last injection, the
+    // candidate's last fault at its exact call, continued that call: its phase is set, and only a later phase goes
+    // there (ADR 0066). A delay counts only in a timed arm, where it moves the clock.
     internal static (List<Site> Every, List<(Site Site, int Trials)> Some) Sites(IReadOnlyList<Arm> arms,
-        IReadOnlyDictionary<string, OperationKind> operations)
+        IReadOnlyDictionary<string, OperationKind> operations, IReadOnlyDictionary<string, FaultPhase>? phases = null,
+        bool timed = false)
     {
         List<(string Operation, string Agent, int Invocation)> order = [];
         var made = new Dictionary<(string, string, int), int>();
@@ -942,9 +965,18 @@ public sealed partial class Runner
         var offers = new Dictionary<(string, string, int), HashSet<string>>();
         var ordinals = new Dictionary<(string, string, int), HashSet<int>>();
         var none = new CallFacts(false, FrozenSet<string>.Empty);
+        // The call each arm's last injection continued, with its phase, and what each arm showed there. The fault is
+        // exact, so every arm that continued names one call.
+        List<((string Operation, string Agent, int Invocation) Call, FaultPhase Phase)?> same = [];
+        List<(int Ordinal, CallFacts Facts)> kept = [];
         foreach (var (row, facts) in arms)
         {
-            int last = row.Events.Where(e => e.Kind == "inject").Select(e => e.Seq).DefaultIfEmpty(0).Max();
+            var injection = row.Events.LastOrDefault(e => e.Kind == "inject");
+            int last = injection?.Seq ?? 0;
+            var hit = phases is not null && injection is { Stop: false } && (timed || injection.Name != "delay")
+                ? injection
+                : null;
+            (string, string, int)? held = null;
             var counts = new Dictionary<(string, string), int>();
             int ordinal = 0;
             foreach (var e in row.Events)
@@ -952,6 +984,11 @@ public sealed partial class Runner
                 if (e.Kind != "call") continue;
                 ordinal++;
                 int n = counts[(e.Name, e.Agent)] = counts.GetValueOrDefault((e.Name, e.Agent)) + 1;
+                if (hit is not null && e.Seq == hit.Call)
+                {
+                    held = (e.Name, e.Agent, n);
+                    kept.Add((ordinal, facts.GetValueOrDefault(e.Seq, none)));
+                }
                 if (e.Seq <= last) continue;
                 var key = (e.Name, e.Agent, n);
                 if (made.TryAdd(key, 1)) order.Add(key);
@@ -964,9 +1001,20 @@ public sealed partial class Runner
                 if (ordinals.TryGetValue(key, out var at)) at.Add(ordinal);
                 else ordinals[key] = [ordinal];
             }
+            same.Add(hit is null || held is not { } call ? null : (call, FaultPhases.OfKind(hit.Name, phases!)));
         }
         List<Site> every = [];
         List<(Site, int)> some = [];
+        if (same.Count > 0 && same[0] is { } only && !same.Contains(null))
+        {
+            var places = kept.Select(k => k.Ordinal).ToHashSet();
+            var offered = new HashSet<string>(kept[0].Facts.Offers, StringComparer.Ordinal);
+            foreach (var (_, f) in kept) offered.IntersectWith(f.Offers);
+            // response_loss, the one effect of the last phase, ends its call.
+            every.Add(new Site(only.Call.Operation, only.Call.Agent, only.Call.Invocation, operations[only.Call.Operation],
+                kept.All(k => k.Facts.Committed), kept.All(k => k.Facts.Concurrent), offered,
+                places.Count == 1 ? places.Single() : 0, only.Phase));
+        }
         foreach (var key in order)
         {
             var site = new Site(key.Operation, key.Agent, key.Invocation, operations[key.Operation],

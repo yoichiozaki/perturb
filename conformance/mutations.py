@@ -176,6 +176,8 @@ ORACLE = "|".join(
         "ExperimentCreateTests",
         "AttemptTests",
         "LateTests",
+        "RedeliverTests",
+        "RedeliverConsoleTests",
         "ConcurrentTests",
         "PhaseTests",
         "PortTests",
@@ -343,7 +345,11 @@ def check():
             "if _scope(item) != scope:",
             "if _scope(item)[3:] != scope[3:]:",
         ),
-        ("reporting.py", "or event.call not in eligible", "or False"),
+        (
+            "reporting.py",
+            "or (event.call not in eligible and not redelivery)",
+            "or False",
+        ),
         (
             "engine.py",
             "and (not self.at_commit or self.hits[idx] < f.limit)",
@@ -380,7 +386,7 @@ def check():
         ("model.py", "self._phases(declared)", "None"),
         (
             "model.py",
-            'if shared == "admit" or a.kind in BUILT_INS:',
+            'if shared == "admit" or (a.kind in BUILT_INS and a.kind != "redeliver"):',
             'if shared == "admit":',
         ),
         ("model.py", "and a.after == b.after", ""),
@@ -1545,7 +1551,11 @@ def check():
             "        if self._interrupted:\n            raise self._fail(",
             "        if self._interrupted and self._closed:\n            raise self._fail(",
         ),
-        ("engine.py", "owed = later", "owed = later and False"),
+        (
+            "engine.py",
+            "                    elif f.ms is not None:\n                        owed = later\n",
+            "                    elif f.ms is not None:\n                        owed = later and False\n",
+        ),
         (
             "engine.py",
             "        finally:\n            # A cancelled request ends its call here, as the deferral has held\n",
@@ -1678,12 +1688,14 @@ def check():
             "cli.py",
             "                    budget=args.budget,\n"
             "                    stop=stop,\n"
+            "                    interventions=hosted,\n"
             "                    manifest=manifest,\n"
             "                    alone=args.alone,\n"
             "                ),\n"
             "                args.stop_file,\n",
             "                    budget=args.budget,\n"
             "                    stop=stop,\n"
+            "                    interventions=hosted,\n"
             "                    manifest=manifest,\n"
             "                    alone=args.alone,\n"
             "                ),\n"
@@ -2023,8 +2035,8 @@ def check():
         # hold a record to the same rules.
         (
             "engine.py",
-            '                        if f.kind in ("defer", "late")\n',
-            '                        if f.kind == "defer"\n',
+            '                        if f.kind in ("defer", "late", "redeliver")\n',
+            '                        if f.kind in ("defer", "redeliver")\n',
         ),
         ("engine.py", '        self._exposed(item.injection, "applied")\n', ""),
         (
@@ -2148,8 +2160,8 @@ def check():
         ),
         (
             "exploration.py",
-            '        if self.kind in ("response_loss", "late"):',
-            '        if self.kind == "response_loss":',
+            '        if self.kind in ("response_loss", "late", "redeliver"):',
+            '        if self.kind in ("response_loss", "redeliver"):',
         ),
         (
             "exploration.py",
@@ -2295,6 +2307,189 @@ def check():
             '            if holder not in ("", name) and until > now:',
             '            if holder not in ("", name) and until > now - 5000:',
         ),
+        # Redelivery (#82, ADR 0066): a redeliver rule runs the write's action a
+        # second time after the call's other effects, records both deliveries
+        # in order and the loss after the last; readers allow the second effect
+        # only right after the first and only when the redelivery applied.
+        (
+            "engine.py",
+            "                    if again is not None\n",
+            "                    if False\n",
+        ),
+        (
+            "engine.py",
+            '        elif copy.committed:\n            self._emit("commit", name, agent, call=call)\n',
+            "        elif copy.committed:\n",
+        ),
+        (
+            "engine.py",
+            "            facts.committed = True\n\n    def instrument(",
+            "            pass\n\n    def instrument(",
+        ),
+        ("engine.py", "        if copy.committed is None:\n", "        if False:\n"),
+        (
+            "engine.py",
+            '        self._exposed(injection, "applied")\n        try:\n            copy = await action()\n',
+            "        try:\n            copy = await action()\n",
+        ),
+        (
+            "engine.py",
+            '                        if f.kind in ("defer", "late", "redeliver")\n',
+            '                        if f.kind in ("defer", "late")\n',
+        ),
+        (
+            "engine.py",
+            'f.kind not in ("delay", "defer", "redeliver"),',
+            'f.kind not in ("delay", "defer"),',
+        ),
+        (
+            "engine.py",
+            "        except Exception:\n            self._guard()\n            return None\n",
+            "        except Exception:\n            raise\n",
+        ),
+        (
+            "engine.py",
+            '            raise self._fail(\n                TypeError(\n                    f"The action for write {name!r} must return Receipt(value, "\n                    "committed), each time it is delivered"',
+            '            return None\n            raise self._fail(\n                TypeError(\n                    f"The action for write {name!r} must return Receipt(value, "\n                    "committed), each time it is delivered"',
+        ),
+        (
+            "engine.py",
+            '                if copy is not None:\n                    self._redelivered(name, agent, call, copy, facts)\n                if facts.committed:\n                    # The reply is lost after the last delivery when one\n                    # committed.\n                    lost = self._schedule.lost(rules)\n                    if lost is not None:\n                        self._schedule.hits[lost] += 1\n                        self._emit(\n                            "inject",\n                            "response_loss",\n                            agent,\n                            lost + 1,\n                            call,\n                            True,\n                            "applied",\n                        )\n                        raise self._signal("response_loss")\n',
+            '                if facts.committed:\n                    # The reply is lost after the last delivery when one\n                    # committed.\n                    lost = self._schedule.lost(rules)\n                    if lost is not None:\n                        self._schedule.hits[lost] += 1\n                        self._emit(\n                            "inject",\n                            "response_loss",\n                            agent,\n                            lost + 1,\n                            call,\n                            True,\n                            "applied",\n                        )\n                        raise self._signal("response_loss")\n                if copy is not None:\n                    self._redelivered(name, agent, call, copy, facts)\n',
+        ),
+        (
+            "reporting.py",
+            'redelivery = event.kind in ("commit", "unknown") and event.call == second',
+            "redelivery = False",
+        ),
+        (
+            "reporting.py",
+            'if redelivery and again[event.call] != "applied":',
+            "if False:",
+        ),
+        (
+            "reporting.py",
+            '        redelivery = event.kind in ("commit", "unknown") and event.call == second\n        second = 0\n',
+            '        redelivery = event.kind in ("commit", "unknown") and event.call == second\n',
+        ),
+        (
+            "reporting.py",
+            "            if event.call in again and not redelivery:",
+            "            if event.call in again:",
+        ),
+        (
+            "reporting.py",
+            '                and again.get(source.seq) == "applied"\n',
+            "                and False\n",
+        ),
+        (
+            "reporting.py",
+            '                and fault.kind != "response_loss"\n                and again.get',
+            "                and again.get",
+        ),
+        (
+            "reporting.py",
+            '    "redeliver": ("applied", "ineffective"),',
+            '    "redeliver": ("applied", "ineffective", "unknown"),',
+        ),
+        ("reporting.py", '    "redeliver": False,\n', ""),
+        (
+            "reporting.py",
+            "            and not redelivery\n        ):\n",
+            "        ):\n",
+        ),
+        (
+            "reporting.py",
+            "or (event.call not in eligible and not redelivery)",
+            "or event.call not in eligible",
+        ),
+        (
+            "reporting.py",
+            '_PHASES[_choice(obj["phase"], tuple(_PHASES))] if "phase" in obj else None',
+            "None",
+        ),
+        # Same-site placement (#82, ADR 0066): after a candidate whose last
+        # fault continued its call in every arm, the search offers that call
+        # again, only to effects of a later phase.
+        ("exploration.py", "            and not injections[-1].stop\n", ""),
+        (
+            "exploration.py",
+            '            and (timed or injections[-1].name != "delay")\n',
+            "",
+        ),
+        (
+            "exploration.py",
+            "                        and PHASES.index(e.phase) <= PHASES.index(site.phase)",
+            "                        and PHASES.index(e.phase) < PHASES.index(site.phase)",
+        ),
+        (
+            "exploration.py",
+            "                all(f.committed for _, f in kept),\n",
+            "                True,\n",
+        ),
+        (
+            "exploration.py",
+            '        if self.kind in ("response_loss", "late", "redeliver"):',
+            '        if self.kind in ("response_loss", "late"):',
+        ),
+        (
+            "exploration.py",
+            "    phases = stated.kinds if stated is not None else None\n",
+            "    phases = None\n",
+        ),
+        ("exploration.py", "                    phase=phase(f.kind),\n", ""),
+        (
+            "exploration.py",
+            "    if same and (only := same[0]) is not None and None not in same:\n",
+            "    if same and (only := same[0]) is not None:\n",
+        ),
+        (
+            "model.py",
+            'if obj["apiVersion"] != V3 and any(f.kind == "redeliver" for f in faults):',
+            "if False:",
+        ),
+        # Redeliver binds to one write in v3alpha1, in dispatch; the delivery
+        # target's host registers lost_key with every command.
+        (
+            "model.py",
+            '            if f.kind == "redeliver" and cap != "write":',
+            "            if False:",
+        ),
+        (
+            "model.py",
+            'if shared == "admit" or (a.kind in BUILT_INS and a.kind != "redeliver"):',
+            'if shared == "admit" or a.kind in BUILT_INS:',
+        ),
+        (
+            "model.py",
+            'if kind in ("replace", "late", "redeliver"):',
+            'if kind in ("replace", "late"):',
+        ),
+        (
+            "model.py",
+            '            if f.kind in ("response_loss", "late", "redeliver")\n',
+            '            if f.kind in ("response_loss", "late")\n',
+        ),
+        (
+            "cli.py",
+            "    hosted = kinds(target) if isinstance(target, str) else {}\n",
+            "    hosted = {}\n",
+        ),
+        (
+            "cli.py",
+            "                    stop=stop,\n                    interventions=hosted,\n                    manifest=manifest,\n                ),\n",
+            "                    stop=stop,\n                    manifest=manifest,\n                ),\n",
+        ),
+        (
+            "scenarios.py",
+            "        key = None if attempt in lost else order\n",
+            "        key = order\n",
+        ),
+        (
+            "scenarios.py",
+            "        duplicate = order in orders if fixed else key is not None and key in keys\n",
+            "        duplicate = key is not None and key in keys\n",
+        ),
         *(python for _, python, _ in SHARED),
     ]
     tests = [
@@ -2331,6 +2526,7 @@ def check():
             "reconciled",
             "late",
             "concurrent",
+            "redeliver",
         )
     ]
 
@@ -3620,8 +3816,8 @@ def check_dotnet():
         ),
         (
             "Trial.cs",
-            "else if (receipt.Committed)\n                {\n                    lock (events)",
-            "else if (!receipt.Committed)\n                {\n                    lock (events)",
+            'else if (committed)\n            {\n                Record("commit"',
+            'else if (!committed)\n            {\n                Record("commit"',
         ),
         (
             "Exploration.cs",
@@ -3639,7 +3835,11 @@ def check_dotnet():
             'variant == "fixed" ? Order',
             'variant != "fixed" ? Order',
         ),
-        ("Run.cs", "if (!eligible.Contains(target) ||", "if (false ||"),
+        (
+            "Run.cs",
+            "if ((!eligible.Contains(target) && !redelivery) ||",
+            "if (false ||",
+        ),
         (
             "Trial.cs",
             "(!AtCommit || Applications[i] < experiment.Faults[i].Limit)",
@@ -3692,8 +3892,8 @@ def check_dotnet():
         ),
         (
             "Phases.cs",
-            "if (shared == FaultPhase.Admit || Experiment.IsBuiltIn(faults[i].Kind)) continue;",
-            "if (shared == FaultPhase.Admit) continue;",
+            'if (shared == FaultPhase.Admit || (Experiment.IsBuiltIn(faults[i].Kind) && faults[i].Kind != "redeliver"))',
+            "if (shared == FaultPhase.Admit)",
         ),
         ("Phases.cs", "&& a.After == b.After;", ";"),
         (
@@ -4023,8 +4223,8 @@ def check_dotnet():
         ),
         (
             "ExplorationReader.cs",
-            "c.Offers.ToHashSet(StringComparer.Ordinal), c.Ordinal))]);",
-            "c.Offers.ToHashSet(StringComparer.Ordinal), 0))]);",
+            "c.Offers.ToHashSet(StringComparer.Ordinal), c.Ordinal,\n                    c.Phase))]);",
+            "c.Offers.ToHashSet(StringComparer.Ordinal), 0,\n                    c.Phase))]);",
         ),
         (
             "Exploration.cs",
@@ -5854,8 +6054,8 @@ def check_dotnet():
         # hold a record to the same rules.
         (
             "Trial.cs",
-            '            "defer" or "late" => "ineffective",',
-            '            "defer" => "ineffective",',
+            '            "defer" or "late" or "redeliver" => "ineffective",',
+            '            "defer" or "redeliver" => "ineffective",',
         ),
         ("Trial.cs", '            Exposed(item.Injection, "applied");\n', ""),
         (
@@ -5954,8 +6154,8 @@ def check_dotnet():
         ),
         (
             "Exploration.cs",
-            '"response_loss" or "late" => site.Capability == OperationKind.Write && site.Committed,',
-            '"response_loss" => site.Capability == OperationKind.Write && site.Committed,',
+            '"response_loss" or "late" or "redeliver" => site.Capability == OperationKind.Write && site.Committed,',
+            '"response_loss" or "redeliver" => site.Capability == OperationKind.Write && site.Committed,',
         ),
         (
             "Exploration.cs",
@@ -6067,6 +6267,185 @@ def check_dotnet():
             "if (fenced && token < 0) return",
         ),
         *(dotnet for _, _, dotnet in SHARED),
+        # Redelivery (#82, ADR 0066): a redeliver rule runs the write's action a
+        # second time after the call's other effects, records both deliveries
+        # in order and the loss after the last; readers allow the second effect
+        # only right after the first and only when the redelivery applied.
+        (
+            "Trial.cs",
+            "var copy = again is int redelivery\n",
+            "var copy = again is int redelivery && false\n",
+        ),
+        (
+            "Trial.cs",
+            "if (copy is { } second) Delivered(operation, agent, attempt, second.IsUnknown, second.Committed, call);",
+            "if (copy is { } second && second.IsUnknown) Delivered(operation, agent, attempt, second.IsUnknown, second.Committed, call);\n                    else if (copy is { Committed: true }) call.Committed = true;",
+        ),
+        (
+            "Trial.cs",
+            "second.IsUnknown, second.Committed, call);",
+            "second.IsUnknown, second.Committed, new CallFacts(false, FrozenSet<string>.Empty));",
+        ),
+        (
+            "Trial.cs",
+            "Delivered(operation, agent, attempt, second.IsUnknown, second.Committed",
+            "Delivered(operation, agent, attempt, false, second.Committed",
+        ),
+        (
+            "Trial.cs",
+            '        Exposed(injection, "applied");\n        Receipt<T> copy;\n',
+            "        Receipt<T> copy;\n",
+        ),
+        (
+            "Trial.cs",
+            '            "defer" or "late" or "redeliver" => "ineffective",',
+            '            "defer" or "late" => "ineffective",',
+        ),
+        (
+            "Trial.cs",
+            'kind is not ("delay" or "defer" or "redeliver")',
+            'kind is not ("delay" or "defer")',
+        ),
+        (
+            "Trial.cs",
+            "        catch (Exception)\n        {\n            lock (events) EnsureActive();\n            return null;\n        }\n",
+            "        catch (Exception)\n        {\n            throw;\n        }\n",
+        ),
+        (
+            "Trial.cs",
+            "        lock (events) EnsureActive();\n        if (copy is { IsUnknown: true, Committed: true })\n",
+            "        lock (events) EnsureActive();\n        if (copy is { IsUnknown: true, Committed: true }) return null;\n        if (copy is { IsUnknown: true, Committed: true })\n",
+        ),
+        (
+            "Trial.cs",
+            '                    if (copy is { } second) Delivered(operation, agent, attempt, second.IsUnknown, second.Committed, call);\n                    // The reply is lost after the last delivery when one committed.\n                    if (call.Committed && schedule.Lost(eligible) is int index)\n                    {\n                        Apply(index, agent, attempt);\n                        throw Signal("response_loss");\n                    }\n',
+            '                    // The reply is lost after the last delivery when one committed.\n                    if (call.Committed && schedule.Lost(eligible) is int index)\n                    {\n                        Apply(index, agent, attempt);\n                        throw Signal("response_loss");\n                    }\n                    if (copy is { } second) Delivered(operation, agent, attempt, second.IsUnknown, second.Committed, call);\n',
+        ),
+        (
+            "Run.cs",
+            'bool redelivery = e.Kind is "commit" or "unknown" && e.Call == second;',
+            "bool redelivery = false;",
+        ),
+        (
+            "Run.cs",
+            'if (redelivery && again[target] != "applied")',
+            'if (redelivery && again[target] != "applied" && false)',
+        ),
+        (
+            "Run.cs",
+            "e.Call == second;\n            second = 0;\n",
+            "e.Call == second;\n",
+        ),
+        (
+            "Run.cs",
+            "if (again.ContainsKey(target) && !redelivery) second = target;",
+            "if (again.ContainsKey(target)) second = target;",
+        ),
+        ("Run.cs", '&& again.GetValueOrDefault(source) == "applied")', "&& false)"),
+        (
+            "Run.cs",
+            '&& rule.Kind != "response_loss" && again.GetValueOrDefault(source)',
+            "&& again.GetValueOrDefault(source)",
+        ),
+        (
+            "Run.cs",
+            '["redeliver"] = ["applied", "ineffective"],',
+            '["redeliver"] = ["applied", "ineffective", "unknown"],',
+        ),
+        ("Run.cs", '        ["redeliver"] = false,\n', ""),
+        (
+            "Run.cs",
+            '(e.Kind != "inject" || e.Call != due.Call) && !redelivery)',
+            '(e.Kind != "inject" || e.Call != due.Call))',
+        ),
+        (
+            "Run.cs",
+            "(!eligible.Contains(target) && !redelivery)",
+            "!eligible.Contains(target)",
+        ),
+        (
+            "ExplorationReader.cs",
+            "            Phase = c.Phase switch\n",
+            "            Phase = c.Phase is not null ? null : c.Phase switch\n",
+        ),
+        # Same-site placement (#82, ADR 0066): after a candidate whose last
+        # fault continued its call in every arm, the search offers that call
+        # again, only to effects of a later phase.
+        (
+            "Exploration.cs",
+            "injection is { Stop: false } && (timed",
+            "injection is not null && (timed",
+        ),
+        ("Exploration.cs", ' && (timed || injection.Name != "delay")\n', "\n"),
+        ("Exploration.cs", "effect.Phase <= held", "effect.Phase < held"),
+        ("Exploration.cs", "kept.All(k => k.Facts.Committed)", "true"),
+        (
+            "Exploration.cs",
+            '"response_loss" or "late" or "redeliver" => site.Capability',
+            '"response_loss" or "late" => site.Capability',
+        ),
+        (
+            "Exploration.cs",
+            "var phases = stated?.Kinds;",
+            "var phases = stated is null ? stated?.Kinds : null;",
+        ),
+        (
+            "Exploration.cs",
+            "Calls: f.Calls, Phase: Phase(f.Kind)));",
+            "Calls: f.Calls));",
+        ),
+        (
+            "Exploration.cs",
+            "same[0] is { } only && !same.Contains(null))",
+            "same[0] is { } only)",
+        ),
+        # Redeliver binds to one write in v3alpha1, in dispatch; the delivery
+        # target's host registers lost_key with every command.
+        (
+            "Experiment.cs",
+            'if (version != V3 && Faults.Any(f => f.Kind == "redeliver"))',
+            'if (version != V3 && Faults.Any(f => f.Kind == "redeliver") && false)',
+        ),
+        (
+            "ScenarioRegistry.cs",
+            'if (fault.Kind == "redeliver" && operation != OperationKind.Write)',
+            'if (fault.Kind == "redeliver" && operation != OperationKind.Write && n < 0)',
+        ),
+        (
+            "Phases.cs",
+            '(Experiment.IsBuiltIn(faults[i].Kind) && faults[i].Kind != "redeliver")',
+            "Experiment.IsBuiltIn(faults[i].Kind)",
+        ),
+        (
+            "Phases.cs",
+            '"replace" or "late" or "redeliver" => FaultPhase.Dispatch,',
+            '"replace" or "late" => FaultPhase.Dispatch,',
+        ),
+        (
+            "Experiment.cs",
+            'Faults.Where(f => f.Kind is "response_loss" or "late" or "redeliver")',
+            'Faults.Where(f => f.Kind is "response_loss" or "late")',
+        ),
+        (
+            "../Perturb.Cli/Program.cs",
+            ": ScenarioRegistry.Kinds(target);",
+            ": new Dictionary<string, FaultHandler>();",
+        ),
+        (
+            "../Perturb.Cli/Program.cs",
+            "                var runner = new Runner(ScenarioRegistry.BuiltIns(), hosted,\n                    stop:",
+            "                var runner = new Runner(ScenarioRegistry.BuiltIns(),\n                    stop:",
+        ),
+        (
+            "Additional.cs",
+            "string? key = lost.ContainsKey(attempt) ? null : order;",
+            "string? key = order;",
+        ),
+        (
+            "Additional.cs",
+            "bool duplicate = byOrder ? orders.Contains(order) :",
+            "bool duplicate = byOrder ? key is not null && keys.Contains(key) :",
+        ),
     ]
 
     @contextmanager
@@ -7116,8 +7495,8 @@ TYPESCRIPT = [
     ),
     (
         "exploration.ts",
-        'if (this.kind === "response_loss" || this.kind === "late") {\n      return site.capability === "write" && site.committed;',
-        'if (this.kind === "response_loss" || this.kind === "late") {\n      return site.capability === "write";',
+        'if (this.kind === "response_loss" || this.kind === "late" || this.kind === "redeliver") {\n      return site.capability === "write" && site.committed;',
+        'if (this.kind === "response_loss" || this.kind === "late" || this.kind === "redeliver") {\n      return site.capability === "write";',
     ),
     ("exploration.ts", "    f.ms,\n    f.value,\n", "    f.ms,\n"),
     (
@@ -9634,8 +10013,8 @@ TYPESCRIPT = [
     # the same rules.
     (
         "engine.ts",
-        'f.kind === "defer" || f.kind === "late" ? "ineffective"',
-        'f.kind === "defer" ? "ineffective"',
+        'f.kind === "defer" || f.kind === "late" || f.kind === "redeliver"\n                ? "ineffective"',
+        'f.kind === "defer" || f.kind === "redeliver"\n                ? "ineffective"',
     ),
     ("engine.ts", '    this.exposed(item.injection, "applied");\n', ""),
     (
@@ -9742,8 +10121,8 @@ TYPESCRIPT = [
     ),
     (
         "exploration.ts",
-        'if (this.kind === "response_loss" || this.kind === "late") {',
-        'if (this.kind === "response_loss") {',
+        'if (this.kind === "response_loss" || this.kind === "late" || this.kind === "redeliver") {',
+        'if (this.kind === "response_loss" || this.kind === "redeliver") {',
     ),
     ("exploration.ts", '  if (fault.calls !== null) doc["calls"] = fault.calls;\n', ""),
     (
@@ -9870,6 +10249,173 @@ TYPESCRIPT = [
         "if (fixed && token !== current) return new Receipt(false, false);",
         "if (fixed && token !== current && false) return new Receipt(false, false);",
     ),
+    # A redeliver fault: a second delivery of the write, after the first receipt.
+    (
+        "engine.ts",
+        "const copy = again !== null ? await this.redeliver(",
+        "const copy = again !== null && again < 0 ? await this.redeliver(",
+    ),
+    (
+        "engine.ts",
+        '} else if (copy.committed) {\n      this.emit("commit", name, agent, 0, call);\n',
+        "} else if (copy.committed) {\n",
+    ),
+    (
+        "engine.ts",
+        "      facts.committed = true;\n    }\n  }\n}\n",
+        "      void facts;\n    }\n  }\n}\n",
+    ),
+    ("engine.ts", "    if (copy.committed === null) {\n", "    if (false) {\n"),
+    (
+        "engine.ts",
+        '    this.exposed(injection, "applied");\n    let copy: unknown;\n',
+        '    this.exposed(injection, "ineffective");\n    let copy: unknown;\n',
+    ),
+    (
+        "engine.ts",
+        'f.kind === "defer" || f.kind === "late" || f.kind === "redeliver"\n                ? "ineffective"',
+        'f.kind === "defer" || f.kind === "late"\n                ? "ineffective"',
+    ),
+    (
+        "engine.ts",
+        'f.kind !== "delay" && f.kind !== "defer" && f.kind !== "redeliver",',
+        'f.kind !== "delay" && f.kind !== "defer",',
+    ),
+    (
+        "engine.ts",
+        "      this.guard();\n      return null;\n    }\n",
+        "      throw error;\n    }\n",
+    ),
+    (
+        "engine.ts",
+        "      throw this.fail(\n        new TypeError(\n          `The action for write '${name}' must return new Receipt(value, committed), each time it is delivered`,",
+        "      return null;\n      throw this.fail(\n        new TypeError(\n          `The action for write '${name}' must return new Receipt(value, committed), each time it is delivered`,",
+    ),
+    (
+        "engine.ts",
+        '          if (copy !== null) this.redelivered(name, agent, call, copy, facts);\n          if (facts.committed) {\n            // The reply is lost after the last delivery when one committed.\n            const lost = this.schedule.lost(rules);\n            if (lost !== null) {\n              this.schedule.hits[lost] = (this.schedule.hits[lost] ?? 0) + 1;\n              this.emit("inject", "response_loss", agent, lost + 1, call, true, "applied");\n              throw this.raise("response_loss");\n            }\n          }\n',
+        '          if (facts.committed) {\n            // The reply is lost after the last delivery when one committed.\n            const lost = this.schedule.lost(rules);\n            if (lost !== null) {\n              this.schedule.hits[lost] = (this.schedule.hits[lost] ?? 0) + 1;\n              this.emit("inject", "response_loss", agent, lost + 1, call, true, "applied");\n              throw this.raise("response_loss");\n            }\n          }\n          if (copy !== null) this.redelivered(name, agent, call, copy, facts);\n',
+    ),
+    (
+        "reader.ts",
+        '(event.kind === "commit" || event.kind === "unknown") && event.call === second;',
+        '(event.kind === "commit" || event.kind === "unknown") && event.call === second && false;',
+    ),
+    (
+        "reader.ts",
+        'if (redelivery && again.get(event.call) !== "applied") {',
+        "if (false) {",
+    ),
+    ("reader.ts", "    second = 0;\n    if (owed !== null", "    if (owed !== null"),
+    (
+        "reader.ts",
+        "if (again.has(event.call) && !redelivery) second = event.call;",
+        "if (again.has(event.call)) second = event.call;",
+    ),
+    ("reader.ts", '&& again.get(source.seq) === "applied") {', "&& false) {"),
+    (
+        "reader.ts",
+        'event.stop === true && fault.kind !== "response_loss" && again.get',
+        "event.stop === true && again.get",
+    ),
+    (
+        "reader.ts",
+        '["redeliver", ["applied", "ineffective"]],',
+        '["redeliver", ["applied", "ineffective", "unknown"]],',
+    ),
+    ("reader.ts", '  ["redeliver", false],\n', ""),
+    (
+        "reader.ts",
+        "event.call !== owed[0]) && !redelivery) {",
+        "event.call !== owed[0])) {",
+    ),
+    (
+        "reader.ts",
+        "(!eligible.has(event.call) && !redelivery) ||",
+        "!eligible.has(event.call) ||",
+    ),
+    (
+        "reader.ts",
+        'has(obj, "phase") ? choice(obj["phase"], CALL_PHASES) : null,',
+        'has(obj, "phase") && false ? choice(obj["phase"], CALL_PHASES) : null,',
+    ),
+    (
+        "exploration.ts",
+        "final !== undefined && final.stop !== true && (timed",
+        "final !== undefined && (timed",
+    ),
+    ("exploration.ts", '(timed || final.name !== "delay")', "(timed || true)"),
+    (
+        "exploration.ts",
+        "PHASES.indexOf(e.phase) <= PHASES.indexOf(site.phase)",
+        "PHASES.indexOf(e.phase) < PHASES.indexOf(site.phase)",
+    ),
+    (
+        "exploration.ts",
+        "        shown.every((f) => f?.committed ?? false),\n",
+        "        true,\n",
+    ),
+    (
+        "exploration.ts",
+        'if (this.kind === "response_loss" || this.kind === "late" || this.kind === "redeliver") {',
+        'if (this.kind === "response_loss" || this.kind === "late") {',
+    ),
+    (
+        "exploration.ts",
+        "  const phases = stated !== null ? stated.kinds : null;\n",
+        "  const phases = null;\n",
+    ),
+    (
+        "exploration.ts",
+        "          f.calls,\n          phase(f.kind),\n",
+        "          f.calls,\n",
+    ),
+    (
+        "exploration.ts",
+        "if (only !== undefined && only !== null && !same.includes(null)) {",
+        "if (only !== undefined && only !== null) {",
+    ),
+    (
+        "model.ts",
+        'if (version !== V3 && faults.some((f) => f.kind === "redeliver")) {',
+        "if (false) {",
+    ),
+    ("model.ts", 'if (f.kind === "redeliver" && cap !== "write") {', "if (false) {"),
+    (
+        "model.ts",
+        '(BUILT_INS.has(a.kind) && a.kind !== "redeliver")',
+        "BUILT_INS.has(a.kind)",
+    ),
+    (
+        "model.ts",
+        'if (kind === "replace" || kind === "late" || kind === "redeliver") return "dispatch";',
+        'if (kind === "replace" || kind === "late") return "dispatch";',
+    ),
+    (
+        "model.ts",
+        '.filter((f) => f.kind === "response_loss" || f.kind === "late" || f.kind === "redeliver")',
+        '.filter((f) => f.kind === "response_loss" || f.kind === "late")',
+    ),
+    (
+        "cli.ts",
+        'const hosted = typeof target === "string" ? kinds(target)',
+        'const hosted = typeof target === "string" && target.length < 0 ? kinds(target)',
+    ),
+    (
+        "cli.ts",
+        "            stop,\n            interventions: hosted,\n            manifest,\n          }),\n",
+        "            stop,\n            manifest,\n          }),\n",
+    ),
+    (
+        "targets.ts",
+        "const key = rule === undefined ? order : null;",
+        "const key = order;",
+    ),
+    (
+        "targets.ts",
+        "const duplicate = fixed ? orders.has(order)",
+        "const duplicate = fixed && false ? orders.has(order)",
+    ),
 ]
 
 
@@ -9898,7 +10444,7 @@ def check_typescript():
     # rest, the command-line suite's 8 s of one core above all. A mutation they
     # miss still meets every suite, so the order costs time, never a verdict.
     first = {
-        "cli.ts": ("arguments", "cli", "claims", "reconciled", "late"),
+        "cli.ts": ("arguments", "cli", "claims", "reconciled", "late", "redeliver"),
         "engine.ts": (
             "engine",
             "vectors",
@@ -9909,9 +10455,10 @@ def check_typescript():
             "reconciled",
             "late",
             "concurrent",
+            "redeliver",
         ),
         "envelope.ts": ("envelope", "reconciled"),
-        "exploration.ts": ("explore", "compare-search", "budgets", "late"),
+        "exploration.ts": ("explore", "compare-search", "budgets", "late", "redeliver"),
         "model.ts": (
             "definitions",
             "outage",
@@ -9920,6 +10467,7 @@ def check_typescript():
             "budgets",
             "reconciled",
             "late",
+            "redeliver",
         ),
         "obligations.ts": ("facts", "profiles", "reconciled"),
         "reader.ts": (
@@ -9931,6 +10479,7 @@ def check_typescript():
             "reconciled",
             "late",
             "concurrent",
+            "redeliver",
         ),
         "report.ts": (
             "statistics",
@@ -9946,7 +10495,14 @@ def check_typescript():
         "semantic_proposal.ts": ("profiles",),
         "semantics.ts": ("profiles", "facts"),
         "sim.ts": ("sim",),
-        "targets.ts": ("targets", "budgets", "reconciled", "late", "concurrent"),
+        "targets.ts": (
+            "targets",
+            "budgets",
+            "reconciled",
+            "late",
+            "concurrent",
+            "redeliver",
+        ),
         # The helpers the wire adapters share (ADR 0051).
         "wire.ts": ("mcp", "a2a", "fetch"),
     }

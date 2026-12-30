@@ -402,6 +402,7 @@ public sealed record Run(string ApiVersion, string Name, string Target, string V
         ["defer"] = false,
         ["outage"] = true,
         ["late"] = true,
+        ["redeliver"] = false,
     }.ToFrozenDictionary(StringComparer.Ordinal);
 
     // What each effect may record that it did. A built-in effect that ends the call or waits is applied; a deferral is
@@ -417,6 +418,7 @@ public sealed record Run(string ApiVersion, string Name, string Target, string V
         ["defer"] = ["applied", "ineffective"],
         ["outage"] = ["applied"],
         ["late"] = ["applied", "ineffective"],
+        ["redeliver"] = ["applied", "ineffective"],
     }.ToFrozenDictionary(StringComparer.Ordinal);
     private static readonly string[] Custom = ["applied", "ineffective", "unknown"];
 
@@ -427,7 +429,8 @@ public sealed record Run(string ApiVersion, string Name, string Target, string V
     /// and so can a call that a delay put to sleep in a gather, once the clock reached its wake-up (ADR 0065).
     /// A fact that names a call must be anchored while that call could still run (#78). The request of a call that a
     /// late injection ended completes once, as that call, right before the call that makes it due or when the host
-    /// settles (ADR 0064).
+    /// settles (ADR 0064). A call that a redeliver injection hit records what each of its two deliveries did, the second
+    /// right after the first (ADR 0066).
     /// </summary>
     private static (bool Injected, bool Unfinished) Attempts(Result row, Experiment plan)
     {
@@ -486,6 +489,10 @@ public sealed record Run(string ApiVersion, string Name, string Target, string V
         var windows = new Dictionary<int, (int Start, int Stop)>();
         List<int> group = [], groupHeld = [], groupDue = [];
         int groupTime = 0;
+        // Redeliveries (ADR 0066): the exposure of each call's redeliver injection, and the call whose second delivery
+        // may record what it did next.
+        var again = new Dictionary<int, string?>();
+        int second = 0;
 
         void Leave()
         {
@@ -541,7 +548,9 @@ public sealed record Run(string ApiVersion, string Name, string Target, string V
                     ? row.Arm == "control" || e.Rule < 1 || e.Rule > plan.Faults.Count
                     : e.Rule != 0)
                 throw new FormatException("Invalid injection.");
-            if (owed is { } due && (e.Kind != "inject" || e.Call != due.Call))
+            bool redelivery = e.Kind is "commit" or "unknown" && e.Call == second;
+            second = 0;
+            if (owed is { } due && (e.Kind != "inject" || e.Call != due.Call) && !redelivery)
                 throw new FormatException("A selected response_loss must follow its commit.");
             if (owed != null && timed && e.Time != committedAt)
                 throw new FormatException("A response_loss is recorded at the time of its commit.");
@@ -699,13 +708,17 @@ public sealed record Run(string ApiVersion, string Name, string Target, string V
             {
                 // An unknown effect ends its call where a commit would, but no response_loss follows it.
                 int target = e.Call!.Value;
-                if (!eligible.Contains(target) || calls[target].Event.Name != e.Name || calls[target].Event.Agent != e.Agent
-                    || reads.Contains(e.Name))
+                if ((!eligible.Contains(target) && !redelivery) || calls[target].Event.Name != e.Name
+                    || calls[target].Event.Agent != e.Agent || reads.Contains(e.Name))
                     throw new FormatException("Commit must match an open call.");
+                if (redelivery && again[target] != "applied")
+                    throw new FormatException("A redeliver injection is applied when its second delivery ran.");
                 if (current != target) Leave();
                 End(e);
                 eligible.Remove(target);
                 current = 0;
+                // The second delivery records what it did right after the first.
+                if (again.ContainsKey(target) && !redelivery) second = target;
                 if (e.Kind == "commit" && schedule.Lost(calls[target].Losses) is int lost)
                     (owed, committedAt) = ((target, lost), e.Time);
             }
@@ -734,6 +747,9 @@ public sealed record Run(string ApiVersion, string Name, string Target, string V
                     lates[source] = e.Exposure!;
                 }
                 if (rule.Kind == "outage") queue = new(schedule.Struck(index));
+                if (rule.Kind == "redeliver") again[source] = e.Exposure;
+                else if (e.Stop == true && rule.Kind != "response_loss" && again.GetValueOrDefault(source) == "applied")
+                    throw new FormatException("A redeliver injection is applied when its second delivery ran.");
                 if (timed && rule.Kind == "delay" && calls[source].Event.Gather == true)
                 {
                     // The call sleeps while the other members run, and the clock passes the releases on the way when it

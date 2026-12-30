@@ -2,10 +2,11 @@
 
 import hashlib
 from collections.abc import Awaitable, Callable
+from contextvars import ContextVar
 from functools import partial
-from typing import Any, NamedTuple
+from typing import Any, Literal, NamedTuple
 
-from .engine import Injected, Receipt, Scenario, Session
+from .engine import FaultContext, Injected, Intervention, Receipt, Scenario, Session
 from .evidence import Tape
 from .model import Capability
 from .obligations import Fact
@@ -735,7 +736,69 @@ async def lease(s: Session, *, fixed: bool) -> dict[str, int]:
     return {"refunds": len(refunds)}
 
 
+# The attempts of the arm that runs a delivery, each with the lost_key rule
+# that dropped its key.
+_lost: ContextVar[dict[int, int] | None] = ContextVar("perturb_lost", default=None)
+
+
+async def lose_key(context: FaultContext) -> Literal["continue", "fail"]:
+    """The delivery target's custom kind ``lost_key`` (admit, ADR 0066): the
+    request of this attempt is sent without its idempotency key. The handler
+    notes the attempt and continues; the transport drops the key and reports
+    the effect applied."""
+    lost = _lost.get()
+    if lost is None:
+        raise RuntimeError("lost_key acts only on the delivery target")
+    lost[context.attempt] = context.rule
+    return "continue"
+
+
+async def delivery(s: Session, *, fixed: bool) -> dict[str, int]:
+    """A refund message through a transport that can deliver it twice
+    (ADR 0066).
+
+    The agent sends one refund message, with the order as its idempotency
+    key, and does not retry. The broken consumer deduplicates by key, so a
+    message without one is never a duplicate; the fixed consumer deduplicates
+    by order. The host kind ``lost_key`` drops the key of an attempt, and
+    ``redeliver`` delivers the message a second time: each alone posts one
+    refund, both together post two through the broken consumer."""
+    order = "order-1"
+    lost: dict[int, int] = {}
+    reported: set[int] = set()
+    keys: set[str] = set()
+    orders: set[str] = set()
+    refunds = 0
+
+    async def send() -> Receipt[bool]:
+        nonlocal refunds
+        attempt = s.attempt or 0
+        key = None if attempt in lost else order
+        if attempt in lost and attempt not in reported:
+            reported.add(attempt)
+            s.expose(attempt, lost[attempt], True)
+        duplicate = order in orders if fixed else key is not None and key in keys
+        if duplicate:
+            return Receipt(False, False)
+        orders.add(order)
+        if key is not None:
+            keys.add(key)
+        refunds += 1
+        return Receipt(True, True)
+
+    token = _lost.set(lost)
+    try:
+        posted = await s.write("send_refund", send)
+        s.mark("sent" if posted else "duplicate")
+    except Injected:
+        s.mark("handoff")
+    finally:
+        _lost.reset(token)
+    return {"refunds": refunds}
+
+
 _TARGETS: dict[str, tuple[Workload, dict[str, Capability]]] = {
+    "delivery": (delivery, {"send_refund": "write"}),
     "refund": (refund, {"lookup": "read", "status": "read", "issue_refund": "write"}),
     "late-refund": (late_refund, {"status": "read", "issue_refund": "write"}),
     "lease": (
@@ -795,3 +858,13 @@ def builtin(target: str, variant: str) -> tuple[Scenario, dict[str, Capability]]
         raise ValueError("Use a registered local target and broken or fixed")
     fn, ops = _TARGETS[target]
     return partial(fn, fixed=variant == "fixed"), ops.copy()
+
+
+# The custom kinds a built-in target's host registers.
+_KINDS: dict[str, dict[str, Intervention]] = {"delivery": {"lost_key": lose_key}}
+
+
+def kinds(target: str) -> dict[str, Intervention]:
+    """The custom kinds the host of a built-in target registers, by name: a
+    definition of that target can name them, and a search offers them."""
+    return dict(_KINDS.get(target, {}))

@@ -1,0 +1,826 @@
+{
+  "description": "Same-site placement (perturb.dev/v3alpha1, ADR 0066, #82). After a candidate passes whose last fault's injection continued its call in every arm, at the same call of every arm, the search's frontier for that candidate starts with that call, listed with phase, the fault's phase: admit, then dispatch, response, acknowledge, with each custom kind in its registered phase, and only effects of a later phase are placed there. A delay counts only in a definition on the virtual clock; response_loss, in the last phase, gives no such call. Each search explores its definition, read with the custom kinds its target's host registers (the delivery target registers lost_key, an admit kind whose handler continues and whose transport sends the attempt's request without its key and reports it applied), against the built-in simulation of its target with the variant, depth and budget given, and with faults in place of the definition's when a search names them. A case applies its edits to that search's explore.json as in boundary.json. Without edits the document must be accepted with the verdict, the candidates, the findings (each a list of [kind, operation, invocation]) and, for a v3alpha1 search, the boundary's calls (each [after, operation, agent, invocation, phase or null]) given; every forgery must be refused.",
+  "searches": {
+    "broken": {
+      "definition": "experiments/delivery/refund.json",
+      "variant": "broken",
+      "depth": 2,
+      "budget": 256
+    },
+    "fixed": {
+      "definition": "experiments/delivery/refund.json",
+      "variant": "fixed",
+      "depth": 2,
+      "budget": 256
+    },
+    "shallow": {
+      "definition": "experiments/delivery/refund.json",
+      "variant": "broken",
+      "depth": 1,
+      "budget": 256
+    },
+    "v1": {
+      "definition": "experiments/delivery/refund-v1.json",
+      "variant": "broken",
+      "depth": 2,
+      "budget": 256
+    },
+    "hold": {
+      "definition": "experiments/stock/hold.json",
+      "variant": "fixed",
+      "depth": 2,
+      "budget": 256
+    },
+    "untimed-delay": {
+      "definition": "experiments/delivery/refund.json",
+      "variant": "broken",
+      "depth": 2,
+      "budget": 256,
+      "faults": [
+        {
+          "kind": "delay",
+          "operation": "send_refund",
+          "ms": 5
+        }
+      ]
+    },
+    "timed-delay": {
+      "definition": "experiments/domains/lease-short.json",
+      "variant": "fixed",
+      "depth": 2,
+      "budget": 256
+    }
+  },
+  "cases": [
+    {
+      "name": "both-faults-at-one-call",
+      "search": "broken",
+      "edits": [],
+      "accepted": {
+        "verdict": "violation",
+        "candidates": 8,
+        "findings": [
+          [
+            [
+              "lost_key",
+              "send_refund",
+              1
+            ],
+            [
+              "redeliver",
+              "send_refund",
+              1
+            ]
+          ]
+        ],
+        "calls": [
+          [
+            0,
+            "send_refund",
+            "agent",
+            1,
+            null
+          ],
+          [
+            4,
+            "send_refund",
+            "agent",
+            1,
+            "admit"
+          ],
+          [
+            5,
+            "send_refund",
+            "agent",
+            1,
+            "dispatch"
+          ]
+        ]
+      }
+    },
+    {
+      "name": "fixed-consumer",
+      "search": "fixed",
+      "edits": [],
+      "accepted": {
+        "verdict": "passed",
+        "candidates": 8,
+        "findings": [],
+        "calls": [
+          [
+            0,
+            "send_refund",
+            "agent",
+            1,
+            null
+          ],
+          [
+            4,
+            "send_refund",
+            "agent",
+            1,
+            "admit"
+          ],
+          [
+            5,
+            "send_refund",
+            "agent",
+            1,
+            "dispatch"
+          ]
+        ]
+      }
+    },
+    {
+      "name": "each-fault-alone",
+      "search": "shallow",
+      "edits": [],
+      "accepted": {
+        "verdict": "passed",
+        "candidates": 5,
+        "findings": [],
+        "calls": [
+          [
+            0,
+            "send_refund",
+            "agent",
+            1,
+            null
+          ]
+        ]
+      }
+    },
+    {
+      "name": "v1-never-redelivers",
+      "search": "v1",
+      "edits": [],
+      "accepted": {
+        "verdict": "passed",
+        "candidates": 4,
+        "findings": []
+      }
+    },
+    {
+      "name": "after-a-deferral",
+      "search": "hold",
+      "edits": [],
+      "accepted": {
+        "verdict": "passed",
+        "candidates": 55,
+        "findings": [],
+        "calls": [
+          [
+            0,
+            "stock",
+            "agent",
+            1,
+            null
+          ],
+          [
+            0,
+            "hold",
+            "agent",
+            1,
+            null
+          ],
+          [
+            0,
+            "stock",
+            "agent",
+            2,
+            null
+          ],
+          [
+            1,
+            "stock",
+            "agent",
+            2,
+            null
+          ],
+          [
+            1,
+            "hold",
+            "agent",
+            1,
+            null
+          ],
+          [
+            2,
+            "stock",
+            "agent",
+            2,
+            null
+          ],
+          [
+            2,
+            "hold",
+            "agent",
+            1,
+            null
+          ],
+          [
+            3,
+            "stock",
+            "agent",
+            1,
+            "admit"
+          ],
+          [
+            3,
+            "stock",
+            "agent",
+            2,
+            null
+          ],
+          [
+            3,
+            "hold",
+            "agent",
+            1,
+            null
+          ],
+          [
+            4,
+            "stock",
+            "agent",
+            2,
+            null
+          ],
+          [
+            4,
+            "hold",
+            "agent",
+            2,
+            null
+          ],
+          [
+            5,
+            "stock",
+            "agent",
+            2,
+            null
+          ],
+          [
+            5,
+            "hold",
+            "agent",
+            2,
+            null
+          ],
+          [
+            6,
+            "stock",
+            "agent",
+            2,
+            null
+          ],
+          [
+            7,
+            "hold",
+            "agent",
+            1,
+            "admit"
+          ],
+          [
+            7,
+            "stock",
+            "agent",
+            2,
+            null
+          ],
+          [
+            7,
+            "hold",
+            "agent",
+            2,
+            null
+          ]
+        ]
+      }
+    },
+    {
+      "name": "delay-on-the-clock",
+      "search": "timed-delay",
+      "edits": [],
+      "accepted": {
+        "verdict": "violation",
+        "candidates": 39,
+        "findings": [
+          [
+            [
+              "fail",
+              "acquire",
+              1
+            ]
+          ],
+          [
+            [
+              "timeout",
+              "acquire",
+              1
+            ]
+          ],
+          [
+            [
+              "response_loss",
+              "acquire",
+              1
+            ]
+          ],
+          [
+            [
+              "fail",
+              "status",
+              1
+            ]
+          ],
+          [
+            [
+              "timeout",
+              "status",
+              1
+            ]
+          ],
+          [
+            [
+              "fail",
+              "issue_refund",
+              1
+            ]
+          ],
+          [
+            [
+              "timeout",
+              "issue_refund",
+              1
+            ]
+          ],
+          [
+            [
+              "response_loss",
+              "issue_refund",
+              1
+            ]
+          ],
+          [
+            [
+              "fail",
+              "acquire",
+              1
+            ]
+          ],
+          [
+            [
+              "timeout",
+              "acquire",
+              1
+            ]
+          ],
+          [
+            [
+              "response_loss",
+              "acquire",
+              1
+            ]
+          ],
+          [
+            [
+              "fail",
+              "status",
+              1
+            ]
+          ],
+          [
+            [
+              "timeout",
+              "status",
+              1
+            ]
+          ],
+          [
+            [
+              "defer",
+              "acquire",
+              1
+            ],
+            [
+              "fail",
+              "issue_refund",
+              1
+            ]
+          ],
+          [
+            [
+              "defer",
+              "acquire",
+              1
+            ],
+            [
+              "timeout",
+              "issue_refund",
+              1
+            ]
+          ],
+          [
+            [
+              "defer",
+              "acquire",
+              1
+            ],
+            [
+              "response_loss",
+              "issue_refund",
+              1
+            ]
+          ],
+          [
+            [
+              "defer",
+              "status",
+              1
+            ],
+            [
+              "fail",
+              "issue_refund",
+              1
+            ]
+          ],
+          [
+            [
+              "defer",
+              "status",
+              1
+            ],
+            [
+              "timeout",
+              "issue_refund",
+              1
+            ]
+          ],
+          [
+            [
+              "defer",
+              "status",
+              1
+            ],
+            [
+              "response_loss",
+              "issue_refund",
+              1
+            ]
+          ],
+          [
+            [
+              "defer",
+              "issue_refund",
+              1
+            ],
+            [
+              "fail",
+              "issue_refund",
+              1
+            ]
+          ],
+          [
+            [
+              "defer",
+              "issue_refund",
+              1
+            ],
+            [
+              "timeout",
+              "issue_refund",
+              1
+            ]
+          ],
+          [
+            [
+              "defer",
+              "issue_refund",
+              1
+            ],
+            [
+              "response_loss",
+              "issue_refund",
+              1
+            ]
+          ]
+        ],
+        "calls": [
+          [
+            0,
+            "acquire",
+            "worker-1",
+            1,
+            null
+          ],
+          [
+            0,
+            "status",
+            "worker-1",
+            1,
+            null
+          ],
+          [
+            0,
+            "issue_refund",
+            "worker-1",
+            1,
+            null
+          ],
+          [
+            0,
+            "acquire",
+            "worker-2",
+            1,
+            null
+          ],
+          [
+            0,
+            "status",
+            "worker-2",
+            1,
+            null
+          ],
+          [
+            4,
+            "acquire",
+            "worker-1",
+            1,
+            "admit"
+          ],
+          [
+            4,
+            "acquire",
+            "worker-2",
+            1,
+            null
+          ],
+          [
+            4,
+            "status",
+            "worker-2",
+            1,
+            null
+          ],
+          [
+            4,
+            "issue_refund",
+            "worker-2",
+            1,
+            null
+          ],
+          [
+            7,
+            "status",
+            "worker-1",
+            1,
+            "admit"
+          ],
+          [
+            7,
+            "acquire",
+            "worker-2",
+            1,
+            null
+          ],
+          [
+            7,
+            "status",
+            "worker-2",
+            1,
+            null
+          ],
+          [
+            7,
+            "issue_refund",
+            "worker-2",
+            1,
+            null
+          ],
+          [
+            11,
+            "issue_refund",
+            "worker-1",
+            1,
+            "admit"
+          ],
+          [
+            11,
+            "acquire",
+            "worker-2",
+            1,
+            null
+          ],
+          [
+            11,
+            "status",
+            "worker-2",
+            1,
+            null
+          ],
+          [
+            11,
+            "issue_refund",
+            "worker-2",
+            1,
+            null
+          ],
+          [
+            12,
+            "issue_refund",
+            "worker-1",
+            1,
+            "admit"
+          ],
+          [
+            12,
+            "acquire",
+            "worker-2",
+            1,
+            null
+          ],
+          [
+            12,
+            "status",
+            "worker-2",
+            1,
+            null
+          ]
+        ]
+      }
+    },
+    {
+      "name": "delay-off-the-clock",
+      "search": "untimed-delay",
+      "edits": [],
+      "accepted": {
+        "verdict": "passed",
+        "candidates": 4,
+        "findings": [],
+        "calls": [
+          [
+            0,
+            "send_refund",
+            "agent",
+            1,
+            null
+          ]
+        ]
+      }
+    },
+    {
+      "name": "phase-removed",
+      "search": "broken",
+      "edits": [
+        {
+          "path": [
+            "boundary",
+            "calls",
+            1,
+            "phase"
+          ],
+          "remove": true
+        }
+      ]
+    },
+    {
+      "name": "phase-moved-later",
+      "search": "broken",
+      "edits": [
+        {
+          "path": [
+            "boundary",
+            "calls",
+            1,
+            "phase"
+          ],
+          "value": "dispatch"
+        }
+      ]
+    },
+    {
+      "name": "acknowledge-phase",
+      "search": "broken",
+      "edits": [
+        {
+          "path": [
+            "boundary",
+            "calls",
+            2,
+            "phase"
+          ],
+          "value": "acknowledge"
+        }
+      ]
+    },
+    {
+      "name": "phase-on-a-later-call",
+      "search": "broken",
+      "edits": [
+        {
+          "path": [
+            "boundary",
+            "calls",
+            0,
+            "phase"
+          ],
+          "value": "admit"
+        }
+      ]
+    },
+    {
+      "name": "same-site-call-removed",
+      "search": "broken",
+      "edits": [
+        {
+          "path": [
+            "boundary",
+            "calls",
+            1
+          ],
+          "remove": true
+        }
+      ]
+    },
+    {
+      "name": "kind-registered-in-dispatch",
+      "search": "broken",
+      "edits": [
+        {
+          "path": [
+            "registered",
+            "kinds",
+            "lost_key"
+          ],
+          "value": "dispatch"
+        }
+      ]
+    },
+    {
+      "name": "same-site-after-a-deferral-removed",
+      "search": "hold",
+      "edits": [
+        {
+          "path": [
+            "boundary",
+            "calls",
+            7
+          ],
+          "remove": true
+        }
+      ]
+    },
+    {
+      "name": "same-site-after-a-delay-removed",
+      "search": "timed-delay",
+      "edits": [
+        {
+          "path": [
+            "boundary",
+            "calls",
+            17
+          ],
+          "remove": true
+        }
+      ]
+    },
+    {
+      "name": "same-site-after-an-untimed-delay",
+      "search": "untimed-delay",
+      "edits": [
+        {
+          "path": [
+            "boundary",
+            "calls"
+          ],
+          "value": [
+            {
+              "after": 0,
+              "operation": "send_refund",
+              "agent": "agent",
+              "invocation": 1,
+              "ordinal": 1,
+              "capability": "write",
+              "committed": true,
+              "concurrent": false,
+              "offers": []
+            },
+            {
+              "after": 4,
+              "operation": "send_refund",
+              "agent": "agent",
+              "invocation": 1,
+              "ordinal": 1,
+              "capability": "write",
+              "committed": true,
+              "concurrent": false,
+              "offers": [],
+              "phase": "admit"
+            }
+          ]
+        }
+      ]
+    }
+  ]
+}

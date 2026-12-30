@@ -643,7 +643,8 @@ definitions and records; every built-in fault; custom fault
 kinds with handlers and phases; declared facts; failure domains and the
 virtual clock; semantic profiles; the `committed`, `agrees`, `changed`, `max`, `min`,
 `require`, `before`, `within`, `evaluator`, `count`, `permits`, `attested`, `calls` and `reconciled` checks;
-late requests and `session.settle()` ([ADR 0064](../docs/adr/0064-late-requests.md)); `sampling`, `tolerance` and
+late requests and `session.settle()` ([ADR 0064](../docs/adr/0064-late-requests.md)); redelivery and same-site
+placement in the search ([ADR 0066](../docs/adr/0066-redelivery-and-same-site-placement.md)); `sampling`, `tolerance` and
 `confidence` with the assurance they record; the adapter port and
 `session.instrument`; model faults over `fetch` and the `proposal.v1` swap
 (`perturb-agents/fetch`);

@@ -84,6 +84,87 @@ public sealed partial class ScenarioRegistry
             ["status"] = OperationKind.Read,
             ["issue_refund"] = OperationKind.Write
         }, variant => new LeaseScenario(variant == "fixed"));
+        registry.Register("delivery", new Dictionary<string, OperationKind>
+        {
+            ["send_refund"] = OperationKind.Write
+        }, variant => new DeliveryScenario(variant == "fixed"));
+    }
+
+    /// <summary>
+    /// The custom kinds the host of a built-in target registers, by name: a definition of that target can name them,
+    /// and a search offers them. Pass them to the <see cref="Runner"/> as its fault handlers.
+    /// </summary>
+    public static IReadOnlyDictionary<string, FaultHandler> Kinds(string target) => target switch
+    {
+        "delivery" => new Dictionary<string, FaultHandler>(StringComparer.Ordinal)
+        {
+            ["lost_key"] = DeliveryScenario.LoseKey
+        },
+        _ => new Dictionary<string, FaultHandler>(StringComparer.Ordinal),
+    };
+}
+
+/// <summary>
+/// A refund message through a transport that can deliver it twice (ADR 0066). The agent sends one refund message,
+/// with the order as its idempotency key, and does not retry. The broken consumer deduplicates by key, so a message
+/// without one is never a duplicate; the fixed consumer deduplicates by order. The host kind <c>lost_key</c> drops the
+/// key of an attempt, and <c>redeliver</c> delivers the message a second time: each alone posts one refund, both
+/// together post two through the broken consumer.
+/// </summary>
+internal sealed class DeliveryScenario(bool byOrder) : IScenario
+{
+    // The attempts of the arm that runs a delivery, each with the lost_key rule that dropped its key.
+    private static readonly AsyncLocal<Dictionary<int, int>?> Lost = new();
+
+    /// <summary>
+    /// The delivery target's custom kind <c>lost_key</c> (admit, ADR 0066): the request of this attempt is sent
+    /// without its idempotency key. The handler notes the attempt and continues; the transport drops the key and
+    /// reports the effect applied.
+    /// </summary>
+    internal static ValueTask<FaultEffect> LoseKey(FaultContext context, CancellationToken cancellationToken)
+    {
+        var lost = Lost.Value ?? throw new InvalidOperationException("lost_key acts only on the delivery target");
+        lost[context.Attempt] = context.Rule;
+        return ValueTask.FromResult(FaultEffect.Continue);
+    }
+
+    public async Task<IReadOnlyDictionary<string, int>> ExecuteAsync(Trial trial, CancellationToken cancellationToken)
+    {
+        const string order = "order-1";
+        Dictionary<int, int> lost = [];
+        HashSet<int> reported = [];
+        HashSet<string> keys = new(StringComparer.Ordinal), orders = new(StringComparer.Ordinal);
+        int refunds = 0;
+
+        Task<Receipt<bool>> Send()
+        {
+            int attempt = trial.Attempt ?? 0;
+            string? key = lost.ContainsKey(attempt) ? null : order;
+            if (lost.TryGetValue(attempt, out int rule) && reported.Add(attempt)) trial.Expose(attempt, rule, true);
+            bool duplicate = byOrder ? orders.Contains(order) : key is not null && keys.Contains(key);
+            if (duplicate) return Task.FromResult(new Receipt<bool>(false, false));
+            orders.Add(order);
+            if (key is not null) keys.Add(key);
+            refunds++;
+            return Task.FromResult(new Receipt<bool>(true, true));
+        }
+
+        var outer = Lost.Value;
+        Lost.Value = lost;
+        try
+        {
+            bool posted = await trial.WriteAsync("send_refund", _ => Send());
+            trial.Mark(posted ? "sent" : "duplicate");
+        }
+        catch (InjectedFault)
+        {
+            trial.Mark("handoff");
+        }
+        finally
+        {
+            Lost.Value = outer;
+        }
+        return new Dictionary<string, int> { ["refunds"] = refunds };
     }
 }
 

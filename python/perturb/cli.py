@@ -12,7 +12,7 @@ from importlib.resources import files
 from pathlib import Path
 from typing import Any, TypeVar
 
-from .engine import _assurance, _assurance_text, _required, run
+from .engine import Intervention, _assurance, _assurance_text, _required, phase_of, run
 from .exploration import Exploration, _exact, explore
 from .model import (
     LEGACY,
@@ -43,7 +43,7 @@ from .reporting import (
     search_lines,
     statistics,
 )
-from .scenarios import builtin
+from .scenarios import builtin, kinds
 from .semantic_search import SemanticSearch, explore_semantic
 from .semantics import LIMIT, SemanticPlan, SemanticRun, _profile, run_semantic
 
@@ -73,6 +73,20 @@ def _scaffold(agent: str) -> int:
         print(f"Created {name}")
     print("Next: python perturb_host.py explore")
     return 0
+
+
+def _definition(path: Path) -> tuple[Experiment, dict[str, Intervention]]:
+    """A definition of a built-in target, read with the custom kinds its host
+    registers, and those kinds' handlers."""
+    # Experiment.load gives the errors of a file this cannot read.
+    try:
+        with path.open("rb") as stream:
+            raw = decode(stream.read(65536).decode("utf-8"))
+    except (OSError, ValueError):
+        raw = None
+    target = raw.get("target") if isinstance(raw, dict) else None
+    hosted = kinds(target) if isinstance(target, str) else {}
+    return Experiment.load(path, custom=frozenset(hosted)), hosted
 
 
 def _strict_int(text: str) -> int:
@@ -353,7 +367,7 @@ def main() -> int:
         if args.command == "explore":
             manifest = check_manifest(dict(_pair(item) for item in args.manifest))
             claim(args.out, "exploration")
-            plan = Experiment.load(args.path)
+            plan, hosted = _definition(args.path)
             workload, ops = builtin(plan.target, args.variant)
             found = _cooperatively(
                 lambda stop: explore(
@@ -365,6 +379,7 @@ def main() -> int:
                     depth=args.depth,
                     budget=args.budget,
                     stop=stop,
+                    interventions=hosted,
                     manifest=manifest,
                     alone=args.alone,
                 ),
@@ -448,9 +463,14 @@ def main() -> int:
             if not paths:
                 raise ValueError("Provide at least one experiment JSON file")
             for path in paths:
-                plan = Experiment.load(path)
+                plan, hosted = _definition(path)
                 _, ops = builtin(plan.target, "fixed")
-                plan.validate(plan.target, ops)
+                plan.validate(
+                    plan.target,
+                    ops,
+                    custom=frozenset(hosted),
+                    phases={k: phase_of(h) for k, h in hosted.items()},
+                )
                 note = ""
                 if decode(path.read_text(encoding="utf-8")).get("apiVersion") == LEGACY:
                     note = f" (legacy {LEGACY}; runs use the current contract)"
@@ -461,12 +481,17 @@ def main() -> int:
             manifest = check_manifest(dict(_pair(item) for item in args.manifest))
             if not args.dry_run:
                 claim(args.out, "report")
-            plan = Experiment.load(args.path)
+            plan, hosted = _definition(args.path)
             if args.seed is not None:
                 plan = replace(plan, seed=integer(args.seed, 0, 1000000))
             workload, ops = builtin(plan.target, args.variant)
             if args.dry_run:
-                plan.validate(plan.target, ops)
+                plan.validate(
+                    plan.target,
+                    ops,
+                    custom=frozenset(hosted),
+                    phases={k: phase_of(h) for k, h in hosted.items()},
+                )
                 for line in _plan(plan):
                     print(line)
                 return 0
@@ -478,6 +503,7 @@ def main() -> int:
                     operations=ops,
                     variant=args.variant,
                     stop=stop,
+                    interventions=hosted,
                     manifest=manifest,
                 ),
                 args.stop_file,

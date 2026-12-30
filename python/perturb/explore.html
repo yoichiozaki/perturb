@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <!-- CSP hashes cover the literal contents of the two executable scripts and style, with LF line endings. -->
-<meta http-equiv="Content-Security-Policy" content="default-src 'none'; base-uri 'none'; form-action 'none'; script-src 'sha256-sFb337aMZWuXnQCEek4c/nhZdYHvZafjKHGC+geaiig=' 'sha256-NPw81ewXzJxgX+fVevMLk75cbUQOaV8EgTZsm9BMLqw='; style-src 'sha256-JRTCeOyHY+VTM351EVfmQNdCvodYOHEmUJ9ZAwpsmoU='">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; base-uri 'none'; form-action 'none'; script-src 'sha256-sFb337aMZWuXnQCEek4c/nhZdYHvZafjKHGC+geaiig=' 'sha256-gWxIBIB3cQ6Phg4ZhdqfSNCFOsOknW/yYSm32qji6dE='; style-src 'sha256-JRTCeOyHY+VTM351EVfmQNdCvodYOHEmUJ9ZAwpsmoU='">
 <title>Exploration report · Perturb</title>
 <!--
 The visual design follows the Fluent 2 design system (https://fluent2.microsoft.design/).
@@ -490,9 +490,11 @@ const number = new Intl.NumberFormat("en");
 const findingOf = new Map(data.findings.map((candidate, i) => [candidate, i + 1]));
 const signals = ["fail", "timeout", "response_loss", "defer"];
 const builtInTargets = new Set(["refund", "rag", "finance", "team", "cart", "grounded-policy", "inflight", "inflight-retry",
-  "outage", "stock", "reconcile", "canary", "search", "other-tool", "late-refund", "lease",
+  "outage", "stock", "reconcile", "canary", "search", "other-tool", "late-refund", "lease", "delivery",
   "refund.v1", "policy.v1", "authority.v1"]);
-const builtInKinds = new Set(["fail", "timeout", "delay", "replace", "response_loss", "defer", "late"]);
+const builtInKinds = new Set(["fail", "timeout", "delay", "replace", "response_loss", "defer", "late", "redeliver"]);
+// The custom kinds the host of a built-in target registers with every CLI.
+const targetKinds = new Map([["delivery", new Set(["lost_key"])]]);
 // The checks a decision answers, one per check in check order: fact checks, or a profile's attested checks.
 const decidedKinds = ["count", "permits", "reconciled", "attested"];
 
@@ -932,10 +934,13 @@ function trace(row, arm) {
   return part;
 }
 
-// The CLIs run only built-in targets with built-in kinds and checks; SDK runs reproduce with their own host.
+// The CLIs run only built-in targets with built-in kinds, the kinds the target's host registers, and built-in
+// checks; SDK runs reproduce with their own host.
 function runnable(c) {
+  const hosted = targetKinds.get(data.target) ?? new Set();
   return builtInTargets.has(data.target) && ["broken", "fixed"].includes(data.variant)
-    && c.faults.every(f => builtInKinds.has(f.kind)) && design.checks.every(ch => ch.kind !== "evaluator");
+    && c.faults.every(f => builtInKinds.has(f.kind) || hosted.has(f.kind))
+    && design.checks.every(ch => ch.kind !== "evaluator");
 }
 
 function candidateCard(i) {

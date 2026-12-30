@@ -462,6 +462,17 @@ In a `perturb.dev/v3alpha1` definition with domains, the members of one gather s
 - **Built-in targets.** The registry gains `lease`.
 - **API.** None: `session.clock.sleep` / `trial.Clock.SleepAsync` keep their signatures.
 
+### Redelivery and same-site placement (1.21.0)
+
+A `perturb.dev/v3alpha1` definition may deliver a write's request twice with the fault kind `redeliver`, and a `v3alpha1` search tries a call again after a fault that let it go on ([ADR 0066](adr/0066-redelivery-and-same-site-placement.md), [#82](https://github.com/yoichiozaki/perturb/issues/82)). `v1` definitions, records and explorations and `v2` semantic records do not change.
+
+- **Definitions.** `redeliver` is a built-in kind, so a host can no longer register a custom kind named `redeliver`. A `v1` or `v1alpha1` definition with `redeliver` is refused. The refusal of a `replace` rule on a write now reads `Operation 'x' cannot be both a read (replace) and a write (response_loss, late, redeliver, committed or reconciled)`, and the refusal of an unknown fault kind lists `redeliver`.
+- **Records.** A call with a `redeliver` injection may record a second `commit` or `unknown` right after its first. A 1.20 reader refuses a record with `redeliver` as an unknown fault kind. `spec/run.schema.json` and `spec/experiment.schema.json` accept it.
+- **Searches.** A `v3alpha1` search whose last fault continued its call, such as a `defer` inside a gather or a custom kind that continues, now lists that call again in `boundary.calls` with `phase` and may run more candidates and report more findings. Four of the shared boundary searches count more `incompatible` placements and run the same candidates. A `v3alpha1` `explore.json` written before this change whose search continued a call no longer verifies: explore again. `spec/explore.schema.json` admits `phase` on a call.
+- **Command lines.** `run`, `validate` and `explore` read a definition of a built-in target with the custom kinds its host registers; only `delivery` registers one, `lost_key`.
+- **Built-in targets.** The registry gains `delivery`.
+- **API.** Python `SearchedCall.phase` (last field, default `None`) and `perturb.scenarios.kinds(target)`; C# `SearchedCall.Phase` (init-only, default `null`) and `ScenarioRegistry.Kinds(target)`; TypeScript `SearchedCall.phase` (last constructor parameter, optional) and `kinds(target)` of the command line's targets module.
+
 ## Migrating from 0.1.0
 
 1. Old definitions run unchanged. A `v1alpha1` definition executes under v1 with the default 300,000 ms deadline and produces a v1 record. `perturb validate` marks it as legacy.

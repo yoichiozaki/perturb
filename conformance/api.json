@@ -562,6 +562,7 @@
     "Perturb.Runner.Void Validate(Perturb.Experiment) experiment",
     "Perturb.Runner: System.Object ",
     "Perturb.ScenarioRegistry.Perturb.ScenarioRegistry BuiltIns()",
+    "Perturb.ScenarioRegistry.System.Collections.Generic.IReadOnlyDictionary`2[System.String,Perturb.FaultHandler] Kinds(System.String) target",
     "Perturb.ScenarioRegistry.Void .ctor()",
     "Perturb.ScenarioRegistry.Void Register(System.String, System.Collections.Generic.IReadOnlyDictionary`2[System.String,Perturb.OperationKind], System.Func`2[System.String,Perturb.IScenario]) target,operations,factory",
     "Perturb.ScenarioRegistry: System.Object ",
@@ -629,6 +630,7 @@
     "Perturb.SearchedCall.Int32 Ordinal read:True write:True",
     "Perturb.SearchedCall.Perturb.OperationKind Capability read:True write:True",
     "Perturb.SearchedCall.System.Collections.Generic.IReadOnlyList`1[System.String] Offers read:True write:True",
+    "Perturb.SearchedCall.System.Nullable`1[Perturb.FaultPhase] Phase read:True write:True",
     "Perturb.SearchedCall.System.String Agent read:True write:True",
     "Perturb.SearchedCall.System.String Operation read:True write:True",
     "Perturb.SearchedCall.Void .ctor(Int32, System.String, System.String, Int32, Int32, Perturb.OperationKind, Boolean, Boolean, System.Collections.Generic.IReadOnlyList`1[System.String]) After,Operation,Agent,Invocation,Ordinal,Capability,Committed,Concurrent,Offers",
@@ -1042,7 +1044,8 @@
       "capability: Capability",
       "committed: bool",
       "concurrent: bool",
-      "offers: tuple[str, ...]"
+      "offers: tuple[str, ...]",
+      "phase: Phase | None = None"
     ],
     "SemanticPlan": [
       "profile: str",
@@ -1487,7 +1490,7 @@
       "export interface SearchSide { readonly variant: string; readonly depth: number; readonly budget: number; readonly control: Verdict; readonly complete: boolean; readonly verdict: Verdict; readonly candidates: number; readonly findings: number; }"
     ],
     "SearchedCall": [
-      "export declare class SearchedCall { readonly after: number; readonly operation: string; readonly agent: string; readonly invocation: number; readonly ordinal: number; readonly capability: Capability; readonly committed: boolean; readonly concurrent: boolean; readonly offers: readonly string[]; constructor(after: number, operation: string, agent: string, invocation: number, ordinal: number, capability: Capability, committed: boolean, concurrent: boolean, offers: readonly string[]); document(): JsonObject; }"
+      "export declare class SearchedCall { readonly after: number; readonly operation: string; readonly agent: string; readonly invocation: number; readonly ordinal: number; readonly capability: Capability; readonly committed: boolean; readonly concurrent: boolean; readonly offers: readonly string[]; readonly phase: Phase | null; constructor(after: number, operation: string, agent: string, invocation: number, ordinal: number, capability: Capability, committed: boolean, concurrent: boolean, offers: readonly string[], phase?: Phase | null); document(): JsonObject; }"
     ],
     "SemanticOptions": [
       "export interface SemanticOptions { readonly variant?: string; readonly scenario?: SemanticScenario; readonly interventions?: ReadonlyMap<string, Intervention> | Readonly<Record<string, Intervention>>; readonly stop?: () => boolean; readonly signal?: AbortSignal; }"

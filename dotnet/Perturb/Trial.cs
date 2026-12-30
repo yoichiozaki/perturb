@@ -945,6 +945,8 @@ public sealed class Trial
                 if (struck) throw Signal("outage");
                 // Whether a cancelled request would leave the call owing an injection (#48).
                 bool owed = false;
+                // The redeliver injection whose action runs twice (ADR 0066).
+                int? again = null;
                 try
                 {
                     for (int position = 0; position < eligible.Count; position++)
@@ -1009,6 +1011,10 @@ public sealed class Trial
                                 await HoldAsync().ConfigureAwait(false);
                                 effective.ThrowIfCancellationRequested();
                                 throw Signal("timeout");
+                            case "redeliver":
+                                // The action runs twice once the call's other effects have acted (ADR 0066).
+                                again = injection;
+                                break;
                             default:
                                 var context = new FaultContext(fault, Number, index + 1, schedule.Calls, agent)
                                 {
@@ -1056,27 +1062,25 @@ public sealed class Trial
                 // A v1 record cannot say what a failed write did.
                 if (receipt.Error is { } failure && experiment.ApiVersion != Experiment.V3)
                     ExceptionDispatchInfo.Throw(failure);
-                if (receipt.IsUnknown)
+                if (receipt is { IsUnknown: true, Committed: true })
+                    throw Fail(new InvalidOperationException(
+                        $"The receipt of write '{operation}' cannot be both committed and unknown."));
+                // Both deliveries run before either is recorded (ADR 0066).
+                var copy = again is int redelivery
+                    ? await RedeliverAsync(operation, invoke, redelivery, effective).ConfigureAwait(false)
+                    : null;
+                if (receipt.IsUnknown && experiment.ApiVersion != Experiment.V3)
+                    throw Fail(new InvalidOperationException(
+                        $"Receipt.Unknown for write '{operation}' needs apiVersion {Experiment.V3}."));
+                lock (events)
                 {
-                    if (receipt.Committed)
-                        throw Fail(new InvalidOperationException(
-                            $"The receipt of write '{operation}' cannot be both committed and unknown."));
-                    if (experiment.ApiVersion != Experiment.V3)
-                        throw Fail(new InvalidOperationException(
-                            $"Receipt.Unknown for write '{operation}' needs apiVersion {Experiment.V3}."));
-                    lock (events) Record("unknown", operation, agent, call: attempt);
-                }
-                else if (receipt.Committed)
-                {
-                    lock (events)
+                    Delivered(operation, agent, attempt, receipt.IsUnknown, receipt.Committed, call);
+                    if (copy is { } second) Delivered(operation, agent, attempt, second.IsUnknown, second.Committed, call);
+                    // The reply is lost after the last delivery when one committed.
+                    if (call.Committed && schedule.Lost(eligible) is int index)
                     {
-                        Record("commit", operation, agent, call: attempt);
-                        call.Committed = true;
-                        if (schedule.Lost(eligible) is int index)
-                        {
-                            Apply(index, agent, attempt);
-                            throw Signal("response_loss");
-                        }
+                        Apply(index, agent, attempt);
+                        throw Signal("response_loss");
                     }
                 }
                 if (receipt.Error is { } thrown) ExceptionDispatchInfo.Throw(thrown);
@@ -1093,6 +1097,43 @@ public sealed class Trial
         {
             if (membership is { } done) done.Group.End(done.Index);
         }
+    }
+
+    // Deliver a write's request a second time, right after the first (ADR 0066). The redelivery is applied once its
+    // action runs. The agent gets the first result, so the second's exception, or its error, is dropped; its receipt,
+    // if any, is what it did.
+    private async Task<(bool IsUnknown, bool Committed)?> RedeliverAsync<T>(string operation,
+        Func<CancellationToken, Task<Receipt<T>>> invoke, int injection, CancellationToken cancellationToken)
+    {
+        Exposed(injection, "applied");
+        Receipt<T> copy;
+        try
+        {
+            copy = await invoke(cancellationToken).ConfigureAwait(false);
+        }
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested) { throw; }
+        catch (Exception)
+        {
+            lock (events) EnsureActive();
+            return null;
+        }
+        lock (events) EnsureActive();
+        if (copy is { IsUnknown: true, Committed: true })
+            throw Fail(new InvalidOperationException(
+                $"The receipt of write '{operation}' cannot be both committed and unknown, each time it is delivered."));
+        return (copy.IsUnknown, copy.Committed);
+    }
+
+    // Record what one delivery of a write did.
+    private void Delivered(string operation, string agent, int attempt, bool unknown, bool committed, CallFacts call)
+    {
+        lock (events)
+            if (unknown) Record("unknown", operation, agent, call: attempt);
+            else if (committed)
+            {
+                Record("commit", operation, agent, call: attempt);
+                call.Committed = true;
+            }
     }
 
     private (List<int> Eligible, CallFacts Call, int Attempt, bool Struck) Enter(string operation, string agent,
@@ -1123,21 +1164,22 @@ public sealed class Trial
     }
 
     // Records an injection and returns its index in the trace. A custom effect ends the call unless its handler
-    // returns Continue, which Resume then records. A deferral changes nothing until another call goes first, and a late
-    // request until it completes; a custom effect is unknown until it fails or an adapter reports.
+    // returns Continue, which Resume then records. A deferral changes nothing until another call goes first, a late
+    // request until it completes and a redelivery until the second delivery runs; a custom effect is unknown until it
+    // fails or an adapter reports.
     private int Apply(int index, string agent, int attempt)
     {
         schedule.Applications[index]++;
         string kind = experiment.Faults[index].Kind;
         string exposure = kind switch
         {
-            "defer" or "late" => "ineffective",
+            "defer" or "late" or "redeliver" => "ineffective",
             "delay" or "replace" or "timeout" or "fail" or "response_loss" or "outage" => "applied",
             _ => "unknown"
         };
         lock (events)
         {
-            Record("inject", kind, agent, index + 1, attempt, kind is not ("delay" or "defer"), exposure);
+            Record("inject", kind, agent, index + 1, attempt, kind is not ("delay" or "defer" or "redeliver"), exposure);
             return events.Count - 1;
         }
     }

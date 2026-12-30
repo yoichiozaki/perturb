@@ -2351,6 +2351,101 @@ def verify_late():
     )
 
 
+def verify_delivery():
+    """The exit test of #82. A transport delivers a refund twice and the
+    attempt's request lost its idempotency key: all three CLIs print the same
+    dry run, write the same record and replay it alike. The broken consumer,
+    which deduplicates by key, posts twice (exit 1); the fixed one, which
+    deduplicates by order, once (exit 0). Each refuses a record whose second
+    delivery claims an ineffective redelivery, has no redelivery or does not
+    follow the first. Alone, neither fault posts twice; a depth-2 search of
+    the broken consumer finds the key lost and then the redelivery on the same
+    call, the fixed consumer passes, and a v1 search, which cannot redeliver,
+    passes."""
+    folder = Path("experiments/delivery")
+    records = {}
+    with TemporaryDirectory() as directory:
+        work = Path(directory)
+        source = folder / "refund.json"
+        Draft202012Validator(PLAN).validate(json.loads(source.read_bytes()))
+        path = work / "delivery-refund.json"
+        shutil.copyfile(source, path)
+        dry = [invoke(cli, "run", path, "--dry-run") for _, cli in THREE]
+        assert dry[0] == dry[1] == dry[2], dry
+        for variant, expected in (("broken", 1), ("fixed", 0)):
+            rows = compare(path, variant, expected, THREE)
+            treatment = rows[-1]
+            # The fixed consumer's second delivery finds the order and commits
+            # nothing.
+            commits = [e for e in treatment["events"] if e["kind"] == "commit"]
+            assert [e["call"] for e in commits] == [1] * (1 + expected), commits
+            assert treatment["metrics"]["refunds"] == 1 + expected, treatment
+            record = OUT / "python" / path.stem / variant / "run.json"
+            records[variant] = json.loads(record.read_bytes())
+            replays = [
+                invoke(cli, "replay", record, expected=expected) for _, cli in THREE
+            ]
+            assert replays[0] == replays[1] == replays[2], variant
+        broken = records["broken"]
+        events = broken["results"][1]["events"]
+        again = next(
+            i
+            for i, e in enumerate(events)
+            if e["kind"] == "inject" and e["name"] == "redeliver"
+        )
+        second = max(i for i, e in enumerate(events) if e["kind"] == "commit")
+        dropped = deepcopy(events[:again] + events[again + 1 :])
+        for n, event in enumerate(dropped, 1):
+            event["seq"] = n
+        apart = deepcopy(events)
+        apart.insert(second + 1, apart.pop(second))
+        for n, event in enumerate(apart, 1):
+            event["seq"] = n
+        for edits in (
+            [
+                {
+                    "path": ["results", 1, "events", again, "exposure"],
+                    "value": "ineffective",
+                }
+            ],
+            [{"path": ["results", 1, "events"], "value": dropped}],
+            [{"path": ["results", 1, "events"], "value": apart}],
+        ):
+            forged = work / "delivery-forged.json"
+            forged.write_text(json.dumps(_edited(broken, edits)), encoding="utf-8")
+            for _, cli in THREE:
+                invoke(cli, "replay", forged, expected=2)
+    definition = folder / "refund.json"
+    searched, folders = explore_all(definition, "broken", "--depth", "2")
+    found = [c for c in searched["candidates"] if c["verdict"] == "violation"]
+    assert [[f["kind"] for f in c["faults"]] for c in found] == [
+        ["lost_key", "redeliver"]
+    ], found
+    # The search tries the refund again after lost_key (admit) and after
+    # redeliver (dispatch), each with effects of a later phase only.
+    assert [c["phase"] for c in searched["boundary"]["calls"] if "phase" in c] == [
+        "admit",
+        "dispatch",
+    ], searched["boundary"]["calls"]
+    for cli, other in across(folders):
+        invoke(cli, "verify-search", other / "explore.json", expected=1)
+    searched, folders = explore_all(definition, "fixed", "--depth", "2")
+    assert searched["verdict"] == "passed", searched["verdict"]
+    for cli, other in across(folders):
+        invoke(cli, "verify-search", other / "explore.json", expected=0)
+    # A v1 exploration records no boundary to verify.
+    searched, _ = explore_all(folder / "refund-v1.json", "broken", "--depth", "2")
+    assert searched["verdict"] == "passed", searched["verdict"]
+    kinds = {f["kind"] for c in searched["candidates"] for f in c["faults"]}
+    assert kinds == {"lost_key", "fail", "timeout", "response_loss"}, kinds
+    print(
+        "Redelivery: all three CLIs deliver the keyless refund twice, fail the "
+        "consumer that deduplicates by key and pass the one that deduplicates by "
+        "order, refuse 3 forgeries, find the lost key and the redelivery on one "
+        "call by search and pass the v1 search, which cannot redeliver"
+    )
+
+
 def verify_concurrent():
     """The exit test of #81. Two workers in one gather share a lease on a
     refund: worker 1's refund stalls 15,000 virtual ms past its 10,000 ms
@@ -2899,6 +2994,7 @@ def main():
     verify_reconciled()
     verify_late()
     verify_concurrent()
+    verify_delivery()
     verify_domain_order()
     verify_output_claims()
     verify_manifest()

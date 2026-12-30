@@ -1564,6 +1564,8 @@ class Session:
             # Whether a cancelled request would leave the call owing an
             # injection (#48).
             owed = False
+            # The redeliver injection whose action runs twice (ADR 0066).
+            again: int | None = None
             try:
                 for position, (idx, f) in enumerate(rules):
                     if f.kind == "response_loss":
@@ -1575,18 +1577,18 @@ class Session:
                     custom = f.kind != "defer" and f.kind in self._interventions
                     # A custom effect ends the call unless its handler says
                     # continue. A deferral changes nothing until another call
-                    # goes first, and a late request until it completes; a
-                    # custom effect is unknown until it fails or an adapter
-                    # reports.
+                    # goes first, a late request until it completes and a
+                    # redelivery until the second delivery runs; a custom
+                    # effect is unknown until it fails or an adapter reports.
                     self._emit(
                         "inject",
                         f.kind,
                         agent,
                         idx + 1,
                         call,
-                        f.kind not in ("delay", "defer"),
+                        f.kind not in ("delay", "defer", "redeliver"),
                         "ineffective"
-                        if f.kind in ("defer", "late")
+                        if f.kind in ("defer", "late", "redeliver")
                         else "unknown"
                         if custom
                         else "applied",
@@ -1612,6 +1614,10 @@ class Session:
                         )
                         await self._defer(member, held, deferrals)
                         raise self._signal("timeout")
+                    elif f.kind == "redeliver":
+                        # The action runs twice once the call's other effects
+                        # have acted (ADR 0066).
+                        again = injection
                     elif custom:
                         context = FaultContext(
                             f, self._trial, idx + 1, self._schedule.calls, agent, call
@@ -1687,6 +1693,12 @@ class Session:
                 # A v1 record cannot say what a failed write did.
                 if result.error is not None and self._plan.api_version != V3:
                     raise result.error
+                # Both deliveries run before either is recorded (ADR 0066).
+                copy = (
+                    await self._redeliver(name, action, again)
+                    if again is not None
+                    else None
+                )
                 if result.committed is None:
                     if self._plan.api_version != V3:
                         raise self._fail(
@@ -1699,6 +1711,11 @@ class Session:
                 elif result.committed:
                     self._emit("commit", name, agent, call=call)
                     facts.committed = True
+                if copy is not None:
+                    self._redelivered(name, agent, call, copy, facts)
+                if facts.committed:
+                    # The reply is lost after the last delivery when one
+                    # committed.
                     lost = self._schedule.lost(rules)
                     if lost is not None:
                         self._schedule.hits[lost] += 1
@@ -1718,6 +1735,41 @@ class Session:
         finally:
             self._running.discard(call)
             self._executing.reset(token)
+
+    async def _redeliver(
+        self, name: str, action: Callable[[], Awaitable[Any]], injection: int
+    ) -> Receipt[Any] | None:
+        """Deliver a write's request a second time, right after the first
+        (ADR 0066). The redelivery is applied once its action runs. The agent
+        gets the first result, so the second's exception, or its error, is
+        dropped; its receipt, if any, is what it did."""
+        self._exposed(injection, "applied")
+        try:
+            copy = await action()
+        except Exception:
+            self._guard()
+            return None
+        self._guard()
+        if not isinstance(copy, Receipt) or not isinstance(
+            copy.committed, (bool, type(None))
+        ):
+            raise self._fail(
+                TypeError(
+                    f"The action for write {name!r} must return Receipt(value, "
+                    "committed), each time it is delivered"
+                )
+            )
+        return copy
+
+    def _redelivered(
+        self, name: str, agent: str, call: int, copy: Receipt[Any], facts: _Facts
+    ) -> None:
+        """Record what the second delivery did, after the first."""
+        if copy.committed is None:
+            self._emit("unknown", name, agent, call=call)
+        elif copy.committed:
+            self._emit("commit", name, agent, call=call)
+            facts.committed = True
 
     def instrument(
         self, name: str, *, agent: str = "agent"

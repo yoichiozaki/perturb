@@ -47,7 +47,7 @@
       "type":"object","additionalProperties":false,"required":["operations","kinds"],
       "properties":{
         "operations":{"type":"object","maxProperties":256,"propertyNames":{"$ref":"#/$defs/label"},"additionalProperties":{"enum":["read","write","call"]}},
-        "kinds":{"type":"object","maxProperties":64,"propertyNames":{"$ref":"#/$defs/label","not":{"enum":["fail","timeout","delay","response_loss","replace","defer","outage","late"]}},"additionalProperties":{"enum":["admit","dispatch","response"]}}
+        "kinds":{"type":"object","maxProperties":64,"propertyNames":{"$ref":"#/$defs/label","not":{"enum":["fail","timeout","delay","response_loss","replace","defer","outage","late","redeliver"]}},"additionalProperties":{"enum":["admit","dispatch","response"]}}
       }
     },
     "assurance":{

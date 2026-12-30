@@ -28,6 +28,7 @@ import {
 import {
   Fault,
   MAX_KINDS,
+  PHASES,
   RECORD_LIMIT,
   V3,
   ValidationError,
@@ -35,10 +36,12 @@ import {
   integer,
   isObject,
   label,
+  phaseOfKind,
   pythonJson,
   type Capability,
   type Experiment,
   type JsonObject,
+  type Phase,
   type Registered,
 } from "./model.js";
 
@@ -157,7 +160,9 @@ export class VariedCall {
  * among the arm's calls when every arm made it at the same one, else 0; a
  * failure that lasts or an outage starts there, so it goes only on a call with
  * an ordinal (#76). committed, concurrent and offers hold in every one of
- * those arms; they decide which effects can act there.
+ * those arms; they decide which effects can act there. phase is set on the
+ * call that candidate's last fault hit when that effect continued the call in
+ * every arm: the search puts only effects of a later phase there (ADR 0066).
  */
 export class SearchedCall {
   constructor(
@@ -170,10 +175,11 @@ export class SearchedCall {
     readonly committed: boolean,
     readonly concurrent: boolean,
     readonly offers: readonly string[],
+    readonly phase: Phase | null = null,
   ) {}
 
   document(): JsonObject {
-    return {
+    const doc: JsonObject = {
       after: this.after,
       operation: this.operation,
       agent: this.agent,
@@ -184,6 +190,8 @@ export class SearchedCall {
       concurrent: this.concurrent,
       offers: [...this.offers],
     };
+    if (this.phase !== null) doc["phase"] = this.phase;
+    return doc;
   }
 }
 
@@ -549,6 +557,11 @@ export class Site {
     readonly offers: ReadonlySet<string> = new Set(),
     /** The call's number in every arm, or 0 when the arms made it at different ones (#76). */
     readonly ordinal = 0,
+    /**
+     * The phase of the continuing effect the candidate's last fault put on
+     * this call, which it already holds; only a later phase goes here.
+     */
+    readonly phase: Phase | null = null,
   ) {}
 }
 
@@ -567,6 +580,7 @@ export function searched(after: number, s: Site): SearchedCall {
     s.committed,
     s.concurrent,
     [...s.offers].sort(ordinal),
+    s.phase,
   );
 }
 
@@ -577,10 +591,18 @@ export function searched(after: number, s: Site): SearchedCall {
  * start. A write is committed, a call concurrent and a kind offered there when
  * that holds in every arm; its ordinal is its number among the arm's calls
  * when that is the same in every arm.
+ *
+ * With phases, a perturb.dev/v3alpha1 search's, the same call comes first
+ * when every arm's last injection, the candidate's last fault at its exact
+ * call, continued that call: its phase is set, and only a later phase goes
+ * there (ADR 0066). A delay counts only in a timed arm, where it moves the
+ * clock.
  */
 export function sites(
   arms: readonly ArmFacts[],
   operations: ReadonlyMap<string, Capability>,
+  phases: ReadonlyMap<string, Phase> | null = null,
+  timed = false,
 ): [Site[], [Site, number][]] {
   interface Made {
     readonly operation: string;
@@ -593,8 +615,20 @@ export function sites(
     ordinals: Set<number>;
   }
   const made = new Map<string, Made>();
+  // The call each arm's last injection continued, with its phase, and what
+  // each arm showed there. The fault is exact, so every arm that continued
+  // names one call.
+  const same: ([string, string, number, Phase] | null)[] = [];
+  const kept: [number, Facts | undefined][] = [];
   for (const [row, facts] of arms) {
-    const last = Math.max(0, ...row.events.filter((e) => e.kind === "inject").map((e) => e.seq));
+    const injections = row.events.filter((e) => e.kind === "inject");
+    const final = injections.at(-1);
+    const last = final?.seq ?? 0;
+    const hit =
+      phases !== null && final !== undefined && final.stop !== true && (timed || final.name !== "delay")
+        ? final
+        : null;
+    let held: [string, string, number] | null = null;
     const counts = new Map<string, number>();
     let number = 0;
     for (const e of row.events) {
@@ -603,6 +637,10 @@ export function sites(
       const called = `${e.name}\u0000${e.agent}`;
       const n = (counts.get(called) ?? 0) + 1;
       counts.set(called, n);
+      if (hit !== null && e.seq === hit.call) {
+        held = [e.name, e.agent, n];
+        kept.push([number, facts.get(e.seq)]);
+      }
       if (e.seq <= last) continue;
       const key = `${called}\u0000${n}`;
       const fact = facts.get(e.seq);
@@ -627,9 +665,32 @@ export function sites(
         entry.ordinals.add(number);
       }
     }
+    same.push(hit === null || held === null ? null : [...held, phaseOfKind(hit.name, phases ?? new Map())]);
   }
   const every: Site[] = [];
   const some: [Site, number][] = [];
+  const only = same[0];
+  if (only !== undefined && only !== null && !same.includes(null)) {
+    const [op, agent, n, phase] = only;
+    const places = new Set(kept.map(([place]) => place));
+    const shown = kept.map(([, f]) => f);
+    // response_loss, the one effect of the last phase, ends its call.
+    every.push(
+      new Site(
+        op,
+        agent,
+        n,
+        operations.get(op) as Capability,
+        shown.every((f) => f?.committed ?? false),
+        shown.every((f) => f?.concurrent ?? false),
+        new Set(
+          [...(shown[0]?.offers ?? [])].filter((k) => shown.every((f) => f?.offers.has(k) ?? false)),
+        ),
+        places.size === 1 ? (places.values().next().value as number) : 0,
+        phase,
+      ),
+    );
+  }
   for (const entry of made.values()) {
     const site = new Site(
       entry.operation,
@@ -667,6 +728,8 @@ export class Effect {
     readonly limit = 256,
     readonly until: string | null = null,
     readonly calls: number | null = null,
+    /** Where it acts on a call (ADR 0023). */
+    readonly phase: Phase = "admit",
   ) {}
 
   /**
@@ -687,7 +750,7 @@ export class Effect {
     if (this.offered) return site.offers.has(this.kind);
     if (this.kind === "defer") return site.concurrent;
     if (this.kind === "replace") return site.capability === "read";
-    if (this.kind === "response_loss" || this.kind === "late") {
+    if (this.kind === "response_loss" || this.kind === "late" || this.kind === "redeliver") {
       return site.capability === "write" && site.committed;
     }
     return true;
@@ -776,17 +839,42 @@ export function blockers(plan: Experiment): ReadonlySet<string> {
  * search places neither unless the definition names it: a fault that does not
  * end would fail every goal the checks set, whatever the agent does. A late
  * rule the definition names is placed, like response_loss, at each call of its
- * write that committed in every arm (ADR 0064).
+ * write that committed in every arm (ADR 0064), and so is a redeliver rule
+ * (ADR 0066). Each effect states its phase, from the custom kinds' phases.
  */
-export function effects(plan: Experiment, kinds: readonly string[]): Effect[] {
-  const placed = [...SIGNALS, "defer"].map((k) => new Effect(k));
-  placed.push(...kinds.map((k) => new Effect(k, null, null, null, null, true)));
+export function effects(
+  plan: Experiment,
+  kinds: readonly string[],
+  phases: ReadonlyMap<string, Phase> | null = null,
+): Effect[] {
+  const declared = phases ?? new Map<string, Phase>();
+  const phase = (kind: string): Phase => phaseOfKind(kind, declared);
+  const placed = [...SIGNALS, "defer"].map(
+    (k) => new Effect(k, null, null, null, null, false, false, null, new Set(), 256, null, null, phase(k)),
+  );
+  placed.push(
+    ...kinds.map((k) => new Effect(k, null, null, null, null, true, false, null, new Set(), 256, null, null, phase(k))),
+  );
   for (const f of plan.faults) {
     // An outage takes down a domain, not a call; it is placed below.
     if (f.kind === "outage") continue;
     if (!([...SIGNALS, "defer"].includes(f.kind) && f.ms === null && f.value === null)) {
       placed.push(
-        new Effect(f.kind, f.ms, f.value, f.operation, f.agent, false, false, null, new Set(), 256, null, f.calls),
+        new Effect(
+          f.kind,
+          f.ms,
+          f.value,
+          f.operation,
+          f.agent,
+          false,
+          false,
+          null,
+          new Set(),
+          256,
+          null,
+          f.calls,
+          phase(f.kind),
+        ),
       );
     }
   }
@@ -873,7 +961,12 @@ export class Search {
       const covered = this.covers.get(setKey(prefix)) ?? new Set(prefix.map(faultKey));
       for (const site of sites) {
         for (const e of this.effects) {
-          if (!e.matches(site)) continue;
+          if (
+            !e.matches(site) ||
+            (site.phase !== null && PHASES.indexOf(e.phase) <= PHASES.indexOf(site.phase))
+          ) {
+            continue;
+          }
           const fault = e.fault(site);
           const proposal = [...prefix, fault];
           if (!e.fits(site)) this.unfit.add(setKey(proposal));
@@ -1089,13 +1182,16 @@ export async function explore(plan: Experiment, scenario: Scenario, options: Exp
           : new Map(Object.entries(isObject(options.interventions) ? options.interventions : {})),
       )
     : null;
-  const search = new Search(effects(plan, kinds), single);
+  // The phases of the registered kinds, which a perturb.dev/v3alpha1 search
+  // uses to put a second effect on a call that its last one continued.
+  const phases = stated !== null ? stated.kinds : null;
+  const search = new Search(effects(plan, kinds, phases), single);
   const varied: VariedCall[] = [];
   const calls: SearchedCall[] = [];
   const extended: Extension[] = [];
 
   const frontier = (after: number, from: readonly ArmFacts[]): [Site[], SearchedCall[], VariedCall[]] => {
-    const [every, some] = sites(from, operations);
+    const [every, some] = sites(from, operations, phases, plan.timed);
     return [
       every,
       every.map((s) => searched(after, s)),

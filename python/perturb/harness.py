@@ -1593,6 +1593,7 @@ _DOES = {
     "delay": "was delayed",
     "defer": "was held until the other calls of its gather ran",
     "late": "timed out, but its request went on",
+    "redeliver": "was delivered twice",
     "cut": "was cut off in the middle of its response",
     "truncate": "was truncated at the output limit",
     "malformed_arguments": "returned tool arguments that do not parse",
@@ -1663,6 +1664,9 @@ _HINTS = {
     "late": "A write timed out, and its request completed after the agent moved "
     "on. If the agent wrote again after a read showed nothing, look at "
     "idempotency keys: a status read cannot see a request still in flight.",
+    "redeliver": "A write was delivered twice. If it took effect twice, look at "
+    "how the system of record deduplicates, and at what it does with a request "
+    "that lost its idempotency key.",
     "fail": "A call failed. Look at the agent's error handling and at the work it "
     "did before the failure.",
     "replace": "A read returned stale data. Look at whether the agent acts on a "

@@ -22,15 +22,33 @@ CLOCK_LIMIT = 86_400_000
 LEGACY_BUILT_INS = frozenset({"fail", "timeout", "delay", "response_loss", "replace"})
 # outage (v3alpha1 with domains, ADR 0030) takes down a declared domain rather
 # than acting on the calls of one operation. late (v3alpha1, ADR 0064) times a
-# write out and completes its request after the agent moved on.
-BUILT_INS = LEGACY_BUILT_INS | {"defer", "outage", "late"}
+# write out and completes its request after the agent moved on. redeliver
+# (v3alpha1, ADR 0066) delivers a write twice in a row.
+BUILT_INS = LEGACY_BUILT_INS | {"defer", "outage", "late", "redeliver"}
 Capability = Literal["read", "write", "call"]
 # Where an effect acts on a call. Any number of admit effects run in order before
-# the call is sent; at most one effect acts in each later phase. replace is the
-# built-in dispatch effect and response_loss the only acknowledge effect.
+# the call is sent; at most one effect acts in each later phase. replace, late
+# and redeliver are the built-in dispatch effects and response_loss the only
+# acknowledge effect.
 Phase = Literal["admit", "dispatch", "response", "acknowledge"]
 # The phases a custom kind can declare (ADR 0023).
 CustomPhase = Literal["admit", "dispatch", "response"]
+# The order of the phases: a search puts a second effect on a call only in a
+# later phase than the first (ADR 0066).
+PHASES: tuple[Phase, ...] = ("admit", "dispatch", "response", "acknowledge")
+
+
+def phase_of_kind(kind: str, declared: Mapping[str, Phase]) -> Phase:
+    """The phase an effect of ``kind`` acts in: replace, late and redeliver
+    at dispatch, response_loss at acknowledge, a custom kind where its host
+    declared, and every other kind at admit (ADR 0023)."""
+    if kind in ("replace", "late", "redeliver"):
+        return "dispatch"
+    if kind == "response_loss":
+        return "acknowledge"
+    return declared.get(kind, "admit")
+
+
 # The most operations and custom kinds a perturb.dev/v3alpha1 record registers
 # (ADR 0052).
 MAX_OPERATIONS = 256
@@ -226,8 +244,8 @@ class Fault:
         if kind not in BUILT_INS | custom:
             raise ValueError(
                 f"Unknown fault kind {kind!r}: use delay, timeout, fail, replace, "
-                "response_loss, defer, outage or late, or register a custom kind "
-                "(custom= when loading, interventions= when running)"
+                "response_loss, defer, outage, late or redeliver, or register a "
+                "custom kind (custom= when loading, interventions= when running)"
             )
         if kind == "late":
             if "value" in obj:
@@ -846,6 +864,11 @@ class Experiment:
                 f"A late fault needs apiVersion {V3}: earlier records cannot show a "
                 "request that completes after its call ended"
             )
+        if obj["apiVersion"] != V3 and any(f.kind == "redeliver" for f in faults):
+            raise ValueError(
+                f"A redeliver fault needs apiVersion {V3}: earlier records cannot "
+                "show two commits of one call"
+            )
         facts = (
             tuple(Declaration.parse(d) for d in _items(obj["facts"], 32))
             if "facts" in obj
@@ -872,15 +895,18 @@ class Experiment:
                     "keep the arm's virtual clock"
                 )
         # Before any host binds operations: replace needs a read, and
-        # response_loss, late and a committed or reconciled check a write.
+        # response_loss, late, redeliver and a committed or reconciled check a
+        # write.
         writes = {
-            f.operation for f in faults if f.kind in ("response_loss", "late")
+            f.operation
+            for f in faults
+            if f.kind in ("response_loss", "late", "redeliver")
         } | {str(c.operation) for c in checks if c.kind in ("committed", "reconciled")}
         conflict = sorted({f.operation for f in faults if f.kind == "replace"} & writes)
         if conflict:
             raise ValueError(
                 f"Operation {conflict[0]!r} cannot be both a read (replace) and a "
-                "write (response_loss, late, committed or reconciled)"
+                "write (response_loss, late, redeliver, committed or reconciled)"
             )
         return cls(
             label(obj["name"]),
@@ -1063,6 +1089,10 @@ class Experiment:
                 raise ValueError(
                     f"Fault {n}: late requires a write with a commit receipt"
                 )
+            if f.kind == "redeliver" and cap != "write":
+                raise ValueError(
+                    f"Fault {n}: redeliver requires a write with a commit receipt"
+                )
             if f.kind == "replace" and cap != "read":
                 raise ValueError(
                     f"Fault {n}: replace requires a read boundary returning a label"
@@ -1102,19 +1132,15 @@ class Experiment:
 
     def _phases(self, declared: Mapping[str, Phase]) -> None:
         """Refuse two rules that can act in one later phase of one call. Only a
-        custom kind continues past its phase; replace, late and response_loss
-        end the call, so a later rule never acts after them."""
+        custom kind and redeliver continue past their phase; replace, late and
+        response_loss end the call, so a later rule never acts after them."""
 
         def phase(kind: str) -> Phase:
-            if kind in ("replace", "late"):
-                return "dispatch"
-            if kind == "response_loss":
-                return "acknowledge"
-            return declared.get(kind, "admit")
+            return phase_of_kind(kind, declared)
 
         for i, a in enumerate(self.faults, 1):
             shared = phase(a.kind)
-            if shared == "admit" or a.kind in BUILT_INS:
+            if shared == "admit" or (a.kind in BUILT_INS and a.kind != "redeliver"):
                 continue
             for j, b in enumerate(self.faults[i:], i + 1):
                 if (

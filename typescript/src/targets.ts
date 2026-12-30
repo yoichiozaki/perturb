@@ -6,7 +6,18 @@
 
 import { createHash } from "node:crypto";
 
-import { Injected, Receipt, Tape, type MetricsLike, type Scenario, type Session } from "./engine.js";
+import {
+  Injected,
+  Receipt,
+  Tape,
+  carried,
+  carrying,
+  type FaultContext,
+  type Intervention,
+  type MetricsLike,
+  type Scenario,
+  type Session,
+} from "./engine.js";
 import { ValidationError, type Capability } from "./model.js";
 import { Fact } from "./obligations.js";
 import { operations as served, simulation } from "./semantics.js";
@@ -779,7 +790,72 @@ async function lease(s: Session, fixed: boolean): Promise<MetricsLike> {
   return new Map([["refunds", refunds.length]]);
 }
 
+/** The attempts of the arm that runs a delivery, each with the lost_key rule that dropped its key. */
+class Lost {
+  readonly attempts = new Map<number, number>();
+}
+
+/**
+ * The delivery target's custom kind lost_key (admit, ADR 0066): the request
+ * of this attempt is sent without its idempotency key. The handler notes the
+ * attempt and continues; the transport drops the key and reports the effect
+ * applied.
+ */
+async function loseKey(context: FaultContext): Promise<"continue" | "fail"> {
+  const lost = carried();
+  if (!(lost instanceof Lost)) throw new Error("lost_key acts only on the delivery target");
+  lost.attempts.set(context.attempt, context.rule);
+  return "continue";
+}
+
+/**
+ * A refund message through a transport that can deliver it twice (ADR 0066).
+ *
+ * The agent sends one refund message, with the order as its idempotency key,
+ * and does not retry. The broken consumer deduplicates by key, so a message
+ * without one is never a duplicate; the fixed consumer deduplicates by order.
+ * The host kind lost_key drops the key of an attempt, and redeliver delivers
+ * the message a second time: each alone posts one refund, both together post
+ * two through the broken consumer.
+ */
+async function delivery(s: Session, fixed: boolean): Promise<MetricsLike> {
+  const order = "order-1";
+  const lost = new Lost();
+  const reported = new Set<number>();
+  const keys = new Set<string>();
+  const orders = new Set<string>();
+  let refunds = 0;
+
+  const send = async (): Promise<Receipt<boolean>> => {
+    const attempt = s.attempt ?? 0;
+    const rule = lost.attempts.get(attempt);
+    const key = rule === undefined ? order : null;
+    if (rule !== undefined && !reported.has(attempt)) {
+      reported.add(attempt);
+      s.expose(attempt, rule, true);
+    }
+    const duplicate = fixed ? orders.has(order) : key !== null && keys.has(key);
+    if (duplicate) return new Receipt(false, false);
+    orders.add(order);
+    if (key !== null) keys.add(key);
+    refunds += 1;
+    return new Receipt(true, true);
+  };
+
+  await carrying(lost, async () => {
+    try {
+      const posted = await s.write("send_refund", send);
+      s.mark(posted ? "sent" : "duplicate");
+    } catch (error) {
+      rethrow(error);
+      s.mark("handoff");
+    }
+  });
+  return new Map([["refunds", refunds]]);
+}
+
 const TARGETS = new Map<string, readonly [Workload, Readonly<Record<string, Capability>>]>([
+  ["delivery", [delivery, { send_refund: "write" }]],
   ["refund", [refund, { lookup: "read", status: "read", issue_refund: "write" }]],
   ["late-refund", [lateRefund, { status: "read", issue_refund: "write" }]],
   ["lease", [lease, { acquire: "write", status: "read", issue_refund: "write" }]],
@@ -831,4 +907,15 @@ export function builtin(
   const [workload, operations] = found;
   const fixed = variant === "fixed";
   return [(s) => workload(s, fixed), new Map(Object.entries(operations))];
+}
+
+/** The custom kinds a built-in target's host registers. */
+const KINDS = new Map<string, ReadonlyMap<string, Intervention>>([["delivery", new Map([["lost_key", loseKey]])]]);
+
+/**
+ * The custom kinds the host of a built-in target registers, by name: a
+ * definition of that target can name them, and a search offers them.
+ */
+export function kinds(target: string): Map<string, Intervention> {
+  return new Map(KINDS.get(target) ?? []);
 }

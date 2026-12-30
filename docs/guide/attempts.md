@@ -102,7 +102,7 @@ Reporting an injection that waits for no report, or reporting one twice, ends th
 
 ## Two effects on one call
 
-Every kind acts in a phase of its call: `admit` before it is sent, `dispatch` for what is sent (`replace`, `late`, MCP `session_lost`), `response` for what comes back (the HTTP rewrites and `cut`) and `acknowledge` after a write commits (`response_loss`). A `v3alpha1` definition whose rules could put two effects in one later phase of one call is refused before any arm runs, naming the first pair ([ADR 0023](../adr/0023-phases.md)): `run`, `explore` and Python `Experiment.validate(..., phases=...)` raise `ValueError`; C# `Runner.Parse`, `Validate`, `RunAsync` and `ExploreAsync` throw `FormatException`. Aim the rules at different invocations, agents or call windows, or set a rule's `chance` to 0. `v1` definitions are not checked and keep the last effect.
+Every kind acts in a phase of its call: `admit` before it is sent, `dispatch` for what is sent (`replace`, `late`, `redeliver`, MCP `session_lost`), `response` for what comes back (the HTTP rewrites and `cut`) and `acknowledge` after a write commits (`response_loss`). A `v3alpha1` definition whose rules could put two effects in one later phase of one call is refused before any arm runs, naming the first pair ([ADR 0023](../adr/0023-phases.md)): `run`, `explore` and Python `Experiment.validate(..., phases=...)` raise `ValueError`; C# `Runner.Parse`, `Validate`, `RunAsync` and `ExploreAsync` throw `FormatException`. Aim the rules at different invocations, agents or call windows, or set a rule's `chance` to 0. `v1` definitions are not checked and keep the last effect.
 
 ```sh
 python integrations/agents/refund_agent.py integrations/agents/cut-truncate.json --variant fixed --out out/v3     # exit 2
@@ -155,3 +155,23 @@ return { refunds: ledger.count() };
 ```
 
 A request that never completes leaves its rule `unexposed-N`, and `explain` adds "call settle() before measuring". The built-in target `late-refund` and [`experiments/late/refund.json`](../../experiments/late/refund.json) are the example: the agent that reads the status and retries with a new key posts two refunds (exit 1), and the one that sends the order as its key posts one (exit 0). The MCP and A2A wire adapters present `late` as a timeout but do not yet complete a held request over the wire ([#105](https://github.com/yoichiozaki/perturb/issues/105)).
+
+## A request delivered twice
+
+"Our transport delivers twice and the second copy lost its key. Each fault alone is harmless." A `redeliver` rule on a write lets the call go on and, once its other effects have acted, runs the write's action twice in a row under the same attempt ([ADR 0066](../adr/0066-redelivery-and-same-site-placement.md)). The agent gets the first delivery's result; the second's exception or receipt error reaches nobody, and a second delivery that returns no receipt is a host defect. The record shows both deliveries' `commit` or `unknown` events back to back, then a `response_loss` if the call selected one; the injection is `applied` once the second delivery ran.
+
+```json
+{"operation": "send_refund", "kind": "redeliver"}
+```
+
+An action that changes state on every call shows the duplicate. Deduplicate inside the system of record, not in the agent: the agent saw one reply.
+
+A search can now combine two effects on one call. When a candidate passes and its last fault let its call go on in every treatment, the search tries that same call again first, with effects of a later phase only: `admit`, then `dispatch`, `response` and `acknowledge`. `boundary.calls` lists that call with `phase`. A `delay` counts only on the [virtual clock](time.md), where it can change what the agent does next. The built-in target `delivery` shows why: its host registers the custom kind `lost_key` (`admit`), which sends the attempt's request without its idempotency key. Alone, each fault posts one refund. A depth-2 search finds `lost_key` then `redeliver` on `send_refund` #1, and the consumer that deduplicates by key posts twice:
+
+```sh
+perturb explore experiments/delivery/refund.json --variant broken --depth 2 --out out/delivery  # exit 1
+perturb explore experiments/delivery/refund.json --variant fixed --depth 2 --out out/delivery   # exit 0
+perturb explore experiments/delivery/refund-v1.json --variant broken --depth 2 --out out/v1     # exit 0: v1 cannot redeliver
+```
+
+The command lines read a definition of a built-in target with the custom kinds its host registers, so `run`, `validate` and `explore` accept `lost_key` there and nowhere else.

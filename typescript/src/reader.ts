@@ -103,6 +103,7 @@ const EXPOSURES: ReadonlyMap<string, readonly string[]> = new Map([
   ["defer", ["applied", "ineffective"]],
   ["outage", ["applied"]],
   ["late", ["applied", "ineffective"]],
+  ["redeliver", ["applied", "ineffective"]],
 ]);
 const CUSTOM = ["applied", "ineffective", "unknown"];
 
@@ -116,6 +117,7 @@ const ENDS: ReadonlyMap<string, boolean> = new Map([
   ["defer", false],
   ["outage", true],
   ["late", true],
+  ["redeliver", false],
 ]);
 
 const INCOMPLETE: ReadonlyMap<string, Outcome> = new Map([
@@ -248,6 +250,10 @@ function attempts(row: Trial, plan: Experiment): [boolean, boolean] {
   let groupHeld: number[] = [];
   let groupDue: number[] = [];
   let groupTime = 0;
+  // Redeliveries (ADR 0066): the exposure of each call's redeliver injection,
+  // and the call whose second delivery may record what it did next.
+  const again = new Map<number, string | null>();
+  let second = 0;
   const same = (a: readonly number[], b: readonly number[]): boolean =>
     a.length === b.length && a.every((x, i) => x === b[i]);
 
@@ -292,7 +298,9 @@ function attempts(row: Trial, plan: Experiment): [boolean, boolean] {
   };
 
   for (const event of row.events) {
-    if (owed !== null && (event.kind !== "inject" || event.call !== owed[0])) {
+    const redelivery = (event.kind === "commit" || event.kind === "unknown") && event.call === second;
+    second = 0;
+    if (owed !== null && (event.kind !== "inject" || event.call !== owed[0]) && !redelivery) {
       refuse("A selected response_loss must follow its commit");
     }
     if (owed !== null && timed && event.time !== committedAt) {
@@ -480,17 +488,22 @@ function attempts(row: Trial, plan: Experiment): [boolean, boolean] {
       const target = calls.get(event.call);
       if (
         target === undefined ||
-        !eligible.has(event.call) ||
+        (!eligible.has(event.call) && !redelivery) ||
         target.name !== event.name ||
         target.agent !== event.agent ||
         reads.has(event.name)
       ) {
         refuse("Commit must match an open call");
       }
+      if (redelivery && again.get(event.call) !== "applied") {
+        refuse("A redeliver injection is applied when its second delivery ran");
+      }
       if (current !== event.call) leave();
       end(event);
       eligible.delete(event.call);
       current = 0;
+      // The second delivery records what it did right after the first.
+      if (again.has(event.call) && !redelivery) second = event.call;
       const lost =
         event.kind === "commit" ? schedule.lost(losses.get(event.call) ?? []) : null;
       if (lost !== null) {
@@ -534,6 +547,11 @@ function attempts(row: Trial, plan: Experiment): [boolean, boolean] {
         lates.set(source.seq, event.exposure);
       }
       if (fault.kind === "outage") queue = schedule.struck(index);
+      if (fault.kind === "redeliver") {
+        again.set(source.seq, event.exposure);
+      } else if (event.stop === true && fault.kind !== "response_loss" && again.get(source.seq) === "applied") {
+        refuse("A redeliver injection is applied when its second delivery ran");
+      }
       if (timed && fault.kind === "delay" && source.gather) {
         // The call sleeps while the other members run, and the clock passes
         // the releases on the way when it advances.
@@ -1432,7 +1450,7 @@ function readCandidate(
 }
 
 function readCall(raw: unknown, registered: Registered, plan: Experiment): SearchedCall {
-  const obj = fields(raw, "after operation agent invocation ordinal capability committed concurrent offers");
+  const obj = fields(raw, "after operation agent invocation ordinal capability committed concurrent offers", "phase");
   const kinds = registered.kinds;
   const offers = list(obj["offers"], kinds.size).map(label);
   const capability = choice(obj["capability"], CAPABILITIES);
@@ -1456,8 +1474,12 @@ function readCall(raw: unknown, registered: Registered, plan: Experiment): Searc
     committed,
     flag(obj["concurrent"]),
     offers,
+    has(obj, "phase") ? choice(obj["phase"], CALL_PHASES) : null,
   );
 }
+
+/** The phases after which a call can take another effect (ADR 0066). */
+const CALL_PHASES: readonly CustomPhase[] = ["admit", "dispatch", "response"];
 
 /** Verify a decoded perturb.dev/v3alpha1 exploration and return it. */
 export function readExplorationDocument(document: JsonObject): Exploration {
@@ -1591,6 +1613,8 @@ export function readExplorationDocument(document: JsonObject): Exploration {
     const [every, some] = sites(
       rows.map((r) => [r, shown(r, offers)] as const),
       registered.operations,
+      registered.kinds,
+      plan.timed,
     );
     if (
       !same(
@@ -1610,7 +1634,7 @@ export function readExplorationDocument(document: JsonObject): Exploration {
     }
   }
 
-  const search = new Search(effects(plan, kinds), single);
+  const search = new Search(effects(plan, kinds, registered.kinds), single);
   const frontier = (n: number, prefix: readonly Fault[]): void => {
     const listed = listedSites.get(n);
     if (listed === undefined) return;
@@ -1627,6 +1651,7 @@ export function readExplorationDocument(document: JsonObject): Exploration {
             c.concurrent,
             new Set(c.offers),
             c.ordinal,
+            c.phase,
           ),
       ),
     );

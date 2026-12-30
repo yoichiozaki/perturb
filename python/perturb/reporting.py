@@ -144,10 +144,11 @@ def _attempts(row: Trial, plan: Experiment) -> tuple[bool, bool]:
     injections follow it before any other call or commit; a deferred call can
     commit later, after calls it let pass, and so can a call that a delay put
     to sleep in a gather, once the clock reached its wake-up (ADR 0065). A fact
-    that names a call must be
-    anchored while that call could still run (#78). The request of a call that
-    a late injection ended completes once, as that call, right before the call
-    that makes it due or when the host settles (ADR 0064).
+    that names a call must be anchored while that call could still run (#78).
+    The request of a call that a late injection ended completes once, as that
+    call, right before the call that makes it due or when the host settles
+    (ADR 0064). A call that a redeliver injection hit records what each of its
+    two deliveries did, one right after the other (ADR 0066).
     """
     schedule = _Schedule(plan, row.trial, row.arm == "treatment")
     reads = frozenset(f.operation for f in plan.faults if f.kind == "replace")
@@ -223,6 +224,11 @@ def _attempts(row: Trial, plan: Experiment) -> tuple[bool, bool]:
     group_held: list[int] = []
     group_due: list[int] = []
     group_time = 0
+    # Redeliveries (ADR 0066): the exposure of each call's redeliver
+    # injection, and the call whose second delivery may record what it did
+    # next.
+    again: dict[int, str | None] = {}
+    second = 0
 
     def leave() -> None:
         if current not in deferred:
@@ -256,7 +262,13 @@ def _attempts(row: Trial, plan: Experiment) -> tuple[bool, bool]:
         group.clear()
 
     for event in row.events:
-        if owed is not None and (event.kind, event.call) != ("inject", owed[0]):
+        redelivery = event.kind in ("commit", "unknown") and event.call == second
+        second = 0
+        if (
+            owed is not None
+            and (event.kind, event.call) != ("inject", owed[0])
+            and not redelivery
+        ):
             raise ValueError("A selected response_loss must follow its commit")
         if owed is not None and timed and event.time != committed_at:
             raise ValueError("A response_loss is recorded at the time of its commit")
@@ -418,16 +430,24 @@ def _attempts(row: Trial, plan: Experiment) -> tuple[bool, bool]:
             target = calls.get(event.call)
             if (
                 target is None
-                or event.call not in eligible
+                or (event.call not in eligible and not redelivery)
                 or (target.name, target.agent) != (event.name, event.agent)
                 or event.name in reads
             ):
                 raise ValueError("Commit must match an open call")
+            if redelivery and again[event.call] != "applied":
+                raise ValueError(
+                    "A redeliver injection is applied when its second delivery ran"
+                )
             if current != event.call:
                 leave()
             end(event)
             eligible.discard(event.call)
             current = 0
+            if event.call in again and not redelivery:
+                # The second delivery records what it did right after the
+                # first.
+                second = event.call
             lost = schedule.lost(losses[event.call]) if event.kind == "commit" else None
             if lost is not None:
                 owed, committed_at = (event.call, lost), event.time
@@ -473,6 +493,16 @@ def _attempts(row: Trial, plan: Experiment) -> tuple[bool, bool]:
                 lates[source.seq] = event.exposure
             if fault.kind == "outage":
                 queue = schedule.struck(index)
+            if fault.kind == "redeliver":
+                again[source.seq] = event.exposure
+            elif (
+                event.stop
+                and fault.kind != "response_loss"
+                and again.get(source.seq) == "applied"
+            ):
+                raise ValueError(
+                    "A redeliver injection is applied when its second delivery ran"
+                )
             if timed and fault.kind == "delay" and source.gather:
                 # The call sleeps while the other members run, and the clock
                 # passes the releases on the way when it advances.
@@ -558,6 +588,7 @@ _EXPOSURES = {
     "defer": ("applied", "ineffective"),
     "outage": ("applied",),
     "late": ("applied", "ineffective"),
+    "redeliver": ("applied", "ineffective"),
 }
 _CUSTOM = ("applied", "ineffective", "unknown")
 
@@ -572,6 +603,7 @@ _ENDS = {
     "defer": False,
     "outage": True,
     "late": True,
+    "redeliver": False,
 }
 
 
@@ -1401,6 +1433,7 @@ def _read_call(raw: object, registered: Registered, plan: Experiment) -> Searche
         raw,
         "after operation agent invocation ordinal capability committed concurrent "
         "offers",
+        "phase",
     )
     kinds = registered.kinds
     offers = tuple(label(k) for k in _list(obj["offers"], len(kinds)))
@@ -1423,7 +1456,16 @@ def _read_call(raw: object, registered: Registered, plan: Experiment) -> Searche
         committed,
         _flag(obj["concurrent"]),
         offers,
+        _PHASES[_choice(obj["phase"], tuple(_PHASES))] if "phase" in obj else None,
     )
+
+
+# The phases after which a call can take another effect (ADR 0066).
+_PHASES: dict[str, CustomPhase] = {
+    "admit": "admit",
+    "dispatch": "dispatch",
+    "response": "response",
+}
 
 
 def _read_exploration(document: dict[str, object]) -> Exploration:
@@ -1582,7 +1624,10 @@ def _read_exploration(document: dict[str, object]) -> Exploration:
             for c in sites.get(n, [])
         }
         every, some = _sites(
-            [(r, _shown(r, offers)) for r in rows], registered.operations
+            [(r, _shown(r, offers)) for r in rows],
+            registered.operations,
+            registered.kinds,
+            plan.timed,
         )
         if [
             SearchedCall(
@@ -1595,6 +1640,7 @@ def _read_exploration(document: dict[str, object]) -> Exploration:
                 s.committed,
                 s.concurrent,
                 tuple(sorted(s.offers)),
+                s.phase,
             )
             for s in every
         ] != sites.get(n, []) or [
@@ -1606,7 +1652,7 @@ def _read_exploration(document: dict[str, object]) -> Exploration:
                 else "The calls listed after the control must be the ones it made"
             )
 
-    search = _Search(_effects(plan, kinds), frozenset(alone))
+    search = _Search(_effects(plan, kinds, registered.kinds), frozenset(alone))
 
     def frontier(n: int, prefix: tuple[Fault, ...]) -> None:
         if n in sites:
@@ -1622,6 +1668,7 @@ def _read_exploration(document: dict[str, object]) -> Exploration:
                         c.concurrent,
                         frozenset(c.offers),
                         c.ordinal,
+                        c.phase,
                     )
                     for c in sites[n]
                 ],
