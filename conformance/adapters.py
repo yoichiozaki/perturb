@@ -22,6 +22,7 @@ from jsonschema import Draft202012Validator
 from mutations import (
     check_adapters,
     check_chat_dotnet,
+    check_delegation_python,
     check_http_dotnet,
     check_reference_dotnet,
     check_reference_python,
@@ -546,11 +547,17 @@ def searched(out):
 def controls(python):
     """The adapters' mutation controls: the Python ones with ``python``, an
     interpreter with the agents' locked stack, beside the C# ones, each in
-    scratch copies of their own."""
+    scratch copies of their own. Reference application D's Python controls
+    need that stack too; its C# and TypeScript ones run with the other
+    reference applications' (conformance/mutations.py)."""
     with ThreadPoolExecutor(2) as pool:
         halves = [
             pool.submit(
-                lambda: (check_adapters(python), check_reference_python(python))
+                lambda: (
+                    check_adapters(python),
+                    check_reference_python(python),
+                    check_delegation_python(python),
+                )
             ),
             pool.submit(
                 lambda: (
@@ -565,9 +572,10 @@ def controls(python):
 
 
 def sdk_tests(python):
-    """The adapters' tests in both SDKs, the A2A .NET SDK's task test and the
-    reference application, with ``python``, an interpreter with the agents'
-    locked stack, once RefundAgent is built and the extension's tests restored."""
+    """The adapters' tests in both SDKs, the A2A .NET SDK's task test and
+    reference applications A and D, with ``python``, an interpreter with the
+    agents' locked stack, once RefundAgent is built and the extension's tests
+    restored."""
     agent = ROOT / "integrations/agents/bin/Release/net10.0/RefundAgent.dll"
     delivered_replies(python, agent, OUT / "replies")
     # The A2A .NET SDK's client and server read a task that a fault failed; the
@@ -578,6 +586,11 @@ def sdk_tests(python):
     subprocess.run(["dotnet", agent, "--test-mcp"], check=True, timeout=120)
     adapter_tests(ROOT / "dotnet/Perturb.Extensions.AI.Tests", OUT / "proposals")
     reference(python)
+    # Reference application D delegates over A2A and MCP with the SDKs of the
+    # three languages, so its Python tests need the agents' stack too (#93).
+    subprocess.run(
+        [python, ROOT / "reference/delegation/check.py"], check=True, timeout=1800
+    )
     # The marker check with the agents' stack, whose pytest runs the
     # perturb_report fixture with a parametrized test id (#68).
     printed = subprocess.run(

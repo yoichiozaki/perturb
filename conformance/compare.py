@@ -3113,6 +3113,111 @@ def verify_registered():
     )
 
 
+def verify_sarif():
+    """The exit test of #96's SARIF slice (ADR 0082). Given the same relative
+    path, the three CLIs write the same SARIF log byte for byte for a run, a
+    record read back, a comparison of records, an exploration and a comparison
+    of explorations. Every result is located at that path, and the levels
+    count what the JUnit files beside them count: an error per failure, a
+    warning per error, a note per skipped testcase, but for an unresolved
+    finding, which junit skips and SARIF warns of."""
+    gate = Path("experiments/explore/refund-gate.json")
+    canary = Path("experiments/compare/canary.json")
+    rollout = Path("experiments/compare/canary-rollout.json")
+    explored = OUT / "sarif" / "explored"
+
+    def search(path, variant, *options):
+        folder = explored / f"{path.stem}-{variant}{''.join(options)}"
+        produce(PY, "explore", path, "--variant", variant, "--out", folder, *options)
+        return folder / "explore.json"
+
+    broken, fixed = search(gate, "broken"), search(gate, "fixed")
+    cut, early = (
+        search(gate, "broken", "--budget", "2"),
+        search(gate, "fixed", "--budget", "2"),
+    )
+    masked = (search(canary, "broken"), search(canary, "fixed"))
+    lost = (search(rollout, "broken"), search(rollout, "fixed"))
+    record = OUT / "python" / "refund" / "broken" / "run.json"
+    passed = OUT / "dotnet" / "refund" / "fixed" / "run.json"
+    # The path each result is located at is the last argument.
+    cases = (
+        ("run-broken", ["run", "--variant", "broken", "experiments/refund.json"], 1),
+        ("run-fixed", ["run", "experiments/refund.json"], 0),
+        (
+            "assurance-gate",
+            ["run", "--variant", "broken", "experiments/outage/outage-20.json"],
+            3,
+        ),
+        (
+            "assurance-shown",
+            ["run", "--variant", "broken", "experiments/outage/outage.json"],
+            1,
+        ),
+        ("report", ["report", record], 1),
+        ("compare", ["compare", passed, record], 1),
+        ("explore-broken", ["explore", "--variant", "broken", gate], 1),
+        ("explore-cut", ["explore", "--variant", "broken", "--budget", "2", gate], 3),
+        ("regressed", ["compare-search", fixed, broken], 1),
+        ("known", ["compare-search", broken, broken], 0),
+        ("cut", ["compare-search", broken, cut], 3),
+        ("early", ["compare-search", early, broken], 3),
+        ("masked", ["compare-search", *masked], 0),
+        ("lost", ["compare-search", *lost], 3),
+    )
+    sarif = {
+        "run": "report.sarif",
+        "report": "report.sarif",
+        "compare": "report.sarif",
+        "explore": "explore.sarif",
+        "compare-search": "changes.sarif",
+    }
+    junit = {
+        "report.sarif": "junit.xml",
+        "explore.sarif": "junit.xml",
+        "changes.sarif": "changes.xml",
+    }
+    seen = set()
+    for label_, args, expected in cases:
+        log = sarif[args[0]]
+        written = []
+        for name, cli in THREE:
+            output = OUT / "sarif" / name / label_
+            invoke(cli, *args, "--out", output, "--sarif", expected=expected)
+            written.append((output / log).read_bytes())
+        assert written[0] == written[1] == written[2], label_
+        document = json.loads(written[0])
+        assert document["$schema"] == "https://json.schemastore.org/sarif-2.1.0.json"
+        rules = [r["id"] for r in document["runs"][0]["tool"]["driver"]["rules"]]
+        uri = Path(args[-1]).as_posix()
+        levels = {"error": 0, "warning": 0, "note": 0}
+        for result in document["runs"][0]["results"]:
+            assert rules[result["ruleIndex"]] == result["ruleId"], (label_, result)
+            location = result["locations"][0]["physicalLocation"]
+            assert location == {
+                "artifactLocation": {"uri": uri},
+                "region": {"startLine": 1},
+            }, (label_, location)
+            levels[result["level"]] += 1
+            seen.add(result["ruleId"])
+        suite = ET.parse(OUT / "sarif" / "python" / label_ / junit[log]).getroot()
+        unresolved = len(suite.findall("testcase/skipped[@message='unresolved']"))
+        assert levels == {
+            "error": len(suite.findall("testcase/failure")),
+            "warning": len(suite.findall("testcase/error")) + unresolved,
+            "note": len(suite.findall("testcase/skipped")) - unresolved,
+        }, (label_, levels)
+        # The flag is the only way in: the same command without it removes the log.
+        invoke(PY, *args, "--out", OUT / "sarif" / "python" / label_, expected=expected)
+        assert not (OUT / "sarif" / "python" / label_ / log).exists(), label_
+    assert seen == set(rules), sorted(seen)
+    print(
+        f"SARIF: the three CLIs write the same log for {len(cases)} commands, each "
+        f"result at the given path, {len(seen)} of {len(rules)} rules raised, with "
+        "the levels the JUnit files count"
+    )
+
+
 def main():
     # A file left by an earlier run would be published as this run's result.
     shutil.rmtree(PASSING, ignore_errors=True)
@@ -3171,6 +3276,7 @@ def main():
     verify_search_boundary()
     verify_record_bounds()
     verify_search_comparison()
+    verify_sarif()
     verify_facts()
     verify_tolerance()
     verify_distill()

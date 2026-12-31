@@ -51,6 +51,9 @@ namespace Perturb.Cli
 
         public string? Model { get; init; }
 
+        /// <summary>Whether <c>--sarif</c> asked for a SARIF log located at <see cref="Path"/>.</summary>
+        public bool Sarif { get; init; }
+
         public int? Integer(string name) => Integers.TryGetValue(name, out int value) ? value : null;
     }
 
@@ -74,12 +77,12 @@ namespace Perturb.Cli
             ["replay"] = [],
             ["distill"] = ["--trial", "--out", "--model"],
             ["verify-search"] = [],
-            ["report"] = ["--out"],
-            ["compare"] = ["--out"],
-            ["compare-search"] = ["--out"],
+            ["report"] = ["--out", "--sarif"],
+            ["compare"] = ["--out", "--sarif"],
+            ["compare-search"] = ["--out", "--sarif"],
             ["pool"] = ["--before", "--out", "--bound", "--confidence"],
-            ["run"] = ["--variant", "--dry-run", "--stop-file", "--manifest", "--seed", "--out"],
-            ["explore"] = ["--variant", "--depth", "--budget", "--out", "--stop-file", "--manifest", "--alone"],
+            ["run"] = ["--variant", "--dry-run", "--stop-file", "--manifest", "--seed", "--out", "--sarif"],
+            ["explore"] = ["--variant", "--depth", "--budget", "--out", "--stop-file", "--manifest", "--alone", "--sarif"],
             ["semantic run"] = ["--variant", "--out", "--stop-file"],
             ["semantic explore"] = ["--variant", "--out", "--stop-file", "--budget"],
             ["semantic verify"] = [],
@@ -159,11 +162,11 @@ namespace Perturb.Cli
                     unknown.Add((i, arg));
                     continue;
                 }
-                if (name == "--dry-run")
+                if (name is "--dry-run" or "--sarif")
                 {
                     if (equals >= 0)
-                        throw new UsageException($"argument --dry-run: ignored explicit argument '{arg[(equals + 1)..]}'");
-                    if (!values.TryAdd(name, "")) throw new UsageException("option --dry-run specified more than once");
+                        throw new UsageException($"argument {name}: ignored explicit argument '{arg[(equals + 1)..]}'");
+                    if (!values.TryAdd(name, "")) throw new UsageException($"option {name} specified more than once");
                     continue;
                 }
                 if (name == "--before")
@@ -252,6 +255,7 @@ namespace Perturb.Cli
                 Baseline = values.GetValueOrDefault("--baseline"),
                 Agent = values.GetValueOrDefault("--agent"),
                 Model = values.GetValueOrDefault("--model"),
+                Sarif = values.ContainsKey("--sarif"),
             };
         }
 

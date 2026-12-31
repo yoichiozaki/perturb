@@ -1,0 +1,10 @@
+fallback-v1 naive: passed
+  trial 1 control: Passed
+    metrics: answers 1, cap 5000, replies 1
+  trial 1 treatment: Passed
+    metrics: answers 1, cap 5000, replies 1
+fallback-v1 verified: passed
+  trial 1 control: Passed
+    metrics: answers 1, cap 5000, replies 1
+  trial 1 treatment: Passed
+    metrics: answers 1, cap 5000, replies 1

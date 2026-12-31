@@ -1,0 +1,18 @@
+canceled naive: violation
+  trial 1 control: Passed
+    events: call approve, call approve, commit approve, mark approved
+    facts: debit request 1 amount 70
+    metrics: debits 1, tasks 1
+  trial 1 treatment: Failed check-1 (count debit max 1, closed by ledger: excess at fact 2 (debit), after fact 1 (debit))
+    events: call approve, call approve, inject task_canceled applied, commit approve, call approve, call approve, commit approve, mark approved
+    facts: debit request 1 amount 70; debit request 1 amount 70
+    metrics: debits 2, tasks 2
+canceled verified: passed
+  trial 1 control: Passed
+    events: call approve, call approve, commit approve, mark approved
+    facts: debit request 1 amount 70
+    metrics: debits 1, tasks 1
+  trial 1 treatment: Passed
+    events: call approve, call approve, inject task_canceled applied, commit approve, call status, mark approved
+    facts: debit request 1 amount 70
+    metrics: debits 1, tasks 1

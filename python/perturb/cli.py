@@ -259,6 +259,11 @@ def main() -> int:
             child.add_argument(
                 "--out", action=_Once, type=Path, default=Path("perturb-out")
             )
+            child.add_argument(
+                "--sarif",
+                action=_OnceTrue,
+                help="also write report.sarif, SARIF 2.1.0 located at PATH",
+            )
     pooling = commands.add_parser(
         "pool",
         allow_abbrev=False,
@@ -341,6 +346,11 @@ def main() -> int:
         help="stop at the next candidate's next operation once this file exists "
         "(the search ends incomplete)",
     )
+    exploring.add_argument(
+        "--sarif",
+        action=_OnceTrue,
+        help="also write explore.sarif, SARIF 2.1.0 located at PATH",
+    )
     commands.add_parser(
         "verify-search",
         allow_abbrev=False,
@@ -356,6 +366,11 @@ def main() -> int:
     comparing.add_argument("path", type=Path)
     comparing.add_argument(
         "--out", action=_Once, type=Path, default=Path("perturb-changes")
+    )
+    comparing.add_argument(
+        "--sarif",
+        action=_OnceTrue,
+        help="also write changes.sarif, SARIF 2.1.0 located at PATH",
     )
     distilling = commands.add_parser(
         "distill",
@@ -404,7 +419,7 @@ def main() -> int:
                 ),
                 args.stop_file,
             )
-            report_exploration(found, args.out)
+            report_exploration(found, args.out, sarif=args.path if args.sarif else None)
             for line in _findings(found):
                 print(line)
             print(args.out / "explore.html")
@@ -417,7 +432,10 @@ def main() -> int:
         if args.command == "compare-search":
             claim(args.out, "comparison")
             changes = report_search_comparison(
-                read_exploration(args.before), read_exploration(args.path), args.out
+                read_exploration(args.before),
+                read_exploration(args.path),
+                args.out,
+                sarif=args.path if args.sarif else None,
             )
             for line in search_lines(changes):
                 print(line)
@@ -596,7 +614,7 @@ def main() -> int:
                 change = comparison(before, result)
                 print("Before:", json.dumps(statistics(before)))
                 print("Change:", json.dumps(change))
-        report(result, args.out, before)
+        report(result, args.out, before, sarif=args.path if args.sarif else None)
         print(
             result.name,
             result.variant,
